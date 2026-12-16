@@ -1,9 +1,10 @@
-// In-app full-screen settings: left nav + section content, with "Back to app".
+// In-app full-screen settings: left nav + section content, with "Back to app" (or the
+// workspace return bridge's "Back to <workspace>").
 
 import { HistoryNavButtons } from "../components/history-nav";
 import "./settings/settings.css";
 import * as React from "react";
-import { useLocation, useNavigate, useRouter } from "@tanstack/react-router";
+import { useLocation, useNavigate, useRouter, useRouterState } from "@tanstack/react-router";
 import { Button, ScrollArea, Sidebar, SplitView } from "../components/ui";
 import { ListSearchField } from "../components/list-search-field";
 import {
@@ -58,6 +59,7 @@ import {
 import { ApprovalModeSettings } from "../components/settings/approval-mode-settings";
 import { isEscapeKey } from "../lib/dismiss-key";
 import {
+  clearWorkspaceSettingsReturnContext,
   consumeWorkspaceSettingsReturnContext,
   getWorkspaceSettingsReturnContext,
   openWorkspaceSettings,
@@ -289,6 +291,28 @@ export function SettingsView({ initialSection }: { initialSection?: SettingsSect
   const backLabel = workspaceReturn
     ? `Back to ${workspaceReturn.workspaceName || "workspace"}`
     : "Back to app";
+  // The return context belongs to one Settings visit. Any route change while
+  // Settings is open (a palette jump, a sidebar page) or leaving it (Go back,
+  // back navigation, a link out) clears it, so a later visit never offers a
+  // stale "Back to <workspace>" that would force-open that workspace's dialog.
+  // The first render is the visit itself, so only later location changes clear.
+  const routeKey = useRouterState({
+    select: (state) => `${state.location.pathname}${state.location.searchStr}`,
+  });
+  const routeKeyRef = React.useRef(routeKey);
+  React.useEffect(() => {
+    if (routeKeyRef.current === routeKey) return;
+    routeKeyRef.current = routeKey;
+    clearWorkspaceSettingsReturnContext();
+  }, [routeKey]);
+  React.useEffect(
+    () => () => {
+      // Skip transient unmount/remount on the same Settings visit; only leaving
+      // the /settings route drops the context.
+      if (router.state.location.pathname !== "/settings") clearWorkspaceSettingsReturnContext();
+    },
+    [router],
+  );
 
   // The location changes a moment before the page's search does, so for one render the page
   // still shows the last section under the next location. A request counts only for the

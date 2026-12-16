@@ -2,24 +2,25 @@ import "../main/bots/test-dom";
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { afterEach, test } from "node:test";
-import { useLocation } from "@tanstack/react-router";
+import * as React from "react";
+import { useLocation, useRouter } from "@tanstack/react-router";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { installBotTestIpc } from "../main/bots/test-dom";
 import { mountWithBotRouter } from "../main/bots/test-providers";
+import { useCommandActions, useCommandHandler, useCommandPalette } from "../lib/command-system";
 import type { SettingsSection } from "../lib/settings-section";
 import type { AppSettings, Workspace } from "../lib/types";
+import { NewChatActionsProvider, type NewChatActions } from "../lib/new-chat-actions";
 import { WorkspaceProvider } from "../lib/workspace-context";
+import { AppCommandPalette } from "./command-palette";
+import { EnvironmentPanelProvider } from "./environment-panel";
+import { WorkspaceTerminalProvider } from "./terminal-drawer";
 import { TooltipProvider } from "./ui";
 
 registerHooks({
   resolve(specifier, context, next) {
     if (specifier.endsWith(".css"))
       return { url: "data:text/javascript,export%20default%20%7B%7D", shortCircuit: true };
-    if (specifier.endsWith("/history-nav"))
-      return {
-        url: "data:text/javascript,export%20function%20HistoryNavButtons()%7Breturn%20null%7D",
-        shortCircuit: true,
-      };
     return next(specifier, context);
   },
 });
@@ -92,11 +93,101 @@ test("with memory off in Settings, the workspace's choice is kept but locked, an
   await waitFor(() => assert.equal(screen.queryByRole("dialog"), null));
 });
 
+function BridgeProviders({ children }: { children: React.ReactNode }) {
+  return (
+    <WorkspaceProvider>
+      <WorkspaceTerminalProvider>
+        <EnvironmentPanelProvider>
+          <TooltipProvider>{children}</TooltipProvider>
+        </EnvironmentPanelProvider>
+      </WorkspaceTerminalProvider>
+    </WorkspaceProvider>
+  );
+}
+
 function SettingsRouteView() {
   const location = useLocation();
   if (location.pathname !== "/settings") return null;
   const search = location.search as { section?: SettingsSection };
-  return <SettingsView initialSection={search.section} />;
+  return (
+    <BridgeProviders>
+      <SettingsView initialSection={search.section} />
+    </BridgeProviders>
+  );
+}
+
+const NEW_CHAT_ACTIONS: NewChatActions = {
+  openNewChatIn: async () => undefined,
+  openFolderForNewChat: async () => {},
+  cloneRepositoryForNewChat: async () => {},
+};
+
+function BridgeSidebar() {
+  const router = useRouter();
+  const actions = useCommandActions();
+  const palette = useCommandPalette();
+  // Mirrors the app's real handlers: RootView owns navigate.back, while the
+  // palette runs registered commands such as chat.new.
+  useCommandHandler("navigate.back", () => router.history.back());
+  useCommandHandler("chat.new", () => router.navigate({ to: "/bots" }));
+  return (
+    <BridgeProviders>
+      <NewChatActionsProvider value={NEW_CHAT_ACTIONS}>
+        <WorkspaceSettingsDialog />
+        <button type="button" onClick={() => actions.execute("navigate.back")}>
+          Back shortcut
+        </button>
+        <button type="button" onClick={() => palette.setOpen(true)}>
+          Open palette
+        </button>
+        <AppCommandPalette navigationBlockedReason={null} />
+      </NewChatActionsProvider>
+    </BridgeProviders>
+  );
+}
+
+function installBridgeIpc(settings: Partial<AppSettings> = { memoryEnabled: false }) {
+  installBotTestIpc({
+    "workspaces:list": () => [WORKSPACE],
+    "settings:get": () => settings,
+    "providers:list": () => [],
+    "mcp:list": () => [],
+    "mcp:status": () => ({}),
+    "skills:list": () => [],
+    "skills:workspace-choices": () => [],
+    "chats:list": () => [],
+    "models:info": () => ({}),
+    "browser:link-preference": () => "ask",
+  });
+}
+
+async function mountBridge(settings?: Partial<AppSettings>) {
+  installBridgeIpc(settings);
+  return mountWithBotRouter(<SettingsRouteView />, {
+    initialPath: "/",
+    sidebar: <BridgeSidebar />,
+  });
+}
+
+async function openMemoryFromWorkspace(
+  router: Awaited<ReturnType<typeof mountWithBotRouter>>["router"],
+) {
+  await act(async () => openWorkspaceSettings("w1", "general"));
+  const dialog = await screen.findByRole("dialog");
+  fireEvent.click(within(dialog).getByRole("button", { name: "Open Memory settings" }));
+  await waitFor(() => assert.equal(router.state.location.pathname, "/settings"));
+  await screen.findByRole("button", { name: "Back to Project" });
+}
+
+async function reopenSettingsClean(
+  router: Awaited<ReturnType<typeof mountWithBotRouter>>["router"],
+  expectedPath = "/",
+) {
+  await screen.findByRole("button", { name: "Back to app" });
+  assert.equal(screen.queryByRole("button", { name: "Back to Project" }), null);
+  fireEvent.click(screen.getByRole("button", { name: "Back to app" }));
+  await waitFor(() => assert.equal(router.state.location.pathname, expectedPath));
+  assert.equal(screen.queryByRole("dialog"), null);
 }
 
 test("General tab groups fields under Workspace, Permissions, and Memory with inline approval radio cards", async () => {
@@ -125,30 +216,7 @@ test("General tab groups fields under Workspace, Permissions, and Memory with in
 });
 
 test("opening Memory, Skills, or Connectors settings from WorkspaceSettingsDialog shows Back to <workspace> and restores workspace and tab", async () => {
-  installBotTestIpc({
-    "workspaces:list": () => [WORKSPACE],
-    "settings:get": () => ({ memoryEnabled: false, skillsEnabled: false }),
-    "providers:list": () => [],
-    "mcp:list": () => [],
-    "mcp:status": () => ({}),
-    "skills:list": () => [],
-    "skills:workspace-choices": () => [],
-  });
-  const { router } = await mountWithBotRouter(
-    <TooltipProvider>
-      <SettingsRouteView />
-    </TooltipProvider>,
-    {
-      initialPath: "/",
-      sidebar: (
-        <TooltipProvider>
-          <WorkspaceProvider>
-            <WorkspaceSettingsDialog />
-          </WorkspaceProvider>
-        </TooltipProvider>
-      ),
-    },
-  );
+  const { router } = await mountBridge({ memoryEnabled: false, skillsEnabled: false });
 
   // 1. General tab -> Open Memory settings -> Back to Project -> reopens General tab.
   await act(async () => openWorkspaceSettings("w1", "general"));
@@ -213,4 +281,48 @@ test("opening Memory, Skills, or Connectors settings from WorkspaceSettingsDialo
     await router.navigate({ to: "/settings", search: { section: "memory" } });
   });
   await screen.findByRole("button", { name: "Back to app" });
+});
+
+test("leaving Settings through the sidebar Go back clears the return context so a later visit shows Back to app", async () => {
+  const { router } = await mountBridge();
+  await openMemoryFromWorkspace(router);
+  fireEvent.click(screen.getByRole("button", { name: "Go back" }));
+  await waitFor(() => assert.equal(router.state.location.pathname, "/"));
+  await waitFor(() => assert.equal(getWorkspaceSettingsReturnContext(), null));
+  assert.equal(screen.queryByRole("dialog"), null);
+
+  await act(async () => {
+    await router.navigate({ to: "/settings", search: { section: "memory" } });
+  });
+  await reopenSettingsClean(router);
+});
+
+test("leaving Settings through the navigate.back shortcut clears the return context so a later visit shows Back to app", async () => {
+  const { router } = await mountBridge();
+  await openMemoryFromWorkspace(router);
+  fireEvent.click(screen.getByRole("button", { name: "Back shortcut" }));
+  await waitFor(() => assert.equal(router.state.location.pathname, "/"));
+  await waitFor(() => assert.equal(getWorkspaceSettingsReturnContext(), null));
+  assert.equal(screen.queryByRole("dialog"), null);
+
+  await act(async () => {
+    await router.navigate({ to: "/settings", search: { section: "memory" } });
+  });
+  await reopenSettingsClean(router);
+});
+
+test("leaving Settings through a command-palette jump clears the return context so a later visit shows Back to app", async () => {
+  const { router } = await mountBridge();
+  await openMemoryFromWorkspace(router);
+  fireEvent.click(screen.getByRole("button", { name: "Open palette" }));
+  const newChat = await screen.findByRole("option", { name: /^New chat$/u });
+  fireEvent.click(newChat);
+  await waitFor(() => assert.equal(router.state.location.pathname, "/bots"));
+  await waitFor(() => assert.equal(getWorkspaceSettingsReturnContext(), null));
+  assert.equal(screen.queryByRole("dialog"), null);
+
+  await act(async () => {
+    await router.navigate({ to: "/settings", search: { section: "memory" } });
+  });
+  await reopenSettingsClean(router, "/bots");
 });

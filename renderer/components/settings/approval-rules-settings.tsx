@@ -139,6 +139,11 @@ export interface ApprovalRulesSettingsViewProps {
   onSetAside?(): void;
   /** Render the neutral Lock callout at the bottom (default true). */
   showLockedNote?: boolean;
+  /** Keeps the Add rule triggers addressable so the dialog can return focus after the list re-renders. */
+  registerAddTrigger?: (
+    key: "header" | ApprovalRuleDecision,
+    node: HTMLButtonElement | null,
+  ) => void;
 }
 
 /** Always-visible note on what always comes to the person regardless of rules. */
@@ -298,9 +303,43 @@ export function ApprovalRulesSettingsView(props: ApprovalRulesSettingsViewProps)
       : [];
   const populatedGroups = ruleGroups.filter((groupDef) => groupDef.items.length > 0);
   const emptyGroups = ruleGroups.filter((groupDef) => groupDef.items.length === 0);
+  const blockGroup = ruleGroups.find((groupDef) => groupDef.group === "block");
+  const inertGroups = ruleGroups.filter((groupDef) => groupDef.group !== "block");
   const capabilities = useAppCapabilities();
   const computer = localComputerNoun(capabilities.platform);
   const showLockedNote = props.showLockedNote ?? true;
+  const registerTrigger =
+    (key: "header" | ApprovalRuleDecision) => (node: HTMLButtonElement | null) => {
+      props.registerAddTrigger?.(key, node);
+    };
+  const addRuleButton = (
+    decision: ApprovalRuleDecision,
+    triggerKey: "header" | ApprovalRuleDecision,
+    ariaLabel: string,
+  ) => (
+    <Button
+      ref={registerTrigger(triggerKey)}
+      size="small"
+      variant="transparent"
+      disabled={busy}
+      onClick={() => props.onAdd(decision)}
+      aria-label={ariaLabel}
+    >
+      Add rule
+    </Button>
+  );
+  const emptyGroupField = ({ group, title, empty, decision }: (typeof GROUPS)[number]) => (
+    <Field
+      key={group}
+      label={title}
+      description={empty}
+      className={never && group !== "block" ? "opacity-55" : undefined}
+    >
+      <div className="flex justify-end">
+        {addRuleButton(decision, decision, `Add a rule to ${title}`)}
+      </div>
+    </Field>
+  );
   return (
     <>
       {rows === null ? (
@@ -357,42 +396,62 @@ export function ApprovalRulesSettingsView(props: ApprovalRulesSettingsViewProps)
                 </div>
               </Field>
             </FieldSet>
+          ) : never ? (
+            <>
+              {blockGroup ? (
+                <FieldSet
+                  title={blockGroup.title}
+                  action={addRuleButton(
+                    blockGroup.decision,
+                    blockGroup.decision,
+                    `Add a rule to ${blockGroup.title}`,
+                  )}
+                >
+                  {blockGroup.items.length > 0 ? (
+                    blockGroup.items.map(row)
+                  ) : (
+                    <Field orientation="vertical">
+                      <Text as="p" variant="small" color="secondary" className="text-pretty">
+                        {blockGroup.empty}
+                      </Text>
+                    </Field>
+                  )}
+                </FieldSet>
+              ) : null}
+              {inertGroups.map((groupDef) => (
+                <SettingsDisclosure
+                  key={groupDef.group}
+                  title={groupDef.title}
+                  summary={
+                    groupDef.items.length > 0
+                      ? `${groupDef.items.length} ${groupDef.items.length === 1 ? "rule" : "rules"} · Not applied in Never ask`
+                      : "No rules yet · Not applied in Never ask"
+                  }
+                  action={addRuleButton(
+                    groupDef.decision,
+                    groupDef.decision,
+                    `Add a rule to ${groupDef.title}`,
+                  )}
+                >
+                  {groupDef.items.length > 0 ? (
+                    groupDef.items.map(row)
+                  ) : (
+                    <Field orientation="vertical" className="opacity-55">
+                      <Text as="p" variant="small" color="secondary" className="text-pretty">
+                        {groupDef.empty}
+                      </Text>
+                    </Field>
+                  )}
+                </SettingsDisclosure>
+              ))}
+            </>
           ) : populatedGroups.length === 0 ? (
             <SettingsDisclosure
               title="Rules"
               summary="No standing rules yet · Add allow, ask, or block rules"
-              action={
-                <Button
-                  size="small"
-                  variant="transparent"
-                  disabled={busy}
-                  onClick={() => props.onAdd("allow")}
-                  aria-label="Add rule"
-                >
-                  Add rule
-                </Button>
-              }
+              action={addRuleButton("ask", "header", "Add rule")}
             >
-              {emptyGroups.map(({ group, title, empty, decision }) => (
-                <Field
-                  key={group}
-                  label={title}
-                  description={empty}
-                  className={never && group !== "block" ? "opacity-55" : undefined}
-                >
-                  <div className="flex justify-end">
-                    <Button
-                      size="small"
-                      variant="transparent"
-                      disabled={busy}
-                      onClick={() => props.onAdd(decision)}
-                      aria-label={`Add a rule to ${title}`}
-                    >
-                      Add rule
-                    </Button>
-                  </div>
-                </Field>
-              ))}
+              {emptyGroups.map(emptyGroupField)}
             </SettingsDisclosure>
           ) : (
             <>
@@ -400,17 +459,7 @@ export function ApprovalRulesSettingsView(props: ApprovalRulesSettingsViewProps)
                 <FieldSet
                   key={group}
                   title={title}
-                  action={
-                    <Button
-                      size="small"
-                      variant="transparent"
-                      disabled={busy}
-                      onClick={() => props.onAdd(decision)}
-                      aria-label={`Add a rule to ${title}`}
-                    >
-                      Add rule
-                    </Button>
-                  }
+                  action={addRuleButton(decision, decision, `Add a rule to ${title}`)}
                 >
                   {items.map(row)}
                 </FieldSet>
@@ -420,26 +469,7 @@ export function ApprovalRulesSettingsView(props: ApprovalRulesSettingsViewProps)
                   title="Other rule groups"
                   summary={`${emptyGroups.map((item) => item.title).join(", ")} · No rules yet`}
                 >
-                  {emptyGroups.map(({ group, title, empty, decision }) => (
-                    <Field
-                      key={group}
-                      label={title}
-                      description={empty}
-                      className={never && group !== "block" ? "opacity-55" : undefined}
-                    >
-                      <div className="flex justify-end">
-                        <Button
-                          size="small"
-                          variant="transparent"
-                          disabled={busy}
-                          onClick={() => props.onAdd(decision)}
-                          aria-label={`Add a rule to ${title}`}
-                        >
-                          Add rule
-                        </Button>
-                      </div>
-                    </Field>
-                  ))}
+                  {emptyGroups.map(emptyGroupField)}
                 </SettingsDisclosure>
               ) : null}
             </>
@@ -550,6 +580,7 @@ export function AddApprovalRuleDialog({
   initialDecision,
   options,
   onAdd,
+  returnFocus,
 }: {
   open: boolean;
   onOpenChange(open: boolean): void;
@@ -557,6 +588,7 @@ export function AddApprovalRuleDialog({
   /** `null` while loading. */
   options: ApprovalRulePickerOption[] | null;
   onAdd(input: ApprovalRuleAddInput): Promise<void>;
+  returnFocus?: () => HTMLElement | null | false;
 }) {
   const [query, setQuery] = React.useState("");
   const [chosen, setChosen] = React.useState<ApprovalRulePickerOption | null>(null);
@@ -603,6 +635,7 @@ export function AddApprovalRuleDialog({
       confirmLabel="Add rule"
       confirmDisabled={!chosen}
       busy={busy}
+      returnFocus={returnFocus}
       onConfirm={confirm}
     >
       <div className="flex flex-col gap-4">
@@ -688,6 +721,16 @@ export function ApprovalRulesSettings({
   const [unreadable, setUnreadable] = React.useState(false);
   const [adding, setAdding] = React.useState<ApprovalRuleDecision | null>(null);
   const [options, setOptions] = React.useState<ApprovalRulePickerOption[] | null>(null);
+  const addTriggers = React.useRef(new Map<ApprovalRuleDecision, HTMLButtonElement>());
+  const lastAddDecision = React.useRef<ApprovalRuleDecision | null>(null);
+  const registerAddTrigger = React.useCallback(
+    (key: "header" | ApprovalRuleDecision, node: HTMLButtonElement | null) => {
+      if (key === "header") return;
+      if (node) addTriggers.current.set(key, node);
+      else addTriggers.current.delete(key);
+    },
+    [],
+  );
 
   const load = React.useCallback(async () => {
     try {
@@ -783,20 +826,29 @@ export function ApprovalRulesSettings({
           setRows((current) => current?.filter((item) => item !== row) ?? null);
           void run(row, () => approvalRulesApi.remove(row.ref), "Couldn’t remove that rule.");
         }}
-        onAdd={(decision) => setAdding(decision)}
+        onAdd={(decision) => {
+          lastAddDecision.current = null;
+          setAdding(decision);
+        }}
         onOpenSection={(section) => void navigate({ ...settingsLocation(section), replace: true })}
         onRetry={() => void load()}
+        registerAddTrigger={registerAddTrigger}
       />
       <AddApprovalRuleDialog
         open={adding !== null}
         onOpenChange={(open) => {
           if (!open) setAdding(null);
         }}
-        initialDecision={adding ?? "allow"}
+        initialDecision={adding ?? "ask"}
         options={options}
+        returnFocus={() => {
+          const decision = lastAddDecision.current;
+          return decision ? (addTriggers.current.get(decision) ?? null) : null;
+        }}
         onAdd={async (input) => {
           try {
             await approvalRulesApi.add(input);
+            lastAddDecision.current = input.decision;
             await load();
           } catch (addError) {
             toast.error(

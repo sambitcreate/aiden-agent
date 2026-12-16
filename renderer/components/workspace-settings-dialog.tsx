@@ -65,6 +65,7 @@ import {
   MAC_GRANT_LABELS,
   applyWorkspaceApprovalChange,
   effectiveApprovalMode,
+  parseApprovalMode,
   workspaceApprovalPolicy,
   type ApprovalMode,
 } from "../shared/approval-mode";
@@ -347,10 +348,13 @@ export function WorkspaceApprovalFields({
           value={choice}
           onValueChange={(value) => {
             if (value === choice) return;
-            void onPatch(
-              { approvalMode: value === "global" ? null : (value as ApprovalMode) },
-              "Couldn't change approvals for this workspace.",
-            );
+            if (value === "global") {
+              void onPatch({ approvalMode: null }, "Couldn't change approvals for this workspace.");
+              return;
+            }
+            const mode = parseApprovalMode(value);
+            if (!mode) return;
+            void onPatch({ approvalMode: mode }, "Couldn't change approvals for this workspace.");
           }}
           className="w-full gap-1"
         >

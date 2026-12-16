@@ -116,6 +116,7 @@ export function ApprovalModeSettings({
   const modelChoice = approvalModel
     ? modelValue(approvalModel.providerId, approvalModel.model)
     : CHAT_MODEL;
+  const settingsLoaded = settings.data !== undefined;
   const botMessaging = botMessagingEnabled(settings.data);
   const childChats = childChatsEnabled(settings.data);
   const approvalModelSummary = !approvalModel
@@ -123,14 +124,18 @@ export function ApprovalModeSettings({
     : approvalModelAvailable
       ? approvalModel.model
       : `${approvalModel.model} (unavailable)`;
-  const advancedSummary = [
-    approvalModelSummary,
-    botMessaging ? "Bot messaging on" : "Bot messaging off",
-    ...(offersChildChats
-      ? [childChats ? "Chats can start other chats on" : "Chats can start other chats off"]
-      : []),
-    ...(legacyRoutines ? ["Routines go ahead on"] : []),
-  ].join(" · ");
+  const advancedSummary = !settingsLoaded
+    ? settings.isLoading
+      ? "Loading…"
+      : "Settings unavailable"
+    : [
+        approvalModelSummary,
+        botMessaging ? "Bot messaging on" : "Bot messaging off",
+        ...(offersChildChats
+          ? [childChats ? "Chats can start other chats on" : "Chats can start other chats off"]
+          : []),
+        ...(legacyRoutines ? ["Routines go ahead on"] : []),
+      ].join(" · ");
   const anchor = React.useContext(SettingsAnchorContext);
   const scrollRequest = anchor?.section === "bots" ? anchor.request : null;
   const [advancedOpen, setAdvancedOpen] = React.useState(scrollRequest !== null || legacyRoutines);
@@ -222,11 +227,17 @@ export function ApprovalModeSettings({
             />
           ))}
         </RadioGroup>
-        {!usableModel && !providers.isLoading ? (
-          <Text as="p" variant="small" color="secondary" className="px-4 pb-4 text-pretty">
-            Auto appears once a model is connected in Providers.
+        <div className="flex flex-col gap-1.5 px-4 pb-4">
+          <Text as="p" variant="small" color="secondary" className="text-pretty">
+            In Auto, each action it reviews is sent to the approval model, with typed text,
+            passwords and card details left out.
           </Text>
-        ) : null}
+          {!usableModel && !providers.isLoading ? (
+            <Text as="p" variant="small" color="secondary" className="text-pretty">
+              Auto appears once a model is connected in Providers.
+            </Text>
+          ) : null}
+        </div>
       </FieldSet>
       <ApprovalsContentSettledContext.Provider value={settleChildren}>
         {children}
@@ -248,7 +259,6 @@ export function ApprovalModeSettings({
               model so nothing goes elsewhere.
             </InfoHint>
           }
-          description="Each action it reviews is sent to this model, with typed text, passwords and card details left out."
         >
           <Select
             value={modelChoice}

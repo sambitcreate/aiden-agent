@@ -1,6 +1,6 @@
 # Settings deslop: less text, one row system
 
-Status: Proposed (2026-11-18), revised the same day after two adversarial reviews (one of this plan, one bug hunt in the settings code). The proposals are not built. The bugs in [Findings §8](#8-bugs-found-along-the-way) are fixed on this branch. Branch `feature/aiden-settings-ui-cleanup-798e81`.
+Status: Proposed (2026-11-18), revised the same day after two adversarial reviews (one of this plan, one bug hunt in the settings code). Partially built: Approvals folds (Advanced, Rules, Other rule groups, Also decides what runs), the Approval-model note, and the Workspace settings General grouping, radio cards, and return bridge landed in #1134; the rest of the proposals are not built. The bugs in [Findings §8](#8-bugs-found-along-the-way) are fixed on this branch. Branch `feature/aiden-settings-ui-cleanup-798e81`.
 
 Prototype: [`assets/settings-deslop-prototype.html`](assets/settings-deslop-prototype.html), a static before/after mock of three pages and the proposed row kit, also published as a private [artifact](https://claude.ai/artifact/XrR9Gnj9T3CRYBbvNnxG55). Sample data only.
 
