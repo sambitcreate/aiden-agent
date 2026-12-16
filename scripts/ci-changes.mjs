@@ -111,6 +111,7 @@ const TEST_REGISTRY_PATH = "scripts/ci-test-registry.json";
 const ROOT_MANIFEST_PATH = "package.json";
 // npm scripts the Apple and iOS jobs run. Android runs none.
 const NATIVE_JOB_NPM_SCRIPTS = Object.freeze([
+  "lint:swift",
   "test:native",
   "test:form-fill:native",
   "test:ios-release",

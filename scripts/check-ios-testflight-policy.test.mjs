@@ -16,16 +16,19 @@ const externalExportUrl = new URL(
   "../ios/ci/ExternalTestFlightExportOptions.plist",
   import.meta.url,
 );
+const pbxprojUrl = new URL("../ios/AidenOnTheGo.xcodeproj/project.pbxproj", import.meta.url);
 
 async function loadReleaseFiles() {
-  const [internalWorkflow, externalWorkflow, internalExport, externalExport] = await Promise.all([
-    readFile(internalWorkflowUrl, "utf8"),
-    readFile(externalWorkflowUrl, "utf8"),
-    readFile(internalExportUrl, "utf8"),
-    readFile(externalExportUrl, "utf8"),
-  ]);
+  const [internalWorkflow, externalWorkflow, internalExport, externalExport, pbxproj] =
+    await Promise.all([
+      readFile(internalWorkflowUrl, "utf8"),
+      readFile(externalWorkflowUrl, "utf8"),
+      readFile(internalExportUrl, "utf8"),
+      readFile(externalExportUrl, "utf8"),
+      readFile(pbxprojUrl, "utf8"),
+    ]);
 
-  return { internalWorkflow, externalWorkflow, internalExport, externalExport };
+  return { internalWorkflow, externalWorkflow, internalExport, externalExport, pbxproj };
 }
 
 function assertCommonUploadPolicy(workflow, environment) {
@@ -48,8 +51,47 @@ function assertCommonUploadPolicy(workflow, environment) {
   assert.match(workflow, /-authenticationKeyID/u);
   assert.match(workflow, /-authenticationKeyIssuerID/u);
   assert.match(workflow, /CURRENT_PROJECT_VERSION="\$\{BUILD_NUMBER\}"/u);
+  assert.match(
+    workflow,
+    /xcrun swift format lint --strict --recursive --configuration \.swift-format ios\/AidenOnTheGo ios\/AidenOnTheGoTests ios\/AidenOnTheGoUITests ios\/AidenLiveActivityWidget native\/apple-foundation-models native\/cua-s1-forms native\/imcp-launcher/u,
+  );
+  const lintIndex = workflow.indexOf("xcrun swift format lint --strict");
+  const archiveIndex = workflow.indexOf("- name: Archive");
+  assert.ok(
+    lintIndex >= 0 && archiveIndex > lintIndex,
+    "Swift format lint must run before Archive",
+  );
+  assert.doesNotMatch(workflow, /\bxcodebuild\b[\s\S]*?\s-quiet\b/u);
+  assert.doesNotMatch(workflow, /\bSWIFT_TREAT_WARNINGS_AS_ERRORS=/u);
   assert.doesNotMatch(workflow, /simulator/iu);
   assert.doesNotMatch(workflow, /Hermes/u);
+}
+
+function assertReleaseTargetWarningGuardrails(pbxproj) {
+  const configs = new Map();
+  for (const match of pbxproj.matchAll(
+    /^\t\t([A-F0-9]{24}) \/\* (Debug|Release) \*\/ = \{\n\t\t\tisa = XCBuildConfiguration;\n([\s\S]*?)\n\t\t\};$/gmu,
+  )) {
+    configs.set(match[1], { name: match[2], body: match[3] });
+  }
+  for (const target of [
+    "AidenOnTheGo",
+    "AidenOnTheGoTests",
+    "AidenOnTheGoUITests",
+    "AidenLiveActivityWidget",
+  ]) {
+    const listMatch = new RegExp(
+      `\\/\\* Build configuration list for PBXNativeTarget "${target}" \\*\\/ = \\{\\n\\t\\t\\tisa = XCConfigurationList;\\n\\t\\t\\tbuildConfigurations = \\(([\\s\\S]*?)\\n\\t\\t\\t\\);`,
+      "u",
+    ).exec(pbxproj);
+    assert.ok(listMatch, `Missing XCConfigurationList for ${target}`);
+    for (const entry of listMatch[1].matchAll(/([A-F0-9]{24}) \/\* (Debug|Release) \*\//gu)) {
+      const config = configs.get(entry[1]);
+      assert.ok(config, `Missing config ${entry[1]} for ${target} (${entry[2]})`);
+      assert.match(config.body, /\bSWIFT_TREAT_WARNINGS_AS_ERRORS = YES;/u);
+      assert.match(config.body, /\bGCC_TREAT_WARNINGS_AS_ERRORS = YES;/u);
+    }
+  }
 }
 
 test("internal TestFlight workflow remains manually gated and internal-only", async () => {
@@ -79,6 +121,38 @@ test("external TestFlight workflow is explicit, train-safe, and upload-only", as
     /uploads only; App Store Connect external group assignment and Beta App Review submission remain manual/u,
   );
   assert.doesNotMatch(externalExport, /testFlightInternalTestingOnly/u);
+});
+
+test("TestFlight Release archives enforce target-scoped warning-as-error settings", async () => {
+  const { internalWorkflow, externalWorkflow, pbxproj } = await loadReleaseFiles();
+
+  assertReleaseTargetWarningGuardrails(pbxproj);
+  assert.throws(
+    () =>
+      assertReleaseTargetWarningGuardrails(
+        pbxproj.replace(
+          "SWIFT_TREAT_WARNINGS_AS_ERRORS = YES;",
+          "SWIFT_TREAT_WARNINGS_AS_ERRORS = NO;",
+        ),
+      ),
+    /SWIFT_TREAT_WARNINGS_AS_ERRORS = YES/u,
+  );
+  assert.throws(
+    () =>
+      assertCommonUploadPolicy(
+        internalWorkflow.replace("--strict ", ""),
+        "aiden-on-the-go-internal-testflight",
+      ),
+    /xcrun swift format lint --strict/u,
+  );
+  assert.throws(
+    () =>
+      assertCommonUploadPolicy(
+        externalWorkflow.replace("--strict ", ""),
+        "aiden-on-the-go-external-testflight",
+      ),
+    /xcrun swift format lint --strict/u,
+  );
 });
 
 test("both export policies use automatic App Store Connect upload signing", async () => {

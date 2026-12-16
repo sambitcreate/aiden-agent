@@ -1072,6 +1072,361 @@ test("every native Rust crate enforces cargo fmt -- --check and cargo clippy --l
   }
 });
 
+const IOS_LOCAL_TARGETS = [
+  "AidenOnTheGo",
+  "AidenOnTheGoTests",
+  "AidenOnTheGoUITests",
+  "AidenLiveActivityWidget",
+];
+
+const REQUIRED_SWIFT_LINT_DIRS = [
+  "ios/AidenOnTheGo",
+  "ios/AidenOnTheGoTests",
+  "ios/AidenOnTheGoUITests",
+  "ios/AidenLiveActivityWidget",
+  "native/apple-foundation-models",
+  "native/cua-s1-forms",
+  "native/imcp-launcher",
+];
+
+function extractPbxBuildConfigs(pbxproj) {
+  const configs = new Map();
+  const configPattern =
+    /^\t\t([A-F0-9]{24}) \/\* (Debug|Release) \*\/ = \{\n\t\t\tisa = XCBuildConfiguration;\n([\s\S]*?)\n\t\t\};$/gmu;
+  for (const match of pbxproj.matchAll(configPattern)) {
+    configs.set(match[1], { name: match[2], body: match[3] });
+  }
+  return configs;
+}
+
+function extractPbxConfigListIds(pbxproj, ownerKind, ownerName) {
+  const escaped = ownerName.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+  const listPattern = new RegExp(
+    `\\/\\* Build configuration list for ${ownerKind} "${escaped}" \\*\\/ = \\{\\n\\t\\t\\tisa = XCConfigurationList;\\n\\t\\t\\tbuildConfigurations = \\(([\\s\\S]*?)\\n\\t\\t\\t\\);`,
+    "u",
+  );
+  const match = listPattern.exec(pbxproj);
+  assert.ok(match, `Missing XCConfigurationList for ${ownerKind} "${ownerName}"`);
+  return [...match[1].matchAll(/([A-F0-9]{24}) \/\* (Debug|Release) \*\//gu)].map((entry) => ({
+    id: entry[1],
+    name: entry[2],
+  }));
+}
+
+function assertSwiftLintCommand(command, label) {
+  assert.match(
+    command,
+    /\bxcrun swift format lint\b[^\n]*\s--strict\b[^\n]*\s--recursive\b[^\n]*\s--configuration \.swift-format\b/u,
+    `${label} must invoke 'xcrun swift format lint --strict --recursive --configuration .swift-format'`,
+  );
+  for (const dir of REQUIRED_SWIFT_LINT_DIRS) {
+    assert.ok(command.includes(dir), `${label} must lint Swift directory ${dir}`);
+  }
+}
+
+function assertSwiftGuardrails({
+  pbxproj,
+  ciWorkflow,
+  packageManifest,
+  swiftHelperSource,
+  imcpLauncherSource,
+  swiftFormatText,
+}) {
+  const configs = extractPbxBuildConfigs(pbxproj);
+  for (const target of IOS_LOCAL_TARGETS) {
+    const entries = extractPbxConfigListIds(pbxproj, "PBXNativeTarget", target);
+    assert.deepEqual(
+      entries.map((entry) => entry.name).sort(),
+      ["Debug", "Release"],
+      `${target} must have Debug and Release build configurations`,
+    );
+    for (const entry of entries) {
+      const config = configs.get(entry.id);
+      assert.ok(config, `Missing XCBuildConfiguration ${entry.id} for ${target} (${entry.name})`);
+      assert.match(
+        config.body,
+        /\bSWIFT_TREAT_WARNINGS_AS_ERRORS = YES;/u,
+        `${target} (${entry.name}) must set SWIFT_TREAT_WARNINGS_AS_ERRORS = YES`,
+      );
+      assert.match(
+        config.body,
+        /\bGCC_TREAT_WARNINGS_AS_ERRORS = YES;/u,
+        `${target} (${entry.name}) must set GCC_TREAT_WARNINGS_AS_ERRORS = YES`,
+      );
+    }
+  }
+
+  const projectEntries = extractPbxConfigListIds(pbxproj, "PBXProject", "AidenOnTheGo");
+  for (const entry of projectEntries) {
+    const config = configs.get(entry.id);
+    assert.ok(config, `Missing project XCBuildConfiguration ${entry.id}`);
+    assert.doesNotMatch(
+      config.body,
+      /\b(?:SWIFT|GCC)_TREAT_WARNINGS_AS_ERRORS\b/u,
+      `PBXProject (${entry.name}) must not set project-wide warning-as-error flags that affect remote SwiftPM packages`,
+    );
+  }
+
+  const parsedWorkflow = parse(ciWorkflow);
+  for (const jobName of ["ios", "ios-27"]) {
+    const job = parsedWorkflow.jobs?.[jobName];
+    assert.ok(job, `CI workflow must define jobs.${jobName}`);
+    const buildSteps = (job.steps ?? []).filter((step) =>
+      String(step.run ?? "").includes("xcodebuild build-for-testing"),
+    );
+    assert.ok(
+      buildSteps.length >= 2,
+      `jobs.${jobName} must define device and simulator xcodebuild build-for-testing steps`,
+    );
+    for (const step of buildSteps) {
+      assert.doesNotMatch(
+        String(step.run ?? ""),
+        /\bxcodebuild\s+build-for-testing\b[^\n]*\s-quiet\b/u,
+        `jobs.${jobName} step '${step.name}' must not pass -quiet to xcodebuild build-for-testing`,
+      );
+      assert.doesNotMatch(
+        String(step.run ?? ""),
+        /\bSWIFT_TREAT_WARNINGS_AS_ERRORS=/u,
+        `jobs.${jobName} step '${step.name}' must not pass global SWIFT_TREAT_WARNINGS_AS_ERRORS CLI overrides`,
+      );
+    }
+  }
+
+  const iosLintStep = (parsedWorkflow.jobs.ios.steps ?? []).find((step) =>
+    String(step.run ?? "").includes("swift format lint"),
+  );
+  assert.ok(iosLintStep, "jobs.ios must include a strict swift format lint step");
+  assertSwiftLintCommand(String(iosLintStep.run ?? ""), "jobs.ios lint step");
+
+  const appleLintStep = (parsedWorkflow.jobs.apple.steps ?? []).find(
+    (step) =>
+      String(step.run ?? "").includes("npm run lint:swift") ||
+      String(step.run ?? "").includes("swift format lint"),
+  );
+  assert.ok(appleLintStep, "jobs.apple must run strict Swift format lint");
+
+  const scripts = packageManifest.scripts ?? {};
+  for (const scriptName of ["test:native", "test:form-fill:native"]) {
+    assert.match(
+      String(scripts[scriptName] ?? ""),
+      /-Xswiftc\s+-warnings-as-errors\b/u,
+      `package.json script '${scriptName}' must pass -Xswiftc -warnings-as-errors`,
+    );
+  }
+  assertSwiftLintCommand(String(scripts["lint:swift"] ?? ""), "package.json#lint:swift");
+  assert.match(
+    String(scripts["format:swift"] ?? ""),
+    /\bxcrun swift format format\b[^\n]*\s--in-place\b[^\n]*\s--recursive\b[^\n]*\s--configuration \.swift-format\b/u,
+    "package.json#format:swift must invoke 'xcrun swift format format --in-place --recursive --configuration .swift-format'",
+  );
+
+  assert.match(
+    swiftHelperSource,
+    /"-Xswiftc"\s*,\s*"-warnings-as-errors"/u,
+    "scripts/swift-helper-build.mjs must pass -Xswiftc -warnings-as-errors",
+  );
+  assert.match(
+    imcpLauncherSource,
+    /"-warnings-as-errors"/u,
+    "scripts/build-imcp-launcher.mjs must pass -warnings-as-errors to swiftc",
+  );
+
+  const parsedSwiftFormat = JSON.parse(swiftFormatText);
+  assert.equal(parsedSwiftFormat.version, 1, ".swift-format must declare version 1");
+}
+
+test("Swift targets, macOS helpers, and CI enforce warnings-as-errors and built-in swift-format", async () => {
+  const [pbxproj, ciWorkflow, swiftHelperSource, imcpLauncherSource, swiftFormatText] =
+    await Promise.all([
+      readFile(new URL("../ios/AidenOnTheGo.xcodeproj/project.pbxproj", import.meta.url), "utf8"),
+      readFile(workflowUrl, "utf8"),
+      readFile(new URL("./swift-helper-build.mjs", import.meta.url), "utf8"),
+      readFile(new URL("./build-imcp-launcher.mjs", import.meta.url), "utf8"),
+      readFile(new URL("../.swift-format", import.meta.url), "utf8"),
+    ]);
+  const packageManifest = readPackageManifest();
+
+  const baseline = {
+    pbxproj,
+    ciWorkflow,
+    packageManifest,
+    swiftHelperSource,
+    imcpLauncherSource,
+    swiftFormatText,
+  };
+  assertSwiftGuardrails(baseline);
+
+  const swiftlintScan = spawnSync("git", ["grep", "-n", "swiftlint:", "--", "ios/", "native/"], {
+    cwd: repoRoot,
+    encoding: "utf8",
+  });
+  assert.equal(
+    swiftlintScan.status,
+    1,
+    `Orphaned swiftlint directives found:\n${swiftlintScan.stdout}`,
+  );
+
+  const replaceOnce = (source, before, after) => {
+    assert.ok(source.includes(before), `Expected mutation target ${JSON.stringify(before)}`);
+    return source.replace(before, after);
+  };
+
+  for (const [label, mutated, pattern] of [
+    [
+      "dropped SWIFT_TREAT_WARNINGS_AS_ERRORS on target",
+      {
+        ...baseline,
+        pbxproj: replaceOnce(
+          pbxproj,
+          "SWIFT_TREAT_WARNINGS_AS_ERRORS = YES;",
+          "SWIFT_TREAT_WARNINGS_AS_ERRORS = NO;",
+        ),
+      },
+      /SWIFT_TREAT_WARNINGS_AS_ERRORS = YES/u,
+    ],
+    [
+      "dropped GCC_TREAT_WARNINGS_AS_ERRORS on target",
+      {
+        ...baseline,
+        pbxproj: replaceOnce(
+          pbxproj,
+          "GCC_TREAT_WARNINGS_AS_ERRORS = YES;",
+          "GCC_TREAT_WARNINGS_AS_ERRORS = NO;",
+        ),
+      },
+      /GCC_TREAT_WARNINGS_AS_ERRORS = YES/u,
+    ],
+    [
+      "leaked SWIFT_TREAT_WARNINGS_AS_ERRORS to project-level config",
+      {
+        ...baseline,
+        pbxproj: replaceOnce(
+          pbxproj,
+          "SWIFT_STRICT_CONCURRENCY = targeted;",
+          "SWIFT_STRICT_CONCURRENCY = targeted;\n\t\t\t\tSWIFT_TREAT_WARNINGS_AS_ERRORS = YES;",
+        ),
+      },
+      /must not set project-wide warning-as-error flags/u,
+    ],
+    [
+      "re-added -quiet to xcodebuild build-for-testing",
+      {
+        ...baseline,
+        ciWorkflow: replaceOnce(
+          ciWorkflow,
+          "xcodebuild build-for-testing \\",
+          "xcodebuild build-for-testing -quiet \\",
+        ),
+      },
+      /must not pass -quiet to xcodebuild build-for-testing/u,
+    ],
+    [
+      "added global SWIFT_TREAT_WARNINGS_AS_ERRORS CLI override",
+      {
+        ...baseline,
+        ciWorkflow: replaceOnce(
+          ciWorkflow,
+          "CODE_SIGNING_ALLOWED=NO",
+          "CODE_SIGNING_ALLOWED=NO SWIFT_TREAT_WARNINGS_AS_ERRORS=YES",
+        ),
+      },
+      /must not pass global SWIFT_TREAT_WARNINGS_AS_ERRORS CLI overrides/u,
+    ],
+    [
+      "removed strict swift format lint from jobs.ios",
+      {
+        ...baseline,
+        ciWorkflow: replaceOnce(
+          ciWorkflow,
+          "xcrun swift format lint --strict --recursive",
+          "xcrun swift format lint --recursive",
+        ),
+      },
+      /must invoke 'xcrun swift format lint --strict --recursive/u,
+    ],
+    [
+      "removed lint:swift from jobs.apple",
+      {
+        ...baseline,
+        ciWorkflow: replaceOnce(ciWorkflow, "run: npm run lint:swift", "run: echo skipped"),
+      },
+      /jobs\.apple must run strict Swift format lint/u,
+    ],
+    [
+      "dropped -warnings-as-errors from test:native",
+      {
+        ...baseline,
+        packageManifest: {
+          ...packageManifest,
+          scripts: {
+            ...packageManifest.scripts,
+            "test:native": replaceOnce(
+              packageManifest.scripts["test:native"],
+              "-Xswiftc -warnings-as-errors ",
+              "",
+            ),
+          },
+        },
+      },
+      /test:native' must pass -Xswiftc -warnings-as-errors/u,
+    ],
+    [
+      "dropped -warnings-as-errors from test:form-fill:native",
+      {
+        ...baseline,
+        packageManifest: {
+          ...packageManifest,
+          scripts: {
+            ...packageManifest.scripts,
+            "test:form-fill:native": replaceOnce(
+              packageManifest.scripts["test:form-fill:native"],
+              "-Xswiftc -warnings-as-errors ",
+              "",
+            ),
+          },
+        },
+      },
+      /test:form-fill:native' must pass -Xswiftc -warnings-as-errors/u,
+    ],
+    [
+      "dropped --strict from lint:swift",
+      {
+        ...baseline,
+        packageManifest: {
+          ...packageManifest,
+          scripts: {
+            ...packageManifest.scripts,
+            "lint:swift": replaceOnce(packageManifest.scripts["lint:swift"], "--strict ", ""),
+          },
+        },
+      },
+      /package\.json#lint:swift must invoke 'xcrun swift format lint --strict/u,
+    ],
+    [
+      "dropped -warnings-as-errors from swift-helper-build.mjs",
+      {
+        ...baseline,
+        swiftHelperSource: replaceOnce(
+          swiftHelperSource,
+          '"-Xswiftc",\n    "-warnings-as-errors",',
+          "",
+        ),
+      },
+      /swift-helper-build\.mjs must pass -Xswiftc -warnings-as-errors/u,
+    ],
+    [
+      "dropped -warnings-as-errors from build-imcp-launcher.mjs",
+      {
+        ...baseline,
+        imcpLauncherSource: replaceOnce(imcpLauncherSource, '"-warnings-as-errors",', ""),
+      },
+      /build-imcp-launcher\.mjs must pass -warnings-as-errors/u,
+    ],
+  ]) {
+    assert.throws(() => assertSwiftGuardrails(mutated), pattern, label);
+  }
+});
+
 test("Fedora installs the baseline-verified RPM instead of rebuilding native modules", async () => {
   const workflow = await readFile(workflowUrl, "utf8");
   const linuxJob = workflow.match(/^ {2}linux:\n[\s\S]*?(?=^ {2}\S|(?![\s\S]))/mu)?.[0];
