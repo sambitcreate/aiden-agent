@@ -23,6 +23,14 @@ import { isTimerOverrun } from "../awake-timer.js";
 
 export const BOT_RUN_STALL_MS = 10 * 60_000;
 export const BOT_RUN_WATCHDOG_INTERVAL_MS = 60_000;
+/**
+ * A gap longer than two check intervals between passes means the computer
+ * slept, so every running run gets a fresh window even without a system resume
+ * event. This is deliberately wider than the shared awake-timer 2 s jitter
+ * threshold: a single late 60 s tick under CPU load must not be mistaken for
+ * suspend and reset every run's stall clock.
+ */
+export const BOT_RUN_WATCHDOG_SLEEP_GAP_MS = 2 * BOT_RUN_WATCHDOG_INTERVAL_MS;
 
 /** What the watchdog's stop attempt did to the stalled run. */
 export type BotStallStopResult = "stopped" | "skipped" | "mixed_inputs";
@@ -85,7 +93,11 @@ export function createBotRunWatchdog(dependencies: BotRunWatchdogDependencies): 
     // just woke, whether or not the system reported the resume.
     if (
       lastCheckAt !== undefined &&
-      isTimerOverrun(now - lastCheckAt, BOT_RUN_WATCHDOG_INTERVAL_MS, BOT_RUN_WATCHDOG_INTERVAL_MS)
+      isTimerOverrun(
+        now - lastCheckAt,
+        BOT_RUN_WATCHDOG_INTERVAL_MS,
+        BOT_RUN_WATCHDOG_SLEEP_GAP_MS - BOT_RUN_WATCHDOG_INTERVAL_MS,
+      )
     ) {
       resume();
     }

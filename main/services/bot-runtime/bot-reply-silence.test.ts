@@ -97,6 +97,43 @@ test("a reply that goes quiet after its words ends as finished, keeps its text, 
   assert.equal(h.seen.length, 3);
 });
 
+test("a custom setTimer takes precedence over timerOptions", async () => {
+  const source = createAssistantMessageEventStream();
+  let customTimerCalls = 0;
+  let timerOptionsCalls = 0;
+  const output = withBotReplySilenceLimit(undefined, () => source, {
+    setTimer: (_fn, ms) => {
+      customTimerCalls += 1;
+      assert.equal(ms, BOT_REPLY_SILENCE_MS);
+      return { cancel: () => undefined };
+    },
+    timerOptions: {
+      setTimeout: () => {
+        timerOptionsCalls += 1;
+        return { cancel: () => undefined };
+      },
+    },
+  });
+  const reading = (async () => {
+    for await (const _event of output) {
+      // drain
+    }
+  })();
+  source.push({
+    type: "text_delta",
+    contentIndex: 0,
+    delta: "Here's where things stand.",
+    partial: words,
+  });
+  await flush();
+  assert.equal(customTimerCalls, 1);
+  assert.equal(timerOptionsCalls, 0, "timerOptions is ignored when setTimer is supplied");
+  const done = message(words.content, "stop");
+  source.push({ type: "done", reason: "stop", message: done });
+  source.end();
+  await reading;
+});
+
 test("a reply that finishes on its own passes through untouched and leaves no timer", async () => {
   const h = setup();
   await h.send({ type: "text_delta", contentIndex: 0, delta: "Done.", partial: words });
@@ -129,6 +166,7 @@ test("a tool call being written is never cut off, however quiet", async () => {
 test("a 5-minute clock jump during a 2-minute silence window does not emit stop on wake, while 2 awake minutes still end the reply", async () => {
   const source = createAssistantMessageEventStream();
   let now = 1_000;
+  let monotonic = 1_000;
   const scheduled: { fn: () => void; ms: number; cancelled: boolean }[] = [];
   const silenced: AssistantMessage[] = [];
   let sourceSignal!: AbortSignal;
@@ -141,6 +179,7 @@ test("a 5-minute clock jump during a 2-minute silence window does not emit stop 
     {
       timerOptions: {
         now: () => now,
+        monotonicNow: () => monotonic,
         setTimeout: (fn, ms) => {
           const entry = { fn, ms, cancelled: false };
           scheduled.push(entry);
@@ -159,11 +198,13 @@ test("a 5-minute clock jump during a 2-minute silence window does not emit stop 
     for await (const event of output) seen.push(event);
   })();
   const live = () => scheduled.filter((entry) => !entry.cancelled);
-  const fireNext = (wallElapsedMs?: number) => {
+  const fireNext = (wallElapsedMs?: number, monotonicElapsedMs?: number) => {
     const entry = live()[0];
     assert.ok(entry, "expected an active silence timer slice");
     entry.cancelled = true;
-    now += wallElapsedMs ?? entry.ms;
+    const wallAdvance = wallElapsedMs ?? entry.ms;
+    now += wallAdvance;
+    monotonic += monotonicElapsedMs ?? wallAdvance;
     entry.fn();
   };
 
@@ -176,8 +217,9 @@ test("a 5-minute clock jump during a 2-minute silence window does not emit stop 
   await flush();
   assert.equal(live().length, 1);
 
-  // Laptop sleeps for 5 minutes during the 2-minute silence window.
-  fireNext(5 * 60_000);
+  // Laptop sleeps for 5 minutes during the 2-minute silence window: wall clock
+  // jumps, monotonic clock pauses.
+  fireNext(5 * 60_000, 0);
   await flush();
   assert.equal(silenced.length, 0, "sleep jump must not silence the reply on wake");
   assert.equal(sourceSignal.aborted, false);
@@ -200,4 +242,58 @@ test("a 5-minute clock jump during a 2-minute silence window does not emit stop 
   assert.equal(result.stopReason, "stop");
   assert.equal(sourceSignal.aborted, true);
   assert.equal(silenced.length, 1);
+});
+
+test("a 2-minute reply-silence budget still counts when every timer slice fires 5s late", async () => {
+  const source = createAssistantMessageEventStream();
+  let now = 1_000;
+  let monotonic = 1_000;
+  const scheduled: { fn: () => void; ms: number; cancelled: boolean }[] = [];
+  const silenced: AssistantMessage[] = [];
+  const output = withBotReplySilenceLimit(undefined, () => source, {
+    timerOptions: {
+      now: () => now,
+      monotonicNow: () => monotonic,
+      setTimeout: (fn, ms) => {
+        const entry = { fn, ms, cancelled: false };
+        scheduled.push(entry);
+        return {
+          cancel() {
+            entry.cancelled = true;
+          },
+        };
+      },
+    },
+    onSilenced: (m) => silenced.push(m),
+  });
+  const reading = (async () => {
+    for await (const _event of output) {
+      // drain
+    }
+  })();
+  const live = () => scheduled.filter((entry) => !entry.cancelled);
+
+  source.push({
+    type: "text_delta",
+    contentIndex: 0,
+    delta: "Here's where things stand.",
+    partial: words,
+  });
+  await flush();
+
+  let slices = 0;
+  while (silenced.length === 0 && slices < 20) {
+    const entry = live()[0];
+    assert.ok(entry, "expected an active silence timer slice");
+    entry.cancelled = true;
+    const lateElapsed = entry.ms + 5_000;
+    now += lateElapsed;
+    monotonic += lateElapsed;
+    entry.fn();
+    await flush();
+    slices += 1;
+  }
+  await reading;
+  assert.equal(silenced.length, 1, "sustained lateness must still end the silent reply");
+  assert.equal(slices, 6, "120s / 20s late-awake slices ends on the sixth slice");
 });

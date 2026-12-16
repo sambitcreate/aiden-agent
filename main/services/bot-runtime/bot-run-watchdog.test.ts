@@ -265,6 +265,18 @@ test("a long gap between checks counts as sleep even when the system reports no 
   assert.deepEqual(routine.stopped, ["bot-1"]);
 });
 
+test("a late check within the two-interval sleep gap is not mistaken for a wake", async () => {
+  const h = setup("routine");
+  // Checks drift 119s apart (within the documented >120s sleep gap, but well
+  // past the shared 2s awake-timer jitter threshold). None may reset the
+  // stall window, so the run is still stopped at 10 minutes without progress.
+  for (const at of [60_000, 179_000, 298_000, 417_000, 536_000, BOT_RUN_STALL_MS]) {
+    h.at(at);
+    await h.watchdog.check();
+  }
+  assert.deepEqual(h.stopped, ["bot-1"]);
+});
+
 test("watchdog arms setInterval only while runs are active and resets sleep tracking on disarm", async () => {
   let active: string[] = [];
   let now = 0;

@@ -24,8 +24,13 @@ export const BOT_REPLY_SILENCE_MS = 2 * 60_000;
 
 export interface BotReplySilenceOptions {
   silenceMs?: number;
+  /** Custom timer factory for tests or callers that supply their own timing. Takes precedence over `timerOptions`. */
   setTimer?(fn: () => void, ms: number): { cancel(): void };
-  /** Optional clock/timer overrides for the default awake-time timer (for testing). */
+  /**
+   * Optional clock/timer overrides for the default awake-time timer (for
+   * testing). Applies only when `setTimer` is omitted; `setTimer` wins when
+   * both are provided.
+   */
   timerOptions?: AwakeTimeoutOptions;
   /** The reply was ended here; for the log. */
   onSilenced?(message: AssistantMessage): void;

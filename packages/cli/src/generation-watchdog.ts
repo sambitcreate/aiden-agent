@@ -11,8 +11,18 @@ export const MAX_DURATION_MS = 6 * 60 * 60 * 1000;
 export interface GenerationWatchdogOptions {
   inactivityMs?: number;
   maxDurationMs?: number;
-  /** Optional clock/timer overrides for the awake-time timers (for testing). */
+  /**
+   * Optional clock/timer overrides for testing. `now`, `monotonicNow` and
+   * `overrunThresholdMs` apply to the awake-time inactivity timer;
+   * `setTimeout` also drives the absolute wall-clock deadline when supplied.
+   */
   timerOptions?: AwakeTimeoutOptions;
+}
+
+function defaultDeadlineTimer(fn: () => void, ms: number): AwakeTimerHandle {
+  const timer = setTimeout(fn, ms);
+  timer.unref?.();
+  return { cancel: () => clearTimeout(timer) };
 }
 
 export function createGenerationWatchdog(
@@ -21,6 +31,7 @@ export function createGenerationWatchdog(
 ) {
   const inactivityMs = options.inactivityMs ?? INACTIVITY_MS;
   const maxDurationMs = options.maxDurationMs ?? MAX_DURATION_MS;
+  const deadlineTimer = options.timerOptions?.setTimeout ?? defaultDeadlineTimer;
   let disposed = false;
   let idle: AwakeTimerHandle | undefined;
   let deadline: AwakeTimerHandle | undefined;
@@ -45,7 +56,10 @@ export function createGenerationWatchdog(
     if (!disposed && holds === 0) armIdle();
   };
   startIdle();
-  deadline = setAwakeTimeout(() => expire("deadline"), maxDurationMs, options.timerOptions);
+  // The six-hour lifetime remains an independent absolute wall-clock backstop,
+  // not an awake-time timer, so a stalled or suspended daemon still has a
+  // hard ceiling even if the awake-time inactivity timer cannot fire.
+  deadline = deadlineTimer(() => expire("deadline"), maxDurationMs);
   return {
     activity(event: { type: string }) {
       if (
