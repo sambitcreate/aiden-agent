@@ -251,8 +251,10 @@ test("the State field keeps its label association when Waiting adds a second con
   assert.equal(document.querySelector(`label[for="${notes.id}"]`), null);
   const state = screen.getByRole("combobox", { name: "State" });
   const stateField = screen.getByRole("group", { name: "State" });
-  const initialLabelledBy = state.getAttribute("aria-labelledby");
-  assert.ok(initialLabelledBy);
+  const stateId = state.id;
+  assert.ok(stateId);
+  assert.equal(document.querySelector(`label[for="${stateId}"]`)?.textContent, "State");
+  assert.equal(state.getAttribute("aria-labelledby"), null);
   assert.equal(document.querySelectorAll("label label").length, 0);
   assert.equal(stateField.querySelector("label")?.parentElement?.tagName, "DIV");
   assert.equal(state.closest("label"), null);
@@ -262,7 +264,9 @@ test("the State field keeps its label association when Waiting adds a second con
   const waitingReason = screen.getByLabelText("Waiting reason") as HTMLInputElement;
   assert.ok(waitingReason);
   const stateAfter = screen.getByRole("combobox", { name: "State" });
-  assert.equal(stateAfter.getAttribute("aria-labelledby"), initialLabelledBy);
+  assert.equal(stateAfter.id, stateId);
+  assert.equal(document.querySelector(`label[for="${stateId}"]`)?.textContent, "State");
+  assert.equal(stateAfter.getAttribute("aria-labelledby"), null);
   assert.equal(document.querySelectorAll("label label").length, 0);
 });
 

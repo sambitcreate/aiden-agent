@@ -146,12 +146,14 @@ export function useFieldControl(props: {
 
   const isSingleControl = field.singleControlKey === controlKey;
   const namedByNativeLabel = field.nativeLabelControlKey === controlKey;
+  // An explicit id lets a caller wire its own <Label htmlFor> inside a compound Field.
+  const hasExplicitId = props.id !== undefined;
 
   return {
     id: props.id ?? (isSingleControl ? field.controlId : undefined),
     "aria-labelledby":
       props["aria-labelledby"] ??
-      (!hasExplicitLabel && !namedByNativeLabel ? field.labelId : undefined),
+      (!hasExplicitLabel && !namedByNativeLabel && !hasExplicitId ? field.labelId : undefined),
     // Single-control rows describe the control; group rows describe the group once.
     "aria-describedby": mergeDescribedBy(
       props["aria-describedby"],
