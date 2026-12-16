@@ -195,6 +195,9 @@ function WatchManager({
         setError(userFacingErrorMessage(cause, "Couldn’t load watches. Try again."));
     }
   }, [api, bot.id]);
+  const invalidateRead = React.useCallback(() => {
+    readGeneration.current += 1;
+  }, []);
   React.useEffect(() => {
     mounted.current = true;
     void reload();
@@ -212,11 +215,11 @@ function WatchManager({
     window.addEventListener("storage", storageChanged);
     return () => {
       mounted.current = false;
-      readGeneration.current++;
+      invalidateRead();
       unsubscribe();
       window.removeEventListener("storage", storageChanged);
     };
-  }, [api, bot.id, reload]);
+  }, [api, bot.id, invalidateRead, reload]);
 
   const perform = async (operation: Pending) => {
     if (locked.current) return;

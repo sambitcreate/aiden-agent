@@ -351,6 +351,7 @@
     "electron-builder": "^26.15.3",
     "esbuild": "^0.28.2",
     "eslint": "^9.39.2",
+    "eslint-plugin-react-hooks": "^7.1.1",
     "globals": "^17.3.0",
     "happy-dom": "21.0.4",
     "oxfmt": "^0.26.0",

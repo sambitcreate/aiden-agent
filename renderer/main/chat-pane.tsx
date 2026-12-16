@@ -1057,14 +1057,15 @@ export function ChatPane({ chatId }: { chatId: string }) {
     }
   }, [activeId, chat.data, effectiveWorkspaceId, selectWorkspace]);
 
+  const { closeAll: closeAllEnvironmentPanels } = environmentPanel;
+  const { open: terminalOpen, toggle: toggleTerminal } = terminal;
   React.useEffect(() => {
     if (!chat.data || effectiveWorkspace) return;
-    if (terminal.open) terminal.toggle();
-    environmentPanel.closeAll();
-  }, [chat.data, effectiveWorkspace, environmentPanel.closeAll, terminal.open, terminal.toggle]);
+    if (terminalOpen) toggleTerminal();
+    closeAllEnvironmentPanels();
+  }, [chat.data, closeAllEnvironmentPanels, effectiveWorkspace, terminalOpen, toggleTerminal]);
 
-  const liveTurnStoreRef = React.useRef<LiveTurnStore | null>(null);
-  const liveTurnStore = (liveTurnStoreRef.current ??= new LiveTurnStore());
+  const [liveTurnStore] = React.useState(() => new LiveTurnStore());
   const {
     hasStreamingText,
     hasUnpersistedResponse,
@@ -1117,8 +1118,7 @@ export function ChatPane({ chatId }: { chatId: string }) {
   const goalRoundTokenRef = React.useRef<string | null>(null);
   const mountedRef = React.useRef(true);
   const chatIdRef = React.useRef(chatId);
-  const todoSnapshotReadFenceRef = React.useRef<TodoSnapshotReadFence | null>(null);
-  const todoSnapshotReadFence = (todoSnapshotReadFenceRef.current ??= new TodoSnapshotReadFence());
+  const [todoSnapshotReadFence] = React.useState(() => new TodoSnapshotReadFence());
   const btwViewRef = React.useRef<BtwLiveView | null>(null);
   const composerRef = React.useRef<HTMLTextAreaElement | null>(null);
   useCommandHandler("composer.focus", () => composerRef.current?.focus());
@@ -1197,8 +1197,9 @@ export function ChatPane({ chatId }: { chatId: string }) {
     [],
   );
 
+  const isDraft = Boolean(draft);
   React.useEffect(() => {
-    if (draft) return;
+    if (isDraft) return;
     let active = true;
     const refresh = async (pushed: boolean) => {
       const requestId = ++remoteApprovalRefreshRef.current;
@@ -1235,7 +1236,7 @@ export function ChatPane({ chatId }: { chatId: string }) {
       remoteApprovalRefreshRef.current += 1;
       unsubscribe();
     };
-  }, [chatId, Boolean(draft)]);
+  }, [chatId, isDraft]);
 
   // Detach only the generation owned by the departing chat. The main process
   // keeps that operation alive and reconciles its durable terminal state.
@@ -1282,10 +1283,10 @@ export function ChatPane({ chatId }: { chatId: string }) {
     setTodoSnapshot(null);
     decidingApprovalRef.current = null;
     setDecidingApprovalId(null);
-  }, [chatId, liveTurnStore]);
+  }, [chatId, liveTurnStore, todoSnapshotReadFence]);
 
   React.useEffect(() => {
-    if (draft) return;
+    if (isDraft) return;
     let current = true;
     const ticket = todoSnapshotReadFence.beginInitialRead(chatId);
     void chatsApi.todoSnapshot(chatId).then(
@@ -1306,7 +1307,7 @@ export function ChatPane({ chatId }: { chatId: string }) {
     return () => {
       current = false;
     };
-  }, [chatId, Boolean(draft)]);
+  }, [chatId, isDraft, todoSnapshotReadFence]);
 
   const messages = React.useMemo(() => chat.data?.messages ?? [], [chat.data?.messages]);
   const visibleDetachedStreamId = visibleDetachedProjection?.streamId;
@@ -1766,7 +1767,15 @@ export function ChatPane({ chatId }: { chatId: string }) {
         toast.info("Aiden could not open the new chat.");
       }
     },
-    [chat.data?.workspaceId, copyChat, forkDisabledReason, messages, navigate, selectWorkspace],
+    [
+      chat.data?.workspaceId,
+      chatId,
+      copyChat,
+      forkDisabledReason,
+      messages,
+      navigate,
+      selectWorkspace,
+    ],
   );
 
   const forkFromTranscript = React.useCallback(
@@ -1868,17 +1877,26 @@ export function ChatPane({ chatId }: { chatId: string }) {
     [providers.data],
   );
 
+  const {
+    releaseSubagents: releaseEnvironmentSubagents,
+    setContextDetails: setEnvironmentContextDetails,
+    setActiveChat: setEnvironmentActiveChat,
+    subagentsEnabled: environmentSubagentsEnabled,
+    syncSubagents: syncEnvironmentSubagents,
+    setAgentBusy: setEnvironmentAgentBusy,
+  } = environmentPanel;
+
   React.useLayoutEffect(() => {
     if (!effectiveWorkspaceId) return;
-    return () => environmentPanel.releaseSubagents(chatId, effectiveWorkspaceId);
-  }, [chatId, effectiveWorkspaceId, environmentPanel.releaseSubagents]);
+    return () => releaseEnvironmentSubagents(chatId, effectiveWorkspaceId);
+  }, [chatId, effectiveWorkspaceId, releaseEnvironmentSubagents]);
 
   // A boolean, so a timeline update re-publishes the panel's details only when it flips.
   const timelineCompacting =
     liveTimelineCompacting ||
     isGenerationTimelineCompacting(visibleDetachedProjection?.timeline ?? null);
   React.useEffect(() => {
-    environmentPanel.setContextDetails(
+    setEnvironmentContextDetails(
       !draft && chat.data
         ? {
             chat: chat.data,
@@ -1894,7 +1912,7 @@ export function ChatPane({ chatId }: { chatId: string }) {
           }
         : null,
     );
-    return () => environmentPanel.setContextDetails(null);
+    return () => setEnvironmentContextDetails(null);
   }, [
     chat.data,
     draft,
@@ -1906,48 +1924,41 @@ export function ChatPane({ chatId }: { chatId: string }) {
     contextPressure,
     contextCompactPending,
     timelineCompacting,
-    environmentPanel.setContextDetails,
+    setEnvironmentContextDetails,
   ]);
 
   // The PR rail/push dialog read the presented chat even without subagents.
   React.useLayoutEffect(() => {
-    environmentPanel.setActiveChat(chatId, effectiveWorkspaceId ?? null);
-    return () => environmentPanel.setActiveChat(null, null);
-  }, [chatId, effectiveWorkspaceId, environmentPanel.setActiveChat]);
+    setEnvironmentActiveChat(chatId, effectiveWorkspaceId ?? null);
+    return () => setEnvironmentActiveChat(null, null);
+  }, [chatId, effectiveWorkspaceId, setEnvironmentActiveChat]);
 
   React.useLayoutEffect(() => {
-    if (!environmentPanel.subagentsEnabled || !effectiveWorkspaceId) return;
+    if (!environmentSubagentsEnabled || !effectiveWorkspaceId) return;
     const sync = () => {
       const merged = mergeSubagentSnapshots(
         liveTurnStore.getSubagentsSnapshot().liveSubagents,
         visibleDetachedProjection?.subagents ?? [],
         { chatId, workspaceId: effectiveWorkspaceId },
       );
-      environmentPanel.syncSubagents(chatId, effectiveWorkspaceId, subagentReferences, merged);
+      syncEnvironmentSubagents(chatId, effectiveWorkspaceId, subagentReferences, merged);
     };
     sync();
     return liveTurnStore.subscribeSubagents(sync);
   }, [
     chatId,
     effectiveWorkspaceId,
-    environmentPanel.subagentsEnabled,
-    environmentPanel.syncSubagents,
+    environmentSubagentsEnabled,
+    syncEnvironmentSubagents,
     liveTurnStore,
     subagentReferences,
     visibleDetachedProjection?.subagents,
   ]);
 
   React.useLayoutEffect(() => {
-    environmentPanel.setAgentBusy(
-      isGenerating || isStartingGeneration || detachedGenerationDraining,
-    );
-    return () => environmentPanel.setAgentBusy(false);
-  }, [
-    detachedGenerationDraining,
-    environmentPanel.setAgentBusy,
-    isGenerating,
-    isStartingGeneration,
-  ]);
+    setEnvironmentAgentBusy(isGenerating || isStartingGeneration || detachedGenerationDraining);
+    return () => setEnvironmentAgentBusy(false);
+  }, [detachedGenerationDraining, setEnvironmentAgentBusy, isGenerating, isStartingGeneration]);
 
   const waitForStreamHandoff = React.useCallback(async (hasContent: boolean) => {
     const reduceMotion = document.documentElement.dataset.reduceMotion === "true";
@@ -2400,7 +2411,14 @@ export function ChatPane({ chatId }: { chatId: string }) {
         },
       };
     },
-    [chatId, environmentPanel.subagentsEnabled, liveTurnStore, qc, waitForStreamHandoff],
+    [
+      chatId,
+      environmentPanel.subagentsEnabled,
+      liveTurnStore,
+      qc,
+      todoSnapshotReadFence,
+      waitForStreamHandoff,
+    ],
   );
 
   const runGeneration = React.useCallback(
@@ -3244,10 +3262,11 @@ export function ChatPane({ chatId }: { chatId: string }) {
     setDecidingApprovalId(null);
   }, [clearStreamBuffers, liveTurnStore, resetLiveTurnCore]);
 
+  const { setCancelAgentHandler: setEnvironmentCancelAgentHandler } = environmentPanel;
   React.useEffect(() => {
-    environmentPanel.setCancelAgentHandler(cancelAgentForContextChange);
-    return () => environmentPanel.setCancelAgentHandler(null);
-  }, [cancelAgentForContextChange, environmentPanel.setCancelAgentHandler]);
+    setEnvironmentCancelAgentHandler(cancelAgentForContextChange);
+    return () => setEnvironmentCancelAgentHandler(null);
+  }, [cancelAgentForContextChange, setEnvironmentCancelAgentHandler]);
 
   const decideApproval = React.useCallback(
     async (
@@ -3462,18 +3481,24 @@ export function ChatPane({ chatId }: { chatId: string }) {
     if (effectiveWorkspace?.folderPath) void workspacesApi.openFolder(effectiveWorkspace.id);
   }, [effectiveWorkspace?.folderPath, effectiveWorkspace?.id]);
 
+  const {
+    agentBusy: envAgentBusy,
+    cancelAgent: envCancelAgent,
+    editorState: envEditorState,
+    gitOperationBusy: envGitOperationBusy,
+  } = environmentGuards;
   const changeApprovals = React.useCallback(
     async (patch: ComposerApprovalsPatch) => {
       if (!effectiveWorkspace) return;
       if (getChatDraft(chatId)?.sending)
         throw new Error("Wait for the first message to finish saving.");
-      if (environmentGuards.gitOperationBusy)
+      if (envGitOperationBusy)
         throw new Error("Wait for the current Git operation to finish before changing approvals.");
-      if (environmentGuards.editorState.saving)
+      if (envEditorState.saving)
         throw new Error("Wait for the open file to finish saving before changing approvals.");
-      if (environmentGuards.editorState.dirty)
+      if (envEditorState.dirty)
         throw new Error("Save or discard the open file's edits before changing approvals.");
-      if (environmentGuards.agentBusy) environmentGuards.cancelAgent?.();
+      if (envAgentBusy) envCancelAgent?.();
       let targetId = effectiveWorkspace.id;
       // A No workspace draft shares its folder with an existing chat until it
       // is sent. Give it its own folder now so that chat keeps its access.
@@ -3499,11 +3524,11 @@ export function ChatPane({ chatId }: { chatId: string }) {
     [
       chatId,
       effectiveWorkspace,
-      environmentGuards.agentBusy,
-      environmentGuards.cancelAgent,
-      environmentGuards.editorState.dirty,
-      environmentGuards.editorState.saving,
-      environmentGuards.gitOperationBusy,
+      envAgentBusy,
+      envCancelAgent,
+      envEditorState.dirty,
+      envEditorState.saving,
+      envGitOperationBusy,
       qc,
       selectWorkspace,
     ],
@@ -4053,12 +4078,13 @@ export function ChatPane({ chatId }: { chatId: string }) {
     ],
   );
 
+  const { setCreateWorktreeHandler: setEnvironmentCreateWorktreeHandler } = environmentPanel;
   // A draft chooses New worktree in the branch menu; the worktree is created
   // on first send, never from the Environment overview.
   React.useEffect(() => {
-    environmentPanel.setCreateWorktreeHandler(isNewChat ? null : createGitWorktree);
-    return () => environmentPanel.setCreateWorktreeHandler(null);
-  }, [createGitWorktree, environmentPanel.setCreateWorktreeHandler, isNewChat]);
+    setEnvironmentCreateWorktreeHandler(isNewChat ? null : createGitWorktree);
+    return () => setEnvironmentCreateWorktreeHandler(null);
+  }, [createGitWorktree, isNewChat, setEnvironmentCreateWorktreeHandler]);
 
   // Work in, for a draft in a Git repo: this checkout, a new worktree created
   // on first send, or one of the repository's managed worktrees.
@@ -4268,11 +4294,11 @@ export function ChatPane({ chatId }: { chatId: string }) {
     [pendingApprovalId],
   );
   React.useEffect(() => {
-    if (!pending) {
+    if (!pendingApprovalId) {
       pendingApprovalFocusIdRef.current = null;
       return;
     }
-    const approvalId = pending.approvalId;
+    const approvalId = pendingApprovalId;
     const previousFocus =
       document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const takeFocus = approvalShouldTakeFocus({
@@ -4302,7 +4328,7 @@ export function ChatPane({ chatId }: { chatId: string }) {
         requestAnimationFrame(() => returnFocus([previousFocus]));
       }
     };
-  }, [pending?.approvalId]);
+  }, [pendingApprovalId]);
 
   React.useLayoutEffect(() => {
     if (pending) return;
@@ -4672,9 +4698,10 @@ export function ChatPane({ chatId }: { chatId: string }) {
       }),
     [navigate],
   );
+  const { openReview: openEnvironmentReview } = environmentPanel;
   const handleOpenReview = React.useCallback(
-    () => environmentPanel.openReview("changes"),
-    [environmentPanel.openReview],
+    () => openEnvironmentReview("changes"),
+    [openEnvironmentReview],
   );
   const handleCloneChat = React.useCallback(() => copyChat(), [copyChat]);
   const handleCancelCompact = React.useCallback(() => chatsApi.cancelCompact(chatId), [chatId]);

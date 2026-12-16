@@ -43,7 +43,10 @@ export function ViewerStage({
     setActual(false);
     setPan({ x: 0, y: 0 });
   }
-  const natural: Size = { width: item.width, height: item.height };
+  const natural: Size = React.useMemo(
+    () => ({ width: item.width, height: item.height }),
+    [item.width, item.height],
+  );
   const zoomable = canZoom(natural, box);
   const scale = actual ? 1 : fitScale(natural, box);
 
@@ -60,7 +63,7 @@ export function ViewerStage({
   // A resize can shrink the overhang; keep the pan inside it.
   React.useEffect(() => {
     if (actual) setPan((current) => clampPan(current, natural, box));
-  }, [actual, box.width, box.height, item.width, item.height]);
+  }, [actual, box, natural]);
 
   const toggleAt = React.useCallback(
     (point: Point) => {
@@ -72,7 +75,7 @@ export function ViewerStage({
         setPan(zoomAnchorPan(point, natural, box));
       }
     },
-    [actual, zoomable, box.width, box.height, item.width, item.height],
+    [actual, zoomable, box, natural],
   );
 
   React.useEffect(() => {

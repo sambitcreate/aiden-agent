@@ -70,7 +70,7 @@ export function primeInlineVisualPreview(
 
 export function cachedPreview(
   chatId: string,
-  artifact: ChatHtmlArtifactV1,
+  artifact: Pick<ChatHtmlArtifactV1, "id" | "mediaId">,
 ): CachedPreview | undefined {
   const key = cacheKey(chatId, artifact.mediaId);
   const cached = previewCache.get(key);

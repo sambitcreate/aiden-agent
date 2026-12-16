@@ -38,9 +38,12 @@ export function AskUserQuestionComposer({
   const answer = answers.get(activeIndex);
   const customDraft = customDrafts.get(activeIndex) ?? "";
 
+  const questionsRef = React.useRef(prompt.questions);
+  questionsRef.current = prompt.questions;
+
   React.useEffect(() => {
     setActiveIndex(0);
-    setAnswers(recommendedAskUserAnswers(prompt.questions));
+    setAnswers(recommendedAskUserAnswers(questionsRef.current));
     setCustomDrafts(new Map());
     setCustomOpen(false);
   }, [prompt.promptId]);

@@ -304,7 +304,7 @@ export function FloatingChatApp() {
       setStage("starter");
       void quickChatApi.setMode("starter").catch(() => undefined);
     },
-    [clearStreamingState, dismissStarterPopovers],
+    [clearStreamingState, dismissStarterPopovers, setSending],
   );
 
   // Listen for main-process `quickChat:opened`, `quickChat:hidden`, and `quickChat:handoff-complete`.

@@ -101,6 +101,7 @@ export function DeviceDuoViewport({
       trackpad?.cancel();
       viewerRef.current?.cancelInput();
     };
+    let attachedClient = client.current;
     onInputCancel(blur);
     window.addEventListener("blur", blur);
     void Promise.all([loadDuoViewer(), loadModelAssets()])
@@ -157,7 +158,8 @@ export function DeviceDuoViewport({
           cover: panelSink(1),
           inner: panelSink(3),
         };
-        client.current?.setDuoPanels(panelsRef.current);
+        attachedClient = client.current;
+        attachedClient?.setDuoPanels(panelsRef.current);
         const interaction = createPhoneInteraction({
           screenPoint: (point, captured) => viewer.screenPoint(point.x, point.y, captured),
           touch: (phase, point) => client.current?.sendRawTouch(phase, point.x, point.y),
@@ -208,7 +210,7 @@ export function DeviceDuoViewport({
       onCaptureReady?.(null);
       onFrameListener(null);
       panelsRef.current = null;
-      client.current?.setDuoPanels(null);
+      attachedClient?.setDuoPanels(null);
       observer.disconnect();
       window.removeEventListener("blur", blur);
       viewerRef.current?.dispose();

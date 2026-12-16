@@ -1246,7 +1246,10 @@ function HighlightedCode({ code, language }: { code: string; language: string })
   React.useEffect(() => {
     void loadHighlightLanguage(language);
   }, [language]);
-  const html = React.useMemo(() => highlightCode(code, language), [code, language, grammars]);
+  const html = React.useMemo(() => {
+    void grammars;
+    return highlightCode(code, language);
+  }, [code, language, grammars]);
   return (
     <pre
       aria-label="Code"

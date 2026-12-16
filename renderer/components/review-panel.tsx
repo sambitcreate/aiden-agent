@@ -442,9 +442,10 @@ function WorkingChangesPanel({
   );
   const files = review.data?.files ?? [];
   const reviewSnapshotKey = review.data?.commit.snapshot ?? `review:${review.dataUpdatedAt}`;
+  const { refetch } = review;
   const refresh = React.useCallback(() => {
-    void review.refetch();
-  }, [review.refetch]);
+    void refetch();
+  }, [refetch]);
   const reviewError = review.error
     ? errorMessage(review.error, "Aiden could not load workspace changes.")
     : null;

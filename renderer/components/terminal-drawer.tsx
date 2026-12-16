@@ -330,7 +330,7 @@ function TerminalViewport({
       cancelled = true;
       teardown();
     };
-  }, [session.id]);
+  }, [session.id, session.workspaceId]);
 
   React.useEffect(() => {
     surfaceRef.current?.setVisible(visible);

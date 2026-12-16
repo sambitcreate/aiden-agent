@@ -184,10 +184,13 @@ function useRemoteImageReads(
   const outcomeKey = results
     .map((result) => (result.data ? "1" : result.error instanceof RemoteImageGone ? "0" : "-"))
     .join("");
+  const resultsRef = React.useRef(results);
+  resultsRef.current = results;
   return React.useMemo(() => {
+    void outcomeKey;
     const loaded = new Map<string, string>();
     const gone = new Set<string>();
-    results.forEach((result, index) => {
+    resultsRef.current.forEach((result, index) => {
       const id = wanted[index]!.id;
       if (result.data) loaded.set(id, result.data);
       else if (result.error instanceof RemoteImageGone) gone.add(id);
@@ -205,7 +208,11 @@ function useStableWanted(
     .map((image) => `${image.id}\u0000${image.mimeType}\u0000${image.size}`)
     .join("\u0001");
   // The key names every field a read depends on.
-  return React.useMemo(() => images, [key]);
+  const stableRef = React.useRef({ key, images });
+  if (stableRef.current.key !== key) {
+    stableRef.current = { key, images };
+  }
+  return stableRef.current.images;
 }
 
 /** Reads the images in a paired host's chat transcript and returns it with them drawn. */

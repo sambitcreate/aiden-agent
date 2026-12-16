@@ -367,12 +367,13 @@ function MessageAttachmentsContent({
   imageActions?: MessageImageActions;
 }) {
   const controller = React.useContext(MessageAttachmentPreviewContext);
-  if (!controller) throw new Error("Message attachment preview context is unavailable.");
-  const { failedImageIds, markDecodeFailed, openPreview } = controller;
+  const failedImageIds = controller?.failedImageIds ?? EMPTY_FAILED_IMAGE_IDS;
   const { images, files } = React.useMemo(
     () => partitionMessageAttachments(attachments, failedImageIds),
     [attachments, failedImageIds],
   );
+  if (!controller) throw new Error("Message attachment preview context is unavailable.");
+  const { markDecodeFailed, openPreview } = controller;
 
   return (
     <div

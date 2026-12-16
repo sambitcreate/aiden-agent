@@ -198,6 +198,10 @@ export function useFrameTokenSet(input: {
   const appRoot = liveAppFrame(frame) ? frame.appRoot : null;
   const available = enabled && live && frameId !== null && appRoot !== null;
   const startScheme: TokenScheme = frame?.colorScheme === "dark" ? "dark" : "light";
+  const frameRef = React.useRef(frame);
+  frameRef.current = frame;
+  const startSchemeRef = React.useRef(startScheme);
+  startSchemeRef.current = startScheme;
   const schemeRef = React.useRef(startScheme);
   const [state, setState] = React.useState<FrameTokenState>(available ? LOADING : UNAVAILABLE);
   /** Set by the reading effect while it runs: asks DESIGN.md again and re-reads. */
@@ -223,7 +227,7 @@ export function useFrameTokenSet(input: {
     let active = true;
     let generation = 0;
     let hmrTimer: ReturnType<typeof setTimeout> | null = null;
-    schemeRef.current = startScheme;
+    schemeRef.current = startSchemeRef.current;
     const cachedKey = () => {
       const pageKey = frameProbe(frameId)?.pageKey;
       return pageKey === undefined ? null : `${frameId}|${appRoot}|${pageKey}|${schemeRef.current}`;
@@ -248,7 +252,7 @@ export function useFrameTokenSet(input: {
       const [tokens, scanned] = await Promise.all([
         readFrameTokens(
           chatId,
-          { ...(frame as DesignFrame), id: frameId, kind: "app", appRoot },
+          { ...(frameRef.current as DesignFrame), id: frameId, kind: "app", appRoot },
           { designMd, ...(request ? { request } : {}) },
         ),
         wantsScan ? scanPage(frameId, request) : Promise.resolve(null),

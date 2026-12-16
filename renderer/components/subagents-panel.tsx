@@ -348,18 +348,23 @@ function OwnedSubagentsPanel({
     return unsubscribe;
   }, [active, hasActiveRuns, hasUndelayedHandoff]);
 
-  React.useLayoutEffect(() => {
-    if (detailRequestVersion <= handledDetailRequestVersionRef.current) return;
-    if (!active || !selectedRun) return;
-    handledDetailRequestVersionRef.current = detailRequestVersion;
-    restoreRunIdRef.current = subagentDetailRestoreRunId(selectedRun);
-    if (compact) setCompactView("detail");
-  }, [active, compact, detailRequestVersion, selectedRun?.runId]);
+  const selectedRunRef = React.useRef(selectedRun);
+  selectedRunRef.current = selectedRun;
+  const activeSelectedRunId = selectedRun?.runId;
 
   React.useLayoutEffect(() => {
-    if (!active || !compact || compactView !== "detail" || !selectedRun) return;
+    if (detailRequestVersion <= handledDetailRequestVersionRef.current) return;
+    const currentSelectedRun = selectedRunRef.current;
+    if (!active || !activeSelectedRunId || !currentSelectedRun) return;
+    handledDetailRequestVersionRef.current = detailRequestVersion;
+    restoreRunIdRef.current = subagentDetailRestoreRunId(currentSelectedRun);
+    if (compact) setCompactView("detail");
+  }, [active, activeSelectedRunId, compact, detailRequestVersion]);
+
+  React.useLayoutEffect(() => {
+    if (!active || !compact || compactView !== "detail" || !activeSelectedRunId) return;
     detailHeadingRef.current?.focus();
-  }, [active, compact, compactView, selectedRun?.runId]);
+  }, [active, activeSelectedRunId, compact, compactView]);
 
   React.useLayoutEffect(() => {
     const previousCompact = previousCompactRef.current;
@@ -405,11 +410,15 @@ function OwnedSubagentsPanel({
     }
   }, [active, detailFocusFrame]);
 
+  const detailAnnouncementStateRef = React.useRef(detailAnnouncementState);
+  detailAnnouncementStateRef.current = detailAnnouncementState;
+
   React.useEffect(() => {
     if (!active) return;
+    const nextAnnouncementState = detailAnnouncementStateRef.current;
     const previous = previousAnnouncementStateRef.current;
-    previousAnnouncementStateRef.current = detailAnnouncementState;
-    const message = subagentDetailAnnouncement(previous, detailAnnouncementState);
+    previousAnnouncementStateRef.current = nextAnnouncementState;
+    const message = subagentDetailAnnouncement(previous, nextAnnouncementState);
     if (message) onDetailAnnouncement?.(ownerKey, message);
   }, [
     active,

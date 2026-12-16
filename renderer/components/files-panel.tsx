@@ -245,7 +245,7 @@ const FilesTreePane = React.memo(function FilesTreePane({
     return () => observer.disconnect();
   }, [showTree, workspaceId]);
 
-  const allEntries = indexData?.entries ?? [];
+  const allEntries = React.useMemo(() => indexData?.entries ?? [], [indexData?.entries]);
   const normalizedQuery = query.trim().toLocaleLowerCase();
   const visibleEntries = React.useMemo(() => {
     if (normalizedQuery) {

@@ -138,9 +138,12 @@ export function useWorkflowController(workflowId: string) {
 
   // Every document or viewport change after load is scheduled, including an undo
   // back to the loaded state; only the freshly loaded session itself is skipped.
+  const sessionRef = React.useRef(session);
+  sessionRef.current = session;
   React.useEffect(() => {
-    if (!session || session === loadedSession.current) return;
-    autosave.current?.schedule(documentToSave(session));
+    const currentSession = sessionRef.current;
+    if (!currentSession || currentSession === loadedSession.current) return;
+    autosave.current?.schedule(documentToSave(currentSession));
   }, [session?.history.present, session?.viewport]);
 
   const dispatch = React.useCallback((action: SessionAction) => {
