@@ -5,6 +5,7 @@ import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-libra
 import { installBotTestIpc, type BotTestIpcCall } from "../../main/bots/test-dom";
 import { mountWithBotRouter } from "../../main/bots/test-providers";
 import { AppCapabilitiesProvider, DISABLED_APP_CAPABILITIES } from "../../lib/app-capabilities";
+import { TooltipProvider } from "../ui";
 import type {
   BoundedNonSecretProviderConfig,
   WebSearchProviderId,
@@ -292,9 +293,11 @@ async function mountSettings(options: { bots?: boolean } = {}) {
     bots: options.bots ?? false,
   };
   return mountWithBotRouter(
-    <AppCapabilitiesProvider capabilities={capabilities}>
-      <WebSearchSettings />
-    </AppCapabilitiesProvider>,
+    <TooltipProvider delayDuration={0}>
+      <AppCapabilitiesProvider capabilities={capabilities}>
+        <WebSearchSettings />
+      </AppCapabilitiesProvider>
+    </TooltipProvider>,
     { initialPath: "/settings" },
   );
 }
@@ -618,7 +621,26 @@ test("removing a route entry keeps at least one destination", async () => {
   const remove = within(list).getByRole("button", {
     name: "Remove Brave Search from automatic route",
   }) as HTMLButtonElement;
-  assert.equal(remove.disabled, true);
+  assert.equal(remove.disabled, false);
+  assert.equal(remove.getAttribute("aria-disabled"), "true");
+  const describedById = remove.getAttribute("aria-describedby") ?? "";
+  assert.equal(
+    document.getElementById(describedById)?.textContent,
+    "At least one destination is required",
+  );
+  for (const button of within(list).getAllByRole("button")) {
+    assert.equal(button.hasAttribute("title"), false);
+    for (const icon of button.querySelectorAll("svg")) {
+      assert.equal(icon.getAttribute("aria-hidden"), "true");
+    }
+  }
+  fireEvent.click(remove);
+  assert.equal(server.callsTo("webSearch:setAutomaticRoute").length, 1);
+  act(() => remove.focus());
+  const tooltip = await screen.findByRole("tooltip");
+  assert.equal(tooltip.textContent, "At least one destination is required");
+  fireEvent.keyDown(remove, { key: "Escape" });
+  await waitFor(() => assert.equal(screen.queryByRole("tooltip"), null));
 });
 
 test("a failed route save shows a dismissible alert and keeps the routing editor open", async () => {

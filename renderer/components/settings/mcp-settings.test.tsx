@@ -445,6 +445,25 @@ test("provider key consent identifies the exact endpoint and separates saving fr
   assert.match(approved, /Approved on this device/u);
 });
 
+test("provider key auth keeps its InfoHint out of a native Field label", () => {
+  render(
+    <McpProviderAuthFields
+      providerId=""
+      endpoint=""
+      approved={false}
+      busy={false}
+      disabled={false}
+      providers={[]}
+      onProviderChange={() => {}}
+      onConsent={() => {}}
+    />,
+  );
+  assert.equal(document.querySelectorAll("label label").length, 0);
+  assert.equal(document.querySelector("label"), null);
+  assert.ok(screen.getByRole("group", { name: /Provider API key/u }));
+  assert.ok(screen.getByRole("button", { name: "About sharing a provider API key" }));
+});
+
 test("the provider key picker offers only opted-in API keys, never sign-in or subscription credentials", () => {
   const provider = (id: string, patch: Partial<Provider>): Provider => ({
     id,
@@ -2098,6 +2117,8 @@ test("Umami Analytics sets up on Umami Cloud or Self-hosted and normalizes bare 
   });
 
   const dialog = await screen.findByRole("dialog", { name: /Set up Umami Analytics/u });
+  assert.equal(dialog.querySelectorAll("label label").length, 0);
+  assert.ok(within(dialog).getByRole("button", { name: "About what Umami Analytics receives" }));
   const cloudRadio = within(dialog).getByRole("radio", { name: "Umami Cloud" });
   const selfHostedRadio = within(dialog).getByRole("radio", { name: "Self-hosted" });
   assert.equal(cloudRadio.getAttribute("aria-checked"), "true");
@@ -2111,9 +2132,25 @@ test("Umami Analytics sets up on Umami Cloud or Self-hosted and normalizes bare 
   // Switch to Self-hosted: Server address appears directly and help links update.
   fireEvent.click(selfHostedRadio);
   await waitFor(() => assert.equal(selfHostedRadio.getAttribute("aria-checked"), "true"));
-  const urlInput = within(dialog).getByPlaceholderText(
-    "https://analytics.example.com/mcp",
-  ) as HTMLInputElement;
+  const urlInput = within(dialog).getByRole("textbox", {
+    name: "Server address",
+  }) as HTMLInputElement;
+  assert.equal(urlInput.placeholder, "https://analytics.example.com/mcp");
+  const urlDescribedBy = urlInput.getAttribute("aria-describedby") ?? "";
+  assert.ok(
+    urlDescribedBy
+      .split(/\s+/u)
+      .some((id) => Boolean(document.getElementById(id)?.textContent?.trim())),
+    "Server address input is described by its Field description",
+  );
+  const nameInput = within(dialog).getByRole("textbox", {
+    name: "Name",
+    hidden: true,
+  }) as HTMLInputElement;
+  assert.ok(
+    document.querySelector(`label[for="${nameInput.id}"]`)?.textContent === "Name",
+    "Name input is wired to its Field label",
+  );
   assert.equal(
     within(dialog)
       .getByRole("link", { name: /How to create a self-hosted API key/u })
