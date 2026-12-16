@@ -2974,7 +2974,7 @@ export function createBotComputerHost(deps: BotComputerHostDependencies): BotCom
         if (!ready(postWaitState)) {
           throw new BotComputerError(
             "not_set_up",
-            "Bot computers now run Linux. Set up Bot computers in Settings → Computers & VMs to continue.",
+            "Bot computers now run Linux. Set up Bot computers in Settings → Bots → Computers to continue.",
           );
         }
         if (setupTask)
@@ -2998,7 +2998,7 @@ export function createBotComputerHost(deps: BotComputerHostDependencies): BotCom
           if (!ready(latest)) {
             throw new BotComputerError(
               "not_set_up",
-              "Bot computers now run Linux. Set up Bot computers in Settings → Computers & VMs to continue.",
+              "Bot computers now run Linux. Set up Bot computers in Settings → Bots → Computers to continue.",
             );
           }
           const assigned = assignedBotsInState(latest, computerId);

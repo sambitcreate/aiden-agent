@@ -1,5 +1,3 @@
-/* global Buffer */
-
 import { createServer } from "node:http";
 
 export const SUBAGENT_PACKAGED_SOAK_SCHEMA_VERSION = 1;
@@ -412,13 +410,13 @@ export async function startSubagentPackagedSoakModel({ capability }) {
         });
         let closed = false;
         const observeAbort = () => {
-          if (closed) return;
+          if (closed || response.writableEnded) return;
           closed = true;
           evidence.childAborts += 1;
           resolveChildAborted();
         };
-        request.once("aborted", observeAbort);
-        response.once("close", observeAbort);
+        if (response.destroyed && !response.writableEnded) observeAbort();
+        else response.once("close", observeAbort);
         return;
       }
 

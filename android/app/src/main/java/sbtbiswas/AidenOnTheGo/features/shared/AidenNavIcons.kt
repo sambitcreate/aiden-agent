@@ -40,13 +40,13 @@ fun AidenNavIconGlyph(
     icon: AidenNavIcon,
     selected: Boolean,
     tint: Color,
-    contentDescription: String? = null,
-    modifier: Modifier = Modifier.size(24.dp)
+    modifier: Modifier = Modifier,
+    contentDescription: String? = null
 ) {
     Icon(
         painter = painterResource(icon.drawableRes(selected)),
         contentDescription = contentDescription,
         tint = tint,
-        modifier = modifier
+        modifier = modifier.size(24.dp)
     )
 }

@@ -150,7 +150,7 @@ test("searching 'open links' surfaces Links under Appearance and Enter opens it 
   );
 });
 
-test("searching 'bot' surfaces Bot messaging, Bot computers, and Bots with MatchText highlights and arrow-key navigation", async () => {
+test("searching 'bot' surfaces Bot bubbles, General, and Computers under Bots with MatchText highlights and arrow-key navigation", async () => {
   const { router, history, searchInput } = await mountSettingsSidebar("providers");
   const initialHistoryLength = history.length;
 
@@ -158,39 +158,50 @@ test("searching 'bot' surfaces Bot messaging, Bot computers, and Bots with Match
 
   const options = searchOptions();
   const labels = options.map((option) => option.textContent ?? "");
-  assert.ok(labels.some((text) => /Bot messaging.*Section/u.test(text)));
-  assert.ok(labels.some((text) => /Bot computers.*Tab/u.test(text)));
-  assert.ok(labels.some((text) => /^Bots$/u.test(text)));
+  assert.ok(labels.some((text) => /Bot bubbles.*Section/u.test(text)));
+  assert.ok(labels.some((text) => /General.*Tab/u.test(text)));
+  assert.ok(labels.some((text) => /Computers.*Tab/u.test(text)));
 
   // Matched substrings are highlighted with <mark> inside the listbox.
   const marks = [...screen.getByRole("listbox").querySelectorAll("mark")].map(
     (mark) => mark.textContent,
   );
-  assert.ok(marks.length >= 3);
+  assert.ok(marks.length >= 2);
   assert.ok(marks.every((text) => text?.toLocaleLowerCase() === "bot"));
 
   // Live region announces the total count of matching settings.
   const liveRegion = document.querySelector('[role="status"][aria-live="polite"]');
   assert.equal(liveRegion?.textContent, `${options.length} matching settings`);
 
-  // Step down to Bot messaging and open it with Enter.
-  const botMessagingIndex = labels.findIndex((text) => /Bot messaging/u.test(text));
-  assert.ok(botMessagingIndex >= 0);
-  for (let step = 0; step < botMessagingIndex; step += 1) {
+  // Step down to Bot bubbles and open it with Enter.
+  const botBubblesIndex = labels.findIndex((text) => /Bot bubbles/u.test(text));
+  assert.ok(botBubblesIndex >= 0);
+  for (let step = 0; step < botBubblesIndex; step += 1) {
     fireEvent.keyDown(searchInput, { key: "ArrowDown" });
   }
-  assert.equal(options[botMessagingIndex].getAttribute("aria-selected"), "true");
-  assert.equal(searchInput.getAttribute("aria-activedescendant"), options[botMessagingIndex].id);
+  assert.equal(options[botBubblesIndex].getAttribute("aria-selected"), "true");
+  assert.equal(searchInput.getAttribute("aria-activedescendant"), options[botBubblesIndex].id);
 
+  fireEvent.keyDown(searchInput, { key: "Enter" });
+  await waitFor(() => {
+    assert.equal(router.state.location.search.section, "botBubbles");
+  });
+  assert.equal(typeof router.state.location.state.aidenSettingsAnchor, "number");
+  assert.equal(history.length, initialHistoryLength);
+
+  // Step down to General and open it with Enter.
+  const botsGeneralIndex = labels.findIndex((text) => /General.*Tab/u.test(text));
+  assert.equal(botsGeneralIndex, botBubblesIndex + 1);
+  fireEvent.keyDown(searchInput, { key: "ArrowDown" });
+  assert.equal(options[botsGeneralIndex].getAttribute("aria-selected"), "true");
   fireEvent.keyDown(searchInput, { key: "Enter" });
   await waitFor(() => {
     assert.equal(router.state.location.search.section, "bots");
   });
-  assert.equal(history.length, initialHistoryLength);
 
-  // Step down once more to Bot computers and open it with Enter.
-  const botComputersIndex = labels.findIndex((text) => /Bot computers/u.test(text));
-  assert.equal(botComputersIndex, botMessagingIndex + 1);
+  // Step down once more to Computers and open it with Enter.
+  const botComputersIndex = labels.findIndex((text) => /Computers.*Tab/u.test(text));
+  assert.equal(botComputersIndex, botsGeneralIndex + 1);
   fireEvent.keyDown(searchInput, { key: "ArrowDown" });
   assert.equal(options[botComputersIndex].getAttribute("aria-selected"), "true");
   fireEvent.keyDown(searchInput, { key: "Enter" });

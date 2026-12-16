@@ -36,8 +36,8 @@ const ERR_FAILED = -2;
 
 /** The Electron `WebContents` surface this waiter uses. */
 export interface BrowserLoadTarget {
-  on(event: string, listener: (...args: any[]) => void): unknown;
-  removeListener(event: string, listener: (...args: any[]) => void): unknown;
+  on(event: string, listener: (...args: unknown[]) => void): unknown;
+  removeListener(event: string, listener: (...args: unknown[]) => void): unknown;
   loadURL(url: string): Promise<void>;
   isLoadingMainFrame(): boolean;
 }
@@ -69,10 +69,11 @@ export function loadBrowserUrl(contents: BrowserLoadTarget, url: string): Promis
     let heldFailure: LoadFailure | undefined;
     let heldNative: unknown;
     const holding = () => replacedLoading && !started;
-    const listeners: Array<[string, (...args: any[]) => void]> = [];
-    const listen = (event: string, listener: (...args: any[]) => void) => {
-      listeners.push([event, listener]);
-      contents.on(event, listener);
+    const listeners: Array<[string, (...args: unknown[]) => void]> = [];
+    const listen = (event: string, listener: (...args: never[]) => void) => {
+      const wrapped = listener as (...args: unknown[]) => void;
+      listeners.push([event, wrapped]);
+      contents.on(event, wrapped);
     };
     const settle = (error?: unknown) => {
       if (settled) return;

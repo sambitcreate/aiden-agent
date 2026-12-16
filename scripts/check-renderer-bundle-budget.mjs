@@ -1,4 +1,3 @@
-/* global console, process */
 /**
  * Fails when the JavaScript closure the main window must load before first
  * paint (entry scripts, modulepreload tags, transitive static ESM imports, and
