@@ -34,6 +34,7 @@ const NOT_IN_SINK: Record<string, string> = {
   ErrorBoundary: "a wrapper; its fallback, ErrorBoundaryView, is shown",
   SettingsAnchorContext: "a React context, not a component",
   SettingsOpenContext: "a React context, not a component",
+  SettingsSubpageContext: "a React context, not a component",
   SurfaceCovered:
     "a context wrapper that renders no element; it hides hover cards under an expanded helper chat",
   DismissHoverSurfaces:

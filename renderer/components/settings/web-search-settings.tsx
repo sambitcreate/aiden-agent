@@ -12,7 +12,6 @@ import {
   ArrowUp,
   Check,
   ChevronDown,
-  ChevronLeft,
   ChevronRight,
   ExternalLink,
   Globe2,
@@ -68,6 +67,7 @@ import { useAppCapabilities } from "../../lib/app-capabilities";
 import { isWebSearchKeyPoolProviderId } from "../../shared/web-search-key-pool";
 import { WebSearchKeyPoolEditor } from "./web-search-key-pool";
 import { WebPageSettings } from "./web-page-settings";
+import { SettingsSubpage, useSettingsSubpage } from "./settings-page";
 import { ListSearchField } from "../list-search-field";
 import { isEscapeKey } from "../../lib/dismiss-key";
 
@@ -81,7 +81,6 @@ type WebSearchFilter =
   | "api-key"
   | "existing-account"
   | "self-hosted";
-type WebSearchSettingsView = "overview" | "providers";
 
 const DEFAULT_FALLBACK_ON: AutomaticSelection["fallbackOn"] = [
   "transient",
@@ -282,44 +281,6 @@ function ProviderPolicyLinks({ provider }: { provider: WebSearchProvider }) {
         Terms <LinkIcon />
       </a>
     </>
-  );
-}
-
-function ProviderSubpage({
-  backLabel,
-  onBack,
-  title,
-  description,
-  headingRef,
-  children,
-}: {
-  backLabel: string;
-  onBack: () => void;
-  title: string;
-  description: string;
-  headingRef: React.RefObject<HTMLHeadingElement | null>;
-  children: React.ReactNode;
-}) {
-  return (
-    <div className="flex flex-col gap-5 pb-8">
-      <Button variant="transparent" size="small" className="self-start" onClick={onBack}>
-        <ChevronLeft className="size-4" />
-        {backLabel}
-      </Button>
-      <header className="mb-5 px-1">
-        <h2
-          ref={headingRef}
-          tabIndex={-1}
-          className="text-heading2 font-semibold text-primary outline-none"
-        >
-          {title}
-        </h2>
-        <Text as="p" variant="regular" color="secondary" className="mt-1 max-w-xl">
-          {description}
-        </Text>
-      </header>
-      {children}
-    </div>
   );
 }
 
@@ -1159,16 +1120,16 @@ export function WebSearchSettings() {
   const [search, setSearch] = React.useState("");
   const [filter, setFilter] = React.useState<WebSearchFilter>("all");
   const [showMoreProviders, setShowMoreProviders] = React.useState(false);
-  const [view, setView] = React.useState<WebSearchSettingsView>("overview");
+  const subpage = useSettingsSubpage();
+  const inProviders = subpage.stack.some((entry) => entry.id === "providers");
+  const providerPrefix = "provider:";
+  const browserProviderId = subpage.current?.id.startsWith(providerPrefix)
+    ? (subpage.current.id.slice(providerPrefix.length) as WebSearchProviderId)
+    : null;
   const [routingExpanded, setRoutingExpanded] = React.useState(false);
-  const [browserProviderId, setBrowserProviderId] = React.useState<WebSearchProviderId | null>(
-    null,
-  );
   const [editingProvider, setEditingProvider] = React.useState<WebSearchProvider | null>(null);
   const setupTriggerRef = React.useRef<HTMLButtonElement | null>(null);
   const browseProvidersTriggerRef = React.useRef<HTMLButtonElement | null>(null);
-  const browserHeadingRef = React.useRef<HTMLHeadingElement | null>(null);
-  const providerDetailHeadingRef = React.useRef<HTMLHeadingElement | null>(null);
   const [mutation, setMutation] = React.useState<string | null>(null);
   const [error, setError] = React.useState<string | null>(null);
   const [notice, setNotice] = React.useState<string | null>(null);
@@ -1339,33 +1300,26 @@ export function WebSearchSettings() {
   };
 
   const openProviderBrowser = () => {
-    setView("providers");
-    setBrowserProviderId(null);
-    requestAnimationFrame(() => browserHeadingRef.current?.focus());
+    subpage.push("providers", {
+      returnFocus: () => browseProvidersTriggerRef.current,
+    });
   };
 
   const closeProviderBrowser = () => {
-    setView("overview");
-    setBrowserProviderId(null);
-    requestAnimationFrame(() => browseProvidersTriggerRef.current?.focus());
+    subpage.pop();
   };
 
   const openProviderDetail = (provider: WebSearchProvider, _trigger: HTMLButtonElement) => {
-    setBrowserProviderId(provider.id);
-    requestAnimationFrame(() => providerDetailHeadingRef.current?.focus());
+    subpage.push(`${providerPrefix}${provider.id}`, {
+      returnFocus: () =>
+        document.querySelector<HTMLButtonElement>(
+          `[data-web-search-provider-row][data-provider-id="${provider.id}"]`,
+        ),
+    });
   };
 
   const closeProviderDetail = () => {
-    const providerId = browserProviderId;
-    setBrowserProviderId(null);
-    requestAnimationFrame(() => {
-      if (!providerId) return;
-      document
-        .querySelector<HTMLButtonElement>(
-          `[data-web-search-provider-row][data-provider-id="${providerId}"]`,
-        )
-        ?.focus();
-    });
+    subpage.pop();
   };
 
   const setEnabled = (enabled: boolean) => {
@@ -1493,15 +1447,16 @@ export function WebSearchSettings() {
     />
   ) : null;
 
-  if (view === "providers") {
+  if (inProviders) {
     if (browserProvider) {
       return (
-        <ProviderSubpage
+        <SettingsSubpage
+          key={`provider:${browserProvider.id}`}
           backLabel="All providers"
           onBack={closeProviderDetail}
           title={browserProvider.label}
           description="Review connection, cost, and privacy details. Configuration never sends a search or changes the active route by itself."
-          headingRef={providerDetailHeadingRef}
+          className="pb-8"
         >
           <ProviderCard
             provider={browserProvider}
@@ -1520,17 +1475,18 @@ export function WebSearchSettings() {
             </Text>
           </Callout>
           {setupDialog}
-        </ProviderSubpage>
+        </SettingsSubpage>
       );
     }
 
     return (
-      <ProviderSubpage
+      <SettingsSubpage
+        key="providers"
         backLabel="Back to Web Search"
         onBack={closeProviderBrowser}
         title="Browse providers"
         description="Compare reviewed search services, then open one to configure it. Saving credentials never selects a provider or makes a network request."
-        headingRef={browserHeadingRef}
+        className="pb-8"
       >
         <section aria-label="Current Web Search route" className="rounded-card bg-well px-4 py-3">
           <div className="flex flex-wrap items-center gap-2">
@@ -1651,7 +1607,7 @@ export function WebSearchSettings() {
             ) : null}
           </div>
         </section>
-      </ProviderSubpage>
+      </SettingsSubpage>
     );
   }
 

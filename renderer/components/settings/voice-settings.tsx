@@ -43,6 +43,8 @@ import { parseDictationVocabulary } from "../../shared/dictation-vocabulary";
 import { BuiltinProviderEditor } from "./builtin-provider-editor";
 import { GeminiVoiceSetupDialog } from "./gemini-voice-setup-dialog";
 import { LocalVoiceSettings } from "./local-voice-settings";
+import { ModelManagerView } from "./model-manager-view";
+import { useSettingsSubpage } from "./settings-page";
 import { automaticVoiceCaption, effectiveLocalModelId } from "../../shared/voice-provider";
 import {
   effectiveLanguage,
@@ -120,9 +122,21 @@ function VocabularyDisclosure() {
 }
 
 export function VoiceSettings() {
+  const subpage = useSettingsSubpage();
+
+  if (subpage.current?.id === "models") {
+    return <ModelManagerView onBack={() => subpage.pop()} />;
+  }
+
   return (
     <>
-      <VoiceInputSettings />
+      <VoiceInputSettings
+        onManageModels={() =>
+          subpage.push("models", {
+            returnFocus: () => document.getElementById("voice-manage-models"),
+          })
+        }
+      />
       <DictationShortcutSettings />
       <VocabularyDisclosure />
       <DictationHistorySettings />
@@ -131,7 +145,7 @@ export function VoiceSettings() {
 }
 
 /** Provider, language and translation rows, plus the on-device engine when it applies. */
-export function VoiceInputSettings() {
+export function VoiceInputSettings({ onManageModels }: { onManageModels?: () => void } = {}) {
   const { platform } = useAppCapabilities();
   const qc = useQueryClient();
   const settings = useSettings();
@@ -413,7 +427,9 @@ export function VoiceInputSettings() {
         ) : null}
       </FieldSet>
 
-      {explicit === "local" || explicit === undefined ? <LocalVoiceSettings /> : null}
+      {explicit === "local" || explicit === undefined ? (
+        <LocalVoiceSettings onManageModels={onManageModels} />
+      ) : null}
 
       <GeminiVoiceSetupDialog
         open={geminiDialogOpen}

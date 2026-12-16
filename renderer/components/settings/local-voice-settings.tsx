@@ -28,6 +28,7 @@ import type { LocalVoiceModel } from "../../lib/types";
 import { queryKeys, useSettings } from "../../lib/queries";
 import { useEngineStatus, useLocalModels } from "../../lib/queries-settings";
 import { ModelManagerView } from "./model-manager-view";
+import { useSettingsSubpage } from "./settings-page";
 import { effectiveLocalModelId } from "../../shared/voice-provider";
 import {
   DEFAULT_LOCAL_VOICE_IDLE_UNLOAD_MINUTES,
@@ -349,7 +350,7 @@ function ActiveModel({ onManage }: { onManage: () => void }) {
         label="Models"
         description="Download, remove, and choose your on-device transcription model."
       >
-        <Button size="small" variant="filled" onClick={onManage}>
+        <Button id="voice-manage-models" size="small" variant="filled" onClick={onManage}>
           <Settings2 />
           Manage Models
         </Button>
@@ -358,8 +359,8 @@ function ActiveModel({ onManage }: { onManage: () => void }) {
   );
 }
 
-export function LocalVoiceSettings() {
-  const [managing, setManaging] = React.useState(false);
+export function LocalVoiceSettings({ onManageModels }: { onManageModels?: () => void } = {}) {
+  const subpage = useSettingsSubpage();
   const settings = useSettings();
   const preload = localVoicePreloadEnabled(settings.data?.localVoicePreload);
   const storedUnload = settings.data?.localVoiceIdleUnloadMinutes;
@@ -369,13 +370,22 @@ export function LocalVoiceSettings() {
   const trimSilence = voiceTrimSilenceEnabled(settings.data?.voiceTrimSilence);
   const performanceSummary = `Preload ${preload ? "on" : "off"} · ${idleUnloadSummary(unloadMinutes)} · Trim silence ${trimSilence ? "on" : "off"}`;
 
-  if (managing) return <ModelManagerView onBack={() => setManaging(false)} />;
+  const openManager =
+    onManageModels ??
+    (() =>
+      subpage.push("models", {
+        returnFocus: () => document.getElementById("voice-manage-models"),
+      }));
+
+  if (!onManageModels && subpage.current?.id === "models") {
+    return <ModelManagerView onBack={() => subpage.pop()} />;
+  }
 
   return (
     <>
       <FieldSet title="On-device engine">
         <EngineStatus />
-        <ActiveModel onManage={() => setManaging(true)} />
+        <ActiveModel onManage={openManager} />
       </FieldSet>
       <SettingsDisclosure title="Engine performance" summary={performanceSummary}>
         <LoadInAdvance />

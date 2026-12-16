@@ -13,7 +13,13 @@ import {
 import { CommandSystemProvider } from "../../lib/command-system";
 import { SplitView, useSplitViewSidebar } from "../ui-split-view";
 import { SettingsSidebar } from "./settings-sidebar";
-import { SettingsPage, SettingsPageTabs } from "./settings-page";
+import {
+  SettingsOpenContext,
+  SettingsPage,
+  SettingsPageTabs,
+  SettingsSubpage,
+  useSettingsSubpage,
+} from "./settings-page";
 
 afterEach(cleanup);
 
@@ -219,4 +225,154 @@ test("selecting a sidebar page below 700px collapses the compact overlay and foc
     );
   });
   assert.equal(document.activeElement, screen.getByRole("heading", { level: 1 }));
+});
+
+test("SettingsPage subpage slot hides parent heading and tabs, focuses subpage h1, resets scroll, and restores focus across stacked levels", () => {
+  let mountCount = 0;
+
+  function DemoSection() {
+    const subpage = useSettingsSubpage();
+    const [preservedCount, setPreservedCount] = React.useState(0);
+    React.useEffect(() => {
+      mountCount += 1;
+    }, []);
+
+    if (subpage.current?.id === "level-2") {
+      return (
+        <SettingsSubpage
+          key="level-2"
+          backLabel="Back to Level 1"
+          onBack={() => subpage.pop()}
+          title="Level 2 detail"
+          description="Deep detail view."
+        >
+          <p>Preserved: {preservedCount}</p>
+        </SettingsSubpage>
+      );
+    }
+
+    if (subpage.current?.id === "level-1") {
+      return (
+        <SettingsSubpage
+          key="level-1"
+          backLabel="Back to Overview"
+          onBack={() => subpage.pop()}
+          title="Level 1 list"
+          description="First drill-down level."
+        >
+          <button
+            id="open-level-2"
+            type="button"
+            onClick={() =>
+              subpage.push("level-2", {
+                returnFocus: () => document.getElementById("open-level-2"),
+              })
+            }
+          >
+            Open level 2
+          </button>
+        </SettingsSubpage>
+      );
+    }
+
+    return (
+      <div>
+        <button type="button" onClick={() => setPreservedCount((n) => n + 1)}>
+          Increment ({preservedCount})
+        </button>
+        <button
+          id="open-level-1"
+          type="button"
+          onClick={() =>
+            subpage.push("level-1", {
+              returnFocus: () => document.getElementById("open-level-1"),
+            })
+          }
+        >
+          Open level 1
+        </button>
+      </div>
+    );
+  }
+
+  function SubpageShellHarness() {
+    const [section, setSection] = React.useState<SettingsSection>("websearch");
+    const [openRequest, setOpenRequest] = React.useState(0);
+    return (
+      <div data-scroll-restoration-id={`settings-${section}`}>
+        <button type="button" onClick={() => setOpenRequest((n) => n + 1)}>
+          Re-select sidebar
+        </button>
+        <button type="button" onClick={() => setSection("voice")}>
+          Switch section
+        </button>
+        <SettingsOpenContext.Provider value={openRequest}>
+          <SettingsPage
+            title={pageFor(section).title}
+            description="Parent description"
+            section={section}
+          >
+            <SettingsPageTabs page={pageFor(section)} section={section} onSelect={setSection}>
+              <DemoSection />
+            </SettingsPageTabs>
+          </SettingsPage>
+        </SettingsOpenContext.Provider>
+      </div>
+    );
+  }
+
+  const { container } = render(<SubpageShellHarness />);
+  const scrollport = container.querySelector<HTMLElement>("[data-scroll-restoration-id]")!;
+  scrollport.scrollTop = 240;
+
+  // Overview has parent h1 and tablist.
+  assert.equal(screen.getAllByRole("heading", { level: 1 }).length, 1);
+  assert.equal(screen.getByRole("heading", { level: 1 }).textContent, "Web & Media");
+  assert.ok(screen.getByRole("tablist"));
+  fireEvent.click(screen.getByRole("button", { name: "Increment (0)" }));
+  assert.equal(mountCount, 1);
+
+  // Level 1 hides parent h1 and tablist, resets scroll, and focuses level 1 h1.
+  fireEvent.click(screen.getByRole("button", { name: "Open level 1" }));
+  assert.equal(screen.getAllByRole("heading", { level: 1 }).length, 1);
+  const level1Heading = screen.getByRole("heading", { level: 1, name: "Level 1 list" });
+  assert.equal(document.activeElement, level1Heading);
+  assert.equal(screen.queryByRole("tablist"), null);
+  assert.equal(scrollport.scrollTop, 0);
+  assert.equal(mountCount, 1, "entering a subpage must not unmount the section");
+
+  // Level 2 pushes onto stack, focuses level 2 h1, and preserves section state.
+  scrollport.scrollTop = 180;
+  fireEvent.click(screen.getByRole("button", { name: "Open level 2" }));
+  assert.equal(screen.getAllByRole("heading", { level: 1 }).length, 1);
+  const level2Heading = screen.getByRole("heading", { level: 1, name: "Level 2 detail" });
+  assert.equal(document.activeElement, level2Heading);
+  assert.equal(screen.queryByRole("tablist"), null);
+  assert.equal(scrollport.scrollTop, 0);
+  assert.ok(screen.getByText("Preserved: 1"));
+
+  // Popping level 2 restores focus to level 1 trigger without clobbering it.
+  fireEvent.click(screen.getByRole("button", { name: "Back to Level 1" }));
+  assert.equal(screen.getByRole("heading", { level: 1 }).textContent, "Level 1 list");
+  assert.equal(document.activeElement, screen.getByRole("button", { name: "Open level 2" }));
+
+  // Popping level 1 restores overview, tablist, and focus to overview trigger.
+  fireEvent.click(screen.getByRole("button", { name: "Back to Overview" }));
+  assert.equal(screen.getByRole("heading", { level: 1 }).textContent, "Web & Media");
+  assert.ok(screen.getByRole("tablist"));
+  assert.equal(document.activeElement, screen.getByRole("button", { name: "Open level 1" }));
+  assert.equal(mountCount, 1, "leaving a subpage must not unmount the section");
+
+  // Re-selecting sidebar clears active subpage stack.
+  fireEvent.click(screen.getByRole("button", { name: "Open level 1" }));
+  fireEvent.click(screen.getByRole("button", { name: "Open level 2" }));
+  fireEvent.click(screen.getByRole("button", { name: "Re-select sidebar" }));
+  assert.equal(screen.getByRole("heading", { level: 1 }).textContent, "Web & Media");
+  assert.ok(screen.getByRole("tablist"));
+
+  // Switching section clears active subpage stack.
+  fireEvent.click(screen.getByRole("button", { name: "Open level 1" }));
+  fireEvent.click(screen.getByRole("button", { name: "Switch section" }));
+  assert.equal(screen.getByRole("heading", { level: 1 }).textContent, "Voice & Speech");
+  assert.ok(screen.getByRole("tablist"));
 });

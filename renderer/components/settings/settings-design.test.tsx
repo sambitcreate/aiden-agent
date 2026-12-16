@@ -101,3 +101,26 @@ test("Connectors, Providers, and Skills tab panels render h2 tab headers without
     );
   }
 });
+
+test("SettingsSubpage renders a single focusable h1 with a back button", async () => {
+  const { SettingsSubpage } = await import("./settings-page");
+  const markup = renderToStaticMarkup(
+    createElement(
+      SettingsSubpage,
+      {
+        backLabel: "Back to Voice",
+        onBack: () => {},
+        title: "Transcription models",
+        description: "Manage on-device models.",
+      },
+      createElement("p", null, "Body"),
+    ),
+  );
+  const { document } = new Window();
+  document.body.innerHTML = markup;
+  const headings = [...document.querySelectorAll("h1")];
+  assert.equal(headings.length, 1);
+  assert.equal(headings[0]?.textContent, "Transcription models");
+  assert.equal(headings[0]?.getAttribute("tabindex"), "-1");
+  assert.match(document.querySelector("button")?.textContent ?? "", /Back to Voice/u);
+});
