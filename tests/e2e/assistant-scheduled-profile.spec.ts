@@ -106,8 +106,14 @@ test("local Aiden Live, Scheduled, Profile, and About surfaces stay safe to expl
 
   await page.getByRole("button", { name: "Settings", exact: true }).click();
   await expect(page.getByText("All settings", { exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "About", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "About", exact: true })).toBeVisible();
+  await page
+    .getByRole("navigation", { name: "Settings" })
+    .getByRole("button", { name: "Storage & About", exact: true })
+    .click();
+  await page.getByRole("tab", { name: "About", exact: true }).click();
+  await expect(
+    page.getByRole("heading", { level: 1, name: "Storage & About", exact: true }),
+  ).toBeVisible();
   await expect(page.getByText(/^Version .+ Beta/u)).toBeVisible();
   await expect(page.getByText("Diagnostics", { exact: true })).toBeVisible();
   await expect(page.getByText(/Nothing is uploaded automatically/u)).toBeVisible();
