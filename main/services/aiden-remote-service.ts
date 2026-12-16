@@ -1,6 +1,3 @@
-import { remoteAppControls } from "./aiden-remote-app-controls.js";
-import type { AidenRemoteProviderService } from "./aiden-remote-providers.js";
-import { AidenRemoteTtsService } from "./aiden-remote-tts.js";
 import { spawn, type ChildProcess } from "node:child_process";
 import type Bonjour from "bonjour-service";
 import { createHash, X509Certificate } from "node:crypto";
@@ -56,18 +53,6 @@ import {
   aidenTailscaleCanonicalLoopbackTargets,
   planAidenTailscaleConnect,
 } from "./aiden-remote-tailscale-route.js";
-import type { AidenRemoteWorkspaceBrowserService } from "./aiden-remote-workspace-browser.js";
-import type { AidenRemoteWorkspaceService } from "./aiden-remote-workspaces.js";
-import type { AidenRemoteChatService } from "./aiden-remote-chats.js";
-import type { AidenRemoteModelService } from "./aiden-remote-models.js";
-import type { AidenRemoteStreamService } from "./aiden-remote-streams.js";
-import type { AidenRemoteFileService } from "./aiden-remote-files.js";
-import type { AidenRemoteBotFileService } from "./aiden-remote-bot-files.js";
-import type { AidenRemoteGitService } from "./aiden-remote-git.js";
-import type { AidenRemoteMemorySettingsService } from "./aiden-remote-memory-settings.js";
-import type { AidenRemoteBotService } from "./aiden-remote-bots.js";
-import type { AidenRemoteSpeechService } from "./aiden-remote-speech.js";
-import type { UsageDateRange, UsageSummary } from "./types.js";
 import {
   AIDEN_REMOTE_PRODUCTION_LAN_PORT,
   aidenRemotePortCandidatesForRange,
@@ -134,6 +119,30 @@ export function aidenRemoteBonjourServiceName(displayName: string, instanceId: s
   return `${label || "Aiden"}${suffix}`;
 }
 
+export type AidenRemoteWorkspaceApi = Omit<
+  AidenRemoteRouterDependencies,
+  | "instanceId"
+  | "displayName"
+  | "appVersion"
+  | "peerRoutes"
+  | "devices"
+  | "pairing"
+  | "pairingRequests"
+  | "botRoutineWebhook"
+  | "taskTriggerWebhook"
+  | "simulators"
+  | "platform"
+  | "hostKind"
+  | "hostOs"
+  | "connectionMode"
+  | "now"
+  | "acceptStrippedBasePath"
+  | "log"
+> &
+  Required<Pick<AidenRemoteRouterDependencies, "workspaces" | "workspaceBrowser">> & {
+    settle?: () => Promise<void>;
+  };
+
 export interface AidenRemoteServiceOptions {
   state: AidenRemoteStateRegistry;
   appVersion: string;
@@ -167,7 +176,7 @@ export interface AidenRemoteServiceOptions {
   /** Called whenever the set of incoming connection requests may have changed. */
   notifyPairingRequestsChanged?: () => void;
   /** Simulator sharing relay (Simulator devices Phase 5); absent when the feature is off. */
-  simulators?: import("./aiden-remote-router.js").AidenRemoteRouterDependencies["simulators"];
+  simulators?: AidenRemoteRouterDependencies["simulators"];
   /** Host platform for the opt-in `/health?detail=host` descriptor. */
   hostPlatform?: import("./aiden-remote-protocol.js").AidenRemoteHostPlatform;
   /** Revision 71: `GET /server`'s `host.kind`; `server` for the headless `aiden serve`. */
@@ -176,213 +185,7 @@ export interface AidenRemoteServiceOptions {
   botRoutineWebhook?: AidenRemoteRouterDependencies["botRoutineWebhook"];
   /** Chat tasks' links (`POST /hooks/tasks/{token}`). */
   taskTriggerWebhook?: AidenRemoteRouterDependencies["taskTriggerWebhook"];
-  workspaceApi?: (instanceId: string) =>
-    | {
-        workspaces: Pick<
-          AidenRemoteWorkspaceService,
-          "list" | "get" | "create" | "update" | "remove"
-        >;
-        workspaceBrowser: Pick<
-          AidenRemoteWorkspaceBrowserService,
-          "listRoots" | "listChildren" | "createSelection"
-        >;
-        chats?: Pick<
-          AidenRemoteChatService,
-          | "list"
-          | "listSummaries"
-          | "classify"
-          | "authorizeRetainedBotChat"
-          | "runMutation"
-          | "get"
-          | "create"
-          | "rename"
-          | "move"
-          | "remove"
-          | "startTurn"
-        > &
-          Partial<Pick<AidenRemoteChatService, "messagesWindow">>;
-        hostFeed?: import("./aiden-remote-router.js").AidenRemoteRouterDependencies["hostFeed"];
-        inboxHints?: import("./aiden-remote-router.js").AidenRemoteRouterDependencies["inboxHints"];
-        hostRuns?: import("./aiden-remote-router.js").AidenRemoteRouterDependencies["hostRuns"];
-        chatProgress?: import("./aiden-remote-router.js").AidenRemoteRouterDependencies["chatProgress"];
-        models?: Pick<AidenRemoteModelService, "list">;
-        streams?: Pick<
-          AidenRemoteStreamService,
-          | "streamChatId"
-          | "status"
-          | "pendingApproval"
-          | "approvalRequiredCapability"
-          | "cancel"
-          | "respondApproval"
-          | "openEvents"
-        >;
-        files?: Pick<AidenRemoteFileService, "list" | "read" | "write">;
-        botFiles?: Pick<AidenRemoteBotFileService, "list" | "read" | "write">;
-        git?: Pick<
-          AidenRemoteGitService,
-          | "review"
-          | "diff"
-          | "branches"
-          | "checkout"
-          | "createBranch"
-          | "commit"
-          | "pushCapability"
-          | "push"
-          | "compare"
-          | "comparisonDiff"
-          | "worktrees"
-          | "createWorktree"
-          | "deleteManagedWorktree"
-        >;
-        schedules?: AidenRemoteRouterDependencies["schedules"];
-        appControls?: typeof remoteAppControls;
-        providers?: Pick<AidenRemoteProviderService, "create">;
-        memorySettings?: Pick<AidenRemoteMemorySettingsService, "get" | "update">;
-        spending?: AidenRemoteRouterDependencies["spending"];
-        backgroundJobs?: AidenRemoteRouterDependencies["backgroundJobs"];
-        usage?: { summary(range: UsageDateRange): Promise<UsageSummary> };
-        readAloud?: AidenRemoteTtsService;
-        liveVoice?: AidenRemoteRouterDependencies["liveVoice"];
-        speech?: Pick<
-          AidenRemoteSpeechService,
-          "status" | "select" | "startDownload" | "cancelDownload" | "deleteModel" | "transcribe"
-        >;
-        botSessions?: AidenRemoteRouterDependencies["botSessions"];
-        botWatches?: AidenRemoteRouterDependencies["botWatches"];
-        botRecency?: AidenRemoteRouterDependencies["botRecency"];
-        workspaceArtifacts?: AidenRemoteRouterDependencies["workspaceArtifacts"];
-        botOpenWork?: AidenRemoteRouterDependencies["botOpenWork"];
-        botRoutineModels?: AidenRemoteRouterDependencies["botRoutineModels"];
-        botPeers?: AidenRemoteRouterDependencies["botPeers"];
-        approvalSettings?: AidenRemoteRouterDependencies["approvalSettings"];
-        bots?: Pick<
-          AidenRemoteBotService,
-          | "list"
-          | "get"
-          | "create"
-          | "updateIdentity"
-          | "capabilityCatalog"
-          | "updateAccess"
-          | "createChat"
-        > &
-          Partial<
-            Pick<
-              AidenRemoteBotService,
-              | "listConversations"
-              | "putAvatar"
-              | "deleteAvatar"
-              | "avatarContent"
-              | "delete"
-              | "supportsChatActivity"
-              | "supportsBotMessaging"
-              | "updateMessaging"
-            >
-          >;
-        settle?: () => Promise<void>;
-      }
-    | Promise<{
-        workspaces: Pick<
-          AidenRemoteWorkspaceService,
-          "list" | "get" | "create" | "update" | "remove"
-        >;
-        workspaceBrowser: Pick<
-          AidenRemoteWorkspaceBrowserService,
-          "listRoots" | "listChildren" | "createSelection"
-        >;
-        chats?: Pick<
-          AidenRemoteChatService,
-          | "list"
-          | "listSummaries"
-          | "classify"
-          | "authorizeRetainedBotChat"
-          | "runMutation"
-          | "get"
-          | "create"
-          | "rename"
-          | "move"
-          | "remove"
-          | "startTurn"
-        > &
-          Partial<Pick<AidenRemoteChatService, "messagesWindow">>;
-        hostFeed?: import("./aiden-remote-router.js").AidenRemoteRouterDependencies["hostFeed"];
-        inboxHints?: import("./aiden-remote-router.js").AidenRemoteRouterDependencies["inboxHints"];
-        hostRuns?: import("./aiden-remote-router.js").AidenRemoteRouterDependencies["hostRuns"];
-        chatProgress?: import("./aiden-remote-router.js").AidenRemoteRouterDependencies["chatProgress"];
-        models?: Pick<AidenRemoteModelService, "list">;
-        streams?: Pick<
-          AidenRemoteStreamService,
-          | "streamChatId"
-          | "status"
-          | "pendingApproval"
-          | "approvalRequiredCapability"
-          | "cancel"
-          | "respondApproval"
-          | "openEvents"
-        >;
-        files?: Pick<AidenRemoteFileService, "list" | "read" | "write">;
-        botFiles?: Pick<AidenRemoteBotFileService, "list" | "read" | "write">;
-        git?: Pick<
-          AidenRemoteGitService,
-          | "review"
-          | "diff"
-          | "branches"
-          | "checkout"
-          | "createBranch"
-          | "commit"
-          | "pushCapability"
-          | "push"
-          | "compare"
-          | "comparisonDiff"
-          | "worktrees"
-          | "createWorktree"
-          | "deleteManagedWorktree"
-        >;
-        schedules?: AidenRemoteRouterDependencies["schedules"];
-        appControls?: typeof remoteAppControls;
-        providers?: Pick<AidenRemoteProviderService, "create">;
-        memorySettings?: Pick<AidenRemoteMemorySettingsService, "get" | "update">;
-        spending?: AidenRemoteRouterDependencies["spending"];
-        backgroundJobs?: AidenRemoteRouterDependencies["backgroundJobs"];
-        usage?: { summary(range: UsageDateRange): Promise<UsageSummary> };
-        readAloud?: AidenRemoteTtsService;
-        liveVoice?: AidenRemoteRouterDependencies["liveVoice"];
-        speech?: Pick<
-          AidenRemoteSpeechService,
-          "status" | "select" | "startDownload" | "cancelDownload" | "deleteModel" | "transcribe"
-        >;
-        botSessions?: AidenRemoteRouterDependencies["botSessions"];
-        botWatches?: AidenRemoteRouterDependencies["botWatches"];
-        botRecency?: AidenRemoteRouterDependencies["botRecency"];
-        workspaceArtifacts?: AidenRemoteRouterDependencies["workspaceArtifacts"];
-        botOpenWork?: AidenRemoteRouterDependencies["botOpenWork"];
-        botRoutineModels?: AidenRemoteRouterDependencies["botRoutineModels"];
-        botPeers?: AidenRemoteRouterDependencies["botPeers"];
-        approvalSettings?: AidenRemoteRouterDependencies["approvalSettings"];
-        bots?: Pick<
-          AidenRemoteBotService,
-          | "list"
-          | "get"
-          | "create"
-          | "updateIdentity"
-          | "capabilityCatalog"
-          | "updateAccess"
-          | "createChat"
-        > &
-          Partial<
-            Pick<
-              AidenRemoteBotService,
-              | "listConversations"
-              | "putAvatar"
-              | "deleteAvatar"
-              | "avatarContent"
-              | "delete"
-              | "supportsChatActivity"
-              | "supportsBotMessaging"
-              | "updateMessaging"
-            >
-          >;
-        settle?: () => Promise<void>;
-      }>;
+  workspaceApi?: (instanceId: string) => AidenRemoteWorkspaceApi | Promise<AidenRemoteWorkspaceApi>;
   now?: () => number;
   portCandidates?: (preferredPort: number) => readonly number[];
   afterListenerBound?: (input: { transport: "lan" | "tailscale"; port: number }) => Promise<void>;

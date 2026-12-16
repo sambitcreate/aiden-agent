@@ -16,6 +16,7 @@ import {
   aidenRemotePortCandidates,
   memoizeAidenRemoteWorkspaceApi,
   type AidenRemoteServiceOptions,
+  type AidenRemoteWorkspaceApi,
 } from "./aiden-remote-service.js";
 
 import {
@@ -3085,5 +3086,69 @@ test("beginPairing distinguishes disabled Remote Access from an enabled service 
     );
   } finally {
     await stopped.cleanup();
+  }
+});
+
+test("AidenRemoteWorkspaceApi aligns with router capabilities without requiring drifted subsets", async () => {
+  type ReadAloudSubset = NonNullable<AidenRemoteWorkspaceApi["readAloud"]>;
+  type RequiredChats = Pick<
+    NonNullable<AidenRemoteWorkspaceApi["chats"]>,
+    | "list"
+    | "classify"
+    | "authorizeRetainedBotChat"
+    | "runMutation"
+    | "get"
+    | "create"
+    | "rename"
+    | "move"
+    | "remove"
+    | "startTurn"
+  >;
+  const readAloud: ReadAloudSubset = {
+    status: () => ({}) as ReturnType<ReadAloudSubset["status"]>,
+    start: async () => ({}) as Awaited<ReturnType<ReadAloudSubset["start"]>>,
+    read: async () => ({}) as Awaited<ReturnType<ReadAloudSubset["read"]>>,
+    stop: () => ({ ok: true }),
+  };
+  const chatsWithoutSummaries: RequiredChats = {
+    list: async () => ({}) as Awaited<ReturnType<RequiredChats["list"]>>,
+    classify: async () => ({}) as Awaited<ReturnType<RequiredChats["classify"]>>,
+    authorizeRetainedBotChat: async () =>
+      ({}) as Awaited<ReturnType<RequiredChats["authorizeRetainedBotChat"]>>,
+    runMutation: async () => undefined as never,
+    get: async () => ({}) as Awaited<ReturnType<RequiredChats["get"]>>,
+    create: async () => ({}) as Awaited<ReturnType<RequiredChats["create"]>>,
+    rename: async () => ({}) as Awaited<ReturnType<RequiredChats["rename"]>>,
+    move: async () => ({}) as Awaited<ReturnType<RequiredChats["move"]>>,
+    remove: async () => undefined,
+    startTurn: async () => ({}) as Awaited<ReturnType<RequiredChats["startTurn"]>>,
+  };
+  const api: AidenRemoteWorkspaceApi = {
+    workspaces: {
+      ...({} as AidenRemoteWorkspaceApi["workspaces"]),
+      supportsClone: true,
+    },
+    workspaceBrowser: {} as AidenRemoteWorkspaceApi["workspaceBrowser"],
+    chats: chatsWithoutSummaries,
+    readAloud,
+    botNeedsYou: async () => new Set<string>(),
+    botAllowed: {
+      list: async (_deviceId, botId) => ({ botId, entries: [] }),
+      remove: async (_deviceId, botId) => ({ botId, entries: [] }),
+    },
+  };
+  const syncFactory: NonNullable<AidenRemoteServiceOptions["workspaceApi"]> = () => api;
+  const asyncFactory: NonNullable<AidenRemoteServiceOptions["workspaceApi"]> = async () => api;
+  assert.equal(await asyncFactory("instance-1"), api);
+  assert.equal("listSummaries" in (api.chats ?? {}), false);
+  assert.equal(api.workspaces.supportsClone, true);
+  assert.equal("resume" in (api.readAloud ?? {}), false);
+
+  const app = await fixture({ workspaceApi: syncFactory });
+  try {
+    await app.service.setEnabled(true);
+    assert.equal((await app.service.status()).running, true);
+  } finally {
+    await app.cleanup();
   }
 });
