@@ -205,10 +205,10 @@ test("Permissions consolidates chat, voice approval, and app control switches, w
     within(permissionsSection).getByRole("switch", { name: "Let Live move through Aiden" });
     screen.getByText("Allow and deny phrases in 11 languages");
     await waitFor(() => assert.equal(voiceApprovals.hasAttribute("disabled"), false));
-    await act(async () => {
-      fireEvent.click(voiceApprovals);
-    });
-    assert.equal(screen.queryByText("Allow and deny phrases in 11 languages"), null);
+    fireEvent.click(voiceApprovals);
+    await waitFor(() =>
+      assert.equal(screen.queryByText("Allow and deny phrases in 11 languages") === null, true),
+    );
 
     const audioTitle = screen.getByText("Audio devices");
     const audioDetails = audioTitle.closest("details") as HTMLDetailsElement | null;
