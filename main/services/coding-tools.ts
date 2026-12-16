@@ -48,6 +48,9 @@ import type { AgentTool, AgentToolResult } from "@earendil-works/pi-agent-core";
 import type { RE2 as RE2Matcher } from "re2-wasm";
 import { declarePiRuntimeReplay } from "./pi-runtime-tool.js";
 import { boundedToolOutput } from "./tool-output-context.js";
+import { MAX_PDF_BYTES } from "./attachments.js";
+import { formatExtractedPdfForPrompt, isPdfMagicBytes } from "./pdf-extract-core.js";
+import { extractPdfTextIsolated } from "./pdf-extract.js";
 import { parseProducedFile, type ProducedFile } from "../../renderer/shared/produced-file.js";
 import { resolveSubagentFileMutatorBinary } from "./subagents/subagent-file-mutator-io.js";
 import { assertAgentMayWriteConfigPath } from "./protected-agent-config-paths.js";
@@ -779,12 +782,27 @@ export function summarizeToolCall(toolName: string, args: unknown): string {
   }
 }
 
+async function formatWorkspacePdfReadResult(
+  filePath: string,
+  buffer: Buffer,
+  truncated: boolean,
+): Promise<AgentToolResult<null>> {
+  const name = path.basename(filePath);
+  if (truncated) {
+    throw new Error(
+      `${name} is too large to read as a PDF (max ${MAX_PDF_BYTES / 1024 / 1024} MB).`,
+    );
+  }
+  const extracted = await extractPdfTextIsolated(buffer);
+  return textResult(formatExtractedPdfForPrompt(name, extracted));
+}
+
 function makeSubagentReadFile(workspace: WorkspaceRootGuard): AgentTool {
   return {
     name: "read_file",
     label: "Read File",
     description:
-      "Read a UTF-8 text file from the workspace folder. Paths are relative to the folder root.",
+      "Read a UTF-8 text file or extract text from a PDF file in the workspace folder. Paths are relative to the folder root.",
     parameters: Type.Object({
       path: Type.String({ description: "File path relative to the workspace folder." }),
     }),
@@ -793,14 +811,29 @@ function makeSubagentReadFile(workspace: WorkspaceRootGuard): AgentTool {
       const lexical = resolveInRoot(workspace.lexical, p);
       const realRoot = await verifyWorkspaceRoot(workspace, signal);
       rejectProtectedCredential(realRoot, lexical, p, "file");
+      const isPdfPath = path.extname(p).toLowerCase() === ".pdf";
       const { buffer, truncated } = await readBoundedVerifiedFile(
         workspace,
         realRoot,
         lexical,
         p,
-        MAX_READ_BYTES,
+        isPdfPath ? MAX_PDF_BYTES : MAX_READ_BYTES,
         signal,
       );
+      if (isPdfPath || isPdfMagicBytes(buffer)) {
+        if (!isPdfPath && truncated) {
+          const fullPdf = await readBoundedVerifiedFile(
+            workspace,
+            realRoot,
+            lexical,
+            p,
+            MAX_PDF_BYTES,
+            signal,
+          );
+          return formatWorkspacePdfReadResult(p, fullPdf.buffer, fullPdf.truncated);
+        }
+        return formatWorkspacePdfReadResult(p, buffer, truncated);
+      }
       const text = buffer.toString("utf-8");
       return textResult(truncated ? `${text}\n… [truncated]` : text || "[empty file]");
     },
@@ -961,7 +994,7 @@ function makeParentReadFile(workspace: WorkspaceRootGuard): AgentTool {
     name: "read_file",
     label: "Read File",
     description:
-      "Read a UTF-8 text file from the workspace folder. Paths are relative to the folder root.",
+      "Read a UTF-8 text file or extract text from a PDF file in the workspace folder. Paths are relative to the folder root.",
     parameters: Type.Object({
       path: Type.String({ description: "File path relative to the workspace folder." }),
     }),
@@ -969,13 +1002,21 @@ function makeParentReadFile(workspace: WorkspaceRootGuard): AgentTool {
       const { path: p } = params as { path: string };
       const { root: realRoot, full } = await resolveExistingInRoot(workspace, p, signal);
       rejectEnvironmentSecret(realRoot, full);
+      const isPdfPath = path.extname(p).toLowerCase() === ".pdf";
       const { buffer, truncated } = await readParentFile(
         workspace,
         realRoot,
         full,
-        MAX_READ_BYTES,
+        isPdfPath ? MAX_PDF_BYTES : MAX_READ_BYTES,
         signal,
       );
+      if (isPdfPath || isPdfMagicBytes(buffer)) {
+        if (!isPdfPath && truncated) {
+          const fullPdf = await readParentFile(workspace, realRoot, full, MAX_PDF_BYTES, signal);
+          return formatWorkspacePdfReadResult(p, fullPdf.buffer, fullPdf.truncated);
+        }
+        return formatWorkspacePdfReadResult(p, buffer, truncated);
+      }
       const decoder = new StringDecoder("utf8");
       const text = decoder.write(buffer) + (truncated ? "" : decoder.end());
       return textResult(truncated ? `${text}\n… [truncated]` : text || "[empty file]");

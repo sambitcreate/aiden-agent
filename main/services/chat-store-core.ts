@@ -1319,7 +1319,7 @@ export function createChatStore(
       let hasImage = false;
       for (let attachmentIndex = 0; attachmentIndex < sourceAttachments.length; attachmentIndex++) {
         const attachment = sourceAttachments[attachmentIndex]!;
-        if (attachment.kind !== "image") {
+        if (attachment.kind !== "image" && attachment.kind !== "document") {
           if (nextAttachments) nextAttachments.push(attachment);
           continue;
         }
@@ -1329,7 +1329,10 @@ export function createChatStore(
         if (attachment.data !== undefined) {
           const sha256 = await images.put(Buffer.from(attachment.data, "base64"));
           rememberImageHash(attachment, sha256);
-          const pixels = imagePixelSize(attachment.mimeType, attachment.data);
+          const pixels =
+            attachment.kind === "image"
+              ? imagePixelSize(attachment.mimeType, attachment.data)
+              : undefined;
           const { data: _bytes, url: _link, ...rest } = attachment;
           reference = {
             ...rest,
@@ -1375,7 +1378,9 @@ export function createChatStore(
     const pending = chat.messages.flatMap((message) =>
       (message.attachments ?? []).filter(
         (attachment) =>
-          attachment.kind === "image" && attachment.data === undefined && attachment.sha256,
+          (attachment.kind === "image" || attachment.kind === "document") &&
+          attachment.data === undefined &&
+          attachment.sha256,
       ),
     );
     let next = 0;
@@ -1910,7 +1915,10 @@ export function createChatStore(
         const listed = new Map<string, { mimeType: string; size: number }>();
         for (const message of chat?.messages ?? []) {
           for (const attachment of message.attachments ?? []) {
-            if (attachment.kind === "image" && attachment.sha256) {
+            if (
+              (attachment.kind === "image" || attachment.kind === "document") &&
+              attachment.sha256
+            ) {
               listed.set(attachment.sha256, {
                 mimeType: attachment.mimeType,
                 size: attachment.size,
@@ -2229,9 +2237,9 @@ export function createChatStore(
             charge(attachment.id);
             charge(attachment.name);
             charge(attachment.mimeType);
-            // A stored image is shared by hash, so only its reference is copied.
+            // A stored image or document is shared by hash, so only its reference is copied.
             charge(
-              attachment.kind === "image"
+              attachment.kind === "image" || attachment.kind === "document"
                 ? (attachment.data ?? attachment.sha256)
                 : attachment.text,
             );

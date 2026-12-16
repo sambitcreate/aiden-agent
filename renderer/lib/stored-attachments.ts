@@ -17,7 +17,7 @@ export async function attachmentsWithBytes(
 ): Promise<Attachment[]> {
   const ready = await Promise.all(
     attachments.map(async (attachment): Promise<Attachment | undefined> => {
-      if (attachment.kind !== "image") return attachment;
+      if (attachment.kind !== "image" && attachment.kind !== "document") return attachment;
       const { id, name, mimeType, kind, size } = attachment;
       if (attachment.data) return { id, name, mimeType, kind, size, data: attachment.data };
       try {

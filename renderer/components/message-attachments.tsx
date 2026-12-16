@@ -3,7 +3,10 @@ import { Copy, Download, Expand, FileImage, FileText, Maximize2 } from "lucide-r
 import type { Attachment } from "../lib/types";
 import { cn } from "../lib/ui-utils";
 import { imagePixelSize } from "../shared/image-dimensions";
-import { isCanonicalRasterImageMimeType } from "../shared/attachment-contract";
+import {
+  isCanonicalDocumentMimeType,
+  isCanonicalRasterImageMimeType,
+} from "../shared/attachment-contract";
 import { withoutGrabbedElementThumbnails } from "../shared/browser-element-grab";
 import { chatsApi } from "../lib/ipc";
 import { Button } from "./ui-core";
@@ -30,6 +33,20 @@ export function inlineImageSource(attachment: Attachment): string | undefined {
   return attachment.url?.startsWith("aiden-attachment:") ? attachment.url : undefined;
 }
 
+/**
+ * What a PDF viewer loads for a document attachment: its private
+ * `aiden-attachment://document/...` link when stored beside the chat, or its
+ * inline base64 bytes while still unsaved.
+ */
+export function inlineDocumentSource(attachment: Attachment): string | undefined {
+  if (attachment.kind !== "document" || !isCanonicalDocumentMimeType(attachment.mimeType)) {
+    return undefined;
+  }
+  if (attachment.url?.startsWith("aiden-attachment:")) return attachment.url;
+  if (attachment.data) return `data:${attachment.mimeType};base64,${attachment.data}`;
+  return undefined;
+}
+
 /** Pixel size from the image's header bytes, or the size recorded when it was stored. */
 function attachmentPixelSize(
   attachment: Attachment,
@@ -46,7 +63,54 @@ function fileSize(size: number): string {
   return `${(size / 1024 / 1024).toFixed(1)} MB`;
 }
 
-function AttachmentCard({ attachment }: { attachment: Attachment }) {
+function AttachmentCard({
+  attachment,
+  onOpenDocument,
+}: {
+  attachment: Attachment;
+  onOpenDocument?: (attachment: Attachment, trigger: HTMLButtonElement) => void;
+}) {
+  if (attachment.kind === "document") {
+    const documentSource = inlineDocumentSource(attachment);
+    const body = (
+      <>
+        <span
+          aria-hidden="true"
+          className="grid size-8 shrink-0 place-items-center rounded-md bg-accent/15 text-accent-text"
+        >
+          <FileText className="size-4" />
+        </span>
+        <div className="min-w-0 text-left">
+          <div className="max-w-[14rem] truncate text-small font-medium text-primary">
+            {attachment.name}
+          </div>
+          <div className="text-mini text-tertiary">{fileSize(attachment.size)} · PDF</div>
+        </div>
+      </>
+    );
+    if (documentSource && onOpenDocument) {
+      return (
+        <button
+          type="button"
+          data-attachment-preview-id={attachment.id}
+          data-attachment-kind="document"
+          aria-label={`Open ${attachment.name} preview`}
+          onClick={(event) => onOpenDocument(attachment, event.currentTarget)}
+          className="flex min-w-0 items-center gap-2.5 rounded-lg bg-control px-2.5 py-2 outline-none transition-colors hover:bg-control-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none"
+        >
+          {body}
+        </button>
+      );
+    }
+    return (
+      <div
+        data-attachment-kind="document"
+        className="flex min-w-0 items-center gap-2.5 rounded-lg bg-control px-2.5 py-2"
+      >
+        {body}
+      </div>
+    );
+  }
   const Icon = attachment.kind === "image" ? FileImage : FileText;
   return (
     <div className="flex min-w-0 items-center gap-2 rounded-lg bg-control px-2.5 py-2">
@@ -92,8 +156,10 @@ export function MessageAttachmentPreviewProvider({ children }: React.PropsWithCh
   const [failedImageIds, setFailedImageIds] = React.useState<ReadonlySet<string>>(() => new Set());
   const previewTriggerRef = React.useRef<HTMLButtonElement | null>(null);
   const previewAttachmentIdRef = React.useRef<string | undefined>(undefined);
-  const previewSource =
+  const previewImageSource =
     preview && !failedImageIds.has(preview.id) ? inlineImageSource(preview) : undefined;
+  const previewDocumentSource = preview ? inlineDocumentSource(preview) : undefined;
+  const previewSource = previewImageSource ?? previewDocumentSource;
   const markDecodeFailed = React.useCallback((attachment: Attachment) => {
     setFailedImageIds((current) => {
       if (current.has(attachment.id)) return current;
@@ -139,11 +205,11 @@ export function MessageAttachmentPreviewProvider({ children }: React.PropsWithCh
         size="full"
         returnFocus={returnFocus}
       >
-        {previewSource ? (
+        {previewImageSource ? (
           // Natural size up to the viewport: a small image is never upscaled.
           <div className="flex size-full min-h-0 min-w-0 items-center justify-center">
             <img
-              src={previewSource}
+              src={previewImageSource}
               alt={preview?.name ?? "Image preview"}
               data-attachment-full-view=""
               onError={() => {
@@ -152,6 +218,13 @@ export function MessageAttachmentPreviewProvider({ children }: React.PropsWithCh
               className="block h-auto max-h-full w-auto max-w-full rounded-card object-contain"
             />
           </div>
+        ) : previewDocumentSource ? (
+          <iframe
+            src={previewDocumentSource}
+            title={preview?.name ?? "PDF preview"}
+            data-attachment-document-view=""
+            className="size-full min-h-[70vh] rounded-card border-0 bg-canvas"
+          />
         ) : null}
       </Dialog>
     </MessageAttachmentPreviewContext.Provider>
@@ -428,7 +501,11 @@ function MessageAttachmentsContent({
       {files.length ? (
         <div className={cn("flex flex-wrap gap-2", role === "user" && "justify-end")}>
           {files.map((attachment) => (
-            <AttachmentCard key={attachment.id} attachment={attachment} />
+            <AttachmentCard
+              key={attachment.id}
+              attachment={attachment}
+              onOpenDocument={openPreview}
+            />
           ))}
         </div>
       ) : null}

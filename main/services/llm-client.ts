@@ -221,6 +221,7 @@ import { DESIGN_CANVAS_SKILLS } from "./design-canvas/skill.js";
 import {
   assistantTurnTextSeparator,
   buildAgentRuntimeOptions,
+  NATIVE_PDF_APIS,
   reconcileTerminalAssistantProjection,
   terminalAssistantActivityAnchors,
   terminalAssistantReasoning,
@@ -228,10 +229,12 @@ import {
   terminalAssistantText,
   resolveGenerationThinkingLevel,
   runtimeSupportsImages,
+  runtimeSupportsPdf,
   settleGenerationCleanup,
   shouldExposeReasoning,
   waitForGenerationStateClear,
 } from "./generation-runtime.js";
+import { modelsCatalog } from "./models-catalog.js";
 import { ANTHROPIC_PROVIDER_ID } from "./anthropic-provider.js";
 import {
   preflightBotModelAuth,
@@ -1920,6 +1923,14 @@ async function prepareGeneration(
     providerFingerprint: scheduledProviderFingerprint(runtime.provider),
   };
   const supportsImages = runtimeSupportsImages(model);
+  const catalogPdfInput =
+    NATIVE_PDF_APIS.has(model.api) && !(model.input as readonly string[]).includes("pdf")
+      ? await modelsCatalog
+          .runtimeLimits(runtime.provider, model.id)
+          .then((limits) => limits.input)
+          .catch(() => undefined)
+      : undefined;
+  const supportsPdf = runtimeSupportsPdf(model, catalogPdfInput);
   try {
     options.onTurnSettings?.({
       agentSlider: settings.agentSlider,
@@ -4792,6 +4803,7 @@ async function prepareGeneration(
     uiVisualPlacements,
     mcpAppsExtension,
     supportsImages,
+    supportsPdf,
     thinkingLevel,
     computerUse,
     formFill,
@@ -5226,6 +5238,7 @@ export const llmClient = {
       uiVisualPlacements,
       mcpAppsExtension,
       supportsImages,
+      supportsPdf,
       thinkingLevel,
       computerUse,
       formFill,
@@ -6240,6 +6253,7 @@ export const llmClient = {
         systemPrompt,
         tools: runtimeTools,
         supportsImages,
+        supportsPdf,
         providerId: model.provider,
         modelId: model.id,
         retainsSystemUpdates: modelRetainsSystemUpdates(model),
@@ -6539,6 +6553,7 @@ export const llmClient = {
             model,
             supportsImages,
             contentOverrides.get(effectiveCurrentUser.id),
+            supportsPdf,
           )
         : undefined;
       // A keep-going goal the person just set: its kickoff note follows their

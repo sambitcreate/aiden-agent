@@ -3,7 +3,7 @@ import type { Attachment, Chat } from "./types.js";
 import type { SkillProvenanceV1 } from "../../renderer/shared/slash-commands.js";
 import { storedImageHashOf } from "./chat-image-store.js";
 import { imagePixelSize } from "../../renderer/shared/image-dimensions.js";
-import { chatImageUrl } from "./chat-attachment-request-handler.js";
+import { chatDocumentUrl, chatImageUrl } from "./chat-attachment-request-handler.js";
 import type { GrabbedElementContextV1 } from "../../renderer/shared/browser-element-grab.js";
 import type { AgentNoticeV1 } from "../../renderer/shared/agent-notices.js";
 import { hookBlockedField, type HookBlockedPromptV1 } from "./hook-blocked-prompt.js";
@@ -62,14 +62,24 @@ function attachmentsForRenderer(
   attachments: Attachment[] | undefined,
 ): Attachment[] | undefined {
   if (
-    !attachments?.some((attachment) => attachment.kind === "image" && storedImageHashOf(attachment))
+    !attachments?.some(
+      (attachment) =>
+        (attachment.kind === "image" || attachment.kind === "document") &&
+        storedImageHashOf(attachment),
+    )
   ) {
     return attachments;
   }
   return attachments.map((attachment) => {
-    const sha256 = attachment.kind === "image" ? storedImageHashOf(attachment) : undefined;
+    const sha256 =
+      attachment.kind === "image" || attachment.kind === "document"
+        ? storedImageHashOf(attachment)
+        : undefined;
     if (!sha256) return attachment;
     const { data, ...reference } = attachment;
+    if (attachment.kind === "document") {
+      return { ...reference, sha256, url: chatDocumentUrl(chatId, sha256) };
+    }
     const pixels =
       reference.width === undefined && data !== undefined
         ? imagePixelSize(attachment.mimeType, data)

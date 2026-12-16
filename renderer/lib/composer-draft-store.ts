@@ -241,7 +241,9 @@ export function getActiveWorktreeGrabbedElements(
 
 export function seedComposerAttachments(chatId: string, attachments: readonly Attachment[]): void {
   const usable = attachments.filter((attachment) =>
-    attachment.kind === "image" ? Boolean(attachment.data) : attachment.text !== undefined,
+    attachment.kind === "image" || attachment.kind === "document"
+      ? Boolean(attachment.data)
+      : attachment.text !== undefined,
   );
   if (usable.length > 0)
     attachmentSeeds.set(

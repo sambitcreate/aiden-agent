@@ -28,6 +28,8 @@ import type { PiRuntimeTool } from "./pi-runtime-tool.js";
 
 import { promptCacheTtlMs } from "./prompt-cache-lifetimes.js";
 import { trimScreenshots } from "./screenshot-trimming.js";
+import { lookupPdfFilename } from "./generation-messages.js";
+import { extractPdfTextFromBase64ForPrompt } from "./pdf-extract.js";
 
 const TOOL_RESULT_TEXT_LIMIT_CHARS = 32_000;
 const RECENT_TOOL_OUTPUT_BUDGET_TOKENS = 40_000;
@@ -49,6 +51,8 @@ export interface GenerationContextOptions {
   modelId?: string;
   /** Project model-neutral journal images only when this request can accept them. */
   supportsImages?: boolean;
+  /** Project model-neutral journal PDFs natively only when this request can accept them. */
+  supportsPdf?: boolean;
   /**
    * The model receives later transcript system messages in place (Pi
    * `supportsMidConvoSystemMessages`) instead of one replayed prompt.
@@ -419,20 +423,54 @@ const OMITTED_IMAGE_TEXT =
 export function projectMessagesForModel(
   messages: readonly AgentMessage[],
   supportsImages: boolean,
+  supportsPdf = false,
 ): AgentMessage[] {
-  if (supportsImages) return messages as AgentMessage[];
-  return messages.map((message) => {
+  if (supportsImages && supportsPdf) return messages as AgentMessage[];
+  let changed = false;
+  const projected = messages.map((message) => {
     if (
       (message.role !== "user" && message.role !== "toolResult") ||
       typeof message.content === "string" ||
-      !message.content.some((part) => part.type === "image")
+      !message.content.some((part) => {
+        if (part.type !== "image") return false;
+        const isPdf = part.mimeType === "application/pdf";
+        return isPdf ? !supportsPdf : !supportsImages;
+      })
     ) {
       return message;
     }
-    const content = message.content.filter((part) => part.type !== "image");
-    const notice = { type: "text" as const, text: OMITTED_IMAGE_TEXT };
-    return { ...message, content: [...content, notice] } as AgentMessage;
+    changed = true;
+    const content: typeof message.content = [];
+    let omittedImage = false;
+    for (const part of message.content) {
+      if (part.type !== "image") {
+        content.push(part);
+        continue;
+      }
+      if (part.mimeType === "application/pdf") {
+        if (supportsPdf) {
+          content.push(part);
+        } else {
+          const filename = lookupPdfFilename(part.data) ?? "document.pdf";
+          content.push({
+            type: "text" as const,
+            text: extractPdfTextFromBase64ForPrompt(part.data, filename),
+          });
+        }
+        continue;
+      }
+      if (supportsImages) {
+        content.push(part);
+      } else {
+        omittedImage = true;
+      }
+    }
+    if (omittedImage) {
+      content.push({ type: "text" as const, text: OMITTED_IMAGE_TEXT });
+    }
+    return { ...message, content } as AgentMessage;
   });
+  return changed ? projected : (messages as AgentMessage[]);
 }
 
 /**
@@ -446,8 +484,9 @@ export function trimRequestScreenshots(messages: AgentMessage[]): AgentMessage[]
 function projectRequestMessages(
   messages: readonly AgentMessage[],
   supportsImages: boolean,
+  supportsPdf = false,
 ): AgentMessage[] {
-  return trimRequestScreenshots(projectMessagesForModel(messages, supportsImages));
+  return trimRequestScreenshots(projectMessagesForModel(messages, supportsImages, supportsPdf));
 }
 
 const TOOL_OUTPUT_RECOVERY_NOTICE =
@@ -604,7 +643,11 @@ export function projectNextContextUsage(
   options: GenerationContextOptions,
   extraLastUserTextChars = 0,
 ): NextContextUsageProjection {
-  const projected = projectRequestMessages(messages, options.supportsImages !== false);
+  const projected = projectRequestMessages(
+    messages,
+    options.supportsImages !== false,
+    options.supportsPdf === true,
+  );
   const draftExtraTokens = extraLastUserTextTokensDelta(projected, extraLastUserTextChars);
   const staticTokens = estimateStaticContextTokens(options);
   const estimatedMessages = transcriptMessageTokens(projected, options) + draftExtraTokens;
@@ -964,7 +1007,11 @@ export function compactGenerationContext(
   messages: AgentMessage[],
   options: GenerationContextOptions,
 ): GenerationContextCompaction {
-  const retained = projectRequestMessages(messages, options.supportsImages !== false);
+  const retained = projectRequestMessages(
+    messages,
+    options.supportsImages !== false,
+    options.supportsPdf === true,
+  );
   const { contextWindow, reserveTokens, staticTokens, inputBudgetTokens } = contextLimits(options);
   const estimatedMessageTokensBefore = transcriptMessageTokens(retained, options);
   const providerEstimate = estimateContextTokens(retained);
