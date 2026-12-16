@@ -124,6 +124,7 @@ class AidenChatScrollTest {
         return follow
     }
 
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     @Test
     fun aScrollWithoutAFlingThatEndsAtTheLiveEdgeFollowsAgain() = runTest {
         val follow = scrollWithoutFling(LazyListState())
@@ -131,6 +132,7 @@ class AidenChatScrollTest {
         assertTrue(follow.isFollowing)
     }
 
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     @Test
     fun aScrollWithoutAFlingThatEndsAwayFromTheEdgeStaysDetached() = runTest {
         val follow = scrollWithoutFling(LazyListState(firstVisibleItemIndex = 4))
@@ -138,6 +140,7 @@ class AidenChatScrollTest {
         assertFalse(follow.isFollowing)
     }
 
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     @Test
     fun eachScrollDeltaPostponesTheSettle() = runTest {
         val follow = scrollWithoutFling(LazyListState())

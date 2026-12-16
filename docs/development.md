@@ -80,7 +80,7 @@ npm run build:native               # macOS + Xcode only (Apple Foundation Models
 npm run test:native                # macOS + Xcode 26+ only (Apple Foundation Models Swift tests)
 npm run test:form-fill:native      # macOS + Xcode only (CUA-S1 form-fill Swift tests)
 npm run test:subagent-worker-smoke # Electron build + pinned subagent inference worker smoke
-npm run test:cli                   # headless server (packages/cli) keyless build and test suite
+npm run test:cli                   # headless server (packages/cli) lint, type-check, keyless build, and test suite
 npm run type-check
 npm run format:check      # check formatting with oxfmt (run `npm run format` to write fixes)
 npm run lint
@@ -88,6 +88,14 @@ npm run build
 ```
 
 `npm run verify:static` runs every portable CI policy and static gate with bounded parallelism: `npm run test:ci-policy`, `npm run format:check`, `npm run type-check`, `npm run type-check:e2e`, `npm run lint`, and `npm run check:aiden-rules`. Running `npm install` configures repository-local `core.hooksPath` to `.githooks` (when no effective `core.hooksPath` is already configured), where `.githooks/pre-commit` checks staged index contents (`eslint`, `check:aiden-rules`, and `test:ci-policy` when policy surfaces are staged) and `.githooks/pre-push` runs `npm run verify:static` with repository-scoped Git variables such as `GIT_DIR` cleared (Git exports `GIT_DIR` to hooks in linked worktrees, and a test's scratch `git init` would otherwise re-initialize the shared repository as bare). Tests that create throwaway repositories should still strip those variables from the environment they pass to `git`.
+
+For Android changes, run from `android/`:
+
+```bash
+./gradlew :app:testDebugUnitTest :app:lintDebug :app:lintRelease :app:assembleRelease :app:compileDebugAndroidTestKotlin
+```
+
+Kotlin compiler warnings and deterministic Android Lint warnings fail the build. `allWarningsAsErrors` is backed by the `aidenAllWarningsAsErrors` Gradle property, which defaults to `true` (pass `-PaidenAllWarningsAsErrors=false` only to bypass an upstream toolchain warning temporarily), and CI policy pins the exact informational lint checks and rejects baselines, `disable`, and `lintConfig` overrides. See [android/README.md](../android/README.md).
 
 Configure `git config blame.ignoreRevsFile .git-blame-ignore-revs` once per clone so local `git blame` ignores bulk formatting commits. When updating an open PR branch across `main`, merge `origin/main` rather than rebasing, then run `npm run format`.
 
