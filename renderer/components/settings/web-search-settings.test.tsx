@@ -330,7 +330,7 @@ async function openProviderSetup(label: string) {
     );
   assert.ok(row, `provider row for ${label}`);
   fireEvent.click(row);
-  await screen.findByRole("heading", { level: 1, name: label });
+  await screen.findByRole("heading", { level: 2, name: label });
   fireEvent.click(screen.getByRole("button", { name: /^(Configure|Manage)$/u }));
   return screen.findByRole("dialog", { name: `Set up ${label}` });
 }
@@ -765,7 +765,7 @@ test("a provider's detail page links privacy and terms safely and adds it to the
     target: { value: "duck" },
   });
   fireEvent.click(screen.getByText("DuckDuckGo").closest("button")!);
-  await screen.findByRole("heading", { level: 1, name: "DuckDuckGo" });
+  await screen.findByRole("heading", { level: 2, name: "DuckDuckGo" });
 
   for (const [name, href] of [
     ["Privacy", DUCKDUCKGO.privacyUrl],
