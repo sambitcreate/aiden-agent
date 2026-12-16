@@ -138,7 +138,7 @@ function FormFillSpecialistField() {
   return (
     <Field
       label="Form fill specialist"
-      description="Unavailable until fills stay bound to the approved document. Downloaded model files can be removed."
+      description="Unavailable until Computer Use binds fills to the approved document. Downloaded model files can be removed."
     >
       <Button size="small" variant="transparent" onClick={() => void remove()} disabled={removing}>
         {removing ? "Removing…" : "Remove model"}

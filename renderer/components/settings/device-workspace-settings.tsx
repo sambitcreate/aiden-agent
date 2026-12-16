@@ -1,5 +1,4 @@
 import { Field, FieldSet, Switch } from "../ui";
-import { InfoHint } from "../ui-info-hint";
 import { deviceWorkspace, useAutoFloatDevice } from "../../lib/device-workspace-store";
 import { SimulatorSettings } from "./simulator-settings";
 
@@ -19,12 +18,7 @@ export function DeviceWorkspaceSettingsView({
     <FieldSet title="Workspace">
       <Field
         label={AUTO_FLOAT_DEVICE_LABEL}
-        hint={
-          <InfoHint topic="floating device">
-            Turn this off to open simulators in the Environment tab instead.
-          </InfoHint>
-        }
-        description="Show simulators opened in a chat in a small floating player over the chat."
+        description="Show chat simulators in a floating player. Turn off to open them in the Environment tab instead."
       >
         <div className="flex items-center justify-end">
           <Switch
