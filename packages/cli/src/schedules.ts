@@ -1,4 +1,4 @@
-import type { AgentTool, AgentToolCallOutcome } from "@earendil-works/pi-agent-core";
+import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { loadQuickJSWasm, type CodemodeSandboxOptions } from "@earendil-works/pi-codemode";
 import { createHash, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -15,6 +15,7 @@ import {
 } from "../../../renderer/shared/scheduled-task-trigger.js";
 import {
   createScheduledCodemodeBinding,
+  createScheduledCodemodeToolExecutor,
   runScheduledCodemodeCheck,
   scanScheduledCodemodeAst,
   testScheduledCodemodeCheck,
@@ -274,59 +275,6 @@ function extractTaskCodemodeSource(
     };
   }
   return undefined;
-}
-
-async function executeCodemodeTool(
-  tools: readonly AgentTool[],
-  name: string,
-  args: unknown,
-  signal: AbortSignal,
-): Promise<AgentToolCallOutcome> {
-  const tool = tools.find((entry) => entry.name === name);
-  const callId = `codemode_${randomBytes(8).toString("hex")}`;
-  const safeArgs =
-    args && typeof args === "object" && !Array.isArray(args)
-      ? (args as AgentToolCallOutcome["toolCall"]["arguments"])
-      : ({} as AgentToolCallOutcome["toolCall"]["arguments"]);
-  const toolCall: AgentToolCallOutcome["toolCall"] = {
-    type: "toolCall",
-    id: callId,
-    name,
-    arguments: safeArgs,
-  };
-  if (!tool) {
-    return {
-      toolCall,
-      result: {
-        content: [{ type: "text", text: `Tool "${name}" is not available.` }],
-        details: null,
-        isError: true,
-      },
-      isError: true,
-    };
-  }
-  const startedAt = Date.now();
-  try {
-    const prepared = tool.prepareArguments ? tool.prepareArguments(safeArgs) : safeArgs;
-    const result = await tool.execute(callId, prepared, signal);
-    return {
-      toolCall,
-      result,
-      isError: result.isError === true,
-      durationMs: Math.max(0, Date.now() - startedAt),
-    };
-  } catch (error) {
-    return {
-      toolCall,
-      result: {
-        content: [{ type: "text", text: error instanceof Error ? error.message : String(error) }],
-        details: null,
-        isError: true,
-      },
-      isError: true,
-      durationMs: Math.max(0, Date.now() - startedAt),
-    };
-  }
 }
 
 async function withCodemodeTools<T>(
@@ -638,8 +586,7 @@ export function createCliScheduler(agentDir: string) {
                     now: Date.now(),
                     runs: savedEntry?.runs ?? 0,
                     tools,
-                    executeTool: (name, args, signal) =>
-                      executeCodemodeTool(tools, name, args, signal),
+                    executeTool: createScheduledCodemodeToolExecutor(tools),
                     signal: controller.signal,
                     ...cliCodemodeSandboxOptions(),
                   }),
@@ -808,7 +755,7 @@ export function createCliScheduler(agentDir: string) {
               now,
               runs: savedEntry?.runs ?? 0,
               tools,
-              executeTool: (name, args, signal) => executeCodemodeTool(tools, name, args, signal),
+              executeTool: createScheduledCodemodeToolExecutor(tools),
               signal: controller.signal,
               ...cliCodemodeSandboxOptions(),
             }),
@@ -996,7 +943,7 @@ export function createCliScheduler(agentDir: string) {
         now: Date.now(),
         runs: savedEntry?.runs ?? 0,
         tools,
-        executeTool: (name, args, signal) => executeCodemodeTool(tools, name, args, signal),
+        executeTool: createScheduledCodemodeToolExecutor(tools),
         ...cliCodemodeSandboxOptions(),
       }),
     );

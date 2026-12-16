@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import type { AgentTool, AgentToolCall, AgentToolCallOutcome } from "@earendil-works/pi-agent-core";
 import { Notification, app, ipcMain, logger } from "../platform.js";
 import { reportChatMessageSent } from "./analytics/analytics-feature-reports.js";
 import { analyticsRunTrigger, analyticsWorkspaceKind } from "./analytics/analytics-ids.js";
@@ -27,12 +26,11 @@ import {
   type ScheduledNotificationGate,
 } from "./schedule-notification-gate.js";
 import {
-  FORBIDDEN_SCHEDULED_CODEMODE_TOOLS,
   runScheduledCodemodeCheck,
-  scanScheduledCodemodeAst,
   type ScheduledCodemodeEventInput,
   type ScheduledCodemodeOutcome,
 } from "./scheduled-codemode.js";
+import { assembleScheduledCodemodeTools } from "./scheduled-codemode-tools.js";
 import type { ScheduledNotificationAppSettings } from "./scheduled-settings-core.js";
 import type {
   AppSettings,
@@ -690,100 +688,34 @@ export function createScheduleExecution(store: ScheduleStore = scheduleStore) {
     };
   }
 
-  async function assembleCodemodeTools(task: ScheduledTask): Promise<AgentTool[]> {
-    assertAssistantScheduleExecutionBoundary(task);
-    if (task.workspaceId && (task.mcpServerIds?.length ?? 0) > 0) {
-      throw new Error("Scheduled tasks must choose either one project or MCP servers, not both.");
-    }
-    const toolPolicy = await scheduledGenerationToolPolicy(task, () =>
-      webSearchService.availability(),
-    );
-    let tools: AgentTool[] = [];
-    if (task.workspaceId) {
-      const workspace = await assertTaskWorkspaceReady(task);
-      if (workspace?.folderPath) {
-        const { APPROVAL_TOOL_NAMES, buildCodingTools } = await import("./coding-tools.js");
-        tools = buildCodingTools(workspace.folderPath).filter(
-          (tool) => !APPROVAL_TOOL_NAMES.has(tool.name),
-        );
-      }
-    } else if (toolPolicy.allowMcpTools && (toolPolicy.mcpServerIds?.length ?? 0) > 0) {
-      const [
-        { selectedMcpServers },
-        { assertScheduledMcpServerBindings },
-        { collectMcpAgentTools },
-      ] = await Promise.all([
-        import("./mcp-selection.js"),
-        import("./schedule-mcp-binding.js"),
-        import("./mcp.js"),
-      ]);
-      const servers = selectedMcpServers(
-        await configStore.listMcpServers(),
-        toolPolicy.mcpServerIds,
-      );
-      if (toolPolicy.mcpServerBindings) {
-        assertScheduledMcpServerBindings(servers, toolPolicy.mcpServerBindings);
-      }
-      tools = await collectMcpAgentTools(servers, { strict: true });
-    }
-    return tools.filter(
-      (tool) =>
-        !toolPolicy.excludeToolNames.has(tool.name) &&
-        !FORBIDDEN_SCHEDULED_CODEMODE_TOOLS.has(tool.name),
-    );
-  }
-
   /** Executes a zero-token codemode check or pre-check with strict workspace-vs-MCP isolation. */
   async function executeCodemodeCheck(
     task: ScheduledTask,
     input: ExecuteCodemodeCheckInput,
   ): Promise<ScheduledCodemodeOutcome> {
-    const scan = scanScheduledCodemodeAst(input.code);
-    const tools = scan.ok && scan.tools.length === 0 ? [] : await assembleCodemodeTools(task);
-    const toolByName = new Map(tools.map((tool) => [tool.name, tool]));
-    let callSeq = 0;
-    const executeTool = async (
-      name: string,
-      args: unknown,
-      signal: AbortSignal,
-    ): Promise<AgentToolCallOutcome> => {
-      callSeq += 1;
-      const callId = `scheduled-codemode-${task.id}-${callSeq}`;
-      const normalizedArgs =
-        args && typeof args === "object" && !Array.isArray(args)
-          ? (args as AgentToolCall["arguments"])
-          : {};
-      const toolCall: AgentToolCall = {
-        type: "toolCall",
-        id: callId,
-        name,
-        arguments: normalizedArgs,
-      };
-      const tool = toolByName.get(name);
-      if (!tool) {
-        return {
-          toolCall,
-          isError: true,
-          result: {
-            content: [{ type: "text", text: `Tool ${name} is not permitted.` }],
-            details: null,
-          },
-        };
-      }
-      try {
-        const toolResult = await tool.execute(callId, normalizedArgs, signal);
-        return { toolCall, isError: false, result: toolResult };
-      } catch (cause) {
-        return {
-          toolCall,
-          isError: true,
-          result: {
-            content: [{ type: "text", text: resultError(cause) }],
-            details: null,
-          },
-        };
-      }
-    };
+    const tools = await assembleScheduledCodemodeTools(
+      {
+        code: input.code,
+        mode: task.mode,
+        executionProfile: task.executionProfile,
+        webSearchEnabled: task.webSearchEnabled,
+        permission: task.permission,
+        workspaceId: task.workspaceId,
+        mcpServerIds: task.mcpServerIds,
+        mcpServerBindings: task.mcpServerBindings,
+        providerFingerprint: task.providerFingerprint,
+      },
+      {
+        beforeAssemble: () => assertAssistantScheduleExecutionBoundary(task),
+        getWorkspace: async (id) => (await configStore.getWorkspace(id)) ?? undefined,
+        assertWorkspaceReady: async (workspace) => {
+          await assertWorkspaceFolderPresent(workspace);
+          await assertManagedWorktreeAdmission(workspace);
+        },
+        listMcpServers: () => configStore.listMcpServers(),
+        webSearchAvailability: () => webSearchService.availability(),
+      },
+    );
     return runScheduledCodemodeCheck({
       code: input.code,
       binding: input.binding ?? task.codemodeBinding,
@@ -793,7 +725,6 @@ export function createScheduleExecution(store: ScheduleStore = scheduleStore) {
       runs: input.runs ?? 0,
       ...(input.event ? { event: input.event } : {}),
       tools,
-      executeTool,
       signal: input.signal,
     });
   }
