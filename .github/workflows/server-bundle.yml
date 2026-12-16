@@ -4,6 +4,12 @@ name: Build keyed server bundle
 # from a clone, Docker images and CI have no key and cannot send usage data.
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - "package.json"
+      - "packages/cli/package.json"
 
 permissions:
   contents: read
@@ -14,13 +20,23 @@ concurrency:
 
 jobs:
   bundle:
-    name: Keyed server bundle
+    name: Keyed server bundle (${{ matrix.platform }})
     if: ${{ github.ref == 'refs/heads/main' }}
     permissions:
       contents: read
       id-token: write
       attestations: write
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-x64
+            runner: ubuntu-24.04
+          - platform: linux-arm64
+            runner: ubuntu-24.04-arm
+          - platform: darwin-arm64
+            runner: macos-26
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     environment: release
     steps:
@@ -76,7 +92,7 @@ jobs:
         run: |
           set -euo pipefail
           grep -rqF "$AIDEN_POSTHOG_PROJECT_KEY" packages/cli/dist/app/chunks packages/cli/dist/app/cli.js || { echo "::error::The server bundle does not carry the analytics project key."; exit 1; }
-          test "$(node packages/cli/dist/app/cli.js --version)" = "$(node -p 'require("./packages/cli/package.json").version')"
+          test "$(node packages/cli/dist/app/cli.js --version)" = "$(node -p 'require("./package.json").version')"
           # A client chunk that fails to load would only mean silence at run time.
           client_chunk="$(grep -rlF us.i.posthog.com packages/cli/dist/app/chunks)"
           test "$(wc -l <<< "$client_chunk")" -eq 1
@@ -86,12 +102,31 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          npm prune --omit=dev --prefix packages/cli
           mkdir -p "$RUNNER_TEMP/server-bundle"
           npm pack ./packages/cli --pack-destination "$RUNNER_TEMP/server-bundle"
           (
             cd "$RUNNER_TEMP/server-bundle"
-            sha256sum -- *.tgz > SHA256SUMS
+            if command -v sha256sum >/dev/null 2>&1; then
+              sha256sum -- *.tgz > SHA256SUMS
+            else
+              shasum -a 256 -- *.tgz > SHA256SUMS
+            fi
           )
+
+      - name: Verify packed server archive in isolation
+        shell: bash
+        env:
+          AIDEN_POSTHOG_PROJECT_KEY: ${{ secrets.AIDEN_POSTHOG_PROJECT_KEY }}
+          AIDEN_ANALYTICS: "0"
+        run: |
+          set -euo pipefail
+          expected_version="$(node -p 'require("./package.json").version')"
+          node scripts/verify-server-bundle.mjs \
+            --bundle-dir "$RUNNER_TEMP/server-bundle" \
+            --expected-version "$expected_version" \
+            --platform "${{ matrix.platform }}" \
+            --expect-key
 
       - name: Attest keyed server package and checksums
         if: ${{ github.ref == 'refs/heads/main' }}
@@ -106,8 +141,8 @@ jobs:
       - name: Upload the server package
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          # Native helpers come from the build host: this package is Linux x64 only.
-          name: aiden-server-keyed-linux-x64-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          # Native helpers and optional speech packages come from each matrix build host.
+          name: aiden-server-keyed-${{ matrix.platform }}-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/server-bundle/*.tgz
             ${{ runner.temp }}/server-bundle/SHA256SUMS

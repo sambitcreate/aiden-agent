@@ -29,7 +29,7 @@ import {
 } from "node:fs";
 import { isBuiltin } from "node:module";
 import { spawnSync } from "node:child_process";
-import { dirname, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import {
@@ -490,11 +490,23 @@ const lazyEntryPoints = {
   xai: join(piAiPkg, "dist", "auth", "oauth", "xai.js"),
 };
 
+const rootPackageJson = JSON.parse(readFileSync(resolve(pkgDir, "../../package.json"), "utf-8"));
+const outerPackageJson = JSON.parse(readFileSync(join(pkgDir, "package.json"), "utf-8"));
+if (
+  typeof rootPackageJson.version !== "string" ||
+  rootPackageJson.version.length === 0 ||
+  outerPackageJson.version !== rootPackageJson.version
+) {
+  throw new Error(
+    `packages/cli/package.json version (${String(outerPackageJson.version)}) must match root package.json version (${String(rootPackageJson.version)}).`,
+  );
+}
+
 // Only `npm run cli:dist` carries the project key. Every other build, the test
 // entry below included, keeps the committed keyless module and cannot send.
 const analytics = resolveAnalyticsBuildConfig({
   env: process.env,
-  version: JSON.parse(readFileSync(join(pkgDir, "package.json"), "utf-8")).version,
+  version: rootPackageJson.version,
 });
 if (analytics?.warning) console.warn(`warning: ${analytics.warning}`);
 
@@ -647,13 +659,12 @@ for (const specifier of referencedExternals) {
 
 // Nearest package.json to the bundle drives pi's rebranding config resolution
 // and is read by src/agent-dir.ts from the entry's appDir.
-const outerPackageJson = JSON.parse(readFileSync(join(pkgDir, "package.json"), "utf-8"));
 writeFileSync(
   join(appDir, "package.json"),
   `${JSON.stringify(
     {
       name: outerPackageJson.name,
-      version: outerPackageJson.version,
+      version: rootPackageJson.version,
       type: "module",
       private: true,
       piConfig: outerPackageJson.piConfig,
@@ -832,7 +843,18 @@ await vendorGenerativeUiLibraries(resolve(pkgDir, "../.."));
 cpSync(resolve(pkgDir, "../../THIRD_PARTY_NOTICES.md"), join(appDir, "THIRD_PARTY_NOTICES.md"));
 cpSync(resolve(pkgDir, "../../resources/generative-ui"), join(appDir, "generative-ui"), {
   recursive: true,
+  // Never copy .gitignore into dist/app/generative-ui: npm pack honors nested
+  // .gitignore files and would strip all four vendored JS/CSS libraries.
+  filter: (source) => {
+    const name = basename(source);
+    return name !== ".gitignore" && name !== ".npmignore";
+  },
 });
+for (const visualAsset of ["chart.umd.min.js", "plotly.min.js", "katex.min.js", "katex.min.css"]) {
+  if (!existsSync(join(appDir, "generative-ui", visualAsset))) {
+    throw new Error(`Missing vendored generative-ui asset in dist/app: ${visualAsset}`);
+  }
+}
 cpSync(resolve(pkgDir, "../../resources/aiden-help"), join(appDir, "aiden-help"), {
   recursive: true,
 });

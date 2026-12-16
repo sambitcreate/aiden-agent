@@ -2058,7 +2058,7 @@ test("every workflow upload is immutable and attempt-scoped across reruns and co
   );
   assert.equal(
     serverUpload?.with?.name,
-    "aiden-server-keyed-linux-x64-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}",
+    "aiden-server-keyed-${{ matrix.platform }}-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}",
   );
 
   for (const [label, mutate] of [
@@ -2607,6 +2607,12 @@ function assertReleaseProvenance(workflow) {
 
 function assertServerBundleProvenance(workflow) {
   assertTopLevelReadOnlyPermissions(workflow, "server-bundle.yml");
+  assert.match(workflow, /^ {2}workflow_dispatch:/mu, "server-bundle must support manual dispatch");
+  assert.match(
+    workflow,
+    /^ {2}push:\n {4}branches:\n {6}- main\n/mu,
+    "server-bundle must trigger on main-branch release pushes",
+  );
   const bundleJob = workflowJob(workflow, "bundle");
   assert.match(
     bundleJob,
@@ -2618,13 +2624,37 @@ function assertServerBundleProvenance(workflow) {
     ["attestations: write", "contents: read", "id-token: write"],
     "Server bundle job",
   );
+  for (const [platform, runner] of [
+    ["linux-x64", "ubuntu-24.04"],
+    ["linux-arm64", "ubuntu-24.04-arm"],
+    ["darwin-arm64", "macos-26"],
+  ]) {
+    assert.match(
+      bundleJob,
+      new RegExp(`- platform: ${platform}\\n {12}runner: ${runner}`, "u"),
+      `Server bundle matrix must include ${platform} on ${runner}`,
+    );
+  }
 
   const pack = workflowStep(bundleJob, "Pack the server");
+  assert.match(
+    pack,
+    /npm prune --omit=dev --prefix packages\/cli/u,
+    "Pack step must prune devDependencies before npm pack",
+  );
   assert.match(
     pack,
     /npm pack \.\/packages\/cli --pack-destination "\$RUNNER_TEMP\/server-bundle"/u,
   );
   assert.match(pack, /sha256sum -- \*\.tgz > SHA256SUMS/u);
+  assert.match(pack, /shasum -a 256 -- \*\.tgz > SHA256SUMS/u);
+
+  const postPackVerifyName = "Verify packed server archive in isolation";
+  const postPackVerify = workflowStep(bundleJob, postPackVerifyName);
+  assert.match(postPackVerify, /AIDEN_ANALYTICS:\s*"0"/u);
+  assert.match(postPackVerify, /node scripts\/verify-server-bundle\.mjs/u);
+  assert.match(postPackVerify, /--expect-key/u);
+  assert.doesNotMatch(postPackVerify, /continue-on-error:/u);
 
   const expectedSubjects = [
     "${{ runner.temp }}/server-bundle/*.tgz",
@@ -2640,7 +2670,7 @@ function assertServerBundleProvenance(workflow) {
   const upload = workflowStep(bundleJob, "Upload the server package");
   assert.match(
     upload,
-    /^ {10}name: aiden-server-keyed-linux-x64-\$\{\{ github\.sha \}\}-\$\{\{ github\.run_id \}\}-\$\{\{ github\.run_attempt \}\}$/mu,
+    /^ {10}name: aiden-server-keyed-\$\{\{ matrix\.platform \}\}-\$\{\{ github\.sha \}\}-\$\{\{ github\.run_id \}\}-\$\{\{ github\.run_attempt \}\}$/mu,
   );
   const uploadedPaths = upload.match(/^ {10}path: \|\n((?: {12}[^\n]+\n)+)/mu)?.[1];
   assert.ok(uploadedPaths, "Server bundle upload must list explicit artifact paths");
@@ -2651,12 +2681,13 @@ function assertServerBundleProvenance(workflow) {
       .map((line) => line.trim()),
     expectedSubjects,
   );
-  assert.doesNotMatch(upload, /continue-on-error:|always\(\)/u);
+  assert.doesNotMatch(upload, /continue-on-error:|always\(\)|overwrite:\s*true/u);
 
   const orderedSteps = [
     "Build the keyed bundle",
     "Verify the bundle carries the key and starts",
     "Pack the server",
+    postPackVerifyName,
     attestName,
     "Upload the server package",
   ];
@@ -3002,6 +3033,30 @@ test("provenance policy rejects bypasses, incomplete subjects, ordering regressi
         ),
     ],
     [
+      "server-bundle missing devDependencies prune",
+      (source) =>
+        mutateJob(source, "bundle", (job) =>
+          job.replace("          npm prune --omit=dev --prefix packages/cli\n", ""),
+        ),
+    ],
+    [
+      "server-bundle missing isolated post-pack verification",
+      (source) =>
+        mutateJob(source, "bundle", (job) => {
+          const step = workflowStep(job, "Verify packed server archive in isolation");
+          return job.replace(step, "");
+        }),
+    ],
+    [
+      "server-bundle attestation before isolated post-pack verification",
+      (source) =>
+        mutateJob(source, "bundle", (job) => {
+          const verify = workflowStep(job, "Verify packed server archive in isolation");
+          const attest = workflowStep(job, "Attest keyed server package and checksums");
+          return job.replace(verify, "").replace(attest, `${attest}\n${verify}`);
+        }),
+    ],
+    [
       "server-bundle attestation after upload",
       (source) =>
         mutateJob(source, "bundle", (job) => {
@@ -3146,6 +3201,18 @@ test("CI supersedes older PR and main runs, keeps dispatches independent, and ke
   assert.equal(workflow.jobs.timings["continue-on-error"], true);
   assert.equal(workflow.jobs.timings.permissions.actions, "read");
   assert.deepEqual(workflow.jobs.timings.needs, ["required", "linux-required", "ios-27"]);
+});
+
+test("CLI package version stays synchronized with root package.json", async () => {
+  const rootManifest = JSON.parse(await readFile(packageJsonUrl, "utf8"));
+  const cliManifest = JSON.parse(
+    await readFile(new URL("../packages/cli/package.json", import.meta.url), "utf8"),
+  );
+  assert.equal(
+    cliManifest.version,
+    rootManifest.version,
+    "packages/cli/package.json version must match root package.json",
+  );
 });
 
 test("CLI lint runs from the repository root in test:cli, server-bundle.yml, and packages/cli/Dockerfile", async () => {
