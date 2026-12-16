@@ -69,7 +69,7 @@ export function createBotLearningHistory(deps: {
 
   /** Newest last; over the caps the oldest go first, undone ones before live ones. */
   function bounded(changes: BotLearningChange[]): BotLearningChange[] {
-    let kept = [...changes];
+    const kept = [...changes];
     const size = () => Buffer.byteLength(JSON.stringify(kept), "utf8");
     while (
       kept.length > BOT_LEARNING_HISTORY_LIMITS.changes ||

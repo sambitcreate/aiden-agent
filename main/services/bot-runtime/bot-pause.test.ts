@@ -463,10 +463,10 @@ test("a paused Bot can be deleted, and the delete forgets its pause", async () =
 
 test("an open chat gets a new-epoch snapshot showing the Bot paused, then the skipped-routines notice on unpause", async () => {
   const fauxModels = createFauxModels([slowAnswer()], { tokensPerSecond: 40 });
-  let projection: ReturnType<typeof createBotLiveProjection> | undefined;
+  const projectionRef: { current?: ReturnType<typeof createBotLiveProjection> } = {};
   const skipped = [{ routineId: "r1", name: "Daily digest", count: 2 }];
   const service: BotSessionRuntime = await serviceFor(tempProfile(), fauxModels, {
-    onStateChange: (botId, state) => projection?.notifyState(botId, state),
+    onStateChange: (botId, state) => projectionRef.current?.notifyState(botId, state),
     // As the desktop does: the notice is appended once the pause is cleared.
     onUnpaused: (botId, record) =>
       service.appendEntry(botId, BOT_NOTICE_ENTRY_KIND, {
@@ -475,11 +475,12 @@ test("an open chat gets a new-epoch snapshot showing the Bot paused, then the sk
         routines: skipped,
       }),
   });
-  projection = createBotLiveProjection({
+  const projection = createBotLiveProjection({
     conversation: (botId) => service.conversation(botId),
     state: (botId) => service.state(botId),
     quietInputs: (botId, ids) => service.quietInputs(botId, ids),
   });
+  projectionRef.current = projection;
   const events: BotLiveEvent[] = [];
   let view: BotLiveSnapshot | null = null;
   let gaps = 0;
@@ -691,7 +692,6 @@ async function reviewHeldAtItsMarker(cancelOnPause: boolean) {
     Array.from({ length: 30 }, () => answer),
     { tokensPerSecond: 40 },
   );
-  let service!: BotSessionRuntime;
   const review = createBotMemoryReview({
     memory: createBotMemoryService({ store: createBotMemoryStore({ profileDir: profile }) }),
     conversation: async (botId) => {
@@ -713,7 +713,7 @@ async function reviewHeldAtItsMarker(cancelOnPause: boolean) {
     }),
   });
   // As the desktop wires it, a pause cancels the Bot's memory review.
-  service = await serviceFor(
+  const service: BotSessionRuntime = await serviceFor(
     profile,
     fauxModels,
     cancelOnPause ? { onPaused: (botId) => review.cancel(botId) } : {},

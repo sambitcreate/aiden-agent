@@ -16,7 +16,7 @@ function createHarness(
   } = {},
 ) {
   let providerCalls = 0;
-  let readChatCalls: string[] = [];
+  const readChatCalls: string[] = [];
   const handlers = new Map<string, (event: unknown, ...args: unknown[]) => unknown>();
   const workspaces: Workspace[] = options.workspaces ?? [
     {

@@ -1,4 +1,3 @@
-/* global Buffer, console, process, setTimeout */
 // Packaged Bot computers acceptance: owner Mac only (Apple silicon), never in CI.
 //
 //   AIDEN_BOT_COMPUTERS_ACCEPTANCE=1 npm run test:bot-computers:packaged -- \

@@ -792,7 +792,7 @@ test("the Bot messaging switch persists through the real settings handler", asyn
   await page.getByRole("button", { name: "Settings", exact: true }).click();
   await page
     .getByRole("navigation", { name: "Settings" })
-    .getByRole("button", { name: "Approvals", exact: true })
+    .getByRole("button", { name: "Bots", exact: true })
     .click();
   const toggle = () => page.getByRole("switch", { name: "Bot messaging", exact: true });
   await expect(toggle()).toBeChecked();
@@ -811,7 +811,7 @@ test("the Bot messaging switch persists through the real settings handler", asyn
   await page.getByRole("button", { name: "Settings", exact: true }).click();
   await page
     .getByRole("navigation", { name: "Settings" })
-    .getByRole("button", { name: "Approvals", exact: true })
+    .getByRole("button", { name: "Bots", exact: true })
     .click();
   await expect(toggle()).not.toBeChecked();
   const invalid = await page.evaluate(async () => {
@@ -923,7 +923,7 @@ test("a Settings page or tab opens at the top, not at the last page's offset", a
   ).toBeInViewport();
 });
 
-test("settings search opens the tab that matched, the Links row on Appearance and Bot messaging on Approvals", async ({
+test("settings search opens the tab that matched, the Links row on Appearance and Bot messaging on Bots", async ({
   aiden,
 }) => {
   const { page } = aiden;
@@ -955,12 +955,8 @@ test("settings search opens the tab that matched, the Links row on Appearance an
   await navigation.getByRole("button", { name: "Appearance", exact: true }).click();
   await expect(links).toBeInViewport();
 
-  // Bot messaging is a spot on Approvals: its tab shows and the switch scrolls into view.
+  // Bot messaging lives on the Bots General tab.
   await search.fill("message each other");
-  await navigation.getByRole("button", { name: "Approvals", exact: true }).click();
-  await expect(page.getByRole("tab", { name: "Approvals", exact: true })).toHaveAttribute(
-    "aria-selected",
-    "true",
-  );
+  await navigation.getByRole("button", { name: "Bots", exact: true }).click();
   await expect(page.getByRole("switch", { name: "Bot messaging", exact: true })).toBeInViewport();
 });
