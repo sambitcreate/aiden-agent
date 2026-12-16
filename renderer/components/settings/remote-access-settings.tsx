@@ -52,6 +52,7 @@ import type {
   AidenRemoteDeviceView,
   AidenRemotePairingBootstrapView,
   AidenRemoteSettingsSnapshot,
+  AidenRemoteStatusView,
   AidenRemoteTailscaleTakeoverReviewView,
 } from "../../shared/aiden-remote";
 import { isAidenRemoteTlsEndpointFailure } from "../../shared/aiden-remote";
@@ -82,6 +83,30 @@ function friendlyDate(timestamp: number): string {
 
 function pairingVerificationCode(pairing: AidenRemotePairingBootstrapView): string {
   return pairing.serverSpkiSha256.slice(-9, -1).toUpperCase();
+}
+
+type TailscaleRouteAttention = "healthy" | "blocking" | "conflict";
+
+/** Exhaustive over the route-state union so a new state cannot silently skip attention. */
+const TAILSCALE_ROUTE_ATTENTION: Record<
+  AidenRemoteStatusView["tailscaleRouteState"],
+  TailscaleRouteAttention
+> = {
+  available: "healthy",
+  owned: "healthy",
+  unavailable: "blocking",
+  other_aiden_live: "conflict",
+  other_aiden_stale: "conflict",
+  unrelated_conflict: "conflict",
+  funnel_conflict: "conflict",
+  reconciliation_required: "conflict",
+};
+
+function pairingTransportChoices(hostLabel: LocalComputerNoun) {
+  return [
+    ["tailscale", "Tailscale", `Away from home · Uses Tailscale on your ${hostLabel} and phone.`],
+    ["lan", "Local Network", "On the same Wi-Fi · No Tailscale needed."],
+  ] as const;
 }
 
 function connectionModeLabel(mode: AidenRemoteConnectionMode): string {
@@ -218,7 +243,7 @@ function friendlyTailscaleError(error: unknown, hostLabel: LocalComputerNoun): s
   if (message.includes("tailscale_reconciliation_required"))
     return "Verify the previous Tailscale update before starting another route change.";
   if (message.includes("tailscale_not_installed"))
-    return `Install Tailscale on this ${hostLabel} and your phone, then sign in to the same private network. You can also choose On the same Wi-Fi.`;
+    return `Install Tailscale on this ${hostLabel} and your phone, then sign in to the same private network. You can also choose Local Network.`;
   if (message.includes("tailscale_not_connected"))
     return "Open Tailscale and sign in before connecting Aiden.";
   if (message.includes("tailscale_https_unavailable"))
@@ -619,95 +644,69 @@ export function RemoteAccessSettings() {
       : summary;
 
   const selectedTransport =
-    setupTransport ?? (status.connectionMode === "lan" ? "lan" : "tailscale");
+    setupTransport ?? (status.connectionMode === "tailscale" ? "tailscale" : "lan");
   const selectedReady = selectedTransport === "lan" ? canPairLan : canPairTailscale;
-  const hasSavedConnection = snapshot.devices.length > 0;
+  const hasPairedDevice = groups.active.length > 0 || groups.inactive.length > 0;
+  const tailscaleRouteAttention = TAILSCALE_ROUTE_ATTENTION[status.tailscaleRouteState];
+  const tailscaleNeedsAttention =
+    status.enabled &&
+    transportAllowsTailscale &&
+    (tailscaleRouteAttention === "conflict" ||
+      (status.connectionMode === "tailscale" &&
+        (tailscaleRouteAttention === "blocking" || status.tailscaleErrorCode !== undefined)));
+  const technicalNeedsAttention =
+    status.errorCode === "remote_port_in_use" || tailscaleNeedsAttention;
+  const technicalBadge =
+    status.errorCode === "remote_port_in_use" ? (
+      <Badge color="red">Port in use</Badge>
+    ) : tailscaleNeedsAttention ? (
+      <Badge
+        color={
+          status.tailscaleRouteState === "funnel_conflict" ||
+          status.tailscaleRouteState === "unrelated_conflict"
+            ? "red"
+            : "warning"
+        }
+      >
+        Needs attention
+      </Badge>
+    ) : undefined;
+  const openSetupReview = (transport: "lan" | "tailscale") => {
+    setSetupError(null);
+    setSetupReview({
+      transport,
+      instanceId: snapshot.instanceId,
+      enabled: status.enabled,
+      connectionMode: status.connectionMode,
+    });
+  };
+  const refreshSetupReview = (next: AidenRemoteSettingsSnapshot) => {
+    setSetupReview((current) => {
+      if (!current) return current;
+      const allowsLan =
+        next.status.connectionMode === "lan" || next.status.connectionMode === "both";
+      const allowsTailscale =
+        next.status.connectionMode === "tailscale" || next.status.connectionMode === "both";
+      const transport =
+        current.transport === "lan"
+          ? allowsLan
+            ? "lan"
+            : "tailscale"
+          : allowsTailscale
+            ? "tailscale"
+            : "lan";
+      return {
+        transport,
+        instanceId: next.instanceId,
+        enabled: next.status.enabled,
+        connectionMode: next.status.connectionMode,
+      };
+    });
+  };
 
   return (
     <>
-      <FieldSet title="Phone setup">
-        <Field
-          label="1. Connect your phone"
-          orientation="vertical"
-          description={`Use your ${capabilities.bots ? "Bots and workspaces" : "workspaces"} from your phone or tablet while Aiden runs on this ${hostLabel}.`}
-        >
-          <div className="flex flex-col gap-3">
-            <RadioGroup
-              value={selectedTransport}
-              onValueChange={(value) => {
-                setSetupTransport(value as "lan" | "tailscale");
-                setSetupError(null);
-              }}
-              className="grid gap-2"
-              aria-label="Where will you use Aiden?"
-              disabled={busy !== null}
-            >
-              {(
-                [
-                  ["tailscale", "Away from home", `Uses Tailscale on your ${hostLabel} and phone.`],
-                  ["lan", "On the same Wi-Fi", "No Tailscale needed. Use the same local network."],
-                ] as const
-              ).map(([value, title, description]) => (
-                <RadioChoiceCard
-                  key={value}
-                  value={value}
-                  title={title}
-                  description={description}
-                />
-              ))}
-            </RadioGroup>
-            <Button
-              size="small"
-              className="self-start"
-              variant="accent"
-              disabled={busy !== null}
-              onClick={() => {
-                if (selectedReady) {
-                  void beginPairing(selectedTransport);
-                  return;
-                }
-                setSetupError(null);
-                setSetupReview({
-                  transport: selectedTransport,
-                  instanceId: snapshot.instanceId,
-                  enabled: status.enabled,
-                  connectionMode: status.connectionMode,
-                });
-              }}
-            >
-              {busy === "pairing" ? (
-                <Loader2 className="motion-safe:animate-spin" />
-              ) : (
-                <Smartphone />
-              )}
-              {busy === "pairing"
-                ? "Preparing connection…"
-                : hasSavedConnection
-                  ? "Add device"
-                  : "Connect a device"}
-            </Button>
-            {setupError ? (
-              <Callout color="red" role="alert">
-                {setupError}
-              </Callout>
-            ) : null}
-          </div>
-        </Field>
-        <Field
-          label="2. Scan to finish"
-          description="Aiden prepares the connection and shows a one-time code. Scan it in Aiden On The Go, or enter the setup code instead."
-          orientation="vertical"
-        >
-          <Text variant="small" color="secondary">
-            Keep Aiden running on your {hostLabel}. You can remove a device’s access below.
-          </Text>
-        </Field>
-      </FieldSet>
-
-      <SettingsDisclosure
-        title={`${thisComputerLabel(capabilities.platform)} settings`}
-        summary={`${snapshot.displayName} · ${summary}`}
-      >
+      <FieldSet title={thisComputerLabel(capabilities.platform)}>
         <Field
           label={thisComputerLabel(capabilities.platform)}
           hint={
@@ -736,6 +735,26 @@ export function RemoteAccessSettings() {
             />
           </div>
         </Field>
+        <Field label="Connection method" description="Choose Local Network, Tailscale, or both.">
+          <Select
+            value={status.connectionMode}
+            onValueChange={(value) =>
+              void mutate("mode", () =>
+                aidenRemoteApi.setConnectionMode(value as AidenRemoteConnectionMode),
+              )
+            }
+            disabled={busy !== null}
+          >
+            <SelectTrigger size="small" aria-label="Remote Access connection mode">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="lan">Local Network</SelectItem>
+              <SelectItem value="tailscale">Tailscale</SelectItem>
+              <SelectItem value="both">Local Network + Tailscale</SelectItem>
+            </SelectContent>
+          </Select>
+        </Field>
         {status.acceptPairingRequests !== undefined ? (
           <AcceptConnectionRequestsField
             accept={status.acceptPairingRequests}
@@ -747,91 +766,126 @@ export function RemoteAccessSettings() {
             }
           />
         ) : null}
-        <Field
-          label="Computer name"
-          description={`Shown on paired devices. Identity remains ${snapshot.instanceId.slice(-6)}.`}
-        >
-          <form
-            className="flex w-full max-w-sm items-center justify-end gap-2"
-            onSubmit={(event) => {
-              event.preventDefault();
-              void mutate("displayName", () => aidenRemoteApi.setDisplayName(displayNameDraft));
-            }}
-          >
-            <Input
-              value={displayNameDraft}
-              onChange={(event) => setDisplayNameDraft(event.target.value)}
-              maxLength={80}
-              aria-label="Computer display name"
-              disabled={busy !== null}
-            />
-            <Button
-              size="small"
-              type="submit"
-              disabled={
-                busy !== null ||
-                displayNameDraft.trim().length === 0 ||
-                displayNameDraft.trim() === snapshot.displayName
-              }
-            >
-              {busy === "displayName" ? <Loader2 className="motion-safe:animate-spin" /> : null}
-              Save
-            </Button>
-          </form>
-        </Field>
         {status.error ? (
           <div className="flex items-start gap-2 px-4 py-3 text-small text-status-red" role="alert">
             <TriangleAlert className="mt-0.5 size-4 shrink-0" />
             <span>{status.error}</span>
           </div>
         ) : null}
-      </SettingsDisclosure>
+      </FieldSet>
 
-      <FieldSet title="Mobile devices">
-        {hasSavedConnection ? (
+      {!hasPairedDevice ? (
+        <FieldSet title="Phone setup">
           <Field
-            label="Add a device"
-            description="Scan a one-time code in Aiden On The Go. Pairing expires after five minutes."
+            label="1. Connect your phone"
+            orientation="vertical"
+            description={`Use your ${capabilities.bots ? "Bots and workspaces" : "workspaces"} from your phone or tablet while Aiden runs on this ${hostLabel}.`}
           >
-            <div className="flex justify-end @max-[540px]:justify-start">
-              {availablePairingTransports.length <= 1 ? (
-                <Button
-                  size="small"
-                  variant="accent"
-                  disabled={availablePairingTransports.length === 0 || busy !== null}
-                  onClick={() => {
-                    const [transport] = availablePairingTransports;
-                    if (transport) void beginPairing(transport);
-                  }}
-                >
-                  {busy === "pairing" ? <Loader2 className="motion-safe:animate-spin" /> : <Plus />}
-                  Add device
-                </Button>
-              ) : (
-                <DropdownMenu>
-                  <DropdownMenuTrigger asChild>
-                    <Button size="small" variant="accent" disabled={busy !== null}>
-                      {busy === "pairing" ? (
-                        <Loader2 className="motion-safe:animate-spin" />
-                      ) : (
-                        <Plus />
-                      )}
-                      Add device <ChevronDown />
-                    </Button>
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent align="end">
-                    <DropdownMenuItem onSelect={() => void beginPairing("lan")}>
-                      <Network /> Local Network
-                    </DropdownMenuItem>
-                    <DropdownMenuItem onSelect={() => void beginPairing("tailscale")}>
-                      <Network /> Tailscale
-                    </DropdownMenuItem>
-                  </DropdownMenuContent>
-                </DropdownMenu>
-              )}
+            <div className="flex flex-col gap-3">
+              <RadioGroup
+                value={selectedTransport}
+                onValueChange={(value) => {
+                  setSetupTransport(value as "lan" | "tailscale");
+                  setSetupError(null);
+                }}
+                className="grid gap-2"
+                aria-label="Where will you use Aiden?"
+                disabled={busy !== null}
+              >
+                {pairingTransportChoices(hostLabel).map(([value, title, description]) => (
+                  <RadioChoiceCard
+                    key={value}
+                    value={value}
+                    title={title}
+                    description={description}
+                  />
+                ))}
+              </RadioGroup>
+              <Button
+                size="small"
+                className="self-start"
+                variant="accent"
+                disabled={busy !== null}
+                onClick={() => {
+                  if (selectedReady) {
+                    void beginPairing(selectedTransport);
+                    return;
+                  }
+                  openSetupReview(selectedTransport);
+                }}
+              >
+                {busy === "pairing" ? (
+                  <Loader2 className="motion-safe:animate-spin" />
+                ) : (
+                  <Smartphone />
+                )}
+                {busy === "pairing" ? "Preparing connection…" : "Connect a device"}
+              </Button>
+              {setupError && setupReview === null ? (
+                <Callout color="red" role="alert">
+                  {setupError}
+                </Callout>
+              ) : null}
             </div>
           </Field>
-        ) : null}
+          <Field
+            label="2. Scan to finish"
+            description="Aiden prepares the connection and shows a one-time code. Scan it in Aiden On The Go, or enter the setup code instead."
+            orientation="vertical"
+          >
+            <Text variant="small" color="secondary">
+              Keep Aiden running on your {hostLabel}. You can remove a device’s access below.
+            </Text>
+          </Field>
+        </FieldSet>
+      ) : null}
+
+      <FieldSet
+        title="Mobile devices"
+        action={
+          hasPairedDevice ? (
+            availablePairingTransports.length > 1 ? (
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button size="small" variant="accent" disabled={busy !== null}>
+                    {busy === "pairing" ? (
+                      <Loader2 className="motion-safe:animate-spin" />
+                    ) : (
+                      <Plus />
+                    )}
+                    Add device <ChevronDown />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  <DropdownMenuItem onSelect={() => void beginPairing("lan")}>
+                    <Network /> Local Network
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onSelect={() => void beginPairing("tailscale")}>
+                    <Network /> Tailscale
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            ) : (
+              <Button
+                size="small"
+                variant="accent"
+                disabled={busy !== null}
+                onClick={() => {
+                  const [transport] = availablePairingTransports;
+                  if (transport) {
+                    void beginPairing(transport);
+                    return;
+                  }
+                  openSetupReview(selectedTransport);
+                }}
+              >
+                {busy === "pairing" ? <Loader2 className="motion-safe:animate-spin" /> : <Plus />}
+                Add device
+              </Button>
+            )
+          ) : undefined
+        }
+      >
         {groups.active.length === 0 &&
         groups.pending.length === 0 &&
         groups.inactive.length === 0 ? (
@@ -885,32 +939,50 @@ export function RemoteAccessSettings() {
         ) : null}
       </FieldSet>
 
-      <SettingsDisclosure
-        title="Connection"
-        summary={`${connectionModeLabel(status.connectionMode)} · ${connectionSummary}`}
-      >
-        <Field label="Connection method" description="Choose local Wi-Fi, Tailscale, or both.">
-          <Select
-            value={status.connectionMode}
-            onValueChange={(value) =>
-              void mutate("mode", () =>
-                aidenRemoteApi.setConnectionMode(value as AidenRemoteConnectionMode),
-              )
-            }
-            disabled={busy !== null}
-          >
-            <SelectTrigger size="small" aria-label="Remote Access connection mode">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="lan">Local Network</SelectItem>
-              <SelectItem value="tailscale">Tailscale</SelectItem>
-              <SelectItem value="both">Local Network + Tailscale</SelectItem>
-            </SelectContent>
-          </Select>
-        </Field>
+      <SettingsDisclosure title="Computer identity" summary={snapshot.displayName}>
         <Field
-          label="Technical details"
+          label="Computer name"
+          description={`Shown on paired devices. Identity remains ${snapshot.instanceId.slice(-6)}.`}
+        >
+          <form
+            className="flex w-full max-w-sm items-center justify-end gap-2"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void mutate("displayName", () => aidenRemoteApi.setDisplayName(displayNameDraft));
+            }}
+          >
+            <Input
+              value={displayNameDraft}
+              onChange={(event) => setDisplayNameDraft(event.target.value)}
+              maxLength={80}
+              aria-label="Computer display name"
+              disabled={busy !== null}
+            />
+            <Button
+              size="small"
+              type="submit"
+              disabled={
+                busy !== null ||
+                displayNameDraft.trim().length === 0 ||
+                displayNameDraft.trim() === snapshot.displayName
+              }
+            >
+              {busy === "displayName" ? <Loader2 className="motion-safe:animate-spin" /> : null}
+              Save
+            </Button>
+          </form>
+        </Field>
+      </SettingsDisclosure>
+
+      <SettingsDisclosure
+        title="Technical details"
+        summary={`${connectionModeLabel(status.connectionMode)} · ${connectionSummary}`}
+        badge={technicalBadge}
+        defaultOpen={technicalNeedsAttention}
+        followDefaultOpen
+      >
+        <Field
+          label="Local service"
           description={`Private API port ${status.lanPort}. Aiden keeps this port stable after a successful start.`}
           orientation="vertical"
         >
@@ -951,10 +1023,6 @@ export function RemoteAccessSettings() {
                   Use another port
                 </Button>
               </div>
-            ) : status.error ? (
-              <Text as="p" variant="small" color="secondary">
-                {status.error}
-              </Text>
             ) : null}
           </Callout>
         </Field>
@@ -1123,10 +1191,46 @@ export function RemoteAccessSettings() {
         busy={busy !== null}
         dismissDisabled={busy !== null}
         onConfirm={async () => {
-          if (setupReview && (await beginPairing(setupReview.transport, setupReview)))
+          if (!setupReview) return;
+          if (await beginPairing(setupReview.transport, setupReview)) {
             setSetupReview(null);
+            return;
+          }
+          const latest = queryClient.getQueryData<AidenRemoteSettingsSnapshot>(
+            queryKeys.aidenRemote,
+          );
+          if (latest) refreshSetupReview(latest);
         }}
       >
+        {setupReview && transportAllowsLan && transportAllowsTailscale ? (
+          <div className="mb-3 flex flex-col gap-1.5">
+            <Text variant="small-strong" id="remote-setup-transport-label">
+              Connection method
+            </Text>
+            <RadioGroup
+              orientation="vertical"
+              aria-labelledby="remote-setup-transport-label"
+              value={setupReview.transport}
+              onValueChange={(value) => {
+                setSetupError(null);
+                setSetupReview((current) =>
+                  current ? { ...current, transport: value as "lan" | "tailscale" } : current,
+                );
+              }}
+              className="gap-2"
+              disabled={busy !== null}
+            >
+              {pairingTransportChoices(hostLabel).map(([value, title, description]) => (
+                <RadioChoiceCard
+                  key={value}
+                  value={value}
+                  title={title}
+                  description={description}
+                />
+              ))}
+            </RadioGroup>
+          </div>
+        ) : null}
         <Text as="p" variant="small" color="secondary">
           Paired devices can use the workspaces and capabilities this {hostLabel} allows. Your AI
           keys stay on this {hostLabel}; requests still go to the AI service you choose.

@@ -1468,11 +1468,11 @@ export function createSubagentBackgroundBridge(input: SubagentBackgroundBridgeIn
           if (!allSettledOrAttention(targets)) {
             await new Promise<void>((resolve) => {
               let settled = false;
-              let timer: ReturnType<typeof setTimeout> | undefined;
+              const timerRef: { current?: ReturnType<typeof setTimeout> } = {};
               const finish = () => {
                 if (settled) return;
                 settled = true;
-                if (timer) clearTimeout(timer);
+                if (timerRef.current) clearTimeout(timerRef.current);
                 offTerminal();
                 offAttention();
                 signal?.removeEventListener("abort", finish);
@@ -1490,7 +1490,7 @@ export function createSubagentBackgroundBridge(input: SubagentBackgroundBridgeIn
               const offTerminal = input.backgroundRuntime.onTerminal(() => check());
               const offAttention = input.backgroundRuntime.onNeedsAttention(() => check());
               signal?.addEventListener("abort", finish, { once: true });
-              timer = setTimeout(finish, timeoutMs);
+              timerRef.current = setTimeout(finish, timeoutMs);
               // Re-check immediately after subscribing to close subscribe-vs-complete races.
               check();
             });

@@ -1,4 +1,5 @@
 import * as React from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import {
   Button,
   Callout,
@@ -13,17 +14,13 @@ import {
   SelectValue,
   Switch,
   Text,
+  toast,
 } from "../ui";
 import { InfoHint } from "../ui-info-hint";
-import { SettingsAnchorContext } from "./settings-page";
-import { SettingsSaveBanner } from "./settings-save-banner";
+import { settingsApi } from "../../lib/ipc";
 import { isUsable } from "../../lib/model-picker-data";
-import { useProviders, useSettings } from "../../lib/queries";
+import { queryKeys, useProviders, useSettings } from "../../lib/queries";
 import type { AppSettings } from "../../lib/types";
-import { useSettingsSave, type SettingsPatch } from "../../lib/use-settings-save";
-import { prefersReducedMotion } from "../../lib/appearance-runtime";
-import { glideIntoView } from "../../lib/scroll-into-view";
-import { botMessagingEnabled } from "../../shared/bot-messages";
 import { botRoutinesGoAhead } from "../../shared/bot-rules";
 import { childChatsEnabled } from "../../shared/child-chats";
 import { useAppCapabilities } from "../../lib/app-capabilities";
@@ -37,44 +34,53 @@ import {
   type ApprovalMode,
 } from "../../shared/approval-mode";
 
-/**
- * The rules page under the mode reports here once its first read settled, so a
- * search that lands on Bot messaging scrolls after the rows above it have their
- * height, not before (when they would push the row back out of view).
- */
-export const ApprovalsContentSettledContext = React.createContext<(() => void) | null>(null);
-
 const CHAT_MODEL = "chat";
 const modelValue = (providerId: string, model: string) => `${providerId}::${model}`;
 
-function applyApprovalOptimistic(current: AppSettings, patch: SettingsPatch): AppSettings {
-  const next = { ...current, ...patch } as AppSettings & { approvalModel?: unknown };
-  if ((patch as { approvalModel?: unknown }).approvalModel === null) {
-    delete next.approvalModel;
-  }
-  return next as AppSettings;
+/** Saves a settings patch, showing it at once and rolling it back if saving fails. */
+function useSettingsPatch() {
+  const queryClient = useQueryClient();
+  const [saving, setSaving] = React.useState(false);
+  const save = async (
+    patch: Omit<Partial<AppSettings>, "approvalModel"> & {
+      approvalModel?: AppSettings["approvalModel"] | null;
+    },
+    failure: string,
+  ) => {
+    const previous = queryClient.getQueryData<AppSettings>(queryKeys.settings);
+    queryClient.setQueryData<AppSettings>(queryKeys.settings, (current) => {
+      const next = { ...(current ?? {}), ...patch } as AppSettings & { approvalModel?: unknown };
+      if (patch.approvalModel === null) delete next.approvalModel;
+      return next as AppSettings;
+    });
+    setSaving(true);
+    try {
+      queryClient.setQueryData<AppSettings>(
+        queryKeys.settings,
+        await settingsApi.set(patch as Partial<AppSettings>),
+      );
+    } catch {
+      queryClient.setQueryData(queryKeys.settings, previous);
+      toast.error(failure);
+    } finally {
+      setSaving(false);
+    }
+  };
+  return { save, saving };
 }
 
 /**
  * Settings → Approvals (plan §3.1): one mode for the whole Mac. Auto shows only
  * when a usable model exists. A one-time note explains what changed for an
- * install that was already in use, and Advanced holds the approval model, Bot
- * messaging for every Bot (its `bots` anchor scrolls there) and the legacy
- * routines switch for people who had it on.
+ * install that was already in use, and Advanced holds the approval model, child
+ * chats, and the legacy routines switch for people who had it on.
  */
 export function ApprovalModeSettings({
   children,
 }: { /** The rules page, under the mode and above Advanced. */ children?: React.ReactNode } = {}) {
   const settings = useSettings();
   const providers = useProviders();
-  const saveState = useSettingsSave({ applyOptimistic: applyApprovalOptimistic });
-  const { saving } = saveState;
-  const save = (
-    patch: Omit<Partial<AppSettings>, "approvalModel"> & {
-      approvalModel?: AppSettings["approvalModel"] | null;
-    },
-    failure: string,
-  ) => saveState.save(patch as Partial<AppSettings>, failure, { errorText: false });
+  const { save, saving } = useSettingsPatch();
   const usable = (providers.data ?? []).filter(isUsable);
   const usableModel = usable.length > 0;
   const mode = effectiveApprovalMode(settings.data, usableModel);
@@ -90,18 +96,6 @@ export function ApprovalModeSettings({
   const modelChoice = approvalModel
     ? modelValue(approvalModel.providerId, approvalModel.model)
     : CHAT_MODEL;
-  const anchor = React.useContext(SettingsAnchorContext);
-  const scrollRequest = anchor?.section === "bots" ? anchor.request : null;
-  const messagingRow = React.useRef<HTMLDivElement>(null);
-  const [childrenSettled, setChildrenSettled] = React.useState(children === undefined);
-  const settleChildren = React.useCallback(() => setChildrenSettled(true), []);
-  // Everything above the row changes height as it loads: the What changed
-  // note (settings), Auto's row (providers) and the rules list.
-  const settled = childrenSettled && !settings.isLoading && !providers.isLoading;
-  React.useEffect(() => {
-    if (scrollRequest === null || !settled || !messagingRow.current) return;
-    return glideIntoView(messagingRow.current, { animate: !prefersReducedMotion() });
-  }, [scrollRequest, settled]);
 
   const choose = (next: ApprovalMode) => {
     if (next === mode && settings.data?.approvalMode !== undefined) return;
@@ -110,7 +104,6 @@ export function ApprovalModeSettings({
 
   return (
     <>
-      <SettingsSaveBanner save={saveState} className="mb-4" />
       {showChanges ? (
         <Callout role="note" aria-label="What changed" className="mb-7 gap-2 p-4">
           <Text variant="strong">What changed</Text>
@@ -178,9 +171,7 @@ export function ApprovalModeSettings({
           </Text>
         ) : null}
       </FieldSet>
-      <ApprovalsContentSettledContext.Provider value={settleChildren}>
-        {children}
-      </ApprovalsContentSettledContext.Provider>
+      {children}
       <FieldSet title="Advanced">
         <Field
           label="Approval model"
@@ -230,22 +221,6 @@ export function ApprovalModeSettings({
             </SelectContent>
           </Select>
         </Field>
-        <Field
-          label="Bot messaging"
-          description="Bots can ask each other for help and bring the answer back to their chat. Each Bot can still be turned off in its own Settings tab."
-        >
-          <div ref={messagingRow} className="flex">
-            <Switch
-              aria-label="Bot messaging"
-              checked={botMessagingEnabled(settings.data)}
-              disabled={settings.isLoading}
-              aria-busy={saving}
-              onCheckedChange={(next) =>
-                void save({ botMessaging: next }, "Couldn't change Bot messaging.")
-              }
-            />
-          </div>
-        </Field>
         {offersChildChats ? (
           <Field
             label="Chats can start other chats"
@@ -254,8 +229,7 @@ export function ApprovalModeSettings({
             <Switch
               aria-label="Chats can start other chats"
               checked={childChatsEnabled(settings.data)}
-              disabled={settings.isLoading}
-              aria-busy={saving}
+              disabled={settings.isLoading || saving}
               onCheckedChange={(next) =>
                 void save(
                   { childChats: next },
@@ -273,7 +247,7 @@ export function ApprovalModeSettings({
             <Switch
               aria-label="Let routines go ahead without asking"
               checked
-              aria-busy={saving}
+              disabled={saving}
               onCheckedChange={(next) => {
                 if (!next)
                   void save(
