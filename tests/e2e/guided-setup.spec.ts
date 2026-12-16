@@ -579,7 +579,7 @@ for (const [host, botComputers] of [
     const description = tile.locator("[data-onboarding-feature-description]");
     await expect(description).toBeVisible();
     await expect(description).toContainText(
-      "Set it up in Settings → Computers & VMs → Bot computers; nothing downloads until you choose Set up.",
+      "Set it up in Settings → Bots → Computers; nothing downloads until you choose Set up.",
     );
   });
 }

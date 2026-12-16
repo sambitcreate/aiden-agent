@@ -45,6 +45,7 @@ import {
   SelectValue,
   Switch,
   Text,
+  Tooltip,
 } from "../ui";
 import { ProviderIcon } from "../provider-icon";
 import { SettingsPageHeading } from "./settings-page";
@@ -545,6 +546,8 @@ function RouteEntryRow({
 }) {
   const status = routeStatusLabel(provider, readiness);
   const providerLabel = provider?.label ?? "Unavailable provider";
+  const removeReasonId = React.useId();
+  const lastDestination = total === 1;
   return (
     <li
       data-web-search-route-entry
@@ -585,42 +588,57 @@ function RouteEntryRow({
         </Text>
       </span>
       <div className="flex shrink-0 items-center gap-0.5 opacity-75 transition-opacity duration-(--motion-duration) ease-standard group-hover:opacity-100 group-focus-within:opacity-100 motion-reduce:transition-none">
-        <Button
-          iconOnly
-          size="small"
-          variant="transparent"
-          className="size-7"
-          disabled={disabled || index === 0}
-          aria-label={`Move ${providerLabel} up`}
-          title="Move up"
-          onClick={() => onMove(index, -1)}
+        <Tooltip content="Move up">
+          <Button
+            iconOnly
+            size="small"
+            variant="transparent"
+            className="size-7"
+            disabled={disabled || index === 0}
+            aria-label={`Move ${providerLabel} up`}
+            onClick={() => onMove(index, -1)}
+          >
+            <ArrowUp aria-hidden="true" className="size-3.5" />
+          </Button>
+        </Tooltip>
+        <Tooltip content="Move down">
+          <Button
+            iconOnly
+            size="small"
+            variant="transparent"
+            className="size-7"
+            disabled={disabled || index === total - 1}
+            aria-label={`Move ${providerLabel} down`}
+            onClick={() => onMove(index, 1)}
+          >
+            <ArrowDown aria-hidden="true" className="size-3.5" />
+          </Button>
+        </Tooltip>
+        <Tooltip
+          content={lastDestination ? "At least one destination is required" : "Remove from route"}
         >
-          <ArrowUp className="size-3.5" />
-        </Button>
-        <Button
-          iconOnly
-          size="small"
-          variant="transparent"
-          className="size-7"
-          disabled={disabled || index === total - 1}
-          aria-label={`Move ${providerLabel} down`}
-          title="Move down"
-          onClick={() => onMove(index, 1)}
-        >
-          <ArrowDown className="size-3.5" />
-        </Button>
-        <Button
-          iconOnly
-          size="small"
-          variant="transparent"
-          className="size-7"
-          disabled={disabled || total === 1}
-          aria-label={`Remove ${providerLabel} from automatic route`}
-          title={total === 1 ? "At least one destination is required" : "Remove from route"}
-          onClick={() => onRemove(index)}
-        >
-          <Trash2 className="size-3.5" />
-        </Button>
+          <Button
+            iconOnly
+            size="small"
+            variant="transparent"
+            className="size-7 aria-disabled:cursor-default aria-disabled:opacity-45 aria-disabled:hover:bg-transparent"
+            disabled={disabled && !lastDestination}
+            aria-disabled={lastDestination ? true : undefined}
+            aria-label={`Remove ${providerLabel} from automatic route`}
+            aria-describedby={lastDestination ? removeReasonId : undefined}
+            onClick={() => {
+              if (disabled || lastDestination) return;
+              onRemove(index);
+            }}
+          >
+            <Trash2 aria-hidden="true" className="size-3.5" />
+          </Button>
+        </Tooltip>
+        {lastDestination ? (
+          <span id={removeReasonId} className="sr-only">
+            At least one destination is required
+          </span>
+        ) : null}
       </div>
     </li>
   );

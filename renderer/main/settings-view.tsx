@@ -26,7 +26,7 @@ import {
   Hourglass,
   Bot,
   HardDrive,
-  MessageCircle,
+  ShieldCheck,
   Webhook,
   Users,
 } from "lucide-react";
@@ -41,7 +41,7 @@ import { TtsSettings } from "../components/settings/tts-settings";
 import { ShortcutSettings } from "../components/settings/shortcut-settings";
 import { ComputerUseSettings } from "../components/settings/computer-use-settings";
 import { BotComputersSettings } from "../components/settings/bot-computers-settings";
-import { BotBubblesSettings } from "../components/settings/bot-bubbles-settings";
+import { BotsGeneralSettings } from "../components/settings/bot-bubbles-settings";
 import { AgentSliderSettings } from "../components/settings/agent-slider-settings";
 import { AboutSettings } from "../components/settings/about-settings";
 import { ScheduledTasksSettings } from "../components/settings/scheduled-tasks-settings";
@@ -55,7 +55,7 @@ import { ApprovalRulesSettings } from "../components/settings/approval-rules-set
 import { ApprovalModeSettings } from "../components/settings/approval-mode-settings";
 import { isEscapeKey } from "../lib/dismiss-key";
 
-/** Settings → Approvals: the mode first, then the rules page, then Advanced (which holds Bot messaging). */
+/** Settings → Approvals: the mode first, then the rules page, then Advanced. */
 function ApprovalsSettings() {
   return (
     <>
@@ -107,10 +107,10 @@ const NAV_ICONS: Record<SettingsPageId, React.ReactNode> = {
   websearch: <Globe className="size-5" />,
   imageGeneration: <ImageIcon className="size-5" />,
   memory: <MemoryCardIcon className="size-5" />,
-  approvals: <Bot className="size-5" />,
+  approvals: <ShieldCheck className="size-5" />,
   scheduledTasks: <Clock3 className="size-5" />,
   computers: <Monitor className="size-5" />,
-  botBubbles: <MessageCircle className="size-5" />,
+  bots: <Bot className="size-5" />,
   simulator: <TabletSmartphone className="size-5" />,
   voiceSpeech: <Mic className="size-5" />,
   connections: <Smartphone className="size-5" />,
@@ -144,9 +144,9 @@ const CONTENT: Record<SettingsSection, React.ComponentType> = {
   approvals: ApprovalsSettings,
   appControls: AppControlSettings,
   computerUse: ComputerUseSettings,
-  bots: ApprovalsSettings,
+  bots: BotsGeneralSettings,
   botComputers: BotComputersSettings,
-  botBubbles: BotBubblesSettings,
+  botBubbles: BotsGeneralSettings,
   simulator: SimulatorSettingsPage,
   memory: MemorySettings,
   scheduledTasks: ScheduledTasksSettings,
@@ -182,6 +182,7 @@ const LIVE_USER_ONLY_SECTIONS = new Set<SettingsSection>([
   "peerHosts",
   "otherApps",
   "bots",
+  "botBubbles",
   "botComputers",
   "simulator",
   "mcp",
@@ -249,7 +250,7 @@ export function SettingsView({ initialSection }: { initialSection?: SettingsSect
   );
   const pages = availableSettingsPages(capabilities);
   const activePage = pages.find((page) => page.id === pageFor(section).id)!;
-  // An anchor (links on Appearance, Bot messaging on Approvals) belongs to its page's
+  // An anchor (links on Appearance, bot bubbles on Bots) belongs to its page's
   // selected tab, so the page heading keeps that tab's copy while the anchor's own
   // description still feeds sidebar search below.
   const activeTab = settingsTabFor(activePage, section);
@@ -262,7 +263,7 @@ export function SettingsView({ initialSection }: { initialSection?: SettingsSect
   const ActiveSection = CONTENT[section];
   // Each section is its own scrollport for the router's scroll restoration, so a page, a tab
   // or an anchor opens without the last one's offset: the router copies a saved offset only
-  // to the same ID. An anchor (Links on Appearance, Bot messaging on Approvals) gets its own
+  // to the same ID. An anchor (Links on Appearance, Bot bubbles on Bots) gets its own
   // ID too, so going from it to its page starts at the top; the anchor's own scroll request
   // then moves it to its spot.
   const scrollId = `settings-${section}`;
