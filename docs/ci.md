@@ -258,8 +258,8 @@ cancelling CI never cancels a release. Runner capacity can still cause queueing.
   (the 11 hosted specs that skip tests or subsystem checks off `darwin`: the
   isolated keychain, the iOS Simulator device tabs and SSH hosts, guided
   setup's Computer Use and Apple models, Picture in Picture screencast and
-  crash recovery in `browser-throttling.spec.ts`, `Computers & VMs` /
-  `Computer Use` in `settings-model-picker.spec.ts`, and `Screen and
+  crash recovery in `browser-throttling.spec.ts`, `Computer Use` in
+  `settings-model-picker.spec.ts`, and `Screen and
 Accessibility` in `assistant-scheduled-profile.spec.ts`) that the PR
   selected. The `changes` job restores the recorded E2E timings cache and
   passes its Darwin weights (falling back to `FILE_SECONDS`) into `planMacE2E`,
