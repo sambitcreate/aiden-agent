@@ -1,4 +1,3 @@
-/* global console, process */
 /**
  * Builds every native C helper concurrently. Each builder skips its compile
  * when the output's fingerprint stamp still matches (see native-c-build-core),

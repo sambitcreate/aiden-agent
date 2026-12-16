@@ -25,14 +25,15 @@ export function cacheBufferedGoalWindowView(
     existing.view = view;
     return;
   }
-  let entry: BufferedWindowView;
+  const entryRef: { current?: BufferedWindowView } = {};
   const stopGone = document.onGone(() => {
-    entry.stopGone();
-    if (bufferedViews.get(document.documentId) === entry) {
+    entryRef.current?.stopGone();
+    if (entryRef.current && bufferedViews.get(document.documentId) === entryRef.current) {
       bufferedViews.delete(document.documentId);
     }
   });
-  entry = { document, view, stopGone };
+  const entry: BufferedWindowView = { document, view, stopGone };
+  entryRef.current = entry;
   bufferedViews.set(document.documentId, entry);
 }
 

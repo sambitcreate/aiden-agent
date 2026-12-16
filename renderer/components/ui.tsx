@@ -86,6 +86,7 @@ export {
   type RadioChoiceCardProps,
   RadioChoiceCard,
 } from "./ui-form";
+export { Tooltip } from "./ui-primitives";
 export {
   Command,
   CommandInput,

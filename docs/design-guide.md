@@ -422,6 +422,11 @@ elsewhere stays there. Candidates under `aria-hidden="true"` are skipped too.
   the hint text. Its pinned open state ignores pointer leave.
 - A tooltip does not open when `returnFocus` puts focus back on its trigger;
   Radix Tooltip would otherwise open on any focus, programmatic or not.
+- Use the shared `Tooltip` instead of a native `title` so keyboard and screen
+  reader users get the hint. A natively `disabled` button cannot open or focus
+  its tooltip, so keep its information in its `aria-label` or a static
+  `aria-describedby`. Control tooltips that carry an explanation or advice need
+  a persistent description in the DOM, not only the portaled tooltip content.
 
 ## Search and highlight
 
