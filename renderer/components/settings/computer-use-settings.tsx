@@ -1,7 +1,18 @@
 import * as React from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { CheckCircle2, Loader2, RefreshCw, ShieldAlert, TriangleAlert } from "lucide-react";
-import { Badge, Button, Callout, Dialog, Field, FieldSet, Switch, Text, toast } from "../ui";
+import {
+  Badge,
+  Button,
+  Callout,
+  Dialog,
+  Field,
+  FieldSet,
+  Switch,
+  Text,
+  Tooltip,
+  toast,
+} from "../ui";
 import { InfoHint } from "../ui-info-hint";
 import { computerUseApi, formFillApi } from "../../lib/ipc-settings";
 import { settingsApi } from "../../lib/ipc";
@@ -293,21 +304,24 @@ export function ComputerUseSettings() {
                 </div>
               </div>
               {enabled || statusQuery.isError ? (
-                <Button
-                  size="small"
-                  variant="transparent"
-                  iconOnly
-                  onClick={() => void refresh()}
-                  disabled={refreshing || statusQuery.isFetching || requesting || saving}
-                  aria-label="Check Computer Use again"
-                  title="Check again"
-                >
-                  <RefreshCw
-                    className={
-                      refreshing || statusQuery.isFetching ? "motion-safe:animate-spin" : undefined
-                    }
-                  />
-                </Button>
+                <Tooltip content="Check again">
+                  <Button
+                    size="small"
+                    variant="transparent"
+                    iconOnly
+                    onClick={() => void refresh()}
+                    disabled={refreshing || statusQuery.isFetching || requesting || saving}
+                    aria-label="Check Computer Use again"
+                  >
+                    <RefreshCw
+                      className={
+                        refreshing || statusQuery.isFetching
+                          ? "motion-safe:animate-spin"
+                          : undefined
+                      }
+                    />
+                  </Button>
+                </Tooltip>
               ) : null}
             </div>
             {status?.canRequestPermissions ? (

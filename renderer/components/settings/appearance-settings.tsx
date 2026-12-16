@@ -13,6 +13,7 @@ import {
   SelectItem,
   SelectTrigger,
   SelectValue,
+  SettingsDisclosure,
   Switch,
   toast,
 } from "../ui";
@@ -641,27 +642,6 @@ export function AppearanceSettings() {
           labels={WORK_DETAILS_LABELS}
           onChange={(workDetails) => update((current) => ({ ...current, workDetails }))}
         />
-        <ChatPreferenceField
-          label="When to collapse work details"
-          description="Choose when to automatically collapse work previews. Verbose keeps them open; manual choices always take priority."
-          value={config.workDetailsCollapseTiming}
-          labels={COLLAPSE_TIMING_LABELS}
-          onChange={(workDetailsCollapseTiming) =>
-            update((current) => ({ ...current, workDetailsCollapseTiming }))
-          }
-        />
-        <Field
-          label="Show tool activity"
-          description="In Bot chats on this computer, show the steps a Bot takes while it works. They fold to one line when it finishes."
-        >
-          <Switch
-            checked={showToolActivity}
-            onCheckedChange={(checked) =>
-              update((current) => ({ ...current, showToolActivity: checked }))
-            }
-            aria-label="Show tool activity"
-          />
-        </Field>
         <LinksSettings embedded />
         <ChatPreferenceField
           label="Send behavior while busy"
@@ -670,18 +650,6 @@ export function AppearanceSettings() {
           labels={BUSY_SEND_LABELS}
           onChange={(busySendBehavior) => update((current) => ({ ...current, busySendBehavior }))}
         />
-        <Field
-          label="Show context usage in composer"
-          description="Show the token meter beside your message. Context details remain available in the workspace panel."
-        >
-          <Switch
-            checked={config.showComposerContextUsage}
-            onCheckedChange={(checked) =>
-              update((current) => ({ ...current, showComposerContextUsage: checked }))
-            }
-            aria-label="Show context usage in composer"
-          />
-        </Field>
         <Field
           label="Inline visuals"
           description="Let Aiden draw charts, diagrams, and interactive explainers in the chat."
@@ -706,9 +674,54 @@ export function AppearanceSettings() {
           </Select>
         </Field>
       </FieldSet>
+      <SettingsDisclosure
+        title="Chat details"
+        summary={`${COLLAPSE_TIMING_LABELS[config.workDetailsCollapseTiming]} · ${showToolActivity ? "Tool activity on" : "Tool activity off"} · ${config.showComposerContextUsage ? "Context usage shown" : "Context usage hidden"}`}
+      >
+        <ChatPreferenceField
+          label="When to collapse work details"
+          description="Choose when to automatically collapse work previews. Verbose keeps them open; manual choices always take priority."
+          value={config.workDetailsCollapseTiming}
+          labels={COLLAPSE_TIMING_LABELS}
+          onChange={(workDetailsCollapseTiming) =>
+            update((current) => ({ ...current, workDetailsCollapseTiming }))
+          }
+        />
+        <Field
+          label="Show tool activity"
+          description="In Bot chats on this computer, show the steps a Bot takes while it works. They fold to one line when it finishes."
+        >
+          <Switch
+            checked={showToolActivity}
+            onCheckedChange={(checked) =>
+              update((current) => ({ ...current, showToolActivity: checked }))
+            }
+            aria-label="Show tool activity"
+          />
+        </Field>
+        <Field
+          label="Show context usage in composer"
+          description="Show the token meter beside your message. Context details remain available in the workspace panel."
+        >
+          <Switch
+            checked={config.showComposerContextUsage}
+            onCheckedChange={(checked) =>
+              update((current) => ({ ...current, showComposerContextUsage: checked }))
+            }
+            aria-label="Show context usage in composer"
+          />
+        </Field>
+      </SettingsDisclosure>
       <QuickChatSettings />
       {capabilities.platform === "linux" ? (
-        <FieldSet title="Window">
+        <SettingsDisclosure
+          title="Window"
+          summary={
+            usesSystemTitleBar(config.linuxTitleBar, windowChrome)
+              ? "System title bar"
+              : "Aiden title bar"
+          }
+        >
           <Field
             label="Use system title bar"
             description={systemTitleBarDescription(config.linuxTitleBar, windowChrome)}
@@ -721,7 +734,7 @@ export function AppearanceSettings() {
               aria-label="Use system title bar"
             />
           </Field>
-        </FieldSet>
+        </SettingsDisclosure>
       ) : null}
       <section
         className="appearance-theme-section appearance-layout-section"

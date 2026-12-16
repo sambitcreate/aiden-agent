@@ -5,12 +5,12 @@ import * as React from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   Field,
-  FieldSet,
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
+  SettingsDisclosure,
   Switch,
   toast,
 } from "../ui";
@@ -54,8 +54,12 @@ export function QuickChatSettings() {
     }
   };
 
+  const summary = `${DEFAULT_PERSISTENCE_LABELS[defaultPersistence]} · ${
+    keepOpenOnBlur ? "Stays open" : "Hides on click outside"
+  }`;
+
   return (
-    <FieldSet title="Quick Chat">
+    <SettingsDisclosure title="Quick Chat" summary={summary}>
       <Field
         label="Default chat mode"
         description={
@@ -100,6 +104,6 @@ export function QuickChatSettings() {
           aria-label="Keep mini-modal open when clicking outside"
         />
       </Field>
-    </FieldSet>
+    </SettingsDisclosure>
   );
 }
