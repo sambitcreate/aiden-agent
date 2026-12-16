@@ -30,7 +30,7 @@ export interface SettingsSaveBannerProps {
 export function SettingsSaveBanner({
   save,
   error,
-  title = "Changes could not be saved",
+  title,
   onRetry,
   onDismiss,
   retrying,
@@ -38,6 +38,8 @@ export function SettingsSaveBanner({
   className,
 }: SettingsSaveBannerProps): React.ReactElement | null {
   const resolvedError = error ?? save?.error;
+  const resolvedTitle = title ?? save?.errorTitle ?? "Changes could not be saved";
+
   const resolvedRetry = onRetry ?? (save?.canRetry ? save.retry : undefined);
   const resolvedDismiss = onDismiss ?? save?.dismiss;
   const resolvedRetrying = retrying ?? save?.saving ?? false;
@@ -51,7 +53,7 @@ export function SettingsSaveBanner({
           <AlertCircle className="mt-0.5 size-4 shrink-0 text-status-red" aria-hidden="true" />
           <div className="min-w-0 flex flex-col gap-0.5">
             <Text variant="small-strong" color="status-red">
-              {title}
+              {resolvedTitle}
             </Text>
             <Text as="p" variant="small" color="status-red">
               {resolvedError}

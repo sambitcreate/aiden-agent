@@ -48,10 +48,12 @@ function statusPresentation(status: ComputerUseStatus | undefined, failed: boole
 
 function AlwaysAllowField() {
   const settingsQuery = useSettings();
-  const { saving, error, canRetry, save, retry, dismiss } = useSettingsSave();
+  const { saving, error, canRetry, save, retry, dismiss } = useSettingsSave({
+    optimistic: false,
+  });
   const checked = settingsQuery.data?.computerUseAlwaysAllow === true;
   const change = (next: boolean) => {
-    void save({ computerUseAlwaysAllow: next }, "Couldn’t change Always allow.");
+    void save({ computerUseAlwaysAllow: next }, "Couldn’t change Always allow Computer Use.");
   };
   return (
     <>
@@ -74,6 +76,7 @@ function AlwaysAllowField() {
           aria-label="Always allow Computer Use in every chat"
           checked={checked}
           disabled={settingsQuery.isLoading}
+          aria-busy={saving}
           onCheckedChange={change}
         />
       </Field>

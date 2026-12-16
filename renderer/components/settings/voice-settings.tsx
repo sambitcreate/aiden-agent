@@ -187,14 +187,10 @@ export function VoiceInputSettings() {
   const [geminiBusy, setGeminiBusy] = React.useState(false);
   const [geminiError, setGeminiError] = React.useState<string | null>(null);
 
+  // Voice processing location is a privacy choice: wait for main to confirm
+  // before showing the new provider.
   const saveState = useSettingsSave({
-    applyOptimistic: (current, patch) => {
-      const next = { ...(current ?? {}), ...patch } as AppSettings & { voiceProvider?: unknown };
-      if ((patch as { voiceProvider?: unknown }).voiceProvider === null) {
-        delete next.voiceProvider;
-      }
-      return next as AppSettings;
-    },
+    optimistic: false,
     afterSave: () => qc.invalidateQueries({ queryKey: queryKeys.voiceResolution }),
   });
 
@@ -207,7 +203,7 @@ export function VoiceInputSettings() {
       voiceTranslateToEnglish?: boolean;
     },
     failure: string,
-  ) => saveState.save(next as Partial<AppSettings>, failure, { errorText: false });
+  ) => saveState.save(next as Partial<AppSettings>, failure);
 
   const openGeminiSetup = () => {
     setGeminiScope(

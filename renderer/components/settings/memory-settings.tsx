@@ -13,7 +13,7 @@ export function MemorySettings() {
   const queryClient = useQueryClient();
   const settings = useSettings();
   const workspaces = useWorkspaces();
-  const globalSave = useSettingsSave({ guard: "state" });
+  const globalSave = useSettingsSave({ optimistic: false });
   const [workspaceSaving, setWorkspaceSaving] = React.useState<Set<string>>(() => new Set());
   const globallyEnabled = settings.data?.memoryEnabled !== false;
 

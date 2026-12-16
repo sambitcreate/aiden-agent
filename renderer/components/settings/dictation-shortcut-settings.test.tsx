@@ -98,7 +98,10 @@ test("the row describes the saved behavior next to its selector", async () => {
 });
 
 test("choosing a behavior saves it and the description follows", async () => {
-  const calls = await mount({ dictationHoldToTalk: true });
+  const calls = await mount(
+    { dictationHoldToTalk: true },
+    { dictationHoldToTalk: true },
+  );
   const trigger = await screen.findByRole("combobox", { name: "Dictation shortcut behavior" });
   fireEvent.keyDown(trigger, { key: "ArrowDown" });
   fireEvent.click(await screen.findByRole("option", { name: "Tap or hold" }));
@@ -112,12 +115,16 @@ test("choosing a behavior saves it and the description follows", async () => {
   );
 });
 
-test("while a behavior saves, focus stays on the selector and a second choice waits", async () => {
+test("while a behavior saves, focus stays on the selector and a second choice queues after it", async () => {
   let finishSave = () => {};
   const saveGate = new Promise<void>((resolve) => {
     finishSave = resolve;
   });
-  const calls = await mount({ dictationHoldToTalk: true }, {}, saveGate);
+  const calls = await mount(
+    { dictationHoldToTalk: true },
+    { dictationHoldToTalk: true },
+    saveGate,
+  );
   const trigger = await screen.findByRole("combobox", { name: "Dictation shortcut behavior" });
   const saves = () => calls.filter((call) => call.channel === "settings:set");
   const choose = async (name: string) => {
@@ -132,11 +139,13 @@ test("while a behavior saves, focus stays on the selector and a second choice wa
   await waitFor(() => assert.equal(document.activeElement === trigger, true));
 
   await choose("Hold to dictate");
-  assert.equal(saves().length, 1);
+  assert.equal(saves().length, 1, "the second choice queues behind the first save");
 
   finishSave();
   await waitFor(() => assert.equal(trigger.getAttribute("aria-busy"), "false"));
-  assert.equal(trigger.textContent?.includes("Tap or hold"), true);
+  await waitFor(() => assert.equal(saves().length, 2));
+  assert.equal(trigger.textContent?.includes("Hold to dictate"), true);
+  assert.equal(document.activeElement === trigger, true);
 });
 
 test("a desktop that assigns the hold shortcut keeps saying so while Press to toggle is selected", async () => {
@@ -167,7 +176,7 @@ test("each dictation switch is named by its row and saves its own setting", asyn
 test("a failed switch save says so without blaming hold shortcuts", async () => {
   await mount({}, {}, undefined, true);
   fireEvent.click(screen.getByRole("switch", { name: "Play sounds" }));
-  await screen.findByText("Couldn’t change dictation settings.");
+  await screen.findByText(/Couldn’t change dictation sounds\./u);
   assert.equal(screen.queryByText(/hold shortcuts/u), null);
 });
 

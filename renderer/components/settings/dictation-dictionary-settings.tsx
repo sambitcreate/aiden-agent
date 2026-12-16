@@ -138,9 +138,10 @@ export function DictationDictionarySettings() {
   const [error, setError] = React.useState<string | null>(null);
 
   const save = (next: DictationDictionaryEntry[]): Promise<boolean> =>
-    settingsSave.save({ dictationDictionary: next }, "Aiden couldn’t save the custom dictionary.", {
-      errorText: false,
-    });
+    settingsSave.save(
+      { dictationDictionary: next },
+      "Aiden couldn’t save the custom dictionary.",
+    );
 
   const add = async () => {
     const edit = addDictationDictionaryEntry(entries, heard, replacement);

@@ -46,7 +46,7 @@ export function LiveVoicePhraseList(): React.ReactElement {
 /** Settings → Aiden Live → Answer approvals by voice. */
 export function LiveVoiceApprovalSettings(): React.ReactElement {
   const settings = useSettings();
-  const saveState = useSettingsSave({ guard: "state" });
+  const saveState = useSettingsSave({ optimistic: false });
   const enabled = aidenLivePreferences(settings.data).voiceApprovals;
   return (
     <>
@@ -71,7 +71,7 @@ export function LiveVoiceApprovalSettings(): React.ReactElement {
             onCheckedChange={(checked) =>
               void saveState.save(
                 { aidenLiveVoiceApprovals: checked },
-                "Couldn’t update Aiden Live settings.",
+                "Couldn’t change whether Live can answer approvals by voice.",
               )
             }
           />

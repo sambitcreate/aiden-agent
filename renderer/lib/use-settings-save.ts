@@ -1,18 +1,15 @@
 import * as React from "react";
 import { QueryClientContext } from "@tanstack/react-query";
 import { settingsApi } from "./ipc";
+import { stripIpcErrorPrefix } from "./ipc-error";
 import { queryKeys } from "./queries";
+import { settingsEffectsFailureDetail } from "../shared/settings-save-errors";
 import type { AppSettings } from "./types";
 
 export type SettingsPatch = Parameters<typeof settingsApi.set>[0];
+type SettingsKey = Extract<keyof AppSettings, string>;
 
 export interface UseSettingsSaveOptions {
-  /**
-   * Optional legacy guard mode kept for backwards compatibility.
-   * Routine saves serialize through the optimistic FIFO queue so controls
-   * never need to disable or drop keyboard focus.
-   */
-  guard?: "state" | "ref";
   /**
    * Optional debounce delay (in ms) for revision-tracked saves such as
    * Appearance live previews. When omitted or `0`, writes queue immediately.
@@ -21,7 +18,8 @@ export interface UseSettingsSaveOptions {
   /**
    * Whether to optimistically patch `queryKeys.settings` before `settingsApi.set`
    * settles (default `true`). Set to `false` when the caller manages live preview
-   * state locally.
+   * state locally, or for security/privacy controls that must not show the safer
+   * or more permissive state before main acknowledges it.
    */
   optimistic?: boolean;
   /**
@@ -31,12 +29,12 @@ export interface UseSettingsSaveOptions {
   applyOptimistic?: (current: AppSettings, patch: SettingsPatch) => AppSettings;
   /** Default side effect / dependent query invalidations run after a successful save. */
   afterSave?: (saved: AppSettings) => Promise<unknown> | void;
-  /** Optional error formatter (defaults to `error.message` when `errorText !== false`). */
+  /** Optional error formatter (defaults to the authored failure plus the cause). */
   formatError?: (error: unknown, fallback: string) => string;
 }
 
 export interface SaveSettingsOptions {
-  /** Show `error.message` when the caught value is an `Error` (default `true`). */
+  /** Show only the authored failure line when `false` (default `true` also appends the error detail). */
   errorText?: boolean;
   /** Dependent query invalidations or side effects after `settingsApi.set` resolves. */
   afterSave?: (saved: AppSettings) => Promise<unknown> | void;
@@ -49,6 +47,8 @@ export interface SaveSettingsOptions {
   run?: (task: (isCurrent: () => boolean) => Promise<void>) => Promise<void>;
   /** Override `debounceMs` for this call (e.g. `0` to flush immediately). */
   debounceMs?: number;
+  /** Override the hook's `optimistic` option for this call (security/privacy controls opt out). */
+  optimistic?: boolean;
   /** Called after the write settles successfully (and is still the latest revision). */
   onSuccess?: (saved: AppSettings) => void;
   /** Called when the write fails (and is still the latest revision). */
@@ -58,12 +58,20 @@ export interface SaveSettingsOptions {
 interface FailedSave {
   patch: SettingsPatch;
   failure: string;
+  message: string;
+  title: string | null;
   options?: SaveSettingsOptions;
+  keys: SettingsKey[];
+  signature: string;
+  /** The write reached disk; only follow-up effects failed, so there is no rollback. */
+  persisted: boolean;
+  sequence: number;
 }
 
 export interface SettingsSaveController {
   saving: boolean;
   error: string | null;
+  errorTitle: string | null;
   canRetry: boolean;
   save: (patch: SettingsPatch, failure: string, options?: SaveSettingsOptions) => Promise<boolean>;
   retry: () => Promise<boolean>;
@@ -71,8 +79,60 @@ export interface SettingsSaveController {
   cancelPending: () => void;
 }
 
+/** Combine controllers rendered behind one page-level banner while keeping their queues independent. */
+export function combineSettingsSaveControllers(
+  controllers: readonly SettingsSaveController[],
+): SettingsSaveController {
+  const failures = controllers.filter((controller) => controller.error !== null);
+  const titles = failures.map((controller) => controller.errorTitle);
+  const sharedTitle =
+    failures.length > 0 &&
+    titles.every((title): title is string => title !== null && title === titles[0])
+      ? titles[0]!
+      : null;
+  return {
+    saving: controllers.some((controller) => controller.saving),
+    error: failures.length > 0 ? failures.map((controller) => controller.error).join(" ") : null,
+    errorTitle: sharedTitle,
+    canRetry: failures.some((controller) => controller.canRetry),
+    save: () => Promise.resolve(false),
+    retry: async () => {
+      const results = await Promise.all(
+        controllers
+          .filter((controller) => controller.error !== null && controller.canRetry)
+          .map((controller) => controller.retry()),
+      );
+      return results.length > 0 && results.every(Boolean);
+    },
+    dismiss: () => {
+      for (const controller of controllers) controller.dismiss();
+    },
+    cancelPending: () => {
+      for (const controller of controllers) controller.cancelPending();
+    },
+  };
+}
+
 function defaultApplyOptimistic(current: AppSettings, patch: SettingsPatch): AppSettings {
   return { ...current, ...patch } as AppSettings;
+}
+
+function keysOfPatch(patch: SettingsPatch): SettingsKey[] {
+  return Object.keys(patch) as SettingsKey[];
+}
+
+function failureSignature(keys: SettingsKey[]): string {
+  return [...keys].sort().join("\u0000");
+}
+
+function rawErrorDetail(error: unknown): string {
+  const raw =
+    error instanceof Error
+      ? error.message
+      : typeof error === "string"
+        ? error
+        : "";
+  return stripIpcErrorPrefix(raw).trim();
 }
 
 function resolveErrorMessage(
@@ -81,26 +141,73 @@ function resolveErrorMessage(
   options: SaveSettingsOptions | undefined,
   formatError: UseSettingsSaveOptions["formatError"],
 ): string {
+  if (options?.errorText === false) return failure;
   if (formatError) return formatError(error, failure);
-  return options?.errorText !== false && error instanceof Error && error.message
-    ? error.message
-    : failure;
+  const detail = rawErrorDetail(error);
+  if (!detail || detail === failure) return failure;
+  return `${failure} ${detail}`;
+}
+
+/** Extract the persisted value of each patched key from a `settings:set` response. */
+function persistedPatchValues(
+  saved: AppSettings | undefined,
+  keys: SettingsKey[],
+  patch: SettingsPatch,
+): Record<string, unknown> {
+  const values: Record<string, unknown> = {};
+  for (const key of keys) {
+    if (saved && Object.prototype.hasOwnProperty.call(saved, key)) {
+      values[key] = (saved as Record<string, unknown>)[key];
+      continue;
+    }
+    const patchValue = (patch as Record<string, unknown>)[key];
+    values[key] = patchValue === null ? undefined : patchValue;
+  }
+  return values;
+}
+
+function patchValues(keys: SettingsKey[], patch: SettingsPatch): Record<string, unknown> {
+  const values: Record<string, unknown> = {};
+  for (const key of keys) {
+    const patchValue = (patch as Record<string, unknown>)[key];
+    values[key] = patchValue === null ? undefined : patchValue;
+  }
+  return values;
+}
+
+/** Merge only the supplied keys, preserving sibling controllers' optimistic values. */
+function mergeKeys(
+  current: AppSettings | undefined,
+  values: Record<string, unknown>,
+  fallback?: AppSettings,
+): AppSettings {
+  const next = { ...(current ?? fallback ?? {}) } as Record<string, unknown>;
+  for (const [key, value] of Object.entries(values)) {
+    if (value === undefined) delete next[key];
+    else next[key] = value;
+  }
+  return next as AppSettings;
 }
 
 /**
  * Shared optimistic, serialized settings persistence hook backed by `settingsApi.set`.
  *
- * - Updates `queryKeys.settings` immediately and serializes writes one at a time
- *   so controls never need to disable or drop keyboard focus.
- * - Rolls back only the fields changed by failed saves so concurrent updates from
- *   other groups on the same page are preserved.
- * - Supports optional debounced revision tracking for live-preview pages.
- * - Tracks the last failed patch for inline `SettingsSaveBanner` Retry / Dismiss.
+ * - Updates only the keys touched by a write in `queryKeys.settings` and serializes
+ *   writes through a FIFO queue so controls stay enabled and never drop keyboard focus.
+ * - Rolls back only the keys changed by a failed save (and not since superseded by a
+ *   newer save for the same key), preserving concurrent sibling updates.
+ * - Tracks failed writes per key so a later success for an unrelated control never
+ *   swallows an earlier failure; Retry replays all still-current failures.
+ * - Supports optional debounced revision tracking for live-preview pages. Retry never
+ *   cancels a newer debounce or rewinds the revision watermark.
+ * - When main persisted the value but a follow-up effect failed, keeps the saved value
+ *   and surfaces a partially-applied error instead of rolling back.
  */
 export function useSettingsSave(hookOptions: UseSettingsSaveOptions = {}): SettingsSaveController {
   const queryClient = React.useContext(QueryClientContext);
   const [saving, setSaving] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
+  const [errorTitle, setErrorTitle] = React.useState<string | null>(null);
   const [canRetry, setCanRetry] = React.useState(false);
 
   const optionsRef = React.useRef(hookOptions);
@@ -125,21 +232,77 @@ export function useSettingsSave(hookOptions: UseSettingsSaveOptions = {}): Setti
   const queueRef = React.useRef({
     chain: Promise.resolve(),
     pending: 0,
-    confirmed: undefined as AppSettings | undefined,
-    changed: new Set<keyof AppSettings>(),
+    confirmed: {} as AppSettings,
+    keyLatestSequence: new Map<SettingsKey, number>(),
   });
 
-  const failedRef = React.useRef<FailedSave | null>(null);
+  const sequenceRef = React.useRef(0);
+  const failedRef = React.useRef<FailedSave[]>([]);
   const latestRevisionRef = React.useRef<number | null>(null);
   const debounceRef = React.useRef<{
     timer: ReturnType<typeof setTimeout> | null;
     resolve: ((ok: boolean) => void) | null;
   }>({ timer: null, resolve: null });
 
+  const publishErrorState = React.useCallback(() => {
+    if (!mountedRef.current) return;
+    const failures = failedRef.current;
+    if (failures.length === 0) {
+      setError(null);
+      setErrorTitle(null);
+      setCanRetry(false);
+      return;
+    }
+    setError(failures.map((failure) => failure.message).join(" "));
+    const titles = failures.map((failure) => failure.title);
+    setErrorTitle(
+      titles.every((title): title is string => title !== null) &&
+        titles.every((title) => title === titles[0])
+        ? titles[0]!
+        : null,
+    );
+    setCanRetry(true);
+  }, []);
+
+  const recordFailure = React.useCallback(
+    (failure: FailedSave) => {
+      failedRef.current = [
+        ...failedRef.current.filter((entry) => entry.signature !== failure.signature),
+        failure,
+      ];
+      publishErrorState();
+    },
+    [publishErrorState],
+  );
+
+  const clearFailuresCoveredBy = React.useCallback(
+    (keys: SettingsKey[], revision?: number) => {
+      if (failedRef.current.length === 0) return;
+      const remaining = failedRef.current.filter((entry) => {
+        if (entry.keys.every((key) => keys.includes(key))) return false;
+        // A newer revision-tracked write supersedes failures recorded against an
+        // older revision, even when it touches a different key.
+        if (
+          revision !== undefined &&
+          entry.options?.revision !== undefined &&
+          entry.options.revision < revision
+        ) {
+          return false;
+        }
+        return true;
+      });
+      if (remaining.length === failedRef.current.length) return;
+      failedRef.current = remaining;
+      publishErrorState();
+    },
+    [publishErrorState],
+  );
+
   const clearErrorState = React.useCallback(() => {
-    failedRef.current = null;
+    failedRef.current = [];
     if (mountedRef.current) {
       setError(null);
+      setErrorTitle(null);
       setCanRetry(false);
     }
   }, []);
@@ -160,75 +323,167 @@ export function useSettingsSave(hookOptions: UseSettingsSaveOptions = {}): Setti
     (
       patch: SettingsPatch,
       failure: string,
-      callOptions?: SaveSettingsOptions,
+      callOptions: SaveSettingsOptions | undefined,
+      sequence: number,
     ): Promise<boolean> => {
       const state = queueRef.current;
-      const { optimistic = true, applyOptimistic, afterSave, formatError } = optionsRef.current;
+      const {
+        optimistic: hookOptimistic = true,
+        applyOptimistic,
+        afterSave,
+        formatError,
+      } = optionsRef.current;
+      const optimistic = callOptions?.optimistic ?? hookOptimistic;
+      const keys = keysOfPatch(patch);
+      const signature = failureSignature(keys);
       const revision = callOptions?.revision;
-      if (revision !== undefined) {
-        latestRevisionRef.current = revision;
-      }
 
       const previous = queryClient?.getQueryData<AppSettings>(queryKeys.settings);
       if (state.pending === 0) {
-        state.confirmed = previous;
-        state.changed.clear();
+        state.confirmed = previous ? { ...previous } : {};
       }
       state.pending += 1;
-      for (const key of Object.keys(patch)) {
-        state.changed.add(key as keyof AppSettings);
-      }
+      for (const key of keys) state.keyLatestSequence.set(key, sequence);
 
       if (optimistic && previous) {
         const merge = applyOptimistic ?? defaultApplyOptimistic;
         queryClient?.setQueryData<AppSettings>(queryKeys.settings, merge(previous, patch));
       }
 
-      clearErrorState();
       if (mountedRef.current) setSaving(true);
 
       const isRevisionCurrent = () =>
         revision === undefined || latestRevisionRef.current === revision;
 
+      const updateConfirmed = (values: Record<string, unknown>) => {
+        state.confirmed = mergeKeys(state.confirmed, values);
+      };
+
+      const publishPersisted = (values: Record<string, unknown>, publishSequence: number) => {
+        updateConfirmed(values);
+        if (!queryClient) return;
+        const visible: Record<string, unknown> = {};
+        for (const key of keys) {
+          if (state.keyLatestSequence.get(key) === publishSequence) {
+            visible[key] = values[key];
+          }
+        }
+        if (Object.keys(visible).length === 0) return;
+        queryClient.setQueryData<AppSettings>(queryKeys.settings, (current) =>
+          mergeKeys(current, visible, state.confirmed),
+        );
+      };
+
       let settledOk = false;
 
       const execute = async (outerIsCurrent: () => boolean) => {
         if (!outerIsCurrent() || !isRevisionCurrent()) return;
+        let saved: AppSettings;
         try {
-          const saved = await settingsApi.set(patch);
-          state.confirmed = saved;
-          if (state.pending === 1 && saved) {
-            queryClient?.setQueryData<AppSettings>(queryKeys.settings, saved);
-          }
-          await afterSave?.(saved);
-          await callOptions?.afterSave?.(saved);
-          settledOk = true;
-          if (outerIsCurrent() && isRevisionCurrent()) {
-            clearErrorState();
-            callOptions?.onSuccess?.(saved);
-          }
+          saved = await settingsApi.set(patch);
         } catch (caught) {
-          const confirmed = state.confirmed;
-          if (optimistic && state.pending === 1 && confirmed) {
-            const restored = Object.fromEntries(
-              [...state.changed].map((key) => [key, confirmed[key]]),
+          const detail = rawErrorDetail(caught);
+          const partialDetail = settingsEffectsFailureDetail(detail);
+          if (partialDetail !== null) {
+            // Main persisted the value before its side effects failed. Keep the
+            // persisted value instead of rolling it back, and let Retry reapply it.
+            const values = patchValues(keys, patch);
+            publishPersisted(values, sequence);
+            if (outerIsCurrent() && isRevisionCurrent()) {
+              const message = `${failure} Aiden saved this change, but could not apply everything: ${partialDetail}`;
+              recordFailure({
+                patch,
+                failure,
+                message,
+                title: "Saved, but not fully applied",
+                options: callOptions,
+                keys,
+                signature,
+                persisted: true,
+                sequence,
+              });
+              callOptions?.onError?.(caught, message);
+            }
+            settledOk = false;
+            return;
+          }
+
+          if (optimistic) {
+            const restoreKeys = keys.filter(
+              (key) => state.keyLatestSequence.get(key) === sequence,
             );
-            queryClient?.setQueryData<AppSettings>(queryKeys.settings, (current) => ({
-              ...(current ?? confirmed),
-              ...restored,
-            }));
+            if (restoreKeys.length > 0) {
+              const restored: Record<string, unknown> = {};
+              for (const key of restoreKeys) {
+                restored[key] = (state.confirmed as Record<string, unknown>)[key];
+              }
+              queryClient?.setQueryData<AppSettings>(queryKeys.settings, (current) =>
+                mergeKeys(current, restored, state.confirmed),
+              );
+            }
           }
           settledOk = false;
           if (outerIsCurrent() && isRevisionCurrent()) {
             const message = resolveErrorMessage(caught, failure, callOptions, formatError);
-            failedRef.current = { patch, failure, options: callOptions };
-            if (mountedRef.current) {
-              setError(message);
-              setCanRetry(true);
-            }
+            recordFailure({
+              patch,
+              failure,
+              message,
+              title: null,
+              options: callOptions,
+              keys,
+              signature,
+              persisted: false,
+              sequence,
+            });
             callOptions?.onError?.(caught, message);
           }
+          return;
         }
+
+        if (!outerIsCurrent() || !isRevisionCurrent()) {
+          // A newer revision superseded this persisted write; do not publish its
+          // snapshot over the newer preview or its pending save.
+          settledOk = false;
+          return;
+        }
+
+        const values = persistedPatchValues(saved, keys, patch);
+        publishPersisted(values, sequence);
+
+        let followUpError: unknown = null;
+        try {
+          await afterSave?.(saved);
+          await callOptions?.afterSave?.(saved);
+        } catch (caught) {
+          followUpError = caught;
+        }
+        if (!outerIsCurrent() || !isRevisionCurrent()) {
+          settledOk = false;
+          return;
+        }
+        if (followUpError !== null) {
+          const detail = rawErrorDetail(followUpError) || "Follow-up update failed.";
+          const message = `${failure} Aiden saved the change, but could not finish updating: ${detail}`;
+          recordFailure({
+            patch,
+            failure,
+            message,
+            title: "Saved, but not fully applied",
+            options: callOptions,
+            keys,
+            signature,
+            persisted: true,
+            sequence,
+          });
+          callOptions?.onError?.(followUpError, message);
+          settledOk = false;
+          return;
+        }
+
+        clearFailuresCoveredBy(keys, revision);
+        settledOk = true;
+        callOptions?.onSuccess?.(saved);
       };
 
       const taskPromise = state.chain.then(async () => {
@@ -254,7 +509,7 @@ export function useSettingsSave(hookOptions: UseSettingsSaveOptions = {}): Setti
 
       return taskPromise;
     },
-    [clearErrorState, queryClient],
+    [clearFailuresCoveredBy, queryClient, recordFailure],
   );
 
   const save = React.useCallback(
@@ -267,10 +522,14 @@ export function useSettingsSave(hookOptions: UseSettingsSaveOptions = {}): Setti
       if (callOptions?.revision !== undefined) {
         latestRevisionRef.current = callOptions.revision;
       }
+      const sequence = ++sequenceRef.current;
+      for (const key of keysOfPatch(patch)) {
+        queueRef.current.keyLatestSequence.set(key, sequence);
+      }
 
       if (delay <= 0) {
         cancelPending();
-        return enqueueImmediate(patch, failure, callOptions);
+        return enqueueImmediate(patch, failure, callOptions, sequence);
       }
 
       cancelPending();
@@ -279,18 +538,43 @@ export function useSettingsSave(hookOptions: UseSettingsSaveOptions = {}): Setti
         debounceRef.current.timer = setTimeout(() => {
           debounceRef.current.timer = null;
           debounceRef.current.resolve = null;
-          void enqueueImmediate(patch, failure, callOptions).then(resolve);
+          void enqueueImmediate(patch, failure, callOptions, sequence).then(resolve);
         }, delay);
       });
     },
     [cancelPending, enqueueImmediate],
   );
 
-  const retry = React.useCallback((): Promise<boolean> => {
-    const failed = failedRef.current;
-    if (!failed) return Promise.resolve(false);
-    return save(failed.patch, failed.failure, { ...failed.options, debounceMs: 0 });
-  }, [save]);
+  const retry = React.useCallback(async (): Promise<boolean> => {
+    const failures = [...failedRef.current];
+    if (failures.length === 0) return false;
+    const state = queueRef.current;
+    const retryable = failures.filter((entry) => {
+      if (
+        entry.options?.revision !== undefined &&
+        latestRevisionRef.current !== entry.options.revision
+      ) {
+        return false;
+      }
+      return entry.keys.every((key) => state.keyLatestSequence.get(key) === entry.sequence);
+    });
+    if (retryable.length === 0) return false;
+    const results = await Promise.all(
+      retryable.map((entry) => {
+        // Do not touch latestRevisionRef: retrying a still-current revision keeps
+        // its watermark, and stale revisions were filtered out above.
+        const sequence = ++sequenceRef.current;
+        const result = enqueueImmediate(
+          entry.patch,
+          entry.failure,
+          { ...entry.options, debounceMs: 0 },
+          sequence,
+        );
+        return result;
+      }),
+    );
+    return results.every(Boolean);
+  }, [enqueueImmediate]);
 
   const dismiss = React.useCallback(() => {
     clearErrorState();
@@ -299,6 +583,7 @@ export function useSettingsSave(hookOptions: UseSettingsSaveOptions = {}): Setti
   return {
     saving,
     error,
+    errorTitle,
     canRetry,
     save,
     retry,

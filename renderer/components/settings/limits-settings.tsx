@@ -10,7 +10,7 @@ import {
 } from "../ui";
 import { InfoHint } from "../ui-info-hint";
 import { useProviders, useSettings } from "../../lib/queries";
-import { useSettingsSave } from "../../lib/use-settings-save";
+import { combineSettingsSaveControllers, useSettingsSave } from "../../lib/use-settings-save";
 import {
   anySpendingLimitSet,
   DEFAULT_SPENDING_MONTH_START_DAY,
@@ -51,7 +51,17 @@ export function LimitsSettings() {
   const settings = useSettings();
   const providers = useProviders();
   const { platform } = useAppCapabilities();
-  const { saving, error, canRetry, save, retry, dismiss } = useSettingsSave();
+  const saveState = useSettingsSave();
+  const { save } = saveState;
+  const compactionSave = useSettingsSave();
+  const warmingSave = useSettingsSave();
+  const hourSave = useSettingsSave();
+  const pageSave = combineSettingsSaveControllers([
+    saveState,
+    compactionSave,
+    warmingSave,
+    hourSave,
+  ]);
   const stored = settings.data?.usageLimitWaitHours;
   const waitHours = isUsageLimitWaitHours(stored) ? stored : DEFAULT_USAGE_LIMIT_WAIT_HOURS;
   const limits: SpendingLimitsSettings =
@@ -60,9 +70,7 @@ export function LimitsSettings() {
 
   const setWaitHours = (hours: UsageLimitWaitHours) => {
     if (hours !== waitHours)
-      void save({ usageLimitWaitHours: hours }, "Couldn’t change how long Aiden waits.", {
-        errorText: false,
-      });
+      void save({ usageLimitWaitHours: hours }, "Couldn’t change how long Aiden waits.");
   };
 
   const setLimit = (key: "chatUsd" | "botMonthUsd" | "routineRunUsd", value: string) => {
@@ -70,17 +78,19 @@ export function LimitsSettings() {
     const amount = Number(value);
     if (value === "none" || !Number.isFinite(amount) || amount <= 0) delete next[key];
     else next[key] = amount;
-    void save({ spendingLimits: next }, "Couldn’t change the spending limit.", {
-      errorText: false,
-    });
+    const label =
+      key === "chatUsd"
+        ? "the spending limit for each chat"
+        : key === "botMonthUsd"
+          ? "the spending limit for each Bot per month"
+          : "the spending limit for each routine run";
+    void save({ spendingLimits: next }, `Couldn’t change ${label}.`);
   };
 
   const setMonthStartDay = (day: number) => {
     const next: SpendingLimitsSettings = { ...limits, monthStartDay: day };
     if (day === DEFAULT_SPENDING_MONTH_START_DAY) delete next.monthStartDay;
-    void save({ spendingLimits: next }, "Couldn’t change when a Bot’s month starts.", {
-      errorText: false,
-    });
+    void save({ spendingLimits: next }, "Couldn’t change when a Bot’s month starts.");
   };
   // Spending limits save as a whole, so nothing can change until they've loaded.
   const locked = !settings.data;
@@ -98,14 +108,9 @@ export function LimitsSettings() {
 
   return (
     <div>
-      <SettingsSaveBanner
-        error={error}
-        onRetry={canRetry ? retry : undefined}
-        onDismiss={dismiss}
-        retrying={saving}
-      />
-      <AutomaticCompactionGroup />
-      <PromptCacheGroup />
+      <SettingsSaveBanner save={pageSave} />
+      <AutomaticCompactionGroup saveState={compactionSave} />
+      <PromptCacheGroup saveState={warmingSave} secondSaveState={hourSave} />
       <CompactionBudgetGroup />
       {settings.isError ? (
         <Callout color="red" role="alert" className="mb-7">

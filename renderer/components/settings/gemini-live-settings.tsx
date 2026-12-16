@@ -86,7 +86,11 @@ export function AidenLiveSettings(): React.ReactElement {
   // Main runs scheduled tasks unless the setting is explicitly false.
   const scheduledTasksOn = settings.data?.scheduledTasksEnabled !== false;
   const saveSwitches = (patch: AidenLiveSwitchPatch) => {
-    void settingsSave.save(patch, "Couldn’t update Aiden Live settings.");
+    const failure =
+      patch.aidenLiveEnabled !== undefined
+        ? "Couldn’t change whether Aiden Live is on."
+        : "Couldn’t change whether the send button shows Live.";
+    void settingsSave.save(patch, failure);
   };
   const [live, setLive] = React.useState<AssistantLiveSnapshot | null>(null);
   const [microphone, setMicrophone] = React.useState<string | null>(null);

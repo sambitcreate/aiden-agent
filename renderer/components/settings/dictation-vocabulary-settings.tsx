@@ -121,9 +121,7 @@ export function DictationVocabularySettings() {
   const [error, setError] = React.useState<string | null>(null);
 
   const save = (next: string[]): Promise<boolean> =>
-    settingsSave.save({ dictationVocabulary: next }, "Aiden couldn’t save the custom words.", {
-      errorText: false,
-    });
+    settingsSave.save({ dictationVocabulary: next }, "Aiden couldn’t save the custom words.");
 
   const add = async () => {
     const edit = addDictationVocabularyTerm(terms, draft);

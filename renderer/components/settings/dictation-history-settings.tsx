@@ -504,7 +504,7 @@ export function DictationHistoryControls({
         <Select
           value={retention}
           onValueChange={(value) => {
-            if (!saving && isDictationHistoryRetention(value)) onRetentionChange(value);
+            if (isDictationHistoryRetention(value)) onRetentionChange(value);
           }}
         >
           <SelectTrigger
@@ -533,7 +533,7 @@ export function DictationHistoryControls({
             <Select
               value={audio}
               onValueChange={(value) => {
-                if (!saving && isDictationHistoryAudioPolicy(value)) onAudioChange(value);
+                if (isDictationHistoryAudioPolicy(value)) onAudioChange(value);
               }}
             >
               <SelectTrigger
@@ -571,7 +571,7 @@ export function DictationHistoryControls({
 
 export function DictationHistorySettings() {
   const settings = useSettings();
-  const settingsSave = useSettingsSave();
+  const settingsSave = useSettingsSave({ optimistic: false });
   const policy = resolveDictationHistoryPolicy(settings.data ?? {});
   const [open, setOpen] = React.useState(false);
   const [confirmOff, setConfirmOff] = React.useState(false);
@@ -580,9 +580,7 @@ export function DictationHistorySettings() {
     dictationHistoryRetention?: DictationHistoryRetention;
     dictationHistoryAudio?: DictationHistoryAudioPolicy;
   }) =>
-    settingsSave.save(next, "Aiden couldn’t change dictation history settings.", {
-      errorText: false,
-    });
+    settingsSave.save(next, "Aiden couldn’t change dictation history settings.");
 
   return (
     <>
@@ -595,7 +593,7 @@ export function DictationHistorySettings() {
       <DictationHistoryControls
         retention={policy.retention}
         audio={policy.audio}
-        saving={false}
+        saving={settingsSave.saving}
         onRetentionChange={(value) => {
           // Off deletes everything saved, so it asks first.
           if (value === "off") setConfirmOff(true);

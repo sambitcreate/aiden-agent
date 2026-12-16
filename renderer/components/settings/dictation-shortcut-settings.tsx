@@ -265,13 +265,15 @@ export function DictationShortcutSettings() {
     dictationCleanup?: boolean;
     dictationSounds?: boolean;
   }) => {
-    void save(
-      next,
+    const failure =
       next.dictationActivationMode !== undefined
-        ? "Aiden couldn’t change dictation settings. Your desktop may not support hold shortcuts or the request was cancelled."
-        : "Couldn’t change dictation settings.",
-      { errorText: false },
-    );
+        ? "Aiden couldn’t change the dictation shortcut behavior. Your desktop may not support hold shortcuts or the request was cancelled."
+        : next.dictationSilenceStop !== undefined
+          ? "Couldn’t change Stop after silence."
+          : next.dictationCleanup !== undefined
+            ? "Couldn’t change transcript cleanup."
+            : "Couldn’t change dictation sounds.";
+    void save(next, failure);
   };
 
   return (
@@ -314,8 +316,9 @@ export function DictationShortcutSettings() {
               value={activationMode}
               onValueChange={(value) => {
                 // Not `disabled`: the trigger gets focus back as the list closes, and a
-                // disabled trigger would drop it to the page while this saves.
-                if (!saving && isDictationActivationMode(value)) {
+                // disabled trigger would drop it to the page while this saves. The shared
+                // FIFO queue keeps the newest choice instead of dropping it.
+                if (isDictationActivationMode(value)) {
                   patch({ dictationActivationMode: value });
                 }
               }}

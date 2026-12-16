@@ -18,7 +18,6 @@ import {
   Separator,
   Switch,
   Text,
-  toast,
 } from "../ui";
 import { scheduleApi } from "../../lib/ipc-schedule";
 import { queryKeys } from "../../lib/queries";
@@ -30,6 +29,20 @@ import {
 import { useMcpServers } from "../../lib/queries-settings";
 import type { ScheduledTask, ScheduledTaskSettings } from "../../lib/types";
 import { keepAwakeStatusLine } from "../../shared/keep-awake";
+import { SettingsSaveBanner } from "./settings-save-banner";
+
+function scheduledSaveFailure(patch: Partial<ScheduledTaskSettings>): string {
+  if (patch.enabled !== undefined) return "Couldn’t change whether scheduled tasks are enabled.";
+  if (patch.defaultMode !== undefined) return "Couldn’t change the default task mode.";
+  if (patch.defaultPermission !== undefined) return "Couldn’t change the default permission.";
+  if (patch.defaultMcpEnabled !== undefined) return "Couldn’t change default connector access.";
+  if (patch.defaultNotify !== undefined) return "Couldn’t change scheduled task notifications.";
+  if (patch.defaultTimezone !== undefined) return "Couldn’t save the default timezone.";
+  if (patch.keepAwakeWhileWorking !== undefined)
+    return "Couldn’t change whether Aiden keeps this computer awake.";
+  if (patch.chatCheckBacks !== undefined) return "Couldn’t change whether chats can check back.";
+  return "Couldn’t update scheduled task settings.";
+}
 
 export function ScheduledTasksSettings() {
   const navigate = useNavigate();
@@ -42,7 +55,10 @@ export function ScheduledTasksSettings() {
   const [removing, setRemoving] = React.useState<ScheduledTask | null>(null);
   const [timezone, setTimezone] = React.useState("");
   const [timezoneError, setTimezoneError] = React.useState<string | null>(null);
-  const [timezoneSaved, setTimezoneSaved] = React.useState(false);
+  const [saveError, setSaveError] = React.useState<{
+    message: string;
+    patch: Partial<ScheduledTaskSettings>;
+  } | null>(null);
   const timezoneFeedbackId = React.useId();
 
   React.useEffect(() => {
@@ -54,20 +70,27 @@ export function ScheduledTasksSettings() {
 
   const save = async (
     patch: Partial<ScheduledTaskSettings>,
-    options?: { suppressToast?: boolean },
-  ): Promise<{ ok: boolean; error?: string }> => {
-    if (saving) return { ok: false };
+    options: { retry?: boolean } = {},
+  ): Promise<boolean> => {
+    if (saving) return false;
     setSaving(true);
+    if (!options.retry) setSaveError(null);
     try {
       const next = await scheduleApi.settings(patch);
       queryClient.setQueryData(queryKeys.scheduledSettings, next);
       // The switch is stored in app settings too, where Aiden Live reads it.
       void queryClient.invalidateQueries({ queryKey: queryKeys.settings });
-      return { ok: true };
+      setSaveError(null);
+      return true;
     } catch (error) {
-      const message = error instanceof Error ? error.message : "Couldn't update scheduled tasks.";
-      if (!options?.suppressToast) toast.error(message);
-      return { ok: false, error: message };
+      const cause =
+        error instanceof Error && error.message.trim() ? error.message.trim() : "";
+      const failure = scheduledSaveFailure(patch);
+      setSaveError({
+        message: cause && cause !== failure ? `${failure} ${cause}` : failure,
+        patch,
+      });
+      return false;
     } finally {
       setSaving(false);
     }
@@ -76,19 +99,12 @@ export function ScheduledTasksSettings() {
   const commitTimezone = async () => {
     const next = timezone.trim();
     if (!next) {
-      setTimezoneSaved(false);
       setTimezoneError("Enter an IANA timezone such as America/New_York.");
       return;
     }
     setTimezoneError(null);
     if (next === value?.defaultTimezone) return;
-    const result = await save({ defaultTimezone: next }, { suppressToast: true });
-    if (result.ok) {
-      setTimezoneSaved(true);
-    } else if (result.error) {
-      setTimezoneSaved(false);
-      setTimezoneError(result.error);
-    }
+    await save({ defaultTimezone: next });
   };
 
   const value = settings.data;
@@ -114,6 +130,14 @@ export function ScheduledTasksSettings() {
             Retry
           </Button>
         </Callout>
+      ) : null}
+      {saveError ? (
+        <SettingsSaveBanner
+          error={saveError.message}
+          onRetry={() => void save(saveError.patch, { retry: true })}
+          onDismiss={() => setSaveError(null)}
+          retrying={saving}
+        />
       ) : null}
       <FieldSet title="Background execution">
         <Field
@@ -216,12 +240,11 @@ export function ScheduledTasksSettings() {
             <Input
               aria-label="Default timezone"
               aria-invalid={timezoneError ? true : undefined}
-              aria-describedby={timezoneError || timezoneSaved ? timezoneFeedbackId : undefined}
+              aria-describedby={timezoneError ? timezoneFeedbackId : undefined}
               value={timezone}
               onChange={(event) => {
                 setTimezone(event.target.value);
                 if (timezoneError) setTimezoneError(null);
-                if (timezoneSaved) setTimezoneSaved(false);
               }}
               onBlur={() => void commitTimezone()}
               onKeyDown={(event) => {
@@ -234,10 +257,6 @@ export function ScheduledTasksSettings() {
             {timezoneError ? (
               <Text id={timezoneFeedbackId} as="p" role="alert" variant="small" color="red">
                 {timezoneError}
-              </Text>
-            ) : timezoneSaved ? (
-              <Text id={timezoneFeedbackId} as="p" role="status" variant="small" color="tertiary">
-                Saved
               </Text>
             ) : timezone.trim() !== (value?.defaultTimezone ?? "") && timezone.trim().length > 0 ? (
               <Text as="p" variant="small" color="tertiary">

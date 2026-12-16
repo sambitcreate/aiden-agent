@@ -302,6 +302,16 @@ the new screen. Destructive actions that cannot be restored keep a pending label
 restored are removed at once and put back on failure. Feature gates on phones
 read the pairing's saved `/server` features until the connection answers.
 
+Settings saves through the shared `useSettingsSave` FIFO queue and inline
+`SettingsSaveBanner` described in
+[`docs/settings-design-system.md`](settings-design-system.md#saving-settings).
+Security and privacy controls (approvals, Computer Use Always allow, app control,
+Aiden Live permissions, voice processing location, Memory, Dictation history)
+opt out of optimistic paint and wait for the host to confirm the persisted value.
+A failure that occurs after main persisted the value keeps the saved value and
+surfaces a partially-applied error instead of rolling back; a stale Retry never
+cancels a newer debounced choice or rewinds its revision.
+
 ## Activity marks
 
 Show agent activity with the shared activity marks (`AidenActivityMark` on desktop), never with new spinners, canvas loops or shimmering icons. Geometry, timing and the phase mapping live in [`activity-marks.md`](activity-marks.md), and iOS and Android draw the same marks natively. Chat marks use the text colour, and Live uses the accent. Pass `active={false}` for terminal states so the mark freezes on its still pose rather than disappearing.

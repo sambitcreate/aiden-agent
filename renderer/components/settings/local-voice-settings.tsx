@@ -58,7 +58,6 @@ export function IdleUnload({ saveController }: { saveController?: SettingsSaveCo
     void controller.save(
       { localVoiceIdleUnloadMinutes: Number(value) },
       "Aiden couldn’t change when the on-device model unloads.",
-      { errorText: false },
     );
   };
 
@@ -105,7 +104,6 @@ function LoadInAdvance({ saveController }: { saveController: SettingsSaveControl
     void saveController.save(
       { localVoicePreload: value },
       "Aiden couldn’t change when the on-device model loads.",
-      { errorText: false },
     );
   };
 
@@ -127,7 +125,6 @@ function TrimSilence({ saveController }: { saveController: SettingsSaveControlle
     void saveController.save(
       { voiceTrimSilence: value },
       "Aiden couldn’t change silence trimming.",
-      { errorText: false },
     );
   };
 

@@ -40,7 +40,7 @@ export function LiveAppControlSwitch({
 
 export function LiveAppControlSettings(): React.ReactElement {
   const settings = useSettings();
-  const saveState = useSettingsSave({ guard: "state" });
+  const saveState = useSettingsSave({ optimistic: false });
   return (
     <>
       <SettingsSaveBanner save={saveState} className="mb-4" />
@@ -51,7 +51,7 @@ export function LiveAppControlSettings(): React.ReactElement {
         onChange={(checked) =>
           void saveState.save(
             { aidenLiveAppControl: checked },
-            "Couldn’t update Aiden Live settings.",
+            "Couldn’t change whether Live can move through Aiden.",
           )
         }
       />

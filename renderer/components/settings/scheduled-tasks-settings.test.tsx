@@ -113,5 +113,6 @@ test("clearing Default timezone shows inline validation feedback and valid chang
   fireEvent.blur(input);
 
   await waitFor(() => assert.deepEqual(page.patches, [{ defaultTimezone: "America/New_York" }]));
-  await screen.findByText("Saved");
+  assert.equal(screen.queryByRole("alert"), null);
+  assert.equal(screen.queryByText("Saved"), null, "settings saves do not add a success label");
 });

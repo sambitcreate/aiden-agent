@@ -52,7 +52,7 @@ export function SkillsSettings() {
   const qc = useQueryClient();
   const skills = useSkills();
   const settings = useSettings();
-  const globalSave = useSettingsSave({ guard: "state" });
+  const globalSave = useSettingsSave();
   const globallyEnabled = settings.data?.skillsEnabled !== false;
   const [editing, setEditing] = React.useState<Skill | null>(null);
   const [removing, setRemoving] = React.useState<Skill | null>(null);

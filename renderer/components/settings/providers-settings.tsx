@@ -516,7 +516,10 @@ export function ProvidersSettings() {
         title="Advanced"
         summary="Custom endpoints, chat titles, and model catalogs"
       >
-        <SettingsSaveBanner save={titleProviderSave} className="mx-4 mt-3" />
+        <SettingsSaveBanner
+        save={titleProviderSave}
+        className="mx-4 mt-3"
+      />
         <Field
           label="Custom endpoints"
           description="Connect a self-hosted or private OpenAI- or Anthropic-compatible server."

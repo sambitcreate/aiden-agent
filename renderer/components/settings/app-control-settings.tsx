@@ -29,25 +29,31 @@ export function AppControlSettings() {
   const [ready, setReady] = React.useState(false);
   const [confirm, setConfirm] = React.useState(false);
   const [loadError, setLoadError] = React.useState<string | null>(null);
-  const confirmedRef = React.useRef<{ policy: AppControlPolicy; remote: boolean }>({
-    policy: "safe",
-    remote: false,
-  });
 
   const applySettings = React.useCallback(
     (settings: AppSettings) => {
       const nextPolicy = resolveAppControlPolicy(settings);
       const nextRemote = settings.remoteAppControlsEnabled === true;
-      confirmedRef.current = { policy: nextPolicy, remote: nextRemote };
       setPolicy(nextPolicy);
       setRemote(nextRemote);
       setReady(true);
-      queryClient?.setQueryData<AppSettings>(queryKeys.settings, settings);
+      // Merge only this page's keys so sibling settings writes stay intact.
+      queryClient?.setQueryData<AppSettings>(queryKeys.settings, (current) =>
+        current
+          ? {
+              ...current,
+              appControlPolicy: settings.appControlPolicy,
+              remoteAppControlsEnabled: settings.remoteAppControlsEnabled,
+            }
+          : settings,
+      );
     },
     [queryClient],
   );
 
-  const settingsSave = useSettingsSave();
+  // App control policy and paired-device controls are security settings: wait
+  // for main to confirm the persisted value before showing the new state.
+  const settingsSave = useSettingsSave({ optimistic: false });
 
   const refresh = React.useCallback(async () => {
     try {
@@ -87,16 +93,15 @@ export function AppControlSettings() {
     remoteAppControlsEnabled?: boolean;
   }) => {
     setLoadError(null);
-    if (patch.appControlPolicy !== undefined) setPolicy(patch.appControlPolicy);
-    if (patch.remoteAppControlsEnabled !== undefined) setRemote(patch.remoteAppControlsEnabled);
-    void settingsSave.save(patch, "App-control settings could not be saved.", {
-      errorText: false,
+    const failure =
+      patch.appControlPolicy !== undefined
+        ? "Couldn’t change the Agent app actions policy."
+        : patch.remoteAppControlsEnabled
+          ? "Couldn’t allow paired-device chat controls."
+          : "Couldn’t turn off paired-device chat controls.";
+    void settingsSave.save(patch, failure, {
       onSuccess: (saved) => {
         if (saved) applySettings(saved);
-      },
-      onError: () => {
-        setPolicy(confirmedRef.current.policy);
-        setRemote(confirmedRef.current.remote);
       },
     });
   };
@@ -104,22 +109,14 @@ export function AppControlSettings() {
   return (
     <>
       <SettingsSaveBanner
-        error={settingsSave.error ?? loadError}
+        save={settingsSave}
+        error={loadError && !settingsSave.error ? loadError : undefined}
         title={loadError && !settingsSave.error ? "Could not load settings" : undefined}
-        onRetry={
-          settingsSave.error
-            ? settingsSave.canRetry
-              ? settingsSave.retry
-              : undefined
-            : loadError
-              ? refresh
-              : undefined
-        }
+        onRetry={loadError && !settingsSave.error ? refresh : undefined}
         onDismiss={() => {
           settingsSave.dismiss();
           setLoadError(null);
         }}
-        retrying={settingsSave.saving}
       />
       <FieldSet>
         <Field

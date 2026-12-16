@@ -40,7 +40,11 @@ export function QuickChatSettings() {
     quickChatDefaultPersistence?: QuickChatDefaultPersistence;
     quickChatKeepOpenOnBlur?: boolean;
   }) => {
-    void save(patch, "Could not save Quick Chat setting.");
+    const failure =
+      patch.quickChatDefaultPersistence !== undefined
+        ? "Couldn’t change the default Quick Chat mode."
+        : "Couldn’t change whether Quick Chat stays open when clicking outside.";
+    void save(patch, failure);
   };
 
   return (

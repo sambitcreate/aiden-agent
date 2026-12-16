@@ -67,9 +67,7 @@ export function DictationLinuxPasteSettings() {
   });
 
   const choose = (next: DictationLinuxPasteMethod) => {
-    void save({ dictationLinuxPasteMethod: next }, "Couldn’t change the paste method.", {
-      errorText: false,
-    });
+    void save({ dictationLinuxPasteMethod: next }, "Couldn’t change the dictation paste method.");
   };
 
   const tool = status.data?.tool ?? null;

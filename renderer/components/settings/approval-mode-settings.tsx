@@ -1,5 +1,4 @@
 import * as React from "react";
-import { useQueryClient } from "@tanstack/react-query";
 import {
   Button,
   Callout,
@@ -14,13 +13,13 @@ import {
   SelectValue,
   Switch,
   Text,
-  toast,
 } from "../ui";
 import { InfoHint } from "../ui-info-hint";
-import { settingsApi } from "../../lib/ipc";
+import { SettingsSaveBanner } from "./settings-save-banner";
 import { isUsable } from "../../lib/model-picker-data";
-import { queryKeys, useProviders, useSettings } from "../../lib/queries";
+import { useProviders, useSettings } from "../../lib/queries";
 import type { AppSettings } from "../../lib/types";
+import { useSettingsSave } from "../../lib/use-settings-save";
 import { botRoutinesGoAhead } from "../../shared/bot-rules";
 import { childChatsEnabled } from "../../shared/child-chats";
 import { useAppCapabilities } from "../../lib/app-capabilities";
@@ -37,38 +36,6 @@ import {
 const CHAT_MODEL = "chat";
 const modelValue = (providerId: string, model: string) => `${providerId}::${model}`;
 
-/** Saves a settings patch, showing it at once and rolling it back if saving fails. */
-function useSettingsPatch() {
-  const queryClient = useQueryClient();
-  const [saving, setSaving] = React.useState(false);
-  const save = async (
-    patch: Omit<Partial<AppSettings>, "approvalModel"> & {
-      approvalModel?: AppSettings["approvalModel"] | null;
-    },
-    failure: string,
-  ) => {
-    const previous = queryClient.getQueryData<AppSettings>(queryKeys.settings);
-    queryClient.setQueryData<AppSettings>(queryKeys.settings, (current) => {
-      const next = { ...(current ?? {}), ...patch } as AppSettings & { approvalModel?: unknown };
-      if (patch.approvalModel === null) delete next.approvalModel;
-      return next as AppSettings;
-    });
-    setSaving(true);
-    try {
-      queryClient.setQueryData<AppSettings>(
-        queryKeys.settings,
-        await settingsApi.set(patch as Partial<AppSettings>),
-      );
-    } catch {
-      queryClient.setQueryData(queryKeys.settings, previous);
-      toast.error(failure);
-    } finally {
-      setSaving(false);
-    }
-  };
-  return { save, saving };
-}
-
 /**
  * Settings → Approvals (plan §3.1): one mode for the whole Mac. Auto shows only
  * when a usable model exists. A one-time note explains what changed for an
@@ -80,7 +47,16 @@ export function ApprovalModeSettings({
 }: { /** The rules page, under the mode and above Advanced. */ children?: React.ReactNode } = {}) {
   const settings = useSettings();
   const providers = useProviders();
-  const { save, saving } = useSettingsPatch();
+  // Approval mode, approval model, inter-chat and legacy routine permissions are
+  // security controls: show the persisted state until main acknowledges the write.
+  const saveState = useSettingsSave({ optimistic: false });
+  const { saving } = saveState;
+  const save = (
+    patch: Omit<Partial<AppSettings>, "approvalModel"> & {
+      approvalModel?: AppSettings["approvalModel"] | null;
+    },
+    failure: string,
+  ) => saveState.save(patch as Partial<AppSettings>, failure);
   const usable = (providers.data ?? []).filter(isUsable);
   const usableModel = usable.length > 0;
   const mode = effectiveApprovalMode(settings.data, usableModel);
@@ -104,6 +80,7 @@ export function ApprovalModeSettings({
 
   return (
     <>
+      <SettingsSaveBanner save={saveState} className="mb-4" />
       {showChanges ? (
         <Callout role="note" aria-label="What changed" className="mb-7 gap-2 p-4">
           <Text variant="strong">What changed</Text>
@@ -129,7 +106,7 @@ export function ApprovalModeSettings({
             <Button
               size="small"
               variant="filled"
-              onClick={() => void save({ approvalChangesSeen: true }, "Couldn't save that.")}
+              onClick={() => void save({ approvalChangesSeen: true }, "Couldn’t dismiss the approval changes note.")}
             >
               Got it
             </Button>
@@ -229,7 +206,8 @@ export function ApprovalModeSettings({
             <Switch
               aria-label="Chats can start other chats"
               checked={childChatsEnabled(settings.data)}
-              disabled={settings.isLoading || saving}
+              disabled={settings.isLoading}
+              aria-busy={saving}
               onCheckedChange={(next) =>
                 void save(
                   { childChats: next },
@@ -247,7 +225,7 @@ export function ApprovalModeSettings({
             <Switch
               aria-label="Let routines go ahead without asking"
               checked
-              disabled={saving}
+              aria-busy={saving}
               onCheckedChange={(next) => {
                 if (!next)
                   void save(

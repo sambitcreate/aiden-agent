@@ -38,7 +38,7 @@ export function LiveChatAccessSwitch({
 /** Settings → Aiden Live → Chats, saved straight to AppSettings. */
 export function LiveChatAccessSettings(): React.ReactElement {
   const settings = useSettings();
-  const saveState = useSettingsSave({ guard: "state" });
+  const saveState = useSettingsSave({ optimistic: false });
   const preferences = aidenLivePreferences(settings.data);
   return (
     <>
@@ -50,7 +50,7 @@ export function LiveChatAccessSettings(): React.ReactElement {
         onChange={(checked) =>
           void saveState.save(
             { aidenLiveChatAccess: checked },
-            "Couldn’t update Aiden Live settings.",
+            "Couldn’t change whether Live can use the open chat.",
           )
         }
       />
