@@ -411,7 +411,7 @@ test("OAuth metadata field labels optional setup and exposes invalid addresses a
   assert.match(defaults, /aria-label="Authorization metadata URL"/u);
   assert.match(defaults, /placeholder="Automatic discovery"/u);
   assert.doesNotMatch(defaults, /role="alert"/u);
-  assert.match(defaults, /requires signing in again/u);
+  assert.match(defaults, /aria-label="About authorization metadata URL"/u);
   const invalid = renderField("http://remote.test/metadata");
   assert.match(invalid, /aria-invalid="true"/u);
   assert.match(invalid, /role="alert"/u);
@@ -438,8 +438,8 @@ test("provider key consent identifies the exact endpoint and separates saving fr
   assert.match(html, /https:\/\/tools.test\/mcp\?tenant=one/u);
   assert.match(html, /Allow the key/u);
   assert.match(html, /Saving the server does not grant access/u);
-  assert.match(html, /each device needs your approval/u);
-  assert.match(html, /Only attended workspace chats in Aiden Agent/u);
+  assert.match(html, /Each device needs your approval/u);
+  assert.match(html, /Only attended workspace chats/u);
   const approved = renderToStaticMarkup(<McpProviderAuthFields {...props} approved />);
   assert.match(approved, /Stop sharing the key/u);
   assert.match(approved, /Approved on this device/u);

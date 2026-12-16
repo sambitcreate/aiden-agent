@@ -1,5 +1,6 @@
 import { useId } from "react";
 import { Field, Input } from "../ui";
+import { InfoHint } from "../ui-info-hint";
 import { parseMcpOAuthMetadataUrl } from "../../shared/mcp-oauth-config.js";
 
 export function mcpOAuthMetadataFieldError(value: string): string | undefined {
@@ -24,8 +25,14 @@ export function McpOAuthMetadataField({
   return (
     <Field
       label="Authorization metadata URL"
+      hint={
+        <InfoHint topic="authorization metadata URL">
+          Use the address from your server administrator when automatic discovery fails. Changing it
+          requires signing in again.
+        </InfoHint>
+      }
       orientation="vertical"
-      description="Optional. Use the metadata address provided by your server administrator when automatic sign-in discovery fails. Changing it requires signing in again."
+      description="Optional metadata URL when automatic sign-in discovery fails."
     >
       <Input
         aria-label="Authorization metadata URL"

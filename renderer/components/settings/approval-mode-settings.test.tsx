@@ -104,8 +104,20 @@ test("a fresh install with a usable model is on Auto, and choosing Ask saves it"
 test("the Approval model setting says the actions it reviews are sent to that model", async () => {
   mount({ approvalModeOrigin: "fresh" });
   await modeGroup();
-  screen.getByText(
-    /Each action it reviews is sent to this model, with typed text, passwords and card details left out\./u,
+  screen.getByText(/Auto sends each action here, minus typed text, passwords and cards\./u);
+  const modelHint = screen.getByRole("button", { name: "About approval model" });
+  fireEvent.click(modelHint);
+  assert.match(
+    (await screen.findByRole("tooltip")).textContent ?? "",
+    /Defaults to the active chat or Bot model/u,
+  );
+  fireEvent.keyDown(modelHint, { key: "Escape" });
+
+  const childChatsHint = screen.getByRole("button", { name: "About chats starting other chats" });
+  fireEvent.click(childChatsHint);
+  assert.match(
+    (await screen.findByRole("tooltip")).textContent ?? "",
+    /hand parts of a task to new chats/u,
   );
 });
 

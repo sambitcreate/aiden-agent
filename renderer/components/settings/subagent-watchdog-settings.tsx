@@ -421,14 +421,14 @@ export function SubagentWatchdogSettings(): React.ReactElement {
         title="Second-model subagent watchdog"
         hint={
           <InfoHint topic="second-model watchdog">
-            Runs a tool-free review for workspace subagents only, never Bots or nested subagents. It
-            never approves or bypasses human tool approvals.
+            Isolated tool-free review (30 s cap, up to 4 per run) for workspace subagents only,
+            never Bots or nested subagents.
           </InfoHint>
         }
       >
         <Field
           label="Enable second-model watchdog"
-          description="Off by default. Runs a bounded tool-free review of subagent edits in an isolated process (30 s cap, up to 4 reviews per run), for workspace subagents only. It never approves or bypasses human tool approvals."
+          description="Off by default. Runs a bounded review of workspace subagent edits without bypassing approvals."
         >
           <Switch
             aria-label="Enable second-model watchdog"
@@ -584,7 +584,7 @@ export function SubagentWatchdogSettings(): React.ReactElement {
                   deterministic LSP and acceptance checks still run.
                 </InfoHint>
               }
-              description="Off by default. When off, provider outages fall back to deterministic LSP and acceptance checks with an unavailable badge. Turn on to reject subagent acceptance until the watchdog responds."
+              description="Off by default. Reject subagent acceptance until the watchdog responds instead of falling back."
             >
               <Switch
                 aria-label="Fail closed if watchdog is unavailable"
@@ -642,7 +642,7 @@ export function SubagentWatchdogSettings(): React.ReactElement {
         ) : guidanceItems.length === 0 ? (
           <EmptyState
             title="No workspace WATCHDOG.md files found"
-            description="Add .aiden/WATCHDOG.md in a workspace to define project-specific watchdog rules. Every file requires digest-pinned approval before injection."
+            description="Add .aiden/WATCHDOG.md in a workspace for project rules. Each file needs digest approval before use."
           />
         ) : reviewGuidanceItems.length > 0 ? (
           reviewGuidanceItems.map((item) => (
@@ -681,7 +681,7 @@ export function SubagentWatchdogSettings(): React.ReactElement {
           if (!open && busyId === null) setReviewing(null);
         }}
         title={reviewing ? `Approve ${reviewing.relativePath}?` : "Approve WATCHDOG.md"}
-        description="Approving pins this file's exact SHA-256 digest in your profile trust store. Any edit on disk invalidates approval until you review it again."
+        description="Pins this file's SHA-256 digest in your trust store. Any edit on disk requires a fresh review."
         cancelLabel="Cancel"
         confirmLabel="Approve digest"
         confirmDisabled={!reviewing?.digest}

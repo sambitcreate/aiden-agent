@@ -113,7 +113,12 @@ export function SkillsSettings() {
       <FieldSet>
         <Field
           label="Use skills globally"
-          description="Allow configured and discovered skills in chats, Bots, and scheduled tasks. Turning this off stops active replies. Saved skills and individual choices are kept."
+          hint={
+            <InfoHint topic="using skills globally">
+              Saved skills and individual choices are kept when turned off.
+            </InfoHint>
+          }
+          description="Allow skills in chats, Bots, and scheduled tasks. Turning this off stops active replies."
           orientation="horizontal"
         >
           <Switch

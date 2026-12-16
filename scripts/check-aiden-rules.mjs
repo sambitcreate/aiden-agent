@@ -1076,6 +1076,53 @@ function noRawColorLiteral(file, text) {
   return hits;
 }
 
+// settings-description-length — docs/settings-design-system.md: keep inline settings
+// descriptions scannable (<= 120 chars) and move secondary mechanics into InfoHint.
+const SETTINGS_COMPONENT_FILE = /^renderer\/components\/settings\/.*\.tsx$/u;
+const SETTINGS_DESCRIPTION_MAX_CHARS = 120;
+
+function extractStaticStringExpression(expr) {
+  if (!expr) return null;
+  if (ts.isStringLiteral(expr) || ts.isNoSubstitutionTemplateLiteral(expr)) {
+    return expr.text;
+  }
+  if (ts.isParenthesizedExpression(expr)) {
+    return extractStaticStringExpression(expr.expression);
+  }
+  if (ts.isBinaryExpression(expr) && expr.operatorToken.kind === ts.SyntaxKind.PlusToken) {
+    const left = extractStaticStringExpression(expr.left);
+    const right = extractStaticStringExpression(expr.right);
+    if (left !== null && right !== null) return left + right;
+  }
+  return null;
+}
+
+function settingsDescriptionLength(file, text) {
+  if (!SETTINGS_COMPONENT_FILE.test(file) || isTest(file)) return [];
+  if (!text.includes("description")) return [];
+  const sourceFile = parse(file, text);
+  const hits = [];
+  walk(sourceFile, (node) => {
+    if (!ts.isJsxAttribute(node) || !node.initializer) return;
+    if (node.name.getText(sourceFile) !== "description") return;
+    let value = null;
+    if (ts.isStringLiteral(node.initializer)) {
+      value = node.initializer.text;
+    } else if (ts.isJsxExpression(node.initializer) && node.initializer.expression) {
+      value = extractStaticStringExpression(node.initializer.expression);
+    }
+    if (value === null) return;
+    const normalized = value.replace(/\s+/gu, " ").trim();
+    if (normalized.length > SETTINGS_DESCRIPTION_MAX_CHARS) {
+      hits.push({
+        line: lineOf(sourceFile, node),
+        message: `static settings description is ${normalized.length} characters (budget: ${SETTINGS_DESCRIPTION_MAX_CHARS}); shorten inline copy or move secondary details to InfoHint`,
+      });
+    }
+  });
+  return hits;
+}
+
 export const RULES = {
   "no-brain-icon": noBrainIcon,
   "text-input-focus-ring": textInputFocusRing,
@@ -1090,6 +1137,7 @@ export const RULES = {
   "no-decorative-status-border": noDecorativeStatusBorder,
   "no-stacked-focus-ring": noStackedFocusRing,
   "no-raw-color-literal": noRawColorLiteral,
+  "settings-description-length": settingsDescriptionLength,
 };
 
 // Ends as a line comment, a CSS comment, or a JSX `{/* ... */}` comment.

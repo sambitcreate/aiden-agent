@@ -923,7 +923,7 @@ export function SubagentModelsSettings(): React.ReactElement {
       >
         <Field
           label="Auto-resume interrupted workflows on reopen"
-          description="Automatically resume interrupted workflows within 24 hours when reopening Aiden. Steps requiring fresh Ask approval pause visibly for confirmation."
+          description="Resume interrupted workflows within 24 hours on reopen. Steps needing fresh Ask approval pause for confirmation."
         >
           <Switch
             aria-label="Auto-resume interrupted workflows on reopen"

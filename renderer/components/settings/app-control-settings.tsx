@@ -13,6 +13,7 @@ import {
   SelectItem,
   Dialog,
 } from "../ui";
+import { InfoHint } from "../ui-info-hint";
 import { resolveAppControlPolicy, type AppControlPolicy } from "../../shared/app-controls";
 import { useAppCapabilities } from "../../lib/app-capabilities";
 import { localComputerNoun } from "../../shared/computer-noun";
@@ -68,7 +69,13 @@ export function AppControlSettings() {
       <FieldSet>
         <Field
           label="Agent app actions"
-          description="Safe controls permits reversible presentation changes and turning features off. Enablement requires your foreground choice. Workspace file access grants no app authority."
+          hint={
+            <InfoHint topic="agent app actions">
+              Safe controls permits reversible presentation changes and turning features off.
+              Enabling features still requires your foreground choice.
+            </InfoHint>
+          }
+          description="Controls which app settings agents may change. Workspace file access grants no app authority."
         >
           <Select
             value={policy}

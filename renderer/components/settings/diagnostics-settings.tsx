@@ -213,7 +213,7 @@ export function DiagnosticsSettings() {
         open={confirmation === "delete"}
         onOpenChange={(open) => setConfirmation(open ? "delete" : null)}
         title="Delete local diagnostic data?"
-        description="This permanently removes Aiden’s bounded local journals, health aggregates, and crash dumps. It does not delete chats, settings, credentials, projects, or downloaded models."
+        description="Permanently removes local journals, health aggregates, and crash dumps. Chats, settings, credentials, and models stay."
         confirmLabel={action === "delete" ? "Deleting…" : "Delete diagnostic data"}
         confirmVariant="destructive"
         busy={action === "delete"}
@@ -225,7 +225,7 @@ export function DiagnosticsSettings() {
         open={confirmation === "dump-export"}
         onOpenChange={(open) => setConfirmation(open ? "dump-export" : null)}
         title="Include sensitive crash dumps?"
-        description="Memory dumps can contain prompts, workspace content, credentials, or other in-memory data. The export stays local and Aiden will not upload it."
+        description="Memory dumps can contain prompts, workspace content, or credentials. Exports stay local and are never uploaded."
         confirmLabel={action === "export" ? "Exporting…" : "Include & export"}
         busy={action === "export"}
         keepOpenOnConfirm
@@ -236,7 +236,7 @@ export function DiagnosticsSettings() {
         open={confirmation === "mode"}
         onOpenChange={(open) => setConfirmation(open ? "mode" : null)}
         title="Enable local crash capture?"
-        description="Crash memory may contain sensitive content. Dumps stay on this device, are never uploaded automatically, retain at most three files for seven days, and capture turns off when Aiden restarts."
+        description="Crash memory may include sensitive data. Dumps stay local (3 max, 7 days), never auto-upload, and turn off on restart."
         confirmLabel={action === "mode" ? "Enabling…" : "Enable until restart"}
         busy={action === "mode"}
         keepOpenOnConfirm

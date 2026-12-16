@@ -51,6 +51,7 @@ import {
   Text,
   Tooltip,
 } from "../ui";
+import { InfoHint } from "../ui-info-hint";
 import { ProviderIcon } from "../provider-icon";
 import { webSearchApi } from "../../lib/ipc-settings";
 import { errorMessage } from "../../lib/ipc-error";
@@ -984,7 +985,12 @@ function ProviderSetupDialog({
         {supportsExistingAuth && (routeMode === "existing-provider-auth" || existingAuthReady) ? (
           <Field
             label="Saved OpenAI account"
-            description="Approval is provider-scoped and separate from route selection. It reads local encrypted state only; it does not send a request."
+            hint={
+              <InfoHint topic="saved OpenAI account">
+                Reads local encrypted state only; never sends a request when checking.
+              </InfoHint>
+            }
+            description="Approval is provider-scoped and separate from route selection."
             orientation="vertical"
           >
             <Callout>
@@ -1084,7 +1090,12 @@ function ProviderSetupDialog({
         {providerNeedsZone(provider) ? (
           <Field
             label="SERP zone"
-            description="The zone is non-secret provider configuration. Keep billing and quota implications in mind before adding this destination to an automatic route."
+            hint={
+              <InfoHint topic="SERP zone">
+                Non-secret provider configuration stored locally.
+              </InfoHint>
+            }
+            description="Check billing and quota limits before adding this zone to an automatic route."
             orientation="vertical"
           >
             <Input
@@ -1529,7 +1540,7 @@ export function WebSearchSettings() {
         backLabel="Back to Web Search"
         onBack={closeProviderBrowser}
         title="Browse providers"
-        description="Compare reviewed search services, then open one to configure it. Saving credentials never selects a provider or makes a network request."
+        description="Compare reviewed search services and open one to configure it. Saving keys never runs a search."
         headingRef={browserHeadingRef}
       >
         <section aria-label="Current Web Search route" className="rounded-card bg-well px-4 py-3">
@@ -1807,7 +1818,13 @@ export function WebSearchSettings() {
           <FieldSet title="Routing options">
             <Field
               label="Choose a routing policy"
-              description="Automatic follows your ordered route and may continue only for the disclosed fallback categories. Fixed uses exactly one provider and never falls back."
+              hint={
+                <InfoHint topic="routing policy">
+                  Automatic continues only for disclosed fallback categories. Fixed uses one
+                  provider and never falls back.
+                </InfoHint>
+              }
+              description="Choose whether searches fall back through your route or use one fixed provider."
               orientation="vertical"
             >
               <RadioGroup
@@ -1844,7 +1861,13 @@ export function WebSearchSettings() {
             {currentSelection.mode === "automatic" ? (
               <Field
                 label="Ordered automatic route"
-                description="Aiden never fans out. Each destination receives the query only if it is listed here and the previous failure is eligible for fallback."
+                hint={
+                  <InfoHint topic="ordered automatic route">
+                    Aiden never fans out. Each destination runs only after an eligible failure from
+                    the one before it.
+                  </InfoHint>
+                }
+                description="Destinations are tried in order on eligible fallback failures."
                 orientation="vertical"
               >
                 <ol

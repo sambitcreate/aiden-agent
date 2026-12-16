@@ -587,7 +587,13 @@ export function BotComputersSettings() {
         <FieldSet title="Running">
           <Field
             label="Default for new Bots"
-            description="Bots on a shared computer take turns automatically and share one Linux desktop, user (aiden-bot), and Chromium sign-ins, with separate working folders (~/bots/<dir>) beside ~/Shared."
+            hint={
+              <InfoHint topic="shared Bot computers">
+                Shared computers use one Linux desktop, user (aiden-bot), and Chromium sign-ins,
+                with separate ~/bots/&lt;dir&gt; folders beside ~/Shared.
+              </InfoHint>
+            }
+            description="Shared Bots take turns on one Linux desktop with separate working folders."
           >
             <Select
               value={status.settings.defaultComputerMode}
@@ -701,7 +707,7 @@ export function BotComputersSettings() {
         open={confirmRemove}
         onOpenChange={setConfirmRemove}
         title="Remove every Bot computer?"
-        description="Aiden stops and deletes every Bot's computer, the base computer, the Linux download and the keys it uses to reach them. Files in each Bot's Computer folder stay. To use Bot computers again, choose Set up and download Debian Linux again."
+        description="Deletes all Bot computers, the base computer, Linux download, and keys. Bot Computer folders stay; Set up redownloads."
         confirmLabel="Remove everything"
         confirmVariant="destructive"
         busy={acting === "remove"}

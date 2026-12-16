@@ -6,6 +6,7 @@ import * as React from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { ArrowRight, Plus, Trash2 } from "lucide-react";
 import { Button, Field, Input, Text, toast } from "../ui";
+import { InfoHint } from "../ui-info-hint";
 import { settingsApi } from "../../lib/ipc";
 import { queryKeys, useSettings } from "../../lib/queries";
 import {
@@ -43,7 +44,13 @@ export function DictationDictionaryView({
   return (
     <Field
       label="Replacements"
-      description="Rewrites words dictation gets wrong in every transcript, matching whole words and ignoring case. Leave “Replace with” empty to keep the spelling you type."
+      hint={
+        <InfoHint topic="replacements">
+          Matches whole words and ignores case. Leave “Replace with” empty to keep the spelling you
+          type.
+        </InfoHint>
+      }
+      description="Rewrites words dictation gets wrong in every transcript."
       orientation="vertical"
     >
       <form

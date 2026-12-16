@@ -12,7 +12,7 @@ export function LiveChatAccessField(): React.ReactElement {
   return (
     <Field
       label="Let Live use the open chat"
-      description="Live can read the chat on screen, send to it, stop it, open other chats and start new ones. Messages it sends show “By voice”."
+      description="Live can read, send to, stop, open, and start chats. Messages it sends show “By voice”."
     >
       <Switch
         aria-label="Let Live use the open chat"

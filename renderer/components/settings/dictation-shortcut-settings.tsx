@@ -22,6 +22,7 @@ import {
   Text,
   toast,
 } from "../ui";
+import { InfoHint } from "../ui-info-hint";
 import { settingsApi } from "../../lib/ipc";
 import { queryKeys, useSettings, useShortcuts } from "../../lib/queries";
 import { prettyAccelerator } from "../../shared/keybindings";
@@ -113,7 +114,7 @@ function AccessibilityAccess() {
     return (
       <Field
         label="Accessibility access"
-        description="Lets Aiden paste dictated text into the focused text field. This access is local and is not shared with the transcription provider."
+        description="Lets Aiden paste dictated text into the focused field. Stays local and is not shared with providers."
       >
         <div className="flex items-center gap-2">
           <Badge color="green">Granted</Badge>
@@ -357,7 +358,13 @@ export function DictationShortcutSettings() {
         )}
         <Field
           label="Clean up transcript"
-          description="Optionally polish punctuation and filler words with your current chat model before pasting. That sends the transcript to the model. The original words stay if cleanup fails."
+          hint={
+            <InfoHint topic="transcript cleanup">
+              Polishes punctuation and filler words before pasting. Original words stay if cleanup
+              fails.
+            </InfoHint>
+          }
+          description="Sends the transcript to your chat model first to polish punctuation and filler words."
         >
           <Switch
             aria-label="Clean up transcript"

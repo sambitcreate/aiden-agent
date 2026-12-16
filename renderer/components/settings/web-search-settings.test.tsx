@@ -945,7 +945,12 @@ test("OpenAI saved-account reuse is an explicit, separate, redacted consent path
   });
   assert.equal(within(dialog).queryByLabelText("OpenAI API key"), null);
   assert.match(dialog.textContent ?? "", /OpenAI API quota and billing/u);
-  assert.match(dialog.textContent ?? "", /does not send a request/u);
+  const savedAccountHint = within(dialog).getByRole("button", {
+    name: "About saved OpenAI account",
+  });
+  fireEvent.click(savedAccountHint);
+  assert.match((await screen.findByRole("tooltip")).textContent ?? "", /never sends a request/u);
+  fireEvent.keyDown(savedAccountHint, { key: "Escape" });
   assert.match(
     within(dialog).getByRole("combobox", { name: "OpenAI Web Search model" }).textContent ?? "",
     /GPT Search Test/u,

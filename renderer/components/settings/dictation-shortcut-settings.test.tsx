@@ -305,7 +305,7 @@ test("Capture options folds Stop after silence and Play sounds behind a live sum
 
   const cleanupSwitch = screen.getByRole("switch", { name: "Clean up transcript" });
   assert.equal(details.contains(cleanupSwitch), false);
-  screen.getByText(/That sends the transcript to the model/u);
+  screen.getByText(/Sends the transcript to your chat model first/u);
 
   fireEvent.click(summary);
   assert.equal(details.open, true);

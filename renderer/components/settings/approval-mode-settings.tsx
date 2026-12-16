@@ -175,7 +175,13 @@ export function ApprovalModeSettings({
       <FieldSet title="Advanced">
         <Field
           label="Approval model"
-          description="The model Auto asks before an action runs. By default it's the chat's own model, or for a Bot the Bot's own model, so nothing goes anywhere the chat or Bot wasn't already using. Each action it reviews is sent to this model, with typed text, passwords and card details left out."
+          hint={
+            <InfoHint topic="approval model">
+              Defaults to the active chat or Bot model so actions stay within the provider you
+              already use.
+            </InfoHint>
+          }
+          description="Auto sends each action here, minus typed text, passwords and cards."
         >
           <Select
             value={modelChoice}
@@ -224,7 +230,12 @@ export function ApprovalModeSettings({
         {offersChildChats ? (
           <Field
             label="Chats can start other chats"
-            description="A chat can hand parts of a task to new chats in its workspace and follow them. Started chats can't do more than the chat that started them, and their approvals still come to you."
+            hint={
+              <InfoHint topic="chats starting other chats">
+                A chat can hand parts of a task to new chats in its workspace and follow them.
+              </InfoHint>
+            }
+            description="Started chats stay within this chat's limits and ask you for approvals."
           >
             <Switch
               aria-label="Chats can start other chats"
@@ -242,7 +253,7 @@ export function ApprovalModeSettings({
         {legacyRoutines ? (
           <Field
             label="Routines go ahead without asking"
-            description="An older setting you turned on: routines run Ask first steps and connected-app changes without your OK. Once off, it can't be turned back on; use Never ask instead."
+            description="Routines skip your OK. Once off, it can't be turned back on."
           >
             <Switch
               aria-label="Let routines go ahead without asking"
