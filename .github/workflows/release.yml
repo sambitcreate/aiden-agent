@@ -38,6 +38,8 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
 
       - name: Use Node.js 22
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
@@ -52,7 +54,14 @@ jobs:
         run: |
           set -euo pipefail
           base_version="$(node -p "require('./package.json').version")"
-          base_tag_match="$(git ls-remote --tags origin "refs/tags/v${base_version}")"
+          auth_header="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\r\n')"
+          base_tag_match="$(
+            GIT_TERMINAL_PROMPT=0 \
+            GIT_CONFIG_COUNT=1 \
+            GIT_CONFIG_KEY_0="http.${GITHUB_SERVER_URL:-https://github.com}/.extraheader" \
+            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${auth_header}" \
+            git ls-remote --tags origin "refs/tags/v${base_version}"
+          )"
           base_tag_exists=false
           if [[ -n "$base_tag_match" ]]; then
             base_tag_exists=true
@@ -74,6 +83,8 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
 
       - name: Use Node.js 22
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
@@ -169,6 +180,7 @@ jobs:
         with:
           fetch-depth: 0
           filter: blob:none
+          persist-credentials: false
 
       - name: Use Node.js 22
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
@@ -241,6 +253,8 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
 
       - name: Use Node.js 22
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
@@ -266,6 +280,8 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
 
       - name: Use Node.js 22
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
@@ -332,6 +348,8 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
 
       - name: Use Node.js 22
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
@@ -403,6 +421,8 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
 
       - name: Use Node.js 22
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
@@ -418,7 +438,14 @@ jobs:
         run: |
           set -euo pipefail
           base_version="$(node -p "require('./package.json').version")"
-          base_tag_match="$(git ls-remote --tags origin "refs/tags/v${base_version}")"
+          auth_header="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\r\n')"
+          base_tag_match="$(
+            GIT_TERMINAL_PROMPT=0 \
+            GIT_CONFIG_COUNT=1 \
+            GIT_CONFIG_KEY_0="http.${GITHUB_SERVER_URL:-https://github.com}/.extraheader" \
+            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${auth_header}" \
+            git ls-remote --tags origin "refs/tags/v${base_version}"
+          )"
           base_tag_exists=false
           if [[ -n "$base_tag_match" ]]; then
             base_tag_exists=true
@@ -547,6 +574,11 @@ jobs:
           if-no-files-found: error
           retention-days: 2
 
+      - name: Clean up App Store Connect key
+        if: ${{ always() }}
+        shell: bash
+        run: rm -f "$RUNNER_TEMP"/AuthKey_*.p8
+
   linux-release:
     # Manual dispatches from other refs must not publish unattested Linux assets.
     needs: prepare
@@ -570,6 +602,8 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
 
       - name: Use Node.js 22
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
@@ -585,7 +619,14 @@ jobs:
         run: |
           set -euo pipefail
           base_version="$(node -p "require('./package.json').version")"
-          base_tag_match="$(git ls-remote --tags origin "refs/tags/v${base_version}")"
+          auth_header="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\r\n')"
+          base_tag_match="$(
+            GIT_TERMINAL_PROMPT=0 \
+            GIT_CONFIG_COUNT=1 \
+            GIT_CONFIG_KEY_0="http.${GITHUB_SERVER_URL:-https://github.com}/.extraheader" \
+            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${auth_header}" \
+            git ls-remote --tags origin "refs/tags/v${base_version}"
+          )"
           base_tag_exists=false
           if [[ -n "$base_tag_match" ]]; then
             base_tag_exists=true
@@ -752,6 +793,8 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
 
       - name: Use Node.js 22
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
@@ -767,7 +810,14 @@ jobs:
         run: |
           set -euo pipefail
           base_version="$(node -p "require('./package.json').version")"
-          base_tag_match="$(git ls-remote --tags origin "refs/tags/v${base_version}")"
+          auth_header="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\r\n')"
+          base_tag_match="$(
+            GIT_TERMINAL_PROMPT=0 \
+            GIT_CONFIG_COUNT=1 \
+            GIT_CONFIG_KEY_0="http.${GITHUB_SERVER_URL:-https://github.com}/.extraheader" \
+            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${auth_header}" \
+            git ls-remote --tags origin "refs/tags/v${base_version}"
+          )"
           base_tag_exists=false
           if [[ -n "$base_tag_match" ]]; then
             base_tag_exists=true

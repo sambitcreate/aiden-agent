@@ -1759,6 +1759,7 @@ test("core-git, runtime-subagents, and renderer-other hold zero unallowlisted Da
 test("Pullfrog uses immutable action source and frozen local runtime with OIDC", async () => {
   const { jobs } = parse(await readFile(pullfrogWorkflowUrl, "utf8"));
   const job = jobs.pullfrog;
+  assert.equal(job["timeout-minutes"], 130);
   assert.deepEqual(job.permissions, { "id-token": "write", contents: "read" });
   assert.equal(job.steps[0].uses, "actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803");
   const node = job.steps.find((step) => step.name === "Use pinned Node with Corepack");
@@ -4618,4 +4619,150 @@ test("workflow failure receipts require explicit details argument and gate relea
       name,
     );
   }
+});
+
+function assertWorkflowCredentialAndTimeoutHardening(workflowsByName) {
+  assert.ok(workflowsByName.size >= 8, "expected at least 8 workflow files");
+
+  for (const [fileName, doc] of workflowsByName.entries()) {
+    const jobs = doc?.jobs ?? {};
+    assert.ok(Object.keys(jobs).length > 0, `${fileName} must declare at least one job`);
+
+    for (const [jobName, job] of Object.entries(jobs)) {
+      const timeout = job["timeout-minutes"];
+      assert.ok(
+        typeof timeout === "number" && Number.isInteger(timeout) && timeout > 0,
+        `${fileName}:${jobName} must declare a positive integer timeout-minutes`,
+      );
+
+      for (const step of job.steps ?? []) {
+        if (typeof step?.uses === "string" && step.uses.startsWith("actions/checkout@")) {
+          assert.equal(
+            step.with?.["persist-credentials"],
+            false,
+            `${fileName}:${jobName} checkout step "${step.name ?? step.uses}" must set persist-credentials: false`,
+          );
+        }
+      }
+    }
+  }
+
+  const pullfrogDoc = workflowsByName.get("pullfrog.yml");
+  assert.ok(pullfrogDoc, "pullfrog.yml must be present");
+  assert.equal(
+    pullfrogDoc.jobs?.pullfrog?.["timeout-minutes"],
+    130,
+    "pullfrog.yml:pullfrog must set timeout-minutes: 130",
+  );
+
+  const releaseDoc = workflowsByName.get("release.yml");
+  assert.ok(releaseDoc, "release.yml must be present");
+  for (const jobName of ["prepare", "release", "linux-release", "publish"]) {
+    const versionStep = (releaseDoc.jobs?.[jobName]?.steps ?? []).find(
+      (step) => step.id === "version",
+    );
+    assert.ok(versionStep, `release.yml:${jobName} must declare a version preflight step`);
+    const runScript = String(versionStep.run ?? "");
+    assert.match(
+      runScript,
+      /GIT_CONFIG_COUNT=1/u,
+      `release.yml:${jobName} tag check must authenticate via GIT_CONFIG_COUNT=1`,
+    );
+    assert.match(
+      runScript,
+      /GIT_CONFIG_KEY_0="http\.\$\{GITHUB_SERVER_URL:-https:\/\/github\.com\}\/\.extraheader"/u,
+      `release.yml:${jobName} tag check must scope GIT_CONFIG_KEY_0 to the GitHub server extraheader`,
+    );
+    assert.match(
+      runScript,
+      /GIT_CONFIG_VALUE_0="AUTHORIZATION: basic \$\{auth_header\}"/u,
+      `release.yml:${jobName} tag check must pass basic auth via GIT_CONFIG_VALUE_0`,
+    );
+    assert.match(
+      runScript,
+      /git ls-remote --tags origin/u,
+      `release.yml:${jobName} tag check must invoke git ls-remote --tags origin`,
+    );
+  }
+
+  const macosReleaseJob = releaseDoc.jobs?.release;
+  assert.ok(macosReleaseJob, "release.yml:release must exist");
+  assert.equal(
+    macosReleaseJob.env?.APPLE_API_KEY_P8,
+    undefined,
+    "release.yml:release must not expose APPLE_API_KEY_P8 in job env",
+  );
+  const keySteps = (macosReleaseJob.steps ?? []).filter(
+    (step) => step?.env && Object.prototype.hasOwnProperty.call(step.env, "APPLE_API_KEY_P8"),
+  );
+  assert.deepEqual(
+    keySteps.map((step) => step.name),
+    ["Prepare App Store Connect key"],
+    "release.yml:release must scope APPLE_API_KEY_P8 only to Prepare App Store Connect key",
+  );
+  const prepareKeyIndex = macosReleaseJob.steps.findIndex(
+    (step) => step.name === "Prepare App Store Connect key",
+  );
+  const cleanupKeyIndex = macosReleaseJob.steps.findIndex(
+    (step) =>
+      step.if === "${{ always() }}" &&
+      /rm -f ["']?\$RUNNER_TEMP["']?\/AuthKey_\*\.p8/u.test(String(step.run ?? "")),
+  );
+  assert.ok(
+    prepareKeyIndex >= 0 && cleanupKeyIndex > prepareKeyIndex,
+    "release.yml:release must delete $RUNNER_TEMP/AuthKey_*.p8 under if: ${{ always() }} after writing the key",
+  );
+}
+
+test("every workflow disables persisted checkout credentials, bounds job timeouts, authenticates private tag checks, and cleans up signing keys", async () => {
+  const entries = (await readdir(workflowsDirUrl)).filter((name) => name.endsWith(".yml")).sort();
+  const rawByName = new Map(
+    await Promise.all(
+      entries.map(async (name) => [name, await readFile(new URL(name, workflowsDirUrl), "utf8")]),
+    ),
+  );
+  const parseAll = (overrides = new Map()) =>
+    new Map(entries.map((name) => [name, parse(overrides.get(name) ?? rawByName.get(name))]));
+
+  assertWorkflowCredentialAndTimeoutHardening(parseAll());
+
+  const missingPersist = parseAll();
+  delete missingPersist.get("ci.yml").jobs.static.steps[0].with["persist-credentials"];
+  assert.throws(
+    () => assertWorkflowCredentialAndTimeoutHardening(missingPersist),
+    /persist-credentials: false/u,
+  );
+
+  const missingTimeout = parseAll();
+  delete missingTimeout.get("pullfrog.yml").jobs.pullfrog["timeout-minutes"];
+  assert.throws(
+    () => assertWorkflowCredentialAndTimeoutHardening(missingTimeout),
+    /positive integer timeout-minutes/u,
+  );
+
+  const wrongPullfrogTimeout = parseAll();
+  wrongPullfrogTimeout.get("pullfrog.yml").jobs.pullfrog["timeout-minutes"] = 360;
+  assert.throws(
+    () => assertWorkflowCredentialAndTimeoutHardening(wrongPullfrogTimeout),
+    /timeout-minutes: 130/u,
+  );
+
+  const unauthenticatedTagCheck = parseAll();
+  const prepareVersion = unauthenticatedTagCheck
+    .get("release.yml")
+    .jobs.prepare.steps.find((step) => step.id === "version");
+  prepareVersion.run = 'git ls-remote --tags origin "refs/tags/v1.0.0"';
+  assert.throws(
+    () => assertWorkflowCredentialAndTimeoutHardening(unauthenticatedTagCheck),
+    /GIT_CONFIG_COUNT=1/u,
+  );
+
+  const missingKeyCleanup = parseAll();
+  missingKeyCleanup.get("release.yml").jobs.release.steps = missingKeyCleanup
+    .get("release.yml")
+    .jobs.release.steps.filter((step) => step.name !== "Clean up App Store Connect key");
+  assert.throws(
+    () => assertWorkflowCredentialAndTimeoutHardening(missingKeyCleanup),
+    /AuthKey_\*\.p8/u,
+  );
 });
