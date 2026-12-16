@@ -645,8 +645,8 @@ test("a catalog-only change is narrow on pull requests but full on forced main p
   assert.equal(pr.reason, "catalog-only");
   assert.equal(pr.safeDocsOnly, false);
 
-  // CI cancels an older main run when a newer push lands, so a catalog-only
-  // main commit must still produce a full baseline.
+  // Forced main pushes and merge groups always run full validation, while still
+  // inspecting real diffs rather than falling back to invalid-git-input.
   for (const eventName of ["push", "merge_group"]) {
     const refresh = fakeGit({ diffOutput: "resources/model-capabilities.json\0" });
     const forced = detectChangedAreas({
@@ -658,7 +658,19 @@ test("a catalog-only change is narrow on pull requests but full on forced main p
     });
     assert.deepEqual(areasOf(forced), allTrue, eventName);
     assert.equal(forced.reason, "forced-full", eventName);
+    assert.deepEqual(forced.changedPaths, ["resources/model-capabilities.json"], eventName);
   }
+  const unforcedMergeGroup = fakeGit({ diffOutput: "resources/model-capabilities.json\0" });
+  const unforcedCatalog = detectChangedAreas({
+    baseSha: "base",
+    env: { FORCE_FULL: "false" },
+    eventName: "merge_group",
+    headSha: "head",
+    spawn: unforcedMergeGroup.spawn,
+  });
+  assert.deepEqual(areasOf(unforcedCatalog), select("catalog"));
+  assert.equal(unforcedCatalog.reason, "catalog-only");
+  assert.equal(unforcedMergeGroup.calls.at(-1).args.at(-1), "base...head");
   assert.deepEqual(
     decideChangedAreas(["resources/model-capabilities.json"], {
       eventName: "push",

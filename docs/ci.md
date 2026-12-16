@@ -31,11 +31,11 @@ script they reach through `npm run` or `npm run-script`. Policy checks always ru
 
 Every main push and merge-group run is full (reason `forced-full`), including a
 push that changes only the generated model catalog
-(`resources/model-capabilities.json`). CI cancels an older main run when a newer
-one starts, so a narrower catalog-only run on the newest commit would leave main
-without a full baseline. Only a pull request that changes nothing but the catalog
-selects just the `catalog` area (reason `catalog-only`). Linux packaging jobs run
-only when the `linux` area is selected, which includes every full main run.
+(`resources/model-capabilities.json`), so every main commit and merge-queue
+batch runs the full baseline. Only a pull request that changes nothing but the
+catalog selects just the `catalog` area (reason `catalog-only`). Linux packaging
+jobs run only when the `linux` area is selected, which includes every full main
+run.
 
 `scripts/ci-required.mjs` lists, per job, either `always` or the areas that select
 it. A job may skip only when every one of its areas is false; any other skip,
@@ -45,19 +45,23 @@ below), while `linux-build` and `linux-e2e` follow `desktop` or `linux`. Branch
 protection should require only **CI required** plus the per-arch `Linux x64` and
 `Linux arm64` checks.
 
-PR pushes cancel superseded PR CI, and main pushes cancel superseded main CI:
-when several merges land close together, the run that joined the concurrency
-group last finishes the full suite, which is normally the newest main commit and
-so covers every earlier one. GitHub orders the group by when each run starts
-waiting and does not guarantee that order, so with merges seconds apart the
-surviving run can be for an earlier commit. If the tip's CI shows cancelled, run
-`gh workflow run CI --ref main` (or re-run its CI) to validate it. A superseded
-main run shows its jobs as cancelled, and its `CI required`, `Linux x64` and
-`Linux arm64` gates as failed, because those gates fail closed on cancelled jobs. Manual `workflow_dispatch` runs keep their own group
-and are never superseded. Each main run of `Release consumer contract` still has
-its own concurrency group. The release workflows (`release.yml`, the TestFlight
-workflows) have their own non-cancelling groups and do not depend on CI, so
-cancelling CI never cancels a release. Runner capacity can still cause queueing.
+PR pushes and merge-queue batches (`merge_group`) share `ci-${{ github.ref }}`
+with `cancel-in-progress: true`, so a newer push or replacement batch cancels
+the superseded in-progress run. Main pushes and manual `workflow_dispatch` runs
+each use a run-scoped concurrency group (`ci-${{ github.run_id }}`) with
+`cancel-in-progress: false`, so rapid merges on `main` finish independently
+without out-of-order cancellation or manual restarts. When a workflow run is
+cancelled by concurrency or manually, `CI required` (`required`), `Linux x64` /
+`Linux arm64` (`linux-required`), and `CI timing report` (`timings`) are skipped
+via `if: ${{ always() && !cancelled() }}` instead of booting tail runners or
+marking superseded commits as failed; on a manually cancelled PR run, skipping
+`linux-required` leaves both per-arch checks unexpanded and blocks merging. In
+any non-cancelled run where an upstream job fails, times out, or skips
+unexpectedly, `required` and `linux-required` still run and fail closed. Each
+main run of `Release consumer contract` still has its own concurrency group. The
+release workflows (`release.yml`, the TestFlight workflows) have their own
+non-cancelling groups and do not depend on CI, so cancelling CI never cancels a
+release. Runner capacity can still cause queueing.
 
 ## Execution and coverage
 

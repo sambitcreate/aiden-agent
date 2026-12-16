@@ -116,10 +116,15 @@ function workflowStep(workflow, name) {
 
 test("CI assigns platform work conservatively and exposes one complete required result", async () => {
   const workflow = await readFile(workflowUrl, "utf8");
-  const { jobs } = parse(workflow);
+  const parsed = parse(workflow);
+  const { jobs } = parsed;
+  assert.ok(
+    Object.prototype.hasOwnProperty.call(parsed.on, "merge_group"),
+    "CI workflow must trigger on merge_group",
+  );
   assert.deepEqual(jobs.required.needs.toSorted(), Object.keys(REQUIRED_JOB_RULES).toSorted());
   assert.equal(jobs.required.name, "CI required");
-  assert.equal(jobs.required.if, "${{ always() }}");
+  assert.equal(jobs.required.if, "${{ always() && !cancelled() }}");
   const gate = jobs.required.steps.find((step) => step.run === "node scripts/ci-required.mjs");
   assert.equal(gate.env.CI_NEEDS_JSON, "${{ toJSON(needs) }}");
   assert.equal(gate.env.CI_CHANGES_JSON, "${{ toJSON(needs.changes.outputs) }}");
@@ -138,11 +143,25 @@ test("CI assigns platform work conservatively and exposes one complete required 
     }
   }
   const filter = jobs.changes.steps.find((step) => step.id === "filter");
+  const selection = jobs.changes.steps.find((step) => step.id === "selection");
   assert.equal(filter.run, "node scripts/ci-changes.mjs");
-  assert.equal(
-    filter.env.FORCE_FULL,
-    "${{ (github.event_name == 'push' || github.event_name == 'merge_group') && 'true' || 'false' }}",
-  );
+  for (const step of [filter, selection]) {
+    assert.equal(
+      step.env.BASE_SHA,
+      "${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}",
+      step.id,
+    );
+    assert.equal(
+      step.env.HEAD_SHA,
+      "${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}",
+      step.id,
+    );
+    assert.equal(
+      step.env.FORCE_FULL,
+      "${{ (github.event_name == 'push' || github.event_name == 'merge_group') && 'true' || 'false' }}",
+      step.id,
+    );
+  }
   assert.equal(jobs.changes.steps[0].with["fetch-depth"], 0);
   assert.deepEqual(
     Object.keys(jobs.changes.outputs).toSorted(),
@@ -3101,16 +3120,16 @@ test("provenance policy rejects bypasses, incomplete subjects, ordering regressi
   }
 });
 
-test("CI supersedes older PR and main runs, keeps dispatches independent, and keeps portable static checks on Linux", async () => {
+test("CI supersedes older PR and merge-group runs, isolates main pushes and dispatches, and keeps portable static checks on Linux", async () => {
   const workflow = parse(await readFile(workflowUrl, "utf8"));
   const packageJson = JSON.parse(await readFile(packageJsonUrl, "utf8"));
   assert.equal(
     workflow.concurrency["cancel-in-progress"],
-    "${{ github.event_name != 'workflow_dispatch' }}",
+    "${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}",
   );
   assert.equal(
     workflow.concurrency.group,
-    "ci-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}",
+    "ci-${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && github.ref || github.run_id }}",
   );
   assert.equal(workflow.jobs.static["runs-on"], "ubuntu-24.04");
   const staticSteps = workflow.jobs.static.steps;
@@ -3143,6 +3162,7 @@ test("CI supersedes older PR and main runs, keeps dispatches independent, and ke
   assert.match(packageJson.scripts["test:cli"], /\bnpm --prefix packages\/cli run type-check\b/u);
   for (const [name, job] of Object.entries(workflow.jobs))
     assert.ok(job["timeout-minutes"] > 0, name);
+  assert.equal(workflow.jobs.timings.if, "${{ always() && !cancelled() }}");
   assert.equal(workflow.jobs.timings["continue-on-error"], true);
   assert.equal(workflow.jobs.timings.permissions.actions, "read");
   assert.deepEqual(workflow.jobs.timings.needs, ["required", "linux-required", "ios-27"]);
@@ -3475,7 +3495,7 @@ test("Linux required contexts exist for scoped PRs and fail closed", async () =>
   const { jobs } = parse(await readFile(workflowUrl, "utf8"));
   const gate = jobs["linux-required"];
   assert.equal(gate.name, "Linux ${{ matrix.arch }}");
-  assert.equal(gate.if, "${{ always() }}");
+  assert.equal(gate.if, "${{ always() && !cancelled() }}");
   assert.deepEqual(gate.strategy.matrix.arch, ["x64", "arm64"]);
   assert.deepEqual(gate.needs, ["changes", "linux-build", "linux", "linux-e2e"]);
   assert.deepEqual(jobs["linux-e2e"].strategy.matrix.shard, [1, 2, 3, 4]);
