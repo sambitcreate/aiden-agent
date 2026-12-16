@@ -1962,7 +1962,7 @@ test("primary generation reconciles a visible assistant after a journal batch fa
     /if \(!piJournalHealthy\) \{[\s\S]{0,500}await reconcileVisibleAssistant\(\);/u,
   );
   assert.doesNotMatch(source, /chat:\s*persisted\.chat/u);
-  assert.match(source, /chat:\s*chatForRenderer\(persisted\.chat/u);
+  assert.match(source, /settlement:\s*chatTurnSettlementForRenderer\(\s*persisted\.chat/u);
   assert.match(
     source,
     /if \(persisted\.error\) \{[\s\S]{0,300}await turnLease\.rollback\(\);[\s\S]{0,200}await agent\.reconcileDurableEvidenceAfterRollback\(\);/u,
