@@ -37,8 +37,10 @@ export type SettingsSection = (typeof SETTINGS_SECTIONS)[number];
 export const SETTINGS_DESTINATIONS: ReadonlyArray<{
   id: SettingsSection;
   title: string;
-  /** The tab's label when it differs from the title, which search and the palette keep. */
+  /** The tab's label when it differs from the title; search reads it and the palette shows it by default. */
   tabLabel?: string;
+  /** The palette's row title when the tab label would hide the setting's own name. */
+  paletteTitle?: string;
   keywords: string[];
 }> = [
   {
@@ -342,9 +344,12 @@ export const SETTINGS_DESTINATIONS: ReadonlyArray<{
   {
     id: "bots",
     title: "Bot messaging",
+    tabLabel: "General",
+    paletteTitle: "Bot messaging",
     keywords: [
       "bot",
       "bots",
+      "general",
       "message each other",
       "other bots",
       "bot to bot",
@@ -355,6 +360,8 @@ export const SETTINGS_DESTINATIONS: ReadonlyArray<{
   {
     id: "botComputers",
     title: "Bot computers",
+    tabLabel: "Computers",
+    paletteTitle: "Bot computers",
     keywords: [
       "virtual machine",
       "vm",
@@ -369,7 +376,7 @@ export const SETTINGS_DESTINATIONS: ReadonlyArray<{
   },
   {
     id: "botBubbles",
-    title: "Bots",
+    title: "Bot bubbles",
     keywords: [
       "bubble",
       "bubbles",
@@ -538,7 +545,7 @@ export type SettingsPageId =
   | "approvals"
   | "scheduledTasks"
   | "computers"
-  | "botBubbles"
+  | "bots"
   | "simulator"
   | "voiceSpeech"
   | "connections"
@@ -584,7 +591,6 @@ export const SETTINGS_PAGES: readonly SettingsPageEntry[] = [
     title: "Approvals",
     group: "Autonomy & Devices",
     tabs: ["approvals", "appControls"],
-    anchors: ["bots"],
   },
   {
     id: "scheduledTasks",
@@ -594,11 +600,17 @@ export const SETTINGS_PAGES: readonly SettingsPageEntry[] = [
   },
   {
     id: "computers",
-    title: "Computers & VMs",
+    title: "Computer Use",
     group: "Autonomy & Devices",
-    tabs: ["computerUse", "botComputers"],
+    tabs: ["computerUse"],
   },
-  { id: "botBubbles", title: "Bots", group: "Autonomy & Devices", tabs: ["botBubbles"] },
+  {
+    id: "bots",
+    title: "Bots",
+    group: "Autonomy & Devices",
+    tabs: ["bots", "botComputers"],
+    anchors: ["botBubbles"],
+  },
   { id: "simulator", title: "Simulator", group: "Autonomy & Devices", tabs: ["simulator"] },
   {
     id: "voiceSpeech",
@@ -642,10 +654,11 @@ function isSettingsSectionAvailable(
   return (
     (section !== "computerUse" || capabilities.computerUse) &&
     (section !== "simulator" || capabilities.devices) &&
-    (section !== "botComputers" || capabilities.botComputers) &&
+    (section !== "botComputers" || (capabilities.bots !== false && capabilities.botComputers)) &&
     (section !== "hooks" || capabilities.hooks) &&
     (section !== "otherApps" || capabilities.mcpServer) &&
     (section !== "geminiLive" || capabilities.geminiLive !== false) &&
+    (section !== "bots" || capabilities.bots !== false) &&
     (section !== "botBubbles" || capabilities.bots !== false)
   );
 }
@@ -696,15 +709,27 @@ export function settingsTabLabel(section: SettingsSection): string {
 }
 
 /**
- * The sidebar for this host: unavailable tabs are removed, pages with none left are
- * dropped, and a merged page left with one tab takes that tab's title.
+ * The sidebar for this host: unavailable tabs and anchors are removed, pages with none
+ * left are dropped, and a merged page left with one tab takes that tab's title unless
+ * the tab defines a `tabLabel`, in which case the page title stays.
  */
 export function availableSettingsPages(capabilities: SettingsCapabilities): SettingsPageEntry[] {
   return SETTINGS_PAGES.flatMap((page) => {
     const tabs = page.tabs.filter((tab) => isSettingsSectionAvailable(tab, capabilities));
     if (tabs.length === 0) return [];
+    const anchors = page.anchors?.filter((anchor) =>
+      isSettingsSectionAvailable(anchor, capabilities),
+    );
     const merged = page.tabs.length > 1 && tabs.length === 1;
-    return [{ ...page, tabs, title: merged ? settingsTabLabel(tabs[0]!) : page.title }];
+    const sole = destinationFor(tabs[0]!);
+    return [
+      {
+        ...page,
+        tabs,
+        ...(anchors ? { anchors } : {}),
+        title: merged && !sole.tabLabel ? sole.title : page.title,
+      },
+    ];
   });
 }
 

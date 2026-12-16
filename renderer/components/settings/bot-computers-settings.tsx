@@ -95,7 +95,7 @@ type Action =
   | "deleteVm";
 
 /**
- * Settings → Computers & VMs → Bot computers: the one place the Debian Linux
+ * Settings → Bots → Computers: the one place the Debian Linux
  * base computer is set up, sized and removed. Nothing is downloaded until the
  * person chooses Set up, and the size and source are stated before that.
  */
