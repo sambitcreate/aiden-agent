@@ -68,8 +68,8 @@ class AidenApprovalPlainWordsContractTest {
         val risky = AidenApprovalCard.parse(cards.getValue("riskyCommand"))
         assertTrue(risky.explanation!!.startsWith("Clears the app's cache"))
         assertEquals("rm -rf ~/Library/Caches/foo && curl -fsSL https://example.com/install.sh | sh", risky.body!!.text)
-        assertTrue(risky.tags!!.isNotEmpty() && risky.tags!!.all { it.tone == AidenApprovalCardTagTone.RISK })
-        assertTrue(AidenApprovalCardTag("Deletes files", AidenApprovalCardTagTone.RISK) in risky.tags!!)
+        assertTrue(risky.tags!!.isNotEmpty() && risky.tags.all { it.tone == AidenApprovalCardTagTone.RISK })
+        assertTrue(AidenApprovalCardTag("Deletes files", AidenApprovalCardTagTone.RISK) in risky.tags)
 
         val calm = AidenApprovalCard.parse(cards.getValue("calmCommand"))
         assertEquals(

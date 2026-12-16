@@ -45,6 +45,7 @@ import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteCapability
  * Revision 61 in a workspace chat: a typed card settles to its answered line at once, a refusal
  * brings the card back without the line, and the line never outlives its approval or its run.
  */
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class AidenChatAnsweredApprovalTest {
     private val json = Json { ignoreUnknownKeys = true }
 
