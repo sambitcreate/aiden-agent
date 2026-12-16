@@ -91,8 +91,8 @@ export function SettingsPageHeading({
       variant="heading1"
       ref={headingRef as React.Ref<HTMLElement> | undefined}
       {...(headingId ? { id: headingId } : {})}
-      {...(focusableHeading ? { tabIndex: -1, className: "outline-none" } : {})}
-      className={cn("block", titleClassName)}
+      {...(focusableHeading ? { tabIndex: -1 } : {})}
+      className={cn("block", focusableHeading && "outline-none", titleClassName)}
     >
       {title}
     </Text>

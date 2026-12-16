@@ -7,6 +7,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useSearch } from "@tanstack/react-router";
 import { DISABLED_APP_CAPABILITIES, type AppCapabilities } from "../../lib/app-capabilities";
+import { CommandSystemProvider } from "../../lib/command-system";
 import {
   availableSettingsPages,
   pageFor,
