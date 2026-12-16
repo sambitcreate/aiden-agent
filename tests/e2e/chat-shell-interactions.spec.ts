@@ -153,7 +153,9 @@ test("chat shell keeps local interactions isolated and keyboard-accessible", asy
 
   await composer.fill("Draft and attachment stay with this chat only.");
   await pasteImage(page);
-  const removeTarget = page.getByRole("button", { name: `Remove ${PASTED_IMAGE_NAME}` });
+  const removeTarget = page.getByRole("button", {
+    name: `Remove ${PASTED_IMAGE_NAME}`,
+  });
   const removeBox = await removeTarget.boundingBox();
   expect(removeBox?.width).toBeGreaterThanOrEqual(40);
   expect(removeBox?.height).toBeGreaterThanOrEqual(40);
@@ -173,7 +175,9 @@ test("chat shell keeps local interactions isolated and keyboard-accessible", asy
   await expect(page.getByText("No matches", { exact: true })).toBeHidden();
 
   await sidebarSearch.evaluate((element) => element.blur());
-  const visibleSidebarToggle = page.getByRole("button", { name: "Hide sidebar" });
+  const visibleSidebarToggle = page.getByRole("button", {
+    name: "Hide sidebar",
+  });
   await expect(visibleSidebarToggle).toHaveAttribute("aria-keyshortcuts", `${PRIMARY_MODIFIER}+B`);
   await page.keyboard.press(`${PRIMARY_MODIFIER}+B`);
   const sidebarToggle = page.getByRole("button", { name: "Show sidebar" });
@@ -216,8 +220,14 @@ test.describe("with a workspace", () => {
     await page.reload();
     await expect(page.locator("textarea")).toBeVisible();
     const group = page.getByRole("group", { name: "Open workspace in editor" });
-    const open = group.getByRole("button", { name: "Open workspace in Finder", exact: true });
-    const choose = group.getByRole("button", { name: "Choose editor", exact: true });
+    const open = group.getByRole("button", {
+      name: "Open workspace in Finder",
+      exact: true,
+    });
+    const choose = group.getByRole("button", {
+      name: "Choose editor",
+      exact: true,
+    });
     await expect(open).toBeEnabled();
     await expect(group).toHaveCSS("corner-shape", "squircle");
     await expect(group).toHaveCSS("border-radius", "16px");
@@ -264,7 +274,9 @@ test.describe("with a workspace", () => {
     await expect(lastItem).toHaveCSS("outline-style", "none");
     await page.keyboard.press("Escape");
     await expect(choose).toBeFocused();
-    await group.screenshot({ path: test.info().outputPath("joined-editor-actions.png") });
+    await group.screenshot({
+      path: test.info().outputPath("joined-editor-actions.png"),
+    });
   });
 
   test("sidebar overflow menus stay to the right of the sidebar", async ({ aiden }) => {
@@ -386,10 +398,15 @@ test.describe("with a workspace", () => {
     await page.evaluate(async () => {
       const bridge = (
         window as unknown as {
-          aidenAPI: { ipc: { invoke<T>(channel: string, ...args: unknown[]): Promise<T> } };
+          aidenAPI: {
+            ipc: { invoke<T>(channel: string, ...args: unknown[]): Promise<T> };
+          };
         }
       ).aidenAPI.ipc;
-      await bridge.invoke("workspaces:create", { name: "Second fixture", permission: "ask" });
+      await bridge.invoke("workspaces:create", {
+        name: "Second fixture",
+        permission: "ask",
+      });
     });
     await page.reload();
     await expect(page.locator("textarea")).toBeVisible();
@@ -578,7 +595,11 @@ test.describe("with a workspace", () => {
       document.documentElement.classList.add("window-blurred");
       const blurred = { shelf: opacity(firstRow), list: opacity(listRow) };
       document.documentElement.classList.remove("window-blurred");
-      return { toggle: ringRoom(toggle), firstRow: ringRoom(firstRow), blurred };
+      return {
+        toggle: ringRoom(toggle),
+        firstRow: ringRoom(firstRow),
+        blurred,
+      };
     });
     expect(shelfGeometry.toggle).toBeGreaterThanOrEqual(4);
     expect(shelfGeometry.firstRow).toBeGreaterThanOrEqual(4);
@@ -603,7 +624,9 @@ test.describe("with a workspace", () => {
     await page.evaluate(async () => {
       const bridge = (
         window as unknown as {
-          aidenAPI: { ipc: { invoke<T>(channel: string, ...args: unknown[]): Promise<T> } };
+          aidenAPI: {
+            ipc: { invoke<T>(channel: string, ...args: unknown[]): Promise<T> };
+          };
         }
       ).aidenAPI.ipc;
       for (const name of ["Manual order one", "Manual order two"]) {
@@ -613,7 +636,9 @@ test.describe("with a workspace", () => {
     await page.reload();
     await expect(page.locator("textarea")).toBeVisible();
 
-    const workspaceActions = page.getByRole("button", { name: /^Actions for /u });
+    const workspaceActions = page.getByRole("button", {
+      name: /^Actions for /u,
+    });
     const workspaceOrder = () =>
       workspaceActions.evaluateAll((nodes) =>
         nodes.map((node) => (node.getAttribute("aria-label") ?? "").replace(/^Actions for /u, "")),
@@ -629,7 +654,10 @@ test.describe("with a workspace", () => {
     const [first, second, third] = initial as [string, string, string];
 
     const openActions = async (name: string) => {
-      const trigger = page.getByRole("button", { name: `Actions for ${name}`, exact: true });
+      const trigger = page.getByRole("button", {
+        name: `Actions for ${name}`,
+        exact: true,
+      });
       await trigger.focus();
       await trigger.press("Enter");
       await expect(page.getByRole("menu")).toBeVisible();
@@ -646,8 +674,12 @@ test.describe("with a workspace", () => {
 
     // Drag the last workspace above the first.
     const header = (name: string) =>
-      page.getByRole("button", { name: new RegExp(`^(Expand|Collapse) ${name}$`, "u") });
-    await header(third).dragTo(header(second), { targetPosition: { x: 20, y: 2 } });
+      page.getByRole("button", {
+        name: new RegExp(`^(Expand|Collapse) ${name}$`, "u"),
+      });
+    await header(third).dragTo(header(second), {
+      targetPosition: { x: 20, y: 2 },
+    });
     await expect.poll(workspaceOrder).toEqual([third, second, first]);
 
     await page.reload();
@@ -670,9 +702,17 @@ test.describe("with a workspace", () => {
     await expect(permission).toHaveCSS("outline-style", "solid");
     await permission.click();
     const options = page.getByRole("radiogroup", { name: "Approvals" });
-    const useSettings = options.getByRole("radio", { name: /^Approvals: Use Settings \(/u });
-    const ask = options.getByRole("radio", { name: "Approvals: Ask", exact: true });
-    const neverAsk = options.getByRole("radio", { name: "Approvals: Never ask", exact: true });
+    const useSettings = options.getByRole("radio", {
+      name: /^Approvals: Use Settings \(/u,
+    });
+    const ask = options.getByRole("radio", {
+      name: "Approvals: Ask",
+      exact: true,
+    });
+    const neverAsk = options.getByRole("radio", {
+      name: "Approvals: Never ask",
+      exact: true,
+    });
     const neverAskHelp =
       "Runs commands, changes files and uses Computer Use without asking. Your block rules and hooks apply.";
     await expect(neverAsk.getByText(neverAskHelp)).toBeVisible();
@@ -726,7 +766,9 @@ test.describe("with a workspace", () => {
     await finishLmStudioOnboarding(page);
     const composer = page.locator(".composer-responsive");
     // The seeded Full access workspace reads as a customized Never ask, so its chip shows.
-    const permission = page.getByRole("button", { name: /^Approvals: Never ask/u });
+    const permission = page.getByRole("button", {
+      name: /^Approvals: Never ask/u,
+    });
     const controls = [
       page.getByRole("button", { name: "Attach files or images" }),
       permission,
@@ -781,7 +823,11 @@ test("compaction commands keep cancellation available for every engine", async (
   // Hold IPC open so even instant local compaction has a deterministic busy state.
   await app.evaluate(({ ipcMain }) => {
     let cancel: (() => void) | undefined;
-    const state = { engines: [] as Array<string | null>, cancellations: 0, finishExport: () => {} };
+    const state = {
+      engines: [] as Array<string | null>,
+      cancellations: 0,
+      finishExport: () => {},
+    };
     Object.assign(globalThis, { compactionCommandTest: state });
     ipcMain.removeHandler("chats:compact");
     ipcMain.removeHandler("chats:cancelCompact");
@@ -827,7 +873,10 @@ test("compaction commands keep cancellation available for every engine", async (
     await app.evaluate(() => {
       const state = (
         globalThis as unknown as {
-          compactionCommandTest: { engines: Array<string | null>; cancellations: number };
+          compactionCommandTest: {
+            engines: Array<string | null>;
+            cancellations: number;
+          };
         }
       ).compactionCommandTest;
       return { engines: state.engines, cancellations: state.cancellations };
@@ -842,7 +891,9 @@ test("compaction commands keep cancellation available for every engine", async (
   await expect(cancel).toBeHidden();
   await app.evaluate(() => {
     (
-      globalThis as unknown as { compactionCommandTest: { finishExport: () => void } }
+      globalThis as unknown as {
+        compactionCommandTest: { finishExport: () => void };
+      }
     ).compactionCommandTest.finishExport();
   });
   await expect(composer).toBeEditable();
@@ -883,9 +934,16 @@ test("composer selector menus use opaque theme surfaces on hover and keyboard fo
   }, thinkingMarkup);
   // A fresh install starts in No workspace, whose composer always shows the approvals chip.
   const permission = page.getByRole("button", { name: /^Approvals:/u });
-  const access = page.getByRole("radiogroup", { name: "Approvals", exact: true });
-  const thinking = page.getByRole("radiogroup", { name: "Gemini thinking level" });
-  const selectedThinking = thinking.getByRole("radio", { name: "Thinking: medium effort" });
+  const access = page.getByRole("radiogroup", {
+    name: "Approvals",
+    exact: true,
+  });
+  const thinking = page.getByRole("radiogroup", {
+    name: "Gemini thinking level",
+  });
+  const selectedThinking = thinking.getByRole("radio", {
+    name: "Thinking: medium effort",
+  });
   for (const scheme of ["light", "dark"] as const) {
     const tokens = resolveThemeTokens(getPresetVariant("aiden", scheme), scheme);
     const expected = await page.evaluate((themeTokens) => {
@@ -947,6 +1005,20 @@ async function seedPaletteChats({ app, page }: AidenE2e): Promise<void> {
       imageArtifactRecoveryUnavailable: false,
       reconciliation: null,
     }));
+    ipcMain.removeHandler("chats:getWindow");
+    ipcMain.handle("chats:getWindow", (_event, req) => {
+      const matched = chats.find((chat) => chat.id === req?.chatId) ?? null;
+      return {
+        chat: matched,
+        hasOlder: false,
+        oldestMessageId: matched?.messages[0]?.id ?? null,
+        totalMessageCount: matched?.messages.length ?? 0,
+        cursorFound: true,
+        imageArtifactRecoveryPending: false,
+        imageArtifactRecoveryUnavailable: false,
+        reconciliation: null,
+      };
+    });
   }, workspaceId);
   await page.reload();
   await expect(page.locator("textarea")).toBeVisible();
@@ -1166,7 +1238,9 @@ test("chats can be moved between, opened from their menu and deleted from the ke
   await page.keyboard.press(`${PRIMARY_MODIFIER}+k`);
   await palette.getByRole("combobox").fill("Search settings");
   await palette.getByRole("combobox").press("Enter");
-  const settingsSearch = palette.getByRole("combobox", { name: "Search settings" });
+  const settingsSearch = palette.getByRole("combobox", {
+    name: "Search settings",
+  });
   await settingsSearch.fill("Control this device");
   await expect(
     palette.getByRole("option").filter({ hasText: "Control this device" }),
@@ -1272,6 +1346,20 @@ test("the chat list searches by typing, selects a run with Shift+arrows and dele
       imageArtifactRecoveryUnavailable: false,
       reconciliation: null,
     }));
+    ipcMain.removeHandler("chats:getWindow");
+    ipcMain.handle("chats:getWindow", (_event, req) => {
+      const matched = chats.find((chat) => chat.id === req?.chatId) ?? null;
+      return {
+        chat: matched,
+        hasOlder: false,
+        oldestMessageId: matched?.messages[0]?.id ?? null,
+        totalMessageCount: matched?.messages.length ?? 0,
+        cursorFound: true,
+        imageArtifactRecoveryPending: false,
+        imageArtifactRecoveryUnavailable: false,
+        reconciliation: null,
+      };
+    });
     ipcMain.removeHandler("chats:remove");
     ipcMain.handle("chats:remove", (_event, id) => {
       const index = chats.findIndex((chat) => chat.id === id);
@@ -1343,7 +1431,10 @@ test("saved focus-navigation shortcuts take priority and disabling restores the 
     ["Shift+F6", "Shift+F6"],
   ]) {
     await page.evaluate(async (binding) => {
-      await window.aidenAPI.ipc.invoke("shortcut:set", { commandId: "model.change", binding });
+      await window.aidenAPI.ipc.invoke("shortcut:set", {
+        commandId: "model.change",
+        binding,
+      });
     }, binding);
     await message.focus();
     await page.keyboard.press(key);
@@ -1353,7 +1444,10 @@ test("saved focus-navigation shortcuts take priority and disabling restores the 
     await expect(palette).toBeHidden();
   }
   await page.evaluate(async () => {
-    await window.aidenAPI.ipc.invoke("shortcut:set", { commandId: "model.change", disabled: true });
+    await window.aidenAPI.ipc.invoke("shortcut:set", {
+      commandId: "model.change",
+      disabled: true,
+    });
   });
   await message.focus();
   await page.keyboard.press("Shift+F6");
@@ -1426,7 +1520,12 @@ test("Find in chat brings each match into view, even far apart in one tall code 
       createdAt: 1_800_000_000_000,
       updatedAt: 1_800_000_000_000,
       messages: [
-        { id: "find-u1", role: "user", content: "Show the log", createdAt: 1_800_000_000_000 },
+        {
+          id: "find-u1",
+          role: "user",
+          content: "Show the log",
+          createdAt: 1_800_000_000_000,
+        },
         {
           id: "find-a1",
           role: "assistant",
@@ -1440,6 +1539,17 @@ test("Find in chat brings each match into view, even far apart in one tall code 
     ipcMain.removeHandler("chats:get");
     ipcMain.handle("chats:get", () => ({
       chat,
+      imageArtifactRecoveryPending: false,
+      imageArtifactRecoveryUnavailable: false,
+      reconciliation: null,
+    }));
+    ipcMain.removeHandler("chats:getWindow");
+    ipcMain.handle("chats:getWindow", () => ({
+      chat,
+      hasOlder: false,
+      oldestMessageId: chat.messages[0]?.id ?? null,
+      totalMessageCount: chat.messages.length,
+      cursorFound: true,
       imageArtifactRecoveryPending: false,
       imageArtifactRecoveryUnavailable: false,
       reconciliation: null,
@@ -1531,7 +1641,9 @@ test("command palette selects each chat with identical labels independently", as
   await expect(rows).toHaveCount(1);
   await search.fill("");
   await search.press("ArrowDown");
-  const renamed = palette.getByRole("option", { name: /Zebra orchard renamed/u });
+  const renamed = palette.getByRole("option", {
+    name: /Zebra orchard renamed/u,
+  });
   await expect(renamed).toHaveAttribute("aria-selected", "true");
   await expect(search).toHaveAttribute(
     "aria-activedescendant",
@@ -1565,7 +1677,10 @@ test("command palette selects same-named models from distinct provider identitie
     ipcMain.removeHandler("providers:list");
     ipcMain.handle("providers:list", () => providers);
     ipcMain.removeHandler("providers:refreshIfStale");
-    ipcMain.handle("providers:refreshIfStale", () => ({ providers, errors: [] }));
+    ipcMain.handle("providers:refreshIfStale", () => ({
+      providers,
+      errors: [],
+    }));
   });
   await page.reload();
   await expect(page.locator("textarea")).toBeVisible();
@@ -1674,7 +1789,10 @@ test("command palette shows each model's and provider's own logo", async ({ aide
     ipcMain.removeHandler("providers:list");
     ipcMain.handle("providers:list", () => providers);
     ipcMain.removeHandler("providers:refreshIfStale");
-    ipcMain.handle("providers:refreshIfStale", () => ({ providers, errors: [] }));
+    ipcMain.handle("providers:refreshIfStale", () => ({
+      providers,
+      errors: [],
+    }));
   });
   await page.reload();
   await expect(page.locator("textarea")).toBeVisible();
@@ -1759,12 +1877,17 @@ for (const mode of [
     await app.evaluate(({ BrowserWindow, ipcMain }, command) => {
       // Avoid any provider-network work: Enter only verifies the palette action.
       ipcMain.removeHandler("providers:refresh");
-      ipcMain.handle("providers:refresh", () => ({ providers: [], errors: [] }));
+      ipcMain.handle("providers:refresh", () => ({
+        providers: [],
+        errors: [],
+      }));
       for (const window of BrowserWindow.getAllWindows()) {
         window.webContents.send("app:command", { commandId: command });
       }
     }, mode.command);
-    const search = palette.getByRole("combobox", { name: `Search ${mode.label}` });
+    const search = palette.getByRole("combobox", {
+      name: `Search ${mode.label}`,
+    });
     await expect(search).toBeVisible();
     await expect(search).toHaveValue("");
     const selected = palette.locator('[role="option"][aria-selected="true"]');
@@ -1832,7 +1955,9 @@ test("command palette loads model results when settings resolve after providers"
   const settings = await page.evaluate(async () => {
     const { ipc } = (
       window as unknown as {
-        aidenAPI: { ipc: { invoke(channel: string): Promise<Record<string, unknown>> } };
+        aidenAPI: {
+          ipc: { invoke(channel: string): Promise<Record<string, unknown>> };
+        };
       }
     ).aidenAPI;
     const settings = await ipc.invoke("settings:get");
@@ -1865,7 +1990,10 @@ test("command palette loads model results when settings resolve after providers"
     ipcMain.removeHandler("providers:list");
     ipcMain.handle("providers:list", () => providers);
     ipcMain.removeHandler("providers:refreshIfStale");
-    ipcMain.handle("providers:refreshIfStale", () => ({ providers, errors: [] }));
+    ipcMain.handle("providers:refreshIfStale", () => ({
+      providers,
+      errors: [],
+    }));
   }, settings);
   await page.reload();
   await expect(page.locator("textarea")).toBeVisible();
@@ -1917,7 +2045,9 @@ test("command palette prefers matching provider actions over forced retries", as
   });
   const palette = page.locator("[data-command-palette-content]");
   const search = palette.getByRole("combobox", { name: "Search providers" });
-  const retry = palette.getByRole("option", { name: /Providers could not be loaded/u });
+  const retry = palette.getByRole("option", {
+    name: /Providers could not be loaded/u,
+  });
   const refresh = palette.getByRole("option", {
     name: /Refresh.*providers|Refresh provider catalogs/u,
   });
@@ -1931,8 +2061,11 @@ test("command palette prefers matching provider actions over forced retries", as
     .poll(() =>
       app.evaluate(
         () =>
-          (globalThis as unknown as { paletteProviderError: { refreshCalls: number } })
-            .paletteProviderError.refreshCalls,
+          (
+            globalThis as unknown as {
+              paletteProviderError: { refreshCalls: number };
+            }
+          ).paletteProviderError.refreshCalls,
       ),
     )
     .toBe(1);
@@ -1951,8 +2084,11 @@ test("command palette prefers matching provider actions over forced retries", as
     .poll(() =>
       app.evaluate(
         () =>
-          (globalThis as unknown as { paletteProviderError: { listCalls: number } })
-            .paletteProviderError.listCalls,
+          (
+            globalThis as unknown as {
+              paletteProviderError: { listCalls: number };
+            }
+          ).paletteProviderError.listCalls,
       ),
     )
     .toBeGreaterThan(callsBeforeRetry);
@@ -1962,7 +2098,9 @@ test("command palette prefers matching provider actions over forced retries", as
   await expect(retry).toHaveAttribute("aria-selected", "true");
   await app.evaluate(() => {
     (
-      globalThis as unknown as { paletteProviderError: { releaseRefresh: () => void } }
+      globalThis as unknown as {
+        paletteProviderError: { releaseRefresh: () => void };
+      }
     ).paletteProviderError.releaseRefresh();
   });
   await expect(refresh).toHaveAttribute("aria-disabled", "false");
@@ -1975,15 +2113,23 @@ test("command palette prefers matching provider actions over forced retries", as
     .poll(() =>
       app.evaluate(
         () =>
-          (globalThis as unknown as { paletteProviderError: { refreshCalls: number } })
-            .paletteProviderError.refreshCalls,
+          (
+            globalThis as unknown as {
+              paletteProviderError: { refreshCalls: number };
+            }
+          ).paletteProviderError.refreshCalls,
       ),
     )
     .toBe(2);
 });
 
 for (const mode of [
-  { command: "chat.search", label: "chats", channel: "chats:list", ordinary: "New chat" },
+  {
+    command: "chat.search",
+    label: "chats",
+    channel: "chats:list",
+    ordinary: "New chat",
+  },
   {
     command: "model.change",
     label: "models",
@@ -1998,7 +2144,9 @@ for (const mode of [
     await finishLmStudioOnboarding(page);
     const providers = await page.evaluate(() =>
       (
-        window as unknown as { aidenAPI: { ipc: { invoke(channel: string): Promise<unknown> } } }
+        window as unknown as {
+          aidenAPI: { ipc: { invoke(channel: string): Promise<unknown> } };
+        }
       ).aidenAPI.ipc.invoke("providers:list"),
     );
     await app.evaluate(
@@ -2033,7 +2181,9 @@ for (const mode of [
       }
     }, mode.command);
     const palette = page.locator("[data-command-palette-content]");
-    const search = palette.getByRole("combobox", { name: `Search ${mode.label}` });
+    const search = palette.getByRole("combobox", {
+      name: `Search ${mode.label}`,
+    });
     await search.fill("🧪 no matching palette result");
     const selected = palette.locator('[role="option"][aria-selected="true"]');
     if (mode.label === "chats") {
@@ -2051,7 +2201,9 @@ for (const mode of [
       });
     }
     const retry = palette.getByRole("option", { name: /could not be loaded/u });
-    await expect(retry).toHaveAttribute("aria-selected", "true", { timeout: 15_000 });
+    await expect(retry).toHaveAttribute("aria-selected", "true", {
+      timeout: 15_000,
+    });
     await search.fill(mode.ordinary);
     if (mode.label === "chats") {
       await expect(palette.getByRole("option", { name: /^New chat/u })).toHaveAttribute(
@@ -2246,14 +2398,24 @@ test("↑ in an empty composer shows message history with each previous reply an
       createdAt: 1_800_000_000_000,
       updatedAt: 1_800_000_120_000,
       messages: [
-        { id: "h-u1", role: "user", content: "Plan the release", createdAt: 1_800_000_000_000 },
+        {
+          id: "h-u1",
+          role: "user",
+          content: "Plan the release",
+          createdAt: 1_800_000_000_000,
+        },
         {
           id: "h-a1",
           role: "assistant",
           content: "First reply with milestones.",
           createdAt: 1_800_000_010_000,
         },
-        { id: "h-u2", role: "user", content: "Make it shorter", createdAt: 1_800_000_060_000 },
+        {
+          id: "h-u2",
+          role: "user",
+          content: "Make it shorter",
+          createdAt: 1_800_000_060_000,
+        },
         {
           id: "h-a2",
           role: "assistant",
@@ -2271,6 +2433,20 @@ test("↑ in an empty composer shows message history with each previous reply an
       imageArtifactRecoveryUnavailable: false,
       reconciliation: null,
     }));
+    ipcMain.removeHandler("chats:getWindow");
+    ipcMain.handle("chats:getWindow", (_event, req) => {
+      const matched = req?.chatId === seededChat.id ? seededChat : null;
+      return {
+        chat: matched,
+        hasOlder: false,
+        oldestMessageId: matched?.messages[0]?.id ?? null,
+        totalMessageCount: matched?.messages.length ?? 0,
+        cursorFound: true,
+        imageArtifactRecoveryPending: false,
+        imageArtifactRecoveryUnavailable: false,
+        reconciliation: null,
+      };
+    });
   }, workspaceId);
   await page.reload();
   const composer = page.locator("textarea");

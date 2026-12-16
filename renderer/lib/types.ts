@@ -269,6 +269,29 @@ export interface ChatReadResponse {
   } | null;
 }
 
+export interface ChatWindowRequest {
+  before?: string;
+  limit?: number;
+}
+
+export interface ChatWindowReadResponse extends ChatReadResponse {
+  hasOlder: boolean;
+  oldestMessageId: string | null;
+  totalMessageCount: number;
+  cursorFound: boolean;
+}
+
+export interface ChatSearchMessageMatch {
+  messageId: string;
+  count: number;
+}
+
+export interface ChatSearchResponse {
+  matches: ChatSearchMessageMatch[];
+  totalMatches: number;
+  truncated: boolean;
+}
+
 export type ChatMetadataUpdated = ChatMetadataUpdatedPatch;
 
 /** `chats:design-mode-changed`: one chat's design mode turned on or off. */

@@ -1,12 +1,13 @@
 // React Query hooks for providers, chats, and settings.
 
-import { useCallback, useEffect, useMemo } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   keepPreviousData,
   queryOptions,
   replaceEqualDeep,
   useQueries,
   useQuery,
+  useQueryClient,
   type QueryClient,
 } from "@tanstack/react-query";
 import {
@@ -68,11 +69,17 @@ export function upsertCreatedWorkspaceInCache(queryClient: QueryClient, created:
 }
 
 export function useProviders() {
-  return useQuery({ queryKey: queryKeys.providers, queryFn: providersApi.list });
+  return useQuery({
+    queryKey: queryKeys.providers,
+    queryFn: providersApi.list,
+  });
 }
 
 export function useModelCatalogStatus() {
-  return useQuery({ queryKey: queryKeys.modelCatalogStatus, queryFn: providersApi.catalogStatus });
+  return useQuery({
+    queryKey: queryKeys.modelCatalogStatus,
+    queryFn: providersApi.catalogStatus,
+  });
 }
 
 export function useCodexProviderStatus() {
@@ -197,7 +204,10 @@ export function useAllRegularChats(enabled = true) {
 }
 
 export function useWorkspaces() {
-  return useQuery({ queryKey: queryKeys.workspaces, queryFn: workspacesApi.list });
+  return useQuery({
+    queryKey: queryKeys.workspaces,
+    queryFn: workspacesApi.list,
+  });
 }
 
 /** Offline capability info for a provider's models, keyed by model id. */
@@ -492,7 +502,10 @@ export function useSidebarChatPullRequests(chatIds: readonly string[]) {
   return useQuery({
     queryKey: queryKeys.chatPullRequestsSidebar(chatIds),
     // Carry the asked-about ids so rows can tell "no dismissals" from "not read yet".
-    queryFn: async () => ({ chatIds: [...chatIds], rows: await pullRequestsApi.sidebar(chatIds) }),
+    queryFn: async () => ({
+      chatIds: [...chatIds],
+      rows: await pullRequestsApi.sidebar(chatIds),
+    }),
     enabled: chatIds.length > 0,
     staleTime: 30_000,
     placeholderData: keepPreviousData,
@@ -566,7 +579,71 @@ function isChatRecentlyPromoted(chatId: string | undefined): boolean {
   return true;
 }
 
+export const LOCAL_CHAT_INITIAL_WINDOW_LIMIT = 60;
+export const LOCAL_CHAT_OLDER_PAGE_LIMIT = 60;
+
+export interface ChatWindowCacheMetadata {
+  windowHasOlder?: boolean;
+  windowOldestMessageId?: string | null;
+  windowTotalMessageCount?: number;
+}
+
+export type WindowedChat = Chat & ChatWindowCacheMetadata;
+
+function isUnregisteredWindowChannelError(error: unknown): boolean {
+  return (
+    error instanceof Error && error.message.includes("No handler registered for 'chats:getWindow'")
+  );
+}
+
+async function fetchInitialChatWindow(id: string): Promise<WindowedChat | null> {
+  try {
+    const result = await chatsApi.getWindow(id, {
+      limit: LOCAL_CHAT_INITIAL_WINDOW_LIMIT,
+    });
+    if (!result.chat) return null;
+    return {
+      ...result.chat,
+      windowHasOlder: result.hasOlder,
+      windowOldestMessageId: result.oldestMessageId,
+      windowTotalMessageCount: result.totalMessageCount,
+    };
+  } catch (error) {
+    if (!isUnregisteredWindowChannelError(error)) throw error;
+    const legacy = await chatsApi.get(id);
+    if (!legacy) return null;
+    return {
+      ...legacy,
+      windowHasOlder: false,
+      windowOldestMessageId: legacy.messages[0]?.id ?? null,
+      windowTotalMessageCount: legacy.messages.length,
+    };
+  }
+}
+
+function mergeOlderMessages(
+  existing: readonly Chat["messages"][number][],
+  older: readonly Chat["messages"][number][],
+): Chat["messages"] {
+  if (older.length === 0) return [...existing];
+  const existingIds = new Set(existing.map((message) => message.id));
+  const prepended = older.filter((message) => !existingIds.has(message.id));
+  if (prepended.length === 0) return [...existing];
+  return [...prepended, ...existing];
+}
+
 export function useChat(id: string | undefined) {
+  const qc = useQueryClient();
+  const [isLoadingOlder, setIsLoadingOlder] = useState(false);
+  const loadingOlderRef = useRef(false);
+  const activeIdRef = useRef(id);
+  activeIdRef.current = id;
+
+  useEffect(() => {
+    loadingOlderRef.current = false;
+    setIsLoadingOlder(false);
+  }, [id]);
+
   useEffect(() => {
     if (!id) return undefined;
     promotedChatSubscribers.set(id, (promotedChatSubscribers.get(id) ?? 0) + 1);
@@ -583,17 +660,92 @@ export function useChat(id: string | undefined) {
     };
   }, [id]);
   const promotedFresh = isChatRecentlyPromoted(id);
-  return useQuery({
+  const query = useQuery<WindowedChat | null>({
     queryKey: id ? queryKeys.chat(id) : ["chat", "none"],
-    queryFn: () => (id ? chatsApi.get(id) : Promise.resolve(null)),
+    queryFn: () => (id ? fetchInitialChatWindow(id) : Promise.resolve(null)),
     enabled: Boolean(id),
     // Revisiting a chat re-reads it (the streaming and settlement paths keep
     // the open chat current; focus no longer resends it). Only the immediate
     // draft -> live handoff treats the just-seeded snapshot as fresh so
     // switching `useChat(undefined)` -> `useChat(chatId)` avoids a redundant
-    // `chats:get` IPC. Leaving the chat clears the marker so revisiting re-reads.
+    // `chats:getWindow` IPC. Leaving the chat clears the marker so revisiting re-reads.
     staleTime: promotedFresh ? RECENTLY_PROMOTED_CHAT_TTL_MS : 0,
   });
+
+  const hasOlder = Boolean(query.data?.windowHasOlder);
+
+  const loadOlder = useCallback(async (): Promise<boolean> => {
+    if (!id || loadingOlderRef.current) return false;
+    const current = qc.getQueryData<WindowedChat | null>(queryKeys.chat(id));
+    if (!current || !current.windowHasOlder) return false;
+    const cursor = current.windowOldestMessageId ?? current.messages[0]?.id;
+    if (!cursor) return false;
+    loadingOlderRef.current = true;
+    setIsLoadingOlder(true);
+    try {
+      const page = await chatsApi.getWindow(id, {
+        before: cursor,
+        limit: LOCAL_CHAT_OLDER_PAGE_LIMIT,
+      });
+      if (activeIdRef.current !== id) return false;
+      if (!page.chat) return false;
+      if (!page.cursorFound) {
+        // Cursor was removed (e.g. compaction/fork); reload the newest window safely.
+        const fresh = await fetchInitialChatWindow(id);
+        if (activeIdRef.current === id) {
+          qc.setQueryData<WindowedChat | null>(queryKeys.chat(id), fresh);
+        }
+        return false;
+      }
+      let addedAny = false;
+      qc.setQueryData<WindowedChat | null>(queryKeys.chat(id), (latest) => {
+        if (!latest || latest.id !== id) return latest;
+        const merged = mergeOlderMessages(latest.messages, page.chat!.messages);
+        addedAny = merged.length > latest.messages.length;
+        return {
+          ...latest,
+          messages: merged,
+          windowHasOlder: page.hasOlder,
+          windowOldestMessageId: merged[0]?.id ?? page.oldestMessageId,
+          windowTotalMessageCount: page.totalMessageCount,
+        };
+      });
+      return addedAny;
+    } finally {
+      loadingOlderRef.current = false;
+      if (activeIdRef.current === id) setIsLoadingOlder(false);
+    }
+  }, [id, qc]);
+
+  const loadUntilMessage = useCallback(
+    async (messageId: string): Promise<boolean> => {
+      if (!id) return false;
+      const checkLoaded = () => {
+        const cached = qc.getQueryData<WindowedChat | null>(queryKeys.chat(id));
+        return Boolean(cached?.messages.some((message) => message.id === messageId));
+      };
+      if (checkLoaded()) return true;
+      // Page backward until the target message is loaded or no older pages remain.
+      for (let guard = 0; guard < 50; guard += 1) {
+        if (activeIdRef.current !== id) return false;
+        const cached = qc.getQueryData<WindowedChat | null>(queryKeys.chat(id));
+        if (!cached?.windowHasOlder) return checkLoaded();
+        const loadedMore = await loadOlder();
+        if (checkLoaded()) return true;
+        if (!loadedMore) return false;
+      }
+      return checkLoaded();
+    },
+    [id, loadOlder, qc],
+  );
+
+  return {
+    ...query,
+    hasOlder,
+    isLoadingOlder,
+    loadOlder,
+    loadUntilMessage,
+  };
 }
 
 export function useSettings() {

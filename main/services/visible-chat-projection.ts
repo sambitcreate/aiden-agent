@@ -1,5 +1,5 @@
 import { persistedChatWorkspaceId } from "../../renderer/shared/chat-workspace.js";
-import type { Attachment, Chat } from "./types.js";
+import type { Attachment, Chat, ChatMessage } from "./types.js";
 import type { SkillProvenanceV1 } from "../../renderer/shared/slash-commands.js";
 import { storedImageHashOf } from "./chat-image-store.js";
 import { imagePixelSize } from "../../renderer/shared/image-dimensions.js";
@@ -23,10 +23,16 @@ import {
   MAX_WORKSPACE_ID_BYTES,
   MAX_WORKSPACE_ID_CHARS,
 } from "../../renderer/shared/chat-message-contract.js";
+import type { GenerationTimeline } from "../../renderer/shared/generation-timeline.js";
 
 export const MAX_VISIBLE_MESSAGE_CONTENT_CHARS = 64 * 1024 * 1024;
 export const MAX_VISIBLE_CHAT_TITLE_CHARS = 1_024;
 export const MAX_VISIBLE_CHAT_TITLE_BYTES = 4_096;
+export const LOCAL_CHAT_WINDOW_DEFAULT_LIMIT = 60;
+export const LOCAL_CHAT_WINDOW_MAX_LIMIT = 200;
+/** Matches `AIDEN_REMOTE_MAX_JSON_RESPONSE_BYTES` (1 MiB) at the IPC boundary. */
+export const LOCAL_CHAT_WINDOW_MAX_JSON_BYTES = 1_048_576;
+export const LOCAL_CHAT_SEARCH_MAX_MATCHES = 1_000;
 
 export interface VisibleChatMessage {
   id: string;
@@ -74,8 +80,43 @@ function attachmentsForRenderer(
       reference.width === undefined && data !== undefined
         ? imagePixelSize(attachment.mimeType, data)
         : undefined;
-    return { ...reference, sha256, ...(pixels ?? {}), url: chatImageUrl(chatId, sha256) };
+    return {
+      ...reference,
+      sha256,
+      ...(pixels ?? {}),
+      url: chatImageUrl(chatId, sha256),
+    };
   });
+}
+
+function projectChatMessageForRenderer(chatId: string, message: ChatMessage): ChatMessage {
+  const { pi: _privatePiProtocol, ...visible } = message;
+  return {
+    ...visible,
+    attachments: attachmentsForRenderer(chatId, message.attachments),
+    providerFailure:
+      message.role === "assistant" ? parseProviderFailureV1(message.providerFailure) : undefined,
+  };
+}
+
+function withoutThinkingOffsets(timeline: GenerationTimeline): GenerationTimeline {
+  return {
+    ...timeline,
+    steps: timeline.steps.map((step) => {
+      if (step.kind !== "thinking") return step;
+      const { reasoningStartOffset: _start, reasoningEndOffset: _end, ...safeStep } = step;
+      return safeStep;
+    }),
+  };
+}
+
+function withoutReasoningForBudget(message: ChatMessage): ChatMessage {
+  if (!message.reasoning) return message;
+  const { reasoning: _omitted, ...rest } = message;
+  return {
+    ...rest,
+    ...(rest.timeline ? { timeline: withoutThinkingOffsets(rest.timeline) } : {}),
+  };
 }
 
 /** Strip private provider protocol and image bytes before a Chat crosses into the renderer. */
@@ -84,18 +125,170 @@ export function chatForRenderer(chat: Chat | null): Chat | null {
   const { firstMessageCommit: _privateFirstMessageCommit, ...visibleChat } = chat;
   return {
     ...visibleChat,
-    messages: chat.messages.map((message) => {
-      const { pi: _privatePiProtocol, ...visible } = message;
-      return {
-        ...visible,
-        attachments: attachmentsForRenderer(chat.id, message.attachments),
-        providerFailure:
-          message.role === "assistant"
-            ? parseProviderFailureV1(message.providerFailure)
-            : undefined,
-      };
-    }),
+    messages: chat.messages.map((message) => projectChatMessageForRenderer(chat.id, message)),
   };
+}
+
+export interface ChatWindowOptions {
+  before?: string;
+  limit?: number;
+  maxJsonBytes?: number;
+}
+
+export interface ChatWindowProjection {
+  chat: Chat | null;
+  hasOlder: boolean;
+  oldestMessageId: string | null;
+  totalMessageCount: number;
+  cursorFound: boolean;
+}
+
+export function normalizeChatWindowLimit(limit: number | undefined): number {
+  if (typeof limit !== "number" || !Number.isFinite(limit)) return LOCAL_CHAT_WINDOW_DEFAULT_LIMIT;
+  const rounded = Math.floor(limit);
+  if (rounded < 1) return 1;
+  return Math.min(rounded, LOCAL_CHAT_WINDOW_MAX_LIMIT);
+}
+
+/**
+ * Slices and projects only the requested message window within the 1 MiB JSON
+ * budget, matching `projectAidenRemoteChatMessagesWindow`.
+ */
+export function chatWindowForRenderer(
+  chat: Chat | null,
+  options: ChatWindowOptions = {},
+): ChatWindowProjection {
+  if (!chat) {
+    return {
+      chat: null,
+      hasOlder: false,
+      oldestMessageId: null,
+      totalMessageCount: 0,
+      cursorFound: true,
+    };
+  }
+  const { firstMessageCommit: _privateFirstMessageCommit, ...visibleChat } = chat;
+  const totalMessageCount = chat.messages.length;
+  const limit = normalizeChatWindowLimit(options.limit);
+  const maxJsonBytes =
+    typeof options.maxJsonBytes === "number" &&
+    Number.isFinite(options.maxJsonBytes) &&
+    options.maxJsonBytes > 0
+      ? Math.floor(options.maxJsonBytes)
+      : LOCAL_CHAT_WINDOW_MAX_JSON_BYTES;
+
+  let end = totalMessageCount;
+  if (options.before !== undefined) {
+    const cursorIndex = chat.messages.findIndex((message) => message.id === options.before);
+    if (cursorIndex < 0) {
+      return {
+        chat: { ...visibleChat, messages: [] },
+        hasOlder: false,
+        oldestMessageId: null,
+        totalMessageCount,
+        cursorFound: false,
+      };
+    }
+    end = cursorIndex;
+  }
+
+  let first = Math.max(0, end - limit);
+  const messages = chat.messages
+    .slice(first, end)
+    .map((message) => projectChatMessageForRenderer(chat.id, message));
+
+  const projected: Chat = { ...visibleChat, messages };
+  let hasOlder = first > 0;
+  let bytes = Buffer.byteLength(JSON.stringify(projected), "utf8");
+  let dropped = 0;
+  while (bytes > maxJsonBytes && dropped < messages.length - 1) {
+    // Each removed leading message also removes its following comma.
+    bytes -= Buffer.byteLength(JSON.stringify(messages[dropped]), "utf8") + 1;
+    dropped += 1;
+  }
+  if (dropped > 0) {
+    messages.splice(0, dropped);
+    first += dropped;
+    hasOlder = true;
+  }
+  if (bytes > maxJsonBytes && messages[0]?.reasoning) {
+    messages[0] = withoutReasoningForBudget(messages[0]);
+  }
+  hasOlder = first > 0;
+  return {
+    chat: projected,
+    hasOlder,
+    oldestMessageId: messages[0]?.id ?? null,
+    totalMessageCount,
+    cursorFound: true,
+  };
+}
+
+export interface ChatSearchMessageMatch {
+  messageId: string;
+  count: number;
+}
+
+export interface ChatSearchProjection {
+  matches: ChatSearchMessageMatch[];
+  totalMatches: number;
+  truncated: boolean;
+}
+
+function foldSearchText(text: string): string {
+  let ascii = true;
+  for (let i = 0; i < text.length; i += 1) {
+    if (text.charCodeAt(i) > 0x7f) {
+      ascii = false;
+      break;
+    }
+  }
+  if (ascii) return text.toLowerCase();
+  let out = "";
+  for (let i = 0; i < text.length; ) {
+    const ch = String.fromCodePoint(text.codePointAt(i)!);
+    i += ch.length;
+    const lower = ch.toLocaleLowerCase();
+    out += lower === "ς" ? "σ" : lower;
+  }
+  return out;
+}
+
+/** Case-insensitive search across all visible messages of a chat without transferring full text. */
+export function searchChatMessages(
+  chat: Chat | null,
+  query: string,
+  limit = LOCAL_CHAT_SEARCH_MAX_MATCHES,
+): ChatSearchProjection {
+  const needle = foldSearchText(query);
+  if (!chat || !needle.trim()) {
+    return { matches: [], totalMatches: 0, truncated: false };
+  }
+  const cap = Math.max(1, Math.min(Math.floor(limit), LOCAL_CHAT_SEARCH_MAX_MATCHES));
+  const matches: ChatSearchMessageMatch[] = [];
+  let totalMatches = 0;
+  let truncated = false;
+  for (const message of chat.messages) {
+    if (message.role !== "user" && message.role !== "assistant") continue;
+    if (!message.content) continue;
+    const haystack = foldSearchText(message.content);
+    let count = 0;
+    for (
+      let at = haystack.indexOf(needle);
+      at >= 0;
+      at = haystack.indexOf(needle, at + needle.length)
+    ) {
+      count += 1;
+      totalMatches += 1;
+      if (totalMatches >= cap) {
+        truncated = true;
+        break;
+      }
+    }
+    if (count > 0) matches.push({ messageId: message.id, count });
+    if (truncated) break;
+  }
+  return { matches, totalMatches, truncated };
 }
 
 function boundedString(

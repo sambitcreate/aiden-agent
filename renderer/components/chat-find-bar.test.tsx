@@ -209,3 +209,66 @@ test("⌘F's bar closes on leaving the chat and stays closed on coming back", as
     queryClient.clear();
   }
 });
+
+test("indexed search finds matches across unloaded history and reveals them without dispatching a full-DOM flush", async () => {
+  const revealed: string[] = [];
+  let flushEvents = 0;
+  const onFlush = () => {
+    flushEvents += 1;
+  };
+  window.addEventListener("aiden:transcript-flush", onFlush);
+
+  try {
+    render(
+      <ScrollArea
+        focusRegion="chat"
+        overlay={
+          <ChatFindBar
+            request={1}
+            onClose={() => {}}
+            transcriptOptions={{
+              messages: [
+                {
+                  id: "m-200",
+                  role: "assistant",
+                  content: "Newest visible row",
+                },
+              ],
+              hasOlder: true,
+              searchChat: async (query) => {
+                if (query.toLowerCase() !== "needle") {
+                  return { matches: [], totalMatches: 0, truncated: false };
+                }
+                return {
+                  matches: [
+                    { messageId: "m-1", count: 1 },
+                    { messageId: "m-42", count: 2 },
+                  ],
+                  totalMatches: 3,
+                  truncated: false,
+                };
+              },
+              onRevealMessage: (messageId) => {
+                revealed.push(messageId);
+              },
+            }}
+          />
+        }
+      >
+        <p>Newest visible row</p>
+      </ScrollArea>,
+    );
+
+    assert.equal(flushEvents, 0, "opening find does not dispatch aiden:transcript-flush");
+    fireEvent.change(search(), { target: { value: "needle" } });
+    await waitFor(() => assert.equal(status(), "1 of 3"));
+    assert.deepEqual(revealed, ["m-1"]);
+
+    fireEvent.keyDown(search(), { key: "Enter" });
+    assert.equal(status(), "2 of 3");
+    assert.deepEqual(revealed, ["m-1", "m-42"]);
+    assert.equal(flushEvents, 0);
+  } finally {
+    window.removeEventListener("aiden:transcript-flush", onFlush);
+  }
+});

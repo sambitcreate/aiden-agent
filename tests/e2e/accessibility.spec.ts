@@ -44,6 +44,20 @@ async function seedChat({ app, page }: AidenE2e): Promise<void> {
       imageArtifactRecoveryUnavailable: false,
       reconciliation: null,
     }));
+    ipcMain.removeHandler("chats:getWindow");
+    ipcMain.handle("chats:getWindow", (_event, req) => {
+      const matched = req?.chatId === chat.id ? chat : null;
+      return {
+        chat: matched,
+        hasOlder: false,
+        oldestMessageId: matched?.messages[0]?.id ?? null,
+        totalMessageCount: matched?.messages.length ?? 0,
+        cursorFound: true,
+        imageArtifactRecoveryPending: false,
+        imageArtifactRecoveryUnavailable: false,
+        reconciliation: null,
+      };
+    });
   }, workspaceId);
   await page.reload();
   await expect(page.locator("textarea")).toBeVisible();
@@ -177,7 +191,9 @@ test("core surfaces pass the WCAG A/AA axe gate and keep their accessible struct
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
     type BrowserTestWindow = Window & {
-      aidenAPI: { ipc: { invoke<T>(channel: string, ...args: unknown[]): Promise<T> } };
+      aidenAPI: {
+        ipc: { invoke<T>(channel: string, ...args: unknown[]): Promise<T> };
+      };
     };
     const browserCommand = (input: BrowserCommand) =>
       page.evaluate(
@@ -201,7 +217,9 @@ test("core surfaces pass the WCAG A/AA axe gate and keep their accessible struct
     let tabId: string | undefined;
     try {
       await page.getByRole("button", { name: "Show Environment" }).click();
-      const surface = page.getByRole("complementary", { name: "Environment work surface" });
+      const surface = page.getByRole("complementary", {
+        name: "Environment work surface",
+      });
       await surface.getByRole("button", { name: "Browser", exact: true }).click();
       const opened = await browserCommand({ action: "create", url });
       tabId = opened.state.activeTabId!;
@@ -227,8 +245,18 @@ test("core surfaces pass the WCAG A/AA axe gate and keep their accessible struct
         guest.focus();
         guest.sendInputEvent({ type: "mouseMove", ...point });
         await new Promise((resolve) => setTimeout(resolve, 40));
-        guest.sendInputEvent({ type: "mouseDown", button: "left", clickCount: 1, ...point });
-        guest.sendInputEvent({ type: "mouseUp", button: "left", clickCount: 1, ...point });
+        guest.sendInputEvent({
+          type: "mouseDown",
+          button: "left",
+          clickCount: 1,
+          ...point,
+        });
+        guest.sendInputEvent({
+          type: "mouseUp",
+          button: "left",
+          clickCount: 1,
+          ...point,
+        });
       }, url);
       await expect
         .poll(async () => (await browserState()).tabs.find((tab) => tab.id === tabId)?.grabbing)
@@ -246,7 +274,9 @@ test("core surfaces pass the WCAG A/AA axe gate and keep their accessible struct
       );
 
       await trigger.click();
-      const popover = page.getByRole("dialog", { name: "Included with your message" });
+      const popover = page.getByRole("dialog", {
+        name: "Included with your message",
+      });
       await expect(popover).toBeVisible();
       await popover.locator("[data-grabbed-element-details-toggle]").click();
       await expect(popover.locator("[data-grabbed-element-details-toggle]")).toHaveAttribute(

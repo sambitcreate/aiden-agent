@@ -3,7 +3,13 @@ import type { chatStore } from "./chat-store.js";
 import type { displayImageArtifactStore } from "./display-image-artifact-store.js";
 import type { generativeUiArtifactStore } from "./generative-ui-artifact-store.js";
 import type { llmClient } from "./llm-client.js";
-import { chatForRenderer } from "./visible-chat-projection.js";
+import {
+  chatForRenderer,
+  chatWindowForRenderer,
+  searchChatMessages,
+  type ChatSearchProjection,
+  type ChatWindowOptions,
+} from "./visible-chat-projection.js";
 
 export interface ChatReadDependencies {
   chatStore: Pick<typeof chatStore, "get"> &
@@ -16,11 +22,7 @@ export interface ChatReadDependencies {
   generativeUiArtifactStore: Pick<typeof generativeUiArtifactStore, "availability" | "hasPending">;
 }
 
-/**
- * Loads one chat (without inlined stored-image bytes), settles or marks any
- * inactive-renderer reconciliation state, and checks staged artifact recovery.
- */
-export async function readChatForRenderer(deps: ChatReadDependencies, chatId: string) {
+async function loadChatWithReadState(deps: ChatReadDependencies, chatId: string) {
   let reconciliationRequired = false;
   if (deps.llmClient.isChatOwnedByInactiveRenderer(chatId)) {
     reconciliationRequired = !(await deps.llmClient.waitForChatIdle(chatId));
@@ -51,7 +53,7 @@ export async function readChatForRenderer(deps: ChatReadDependencies, chatId: st
         !deps.llmClient.isChatBusy(chatId)
       : false;
   return {
-    chat: chatForRenderer(chat),
+    chat,
     imageArtifactRecoveryPending,
     imageArtifactRecoveryUnavailable,
     reconciliation: reconciliationRequired
@@ -61,4 +63,56 @@ export async function readChatForRenderer(deps: ChatReadDependencies, chatId: st
         }
       : null,
   };
+}
+
+/**
+ * Loads one chat (without inlined stored-image bytes), settles or marks any
+ * inactive-renderer reconciliation state, and checks staged artifact recovery.
+ */
+export async function readChatForRenderer(deps: ChatReadDependencies, chatId: string) {
+  const loaded = await loadChatWithReadState(deps, chatId);
+  return {
+    chat: chatForRenderer(loaded.chat),
+    imageArtifactRecoveryPending: loaded.imageArtifactRecoveryPending,
+    imageArtifactRecoveryUnavailable: loaded.imageArtifactRecoveryUnavailable,
+    reconciliation: loaded.reconciliation,
+  };
+}
+
+/**
+ * Loads one bounded message window of a chat within the 1 MiB JSON budget,
+ * preserving the same reconciliation and artifact recovery metadata as `readChatForRenderer`.
+ */
+export async function readChatWindowForRenderer(
+  deps: ChatReadDependencies,
+  chatId: string,
+  options: ChatWindowOptions = {},
+) {
+  const loaded = await loadChatWithReadState(deps, chatId);
+  const windowed = chatWindowForRenderer(loaded.chat, options);
+  return {
+    chat: windowed.chat,
+    hasOlder: windowed.hasOlder,
+    oldestMessageId: windowed.oldestMessageId,
+    totalMessageCount: windowed.totalMessageCount,
+    cursorFound: windowed.cursorFound,
+    imageArtifactRecoveryPending: loaded.imageArtifactRecoveryPending,
+    imageArtifactRecoveryUnavailable: loaded.imageArtifactRecoveryUnavailable,
+    reconciliation: loaded.reconciliation,
+  };
+}
+
+/** Searches all visible messages of a chat on the main process without sending full text. */
+export async function searchChatForRenderer(
+  deps: Pick<ChatReadDependencies, "chatStore">,
+  chatId: string,
+  query: string,
+  limit?: number,
+): Promise<ChatSearchProjection> {
+  const getChatWithReferences = (id: string) =>
+    deps.chatStore.getWithImageReferences
+      ? deps.chatStore.getWithImageReferences(id)
+      : deps.chatStore.get(id);
+  const chat = await getChatWithReferences(chatId);
+  return searchChatMessages(chat, query, limit);
 }

@@ -34,7 +34,12 @@ function recordingApis(overrides: Partial<LocalChatApis> = {}) {
     },
     admitRunInput: async (...args) => {
       calls.push(["admitRunInput", ...args]);
-      return { admitted: true, queue: "steer" as const, committed: true, messageId: "m9" };
+      return {
+        admitted: true,
+        queue: "steer" as const,
+        committed: true,
+        messageId: "m9",
+      };
     },
     observeRun: async (...args) => {
       calls.push(["observeRun", ...args]);
@@ -76,9 +81,100 @@ test("this Mac is always online and offers its local panels", () => {
     "remove",
     "localPanels",
     "observe",
+    "messagesWindow",
   ] as const) {
     assert.ok(adapter.capabilities().has(capability), capability);
   }
+});
+
+test("getMessagesWindow delegates to chats:getWindow and maps not_found and revision_conflict", async () => {
+  const { apis, calls } = recordingApis({
+    getWindow: async (chatId, options) => {
+      calls.push(["getWindow", chatId, options]);
+      if (chatId === "missing") {
+        return {
+          chat: null,
+          hasOlder: false,
+          oldestMessageId: null,
+          totalMessageCount: 0,
+          cursorFound: true,
+          imageArtifactRecoveryPending: false,
+          imageArtifactRecoveryUnavailable: false,
+          reconciliation: null,
+        };
+      }
+      if (options?.before === "stale-cursor") {
+        return {
+          chat: {
+            id: chatId,
+            workspaceId: "ws-1",
+            title: "Local",
+            messages: [],
+            createdAt: 1,
+            updatedAt: 2,
+            imageArtifactRecoveryPending: false,
+            imageArtifactRecoveryUnavailable: false,
+          },
+          hasOlder: false,
+          oldestMessageId: null,
+          totalMessageCount: 10,
+          cursorFound: false,
+          imageArtifactRecoveryPending: false,
+          imageArtifactRecoveryUnavailable: false,
+          reconciliation: null,
+        };
+      }
+      return {
+        chat: {
+          id: chatId,
+          workspaceId: "ws-1",
+          title: "Local",
+          messages: [
+            { id: "m-2", role: "user", content: "Second", createdAt: 2000 },
+            { id: "m-3", role: "assistant", content: "Third", createdAt: 3000 },
+          ],
+          createdAt: 1000,
+          updatedAt: 3000,
+          imageArtifactRecoveryPending: false,
+          imageArtifactRecoveryUnavailable: false,
+        },
+        hasOlder: true,
+        oldestMessageId: "m-2",
+        totalMessageCount: 10,
+        cursorFound: true,
+        imageArtifactRecoveryPending: false,
+        imageArtifactRecoveryUnavailable: false,
+        reconciliation: null,
+      };
+    },
+  });
+  const adapter = new LocalHostAdapter(apis);
+
+  const page = await adapter.getMessagesWindow("c1", {
+    before: "m-4",
+    limit: 2,
+  });
+  assert.equal(page.ok, true);
+  if (page.ok) {
+    assert.equal(page.value.chatId, "c1");
+    assert.equal(page.value.revision, "3000");
+    assert.equal(page.value.hasOlder, true);
+    assert.equal(page.value.messages.length, 2);
+    assert.equal(page.value.messages[0]?.id, "m-2");
+    assert.equal(page.value.messages[1]?.content, "Third");
+  }
+
+  const missing = await adapter.getMessagesWindow("missing");
+  assert.equal(missing.ok, false);
+  if (!missing.ok) assert.equal(missing.error.code, "not_found");
+
+  const stale = await adapter.getMessagesWindow("c1", {
+    before: "stale-cursor",
+  });
+  assert.equal(stale.ok, false);
+  if (!stale.ok) assert.equal(stale.error.code, "revision_conflict");
+
+  assert.deepEqual(calls[0], ["getWindow", "c1", { before: "m-4", limit: 2 }]);
 });
 
 test("local control goes to this Mac's chat APIs with the pane's arguments", async () => {
@@ -208,7 +304,10 @@ test("phone-owned questions use host settlement and preserve an answer from anot
 test("local turns never go through the host send path", async () => {
   const { apis, calls } = recordingApis();
   await assert.rejects(
-    new LocalHostAdapter(apis).send("c1", { text: "Hi", idempotencyKey: "aiden-0000000000000000" }),
+    new LocalHostAdapter(apis).send("c1", {
+      text: "Hi",
+      idempotencyKey: "aiden-0000000000000000",
+    }),
     {
       code: "unsupported",
     },
@@ -281,7 +380,12 @@ test("frames that beat the subscription are replayed after its buffered events, 
   transport.emit({
     subscriptionId: "sub-1",
     chatId: "c1",
-    frames: [{ kind: "event", event: runEvent("run-1", 3, "text_delta", { text: "lo" }) }],
+    frames: [
+      {
+        kind: "event",
+        event: runEvent("run-1", 3, "text_delta", { text: "lo" }),
+      },
+    ],
   });
   transport.emit({
     subscriptionId: "sub-other",

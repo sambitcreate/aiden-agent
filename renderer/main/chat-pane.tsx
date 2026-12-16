@@ -152,7 +152,9 @@ import { AskUserQuestionComposer } from "../components/ask-user-question-compose
 import { useDesignAppConsents } from "../design/design-app-consent-store";
 
 const DesignAppConsentCards = React.lazy(() =>
-  import("../design/design-app-consent").then((m) => ({ default: m.DesignAppConsentCards })),
+  import("../design/design-app-consent").then((m) => ({
+    default: m.DesignAppConsentCards,
+  })),
 );
 // Helper chats and escalations appear only after a helper runs, so their UI
 // loads on first use instead of with the main window.
@@ -162,7 +164,9 @@ const ExpandedSubagentHelperChat = React.lazy(() =>
   })),
 );
 const SubagentEscalationCard = React.lazy(() =>
-  import("../components/subagent-helper-chat").then((m) => ({ default: m.SubagentEscalationCard })),
+  import("../components/subagent-helper-chat").then((m) => ({
+    default: m.SubagentEscalationCard,
+  })),
 );
 import { DesignModeConsentCard, useDesignModeConsent } from "../design/design-mode-consent";
 import { useCanvasFocusRequests } from "../design/canvas-focus-requests";
@@ -507,7 +511,11 @@ export function ChatPane({ chatId }: { chatId: string }) {
   const botChatId = chat.data?.botId;
   React.useEffect(() => {
     if (!botChatId) return;
-    void navigate({ to: "/bots/$botId/chat", params: { botId: botChatId }, replace: true });
+    void navigate({
+      to: "/bots/$botId/chat",
+      params: { botId: botChatId },
+      replace: true,
+    });
   }, [botChatId, navigate]);
   const settings = useSettings();
   const computerUseGloballyEnabled =
@@ -563,14 +571,18 @@ export function ChatPane({ chatId }: { chatId: string }) {
         await workspacesApi.restoreDeletedWorktree(workspaceId);
         await Promise.all([
           qc.invalidateQueries({ queryKey: queryKeys.workspaces }),
-          qc.invalidateQueries({ queryKey: queryKeys.workspaceFolderPresence(workspaceId) }),
+          qc.invalidateQueries({
+            queryKey: queryKeys.workspaceFolderPresence(workspaceId),
+          }),
         ]);
         toast.success("Worktree restored. You can send again.");
       } catch (error) {
         toast.error(error instanceof Error ? error.message : "The worktree could not be restored.");
         // A refused or rolled-back restore can still leave a folder in place,
         // so the notice must follow what is on disk now.
-        void qc.invalidateQueries({ queryKey: queryKeys.workspaceFolderPresence(workspaceId) });
+        void qc.invalidateQueries({
+          queryKey: queryKeys.workspaceFolderPresence(workspaceId),
+        });
       } finally {
         setRestoringWorktree(false);
       }
@@ -588,18 +600,30 @@ export function ChatPane({ chatId }: { chatId: string }) {
         if (!saved) return;
         await Promise.all([
           qc.invalidateQueries({ queryKey: queryKeys.workspaces }),
-          qc.invalidateQueries({ queryKey: queryKeys.workspaceFolderPresence(workspaceId) }),
+          qc.invalidateQueries({
+            queryKey: queryKeys.workspaceFolderPresence(workspaceId),
+          }),
           qc.invalidateQueries({ queryKey: queryKeys.git(workspaceId) }),
           qc.invalidateQueries({ queryKey: queryKeys.gitReview(workspaceId) }),
-          qc.invalidateQueries({ queryKey: queryKeys.gitBranches(workspaceId) }),
-          qc.invalidateQueries({ queryKey: queryKeys.gitPushCapability(workspaceId) }),
-          qc.invalidateQueries({ queryKey: queryKeys.skillCatalog(workspaceId) }),
-          qc.invalidateQueries({ queryKey: queryKeys.workspaceFileIndex(workspaceId) }),
+          qc.invalidateQueries({
+            queryKey: queryKeys.gitBranches(workspaceId),
+          }),
+          qc.invalidateQueries({
+            queryKey: queryKeys.gitPushCapability(workspaceId),
+          }),
+          qc.invalidateQueries({
+            queryKey: queryKeys.skillCatalog(workspaceId),
+          }),
+          qc.invalidateQueries({
+            queryKey: queryKeys.workspaceFileIndex(workspaceId),
+          }),
         ]);
         toast.success(`${saved.name} now uses the folder you chose. You can send again.`);
       } catch (error) {
         toast.error(error instanceof Error ? error.message : "The folder could not be changed.");
-        void qc.invalidateQueries({ queryKey: queryKeys.workspaceFolderPresence(workspaceId) });
+        void qc.invalidateQueries({
+          queryKey: queryKeys.workspaceFolderPresence(workspaceId),
+        });
       } finally {
         setChangingMissingFolder(false);
       }
@@ -758,7 +782,11 @@ export function ChatPane({ chatId }: { chatId: string }) {
   );
   React.useEffect(() => {
     if (!chatOwnsModel) return;
-    return setActiveChatModelTarget({ chatId, selection: { providerId, model }, select });
+    return setActiveChatModelTarget({
+      chatId,
+      selection: { providerId, model },
+      select,
+    });
   }, [chatId, chatOwnsModel, model, providerId, select]);
   const selectedProvider = providers.data?.find((provider) => provider.id === providerId);
   const modelReady = Boolean(
@@ -907,7 +935,11 @@ export function ChatPane({ chatId }: { chatId: string }) {
     (chatId: string, visibleDraft?: ContextDraft) => Promise<ChatContextPressureV1 | null>
   >(async () => null);
   contextFetchRef.current = (targetChatId, visibleDraft) =>
-    chatsApi.contextPressure(targetChatId, { ...visibleDraft, providerId, modelId: model });
+    chatsApi.contextPressure(targetChatId, {
+      ...visibleDraft,
+      providerId,
+      modelId: model,
+    });
   const [contextFeed] = React.useState(
     () =>
       new ContextPressureFeed<ContextDraft>({
@@ -1122,7 +1154,36 @@ export function ChatPane({ chatId }: { chatId: string }) {
   const btwViewRef = React.useRef<BtwLiveView | null>(null);
   const composerRef = React.useRef<HTMLTextAreaElement | null>(null);
   useCommandHandler("composer.focus", () => composerRef.current?.focus());
-  const findBar = useChatFind(chatId);
+  const [revealMessage, setRevealMessage] = React.useState<{
+    messageId: string;
+    request: number;
+  } | null>(null);
+  const handleRevealFindMessage = React.useCallback(
+    async (messageId: string) => {
+      if (!draft) {
+        await persistedChat.loadUntilMessage(messageId);
+      }
+      setRevealMessage((current) => ({
+        messageId,
+        request: (current?.request ?? 0) + 1,
+      }));
+    },
+    [draft, persistedChat.loadUntilMessage],
+  );
+  const searchLocalChat = React.useCallback(
+    (query: string) => chatsApi.search(chatId, query),
+    [chatId],
+  );
+  const findTranscriptOptions = React.useMemo(
+    () => ({
+      messages: chat.data?.messages,
+      hasOlder: !draft && persistedChat.hasOlder,
+      searchChat: draft ? undefined : searchLocalChat,
+      onRevealMessage: handleRevealFindMessage,
+    }),
+    [chat.data?.messages, draft, handleRevealFindMessage, persistedChat.hasOlder, searchLocalChat],
+  );
+  const findBar = useChatFind(chatId, true, findTranscriptOptions);
   // A new-chat entry point (⌘N, New Agent, the sidebar +, New chat in…) asks
   // the draft's composer for focus; it may mount a few frames after navigation.
   React.useEffect(() => {
@@ -1994,7 +2055,10 @@ export function ChatPane({ chatId }: { chatId: string }) {
       return {
         onDelta: (delta) => {
           if (mountedRef.current && generationIntentRef.current === generationIntent) {
-            liveTurnStore.update({ isModelLoading: false, modelCallRetry: null });
+            liveTurnStore.update({
+              isModelLoading: false,
+              modelCallRetry: null,
+            });
             pendingDeltaRef.current += delta;
             scheduleStreamFlush();
           }
@@ -2111,7 +2175,10 @@ export function ChatPane({ chatId }: { chatId: string }) {
         },
         onReasoningDelta: (delta) => {
           if (mountedRef.current && generationIntentRef.current === generationIntent) {
-            liveTurnStore.update({ isModelLoading: false, modelCallRetry: null });
+            liveTurnStore.update({
+              isModelLoading: false,
+              modelCallRetry: null,
+            });
             pendingReasoningDeltaRef.current += delta;
             scheduleStreamFlush();
           }
@@ -2256,7 +2323,10 @@ export function ChatPane({ chatId }: { chatId: string }) {
             ...(finalTimeline ? { generationTimeline: finalTimeline } : {}),
           });
           if (updatedChat) {
-            await qc.cancelQueries({ queryKey: queryKeys.chat(chatId), exact: true });
+            await qc.cancelQueries({
+              queryKey: queryKeys.chat(chatId),
+              exact: true,
+            });
             qc.setQueryData(queryKeys.chat(chatId), updatedChat);
             void qc.invalidateQueries({ queryKey: queryKeys.chats });
           }
@@ -2330,7 +2400,10 @@ export function ChatPane({ chatId }: { chatId: string }) {
             }
             const partial = resolvedPartialContent.trim();
             if (updatedChat) {
-              await qc.cancelQueries({ queryKey: queryKeys.chat(chatId), exact: true });
+              await qc.cancelQueries({
+                queryKey: queryKeys.chat(chatId),
+                exact: true,
+              });
               qc.setQueryData(queryKeys.chat(chatId), updatedChat);
               void qc.invalidateQueries({ queryKey: queryKeys.chats });
             }
@@ -2440,10 +2513,22 @@ export function ChatPane({ chatId }: { chatId: string }) {
           ...(designView ? { designView } : {}),
           inlineVisuals: readCachedAppearance()?.inlineVisuals ?? "automatic",
           thinkingLevel: turnThinkingLevel(selectionThinkingLevel, {
-            google: { supported: googleThinkingSupported, level: googleThinkingLevel },
-            codex: { supported: codexThinkingSupported, level: codexThinkingLevel },
-            anthropic: { supported: anthropicThinkingSupported, level: anthropicThinkingLevel },
-            provider: { supported: providerThinkingSupported, level: providerThinkingLevel },
+            google: {
+              supported: googleThinkingSupported,
+              level: googleThinkingLevel,
+            },
+            codex: {
+              supported: codexThinkingSupported,
+              level: codexThinkingLevel,
+            },
+            anthropic: {
+              supported: anthropicThinkingSupported,
+              level: anthropicThinkingLevel,
+            },
+            provider: {
+              supported: providerThinkingSupported,
+              level: providerThinkingLevel,
+            },
           }),
         },
         createStreamCallbacks(generationIntent, { providerId }),
@@ -2624,7 +2709,10 @@ export function ChatPane({ chatId }: { chatId: string }) {
       const firstDraft = getChatDraft(chatId) ? beginChatDraftSend(chatId) : undefined;
       const generationIntent = ++generationIntentRef.current;
       const messageTurnId = createChatTurnId();
-      liveTurnStore.update({ isStoppingGeneration: false, isStartingGeneration: true });
+      liveTurnStore.update({
+        isStoppingGeneration: false,
+        isStartingGeneration: true,
+      });
       try {
         let updated: Chat;
         try {
@@ -2662,7 +2750,11 @@ export function ChatPane({ chatId }: { chatId: string }) {
               },
               input: firstMessageInput,
               worktree: worktreeRequest,
-              message: { text, attachments, ...(inputSource ? { inputSource } : {}) },
+              message: {
+                text,
+                attachments,
+                ...(inputSource ? { inputSource } : {}),
+              },
               onView: (view) => {
                 if (view.status === "failed" && folderWorkspace) {
                   void qc.invalidateQueries({
@@ -2706,7 +2798,9 @@ export function ChatPane({ chatId }: { chatId: string }) {
                   }
                 } else {
                   // Fallback when main omitted the workspace record.
-                  await qc.invalidateQueries({ queryKey: queryKeys.workspaces });
+                  await qc.invalidateQueries({
+                    queryKey: queryKeys.workspaces,
+                  });
                 }
                 const note = worktreeBaseNote(outcome.worktree);
                 if (note) toast.info(note);
@@ -2925,7 +3019,10 @@ export function ChatPane({ chatId }: { chatId: string }) {
       return true;
     }
     if (!generationRef.current || !canStopGeneration) return false;
-    liveTurnStore.update({ isStoppingGeneration: true, canStopGeneration: false });
+    liveTurnStore.update({
+      isStoppingGeneration: true,
+      canStopGeneration: false,
+    });
     generationRef.current.cancel("user_stop");
     return true;
   }, [
@@ -3004,7 +3101,10 @@ export function ChatPane({ chatId }: { chatId: string }) {
     async (objective: string) => {
       if (visualPromptBusyRef.current)
         throw new Error("Wait for the answer to finish, then press Start.");
-      await handleSend(objective, [], undefined, { goal: objective, goalSource: "proposal" });
+      await handleSend(objective, [], undefined, {
+        goal: objective,
+        goalSource: "proposal",
+      });
     },
     [handleSend],
   );
@@ -3239,7 +3339,10 @@ export function ChatPane({ chatId }: { chatId: string }) {
     generationChatIdRef.current = null;
     clearStreamBuffers();
     resetLiveTurnCore(null);
-    liveTurnStore.update({ isStartingGeneration: false, canStopGeneration: false });
+    liveTurnStore.update({
+      isStartingGeneration: false,
+      canStopGeneration: false,
+    });
     decidingApprovalRef.current = null;
     setDecidingApprovalId(null);
   }, [clearStreamBuffers, liveTurnStore, resetLiveTurnCore]);
@@ -3253,7 +3356,10 @@ export function ChatPane({ chatId }: { chatId: string }) {
     async (
       prompt: ApprovalPrompt,
       decision: "allow" | "deny",
-      options?: { formFillExcludedOrders?: number[]; scope?: ToolApprovalScope },
+      options?: {
+        formFillExcludedOrders?: number[];
+        scope?: ToolApprovalScope;
+      },
     ) => {
       if (decidingApprovalRef.current) return;
       const decisionChatId = chatId;
@@ -3479,7 +3585,10 @@ export function ChatPane({ chatId }: { chatId: string }) {
       // is sent. Give it its own folder now so that chat keeps its access.
       if (getChatDraft(chatId) && isNoWorkspace(effectiveWorkspace)) {
         const separateId = await noWorkspaceFolderForFirstSend(
-          { listChats: chatsApi.list, createNoWorkspace: workspacesApi.createNoWorkspace },
+          {
+            listChats: chatsApi.list,
+            createNoWorkspace: workspacesApi.createNoWorkspace,
+          },
           effectiveWorkspace.id,
         );
         if (separateId) {
@@ -3951,7 +4060,10 @@ export function ChatPane({ chatId }: { chatId: string }) {
   const [cloningProject, setCloningProject] = React.useState(false);
   const [workspaceMenuRequest, setWorkspaceMenuRequest] = React.useState<WorkspaceMenuRequest>();
   const openWorkspaceMenu = React.useCallback((view: DraftWorkspaceMenuView) => {
-    setWorkspaceMenuRequest((current) => ({ nonce: (current?.nonce ?? 0) + 1, view }));
+    setWorkspaceMenuRequest((current) => ({
+      nonce: (current?.nonce ?? 0) + 1,
+      view,
+    }));
   }, []);
   const workspaceMenuAvailable = isNewChat && !documentAppendReconciliationRequired;
   React.useEffect(() => {
@@ -4121,7 +4233,10 @@ export function ChatPane({ chatId }: { chatId: string }) {
       }
       if (!name) {
         if (baseRef && !current.worktree?.baseRef) {
-          updateChatDraftWorktree(chatId, { baseRef, fromOrigin: fromOrigin ?? false });
+          updateChatDraftWorktree(chatId, {
+            baseRef,
+            fromOrigin: fromOrigin ?? false,
+          });
         }
         return;
       }
@@ -4709,10 +4824,19 @@ export function ChatPane({ chatId }: { chatId: string }) {
   const seedThinkingLevelValue = React.useMemo(
     () =>
       turnThinkingLevel(selectionThinkingLevel, {
-        google: { supported: googleThinkingSupported, level: googleThinkingLevel },
+        google: {
+          supported: googleThinkingSupported,
+          level: googleThinkingLevel,
+        },
         codex: { supported: codexThinkingSupported, level: codexThinkingLevel },
-        anthropic: { supported: anthropicThinkingSupported, level: anthropicThinkingLevel },
-        provider: { supported: providerThinkingSupported, level: providerThinkingLevel },
+        anthropic: {
+          supported: anthropicThinkingSupported,
+          level: anthropicThinkingLevel,
+        },
+        provider: {
+          supported: providerThinkingSupported,
+          level: providerThinkingLevel,
+        },
       }),
     [
       anthropicThinkingLevel,
@@ -4740,7 +4864,10 @@ export function ChatPane({ chatId }: { chatId: string }) {
             error: readAloudErrorMessage,
             onActivate: () => {
               void readAloudController.activateOrStart(chatId, readAloudCandidateId, () => {
-                void navigate({ to: "/settings", search: { section: "tts" } });
+                void navigate({
+                  to: "/settings",
+                  search: { section: "tts" },
+                });
               });
             },
             onStop: () => readAloudController.stop(),
@@ -4867,7 +4994,10 @@ export function ChatPane({ chatId }: { chatId: string }) {
                       ? () => void navigate(botChatPath(leadBot.id))
                       : leadChat
                         ? () =>
-                            void navigate({ to: "/chat/$chatId", params: { chatId: leadChat.id } })
+                            void navigate({
+                              to: "/chat/$chatId",
+                              params: { chatId: leadChat.id },
+                            })
                         : undefined
                   }
                 />
@@ -4879,7 +5009,10 @@ export function ChatPane({ chatId }: { chatId: string }) {
                   onClick={
                     forkSource
                       ? () =>
-                          void navigate({ to: "/chat/$chatId", params: { chatId: forkSource.id } })
+                          void navigate({
+                            to: "/chat/$chatId",
+                            params: { chatId: forkSource.id },
+                          })
                       : undefined
                   }
                 />
@@ -5233,7 +5366,10 @@ export function ChatPane({ chatId }: { chatId: string }) {
                     <OnboardingGetStartedStrip
                       onOpenFolder={openFolderFromGetStarted}
                       onOpenBotChat={(botId) =>
-                        void navigate({ to: "/bots/$botId/chat", params: { botId } })
+                        void navigate({
+                          to: "/bots/$botId/chat",
+                          params: { botId },
+                        })
                       }
                     />
                   </div>
@@ -5324,7 +5460,10 @@ export function ChatPane({ chatId }: { chatId: string }) {
                         disabled={isGenerating || isStartingGeneration}
                         onSelect={(machine) => {
                           if (machine !== "local")
-                            void navigate({ to: "/host/$hostId/new", params: { hostId: machine } });
+                            void navigate({
+                              to: "/host/$hostId/new",
+                              params: { hostId: machine },
+                            });
                         }}
                       />
                     ) : undefined
@@ -5517,7 +5656,10 @@ export function ChatPane({ chatId }: { chatId: string }) {
                     variant="filled"
                     size="small"
                     onClick={() =>
-                      void navigate({ to: "/settings", search: { section: "providers" } })
+                      void navigate({
+                        to: "/settings",
+                        search: { section: "providers" },
+                      })
                     }
                   >
                     {CONNECT_PROVIDER_ACTION}
@@ -5537,6 +5679,10 @@ export function ChatPane({ chatId }: { chatId: string }) {
                 chatId={chatId}
                 {...(leadChatMessageLabel ? { leadChatLabel: leadChatMessageLabel } : {})}
                 messages={messages}
+                hasOlder={!draft && persistedChat.hasOlder}
+                isLoadingOlder={!draft && persistedChat.isLoadingOlder}
+                onLoadOlder={draft ? undefined : persistedChat.loadOlder}
+                revealMessage={revealMessage}
                 draftWorktreeSend={worktreeSend}
                 draftWorktreeGrabbedElements={draftWorktreeGrabbedElements}
                 liveTurnStore={liveTurnStore}
@@ -5667,17 +5813,32 @@ export function ChatPane({ chatId }: { chatId: string }) {
               // chat: it closes the terminal and tool panels, and the selection
               // bounces through the first workspace (saving it as the last used).
               await qc.invalidateQueries({ queryKey: queryKeys.workspaces });
-              await qc.cancelQueries({ queryKey: queryKeys.chat(chatId), exact: true });
+              await qc.cancelQueries({
+                queryKey: queryKeys.chat(chatId),
+                exact: true,
+              });
               qc.setQueryData(queryKeys.chat(chatId), result.chat);
               selectWorkspace(targetWorkspaceId);
               await Promise.all([
                 qc.invalidateQueries({ queryKey: queryKeys.chats }),
-                qc.invalidateQueries({ queryKey: queryKeys.git(targetWorkspaceId) }),
-                qc.invalidateQueries({ queryKey: queryKeys.gitReview(targetWorkspaceId) }),
-                qc.invalidateQueries({ queryKey: queryKeys.gitBranches(targetWorkspaceId) }),
-                qc.invalidateQueries({ queryKey: queryKeys.gitPushCapability(targetWorkspaceId) }),
-                qc.invalidateQueries({ queryKey: queryKeys.skillCatalog(targetWorkspaceId) }),
-                qc.invalidateQueries({ queryKey: queryKeys.workspaceFileIndex(targetWorkspaceId) }),
+                qc.invalidateQueries({
+                  queryKey: queryKeys.git(targetWorkspaceId),
+                }),
+                qc.invalidateQueries({
+                  queryKey: queryKeys.gitReview(targetWorkspaceId),
+                }),
+                qc.invalidateQueries({
+                  queryKey: queryKeys.gitBranches(targetWorkspaceId),
+                }),
+                qc.invalidateQueries({
+                  queryKey: queryKeys.gitPushCapability(targetWorkspaceId),
+                }),
+                qc.invalidateQueries({
+                  queryKey: queryKeys.skillCatalog(targetWorkspaceId),
+                }),
+                qc.invalidateQueries({
+                  queryKey: queryKeys.workspaceFileIndex(targetWorkspaceId),
+                }),
                 qc.invalidateQueries({
                   queryKey: queryKeys.workspaceFolderPresence(targetWorkspaceId),
                 }),

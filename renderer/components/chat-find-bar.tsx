@@ -15,9 +15,86 @@ import {
 } from "../lib/chat-find";
 import { isEscapeKey } from "../lib/dismiss-key";
 import { returnFocus } from "../lib/focus-return";
+import type { ChatSearchResponse } from "../lib/types";
+import { VIRTUALIZE_MESSAGE_THRESHOLD } from "../lib/virtual-message-list";
 
 const REFRESH_DELAY_MS = 120;
-export const CHAT_TRANSCRIPT_FLUSH_EVENT = "aiden:transcript-flush";
+
+export interface ChatFindTranscriptOptions {
+  /** Loaded messages in transcript order (used for virtualized search without DOM flushing). */
+  messages?: readonly { id: string; role: string; content: string }[];
+  /** True when older pages exist on main beyond `messages`. */
+  hasOlder?: boolean;
+  /** Main-process search across unloaded history. */
+  searchChat?: (query: string) => Promise<ChatSearchResponse>;
+  /** Loads (if needed) and scrolls the virtualized transcript to reveal `messageId`. */
+  onRevealMessage?: (messageId: string) => Promise<void> | void;
+}
+
+interface IndexedMatchTarget {
+  messageId: string;
+  occurrenceInMessage: number;
+}
+
+function foldAsciiOrUnicode(text: string): string {
+  let ascii = true;
+  for (let i = 0; i < text.length; i += 1) {
+    if (text.charCodeAt(i) > 0x7f) {
+      ascii = false;
+      break;
+    }
+  }
+  if (ascii) return text.toLowerCase();
+  let out = "";
+  for (let i = 0; i < text.length; ) {
+    const ch = String.fromCodePoint(text.codePointAt(i)!);
+    i += ch.length;
+    const lower = ch.toLocaleLowerCase();
+    out += lower === "ς" ? "σ" : lower;
+  }
+  return out;
+}
+
+function expandMessageMatches(
+  entries: readonly { messageId: string; count: number }[],
+): IndexedMatchTarget[] {
+  const targets: IndexedMatchTarget[] = [];
+  for (const entry of entries) {
+    for (let occurrence = 0; occurrence < entry.count; occurrence += 1) {
+      targets.push({
+        messageId: entry.messageId,
+        occurrenceInMessage: occurrence,
+      });
+    }
+  }
+  return targets;
+}
+
+function searchLoadedMessages(
+  messages: readonly { id: string; role: string; content: string }[],
+  query: string,
+  limit = 1000,
+): IndexedMatchTarget[] {
+  const needle = foldAsciiOrUnicode(query);
+  if (!needle.trim()) return [];
+  const targets: IndexedMatchTarget[] = [];
+  for (const message of messages) {
+    if (message.role !== "user" && message.role !== "assistant") continue;
+    if (!message.content) continue;
+    const haystack = foldAsciiOrUnicode(message.content);
+    let occurrence = 0;
+    for (
+      let at = haystack.indexOf(needle);
+      at >= 0;
+      at = haystack.indexOf(needle, at + needle.length)
+    ) {
+      targets.push({ messageId: message.id, occurrenceInMessage: occurrence });
+      occurrence += 1;
+      if (targets.length >= limit) return targets;
+    }
+  }
+  return targets;
+}
 
 function transcriptOf(element: HTMLElement | null): HTMLElement | null {
   return (
@@ -61,14 +138,31 @@ function revealMatch(range: Range | undefined, scrollport: HTMLElement | null): 
   }
 }
 
-export function ChatFindBar({ request, onClose }: { request: number; onClose(): void }) {
+export function ChatFindBar({
+  request,
+  onClose,
+  transcriptOptions,
+}: {
+  request: number;
+  onClose(): void;
+  transcriptOptions?: ChatFindTranscriptOptions;
+}) {
   const barRef = React.useRef<HTMLDivElement>(null);
   const inputRef = React.useRef<HTMLInputElement>(null);
   // Esc gives focus back to whatever had it when ⌘F opened the bar.
   const returnFocusRef = React.useRef<HTMLElement | null>(null);
   const [query, setQuery] = React.useState("");
   const [matches, setMatches] = React.useState<Range[]>([]);
+  const [indexedMatches, setIndexedMatches] = React.useState<IndexedMatchTarget[] | null>(null);
   const [current, setCurrent] = React.useState(0);
+  const optionsRef = React.useRef(transcriptOptions);
+  optionsRef.current = transcriptOptions;
+
+  const useIndexedSearch = Boolean(
+    transcriptOptions &&
+    (transcriptOptions.hasOlder ||
+      (transcriptOptions.messages?.length ?? 0) > VIRTUALIZE_MESSAGE_THRESHOLD),
+  );
 
   React.useLayoutEffect(() => {
     const active = document.activeElement;
@@ -76,21 +170,61 @@ export function ChatFindBar({ request, onClose }: { request: number; onClose(): 
       returnFocusRef.current = active;
     inputRef.current?.focus();
     inputRef.current?.select();
-    transcriptOf(barRef.current)?.dispatchEvent(new CustomEvent(CHAT_TRANSCRIPT_FLUSH_EVENT));
   }, [request]);
 
-  // Search now, and again whenever the transcript changes under the query.
+  // Indexed search across loaded + unloaded messages without flushing the DOM.
+  React.useEffect(() => {
+    if (!useIndexedSearch) {
+      setIndexedMatches(null);
+      return;
+    }
+    const trimmed = query.trim();
+    if (!trimmed) {
+      setIndexedMatches([]);
+      setCurrent(0);
+      return;
+    }
+    let cancelled = false;
+    const run = async () => {
+      const opts = optionsRef.current;
+      let targets: IndexedMatchTarget[];
+      if (opts?.hasOlder && opts.searchChat) {
+        try {
+          const result = await opts.searchChat(query);
+          targets = expandMessageMatches(result.matches);
+        } catch {
+          targets = opts.messages ? searchLoadedMessages(opts.messages, query) : [];
+        }
+      } else {
+        targets = opts?.messages ? searchLoadedMessages(opts.messages, query) : [];
+      }
+      if (cancelled) return;
+      setIndexedMatches(targets);
+      setCurrent(0);
+      if (targets[0]) {
+        void Promise.resolve(optionsRef.current?.onRevealMessage?.(targets[0].messageId));
+      }
+    };
+    void run();
+    return () => {
+      cancelled = true;
+    };
+  }, [query, useIndexedSearch, transcriptOptions?.messages, transcriptOptions?.hasOlder]);
+
+  // Search mounted DOM now, and again whenever the transcript changes under the query.
   React.useEffect(() => {
     const transcript = transcriptOf(barRef.current);
     if (!transcript) return;
     const search = (reveal: boolean) => {
       const found = findChatMatches(transcript, query);
       setMatches(found);
-      if (reveal) {
-        setCurrent(0);
-        revealMatch(found[0], scrollportOf(transcript));
-      } else {
-        setCurrent((index) => Math.min(index, Math.max(found.length - 1, 0)));
+      if (!useIndexedSearch) {
+        if (reveal) {
+          setCurrent(0);
+          revealMatch(found[0], scrollportOf(transcript));
+        } else {
+          setCurrent((index) => Math.min(index, Math.max(found.length - 1, 0)));
+        }
       }
     };
     search(true);
@@ -104,20 +238,60 @@ export function ChatFindBar({ request, onClose }: { request: number; onClose(): 
         search(false);
       }, REFRESH_DELAY_MS);
     });
-    observer.observe(transcript, { childList: true, subtree: true, characterData: true });
+    observer.observe(transcript, {
+      childList: true,
+      subtree: true,
+      characterData: true,
+    });
     return () => {
       clearTimeout(timer);
       observer.disconnect();
     };
-  }, [query]);
+  }, [query, useIndexedSearch]);
 
-  React.useEffect(() => paintChatMatches(matches, current), [current, matches]);
+  const activeTotalCount = useIndexedSearch ? (indexedMatches?.length ?? 0) : matches.length;
+
+  React.useEffect(() => {
+    if (!useIndexedSearch) {
+      paintChatMatches(matches, current);
+      return;
+    }
+    const target = indexedMatches?.[current];
+    const transcript = transcriptOf(barRef.current);
+    if (!target || !transcript) {
+      paintChatMatches(matches, 0);
+      return;
+    }
+    const escapedId =
+      typeof CSS !== "undefined" && typeof CSS.escape === "function"
+        ? CSS.escape(target.messageId)
+        : target.messageId.replace(/["\\]/gu, "\\$&");
+    const row = transcript.querySelector<HTMLElement>(`[data-virtual-message-id="${escapedId}"]`);
+    if (!row) {
+      paintChatMatches(matches, -1);
+      return;
+    }
+    const rowMatches = findChatMatches(row, query);
+    const activeRange = rowMatches[target.occurrenceInMessage] ?? rowMatches[0];
+    const activeIndex = activeRange ? matches.indexOf(activeRange) : -1;
+    paintChatMatches(matches, activeIndex >= 0 ? activeIndex : 0);
+    if (activeRange) {
+      revealMatch(activeRange, scrollportOf(transcript));
+    }
+  }, [current, indexedMatches, matches, query, useIndexedSearch]);
   React.useEffect(() => clearChatMatches, []);
 
   const step = (direction: 1 | -1) => {
-    if (matches.length === 0) return;
-    const next = (current + direction + matches.length) % matches.length;
+    if (activeTotalCount === 0) return;
+    const next = (current + direction + activeTotalCount) % activeTotalCount;
     setCurrent(next);
+    if (useIndexedSearch) {
+      const target = indexedMatches?.[next];
+      if (target) {
+        void Promise.resolve(optionsRef.current?.onRevealMessage?.(target.messageId));
+      }
+      return;
+    }
     revealMatch(matches[next], scrollportOf(transcriptOf(barRef.current)));
   };
   const close = () => {
@@ -170,7 +344,7 @@ export function ChatFindBar({ request, onClose }: { request: number; onClose(): 
         aria-live="polite"
         className="min-w-16 px-1 text-center text-small tabular-nums text-secondary"
       >
-        {query.trim() ? chatFindStatus(matches.length, current) : ""}
+        {query.trim() ? chatFindStatus(activeTotalCount, current) : ""}
       </span>
       <Button
         iconOnly
@@ -178,7 +352,7 @@ export function ChatFindBar({ request, onClose }: { request: number; onClose(): 
         size="small"
         aria-label="Previous match"
         aria-keyshortcuts="Shift+Enter"
-        disabled={matches.length === 0}
+        disabled={activeTotalCount === 0}
         onClick={() => step(-1)}
       >
         <ChevronUp />
@@ -189,7 +363,7 @@ export function ChatFindBar({ request, onClose }: { request: number; onClose(): 
         size="small"
         aria-label="Next match"
         aria-keyshortcuts="Enter"
-        disabled={matches.length === 0}
+        disabled={activeTotalCount === 0}
         onClick={() => step(1)}
       >
         <ChevronDown />
@@ -212,15 +386,32 @@ export function ChatFindBar({ request, onClose }: { request: number; onClose(): 
  * ⌘F for the conversation on screen. Returns the bar to pass as the
  * transcript ScrollArea's `overlay`; `scopeKey` (the chat) closes it on change.
  */
-export function useChatFind(scopeKey: string, enabled = true): React.ReactNode {
-  const [state, setState] = React.useState<{ scope: string; request: number } | null>(null);
+export function useChatFind(
+  scopeKey: string,
+  enabled = true,
+  transcriptOptions?: ChatFindTranscriptOptions,
+): React.ReactNode {
+  const [state, setState] = React.useState<{
+    scope: string;
+    request: number;
+  } | null>(null);
   useCommandHandler(
     "chat.find",
-    () => setState((open) => ({ scope: scopeKey, request: (open?.request ?? 0) + 1 })),
+    () =>
+      setState((open) => ({
+        scope: scopeKey,
+        request: (open?.request ?? 0) + 1,
+      })),
     enabled,
   );
   // Leaving the chat forgets the bar, so coming back doesn't reopen it.
   if (state && state.scope !== scopeKey) setState(null);
   if (!enabled || state?.scope !== scopeKey) return null;
-  return <ChatFindBar request={state.request} onClose={() => setState(null)} />;
+  return (
+    <ChatFindBar
+      request={state.request}
+      onClose={() => setState(null)}
+      transcriptOptions={transcriptOptions}
+    />
+  );
 }

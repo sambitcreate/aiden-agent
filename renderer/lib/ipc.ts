@@ -49,7 +49,10 @@ import type {
   ChatMeta,
   ChatMessage,
   ChatReadResponse,
+  ChatSearchResponse,
   ChatTitleRenameResult,
+  ChatWindowReadResponse,
+  ChatWindowRequest,
   ChatStartParams,
   ExternalEditor,
   GitBranches,
@@ -109,6 +112,7 @@ import {
 import {
   fallbackDetachedLifecycleStream,
   parseChatReadResponse,
+  parseChatWindowReadResponse,
   rememberChatReadReconciliation,
   rememberDetachedLifecycleStream,
   rememberOwnGenerationStream,
@@ -583,7 +587,10 @@ export const pullRequestsApi = {
   link: (chatId: string, input: { url: string }) =>
     invoke<ChatPullRequestLinkResult>("pullRequests:link", chatId, input),
   linkRef: (chatId: string, ref: ChatPullRequestRef, source?: "manual" | "branch-discovered") =>
-    invoke<ChatPullRequestLinkResult>("pullRequests:linkRef", chatId, { ...ref, source }),
+    invoke<ChatPullRequestLinkResult>("pullRequests:linkRef", chatId, {
+      ...ref,
+      source,
+    }),
   unlink: (chatId: string, ref: ChatPullRequestRef) =>
     invoke<{ ok: boolean }>("pullRequests:unlink", chatId, ref),
   refresh: (chatId: string, ref?: ChatPullRequestRef) =>
@@ -711,6 +718,40 @@ export function unwrapChatReadResponse(raw: unknown, id: string) {
     : null;
 }
 
+export interface ChatWindowResult {
+  chat:
+    | (Chat & {
+        imageArtifactRecoveryPending: boolean;
+        imageArtifactRecoveryUnavailable: boolean;
+      })
+    | null;
+  hasOlder: boolean;
+  oldestMessageId: string | null;
+  totalMessageCount: number;
+  cursorFound: boolean;
+}
+
+export function unwrapChatWindowResponse(raw: unknown, id: string): ChatWindowResult {
+  const response = parseChatWindowReadResponse(raw as ChatWindowReadResponse, id);
+  if (!response) throw new Error("The chat window response was invalid.");
+  if (response.reconciliation) {
+    rememberChatReadReconciliation(response.reconciliation, id);
+  }
+  return {
+    chat: response.chat
+      ? {
+          ...response.chat,
+          imageArtifactRecoveryPending: response.imageArtifactRecoveryPending,
+          imageArtifactRecoveryUnavailable: response.imageArtifactRecoveryUnavailable,
+        }
+      : null,
+    hasOlder: response.hasOlder,
+    oldestMessageId: response.oldestMessageId,
+    totalMessageCount: response.totalMessageCount,
+    cursorFound: response.cursorFound,
+  };
+}
+
 export const chatsApi = {
   activitySnapshot: () => invoke<unknown>("chats:activitySnapshot"),
   readMarkers: () => invoke<unknown>("chats:readMarkers"),
@@ -722,6 +763,13 @@ export const chatsApi = {
   list: (workspaceId?: string) => invoke<ChatMeta[]>("chats:list", workspaceId),
   get: async (id: string) =>
     unwrapChatReadResponse(await invoke<ChatReadResponse>("chats:get", id), id),
+  getWindow: async (id: string, options?: ChatWindowRequest): Promise<ChatWindowResult> =>
+    unwrapChatWindowResponse(
+      await invoke<ChatWindowReadResponse>("chats:getWindow", id, options),
+      id,
+    ),
+  search: (id: string, query: string, limit?: number) =>
+    invoke<ChatSearchResponse>("chats:search", id, query, limit),
   waitUntilIdle: (id: string) => invoke<boolean>("chats:waitUntilIdle", id),
   compact: (id: string, engine?: CompactionEngine) =>
     invoke<
@@ -808,7 +856,10 @@ export const chatsApi = {
     return value;
   },
   backgroundJobOutput: (chatId: string, jobId: string) =>
-    invoke<BackgroundJobOutput>("chats:followThroughJobOutput", { chatId, jobId }),
+    invoke<BackgroundJobOutput>("chats:followThroughJobOutput", {
+      chatId,
+      jobId,
+    }),
   stopBackgroundJob: (chatId: string, jobId: string) =>
     invoke<void>("chats:followThroughStopJob", { chatId, jobId }),
   followPullRequest: (chatId: string) =>
@@ -845,7 +896,11 @@ export const chatsApi = {
   /** `/until <command>`: a goal that is done when the command exits 0, checked after each answer, 5 checks at most. */
   setGoalCheck: async (chatId: string, command: string): Promise<GoalView> => {
     const goal = parseGoalView(
-      await invoke<unknown>("chats:goal:set", { chatId, source: "until", check: command }),
+      await invoke<unknown>("chats:goal:set", {
+        chatId,
+        source: "until",
+        check: command,
+      }),
     );
     if (!goal) throw new Error("The goal response was invalid.");
     return goal;
@@ -1030,7 +1085,10 @@ export const chatsApi = {
   export: (chatId: string) => invoke<{ status: "saved" | "cancelled" }>("chats:export", { chatId }),
   /** Save a stored chat image to Downloads under a new name; returns the saved path. */
   saveImageToDownloads: (chatId: string, attachmentId: string) =>
-    invoke<{ path: string }>("chats:saveImageToDownloads", { chatId, attachmentId }),
+    invoke<{ path: string }>("chats:saveImageToDownloads", {
+      chatId,
+      attachmentId,
+    }),
   copyImage: (chatId: string, attachmentId: string) =>
     invoke<boolean>("chats:copyImage", { chatId, attachmentId }),
   /** A stored image's base64 bytes, to reuse it in a new message. */
@@ -1091,14 +1149,24 @@ export const chatsApi = {
     ),
   /** Keep a chat visual's settled height, so it reopens at that size. */
   rememberHtmlArtifactHeight: (chatId: string, mediaId: string, height: number) =>
-    invoke<boolean>("chats:rememberHtmlArtifactHeight", { chatId, mediaId, height }),
+    invoke<boolean>("chats:rememberHtmlArtifactHeight", {
+      chatId,
+      mediaId,
+      height,
+    }),
   /** Remember a native visual's local state (tabs, filters, sliders) on its message. */
   updateUiVisualState: (
     chatId: string,
     messageId: string,
     visualId: string,
     state: Record<string, unknown>,
-  ) => invoke<boolean>("chats:updateUiVisualState", { chatId, messageId, visualId, state }),
+  ) =>
+    invoke<boolean>("chats:updateUiVisualState", {
+      chatId,
+      messageId,
+      visualId,
+      state,
+    }),
   exportHtmlArtifact: (chatId: string, mediaId: string) =>
     invoke<{ saved: boolean; canceled: boolean }>("chats:exportHtmlArtifact", {
       chatId,
@@ -1193,7 +1261,11 @@ export function stopDetachedGeneration(streamId: string): Promise<boolean> {
  */
 export function admitChatRunInput(
   streamId: string,
-  input: { mode: ChatRunInputMode; text: string; inputSource?: ChatInputSourceV1 },
+  input: {
+    mode: ChatRunInputMode;
+    text: string;
+    inputSource?: ChatInputSourceV1;
+  },
 ): Promise<ChatRunInputAdmissionResult> {
   return invoke<ChatRunInputAdmissionResult>("chat:admitRunInput", streamId, input);
 }
@@ -1259,7 +1331,10 @@ interface GenerationStartReply {
  */
 export function goalRoundStart(token: string): (streamId: string) => Promise<GenerationStartReply> {
   return (streamId) =>
-    invoke<GenerationStartReply>("chats:goal:startWindowRound", { token, streamId });
+    invoke<GenerationStartReply>("chats:goal:startWindowRound", {
+      token,
+      streamId,
+    });
 }
 
 export function startGeneration(

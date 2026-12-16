@@ -1,15 +1,12 @@
 import { installBotTestIpc } from "../main/bots/test-dom";
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
+import * as React from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { ScrollArea } from "./ui";
 import { useChatFind } from "./chat-find-bar";
-import {
-  INITIAL_MOUNTED_MESSAGE_COUNT,
-  MessageList,
-  PROGRESSIVE_MOUNT_SLICE_SIZE,
-} from "./message-list";
+import { MessageList } from "./message-list";
 import { CommandSystemProvider, useCommandSystem } from "../lib/command-system";
 import { createTestQueryClient } from "../lib/test-harness";
 import type { CommandId } from "../shared/keybindings";
@@ -219,177 +216,141 @@ test("UserMessageBody shares one ResizeObserver, caches lineHeight by font key, 
   }
 });
 
-test("MessageList mounts newest 30 messages first, backfills 40-message slices with scroll-anchor preservation, and resets on chatId or loading hydration", async () => {
+test("MessageList virtualizes long transcripts with bounded DOM rows, triggers onLoadOlder near top, and anchors scrollTop on prepend", async () => {
   installBotTestIpc({});
-  const messages = longChat(95);
+  const allMessages = longChat(120);
+  const initialWindow = allMessages.slice(60); // 60..119
+  let loadOlderCalls = 0;
 
-  // Use controlled idle callback so we can verify both initial slice and progressive steps deterministically.
-  const originalRequestIdle = (window as unknown as { requestIdleCallback?: unknown })
-    .requestIdleCallback;
-  const originalCancelIdle = (window as unknown as { cancelIdleCallback?: unknown })
-    .cancelIdleCallback;
-  const idleQueue = new Map<number, () => void>();
-  let nextIdleId = 1;
-  (window as unknown as { requestIdleCallback: (cb: () => void) => number }).requestIdleCallback = (
-    cb,
-  ) => {
-    const id = nextIdleId++;
-    idleQueue.set(id, cb);
-    return id;
-  };
-  (window as unknown as { cancelIdleCallback: (id: number) => void }).cancelIdleCallback = (id) => {
-    idleQueue.delete(id);
-  };
+  const view = render(
+    <ScrollArea focusRegion="chat">
+      <MessageList
+        chatId="chat-virtual-1"
+        messages={initialWindow}
+        hasOlder
+        onLoadOlder={() => {
+          loadOlderCalls += 1;
+        }}
+        streamingText={null}
+        streamingReasoning={null}
+        timeline={null}
+        liveSubagents={[]}
+        subagentsEnabled={false}
+        onOpenSubagent={() => undefined}
+        agentActivity={null}
+        error={null}
+      />
+    </ScrollArea>,
+  );
 
-  try {
-    const view = render(
-      <ScrollArea focusRegion="chat">
-        <MessageList
-          chatId="chat-long-1"
-          messages={messages}
-          streamingText={null}
-          streamingReasoning={null}
-          timeline={null}
-          liveSubagents={[]}
-          subagentsEnabled={false}
-          onOpenSubagent={() => undefined}
-          agentActivity={null}
-          error={null}
-        />
-      </ScrollArea>,
-    );
+  // Bounded DOM: only the tail viewport + overscan is mounted, not all 60 messages.
+  const mountedRows = view.container.querySelectorAll("[data-virtual-message-id]");
+  assert.ok(
+    mountedRows.length > 0 && mountedRows.length < initialWindow.length,
+    `expected bounded virtual rows (< ${initialWindow.length}), got ${mountedRows.length}`,
+  );
+  assert.ok(screen.getByText(/Message marker 119 token-119-end/u), "newest message is mounted");
+  assert.equal(
+    screen.queryByText(/Message marker 60 token-60-end/u),
+    null,
+    "oldest message in window is virtualized out while anchored to bottom",
+  );
+  assert.ok(view.container.querySelector("[data-virtual-spacer='top']"), "top spacer rendered");
 
-    const scroller = view.container.querySelector<HTMLElement>("[data-scroll-top]")!;
-    let fakeScrollTop = 400;
-    Object.defineProperty(scroller, "scrollHeight", {
-      configurable: true,
-      get: () => 1000 + Math.max(0, scroller.querySelectorAll("[data-live-item]").length - 30) * 40,
-    });
-    Object.defineProperty(scroller, "scrollTop", {
-      configurable: true,
-      get: () => fakeScrollTop,
-      set: (value: number) => {
-        fakeScrollTop = value;
-      },
-    });
+  // Scrolling near the top mounts the oldest loaded rows and triggers onLoadOlder.
+  const scroller = view.container.querySelector<HTMLElement>("[data-scroll-top]")!;
+  let fakeScrollTop = 100;
+  Object.defineProperty(scroller, "clientHeight", {
+    configurable: true,
+    value: 600,
+  });
+  Object.defineProperty(scroller, "scrollHeight", {
+    configurable: true,
+    value: 6000,
+  });
+  Object.defineProperty(scroller, "scrollTop", {
+    configurable: true,
+    get: () => fakeScrollTop,
+    set: (value: number) => {
+      fakeScrollTop = value;
+    },
+  });
 
-    // Initial synchronous mount: newest 30 messages (65..94).
-    assert.equal(INITIAL_MOUNTED_MESSAGE_COUNT, 30);
-    assert.equal(PROGRESSIVE_MOUNT_SLICE_SIZE, 40);
-    assert.equal(screen.queryByText(/Message marker 64 token-64-end/u), null);
-    assert.ok(screen.getByText(/Message marker 65 token-65-end/u));
-    assert.ok(screen.getByText(/Message marker 94 token-94-end/u));
+  fireEvent.scroll(scroller);
+  assert.ok(screen.getByText(/Message marker 60 token-60-end/u), "scrolling to top mounts row 60");
+  assert.equal(loadOlderCalls, 1, "scrolling within top threshold requests older page");
 
-    // Step 1 idle slice: prepends 40 messages (25..94) and preserves scroll anchor.
-    assert.equal(idleQueue.size, 1);
-    const step1 = [...idleQueue.values()][0]!;
-    idleQueue.clear();
-    act(() => {
-      step1();
-    });
-    assert.equal(screen.queryByText(/Message marker 24 token-24-end/u), null);
-    assert.ok(screen.getByText(/Message marker 25 token-25-end/u));
-    assert.equal(
-      fakeScrollTop,
-      2000,
-      "scrollTop shifts by +deltaHeight (+1600px) to anchor viewport",
-    );
-
-    // Step 2 idle slice: prepends remaining 25 messages (0..94).
-    const step2 = [...idleQueue.values()][0]!;
-    idleQueue.clear();
-    act(() => {
-      step2();
-    });
-    assert.ok(screen.getByText(/Message marker 0 token-0-end/u));
-    assert.equal(fakeScrollTop, 3000, "scrollTop shifts by +deltaHeight (+1000px) on second slice");
-    assert.equal(idleQueue.size, 0, "no further idle callbacks once all messages mounted");
-
-    // Switching chatId resets back to newest 30.
-    view.rerender(
-      <ScrollArea focusRegion="chat">
-        <MessageList
-          chatId="chat-long-2"
-          messages={messages}
-          streamingText={null}
-          streamingReasoning={null}
-          timeline={null}
-          liveSubagents={[]}
-          subagentsEnabled={false}
-          onOpenSubagent={() => undefined}
-          agentActivity={null}
-          error={null}
-        />
-      </ScrollArea>,
-    );
-    assert.equal(screen.queryByText(/Message marker 64 token-64-end/u), null);
-    assert.ok(screen.getByText(/Message marker 65 token-65-end/u));
-
-    // Loading hydration (0 -> 95 messages on a new chatId) also mounts newest 30.
-    view.rerender(
-      <ScrollArea focusRegion="chat">
-        <MessageList
-          chatId="chat-long-3"
-          messages={[]}
-          streamingText={null}
-          streamingReasoning={null}
-          timeline={null}
-          liveSubagents={[]}
-          subagentsEnabled={false}
-          onOpenSubagent={() => undefined}
-          agentActivity={null}
-          error={null}
-        />
-      </ScrollArea>,
-    );
-    view.rerender(
-      <ScrollArea focusRegion="chat">
-        <MessageList
-          chatId="chat-long-3"
-          messages={messages}
-          streamingText={null}
-          streamingReasoning={null}
-          timeline={null}
-          liveSubagents={[]}
-          subagentsEnabled={false}
-          onOpenSubagent={() => undefined}
-          agentActivity={null}
-          error={null}
-        />
-      </ScrollArea>,
-    );
-    assert.equal(screen.queryByText(/Message marker 64 token-64-end/u), null);
-    assert.ok(screen.getByText(/Message marker 65 token-65-end/u));
-  } finally {
-    (window as unknown as { requestIdleCallback?: unknown }).requestIdleCallback =
-      originalRequestIdle;
-    (window as unknown as { cancelIdleCallback?: unknown }).cancelIdleCallback = originalCancelIdle;
-  }
+  // Prepending older messages preserves scrollTop by shifting down by prepended height.
+  const scrollBeforePrepend = fakeScrollTop;
+  view.rerender(
+    <ScrollArea focusRegion="chat">
+      <MessageList
+        chatId="chat-virtual-1"
+        messages={allMessages}
+        hasOlder={false}
+        streamingText={null}
+        streamingReasoning={null}
+        timeline={null}
+        liveSubagents={[]}
+        subagentsEnabled={false}
+        onOpenSubagent={() => undefined}
+        agentActivity={null}
+        error={null}
+      />
+    </ScrollArea>,
+  );
+  assert.ok(
+    fakeScrollTop > scrollBeforePrepend,
+    `expected scrollTop (${fakeScrollTop}) to shift down from ${scrollBeforePrepend} on prepend`,
+  );
 });
 
-test("MessageList flushes synchronously when ChatFindBar opens, on scroll near top, and on Home key", async () => {
+test("MessageList handles Home key and ChatFindBar finds/reveals unmounted messages without flushing the full DOM", async () => {
   installBotTestIpc({
     "settings:get": () => null,
     "app:renderer-ready": () => null,
     "shortcut:get": () => null,
   });
   const queryClient = createTestQueryClient();
-  const messages = longChat(80);
-  const originalRequestIdle = (window as unknown as { requestIdleCallback?: unknown })
-    .requestIdleCallback;
-  // Hold idle backfill pending so only explicit flushes can mount earlier rows.
-  (window as unknown as { requestIdleCallback: () => number }).requestIdleCallback = () => 1;
+  const messages = longChat(100);
+
+  let flushEvents = 0;
+  const onFlush = () => {
+    flushEvents += 1;
+  };
+  window.addEventListener("aiden:transcript-flush", onFlush);
 
   try {
     let runCommand: (id: CommandId) => boolean = () => false;
     function FindHost({ chatId }: { chatId: string }) {
+      const [revealMessage, setRevealMessage] = React.useState<{
+        chatId: string;
+        messageId: string;
+        request: number;
+      } | null>(null);
+      const tokenRef = React.useRef(0);
       runCommand = useCommandSystem().execute;
-      const findBar = useChatFind(chatId);
+      const findBar = useChatFind(chatId, true, {
+        messages,
+        hasOlder: false,
+        onRevealMessage: (messageId) => {
+          tokenRef.current += 1;
+          setRevealMessage({ chatId, messageId, request: tokenRef.current });
+        },
+      });
       return (
         <ScrollArea focusRegion="chat" overlay={findBar}>
           <MessageList
             chatId={chatId}
             messages={messages}
+            revealMessage={
+              revealMessage?.chatId === chatId
+                ? {
+                    messageId: revealMessage.messageId,
+                    request: revealMessage.request,
+                  }
+                : null
+            }
             streamingText={null}
             streamingReasoning={null}
             timeline={null}
@@ -406,17 +367,27 @@ test("MessageList flushes synchronously when ChatFindBar opens, on scroll near t
     const view = render(
       <QueryClientProvider client={queryClient}>
         <CommandSystemProvider>
-          <FindHost chatId="chat-find-flush" />
+          <FindHost chatId="chat-find-virtual" />
         </CommandSystemProvider>
       </QueryClientProvider>,
     );
 
+    // Row 0 is initially unmounted because we're virtualized at the bottom.
     assert.equal(screen.queryByText(/Message marker 0 token-0-end/u), null);
     act(() => {
       void runCommand("chat.find");
     });
-    const search = await screen.findByRole("searchbox", { name: "Find in chat" });
-    assert.ok(screen.getByText(/Message marker 0 token-0-end/u), "opening ⌘F flushes all messages");
+    const search = await screen.findByRole("searchbox", {
+      name: "Find in chat",
+    });
+    assert.equal(flushEvents, 0, "opening ⌘F does not dispatch a full-DOM flush event");
+    assert.equal(
+      screen.queryByText(/Message marker 0 token-0-end/u),
+      null,
+      "opening ⌘F keeps DOM virtualized instead of mounting all 100 rows",
+    );
+
+    // Searching for a token in row 0 locates it and reveals row 0 on demand.
     fireEvent.change(search, { target: { value: "token-0-end" } });
     await waitFor(() =>
       assert.equal(
@@ -425,35 +396,17 @@ test("MessageList flushes synchronously when ChatFindBar opens, on scroll near t
         "1 of 1",
       ),
     );
-
-    // Scroll near top flushes remaining messages synchronously.
-    view.rerender(
-      <QueryClientProvider client={queryClient}>
-        <CommandSystemProvider>
-          <FindHost chatId="chat-scroll-flush" />
-        </CommandSystemProvider>
-      </QueryClientProvider>,
-    );
-    assert.equal(screen.queryByText(/Message marker 0 token-0-end/u), null);
-    const scroller = view.container.querySelector<HTMLElement>("[data-scroll-top]")!;
-    Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 2400 });
-    Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 600 });
-    Object.defineProperty(scroller, "scrollTop", {
-      configurable: true,
-      value: 120,
-      writable: true,
-    });
-    fireEvent.scroll(scroller);
+    await waitFor(() => assert.ok(screen.getByText(/Message marker 0 token-0-end/u)));
     assert.ok(
-      screen.getByText(/Message marker 0 token-0-end/u),
-      "scrolling near top flushes all messages",
+      view.container.querySelectorAll("[data-virtual-message-id]").length < messages.length,
+      "DOM remains virtualized even after revealing a match",
     );
 
-    // Pressing Home flushes remaining messages and resets scrollTop to 0.
+    // Pressing Home jumps to top and mounts row 0.
     view.rerender(
       <QueryClientProvider client={queryClient}>
         <CommandSystemProvider>
-          <FindHost chatId="chat-home-flush" />
+          <FindHost chatId="chat-home-virtual" />
         </CommandSystemProvider>
       </QueryClientProvider>,
     );
@@ -465,11 +418,10 @@ test("MessageList flushes synchronously when ChatFindBar opens, on scroll near t
       writable: true,
     });
     fireEvent.keyDown(scrollerHome, { key: "Home" });
-    assert.ok(screen.getByText(/Message marker 0 token-0-end/u), "Home key flushes all messages");
     assert.equal(scrollerHome.scrollTop, 0);
+    await waitFor(() => assert.ok(screen.getByText(/Message marker 0 token-0-end/u)));
   } finally {
-    (window as unknown as { requestIdleCallback?: unknown }).requestIdleCallback =
-      originalRequestIdle;
+    window.removeEventListener("aiden:transcript-flush", onFlush);
     cleanup();
     queryClient.clear();
   }

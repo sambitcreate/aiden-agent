@@ -1,6 +1,6 @@
 import { isLocalChatOwnerId } from "../shared/chat-identity";
 import { replaceEqualDeep } from "@tanstack/react-query";
-import type { Chat, ChatMessage, ChatReadResponse } from "./types";
+import type { Chat, ChatMessage, ChatReadResponse, ChatWindowReadResponse } from "./types";
 import { persistedChatWorkspaceId } from "../shared/chat-workspace";
 import {
   isSafeSubagentIdentifier,
@@ -360,6 +360,33 @@ export function parseChatReadResponse(
       chatId: reconciliation.chatId,
       workspaceId: persistedChatWorkspaceId(reconciliation.workspaceId),
     },
+  };
+}
+
+/** Validate a windowed chat read response from main (`chats:getWindow`). */
+export function parseChatWindowReadResponse(
+  payload: unknown,
+  requestedId: string,
+): ChatWindowReadResponse | null {
+  const base = parseChatReadResponse(payload, requestedId);
+  if (!base) return null;
+  const candidate = payload as Record<string, unknown>;
+  if (
+    typeof candidate.hasOlder !== "boolean" ||
+    (candidate.oldestMessageId !== null && typeof candidate.oldestMessageId !== "string") ||
+    typeof candidate.totalMessageCount !== "number" ||
+    !Number.isSafeInteger(candidate.totalMessageCount) ||
+    candidate.totalMessageCount < 0 ||
+    typeof candidate.cursorFound !== "boolean"
+  ) {
+    return null;
+  }
+  return {
+    ...base,
+    hasOlder: candidate.hasOlder,
+    oldestMessageId: candidate.oldestMessageId,
+    totalMessageCount: candidate.totalMessageCount,
+    cursorFound: candidate.cursorFound,
   };
 }
 
