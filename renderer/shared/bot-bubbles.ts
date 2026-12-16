@@ -79,9 +79,9 @@ export interface BotBubble {
 export type BotBubbleHost = "overlay" | "window" | "off";
 
 export interface BotBubbleSettings {
-  /** Settings → Bots → Bubbles → Allow bubbles. */
+  /** Settings → Bots → General → Allow bubbles. */
   enabled: boolean;
-  /** Settings → Bots → Bubbles → Float over other apps. */
+  /** Settings → Bots → General → Float over other apps. */
   floatOverApps: boolean;
 }
 
