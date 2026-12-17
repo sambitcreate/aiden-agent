@@ -209,6 +209,7 @@ test("Settings shows Linux Bot computer sizes, 1-4 running choices, and no macOS
   ).toBeVisible();
   await expect(page.getByText(/base computer of about 8 GB/u)).toBeVisible();
   await expect(page.getByText(/needs about 20 GB free/u)).toBeVisible();
+  await page.locator("summary", { hasText: "Running" }).click();
   await expect(page.getByText(/about 4 GB of memory/u)).toBeVisible();
   await expect(page.getByRole("button", { name: "Set up element control" })).toHaveCount(0);
 
