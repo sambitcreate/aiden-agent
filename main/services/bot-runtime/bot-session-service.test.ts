@@ -2959,7 +2959,7 @@ test("initialize reports a worker timeout or crash on one bot through onReport a
   await healthyChild.kill();
 
   const stuckChild = spawnHarnessChild("stream", [profile, "bot:stuck", "req-stuck"]);
-  await stuckChild.waitFor("STREAMING");
+  const stuckSubmission = await stuckChild.waitFor("STREAMING");
   await stuckChild.kill();
 
   const workerFile = path.join(profile, "timeout-worker.mjs");
@@ -2988,13 +2988,18 @@ if (workerData.dbPath.includes("stuck")) {
   });
   try {
     const result = await service.initialize();
-    assert.deepEqual(result, {
-      removedOrphans: [],
-      interrupted: ["bot:healthy"],
-    });
+    assert.deepEqual(
+      [...result.interrupted].sort(),
+      ["bot:healthy", "bot:stuck"],
+      "the timed-out preflight falls back to the in-process open and still finds interrupted work",
+    );
     assert.deepEqual(await service.state("bot:healthy"), {
       kind: "interrupted",
       submissionId: healthySubmission,
+    });
+    assert.deepEqual(await service.state("bot:stuck"), {
+      kind: "interrupted",
+      submissionId: stuckSubmission,
     });
     assert.ok(
       published.some((entry) => entry.botId === "bot:healthy"),

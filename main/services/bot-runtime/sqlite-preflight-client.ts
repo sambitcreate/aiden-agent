@@ -12,6 +12,13 @@ import { Worker } from "node:worker_threads";
 export const BOT_SQLITE_PREFLIGHT_TIMEOUT_MS = 5_000;
 export const BOT_SQLITE_PREFLIGHT_CONCURRENCY = 4;
 export const BOT_SQLITE_QUICK_CHECK_MAX_ERRORS = 20;
+/**
+ * How long a finished check waits for `worker.terminate()` before it releases
+ * its concurrency slot and resolves anyway. `terminate()` cannot preempt a
+ * synchronous native call (such as SQLite reading a wedged file), so waiting
+ * for it would let a hung scan hold the shared pool for the process lifetime.
+ */
+export const BOT_SQLITE_PREFLIGHT_TERMINATE_GRACE_MS = 250;
 
 export type SqlitePreflightResult =
   | { ok: true }
@@ -204,11 +211,36 @@ function executePreflightWorker(
       settled = true;
       clearTimeout(timer);
       options.signal?.removeEventListener("abort", onAbort);
-      // Release the concurrency slot only once the worker has terminated.
-      void worker.terminate().then(
-        () => resolve(result),
-        () => resolve(result),
+      // Detach every listener and bound the wait for termination so a worker
+      // wedged in an uninterruptible native call can never keep callbacks or
+      // the concurrency slot alive.
+      worker.removeAllListeners("message");
+      worker.removeAllListeners("error");
+      worker.removeAllListeners("exit");
+      worker.on("error", () => undefined);
+      const terminatingWorker = worker;
+      const terminated = terminatingWorker.terminate().then(
+        () => undefined,
+        () => undefined,
       );
+      let graceTimer: ReturnType<typeof setTimeout> | undefined;
+      const grace = new Promise<void>((resolveGrace) => {
+        graceTimer = setTimeout(resolveGrace, BOT_SQLITE_PREFLIGHT_TERMINATE_GRACE_MS);
+        graceTimer.unref?.();
+      });
+      void Promise.race([terminated, grace]).then(() => {
+        if (graceTimer !== undefined) clearTimeout(graceTimer);
+        if (terminatingWorker.threadId !== -1) {
+          // Termination is still pending; unref the wedged thread so it cannot
+          // hold the process open either.
+          try {
+            terminatingWorker.unref();
+          } catch {
+            // The worker may have exited between the check and `unref()`.
+          }
+        }
+        resolve(result);
+      });
     };
 
     const onAbort = () => {
@@ -319,6 +351,12 @@ export async function runSqlitePreflightCheck(
       };
     }
     return await executePreflightWorker(dbPath, options);
+  } catch (error) {
+    return {
+      ok: false,
+      kind: "error",
+      error: error instanceof Error ? error : new Error(String(error)),
+    };
   } finally {
     release();
   }

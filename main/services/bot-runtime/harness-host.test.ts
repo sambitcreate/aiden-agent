@@ -693,7 +693,9 @@ test("interruptedBots quarantines a session.sqlite failing PRAGMA quick_check(20
     );
     const preflightAfter = await runSqlitePreflightCheck(corruptFile);
     assert.deepEqual(preflightAfter, { ok: true });
-    assert.deepEqual(reports, [], "quarantined corruption should not fail startup recovery");
+    assert.equal(reports.length, 1, "quarantining a corrupt session surfaces a warning");
+    assert.equal(reports[0]?.botId, "bot:silent-corrupt");
+    assert.match(String(reports[0]?.error), /moved aside/u);
   } finally {
     await host.shutdown();
   }
@@ -789,6 +791,122 @@ test("openHarness applies PRAGMA trusted_schema = OFF and PRAGMA max_page_count 
   }
 });
 
+test("opening an existing Bot database already above max_page_count raises its limit instead of failing writes", async () => {
+  const profile = tempProfile();
+  const dir = path.join(profile, "bots", botDirectoryName("bot-over-cap"));
+  mkdirSync(dir, { recursive: true });
+  const dbPath = path.join(dir, BOT_SESSION_FILE);
+  const db = new DatabaseSync(dbPath);
+  db.exec(
+    "PRAGMA page_size = 4096; PRAGMA journal_mode = DELETE; CREATE TABLE filler (id INTEGER PRIMARY KEY, body TEXT);",
+  );
+  const insert = db.prepare("INSERT INTO filler (body) VALUES (?)");
+  for (let index = 0; index < 240; index += 1) insert.run("x".repeat(1000));
+  const pageCountBefore = Number(db.prepare("PRAGMA page_count").get()?.page_count);
+  db.close();
+  assert.ok(pageCountBefore > 40, "fixture database should already exceed the configured cap");
+  const host = await hostFor(profile, createFauxModels([fauxAssistantMessage("still writable")]), {
+    sqliteMaxPageCount: 40,
+  });
+  try {
+    const opened = await host.open("bot-over-cap");
+    await opened.conversation.configure({ model: FAUX_MODEL_REF }, ctx);
+    const settled = await (
+      await opened.conversation.submit({ type: "input", content: "still writable" }, ctx)
+    ).wait(ctx);
+    assert.equal(settled.status, "done");
+    const inspect = new DatabaseSync(dbPath);
+    const maxPageCount = Number(inspect.prepare("PRAGMA max_page_count").get()?.max_page_count);
+    const pageCountAfter = Number(inspect.prepare("PRAGMA page_count").get()?.page_count);
+    inspect.close();
+    assert.ok(maxPageCount > pageCountBefore, "existing over-cap database keeps growth headroom");
+    assert.ok(pageCountAfter > pageCountBefore, "the write grew the existing database");
+  } finally {
+    await host.shutdown();
+  }
+});
+
+test("a delayed scan-time corrupt verdict does not quarantine a session database recovered meanwhile", async () => {
+  const profile = tempProfile();
+  const corruptDir = path.join(profile, "bots", botDirectoryName("bot:stale-corrupt"));
+  const corruptFile = path.join(corruptDir, BOT_SESSION_FILE);
+  mkdirSync(corruptDir, { recursive: true });
+  const db = new DatabaseSync(corruptFile);
+  db.exec(
+    "PRAGMA page_size = 4096; PRAGMA journal_mode = DELETE; CREATE TABLE payload (id INTEGER PRIMARY KEY, body TEXT);",
+  );
+  const insert = db.prepare("INSERT INTO payload (body) VALUES (?)");
+  for (let index = 0; index < 40; index += 1) insert.run(`row-${index}-${"x".repeat(400)}`);
+  db.close();
+  const bytes = Buffer.from(readFileSync(corruptFile));
+  bytes.fill(0xff, 4096, 4200);
+  writeFileSync(corruptFile, bytes);
+
+  const marker = path.join(profile, "first-preflight.started");
+  const workerFile = path.join(profile, "delayed-corrupt-worker.mjs");
+  writeFileSync(
+    workerFile,
+    `
+import { closeSync, openSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
+import { parentPort, workerData } from "node:worker_threads";
+const { dbPath } = workerData;
+let first = false;
+try {
+  const fd = openSync(${JSON.stringify(marker)}, "wx");
+  closeSync(fd);
+  first = true;
+} catch {}
+let message;
+let database;
+try {
+  database = new DatabaseSync(dbPath, { readOnly: true });
+  const rows = database.prepare("PRAGMA quick_check(20)").all();
+  const ok = rows.length === 1 && rows[0]?.quick_check === "ok";
+  message = ok
+    ? { ok: true }
+    : { ok: false, kind: "corrupt", reason: rows.map((row) => String(row?.quick_check ?? "")).join("; ") || "quick_check failed" };
+} catch (error) {
+  const text = error instanceof Error ? error.message : String(error);
+  const corrupt = error?.errcode === 11 || error?.errcode === 26 || /malformed|not a database/iu.test(text);
+  message = corrupt
+    ? { ok: false, kind: "corrupt", reason: text }
+    : { ok: false, kind: "error", message: text };
+} finally {
+  try {
+    database?.close();
+  } catch {}
+}
+if (first) setTimeout(() => parentPort?.postMessage(message), 800);
+else parentPort?.postMessage(message);
+`,
+  );
+  let stamp = 1;
+  const host = await hostFor(profile, createFauxModels(), {
+    now: () => 1_700_000_000_000 + stamp++,
+    sqlitePreflight: { workerUrl: pathToFileURL(workerFile), timeoutMs: 5_000 },
+  });
+  try {
+    const scan = host.interruptedBots();
+    await waitFor(() => existsSync(marker), { what: "scan preflight worker to start" });
+    // While the scan's corrupt verdict is still in flight, recover the session.
+    const opened = await host.open("bot:stale-corrupt");
+    assert.ok(opened.conversation.id, "the Bot opened after recovering the corrupt file");
+    await host.close("bot:stale-corrupt");
+    assert.deepEqual(await scan, []);
+    const entries = readdirSync(corruptDir);
+    assert.deepEqual(
+      entries.filter((name) => name.includes(".corrupt-")),
+      [`${BOT_SESSION_FILE}.corrupt-1700000000001`],
+      "only the original corrupt database was quarantined; the healthy replacement survived",
+    );
+    assert.equal(existsSync(corruptFile), true);
+    assert.deepEqual(await runSqlitePreflightCheck(corruptFile), { ok: true });
+  } finally {
+    await host.shutdown();
+  }
+});
+
 test("interruptedBots isolates worker timeouts and crashes, reports via onReport, and enforces bounded concurrency", async () => {
   const profile = tempProfile();
   const healthyChild = spawnHarnessChild("stream", [profile, "bot:worker-ok", "req-ok"]);
@@ -816,18 +934,18 @@ import { appendFileSync } from "node:fs";
 import { parentPort, workerData } from "node:worker_threads";
 
 const { dbPath } = workerData;
-appendFileSync(${JSON.stringify(concurrencyLog)}, "+\\n");
+appendFileSync(${JSON.stringify(concurrencyLog)}, "+" + dbPath + "\\n");
 if (dbPath.includes("worker-timeout")) {
   // Hang until terminated by the client timeout.
   setInterval(() => {}, 60_000);
 } else if (dbPath.includes("worker-crash")) {
-  appendFileSync(${JSON.stringify(concurrencyLog)}, "-\\n");
+  appendFileSync(${JSON.stringify(concurrencyLog)}, "-" + dbPath + "\\n");
   process.exit(2);
 } else {
   setTimeout(() => {
-    appendFileSync(${JSON.stringify(concurrencyLog)}, "-\\n");
+    appendFileSync(${JSON.stringify(concurrencyLog)}, "-" + dbPath + "\\n");
     parentPort?.postMessage({ ok: true });
-  }, 40);
+  }, 120);
 }
 `,
   );
@@ -863,11 +981,201 @@ if (dbPath.includes("worker-timeout")) {
     }
 
     // Verify bounded worker concurrency never exceeded maxConcurrency (2).
-    // Note: the timed-out worker logs "+" without "-" before termination, so track
-    // peak active workers across non-hanging completions.
+    // The timed-out worker never logs its "-" because termination kills it, so
+    // its entry remains active in the event replay; a real breach would still
+    // push the active set above 2.
     const events = readFileSync(concurrencyLog, "utf8").trim().split("\n");
-    assert.ok(events.filter((e) => e === "+").length >= 5, "all 5 unopened bots ran preflight");
+    assert.equal(
+      events.filter((event) => event.startsWith("+")).length,
+      5,
+      "all 5 unopened bots ran preflight",
+    );
+    const active = new Set<string>();
+    let peak = 0;
+    for (const event of events) {
+      if (event.startsWith("+")) active.add(event.slice(1));
+      else if (event.startsWith("-")) active.delete(event.slice(1));
+      peak = Math.max(peak, active.size);
+    }
+    assert.ok(
+      peak <= 2,
+      `preflight concurrency peaked at ${peak}, above the configured 2-slot bound`,
+    );
   } finally {
     await host.shutdown();
   }
+});
+
+test("interruptedBots preflight fan-out honors the default 4-worker concurrency bound", async () => {
+  const profile = tempProfile();
+  for (let index = 0; index < 8; index += 1) {
+    const dir = path.join(profile, "bots", botDirectoryName(`bot:default-pool-${index}`));
+    mkdirSync(dir, { recursive: true });
+    const db = new DatabaseSync(path.join(dir, BOT_SESSION_FILE));
+    db.close();
+  }
+  const concurrencyLog = path.join(profile, "default-pool.log");
+  const workerFile = path.join(profile, "default-pool-worker.mjs");
+  writeFileSync(
+    workerFile,
+    `
+import { appendFileSync } from "node:fs";
+import { parentPort, workerData } from "node:worker_threads";
+const { dbPath } = workerData;
+appendFileSync(${JSON.stringify(concurrencyLog)}, "+" + dbPath + "\\n");
+setTimeout(() => {
+  appendFileSync(${JSON.stringify(concurrencyLog)}, "-" + dbPath + "\\n");
+  parentPort?.postMessage({ ok: true });
+}, 120);
+`,
+  );
+  const host = await hostFor(profile, createFauxModels(), {
+    sqlitePreflight: { workerUrl: pathToFileURL(workerFile), timeoutMs: 5_000 },
+  });
+  try {
+    assert.deepEqual(await host.interruptedBots(), []);
+  } finally {
+    await host.shutdown();
+  }
+  const events = readFileSync(concurrencyLog, "utf8").trim().split("\n");
+  assert.equal(events.filter((event) => event.startsWith("+")).length, 8);
+  const active = new Set<string>();
+  let peak = 0;
+  for (const event of events) {
+    if (event.startsWith("+")) active.add(event.slice(1));
+    else if (event.startsWith("-")) active.delete(event.slice(1));
+    peak = Math.max(peak, active.size);
+  }
+  assert.ok(peak <= 4, `default preflight concurrency peaked at ${peak}, above the 4-slot bound`);
+  assert.ok(peak >= 2, `expected preflight workers to run concurrently, peak was ${peak}`);
+});
+
+test("open falls back to in-process checks when the preflight worker times out, crashes, or is missing", async () => {
+  const profile = tempProfile();
+  const seedHost = await hostFor(profile, createFauxModels([fauxAssistantMessage("seeded reply")]));
+  try {
+    const opened = await seedHost.open("bot:preflight-fallback");
+    await opened.conversation.configure({ model: FAUX_MODEL_REF }, ctx);
+    const settled = await (
+      await opened.conversation.submit({ type: "input", content: "before worker failure" }, ctx)
+    ).wait(ctx);
+    assert.equal(settled.status, "done");
+  } finally {
+    await seedHost.shutdown();
+  }
+
+  const workerDir = path.join(profile, "preflight-workers");
+  mkdirSync(workerDir, { recursive: true });
+  const timeoutWorker = path.join(workerDir, "timeout.mjs");
+  writeFileSync(timeoutWorker, "setInterval(() => {}, 60_000);\n");
+  const crashWorker = path.join(workerDir, "crash.mjs");
+  writeFileSync(crashWorker, "process.exit(2);\n");
+  const cases = [
+    { label: "timed-out", workerUrl: pathToFileURL(timeoutWorker), pattern: /timed out/u },
+    { label: "crashed", workerUrl: pathToFileURL(crashWorker), pattern: /exited unexpectedly/u },
+    {
+      label: "missing",
+      workerUrl: pathToFileURL(path.join(workerDir, "missing-worker.mjs")),
+      pattern: /Cannot find module|ERR_MODULE_NOT_FOUND|missing-worker/u,
+    },
+  ];
+  for (const testCase of cases) {
+    const reports: unknown[] = [];
+    const host = await hostFor(profile, createFauxModels(), {
+      onReport: (_botId, error) => reports.push(error),
+      sqlitePreflight: { workerUrl: testCase.workerUrl, timeoutMs: 150 },
+    });
+    try {
+      const reopened = await host.open("bot:preflight-fallback");
+      const view = await reopened.conversation.context(ctx);
+      assert.ok(
+        view.entries.some((entry) => entry.kind === "pi.user"),
+        `${testCase.label} preflight worker still opens the healthy Bot with its history`,
+      );
+      assert.ok(
+        reports.some((error) => testCase.pattern.test(String(error))),
+        `${testCase.label} preflight worker reports a warning`,
+      );
+    } finally {
+      await host.shutdown();
+    }
+  }
+});
+
+test("a timed-out preflight still recovers a corrupt session through the in-process open", async () => {
+  const profile = tempProfile();
+  const corruptDir = path.join(profile, "bots", botDirectoryName("bot:fallback-corrupt"));
+  const corruptFile = path.join(corruptDir, BOT_SESSION_FILE);
+  mkdirSync(corruptDir, { recursive: true });
+  writeFileSync(corruptFile, "this is not a sqlite database file\n");
+
+  const timeoutWorker = path.join(profile, "timeout-fallback.mjs");
+  writeFileSync(timeoutWorker, "setInterval(() => {}, 60_000);\n");
+  const reports: unknown[] = [];
+  const host = await hostFor(profile, createFauxModels(), {
+    now: () => 1_700_000_000_456,
+    onReport: (_botId, error) => reports.push(error),
+    sqlitePreflight: { workerUrl: pathToFileURL(timeoutWorker), timeoutMs: 100 },
+  });
+  try {
+    const opened = await host.open("bot:fallback-corrupt");
+    assert.equal(
+      opened.recoveredCorruptFile,
+      `${BOT_SESSION_FILE}.corrupt-1700000000456`,
+      "the in-process open still recovers a corrupt database",
+    );
+    assert.equal(existsSync(corruptFile), true, "a fresh database reopens after quarantine");
+  } finally {
+    await host.shutdown();
+  }
+  assert.ok(
+    reports.some((error) => /timed out/u.test(String(error))),
+    "the preflight timeout warning was reported",
+  );
+});
+
+test("a preflight timeout releases its concurrency slot even when the worker cannot be terminated", async () => {
+  const profile = tempProfile();
+  const workerFile = path.join(profile, "wedged-worker.mjs");
+  writeFileSync(
+    workerFile,
+    `
+import { spawnSync } from "node:child_process";
+import { parentPort, workerData } from "node:worker_threads";
+const { dbPath } = workerData;
+if (dbPath.includes("wedged")) {
+  // Synchronous native wait: worker.terminate() cannot preempt it.
+  spawnSync(process.execPath, ["-e", "setTimeout(() => {}, 3000)"]);
+}
+parentPort?.postMessage({ ok: true });
+`,
+  );
+  const started = Date.now();
+  const results = await Promise.all(
+    Array.from({ length: 4 }, () =>
+      runSqlitePreflightCheck(path.join(profile, "wedged.sqlite"), {
+        workerUrl: pathToFileURL(workerFile),
+        timeoutMs: 150,
+      }),
+    ),
+  );
+  const elapsed = Date.now() - started;
+  assert.ok(
+    elapsed < 1_500,
+    `wedged workers held the 4-slot pool for ${elapsed} ms instead of releasing at the deadline`,
+  );
+  for (const result of results) {
+    assert.equal(result.ok, false);
+    assert.equal(result.kind, "error");
+    assert.match(String(result.error), /timed out/u);
+  }
+  const healthy = await runSqlitePreflightCheck(path.join(profile, "healthy.sqlite"), {
+    workerUrl: pathToFileURL(workerFile),
+    timeoutMs: 1_000,
+  });
+  assert.deepEqual(
+    healthy,
+    { ok: true },
+    "a healthy check can acquire the pool after wedged timeouts",
+  );
 });
