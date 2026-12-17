@@ -39,6 +39,8 @@ export interface PeerBotSessionStreamsOptions {
   ): Promise<unknown>;
   broadcast(channel: string, payload: PeerBotSessionMessage): void;
   backoff(failures: number): number;
+  /** Jittered delay before reopening a stream recycled by wake liveness. */
+  recycleDelay?(): number;
   timers: PeerRunTimers;
   liveness?: PeerStreamLiveness;
 }
@@ -212,6 +214,7 @@ export class PeerBotSessionStreams {
             path: `/bots/${encodeURIComponent(stream.botId)}/session/events`,
             signal: controller.signal,
             onOpen: () => {
+              liveness?.recordActivity();
               if (alive() && connection.current()) this.setState(stream, "streaming");
             },
             onActivity: () => {
@@ -268,8 +271,9 @@ export class PeerBotSessionStreams {
         const cause = failure ?? error;
         if (!alive()) return;
         if (!connection.current()) continue;
-        if (recycled) {
+        if (recycled && failure === undefined) {
           failures = 0;
+          await this.wait(stream, this.options.recycleDelay?.() ?? 0);
           continue;
         }
         if (connection.fail(cause)) continue;

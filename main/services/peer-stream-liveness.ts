@@ -1,10 +1,18 @@
+import { AIDEN_REMOTE_SSE_HEARTBEAT_MS } from "./aiden-remote-protocol.js";
 import type { PeerRouteKind } from "./peer-route-policy.js";
 import type { PeerRunTimers } from "./peer-run-subscriptions.js";
 
-/** Wake liveness grace window for LAN routes. */
-export const PEER_STREAM_LIVENESS_LAN_MS = 500;
-/** Wake liveness grace window for Tailscale routes. */
-export const PEER_STREAM_LIVENESS_TAILSCALE_MS = 2_500;
+/**
+ * Wake liveness grace window for LAN routes: at least one full host heartbeat
+ * plus a scheduling margin, so a live quiet stream is not recycled between
+ * heartbeats.
+ */
+export const PEER_STREAM_LIVENESS_LAN_MS = AIDEN_REMOTE_SSE_HEARTBEAT_MS + 5_000;
+/**
+ * Wake liveness grace window for Tailscale routes: two heartbeat intervals to
+ * absorb relay latency while still recycling well before a stream stays dead.
+ */
+export const PEER_STREAM_LIVENESS_TAILSCALE_MS = AIDEN_REMOTE_SSE_HEARTBEAT_MS * 2;
 
 export function peerStreamLivenessGraceMs(routeKind: PeerRouteKind | undefined): number {
   return routeKind === "tailscale"

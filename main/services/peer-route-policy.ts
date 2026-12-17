@@ -19,8 +19,11 @@ interface HostRouteState {
 }
 
 /**
- * Pure TypeScript route-check backoff and failed-switch cooldown policy shared
- * by `PeerHostManager` and `PeerHostRegistry`.
+ * Pure TypeScript route-check backoff and failed-switch cooldown policy.
+ * Owned once by `PeerHostRegistry`: route probes and connects record outcomes
+ * here, while `PeerHostManager` reads the scheduling delay and resets the
+ * backoff on wake. Keeping one instance prevents double-counted failures and
+ * stale pending-switch cooldowns across a re-pair.
  */
 export class PeerRoutePolicy {
   private readonly hosts = new Map<string, HostRouteState>();
@@ -58,11 +61,21 @@ export class PeerRoutePolicy {
     return now - entry.lastActivityAt >= PEER_ROUTE_CHECK_FLOOR_MS;
   }
 
-  /** Delay before the next scheduled LAN route check while connected over Tailscale. */
-  nextCheckDelayMs(hostId: string, now: number): number {
+  /**
+   * Delay before the next scheduled LAN route check while connected over
+   * Tailscale. `jitter` may spread the backoff without ever shortening an
+   * active failed-switch cooldown.
+   */
+  nextCheckDelayMs(
+    hostId: string,
+    now: number,
+    jitter: (ms: number) => number = (ms) => ms,
+  ): number {
     const entry = this.hosts.get(hostId);
     const failures = entry?.unreachableCount ?? 0;
-    const backoff = Math.min(PEER_ROUTE_CHECK_INITIAL_MS * 2 ** failures, PEER_ROUTE_CHECK_MAX_MS);
+    const backoff = jitter(
+      Math.min(PEER_ROUTE_CHECK_INITIAL_MS * 2 ** failures, PEER_ROUTE_CHECK_MAX_MS),
+    );
     const remainingCooldown = entry ? Math.max(0, entry.cooldownUntil - now) : 0;
     return Math.max(backoff, remainingCooldown);
   }

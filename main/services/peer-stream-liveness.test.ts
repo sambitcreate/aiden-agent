@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { AIDEN_REMOTE_SSE_HEARTBEAT_MS } from "./aiden-remote-protocol.js";
 import {
   PEER_STREAM_LIVENESS_LAN_MS,
   PEER_STREAM_LIVENESS_TAILSCALE_MS,
@@ -8,12 +9,14 @@ import {
 } from "./peer-stream-liveness.js";
 import { FakeTimers } from "./peer-timers-test-support.js";
 
-test("peerStreamLivenessGraceMs returns 500 ms on LAN and 2,500 ms on Tailscale", () => {
+test("peerStreamLivenessGraceMs covers at least one full heartbeat interval on every route", () => {
+  assert.equal(PEER_STREAM_LIVENESS_LAN_MS, AIDEN_REMOTE_SSE_HEARTBEAT_MS + 5_000);
+  assert.equal(PEER_STREAM_LIVENESS_TAILSCALE_MS, AIDEN_REMOTE_SSE_HEARTBEAT_MS * 2);
+  assert.ok(PEER_STREAM_LIVENESS_LAN_MS > AIDEN_REMOTE_SSE_HEARTBEAT_MS);
+  assert.ok(PEER_STREAM_LIVENESS_TAILSCALE_MS > AIDEN_REMOTE_SSE_HEARTBEAT_MS);
   assert.equal(peerStreamLivenessGraceMs("lan"), PEER_STREAM_LIVENESS_LAN_MS);
-  assert.equal(peerStreamLivenessGraceMs("lan"), 500);
-  assert.equal(peerStreamLivenessGraceMs(undefined), 500);
+  assert.equal(peerStreamLivenessGraceMs(undefined), PEER_STREAM_LIVENESS_LAN_MS);
   assert.equal(peerStreamLivenessGraceMs("tailscale"), PEER_STREAM_LIVENESS_TAILSCALE_MS);
-  assert.equal(peerStreamLivenessGraceMs("tailscale"), 2_500);
 });
 
 test("PeerStreamLiveness recycles only silent streams after the grace window", () => {
@@ -29,10 +32,10 @@ test("PeerStreamLiveness recycles only silent streams after the grace window", (
   silent.recordActivity();
   assert.equal(silent.activityCount, 1);
 
-  liveness.checkHost("host_a", PEER_STREAM_LIVENESS_LAN_MS);
-  timers.advance(200);
+  liveness.checkHost("host_a", 1_000);
+  timers.advance(400);
   active.recordActivity();
-  timers.advance(299);
+  timers.advance(599);
   assert.deepEqual(recycled, [], "does not recycle before grace window elapses");
 
   timers.advance(1);

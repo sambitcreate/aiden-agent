@@ -271,7 +271,12 @@ export class PeerHostRegistry {
   private stateOverride: ((id: string) => PeerHostView["state"] | undefined) | undefined;
   private states = new Map<string, PeerHostView["state"]>();
   private activeRoutes = new Map<string, PeerRoute>();
-  private readonly routePolicy = new PeerRoutePolicy();
+  /**
+   * Shared route policy state. `PeerHostManager` reads this instance for
+   * schedule delays and wake resets; this registry is the sole writer for
+   * probe/connect outcomes so failures are counted once and re-pair clears it.
+   */
+  readonly routePolicy = new PeerRoutePolicy();
   private epochs = new Map<string, number>();
   private verified = new Set<string>();
   private pairings = new Map<string, AbortController>();
@@ -1156,14 +1161,24 @@ export class PeerHostRegistry {
     }
   }
 
-  /** A fallback checks a better route subject to PeerRoutePolicy floor and failed-switch cooldown; failures do not disturb it. */
-  async preferReachableRoute(id: string, signal?: AbortSignal): Promise<boolean> {
+  /**
+   * A fallback checks a better route subject to PeerRoutePolicy floor and
+   * failed-switch cooldown; failures do not disturb it. Aborted probes and
+   * wake resets are not new LAN failures.
+   */
+  async preferReachableRoute(
+    id: string,
+    signal?: AbortSignal,
+    options: { countUnreachable?: boolean } = {},
+  ): Promise<boolean> {
     const active = this.activeRoutes.get(id);
     const now = this.options.now?.() ?? Date.now();
-    if (!active || active.kind === "lan" || !this.routePolicy.canProbe(id, now)) return false;
+    if (signal?.aborted || !active || active.kind === "lan" || !this.routePolicy.canProbe(id, now))
+      return false;
     const host = (await this.load()).find((entry) => entry.id === id);
     const preferred = host && this.routes(host).find((route) => route.kind === "lan");
     if (!host || !preferred) return false;
+    if (signal?.aborted) return false;
     this.routePolicy.recordProbeStart(id, now);
     if (preferred.addresses?.length) this.lanAddresses.rememberAll(id, preferred.addresses);
     try {
@@ -1175,12 +1190,14 @@ export class PeerHostRegistry {
           signal,
         }),
       );
+      if (signal?.aborted) return false;
       const reachable = server.protocolVersion === 1 && server.instanceId === id;
       if (reachable) this.routePolicy.recordSwitchAttempt(id);
-      else this.routePolicy.recordUnreachable(id);
+      else if (options.countUnreachable !== false) this.routePolicy.recordUnreachable(id);
       return reachable;
     } catch (error) {
-      this.routePolicy.recordUnreachable(id);
+      if (signal?.aborted) return false;
+      if (options.countUnreachable !== false) this.routePolicy.recordUnreachable(id);
       if (
         preferred.addresses?.length &&
         error instanceof PeerTransportError &&

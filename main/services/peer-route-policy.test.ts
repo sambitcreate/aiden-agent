@@ -72,3 +72,28 @@ test("PeerRoutePolicy clears cooldown on successful LAN connect and enforces 30 
   assert.equal(policy.isCoolingDown("host_a", now + 1_000), false);
   assert.equal(policy.nextCheckDelayMs("host_a", now + 1_000), PEER_ROUTE_CHECK_INITIAL_MS);
 });
+
+test("PeerRoutePolicy jitters backoff without shortening an active failed-switch cooldown", () => {
+  const policy = new PeerRoutePolicy();
+  let now = 4_000_000;
+
+  policy.recordUnreachable("host_a");
+  assert.equal(
+    policy.nextCheckDelayMs("host_a", now, (ms) => ms * 2),
+    240_000,
+    "jitter applies to the unreachable backoff",
+  );
+
+  policy.recordSwitchAttempt("host_a");
+  policy.recordConnectedRoute("host_a", "tailscale", now);
+  assert.equal(
+    policy.nextCheckDelayMs("host_a", now, () => 1),
+    PEER_ROUTE_SWITCH_COOLDOWN_MS,
+    "jitter never shortens the 5-minute cooldown",
+  );
+  now += PEER_ROUTE_SWITCH_COOLDOWN_MS;
+  assert.equal(
+    policy.nextCheckDelayMs("host_a", now, (ms) => ms * 2),
+    120_000,
+  );
+});

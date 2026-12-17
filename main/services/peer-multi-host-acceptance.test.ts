@@ -494,6 +494,31 @@ test("a Mac paired by setup code finds, follows and controls another Mac's work,
     "B's rows are current again",
   );
 
+  // The host stays dead past the bounded feed retry window: this Mac shows B offline and stale,
+  // then recovers through host-level backoff once B is reachable again.
+  host.setAvailable(false);
+  host.dropConnections();
+  await until(() => status()?.kind !== "connected", timers, "the dead host to go offline");
+  assert.equal(status()?.kind, "backoff");
+  assert.equal((await sidebar()).host.availability === "online", false);
+  assert.ok(
+    (await sidebar()).chats.every((chat) => chat.stale),
+    "B's rows are stale while offline",
+  );
+  host.setAvailable(true);
+  await until(
+    () =>
+      status()?.kind === "connected" &&
+      supervisor.statuses().find((entry) => entry.hostId === paired.id)?.feed === "live" &&
+      supervisor.feedSnapshot(paired.id)?.stale === false,
+    timers,
+    "the recovered host",
+  );
+  assert.ok(
+    (await sidebar()).chats.every((chat) => !chat.stale),
+    "B's rows are current after recovery",
+  );
+
   // B renews its key: the pin no longer matches and this Mac blocks rather than trusting it.
   await host.rotateLeaf();
   await until(() => status()?.kind === "blocked", timers, "the identity block");
