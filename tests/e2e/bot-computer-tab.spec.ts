@@ -200,7 +200,7 @@ test("Settings shows Linux Bot computer sizes, 1-4 running choices, and no macOS
 
   await page.getByRole("button", { name: "Settings", exact: true }).click();
   const settingsNav = page.getByRole("navigation", { name: "Settings" });
-  await settingsNav.getByRole("button", { name: "Computers & VMs", exact: true }).click();
+  await settingsNav.getByRole("button", { name: "Devices & Bots", exact: true }).click();
   await page.getByRole("tab", { name: "Bot computers", exact: true }).click();
 
   await expect(page.getByRole("button", { name: "Set up", exact: true })).toBeVisible();

@@ -51,7 +51,7 @@ export function DictationVocabularyView({
       orientation="vertical"
     >
       <form
-        className="grid grid-cols-1 gap-2 sm:grid-cols-[minmax(0,1fr)_auto]"
+        className="grid grid-cols-1 gap-2 @[540px]:grid-cols-[minmax(0,1fr)_auto]"
         onSubmit={(event) => {
           event.preventDefault();
           onAdd();

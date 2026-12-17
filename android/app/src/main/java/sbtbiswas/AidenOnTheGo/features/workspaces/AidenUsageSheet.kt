@@ -88,7 +88,7 @@ fun aidenUsageDateRangeText(summary: AidenUsageSummary, locale: Locale = Locale.
     }
 }
 
-enum class AidenUsageTokenKind(@StringRes val label: Int) {
+enum class AidenUsageTokenKind(@param:StringRes val label: Int) {
     INPUT(R.string.usage_token_input),
     OUTPUT(R.string.usage_token_output),
     REASONING(R.string.usage_token_reasoning),

@@ -519,7 +519,7 @@ test("disconnect during authentication or after body read cancels peer reads and
   let mutateSignal: AbortSignal | undefined;
   let mutateCalls = 0;
   const originalMutate = f.port.mutate;
-  let mutateBlock: ReturnType<typeof barrier> | undefined;
+  let mutateBlock: ReturnType<typeof barrier> | undefined = undefined;
   f.port.mutate = async (bot, command, lifetime) => {
     mutateCalls++;
     mutateSignal = lifetime.signal;
