@@ -94,6 +94,8 @@ export function SettingsSidebar({
   activeSection,
   onSelect,
   onCompactSelect,
+  backLabel = "Back to app",
+  backTitle,
   onBack,
   actions,
 }: {
@@ -104,6 +106,8 @@ export function SettingsSidebar({
   activeSection?: SettingsSection;
   onSelect: (next: SettingsSection) => void;
   onCompactSelect: () => void;
+  backLabel?: string;
+  backTitle?: string;
   onBack: () => void;
   actions?: React.ReactNode;
 }) {
@@ -195,11 +199,12 @@ export function SettingsSidebar({
       <div className="flex min-h-full flex-col px-2.5 pb-3">
         <Button
           variant="transparent"
-          className="mb-1 min-h-8 justify-start gap-2.5 px-2 text-regular font-normal text-secondary"
+          className="mb-1 min-h-8 max-w-full justify-start gap-2.5 px-2 text-regular font-normal text-secondary"
+          title={backTitle}
           onClick={onBack}
         >
           <ChevronLeft className="size-4.5 shrink-0" />
-          Back to app
+          <span className="min-w-0 truncate">{backLabel}</span>
         </Button>
 
         <div className="mb-2.5 flex min-h-8 items-center gap-2.5 px-2 text-primary">
