@@ -193,7 +193,8 @@ export class AntigravityService {
     }
     await signInWithGoogle(interaction, {
       cwd: this.scratchDir(),
-      launch: (onStderrLine) => this.launcher.launch("auth", this.scratchDir(), { onStderrLine }),
+      launch: (onRawStderrLine) =>
+        this.launcher.launch("auth", this.scratchDir(), { onRawStderrLine }),
     });
     this.notify();
   }
