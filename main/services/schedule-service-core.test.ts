@@ -7,6 +7,7 @@ import {
   CATCH_UP_STAGGER_MS,
   createCatchUpQueue,
   createScheduleServiceCore,
+  WALL_CLOCK_ERROR_BACKOFF_MS,
   WALL_CLOCK_MAX_SLICE_MS,
   type ScheduledRunTrigger,
 } from "./schedule-service-core.js";
@@ -1877,7 +1878,7 @@ test("silent wall-clock jump without a power event reconciles overdue tasks on t
   assert.equal((await store.get(task.id))?.nextRunAt, Date.UTC(2026, 0, 6, 9, 0));
 });
 
-test("two slow turns in flight do not block a third overdue routine from claiming and starting after the stagger interval", async (t) => {
+test("overdue catch-up after OS wake stays bounded to CATCH_UP_CONCURRENCY until an in-flight turn completes", async (t) => {
   const startMs = Date.UTC(2026, 0, 5, 8, 0);
   t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: startMs });
   const store = createScheduleStore(
@@ -1975,15 +1976,33 @@ test("two slow turns in flight do not block a third overdue routine from claimin
   assert.deepEqual(startedOrder, [first.id, second.id]);
   assert.equal((await store.get(second.id))?.nextRunAt, Date.UTC(2026, 0, 6, 9, 0));
 
-  // Both slow turns remain in flight; third overdue routine still claims and starts after stagger.
+  // While both catch-up slots are held by slow turns, the third routine must wait.
   assert.equal(service.isRunning(first.id), true);
   assert.equal(service.isRunning(second.id), true);
-  t.mock.timers.tick(CATCH_UP_STAGGER_MS);
+  t.mock.timers.tick(CATCH_UP_STAGGER_MS * 10);
+  await settle();
+  assert.deepEqual(
+    startedOrder,
+    [first.id, second.id],
+    "third overdue routine must wait while both CATCH_UP_CONCURRENCY slots are occupied",
+  );
+  assert.equal(service.isRunning(third.id), false);
+
+  // Finishing one in-flight turn frees a catch-up slot and admits the third routine.
+  inFlight.get(first.id)!.resolve({
+    id: `done-${first.id}`,
+    taskId: first.id,
+    startedAt: Date.now(),
+    finishedAt: Date.now(),
+    result: "success",
+    output: "done",
+  });
+  inFlight.delete(first.id);
   await settle();
   assert.deepEqual(
     startedOrder,
     [first.id, second.id, third.id],
-    "two slow turns in flight must not block a third overdue routine from admitting",
+    "third overdue routine must start once an in-flight slot completes",
   );
   assert.equal((await store.get(third.id))?.nextRunAt, Date.UTC(2026, 0, 6, 9, 0));
   assert.equal((await store.get(third.id))?.pendingRoutineFires?.length, 1);
@@ -2027,4 +2046,462 @@ test("waking days late records too_late for chat tasks while coalescing Bot rout
     routineTiming: { scheduledFor: Date.UTC(2026, 0, 8, 9, 0), timezone: "UTC" },
   });
   assert.equal((await late.store.get(botTask.id))?.nextRunAt, Date.UTC(2026, 0, 9, 9, 0));
+});
+
+test("deferred due tasks and pending routine recoveries survive lock -> suspend -> wake-still-locked -> unlock without leaking dedupe markers", async (t) => {
+  const startMs = Date.UTC(2026, 0, 5, 10, 0);
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: startMs });
+  const store = createScheduleStore(
+    new MemoryPersistence<unknown[]>([]),
+    new MemoryPersistence<unknown[]>([]),
+  );
+  const ran: string[] = [];
+  const service = createScheduleServiceCore({
+    store,
+    execution: {
+      run: async (task, runId) => {
+        ran.push(task.id);
+        if (task.botId && runId) await store.settleRoutineFire(task.id, runId);
+        return {
+          id: runId ?? `run-${ran.length}`,
+          taskId: task.id,
+          startedAt: Date.now(),
+          finishedAt: Date.now(),
+          result: "success",
+          output: "ok",
+        };
+      },
+      cancel: () => false,
+      cancelAll: () => undefined,
+    },
+    globallyEnabled: async () => true,
+    broadcast: () => undefined,
+    warn: () => undefined,
+    error: () => undefined,
+  });
+  t.after(() => service.stop());
+
+  let locked = true;
+  service.setCatchUpDeferPolicy(() => locked);
+
+  const overdueTask = await addTask(store);
+  await store.updateRuntime(overdueTask.id, { nextRunAt: Date.UTC(2026, 0, 5, 9, 0) });
+
+  const pendingBot = await store.save({
+    botId: "bot-chef",
+    name: "Pending recovery",
+    mode: "llm",
+    cron: "0 18 * * *",
+    timezone: "UTC",
+    routineSchedule: { kind: "daily", time: "18:00" },
+    prompt: "Recover pending fire.",
+  });
+  const pendingFireTime = Date.UTC(2026, 0, 5, 9, 30);
+  await store.updateRuntime(pendingBot.id, { nextRunAt: pendingFireTime });
+  await store.claimRoutineFire(pendingBot.id, pendingFireTime, Date.UTC(2026, 0, 5, 18, 0));
+
+  const settle = async () => {
+    for (let i = 0; i < 20; i += 1) await new Promise((resolve) => setImmediate(resolve));
+  };
+
+  await service.start();
+  await settle();
+  assert.deepEqual(ran, [], "both overdue fires stay deferred while screen is locked");
+
+  // Sleep while deferred, also trigger a stale reevaluate while suspended, then wake still locked.
+  service.suspend();
+  service.reevaluateCatchUp();
+  t.mock.timers.setTime(Date.UTC(2026, 0, 5, 10, 30));
+  service.resume();
+  await settle();
+  assert.deepEqual(ran, [], "still-locked wake keeps catch-up deferred without dropping dedupe");
+
+  // Unlocking must dispatch both the due task and the pending routine recovery.
+  locked = false;
+  service.resume();
+  await settle();
+  t.mock.timers.tick(CATCH_UP_STAGGER_MS);
+  await settle();
+  assert.deepEqual(
+    [...ran].sort(),
+    [overdueTask.id, pendingBot.id].sort(),
+    "both deferred due task and pending routine fire must run once unlocked",
+  );
+  assert.deepEqual((await store.get(pendingBot.id))?.pendingRoutineFires ?? [], []);
+});
+
+test("transient store.list failure re-arms the wall-clock scheduler with exponential backoff instead of disarming permanently", async (t) => {
+  const startMs = Date.UTC(2026, 0, 5, 8, 59);
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: startMs });
+  const store = createScheduleStore(
+    new MemoryPersistence<unknown[]>([]),
+    new MemoryPersistence<unknown[]>([]),
+  );
+  const ran: string[] = [];
+  const errors: string[] = [];
+  const service = createScheduleServiceCore({
+    store,
+    execution: {
+      run: async (task) => {
+        ran.push(task.id);
+        return {
+          id: `run-${ran.length}`,
+          taskId: task.id,
+          startedAt: Date.now(),
+          finishedAt: Date.now(),
+          result: "success",
+          output: "ok",
+        };
+      },
+      cancel: () => false,
+      cancelAll: () => undefined,
+    },
+    globallyEnabled: async () => true,
+    broadcast: () => undefined,
+    warn: () => undefined,
+    error: (message) => void errors.push(message),
+  });
+  t.after(() => service.stop());
+
+  const task = await addTask(store);
+  assert.equal(task.nextRunAt, Date.UTC(2026, 0, 5, 9, 0));
+  await service.start();
+  const settle = async () => {
+    for (let i = 0; i < 20; i += 1) await new Promise((resolve) => setImmediate(resolve));
+  };
+  await settle();
+
+  const originalList = store.list.bind(store);
+  let remainingFailures = 2;
+  let listCalls = 0;
+  store.list = async () => {
+    listCalls += 1;
+    if (remainingFailures > 0) {
+      remainingFailures -= 1;
+      throw new Error("transient disk I/O error");
+    }
+    return originalList();
+  };
+
+  // Arrive at 09:00: first scan fails and arms first backoff (5s).
+  t.mock.timers.tick(60_000);
+  await settle();
+  assert.equal(listCalls, 1);
+  assert.deepEqual(ran, []);
+
+  // Halfway through the 5s backoff window: must not hot-loop.
+  t.mock.timers.tick(WALL_CLOCK_ERROR_BACKOFF_MS - 1_000);
+  await settle();
+  assert.equal(listCalls, 1);
+
+  // First backoff fires and fails a second time -> arms 10s backoff.
+  t.mock.timers.tick(1_000);
+  await settle();
+  assert.equal(listCalls, 2);
+  assert.deepEqual(ran, []);
+
+  // Halfway through the 10s backoff window: still no hot-loop.
+  t.mock.timers.tick(WALL_CLOCK_ERROR_BACKOFF_MS);
+  await settle();
+  assert.equal(listCalls, 2);
+
+  // Second backoff fires, store.list() succeeds, and the due task runs cleanly.
+  t.mock.timers.tick(WALL_CLOCK_ERROR_BACKOFF_MS);
+  await settle();
+  assert.deepEqual(ran, [task.id]);
+  assert.equal((await store.get(task.id))?.nextRunAt, Date.UTC(2026, 0, 6, 9, 0));
+  assert.equal(errors.length, 2);
+});
+
+test("on-time scheduled runs still fire while the screen is locked and computer is awake, while overdue catch-up waits for unlock", async (t) => {
+  const startMs = Date.UTC(2026, 0, 5, 8, 59);
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: startMs });
+  const store = createScheduleStore(
+    new MemoryPersistence<unknown[]>([]),
+    new MemoryPersistence<unknown[]>([]),
+  );
+  const ran: string[] = [];
+  const service = createScheduleServiceCore({
+    store,
+    execution: {
+      run: async (task, runId) => {
+        ran.push(task.id);
+        if (task.botId && runId) await store.settleRoutineFire(task.id, runId);
+        return {
+          id: runId ?? `run-${ran.length}`,
+          taskId: task.id,
+          startedAt: Date.now(),
+          finishedAt: Date.now(),
+          result: "success",
+          output: "ok",
+        };
+      },
+      cancel: () => false,
+      cancelAll: () => undefined,
+    },
+    globallyEnabled: async () => true,
+    broadcast: () => undefined,
+    warn: () => undefined,
+    error: () => undefined,
+  });
+  t.after(() => service.stop());
+
+  let locked = true;
+  service.setCatchUpDeferPolicy(() => locked);
+
+  const onTimeWakeUp = await store.save({
+    botId: "bot-chef",
+    name: "Wake-up",
+    mode: "llm",
+    cron: "0 9 * * *",
+    timezone: "UTC",
+    routineSchedule: { kind: "daily", time: "09:00" },
+    prompt: "Check flight status.",
+  });
+  const overdueTask = await addTask(store);
+  await store.updateRuntime(overdueTask.id, { nextRunAt: Date.UTC(2026, 0, 4, 9, 0) });
+
+  const settle = async () => {
+    for (let i = 0; i < 20; i += 1) await new Promise((resolve) => setImmediate(resolve));
+  };
+  await service.start();
+  await settle();
+  assert.deepEqual(ran, []);
+
+  // Computer stays awake with screen locked until 09:00: on-time routine fires, overdue catch-up stays deferred.
+  t.mock.timers.tick(60_000);
+  await settle();
+  assert.deepEqual(
+    ran,
+    [onTimeWakeUp.id],
+    "on-time routine must fire while awake even when the screen is locked",
+  );
+  assert.equal((await store.get(onTimeWakeUp.id))?.nextRunAt, Date.UTC(2026, 0, 6, 9, 0));
+
+  // Unlocking releases the deferred overdue task.
+  locked = false;
+  service.resume();
+  await settle();
+  assert.deepEqual(ran, [onTimeWakeUp.id, overdueTask.id]);
+});
+
+test("enabled cron task whose next occurrence is past expiresAt wakes at expiry, disables, and records an expired skip", async (t) => {
+  const startMs = Date.UTC(2026, 0, 5, 8, 0);
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: startMs });
+  const store = createScheduleStore(
+    new MemoryPersistence<unknown[]>([]),
+    new MemoryPersistence<unknown[]>([]),
+  );
+  const ran: string[] = [];
+  const service = createScheduleServiceCore({
+    store,
+    execution: {
+      run: async (task) => {
+        ran.push(task.id);
+        return {
+          id: `run-${ran.length}`,
+          taskId: task.id,
+          startedAt: Date.now(),
+          finishedAt: Date.now(),
+          result: "success",
+          output: "ok",
+        };
+      },
+      cancel: () => false,
+      cancelAll: () => undefined,
+    },
+    globallyEnabled: async () => true,
+    broadcast: () => undefined,
+    warn: () => undefined,
+    error: () => undefined,
+  });
+  t.after(() => service.stop());
+
+  // Next 09:00 occurrence is after expiresAt (08:30), so store saves nextRunAt = undefined.
+  const expiringTask = await store.save({
+    name: "Expiring before next cron",
+    mode: "llm",
+    cron: "0 9 * * *",
+    timezone: "UTC",
+    prompt: "Should never run.",
+    expiresAt: Date.UTC(2026, 0, 5, 8, 30),
+  });
+  assert.equal(expiringTask.nextRunAt, undefined);
+
+  await service.start();
+  const settle = async () => {
+    for (let i = 0; i < 20; i += 1) await new Promise((resolve) => setImmediate(resolve));
+  };
+  await settle();
+  assert.equal((await store.get(expiringTask.id))?.enabled, true);
+
+  // Advance past 08:30: scheduler must wake at expiry, disable the task, and record skipped (expired).
+  for (let min = 0; min < 30; min += 1) {
+    t.mock.timers.tick(WALL_CLOCK_MAX_SLICE_MS);
+    await settle();
+  }
+  t.mock.timers.tick(1_000);
+  await settle();
+
+  assert.deepEqual(ran, [], "expired task must never execute");
+  const after = await store.get(expiringTask.id);
+  assert.equal(after?.enabled, false);
+  assert.ok(after?.completedAt !== undefined);
+  const [skip] = await store.runs(expiringTask.id);
+  assert.equal(skip?.result, "skipped");
+  assert.equal(skip?.reason, "expired");
+});
+
+test("pre-claim failure backs off exponentially instead of retrying every 3 seconds", async (t) => {
+  const startMs = Date.UTC(2026, 0, 5, 8, 59);
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: startMs });
+  const store = createScheduleStore(
+    new MemoryPersistence<unknown[]>([]),
+    new MemoryPersistence<unknown[]>([]),
+  );
+  const ran: string[] = [];
+  const service = createScheduleServiceCore({
+    store,
+    execution: {
+      run: async (task) => {
+        ran.push(task.id);
+        return {
+          id: `run-${ran.length}`,
+          taskId: task.id,
+          startedAt: Date.now(),
+          finishedAt: Date.now(),
+          result: "success",
+          output: "ok",
+        };
+      },
+      cancel: () => false,
+      cancelAll: () => undefined,
+    },
+    globallyEnabled: async () => true,
+    broadcast: () => undefined,
+    warn: () => undefined,
+    error: () => undefined,
+  });
+  t.after(() => service.stop());
+
+  const task = await addTask(store);
+  await service.start();
+  const settle = async () => {
+    for (let i = 0; i < 20; i += 1) await new Promise((resolve) => setImmediate(resolve));
+  };
+  await settle();
+
+  const originalUpdateRuntime = store.updateRuntime.bind(store);
+  let failClaims = 2;
+  store.updateRuntime = async (...args) => {
+    if (failClaims > 0) {
+      failClaims -= 1;
+      throw new Error("claim write failed");
+    }
+    return originalUpdateRuntime(...args);
+  };
+
+  // Arrive at 09:00: first claim fails, records 1 error run, and backs off for 60s.
+  t.mock.timers.tick(60_000);
+  await settle();
+  assert.equal((await store.runs(task.id)).length, 1);
+  assert.equal((await store.runs(task.id))[0]?.result, "error");
+
+  // Advancing 30s (10x stagger) must NOT retry or write additional error runs.
+  for (let step = 0; step < 10; step += 1) {
+    t.mock.timers.tick(CATCH_UP_STAGGER_MS);
+    await settle();
+  }
+  assert.equal((await store.runs(task.id)).length, 1, "must not retry every 3s during backoff");
+
+  // Reaching 60s retries once, fails a second time, and backs off for 120s.
+  t.mock.timers.tick(30_000);
+  await settle();
+  assert.equal((await store.runs(task.id)).length, 2);
+
+  // Advancing 60s stays in the 120s backoff window.
+  t.mock.timers.tick(60_000);
+  await settle();
+  assert.equal((await store.runs(task.id)).length, 2);
+
+  // Completing the 120s backoff retries and succeeds cleanly.
+  t.mock.timers.tick(60_000);
+  await settle();
+  assert.deepEqual(ran, [task.id]);
+  assert.equal((await store.get(task.id))?.nextRunAt, Date.UTC(2026, 0, 6, 9, 0));
+});
+
+test("backward wall-clock jump does not fire early, skip the due time, double-fire, or stall subsequent fires", async (t) => {
+  const startMs = Date.UTC(2026, 0, 5, 8, 50);
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: startMs });
+  const store = createScheduleStore(
+    new MemoryPersistence<unknown[]>([]),
+    new MemoryPersistence<unknown[]>([]),
+  );
+  const ran: Array<{ taskId: string; at: number }> = [];
+  const service = createScheduleServiceCore({
+    store,
+    execution: {
+      run: async (task) => {
+        ran.push({ taskId: task.id, at: Date.now() });
+        return {
+          id: `run-${ran.length}`,
+          taskId: task.id,
+          startedAt: Date.now(),
+          finishedAt: Date.now(),
+          result: "success",
+          output: "ok",
+        };
+      },
+      cancel: () => false,
+      cancelAll: () => undefined,
+    },
+    globallyEnabled: async () => true,
+    broadcast: () => undefined,
+    warn: () => undefined,
+    error: () => undefined,
+  });
+  t.after(() => service.stop());
+
+  const task = await addTask(store);
+  assert.equal(task.nextRunAt, Date.UTC(2026, 0, 5, 9, 0));
+  await service.start();
+  const settle = async () => {
+    for (let i = 0; i < 20; i += 1) await new Promise((resolve) => setImmediate(resolve));
+  };
+  await settle();
+
+  // Clock jumps backwards by 1 hour (08:50 -> 07:50); slices must re-arm without firing early.
+  t.mock.timers.setTime(Date.UTC(2026, 0, 5, 7, 50));
+  for (let min = 0; min < 69; min += 1) {
+    t.mock.timers.tick(WALL_CLOCK_MAX_SLICE_MS);
+    await settle();
+  }
+  assert.deepEqual(ran, [], "must not fire before 09:00 after backward clock jump");
+
+  // Reaching 09:00 fires exactly once and advances nextRunAt to tomorrow 09:00.
+  t.mock.timers.tick(WALL_CLOCK_MAX_SLICE_MS);
+  await settle();
+  assert.deepEqual(ran, [{ taskId: task.id, at: Date.UTC(2026, 0, 5, 9, 0) }]);
+  assert.equal((await store.get(task.id))?.nextRunAt, Date.UTC(2026, 0, 6, 9, 0));
+
+  // Clock jumps backwards across 09:00 again (09:00 -> 08:55); crossing 09:00 must not double-fire,
+  // and a new task scheduled at 08:57 after the jump still fires on time without stalling on lastFiredAt.
+  t.mock.timers.setTime(Date.UTC(2026, 0, 5, 8, 55));
+  const followUp = await service.save({
+    name: "Post-jump one-shot",
+    mode: "llm",
+    cron: "",
+    timezone: "UTC",
+    prompt: "Run at 08:57.",
+    runAt: Date.UTC(2026, 0, 5, 8, 57),
+  });
+  for (let min = 0; min < 6; min += 1) {
+    t.mock.timers.tick(WALL_CLOCK_MAX_SLICE_MS);
+    await settle();
+  }
+  assert.deepEqual(ran, [
+    { taskId: task.id, at: Date.UTC(2026, 0, 5, 9, 0) },
+    { taskId: followUp.id, at: Date.UTC(2026, 0, 5, 8, 57) },
+  ]);
 });

@@ -848,6 +848,12 @@ test("precheck_silent and silent runs never trigger 3-failure auto-pause", async
   }
 
   assert.equal(
+    index,
+    outcomes.length,
+    "all precheck_silent, silent, and error outcomes must execute",
+  );
+  assert.equal((await store.runs(task.id)).length, outcomes.length);
+  assert.equal(
     (await store.get(task.id))?.enabled,
     true,
     "silent and precheck_silent runs must not cause 3-failure auto-pause",
