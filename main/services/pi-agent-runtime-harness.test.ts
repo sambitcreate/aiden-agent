@@ -5901,6 +5901,41 @@ test("managed runtime falls back cleanly to provider_failed when image-count rej
 
   assert.equal(outcome.kind, "provider_failed");
   assert.equal(outcome.reason, "request-failed");
-  assert.equal(core.state.callCount, 4, "1 initial try + at most 3 media-trimming retries");
+  assert.equal(
+    core.state.callCount,
+    4,
+    "1 initial try + 3 trims until the image fits the learned cap",
+  );
   await harness.dispose();
+});
+
+test("successful stop continuations do not consume the provider retry budget", async () => {
+  const drafts = Array.from({ length: 8 }, (_, index) =>
+    fauxAssistantMessage(`Draft ${index + 1}.`),
+  );
+  const { core, harness } = await managedTestHarness(
+    [
+      ...drafts,
+      fauxAssistantMessage("", { stopReason: "error", errorMessage: "502 Bad Gateway" }),
+      fauxAssistantMessage("Final answer"),
+    ],
+    { retryDelayMs: 1, maxRetries: 5, finishTurn: () => ({ action: "end" }) },
+  );
+  const retries: Array<[number, number]> = [];
+  const outcome = await harness.runManaged(
+    {
+      kind: "append-and-run",
+      message: { role: "user", content: [{ type: "text", text: "Keep going" }], timestamp: 1 },
+    },
+    {
+      maxStopContinuations: 8,
+      onStop: ({ continuations }) =>
+        continuations < 8 ? { continueWith: "Continue." } : undefined,
+      onRetry: ({ attempt, maxAttempts }) => void retries.push([attempt, maxAttempts]),
+    },
+  );
+  assert.equal(outcome.kind, "completed");
+  assert.equal(messageText(outcome.finalMessage), "Final answer");
+  assert.equal(core.state.callCount, 10);
+  assert.deepEqual(retries, [[2, 6]], "the late transient failure is still retried");
 });

@@ -202,7 +202,7 @@ test("projects model-neutral image history only for vision requests", () => {
   assert.equal(JSON.stringify(neutral).includes("private-image"), true);
 });
 
-test("Computer Use screenshots stay until a ninth arrives, then the newest three stay and other results are untouched", () => {
+test("nine inline images across Computer Use and other tools cut to the newest three while text-only results and the journal stay intact", () => {
   const conversation = (captures: number): AgentMessage[] => {
     const messages: AgentMessage[] = [user("Use the desktop.")];
     for (let index = 0; index < captures; index += 1) {

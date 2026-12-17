@@ -238,3 +238,47 @@ test("learned limits with allowDropAll can drop even a single oversized image", 
   });
   assert.deepEqual(measureInlineMedia(trimmed), { imageCount: 0, totalBytes: 0 });
 });
+
+test("learned byte limits keep the newest image whenever it alone fits the trigger", () => {
+  const transcript: Message[] = [
+    {
+      role: "user",
+      content: [
+        { type: "text", text: "Older." },
+        { type: "image", data: "old".repeat(2 * MIB), mimeType: "image/png" },
+      ],
+      timestamp: 0,
+    },
+    {
+      role: "user",
+      content: [
+        { type: "text", text: "Newer." },
+        { type: "image", data: "new".repeat(MIB), mimeType: "image/png" },
+      ],
+      timestamp: 1,
+    },
+  ];
+  const trimmed = trimScreenshots(transcript, undefined, {
+    maxImages: 8,
+    maxBytes: 4 * MIB,
+    keepImages: 3,
+    keepBytes: 3 * MIB,
+    allowDropAll: true,
+  });
+  assert.deepEqual(measureInlineMedia(trimmed), { imageCount: 1, totalBytes: 3 * MIB });
+  const carriedData = trimmed.flatMap((message) =>
+    message.role === "user" && Array.isArray(message.content)
+      ? message.content.flatMap((part) => (part.type === "image" ? [part.data] : []))
+      : [],
+  );
+  assert.deepEqual(carriedData, ["new".repeat(MIB)], "the newest fitting image is kept");
+
+  const single = trimScreenshots(transcript.slice(1), undefined, {
+    maxImages: 8,
+    maxBytes: 4 * MIB,
+    keepImages: 3,
+    keepBytes: 3 * MIB,
+    allowDropAll: true,
+  });
+  assert.equal(single[0], transcript[1], "a single image within the trigger is not cut");
+});

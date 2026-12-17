@@ -4445,7 +4445,7 @@ test("staged media recovery learns explicit and fallback image caps and retries 
   );
 });
 
-test("HTTP 413 with inline images halves session byte budget, falls back to compaction when no images remain, and clears session bounds after compaction", async () => {
+test("HTTP 413 with inline images halves the route byte budget, restores it when a text-only retry still 413s, and falls back to compaction", async () => {
   const session = await memorySession("media-413-recovery");
   const faux = fauxProvider({
     models: [{ id: "vision-413", input: ["text", "image"], contextWindow: 8_000 }],
@@ -4526,8 +4526,10 @@ test("HTTP 413 with inline images halves session byte budget, falls back to comp
   assert.equal(third.shouldRetry, true);
   assert.equal(faux.state.callCount, 1);
 
-  // Full compaction clears the session-scoped byte cap.
-  assert.equal(mediaLimits.limitsFor("chat-413", route).maxBytes, SCREENSHOT_TRIM_LIMITS.maxBytes);
+  // A 413 with no images left proves images were not the cause: restore the byte cap.
+  const restored = mediaLimits.limitsFor("chat-413", route);
+  assert.equal(restored.maxBytes, SCREENSHOT_TRIM_LIMITS.maxBytes);
+  assert.notEqual(restored.allowDropAll, true);
 });
 
 async function seedV4SessionFile(root: string, chatId: string, createdAt: number): Promise<string> {
@@ -5062,4 +5064,147 @@ test("modifying a file's ctime, mtime, or size invalidates only that file's cach
     `${path.resolve(ctimeTarget)}.pi084-backup`,
   ]);
   await assert.rejects(() => stat(ctimeTarget), { code: "ENOENT" });
+});
+
+test("learned fallback media bounds survive threshold compaction", async () => {
+  const session = await memorySession("media-bounds-survive-compaction");
+  const faux = fauxProvider({
+    models: [{ id: "vision-compact", input: ["text", "image"], contextWindow: 8_000 }],
+  });
+  faux.setResponses([fauxAssistantMessage(structuredSummary("media summary"))]);
+  const model = faux.getModel();
+  const models = createModels();
+  models.setProvider(faux.provider);
+
+  for (let index = 0; index < 4; index += 1) {
+    await session.appendMessage({
+      role: "user",
+      content: [
+        { type: "text", text: `mockup ${index} ${"detail ".repeat(60)}` },
+        { type: "image", data: `img-${index}`, mimeType: "image/png" },
+      ],
+      timestamp: 100 + index,
+    });
+  }
+  const failed = assistant(model, {
+    stopReason: "error",
+    errorMessage: "Too many images in request",
+    timestamp: 200,
+  });
+  const mediaLimits = new MediaLimitStore();
+  const route = mediaRouteForModel(model);
+  const coordinator = new PiCompactionCoordinator({
+    session,
+    models,
+    model,
+    thinkingLevel: "off",
+    mediaLimits,
+    mediaSessionId: "chat-media-survive",
+    settings: { keepRecentTokens: 100, reserveTokens: 200 },
+  });
+
+  const recovered = await coordinator.check(failed);
+  assert.equal(recovered.shouldRetry, true);
+  assert.equal(recovered.mediaRecovery, true);
+  assert.equal(mediaLimits.limitsFor("chat-media-survive", route).maxImages, 2);
+
+  const compacted = await coordinator.compact();
+  assert.equal(compacted.compacted, true);
+  assert.equal(faux.state.callCount, 1);
+  assert.equal(
+    mediaLimits.limitsFor("chat-media-survive", route).maxImages,
+    2,
+    "threshold compaction keeps learned session bounds instead of re-learning the same rejection",
+  );
+});
+
+test("media recovery still retries when compaction is disabled", async () => {
+  const session = await memorySession("media-recovery-compaction-off");
+  const faux = fauxProvider({
+    models: [{ id: "vision-no-compact", input: ["text", "image"], contextWindow: 8_000 }],
+  });
+  const model = faux.getModel();
+  const models = createModels();
+  models.setProvider(faux.provider);
+
+  for (let index = 0; index < 6; index += 1) {
+    await session.appendMessage({
+      role: "user",
+      content: [
+        { type: "text", text: `mockup ${index}` },
+        { type: "image", data: `img-${index}`, mimeType: "image/png" },
+      ],
+      timestamp: 100 + index,
+    });
+  }
+  const failed = assistant(model, {
+    stopReason: "error",
+    errorMessage: "Request may contain at most 4 images.",
+    timestamp: 200,
+  });
+  const mediaLimits = new MediaLimitStore();
+  const coordinator = new PiCompactionCoordinator({
+    session,
+    models,
+    model,
+    thinkingLevel: "off",
+    mediaLimits,
+    mediaSessionId: "chat-media-off",
+    settings: { enabled: false },
+  });
+
+  const recovered = await coordinator.check(failed);
+  assert.equal(recovered.shouldRetry, true);
+  assert.equal(recovered.mediaRecovery, true);
+  assert.equal(recovered.compacted, false);
+  assert.equal(mediaLimits.limitsFor("chat-media-off", mediaRouteForModel(model)).maxImages, 4);
+  assert.equal(faux.state.callCount, 0);
+});
+
+test("a token/context overflow 413 compacts instead of stripping images as a payload 413", async () => {
+  const session = await memorySession("media-context-413");
+  const faux = fauxProvider({
+    models: [{ id: "vision-ctx-413", input: ["text", "image"], contextWindow: 8_000 }],
+  });
+  faux.setResponses([fauxAssistantMessage(structuredSummary("context 413 summary"))]);
+  const model = faux.getModel();
+  const models = createModels();
+  models.setProvider(faux.provider);
+
+  await session.appendMessage({
+    role: "user",
+    content: [
+      { type: "text", text: "Look at this" },
+      { type: "image", data: "img-0", mimeType: "image/png" },
+    ],
+    timestamp: 1,
+  });
+  const failed = assistant(model, {
+    stopReason: "error",
+    errorMessage: "Anthropic API error (413): prompt is too long: 210000 tokens > 200000 maximum",
+    timestamp: 2,
+  });
+  const mediaLimits = new MediaLimitStore();
+  const route = mediaRouteForModel(model);
+  const coordinator = new PiCompactionCoordinator({
+    session,
+    models,
+    model,
+    thinkingLevel: "off",
+    mediaLimits,
+    mediaSessionId: "chat-context-413",
+    settings: { keepRecentTokens: 100, reserveTokens: 200 },
+  });
+
+  const result = await coordinator.check(failed);
+  assert.equal(result.mediaRecovery, undefined);
+  assert.equal(result.compacted, true);
+  assert.equal(
+    mediaLimits.limitsFor("chat-context-413", route).maxImages,
+    SCREENSHOT_TRIM_LIMITS.maxImages,
+  );
+  assert.equal(
+    mediaLimits.limitsFor("chat-context-413", route).maxBytes,
+    SCREENSHOT_TRIM_LIMITS.maxBytes,
+  );
 });

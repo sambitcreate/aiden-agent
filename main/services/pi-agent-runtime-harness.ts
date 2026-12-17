@@ -2186,6 +2186,8 @@ export class PiAgentRuntimeHarness {
       });
 
     let attempts = 0;
+    // Retry budget counts consecutive failures, never successful tool/continuation turns.
+    let failedAttemptsInRun = 0;
     let continuations = 0;
     const maxContinuations = Math.max(0, options.maxCutOffContinuations ?? 0);
     let stopContinuations = 0;
@@ -2676,6 +2678,8 @@ export class PiAgentRuntimeHarness {
               : { kind: "host_failed", faultKind: "invariant", attempts },
           );
         }
+        if (assistant.stopReason === "error") failedAttemptsInRun += 1;
+        else failedAttemptsInRun = 0;
 
         // Pi has ended this step because the owner reached its spending cap.
         // Its outer recovery loop must not start another request or paid summary.
@@ -2757,8 +2761,8 @@ export class PiAgentRuntimeHarness {
               ? keptCutOffReply(assistant, "dropped")
               : undefined;
           const retryAttempt = Math.max(
-            attempts + 1,
-            compactionResult.retryAttempt ?? attempts + 1,
+            failedAttemptsInRun + 1,
+            compactionResult.retryAttempt ?? failedAttemptsInRun + 1,
           );
           const retry: PiRuntimeRetryEvent = {
             attempt: retryAttempt,

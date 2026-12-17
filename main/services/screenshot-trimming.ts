@@ -34,15 +34,13 @@ export interface ScreenshotTrimLimits {
   /** ...and at most this many bytes. */
   readonly keepBytes: number;
   /**
-   * When true, a cut may also drop the newest image if it alone exceeds
-   * `maxImages`/`maxBytes` (used for learned reactive recovery bounds).
-   * Defaults to false so default rolling limits always keep the newest image.
+   * When true, a cut may also drop the newest (last) image if it alone
+   * exceeds `maxBytes` (used only after a provider 413 proved even a single
+   * image does not fit). An image that fits `maxImages`/`maxBytes` is never
+   * dropped. Defaults to false so rolling limits always keep the newest image.
    */
   readonly allowDropAll?: boolean;
 }
-
-/** Alias for unified media-budget thresholds. */
-export type MediaBudgetLimits = ScreenshotTrimLimits;
 
 /** Measured inline image count and total base64 bytes in a request. */
 export interface InlineMediaMeasurement {
@@ -76,7 +74,7 @@ export const OLDER_COMPUTER_SCREENSHOT_NOTE =
 
 /** What a cut user-attached image leaves in a request. */
 export const OLDER_USER_IMAGE_NOTE =
-  "An older attached image was left out of this request to stay within the media budget.";
+  "An older attached image was left out of this request to stay within the media budget. Ask the person to re-attach it if you need to see it again.";
 
 /** What a cut image from any other tool result leaves in a request. */
 export const OLDER_TOOL_IMAGE_NOTE =
@@ -102,18 +100,25 @@ export function screenshotsLeftOut(
   sizes: readonly number[],
   limits: ScreenshotTrimLimits = SCREENSHOT_TRIM_LIMITS,
 ): number {
-  const minKeep =
-    limits.allowDropAll === true || limits.maxImages <= 0 || limits.keepImages <= 0 ? 0 : 1;
+  const dropAllAllowed =
+    limits.allowDropAll === true || limits.maxImages <= 0 || limits.keepImages <= 0;
   let first = 0;
   let bytes = 0;
   for (let index = 0; index < sizes.length; index += 1) {
     bytes += sizes[index]!;
     const kept = index + 1 - first;
     if (kept <= limits.maxImages && bytes <= limits.maxBytes) continue;
-    while (
-      index + 1 - first > minKeep &&
-      (index + 1 - first > limits.keepImages || bytes > limits.keepBytes)
-    ) {
+    while (index + 1 - first > 0) {
+      const remaining = index + 1 - first;
+      if (remaining <= limits.keepImages && bytes <= limits.keepBytes) break;
+      if (remaining === 1) {
+        const only = sizes[index]!;
+        const fitsTrigger = limits.maxImages >= 1 && only <= limits.maxBytes;
+        if (fitsTrigger || !dropAllAllowed) break;
+        bytes -= sizes[first]!;
+        first += 1;
+        break;
+      }
       bytes -= sizes[first]!;
       first += 1;
     }

@@ -2164,12 +2164,13 @@ export function createBotRegistry(botId: string, deps: BotExtensionDeps): BotReg
         if (onDemandNames.size > 0)
           messages = withoutTools(messages, withheldUntilLoaded(messages, onDemandNames));
         // Inline images are cut in batches, shared with workspace chats, so
-        // earlier messages stay byte-identical between cuts.
+        // earlier messages stay byte-identical between cuts. A text-only Bot
+        // keeps its user-image references and still trims inline tool images
+        // (for example a Bot switched from a vision model to a text model).
         if (deps.imageInput !== undefined && !(await deps.imageInput(botId))) {
           messages = withImageReferences(messages);
-        } else {
-          messages = trimScreenshots(messages);
         }
+        messages = trimScreenshots(messages);
         messages = withoutRemovedMemory(messages);
         messages = await withPromptTail(messages);
         messages = await withSessionContext(messages, api, context);

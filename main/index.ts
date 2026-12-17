@@ -86,6 +86,8 @@ import {
   isDictationShortcutActive,
 } from "./services/shortcut.js";
 import { configStore } from "./services/config-store.js";
+import { defaultMediaLimitStore } from "./services/media-limit.js";
+import { createMediaLimitPersistence } from "./services/media-limit-persistence.js";
 import { reloadPortableConfig } from "./services/portable-config.js";
 import {
   createLastSafeSnapshotReload,
@@ -2926,6 +2928,10 @@ if (!ownsSingleInstanceLock) {
           crashDumpsPath: runtimeProfile.crashDumpsPath,
         });
       }
+      // Hydrate learned route-level media bounds before any generation starts.
+      await defaultMediaLimitStore
+        .attachPersistence(createMediaLimitPersistence({ root: () => app.getPath("userData") }))
+        .catch(() => undefined);
       // Start the main window now so the renderer bundle loads in parallel
       // with the reconcile chain below. The startup IPC admission (installed in
       // bootstrap.ts) holds every renderer invoke until that chain finishes,

@@ -1,17 +1,21 @@
-// Adaptive media-rejection classifier and in-memory learned media bounds.
+// Adaptive media-rejection classifier and learned media bounds.
 //
 // Providers reject oversized multimodal requests in two common ways:
 // 1. Image-count limits (sometimes naming an explicit per-request cap, e.g.
 //    "at most 5 images", and sometimes only reporting "too many images").
 // 2. Payload-size limits (HTTP 413 / request_too_large / payload too large).
 //
-// Explicit per-request count caps are a property of the provider route
-// (`provider/model/baseUrl`) and are shared across sessions. Fallback halved
-// count caps and halved payload byte caps are scoped to `(session, route)` and
-// cleared after full compaction shrinks the session history.
+// Explicit per-request count caps and payload byte caps are properties of the
+// provider route (`provider/model/baseUrl`) and are shared across sessions.
+// Explicit caps are validated against the actually sent image count, reject
+// zero, and can be re-learned (including ratcheting down on repeated
+// rejections). Fallback halved count caps are scoped to `(session, route)`.
+// Route bounds persist across restarts when a persistence adapter is attached.
 //
 // Learned count caps apply a 25% headroom window between trigger (`maxImages`)
 // and target (`keepImages`) so subsequent turns stay prompt-cache friendly.
+// Learned byte caps apply the same window; dropping the last image is allowed
+// only when a payload 413 proved that even a single image does not fit.
 
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import {
@@ -24,7 +28,12 @@ import {
 export const MAX_MEDIA_RECOVERY_RETRIES = 3;
 
 export type MediaRejection =
-  | { readonly kind: "image-count"; readonly maxImages?: number }
+  | {
+      readonly kind: "image-count";
+      readonly maxImages?: number;
+      /** "message" for per-message caps, which are not request totals. */
+      readonly scope?: "request" | "message";
+    }
   | { readonly kind: "payload-too-large" };
 
 export interface MediaRouteKey {
@@ -37,6 +46,29 @@ const NON_MEDIA_ERROR_PATTERNS: readonly RegExp[] = [
   /\brate limit\b/iu,
   /\btoo many requests\b/iu,
   /^(?:[\w -]+ API error \(429\):|429(?:\s|:|$))/iu,
+];
+
+/** Context/token overflows belong to compaction, never to image trimming. */
+const CONTEXT_OVERFLOW_PATTERNS: readonly RegExp[] = [
+  /\bprompt (?:is )?too long\b/iu,
+  /\bprompt exceeds max length\b/iu,
+  /\bexceeds (?:the )?context window\b/iu,
+  /\bexceeds (?:the )?(?:model'?s )?maximum context length\b/iu,
+  /\binput token count.*exceeds\b/iu,
+  /\bmaximum prompt length is \d+\b/iu,
+  /\breduce the length of the messages\b/iu,
+  /\bmaximum context length is \d+ tokens\b/iu,
+  /\bexceeds (?:the )?maximum allowed input length\b/iu,
+  /\bexceeds the available context size\b/iu,
+  /\bgreater than the context length\b/iu,
+  /\bcontext window exceeds limit\b/iu,
+  /\bexceeded model token limit\b/iu,
+  /\btoo large for model with \d+ maximum context length\b/iu,
+  /\bmodel_context_window_exceeded\b/iu,
+  /\bcontext[_ ]length[_ ]exceeded\b/iu,
+  /\btoo many (?:input )?tokens\b/iu,
+  /\btoken limit exceeded\b/iu,
+  /\bprompt has [\d,]+ tokens?\b/iu,
 ];
 
 const IMAGE_NOUN = "(?:images?|image\\s+blocks?|visual\\s+inputs?|pictures?|media\\s+items?)";
@@ -107,10 +139,16 @@ const PAYLOAD_TOO_LARGE_PATTERNS: readonly RegExp[] = [
   /\bmaximum\s+request\s+size\b/iu,
 ];
 
-function parseNonNegativeInt(raw: string | undefined): number | undefined {
+const PER_MESSAGE_SCOPE_PATTERN = /\bper\s+(?:message|each\s+message|user\s+message)\b/iu;
+
+function parsePositiveInt(raw: string | undefined): number | undefined {
   if (!raw) return undefined;
   const value = Number.parseInt(raw, 10);
-  return Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+  return Number.isSafeInteger(value) && value >= 1 ? value : undefined;
+}
+
+function isPositiveSafeInt(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 1;
 }
 
 /**
@@ -128,19 +166,41 @@ export function classifyMediaRejection(
   if (NON_MEDIA_ERROR_PATTERNS.some((pattern) => pattern.test(text))) {
     return undefined;
   }
+  if (CONTEXT_OVERFLOW_PATTERNS.some((pattern) => pattern.test(text))) {
+    return undefined;
+  }
+  const scope = PER_MESSAGE_SCOPE_PATTERN.test(text) ? "message" : "request";
+  let sawNumericCap = false;
   for (const pattern of INCLUSIVE_IMAGE_CAP_PATTERNS) {
     const match = pattern.exec(text);
-    const maxImages = parseNonNegativeInt(match?.[1]);
+    if (!match?.[1]) continue;
+    sawNumericCap = true;
+    const maxImages = parsePositiveInt(match[1]);
     if (maxImages !== undefined) {
-      return { kind: "image-count", maxImages };
+      return {
+        kind: "image-count",
+        maxImages,
+        ...(scope === "message" ? { scope: "message" as const } : {}),
+      };
     }
   }
   for (const pattern of EXCLUSIVE_IMAGE_CAP_PATTERNS) {
     const match = pattern.exec(text);
-    const bound = parseNonNegativeInt(match?.[1]);
-    if (bound !== undefined) {
-      return { kind: "image-count", maxImages: Math.max(0, bound - 1) };
+    if (!match?.[1]) continue;
+    sawNumericCap = true;
+    const bound = parsePositiveInt(match[1]);
+    if (bound !== undefined && bound > 1) {
+      return {
+        kind: "image-count",
+        maxImages: bound - 1,
+        ...(scope === "message" ? { scope: "message" as const } : {}),
+      };
     }
+  }
+  // A numeric cap that parsed to zero (for example "at most 0 images") is not
+  // trusted as a permanent bound; treat the rejection as a generic count cap.
+  if (sawNumericCap) {
+    return { kind: "image-count", ...(scope === "message" ? { scope: "message" as const } : {}) };
   }
   if (GENERIC_IMAGE_COUNT_PATTERNS.some((pattern) => pattern.test(text))) {
     return { kind: "image-count" };
@@ -189,9 +249,38 @@ export function learnedKeepBytes(maxBytes: number): number {
   return Math.floor(maxBytes * 0.75);
 }
 
-interface SessionRouteBound {
-  maxImages?: number;
-  maxBytes?: number;
+export interface RouteMediaBound {
+  readonly route: MediaRouteKey;
+  readonly maxImages?: number;
+  readonly maxBytes?: number;
+  readonly allowDropAllBytes?: boolean;
+  readonly updatedAt: number;
+}
+
+export interface SessionMediaBound {
+  readonly maxImages?: number;
+}
+
+export interface MediaLimitStoreSnapshot {
+  readonly routeBounds: ReadonlyMap<string, RouteMediaBound>;
+  readonly sessionBounds: ReadonlyMap<string, SessionMediaBound>;
+}
+
+/** Persisted form of one route's learned media bounds. */
+export interface PersistedMediaRouteBound {
+  readonly provider: string;
+  readonly model: string;
+  readonly baseUrl?: string;
+  readonly maxImages?: number;
+  readonly maxBytes?: number;
+  readonly allowDropAllBytes?: boolean;
+  readonly updatedAt: number;
+}
+
+/** Storage adapter for learned route bounds (implemented over DataStore in main). */
+export interface MediaLimitPersistence {
+  load(): Promise<readonly PersistedMediaRouteBound[]>;
+  save(routes: readonly PersistedMediaRouteBound[]): Promise<void>;
 }
 
 const MAX_ROUTE_ENTRIES = 256;
@@ -208,13 +297,91 @@ function touchBoundedMap<K, V>(map: Map<K, V>, key: K, value: V, maxEntries: num
 }
 
 /**
- * In-memory store of learned media bounds:
- * - Explicit per-request image count caps are shared by route (`provider/model/baseUrl`).
- * - Fallback halved count caps and payload byte caps are scoped to `(session, route)`.
+ * Store of learned media bounds:
+ * - Explicit per-request image count caps and payload byte caps are shared by
+ *   route (`provider/model/baseUrl`) and optionally persisted across launches.
+ * - Fallback halved count caps are scoped to `(session, route)`.
  */
 export class MediaLimitStore {
-  private readonly routeMaxImages = new Map<string, number>();
-  private readonly sessionBounds = new Map<string, SessionRouteBound>();
+  private readonly routeBounds = new Map<string, RouteMediaBound>();
+  private readonly sessionBounds = new Map<string, SessionMediaBound>();
+  private persistence: MediaLimitPersistence | undefined;
+  private persistChain: Promise<void> = Promise.resolve();
+  private readonly now: () => number;
+
+  constructor(options: { now?: () => number } = {}) {
+    this.now = options.now ?? Date.now;
+  }
+
+  /** Attach persistence and hydrate any saved route bounds. */
+  async attachPersistence(persistence: MediaLimitPersistence): Promise<void> {
+    this.persistence = persistence;
+    await this.loadPersisted();
+  }
+
+  /** Read persisted route bounds without replacing newer in-memory bounds. */
+  async loadPersisted(): Promise<void> {
+    if (!this.persistence) return;
+    let rows: readonly PersistedMediaRouteBound[];
+    try {
+      rows = await this.persistence.load();
+    } catch {
+      return;
+    }
+    for (const row of rows) {
+      if (typeof row.provider !== "string" || typeof row.model !== "string") continue;
+      const maxImages = isPositiveSafeInt(row.maxImages) ? row.maxImages : undefined;
+      const maxBytes = isPositiveSafeInt(row.maxBytes) ? row.maxBytes : undefined;
+      if (maxImages === undefined && maxBytes === undefined) continue;
+      if (row.baseUrl !== undefined && typeof row.baseUrl !== "string") continue;
+      const updatedAt =
+        typeof row.updatedAt === "number" && Number.isFinite(row.updatedAt) ? row.updatedAt : 0;
+      const route: MediaRouteKey = {
+        provider: row.provider,
+        model: row.model,
+        ...(row.baseUrl ? { baseUrl: row.baseUrl } : {}),
+      };
+      const routeId = normalizeRouteKey(route);
+      const local = this.routeBounds.get(routeId);
+      if (local && local.updatedAt >= updatedAt) continue;
+      touchBoundedMap(
+        this.routeBounds,
+        routeId,
+        {
+          route,
+          ...(maxImages === undefined ? {} : { maxImages }),
+          ...(maxBytes === undefined ? {} : { maxBytes }),
+          ...(row.allowDropAllBytes === true ? { allowDropAllBytes: true } : {}),
+          updatedAt,
+        },
+        MAX_ROUTE_ENTRIES,
+      );
+    }
+  }
+
+  /** Wait until every scheduled persistence write has finished. */
+  async flush(): Promise<void> {
+    await this.persistChain;
+  }
+
+  private schedulePersist(): void {
+    if (!this.persistence) return;
+    const persistence = this.persistence;
+    this.persistChain = this.persistChain
+      .then(async () => {
+        const rows: PersistedMediaRouteBound[] = [...this.routeBounds.values()].map((bound) => ({
+          provider: bound.route.provider,
+          model: bound.route.model,
+          ...(bound.route.baseUrl ? { baseUrl: bound.route.baseUrl } : {}),
+          ...(bound.maxImages === undefined ? {} : { maxImages: bound.maxImages }),
+          ...(bound.maxBytes === undefined ? {} : { maxBytes: bound.maxBytes }),
+          ...(bound.allowDropAllBytes ? { allowDropAllBytes: true } : {}),
+          updatedAt: bound.updatedAt,
+        }));
+        await persistence.save(rows);
+      })
+      .catch(() => undefined);
+  }
 
   /** Compute effective media-budget limits for `(sessionId, route)`. */
   limitsFor(
@@ -223,14 +390,12 @@ export class MediaLimitStore {
     baseLimits: ScreenshotTrimLimits = SCREENSHOT_TRIM_LIMITS,
   ): ScreenshotTrimLimits {
     const routeId = normalizeRouteKey(route);
-    const sharedCount = this.routeMaxImages.get(routeId);
+    const routeBound = this.routeBounds.get(routeId);
     const sessionBound = this.sessionBounds.get(sessionRouteKey(sessionId, routeId));
 
-    const learnedCount =
-      sharedCount !== undefined && sessionBound?.maxImages !== undefined
-        ? Math.min(sharedCount, sessionBound.maxImages)
-        : (sharedCount ?? sessionBound?.maxImages);
-    const learnedBytes = sessionBound?.maxBytes;
+    const countCaps = [routeBound?.maxImages, sessionBound?.maxImages].filter(isPositiveSafeInt);
+    const learnedCount = countCaps.length > 0 ? Math.min(...countCaps) : undefined;
+    const learnedBytes = routeBound?.maxBytes;
 
     const tightenCount = learnedCount !== undefined && learnedCount < baseLimits.maxImages;
     const tightenBytes = learnedBytes !== undefined && learnedBytes < baseLimits.maxBytes;
@@ -243,17 +408,20 @@ export class MediaLimitStore {
     const keepImages = tightenCount
       ? Math.min(maxImages, learnedKeepImages(maxImages))
       : baseLimits.keepImages;
-    const maxBytes = tightenBytes ? learnedBytes : baseLimits.maxBytes;
+    const maxBytes = tightenBytes
+      ? Math.min(baseLimits.maxBytes, learnedBytes)
+      : baseLimits.maxBytes;
     const keepBytes = tightenBytes
       ? Math.min(maxBytes, learnedKeepBytes(maxBytes))
       : baseLimits.keepBytes;
+    const allowDropAll = tightenBytes && routeBound?.allowDropAllBytes === true;
 
     return {
       maxImages,
       maxBytes,
       keepImages,
       keepBytes,
-      allowDropAll: true,
+      ...(allowDropAll ? { allowDropAll: true } : {}),
     };
   }
 
@@ -273,41 +441,122 @@ export class MediaLimitStore {
     const current = this.limitsFor(sessionId, route, baseLimits);
 
     if (rejection.kind === "image-count") {
-      if (rejection.maxImages !== undefined) {
-        const existing = this.routeMaxImages.get(routeId);
-        const next =
-          existing === undefined ? rejection.maxImages : Math.min(existing, rejection.maxImages);
-        touchBoundedMap(this.routeMaxImages, routeId, next, MAX_ROUTE_ENTRIES);
-      } else if (sent.imageCount > 0) {
-        const halved = Math.floor(sent.imageCount / 2);
+      const explicit =
+        rejection.scope !== "message" &&
+        isPositiveSafeInt(rejection.maxImages) &&
+        sent.imageCount > rejection.maxImages
+          ? rejection.maxImages
+          : undefined;
+      if (explicit !== undefined) {
+        const existing = this.routeBounds.get(routeId);
+        const existingMax = existing?.maxImages;
+        // A repeated identical cap means the learned trigger still let a
+        // rejected request through; ratchet it down so recovery can progress.
+        const nextMax =
+          existingMax !== undefined && existingMax === explicit
+            ? Math.max(1, existingMax - 1)
+            : explicit;
+        if (nextMax !== existingMax) {
+          touchBoundedMap(
+            this.routeBounds,
+            routeId,
+            {
+              ...existing,
+              route,
+              maxImages: nextMax,
+              updatedAt: this.now(),
+            },
+            MAX_ROUTE_ENTRIES,
+          );
+          this.schedulePersist();
+        }
+      } else if (sent.imageCount > 1) {
+        const halved = Math.max(1, Math.floor(sent.imageCount / 2));
         const existing = this.sessionBounds.get(srKey);
-        const nextMaxImages =
-          existing?.maxImages === undefined ? halved : Math.min(existing.maxImages, halved);
-        touchBoundedMap(
-          this.sessionBounds,
-          srKey,
-          { ...existing, maxImages: nextMaxImages },
-          MAX_SESSION_ROUTE_ENTRIES,
-        );
+        const existingMax = existing?.maxImages;
+        let nextMax = existingMax === undefined ? halved : Math.min(existingMax, halved);
+        if (existingMax !== undefined && nextMax === existingMax && existingMax > 1) {
+          nextMax = existingMax - 1;
+        }
+        if (existingMax === undefined || nextMax < existingMax) {
+          touchBoundedMap(
+            this.sessionBounds,
+            srKey,
+            { ...existing, maxImages: nextMax },
+            MAX_SESSION_ROUTE_ENTRIES,
+          );
+        }
       }
     } else if (rejection.kind === "payload-too-large" && sent.imageCount > 0) {
-      const referenceBytes = Math.min(current.maxBytes, sent.totalBytes);
-      const nextMaxBytes = Math.floor(referenceBytes / 2);
-      const existing = this.sessionBounds.get(srKey);
-      const tightenedBytes =
-        existing?.maxBytes === undefined ? nextMaxBytes : Math.min(existing.maxBytes, nextMaxBytes);
-      touchBoundedMap(
-        this.sessionBounds,
-        srKey,
-        { ...existing, maxBytes: tightenedBytes },
-        MAX_SESSION_ROUTE_ENTRIES,
-      );
+      const existing = this.routeBounds.get(routeId);
+      const existingBytes = existing?.maxBytes;
+      const referenceBytes = Math.min(current.maxBytes, Math.max(1, sent.totalBytes));
+      const halved = Math.max(1, Math.floor(referenceBytes / 2));
+      let nextMaxBytes = existingBytes === undefined ? halved : Math.min(existingBytes, halved);
+      if (existingBytes !== undefined && nextMaxBytes === existingBytes && existingBytes > 1) {
+        nextMaxBytes = Math.max(1, Math.floor(existingBytes * 0.75));
+      }
+      if (nextMaxBytes !== existingBytes) {
+        // A 413 on a request with one image proves that image must be dropped
+        // when it alone exceeds the learned cap.
+        const allowDropAllBytes = existing?.allowDropAllBytes === true || sent.imageCount <= 1;
+        touchBoundedMap(
+          this.routeBounds,
+          routeId,
+          {
+            ...existing,
+            route,
+            maxBytes: nextMaxBytes,
+            ...(allowDropAllBytes ? { allowDropAllBytes: true } : {}),
+            updatedAt: this.now(),
+          },
+          MAX_ROUTE_ENTRIES,
+        );
+        this.schedulePersist();
+      }
     }
 
     return this.limitsFor(sessionId, route, baseLimits);
   }
 
-  /** Clear per-session learned bounds (e.g. after full compaction shrinks history). */
+  /** Restore a route's payload byte bound after a retry without images still failed. */
+  restoreRouteBytes(route: MediaRouteKey): void {
+    const routeId = normalizeRouteKey(route);
+    const existing = this.routeBounds.get(routeId);
+    if (!existing || (existing.maxBytes === undefined && !existing.allowDropAllBytes)) return;
+    const { maxBytes: _maxBytes, allowDropAllBytes: _allowDropAllBytes, ...rest } = existing;
+    if (rest.maxImages === undefined) {
+      this.routeBounds.delete(routeId);
+    } else {
+      this.routeBounds.set(routeId, { ...rest, updatedAt: this.now() });
+    }
+    this.schedulePersist();
+  }
+
+  /** Capture the in-memory state so a rejected candidate can be rolled back. */
+  snapshot(): MediaLimitStoreSnapshot {
+    return {
+      routeBounds: new Map(
+        [...this.routeBounds.entries()].map(([key, value]) => [key, { ...value }]),
+      ),
+      sessionBounds: new Map(
+        [...this.sessionBounds.entries()].map(([key, value]) => [key, { ...value }]),
+      ),
+    };
+  }
+
+  /** Roll back to a snapshot taken before a tentative rejection update. */
+  restore(snapshot: MediaLimitStoreSnapshot): void {
+    this.routeBounds.clear();
+    for (const [key, value] of snapshot.routeBounds) this.routeBounds.set(key, { ...value });
+    this.sessionBounds.clear();
+    for (const [key, value] of snapshot.sessionBounds) {
+      this.sessionBounds.set(key, { ...value });
+    }
+    this.schedulePersist();
+  }
+
+  /** Clear per-session fallback bounds. Route bounds are shared and stay. */
   clearSession(sessionId: string): void {
     const prefix = `${sessionId}\0`;
     for (const key of this.sessionBounds.keys()) {
@@ -319,10 +568,11 @@ export class MediaLimitStore {
 
   /** Clear all learned route and session bounds. */
   clearAll(): void {
-    this.routeMaxImages.clear();
+    this.routeBounds.clear();
     this.sessionBounds.clear();
+    this.schedulePersist();
   }
 }
 
-/** Process-wide in-memory learned media limit store shared across chats. */
+/** Process-wide learned media limit store shared across chats. */
 export const defaultMediaLimitStore = new MediaLimitStore();

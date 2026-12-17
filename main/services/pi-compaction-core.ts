@@ -206,14 +206,6 @@ export interface PiCompactionCoordinatorOptions {
   mediaLimits?: MediaLimitStore;
   /** Session/chat identifier scoping learned fallback media bounds. */
   mediaSessionId?: string;
-  /**
-   * Optional projector matching the outbound request transform (defaults to
-   * `trimScreenshots` with the store's current limits).
-   */
-  projectMediaMessages?: (
-    messages: readonly AgentMessage[],
-    limits: ScreenshotTrimLimits,
-  ) => readonly AgentMessage[];
 }
 
 /**
@@ -929,9 +921,6 @@ export class PiCompactionCoordinator {
     messages: readonly AgentMessage[],
     limits: ScreenshotTrimLimits,
   ): readonly AgentMessage[] {
-    if (this.options.projectMediaMessages) {
-      return this.options.projectMediaMessages(messages, limits);
-    }
     if (!this.options.model.input.includes("image")) {
       return [];
     }
@@ -1073,7 +1062,6 @@ export class PiCompactionCoordinator {
       startsBackgroundSummary?: boolean;
     } = {},
   ): Promise<PiCompactionCheckResult> {
-    if (!this.settings.enabled) return { compacted: false, shouldRetry: false };
     if (!options.includeAborted && assistantMessage.stopReason === "aborted") {
       return { compacted: false, shouldRetry: false };
     }
@@ -1089,7 +1077,7 @@ export class PiCompactionCoordinator {
         failureCode: "session-failed",
       };
     }
-    const compactionEntry = latestCompaction(branch);
+    const compactionEntry = this.settings.enabled ? latestCompaction(branch) : undefined;
     if (
       compactionEntry &&
       this.isCurrentModel(assistantMessage) &&
@@ -1134,7 +1122,15 @@ export class PiCompactionCoordinator {
       const retryMessages = withoutRetryableAssistantTail(liveMessages);
       const currentLimits = this.mediaLimits.limitsFor(this.mediaSessionId, this.mediaRoute);
       const before = measureInlineMedia(this.projectMedia(retryMessages, currentLimits));
-      if (before.imageCount > 0 && this.mediaRetries < MAX_MEDIA_RECOVERY_RETRIES) {
+      if (before.imageCount === 0) {
+        // A 413 that still arrives with every image already trimmed out was
+        // caused by the text body (or context), not the images: restore the
+        // route byte bound so later turns keep their images.
+        if (mediaRejection.kind === "payload-too-large") {
+          this.mediaLimits.restoreRouteBytes(this.mediaRoute);
+        }
+      } else if (this.mediaRetries < MAX_MEDIA_RECOVERY_RETRIES) {
+        const snapshot = this.mediaLimits.snapshot();
         const nextLimits = this.mediaLimits.recordRejection(
           this.mediaSessionId,
           this.mediaRoute,
@@ -1144,6 +1140,21 @@ export class PiCompactionCoordinator {
         const after = measureInlineMedia(this.projectMedia(retryMessages, nextLimits));
         if (after.imageCount < before.imageCount || after.totalBytes < before.totalBytes) {
           this.mediaRetries += 1;
+          writeDiagnosticEvent({
+            level: "info",
+            area: "generation",
+            event: "generation-degraded",
+            outcome: "recovered",
+            fields: {
+              accepted: after.imageCount,
+              rejected: before.imageCount - after.imageCount,
+              attempts: this.mediaRetries,
+              message:
+                mediaRejection.kind === "payload-too-large"
+                  ? "Media payload recovery trimmed inline images."
+                  : "Media count recovery trimmed inline images.",
+            },
+          });
           return {
             compacted: false,
             shouldRetry: true,
@@ -1152,8 +1163,12 @@ export class PiCompactionCoordinator {
             retryDelayMs: 0,
           };
         }
+        this.mediaLimits.restore(snapshot);
       }
     }
+    // Compaction-disabled sessions still get staged media recovery above, but
+    // no full compaction, overflow retry, or provider retry below.
+    if (!this.settings.enabled) return { compacted: false, shouldRetry: false };
     // Output below the current cap does not prove context overflow: the cap
     // may have changed since this response, or the provider may enforce less.
     // Let detected overflow or measured context pressure drive compaction.
@@ -1593,8 +1608,9 @@ export class PiCompactionCoordinator {
         });
         return { compacted: false, shouldRetry: false };
       }
-      // Full compaction shrank the session history; clear session-scoped media bounds.
-      this.mediaLimits.clearSession(this.mediaSessionId);
+      // Learned media bounds survive compaction: a retained tail keeps its
+      // inline images, so clearing the bounds would re-learn the same 413 after
+      // every threshold compaction.
       const messages = willRetry
         ? withoutRetryableAssistantTail(context.messages)
         : context.messages;
