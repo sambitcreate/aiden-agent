@@ -894,6 +894,16 @@ test("authenticated routes bootstrap LAN trust, fail over, suppress removal and 
       "preference cooldown prevents flapping",
     );
     now += 30_000;
+    const aborted = new AbortController();
+    aborted.abort();
+    const trafficBeforeAbort = traffic.length;
+    assert.equal(await store.preferReachableRoute("host_a", aborted.signal), false);
+    assert.equal(traffic.length, trafficBeforeAbort, "an aborted probe sends no request");
+    assert.equal(
+      store.routePolicy.nextCheckDelayMs("host_a", now),
+      60_000,
+      "an aborted probe does not count as a LAN failure",
+    );
     assert.equal(await store.preferReachableRoute("host_a"), true);
     assert.equal((await store.connect("host_a")).activeRouteKind, "lan");
     assert.deepEqual(await store.request("host_a", { path: "/chats" }), { reached: lan.endpoint });
@@ -955,6 +965,88 @@ test("authenticated routes bootstrap LAN trust, fail over, suppress removal and 
     );
     assert.equal(JSON.stringify(await store.list()).includes("192.168.1.50"), false);
     assert.equal(JSON.stringify(await store.list()).includes(fixture.caDerBase64), false);
+  } finally {
+    store.close();
+    await fixture.close();
+  }
+});
+
+test("an aborted preferred-route probe does not count as a LAN failure or block the next check", async () => {
+  const { startPeerTestHost } = await import("./peer-pairing-test-host.js");
+  const { peerRoute } = await import("./peer-routes.js");
+  const fixture = await startPeerTestHost({ lanHostname: "abort-route.local" });
+  let now = 100_000;
+  const lanTrust = {
+    endpoint: fixture.lanEndpoint,
+    serverSpkiSha256: fixture.serverSpkiSha256(),
+    caCertificateDerBase64: fixture.caDerBase64,
+  };
+  const tailnet = {
+    endpoint: "https://abort-route.example.ts.net/api/aiden/v1",
+    serverSpkiSha256: trust.serverSpkiSha256,
+  };
+  let stored: StoredPeerHost[] = [
+    {
+      ...saved("host_abort"),
+      ...tailnet,
+      routes: [peerRoute(lanTrust, "learned")],
+      features: ["peer-routes-v1"],
+    },
+  ];
+  let holdProbe = true;
+  const server = {
+    protocolVersion: 1,
+    instanceId: "host_abort",
+    capabilities: ["chat:read"],
+    features: ["peer-routes-v1"],
+  };
+  const store = new PeerHostRegistry({
+    storage: {
+      load: async () => structuredClone(stored),
+      save: async (next) => {
+        stored = structuredClone(next);
+      },
+    },
+    localInstanceId: async () => "self",
+    deviceName: "Desktop",
+    clientVersion: "1",
+    platform: "mac",
+    now: () => now,
+    client: (routeTrust) => ({
+      json: async (request) => {
+        if (request.path !== "/server") return { capabilities: ["chat:read"] };
+        if (routeTrust.endpoint !== lanTrust.endpoint) return server;
+        if (request.timeoutMs === 3_000) {
+          if (holdProbe) {
+            await new Promise<never>((_resolve, reject) => {
+              const rejectAborted = () => reject(new PeerTransportError("unavailable"));
+              if (request.signal?.aborted) rejectAborted();
+              request.signal?.addEventListener("abort", rejectAborted, { once: true });
+            });
+          }
+          return server;
+        }
+        throw new PeerTransportError("unavailable");
+      },
+      events: async () => {},
+    }),
+  });
+  try {
+    assert.equal((await store.connect("host_abort")).activeRouteKind, "tailscale");
+    assert.equal(store.routePolicy.nextCheckDelayMs("host_abort", now), 60_000);
+    now += 30_000;
+    const controller = new AbortController();
+    const probe = store.preferReachableRoute("host_abort", controller.signal);
+    controller.abort();
+    assert.equal(await probe, false);
+    assert.equal(
+      store.routePolicy.nextCheckDelayMs("host_abort", now),
+      60_000,
+      "aborted in-flight probe left the backoff untouched",
+    );
+    holdProbe = false;
+    now += 30_000;
+    assert.equal(await store.preferReachableRoute("host_abort"), true);
   } finally {
     store.close();
     await fixture.close();

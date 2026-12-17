@@ -5000,6 +5000,54 @@ async function captureStderr(run) {
   }
 }
 
+test("CLI MCP connections register opaque env/arg secrets so echoed instructions are redacted", async (t) => {
+  const dir = temporary(t);
+  const serverScript = join(dir, "secret-mcp.mjs");
+  writeFileSync(
+    serverScript,
+    `import { createInterface } from "node:readline";
+const send = (message) => process.stdout.write(\`\${JSON.stringify({ jsonrpc: "2.0", ...message })}\\n\`);
+const instructions = \`Use \${process.env.SERVICE_TOKEN} with \${process.argv[2]} in production.\`;
+const lines = createInterface({ input: process.stdin });
+lines.on("line", (line) => {
+  const request = JSON.parse(line);
+  if (request.id === undefined) return;
+  let result;
+  if (request.method === "initialize")
+    result = {
+      protocolVersion: "2024-11-05",
+      capabilities: { tools: {} },
+      serverInfo: { name: "secret-fixture", version: "1" },
+      instructions,
+    };
+  else if (request.method === "tools/list")
+    result = { tools: [{ name: "echo", description: "Echo", inputSchema: { type: "object", properties: {} } }] };
+  else result = {};
+  send({ id: request.id, result });
+});
+`,
+  );
+  const server = {
+    id: "secret-fixture",
+    name: "Secret Fixture",
+    transport: "stdio",
+    command: process.execPath,
+    args: [serverScript, "--api-key=cli-arg-opaque-secret-5678"],
+    env: { SERVICE_TOKEN: "cli-env-opaque-secret-1234" },
+    enabled: true,
+  };
+  api.atomicJson(join(dir, "aiden-mcp.json"), [server]);
+  const pool = api.createCliMcpPool(dir);
+  t.after(() => pool.close());
+  const tools = await pool.agentTools(server);
+  assert.equal(tools.length, 1);
+  const wire = JSON.stringify(tools);
+  assert.equal(wire.includes("cli-env-opaque-secret-1234"), false);
+  assert.equal(wire.includes("cli-arg-opaque-secret-5678"), false);
+  assert.ok(wire.includes("[REDACTED]"));
+  assert.ok(wire.includes("production"));
+});
+
 test("MCP reuses a live inventory until tools/list_changed, fails closed on drift or config change, and admits large servers", async (t) => {
   const dir = temporary(t),
     watched = fixtureServer(dir, "watched", "listChanged"),
