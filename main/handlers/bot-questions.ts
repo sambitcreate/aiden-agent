@@ -9,7 +9,7 @@
 //   accept (an option it does not have, a question index out of range).
 
 import type { BotQuestions } from "../services/bot-runtime/bot-questions.js";
-import { bindTrustedHandlers, singleArg } from "../trusted-ipc-core.js";
+import { singleArg } from "../trusted-ipc-core.js";
 import type { BotQuestionEndpoints } from "./bot-lazy-groups.js";
 import type { GroupHandlers } from "./define-ipc-group.js";
 import { parseBotQuestionAnswer } from "./bot-params.js";
@@ -18,10 +18,6 @@ export const BOT_ANSWER_QUESTION_CHANNEL = "bots:answerQuestion";
 
 export interface BotQuestionHandlerPorts {
   questions: Pick<BotQuestions, "answer">;
-}
-
-export interface BotQuestionHandlerDependencies extends BotQuestionHandlerPorts {
-  handle(channel: string, handler: (event: unknown, ...args: unknown[]) => unknown): void;
 }
 
 export function createBotQuestionHandlers<Event = unknown>(
@@ -37,8 +33,4 @@ export function createBotQuestionHandlers<Event = unknown>(
       },
     },
   };
-}
-
-export function registerBotQuestionHandlers(dependencies: BotQuestionHandlerDependencies): void {
-  bindTrustedHandlers(dependencies.handle, createBotQuestionHandlers(dependencies));
 }

@@ -36,9 +36,11 @@ import {
 import { rendererDocumentOwner } from "./services/renderer-document-owner.js";
 import { createIpcCaptureScope } from "./handlers/lazy-ipc-core.js";
 import {
+  assertTrustedIpcSender,
   createTrustedIpcRegistrar,
   type TrustedIpcRegistrar,
   type TrustedIpcSenderGuards,
+  type TrustedIpcSenderPolicy,
 } from "./trusted-ipc-core.js";
 
 type LogValue = unknown;
@@ -183,6 +185,43 @@ export function configureTrustedIpcGuards(
   activeTrustedIpcGuards = guards;
 }
 
+function resolveTrustedIpcGuards(
+  overrides?: Partial<TrustedIpcSenderGuards<IpcMainInvokeEvent>>,
+): TrustedIpcSenderGuards<IpcMainInvokeEvent> {
+  return {
+    assertMainWindow: (event) =>
+      (overrides?.assertMainWindow ?? activeTrustedIpcGuards.assertMainWindow)(event),
+    bubbleOverlay: {
+      isOverlayEvent: (event) =>
+        (overrides?.bubbleOverlay ?? activeTrustedIpcGuards.bubbleOverlay)?.isOverlayEvent(event) ??
+        false,
+      isTrustedOverlayEvent: (event) =>
+        (overrides?.bubbleOverlay ?? activeTrustedIpcGuards.bubbleOverlay)?.isTrustedOverlayEvent(
+          event,
+        ) ?? false,
+      bubbledBotIds: (event) =>
+        (overrides?.bubbleOverlay ?? activeTrustedIpcGuards.bubbleOverlay)?.bubbledBotIds(event) ??
+        new Set(),
+      approvalBotId: (waitId) =>
+        (overrides?.bubbleOverlay ?? activeTrustedIpcGuards.bubbleOverlay)?.approvalBotId(waitId) ??
+        null,
+    },
+  };
+}
+
+/**
+ * Validates `event` against the active trusted IPC guards for `channel` and
+ * `policy` before a lazy IPC group loads its handler module or starts services.
+ */
+export function assertTrustedIpcEvent(
+  channel: string,
+  policy: TrustedIpcSenderPolicy,
+  event: IpcMainInvokeEvent,
+  rawArgs: readonly unknown[],
+): void {
+  assertTrustedIpcSender(channel, policy, resolveTrustedIpcGuards(), event, rawArgs);
+}
+
 /**
  * Returns a centralized trusted IPC registrar wired through `ipcMain.handle`
  * (preserving `captureIpcHandlers` semantics) that enforces sender policy
@@ -193,28 +232,7 @@ export function createTrustedIpc(
 ): TrustedIpcRegistrar<IpcMainInvokeEvent> {
   return createTrustedIpcRegistrar<IpcMainInvokeEvent>(
     (channel, listener) => ipcMain.handle(channel, listener),
-    {
-      assertMainWindow: (event) =>
-        (overrides?.assertMainWindow ?? activeTrustedIpcGuards.assertMainWindow)(event),
-      bubbleOverlay: {
-        isOverlayEvent: (event) =>
-          (overrides?.bubbleOverlay ?? activeTrustedIpcGuards.bubbleOverlay)?.isOverlayEvent(
-            event,
-          ) ?? false,
-        isTrustedOverlayEvent: (event) =>
-          (overrides?.bubbleOverlay ?? activeTrustedIpcGuards.bubbleOverlay)?.isTrustedOverlayEvent(
-            event,
-          ) ?? false,
-        bubbledBotIds: (event) =>
-          (overrides?.bubbleOverlay ?? activeTrustedIpcGuards.bubbleOverlay)?.bubbledBotIds(
-            event,
-          ) ?? new Set(),
-        approvalBotId: (waitId) =>
-          (overrides?.bubbleOverlay ?? activeTrustedIpcGuards.bubbleOverlay)?.approvalBotId(
-            waitId,
-          ) ?? null,
-      },
-    },
+    resolveTrustedIpcGuards(overrides),
   );
 }
 

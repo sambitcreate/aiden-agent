@@ -1,6 +1,6 @@
 import { parseBotRoutineModelId } from "../../renderer/shared/bot-routine-models.js";
 import type { RendererDocumentOwner } from "../services/renderer-document-owner.js";
-import { bindTrustedHandlers, singleArg } from "../trusted-ipc-core.js";
+import { singleArg } from "../trusted-ipc-core.js";
 import type { BotPendingChangesEndpoints } from "./bot-lazy-groups.js";
 import type { GroupHandlers } from "./define-ipc-group.js";
 
@@ -43,17 +43,4 @@ export function createBotPendingChangeCleanupHandlers<Event>(
       },
     },
   };
-}
-
-/** Raw identities plus authenticated authority distinguish deletion from a filtered/corrupt list. */
-export function registerBotPendingChangeCleanup<Event>(
-  ports: BotPendingChangeCleanupPorts<Event> & {
-    handle(channel: string, handler: (event: Event, input: unknown) => Promise<string[]>): void;
-  },
-) {
-  bindTrustedHandlers(
-    (channel, listener) =>
-      ports.handle(channel, (event, input) => listener(event, input) as Promise<string[]>),
-    createBotPendingChangeCleanupHandlers(ports),
-  );
 }

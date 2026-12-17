@@ -5,7 +5,7 @@
 //   drives it through the ordinary `browser:*` channels; asking for its state
 //   from a window moves the Bot's browser into that window.
 
-import { bindTrustedHandlers, singleArg } from "../trusted-ipc-core.js";
+import { singleArg } from "../trusted-ipc-core.js";
 import type { BotBrowserEndpoints } from "./bot-lazy-groups.js";
 import type { GroupHandlers } from "./define-ipc-group.js";
 
@@ -16,10 +16,6 @@ const MAX_BOT_ID_CHARS = 160;
 export interface BotBrowserHandlerPorts {
   /** The Bot's browser workspace, admitted to the browser service; `null` when the Bot is gone. */
   workspace(botId: string): Promise<string | null>;
-}
-
-export interface BotBrowserHandlerDependencies extends BotBrowserHandlerPorts {
-  handle(channel: string, handler: (event: unknown, ...args: unknown[]) => unknown): void;
 }
 
 function botIdOf(value: unknown): string {
@@ -46,8 +42,4 @@ export function createBotBrowserHandlers<Event = unknown>(
       },
     },
   };
-}
-
-export function registerBotBrowserHandlers(dependencies: BotBrowserHandlerDependencies): void {
-  bindTrustedHandlers(dependencies.handle, createBotBrowserHandlers(dependencies));
 }

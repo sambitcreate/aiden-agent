@@ -37,7 +37,7 @@ import type {
   BotComputerSessions,
 } from "../services/bot-computers/types.js";
 import type { BotComputerViewer } from "../services/bot-computers/viewer-main.js";
-import { bindTrustedHandlers, singleArg, tupleArgs } from "../trusted-ipc-core.js";
+import { singleArg, tupleArgs } from "../trusted-ipc-core.js";
 import type { BotComputerEndpoints } from "./bot-lazy-groups.js";
 import { parseBotId } from "./bot-params.js";
 import type { GroupHandlers } from "./define-ipc-group.js";
@@ -75,10 +75,6 @@ export interface BotComputerHandlerPorts {
   log?(message: string, error?: unknown): void;
   /** Progress can fire many times a second; changes inside this window send one status. */
   coalesceMs?: number;
-}
-
-export interface BotComputerHandlerDependencies extends BotComputerHandlerPorts {
-  handle(channel: string, handler: (event: unknown, ...args: unknown[]) => unknown): void;
 }
 
 export function createBotComputerHandlers(
@@ -243,8 +239,4 @@ export function createBotComputerHandlers(
         deps.sessions.lastPointer(botId) ?? null,
     },
   };
-}
-
-export function registerBotComputerHandlers(deps: BotComputerHandlerDependencies): void {
-  bindTrustedHandlers(deps.handle, createBotComputerHandlers(deps));
 }

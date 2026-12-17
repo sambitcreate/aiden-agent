@@ -12,7 +12,7 @@ import type {
   BotSessionService,
   BotSessionState,
 } from "../services/bot-runtime/bot-session-service.js";
-import { bindTrustedHandlers, singleArg } from "../trusted-ipc-core.js";
+import { singleArg } from "../trusted-ipc-core.js";
 import type { BotPauseEndpoints } from "./bot-lazy-groups.js";
 import type { GroupHandlers } from "./define-ipc-group.js";
 import { parseBotId } from "./bot-params.js";
@@ -27,10 +27,6 @@ export interface BotPauseHandlerPorts {
    * store answers `null`), so a stray id never leaves a pause behind.
    */
   getBot(botId: string): Promise<object | null | undefined>;
-}
-
-export interface BotPauseHandlerDependencies extends BotPauseHandlerPorts {
-  handle(channel: string, handler: (event: unknown, ...args: unknown[]) => unknown): void;
 }
 
 export function createBotPauseHandlers<Event = unknown>(
@@ -51,8 +47,4 @@ export function createBotPauseHandlers<Event = unknown>(
         (await dependencies.runtime()).unpause(botId),
     },
   };
-}
-
-export function registerBotPauseHandlers(dependencies: BotPauseHandlerDependencies): void {
-  bindTrustedHandlers(dependencies.handle, createBotPauseHandlers(dependencies));
 }

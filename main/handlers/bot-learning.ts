@@ -8,7 +8,7 @@
 
 import { parseBotId } from "./bot-params.js";
 import type { BotLearningOverview } from "../../renderer/shared/bot-learning-overview.js";
-import { bindTrustedHandlers, singleArg } from "../trusted-ipc-core.js";
+import { singleArg } from "../trusted-ipc-core.js";
 import type { BotLearningEndpoints } from "./bot-lazy-groups.js";
 import type { GroupHandlers } from "./define-ipc-group.js";
 
@@ -38,10 +38,6 @@ export interface BotLearningHandlerPorts {
     decision: "keep" | "dismiss",
   ): Promise<"active" | "dismissed">;
   removeLesson(botId: string, lessonId: string): Promise<void>;
-}
-
-export interface BotLearningHandlerDependencies<Event = unknown> extends BotLearningHandlerPorts {
-  handle(channel: string, handler: (event: Event, ...args: unknown[]) => unknown): void;
 }
 
 export function createBotLearningHandlers<Event = unknown>(
@@ -106,10 +102,4 @@ export function createBotLearningHandlers<Event = unknown>(
       },
     },
   };
-}
-
-export function registerBotLearningHandlers<Event = unknown>(
-  deps: BotLearningHandlerDependencies<Event>,
-): void {
-  bindTrustedHandlers(deps.handle, createBotLearningHandlers(deps));
 }

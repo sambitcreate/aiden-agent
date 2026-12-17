@@ -19,7 +19,7 @@ import {
   type BotRoutineTrigger,
 } from "../../renderer/shared/bot-routine-trigger.js";
 import { parseBotId } from "./bot-params.js";
-import { bindTrustedHandlers, singleArg } from "../trusted-ipc-core.js";
+import { singleArg } from "../trusted-ipc-core.js";
 import type { BotEventRoutineEndpoints } from "./bot-lazy-groups.js";
 import type { GroupHandlers } from "./define-ipc-group.js";
 
@@ -67,12 +67,6 @@ export interface BotEventRoutineHandlerPorts {
   /** The link a person can call, from the Remote listener's address; null when Aiden Remote is off. */
   linkFor(token: string): Promise<string | null>;
   changed(botId: string): void;
-}
-
-export interface BotEventRoutineHandlerDependencies<
-  Event = unknown,
-> extends BotEventRoutineHandlerPorts {
-  handle(channel: string, handler: (event: Event, ...args: unknown[]) => unknown): void;
 }
 
 function decodeEventRoutineList(input: unknown): { botId: string } {
@@ -213,10 +207,4 @@ export function createBotEventRoutineHandlers<Event = unknown>(
       },
     },
   };
-}
-
-export function registerBotEventRoutineHandlers<Event = unknown>(
-  dependencies: BotEventRoutineHandlerDependencies<Event>,
-): void {
-  bindTrustedHandlers(dependencies.handle, createBotEventRoutineHandlers(dependencies));
 }

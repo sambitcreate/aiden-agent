@@ -8,7 +8,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, mock, test } from "node:test";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { registerBotFileHandlers } from "../../../main/handlers/bot-files";
+import { createBotFileHandlers } from "../../../main/handlers/bot-files";
+import { BOT_IPC_GROUP } from "../../../main/handlers/bot-lazy-groups";
+import { bindTrustedIpcHandlersForTest } from "../../../main/handlers/test-support/trusted-ipc";
 import {
   listWorkspaceFiles,
   readWorkspaceFile,
@@ -2118,18 +2120,21 @@ test("Library previews real binary PNGs via readImage and opens binary videos, a
 
   const revealed: string[] = [];
   const fileHandlers: Record<string, (...args: unknown[]) => unknown> = {};
-  registerBotFileHandlers({
-    handle: (channel, handler) => {
+  bindTrustedIpcHandlersForTest(
+    BOT_IPC_GROUP,
+    (channel, handler) => {
       fileHandlers[channel] = (...args: unknown[]) => handler({}, ...args);
     },
-    homePath: async () => root,
-    list: listWorkspaceFiles,
-    read: readWorkspaceFile,
-    readImage: readWorkspaceImage,
-    reveal: async (botRoot, relative, signal) => {
-      revealed.push(await resolveWorkspaceFileForReveal(botRoot, relative, signal));
-    },
-  });
+    createBotFileHandlers({
+      homePath: async () => root,
+      list: listWorkspaceFiles,
+      read: readWorkspaceFile,
+      readImage: readWorkspaceImage,
+      reveal: async (botRoot, relative, signal) => {
+        revealed.push(await resolveWorkspaceFileForReveal(botRoot, relative, signal));
+      },
+    }),
+  );
 
   const originalCreateObjectURL = URL.createObjectURL;
   const originalRevokeObjectURL = URL.revokeObjectURL;

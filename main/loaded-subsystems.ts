@@ -179,6 +179,9 @@ export interface LoadedSubsystemMap {
     destroyBotBubbleOverlays: typeof destroyBotBubbleOverlays;
     releaseBotBubbleOverlays: typeof releaseBotBubbleOverlays;
   };
+  botApprovals: {
+    approvalBotId: (waitId: string) => string | null;
+  };
   scheduleService: typeof scheduleService;
   scheduledTaskTriggers: {
     stopScheduledTaskTriggers: typeof stopScheduledTaskTriggers;

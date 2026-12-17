@@ -11,7 +11,7 @@ import {
 import { BOT_TEMPLATE_STALE_MESSAGE, getBotPreset } from "../../renderer/shared/bot-presets.js";
 import type { BotApplicationService } from "../services/bot-application-service.js";
 import type { BotStarter } from "../services/bot-runtime/bot-starter.js";
-import { bindTrustedHandlers, singleArg } from "../trusted-ipc-core.js";
+import { singleArg } from "../trusted-ipc-core.js";
 import type { BotAccessEndpoints } from "./bot-lazy-groups.js";
 import type { GroupHandlers } from "./define-ipc-group.js";
 import { botAccessUpdateRendererError, botCreateRendererError } from "./bot-renderer-errors.js";
@@ -43,10 +43,6 @@ export interface BotAccessHandlerPorts<Event> {
   documentOwner(event: Event): { isDestroyed(): boolean };
   starter(): Pick<BotStarter, "startFromPreset" | "introduce">;
   warn(message: string, error: unknown): void;
-}
-
-export interface BotAccessHandlerDependencies<Event> extends BotAccessHandlerPorts<Event> {
-  handle(channel: string, handler: (event: Event, ...args: unknown[]) => unknown): void;
 }
 
 export function createBotAccessHandlers<Event>(
@@ -216,8 +212,4 @@ export function createBotAccessHandlers<Event>(
       },
     },
   };
-}
-
-export function registerBotAccessHandlers<Event>(deps: BotAccessHandlerDependencies<Event>): void {
-  bindTrustedHandlers(deps.handle, createBotAccessHandlers(deps));
 }

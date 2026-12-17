@@ -9,7 +9,7 @@ import {
 } from "../../renderer/shared/bot-open-work.js";
 import { parseBotId } from "./bot-params.js";
 import type { RendererDocumentOwner } from "../services/renderer-document-owner.js";
-import { bindTrustedHandlers, singleArg } from "../trusted-ipc-core.js";
+import { singleArg } from "../trusted-ipc-core.js";
 import type { BotOpenWorkEndpoints, BotOpenWorkMutateDecodedInput } from "./bot-lazy-groups.js";
 import type { GroupHandlers } from "./define-ipc-group.js";
 
@@ -120,12 +120,4 @@ export function createBotOpenWorkHandlers<Event>(
       },
     },
   };
-}
-
-export function registerBotOpenWorkHandlers<Event>(
-  ports: BotOpenWorkHandlerPorts<Event> & {
-    handle(channel: string, action: (event: Event, value: unknown) => Promise<unknown>): void;
-  },
-): void {
-  bindTrustedHandlers(ports.handle, createBotOpenWorkHandlers(ports));
 }

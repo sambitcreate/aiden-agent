@@ -7,7 +7,7 @@
 //   same as the pre-fire check; it never starts a Bot computer.
 
 import { BOT_HEALTH_CHANNELS, type BotHealthReport } from "../../renderer/shared/bot-health.js";
-import { bindTrustedHandlers, singleArg } from "../trusted-ipc-core.js";
+import { singleArg } from "../trusted-ipc-core.js";
 import type { BotHealthEndpoints } from "./bot-lazy-groups.js";
 import type { GroupHandlers } from "./define-ipc-group.js";
 import { parseBotId } from "./bot-params.js";
@@ -26,10 +26,6 @@ export interface BotHealthHandlerPorts {
   check(botId: string): Promise<BotHealthReport>;
 }
 
-export interface BotHealthHandlerDependencies<Event = unknown> extends BotHealthHandlerPorts {
-  handle(channel: string, handler: (event: Event, ...args: unknown[]) => unknown): void;
-}
-
 export function createBotHealthHandlers<Event = unknown>(
   dependencies: BotHealthHandlerPorts,
 ): GroupHandlers<BotHealthEndpoints, Event> {
@@ -44,10 +40,4 @@ export function createBotHealthHandlers<Event = unknown>(
       handle: async (_event, { botId }): Promise<BotHealthReport> => dependencies.check(botId),
     },
   };
-}
-
-export function registerBotHealthHandlers<Event = unknown>(
-  dependencies: BotHealthHandlerDependencies<Event>,
-): void {
-  bindTrustedHandlers(dependencies.handle, createBotHealthHandlers(dependencies));
 }

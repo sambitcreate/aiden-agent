@@ -17,7 +17,7 @@ import {
   type BotIssueAction,
 } from "../../renderer/shared/bot-issues.js";
 import type { BotIssueActResult, BotIssueService } from "../services/bot-issues/service.js";
-import { bindTrustedHandlers, singleArg } from "../trusted-ipc-core.js";
+import { singleArg } from "../trusted-ipc-core.js";
 import type { BotIssueEndpoints } from "./bot-lazy-groups.js";
 import type { GroupHandlers } from "./define-ipc-group.js";
 import { parseBotId } from "./bot-params.js";
@@ -66,10 +66,6 @@ export interface BotIssueHandlerPorts {
   issues: Pick<BotIssueService, "act" | "list">;
 }
 
-export interface BotIssueHandlerDependencies<Event = unknown> extends BotIssueHandlerPorts {
-  handle(channel: string, handler: (event: Event, ...args: unknown[]) => unknown): void;
-}
-
 export function createBotIssueHandlers<Event = unknown>(
   ports: BotIssueHandlerPorts,
 ): GroupHandlers<BotIssueEndpoints, Event> {
@@ -94,10 +90,4 @@ export function createBotIssueHandlers<Event = unknown>(
       },
     },
   };
-}
-
-export function registerBotIssueHandlers<Event = unknown>(
-  dependencies: BotIssueHandlerDependencies<Event>,
-): void {
-  bindTrustedHandlers(dependencies.handle, createBotIssueHandlers(dependencies));
 }

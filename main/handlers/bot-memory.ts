@@ -13,7 +13,7 @@ import {
   type BotMemoryView,
 } from "../../renderer/shared/bot-memory.js";
 import type { BotMemoryService } from "../services/bot-memory/service.js";
-import { bindTrustedHandlers, singleArg } from "../trusted-ipc-core.js";
+import { singleArg } from "../trusted-ipc-core.js";
 import type { BotMemoryEndpoints } from "./bot-lazy-groups.js";
 import type { GroupHandlers } from "./define-ipc-group.js";
 import { parseBotId, parseBotMemoryEdit } from "./bot-params.js";
@@ -22,10 +22,6 @@ export interface BotMemoryHandlerPorts {
   memory: Pick<BotMemoryService, "view" | "edit">;
   /** Whether the Bot exists; memory of an unknown Bot is refused. */
   botExists(botId: string): Promise<boolean>;
-}
-
-export interface BotMemoryHandlerDependencies extends BotMemoryHandlerPorts {
-  handle(channel: string, handler: (event: unknown, ...args: unknown[]) => unknown): void;
 }
 
 /**
@@ -67,8 +63,4 @@ export function createBotMemoryHandlers<Event = unknown>(
       },
     },
   };
-}
-
-export function registerBotMemoryHandlers(dependencies: BotMemoryHandlerDependencies): void {
-  bindTrustedHandlers(dependencies.handle, createBotMemoryHandlers(dependencies));
 }

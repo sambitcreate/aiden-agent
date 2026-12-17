@@ -13,7 +13,7 @@ import {
   type BotRulesView,
 } from "../../renderer/shared/bot-rules.js";
 import type { BotRuleStore } from "../services/bot-rules/store.js";
-import { bindTrustedHandlers, singleArg } from "../trusted-ipc-core.js";
+import { singleArg } from "../trusted-ipc-core.js";
 import type { BotRuleEndpoints } from "./bot-lazy-groups.js";
 import { requireBot } from "./bot-memory.js";
 import { parseBotId, parseBotRulesUpdate } from "./bot-params.js";
@@ -23,10 +23,6 @@ export interface BotRuleHandlerPorts {
   rules: Pick<BotRuleStore, "get" | "update">;
   /** Whether the Bot exists; rules of an unknown Bot are refused. */
   botExists(botId: string): Promise<boolean>;
-}
-
-export interface BotRuleHandlerDependencies extends BotRuleHandlerPorts {
-  handle(channel: string, handler: (event: unknown, ...args: unknown[]) => unknown): void;
 }
 
 export function createBotRuleHandlers<Event = unknown>(
@@ -49,8 +45,4 @@ export function createBotRuleHandlers<Event = unknown>(
       },
     },
   };
-}
-
-export function registerBotRuleHandlers(dependencies: BotRuleHandlerDependencies): void {
-  bindTrustedHandlers(dependencies.handle, createBotRuleHandlers(dependencies));
 }

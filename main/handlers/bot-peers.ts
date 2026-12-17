@@ -20,7 +20,7 @@ import {
   type BotPeerEvidence,
 } from "../../renderer/shared/bot-peers.js";
 import type { RendererDocumentOwner } from "../services/renderer-document-owner.js";
-import { bindTrustedHandlers, singleArg } from "../trusted-ipc-core.js";
+import { singleArg } from "../trusted-ipc-core.js";
 import type { BotPeerEndpoints } from "./bot-lazy-groups.js";
 import type { GroupHandlers } from "./define-ipc-group.js";
 
@@ -216,13 +216,4 @@ export function createBotPeerHandlers<Event>(
         }),
     },
   };
-}
-
-/** A renderer supplies an owner command, never delegation provenance. */
-export function registerBotPeerHandlers<Event>(
-  ports: BotPeerHandlerPorts<Event> & {
-    handle(channel: string, handler: (event: Event, input: unknown) => Promise<unknown>): void;
-  },
-): void {
-  bindTrustedHandlers(ports.handle, createBotPeerHandlers(ports));
 }

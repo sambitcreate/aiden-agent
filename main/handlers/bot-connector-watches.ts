@@ -9,7 +9,7 @@ import {
   type BotConnectorWatchService,
 } from "../services/bot-routine-events/connector-service.js";
 import type { RendererDocumentOwner } from "../services/renderer-document-owner.js";
-import { bindTrustedHandlers, singleArg } from "../trusted-ipc-core.js";
+import { singleArg } from "../trusted-ipc-core.js";
 import type {
   BotConnectorWatchDecodedInput,
   BotConnectorWatchEndpoints,
@@ -123,12 +123,4 @@ export function createBotConnectorWatchHandlers<Event>(
     [CHANNELS.testCheck]: makeHandler("testCheck"),
     [CHANNELS.runNow]: makeHandler("runNow"),
   };
-}
-
-export function registerBotConnectorWatchHandlers<Event>(
-  ports: BotConnectorWatchHandlerPorts<Event> & {
-    handle(channel: string, handler: (event: Event, input: unknown) => Promise<unknown>): void;
-  },
-): void {
-  bindTrustedHandlers(ports.handle, createBotConnectorWatchHandlers(ports));
 }

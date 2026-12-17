@@ -13,7 +13,7 @@ import type {
   WorkspaceFileIndex,
   WorkspaceImageDocument,
 } from "../services/workspace-files.js";
-import { bindTrustedHandlers, singleArg, tupleArgs } from "../trusted-ipc-core.js";
+import { singleArg, tupleArgs } from "../trusted-ipc-core.js";
 import type { BotFileEndpoints } from "./bot-lazy-groups.js";
 import type { GroupHandlers } from "./define-ipc-group.js";
 
@@ -32,10 +32,6 @@ export interface BotFileHandlerPorts {
   read(root: string, path: string, signal: AbortSignal): Promise<WorkspaceFileDocument>;
   readImage(root: string, path: string, signal: AbortSignal): Promise<WorkspaceImageDocument>;
   reveal(root: string, path: string, signal: AbortSignal): Promise<void>;
-}
-
-export interface BotFileHandlerDependencies extends BotFileHandlerPorts {
-  handle(channel: string, handler: (event: unknown, ...args: unknown[]) => unknown): void;
 }
 
 function botIdOf(value: unknown): string {
@@ -95,8 +91,4 @@ export function createBotFileHandlers<Event = unknown>(
       },
     },
   };
-}
-
-export function registerBotFileHandlers(dependencies: BotFileHandlerDependencies): void {
-  bindTrustedHandlers(dependencies.handle, createBotFileHandlers(dependencies));
 }

@@ -1,7 +1,11 @@
-// Bot bubbles IPC. Who may call what:
-// - state, close, open, move, bringBack, forgetRecent: the main window or a bubble overlay;
-// - bubble: the main window only (a Bot is bubbled from its chat there);
-// - setInteractive, setDragging, overlayInfo, transitionShown: a current bubble overlay only.
+// Bot bubbles IPC. Who may call what (enforced by `BOT_BUBBLE_IPC_GROUP` and
+// the centralized trusted IPC registrar):
+// - state, close, open, move, bringBack: the main window or a trusted bubble
+//   overlay (head-scoped to that display's heads; `open({ botId: null })`
+//   tucks the mini chat away);
+// - bubble, forgetRecent: the main window only;
+// - setInteractive, setDragging, overlayInfo, transitionShown: a current
+//   trusted bubble overlay only.
 // Every Bot id goes through `parseBotId`; any other shape is refused.
 
 import {
@@ -51,12 +55,6 @@ export interface BotBubbleHandlerPorts<Event> {
   service: Pick<BotBubbleService, "state" | "bubble" | "close" | "open" | "move" | "forgetRecent">;
   windows: BotBubbleWindowPort<Event>;
   parseBotId(value: unknown): string;
-}
-
-export interface BotBubbleHandlerDependencies<Event> extends BotBubbleHandlerPorts<Event> {
-  handle(channel: string, handler: (event: Event, ...args: unknown[]) => unknown): void;
-  isMainWindow(event: Event): boolean;
-  isBubbleOverlayEvent(event: Event): boolean;
 }
 
 const INVALID = "Invalid Bot bubble request.";
@@ -201,41 +199,4 @@ export function createBotBubbleHandlers<Event>(
       handle: (event) => windows.overlayInfo(event),
     },
   };
-}
-
-export function registerBotBubbleHandlers<Event>(deps: BotBubbleHandlerDependencies<Event>): void {
-  const handlers = createBotBubbleHandlers(deps);
-  const untrusted = () => new Error("Untrusted Bot bubble sender.");
-  const fromAidenWindow = (event: Event) => {
-    if (!deps.isMainWindow(event) && !deps.isBubbleOverlayEvent(event)) throw untrusted();
-  };
-  const fromMainWindow = (event: Event) => {
-    if (!deps.isMainWindow(event)) throw untrusted();
-  };
-  const fromOverlay = (event: Event) => {
-    if (!deps.isBubbleOverlayEvent(event)) throw untrusted();
-  };
-  const guardByChannel: Record<keyof BotBubbleEndpoints, (event: Event) => void> = {
-    [BOT_BUBBLE_CHANNELS.state]: fromAidenWindow,
-    [BOT_BUBBLE_CHANNELS.bubble]: fromMainWindow,
-    [BOT_BUBBLE_CHANNELS.close]: fromAidenWindow,
-    [BOT_BUBBLE_CHANNELS.open]: fromAidenWindow,
-    [BOT_BUBBLE_CHANNELS.move]: fromAidenWindow,
-    [BOT_BUBBLE_CHANNELS.bringBack]: fromAidenWindow,
-    [BOT_BUBBLE_CHANNELS.forgetRecent]: fromAidenWindow,
-    [BOT_BUBBLE_CHANNELS.setInteractive]: fromOverlay,
-    [BOT_BUBBLE_CHANNELS.setDragging]: fromOverlay,
-    [BOT_BUBBLE_CHANNELS.transitionShown]: fromOverlay,
-    [BOT_BUBBLE_CHANNELS.overlayInfo]: fromOverlay,
-  };
-
-  for (const channel of Object.keys(handlers) as Array<keyof BotBubbleEndpoints>) {
-    const spec = handlers[channel];
-    const checkSender = guardByChannel[channel];
-    deps.handle(channel, (event, ...rawArgs) => {
-      checkSender(event);
-      const decodedArgs = spec.decode ? spec.decode(...rawArgs) : [];
-      return (spec.handle as (event: Event, ...args: unknown[]) => unknown)(event, ...decodedArgs);
-    });
-  }
 }

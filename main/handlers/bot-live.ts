@@ -14,7 +14,7 @@ import type {
   BotLiveSummary,
 } from "../../renderer/shared/bot-live.js";
 import type { BotLiveProjection } from "../services/bot-runtime/live-projection.js";
-import { bindTrustedHandlers, singleArg } from "../trusted-ipc-core.js";
+import { singleArg } from "../trusted-ipc-core.js";
 import type { BotLiveEndpoints } from "./bot-lazy-groups.js";
 import type { GroupHandlers } from "./define-ipc-group.js";
 
@@ -80,10 +80,6 @@ export interface BotLiveHandlerPorts<Event> {
   owner(event: Event): BotLiveOwner;
   projection(): BotLiveProjection;
   parseBotId(value: unknown): string;
-}
-
-export interface BotLiveHandlerDependencies<Event> extends BotLiveHandlerPorts<Event> {
-  handle(channel: string, handler: (event: Event, ...args: unknown[]) => unknown): void;
 }
 
 const INACTIVE = "The application document changed.";
@@ -224,12 +220,4 @@ export function createBotLiveHandlers<Event>(
       return false;
     },
   };
-}
-
-export function registerBotLiveHandlers<Event>(
-  dependencies: BotLiveHandlerDependencies<Event>,
-): BotLiveHandlers {
-  const live = createBotLiveHandlers(dependencies);
-  bindTrustedHandlers(dependencies.handle, live.handlers);
-  return { shownInFront: live.shownInFront };
 }

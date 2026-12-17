@@ -791,7 +791,7 @@ export function registerHandlers(
       bubbledBotIds: (event) =>
         peekLoadedSubsystem("botBubblesWindow")?.botBubbleOverlayAccess().bubbledBotIds(event) ??
         new Set(),
-      approvalBotId: () => null,
+      approvalBotId: (waitId) => peekLoadedSubsystem("botApprovals")?.approvalBotId(waitId) ?? null,
     },
   });
 

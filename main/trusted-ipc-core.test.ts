@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
 import test from "node:test";
 import {
+  assertTrustedIpcSender,
   createTrustedIpcRegistrar,
   rejectExtraArgs,
   singleArg,
@@ -15,6 +17,7 @@ import {
   createLazyIpcGroup,
   type IpcInvokeHandler,
 } from "./handlers/lazy-ipc-core.js";
+import { rendererDocumentOwner } from "./services/renderer-document-owner.js";
 
 interface FakeEvent {
   readonly kind:
@@ -184,20 +187,78 @@ test("main-or-bubble-overlay enforces active main window for non-overlays and he
     { id: "bot-3" },
   ]);
 
-  // bots:live:unsubscribe remains allowed for an overlay whose head just closed.
+  // bots:live:unsubscribe remains allowed for a trusted overlay whose head just closed,
+  // while an untrusted overlay document (subframe or navigated page) is rejected.
   assert.deepEqual(await invoke("bots:live:unsubscribe", { kind: "overlay", heads: [] }, "bot-1"), {
     unsubscribed: "bot-1",
   });
+  await assert.rejects(
+    () => invoke("bots:live:unsubscribe", { kind: "overlay-untrusted", heads: ["bot-1"] }, "bot-1"),
+    /Invalid Bot bubble sender/u,
+  );
 
-  // Approval channel scopes via approvalBotId.
+  // Approval channel scopes via approvalBotId and fails closed when approvalBotId returns null.
   await assert.rejects(
     () => invoke("bots:approve", { kind: "overlay", heads: ["bot-2"] }, { waitId: "wait-1" }),
     /bubble/iu,
+  );
+  await assert.rejects(
+    () =>
+      invoke("bots:approve", { kind: "overlay", heads: ["bot-1"] }, { waitId: "unknown-wait-id" }),
+    /only on its own Bots/u,
   );
   assert.deepEqual(
     await invoke("bots:approve", { kind: "overlay", heads: ["bot-1"] }, { waitId: "wait-1" }),
     { approved: "wait-1" },
   );
+});
+
+test("overlay channels missing from BOT_BUBBLE_OVERLAY_BOT_ARGUMENT and unscoped allowlist fail closed", async () => {
+  const { registrar, invoke } = makeHarness();
+  let decodeCalls = 0;
+  let handleCalls = 0;
+
+  registrar.handle("bots:unmappedShared", {
+    policy: "main-or-bubble-overlay",
+    decode: singleArg((raw) => {
+      decodeCalls += 1;
+      return String(raw);
+    }),
+    handle: (_event, value) => {
+      handleCalls += 1;
+      return { value };
+    },
+  });
+
+  registrar.handle("bots:unmappedOverlayOnly", {
+    policy: "overlay-only",
+    decode: singleArg((raw) => {
+      decodeCalls += 1;
+      return String(raw);
+    }),
+    handle: (_event, value) => {
+      handleCalls += 1;
+      return { value };
+    },
+  });
+
+  await assert.rejects(
+    () => invoke("bots:unmappedShared", { kind: "overlay", heads: ["bot-1"] }, "bot-1"),
+    /can't do that/u,
+  );
+  await assert.rejects(
+    () => invoke("bots:unmappedOverlayOnly", { kind: "overlay", heads: ["bot-1"] }, "bot-1"),
+    /can't do that/u,
+  );
+  assert.equal(decodeCalls, 0);
+  assert.equal(handleCalls, 0);
+
+  // Main window still succeeds on main-or-bubble-overlay.
+  assert.deepEqual(await invoke("bots:unmappedShared", { kind: "main" }, "bot-1"), {
+    value: "bot-1",
+  });
+  assert.equal(decodeCalls, 1);
+  assert.equal(handleCalls, 1);
 });
 
 test("overlay-only policy allows trusted bubble overlays and rejects main window and untrusted frames before decode", async () => {
@@ -296,6 +357,17 @@ test("createLazyIpcGroup accepts typed DefinedIpcGroup descriptors and defers lo
   const scope = createIpcCaptureScope<IpcInvokeHandler<FakeEvent>>();
   const registered = new Map<string, IpcInvokeHandler<FakeEvent>>();
   let loadCount = 0;
+  const guards: TrustedIpcSenderGuards<FakeEvent> = {
+    assertMainWindow: (event) => {
+      if (event.kind !== "main") throw new Error("main only");
+    },
+    bubbleOverlay: {
+      isOverlayEvent: (event) => event.kind === "overlay" || event.kind === "overlay-untrusted",
+      isTrustedOverlayEvent: (event) => event.kind === "overlay",
+      bubbledBotIds: (event) => new Set(event.heads ?? []),
+      approvalBotId: () => null,
+    },
+  };
 
   const lazy = createLazyIpcGroup<FakeEvent>(
     {
@@ -304,17 +376,16 @@ test("createLazyIpcGroup accepts typed DefinedIpcGroup descriptors and defers lo
           registered.set(target, fn);
         }),
       capture: (run) => scope.capture(run),
+      beforeLoad: (channel, policy, event, args) => {
+        assertTrustedIpcSender(channel, policy, guards, event, args);
+      },
     },
     group,
     async () => {
       loadCount += 1;
       const registrar = createTrustedIpcRegistrar<FakeEvent>(
         (channel, listener) => scope.handle(channel, listener, () => undefined),
-        {
-          assertMainWindow: (event) => {
-            if (event.kind !== "main") throw new Error("main only");
-          },
-        },
+        guards,
       );
       return () =>
         bindTrustedIpcGroup(group, registrar, {
@@ -334,11 +405,195 @@ test("createLazyIpcGroup accepts typed DefinedIpcGroup descriptors and defers lo
   assert.ok(registered.has("lazy:ping"));
 
   const handler = registered.get("lazy:ping")!;
+  // Untrusted senders fail BEFORE loading the lazy module or starting services.
+  await assert.rejects(() => Promise.resolve(handler({ kind: "other" }, "hi")), /main only/u);
+  await assert.rejects(
+    () => Promise.resolve(handler({ kind: "main-subframe" }, "hi")),
+    /main only/u,
+  );
+  await assert.rejects(
+    () => Promise.resolve(handler({ kind: "overlay", heads: ["bot-1"] }, "hi")),
+    /can't do that/u,
+  );
+  assert.equal(loadCount, 0, "untrusted senders must not trigger lazy module import");
+  assert.equal(lazy.isLoaded(), false);
+
   assert.equal(await handler({ kind: "main" }, "hi"), "pong:hi");
   assert.equal(loadCount, 1);
   assert.equal(lazy.isLoaded(), true);
 
   await assert.rejects(() => Promise.resolve(handler({ kind: "other" }, "hi")), /main only/u);
+});
+
+test("registrar with real isMainWindow and rendererDocumentOwner rejects subframes, detached, stale, and non-main windows before decode or lazy load", async () => {
+  const makeFrame = (
+    processId: number,
+    routingId: number,
+    frameToken: string,
+    overrides: Partial<{ detached: boolean; parent: object | null; destroyed: boolean }> = {},
+  ) => ({
+    processId,
+    routingId,
+    frameToken,
+    detached: overrides.detached ?? false,
+    parent: overrides.parent ?? null,
+    isDestroyed: () => overrides.destroyed ?? false,
+    send: () => undefined,
+  });
+
+  const makeContents = (id: number) => {
+    const emitter = new EventEmitter();
+    let destroyed = false;
+    return Object.assign(emitter, {
+      id,
+      mainFrame: makeFrame(10, 1, "main-token-1"),
+      isDestroyed: () => destroyed,
+      destroy() {
+        destroyed = true;
+        emitter.emit("destroyed");
+      },
+    });
+  };
+
+  const mainContents = makeContents(1);
+  const otherContents = makeContents(2);
+
+  const eventFor = (
+    sender: ReturnType<typeof makeContents>,
+    senderFrame: ReturnType<typeof makeFrame> | null,
+    overrides: Partial<{ processId: number; frameId: number }> = {},
+  ) =>
+    ({
+      sender,
+      senderFrame,
+      processId: overrides.processId ?? senderFrame?.processId ?? 0,
+      frameId: overrides.frameId ?? senderFrame?.routingId ?? 0,
+    }) as unknown as Electron.IpcMainInvokeEvent;
+
+  const mainWindowGuard = (event: Electron.IpcMainInvokeEvent) => {
+    const inactive = () => new Error("This action requires the active application window.");
+    if (event.sender !== (mainContents as unknown as Electron.WebContents)) throw inactive();
+    rendererDocumentOwner(event, inactive);
+  };
+
+  const realGuards: TrustedIpcSenderGuards<Electron.IpcMainInvokeEvent> = {
+    assertMainWindow: mainWindowGuard,
+  };
+
+  const group = defineIpcGroup<
+    {
+      "bots:delete": { readonly args: readonly [botId: string]; readonly result: string };
+      "bots:get": { readonly args: readonly [botId: string]; readonly result: string };
+    },
+    "real-owner-test"
+  >("real-owner-test", {
+    "bots:delete": "main-window",
+    "bots:get": "main-or-bubble-overlay",
+  });
+
+  const scope = createIpcCaptureScope<IpcInvokeHandler<Electron.IpcMainInvokeEvent>>();
+  const registered = new Map<string, IpcInvokeHandler<Electron.IpcMainInvokeEvent>>();
+  let loadCount = 0;
+  let decodeCalls = 0;
+  let handleCalls = 0;
+
+  const lazy = createLazyIpcGroup<Electron.IpcMainInvokeEvent>(
+    {
+      handle: (channel, listener) =>
+        scope.handle(channel, listener, (target, fn) => {
+          registered.set(target, fn);
+        }),
+      capture: (run) => scope.capture(run),
+      beforeLoad: (channel, policy, event, args) => {
+        assertTrustedIpcSender(channel, policy, realGuards, event, args);
+      },
+    },
+    group,
+    async () => {
+      loadCount += 1;
+      const registrar = createTrustedIpcRegistrar<Electron.IpcMainInvokeEvent>(
+        (channel, listener) => scope.handle(channel, listener, () => undefined),
+        realGuards,
+      );
+      return () =>
+        bindTrustedIpcGroup(group, registrar, {
+          "bots:delete": {
+            decode: singleArg((raw) => {
+              decodeCalls += 1;
+              if (typeof raw !== "string") throw new Error("bad id");
+              return raw;
+            }),
+            handle: (_event, botId) => {
+              handleCalls += 1;
+              return `deleted:${botId}`;
+            },
+          },
+          "bots:get": {
+            decode: singleArg((raw) => {
+              decodeCalls += 1;
+              if (typeof raw !== "string") throw new Error("bad id");
+              return raw;
+            }),
+            handle: (_event, botId) => {
+              handleCalls += 1;
+              return `got:${botId}`;
+            },
+          },
+        });
+    },
+  );
+
+  const subframe = makeFrame(10, 2, "subframe-token", { parent: mainContents.mainFrame });
+  const detachedMain = makeFrame(10, 1, "main-token-1", { detached: true });
+  const destroyedMain = makeFrame(10, 1, "main-token-1", { destroyed: true });
+  const staleMain = makeFrame(10, 1, "old-token");
+
+  const rejectedEvents: Array<[string, Electron.IpcMainInvokeEvent]> = [
+    ["subframe of main window", eventFor(mainContents, subframe)],
+    ["detached main frame", eventFor(mainContents, detachedMain)],
+    ["destroyed main frame", eventFor(mainContents, destroyedMain)],
+    ["null senderFrame", eventFor(mainContents, null)],
+    ["mismatched processId", eventFor(mainContents, mainContents.mainFrame, { processId: 99 })],
+    ["mismatched frameId", eventFor(mainContents, mainContents.mainFrame, { frameId: 99 })],
+    ["stale frame after navigation", eventFor(mainContents, staleMain)],
+    ["non-main window main frame", eventFor(otherContents, otherContents.mainFrame)],
+  ];
+
+  for (const channel of ["bots:delete", "bots:get"] as const) {
+    const fn = registered.get(channel)!;
+    for (const [label, event] of rejectedEvents) {
+      await assert.rejects(
+        () => Promise.resolve(fn(event, 12345)),
+        /active application window/u,
+        `${channel} should reject ${label}`,
+      );
+    }
+  }
+  assert.equal(loadCount, 0, "rejected senders must never trigger lazy group loading");
+  assert.equal(decodeCalls, 0);
+  assert.equal(handleCalls, 0);
+  assert.equal(lazy.isLoaded(), false);
+
+  // Active main frame of the main window succeeds and loads the group.
+  const validEvent = eventFor(mainContents, mainContents.mainFrame);
+  assert.equal(await registered.get("bots:delete")!(validEvent, "bot-1"), "deleted:bot-1");
+  assert.equal(await registered.get("bots:get")!(validEvent, "bot-1"), "got:bot-1");
+  assert.equal(loadCount, 1);
+  assert.equal(decodeCalls, 2);
+  assert.equal(handleCalls, 2);
+
+  // After loading, subframe and cross-process navigated stale frame are still rejected before decode.
+  mainContents.mainFrame = makeFrame(11, 1, "main-token-2");
+  await assert.rejects(
+    () => Promise.resolve(registered.get("bots:delete")!(validEvent, 999)),
+    /active application window/u,
+  );
+  await assert.rejects(
+    () => Promise.resolve(registered.get("bots:get")!(eventFor(mainContents, subframe), 999)),
+    /active application window/u,
+  );
+  assert.equal(decodeCalls, 2);
+  assert.equal(handleCalls, 2);
 });
 
 // Compile-time contract verification (checked by `npm run type-check`, never executed at runtime).

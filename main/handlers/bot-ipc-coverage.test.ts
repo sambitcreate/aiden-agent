@@ -6,6 +6,10 @@ import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { BOT_BUBBLES_INVOKE_CHANNELS } from "../../renderer/bot-bubbles-preload-channels.js";
 import {
+  BOT_BUBBLE_OVERLAY_BOT_ARGUMENT,
+  BOT_BUBBLE_OVERLAY_UNSCOPED_CHANNELS,
+} from "../windows/bot-bubbles-overlay-access.js";
+import {
   BOT_BUBBLE_IPC_GROUP,
   BOT_COMPUTER_IPC_GROUP,
   BOT_IPC_GROUP,
@@ -17,43 +21,68 @@ import { SCHEDULED_TASK_IPC_GROUP } from "./scheduled-tasks-ipc-group.js";
 
 const HANDLERS_DIR = path.dirname(fileURLToPath(import.meta.url));
 const MAIN_ROOT = path.resolve(HANDLERS_DIR, "..");
+const SERVICES_DIR = path.join(MAIN_ROOT, "services");
+const BOT_OR_SCHEDULED_BASENAME = /^(?:bots?(?:[-.]|$)|scheduled-)/u;
 
-const BOT_AND_SCHEDULED_TASK_MODULES = [
-  "handlers/bot-access.ts",
-  "handlers/bot-access-requests.ts",
-  "handlers/bot-approvals.ts",
-  "handlers/bot-browser.ts",
-  "handlers/bot-bubbles.ts",
-  "handlers/bot-computers.ts",
-  "handlers/bot-connector-watches.ts",
-  "handlers/bot-event-routines.ts",
-  "handlers/bot-files.ts",
-  "handlers/bot-handoffs.ts",
-  "handlers/bot-health.ts",
-  "handlers/bot-issues.ts",
-  "handlers/bot-learning.ts",
-  "handlers/bot-live.ts",
-  "handlers/bot-memory.ts",
-  "handlers/bot-open-work.ts",
-  "handlers/bot-pause.ts",
-  "handlers/bot-peers.ts",
-  "handlers/bot-pending-changes.ts",
-  "handlers/bot-plans.ts",
-  "handlers/bot-questions.ts",
-  "handlers/bot-routine-models.ts",
-  "handlers/bot-routines.ts",
-  "handlers/bot-rules.ts",
-  "handlers/bot-workspace-chats.ts",
-  "handlers/bots.ts",
-  "handlers/bots-read.ts",
-  "handlers/scheduled-tasks.ts",
-  "services/bot-computers/bot-computers-main.ts",
-] as const;
+async function collectProductionTsFiles(
+  directory: string,
+  predicate: (relativeToMain: string, basename: string) => boolean,
+): Promise<string[]> {
+  const results: string[] = [];
+  const entries = await fs.readdir(directory, { withFileTypes: true });
+  for (const entry of entries) {
+    const absolutePath = path.join(directory, entry.name);
+    if (entry.isDirectory()) {
+      if (entry.name === "fixtures" || entry.name === "test-support") continue;
+      results.push(...(await collectProductionTsFiles(absolutePath, predicate)));
+      continue;
+    }
+    if (!entry.isFile() || !entry.name.endsWith(".ts") || entry.name.endsWith(".test.ts")) {
+      continue;
+    }
+    const relativeToMain = path.relative(MAIN_ROOT, absolutePath).split(path.sep).join("/");
+    if (predicate(relativeToMain, entry.name)) {
+      results.push(relativeToMain);
+    }
+  }
+  return results.sort();
+}
+
+async function discoverBotAndScheduledTaskModules(): Promise<string[]> {
+  const handlerModules = await collectProductionTsFiles(HANDLERS_DIR, (_rel, basename) =>
+    BOT_OR_SCHEDULED_BASENAME.test(basename),
+  );
+  const serviceModules = await collectProductionTsFiles(
+    SERVICES_DIR,
+    (rel, basename) => rel.startsWith("services/bot-") || BOT_OR_SCHEDULED_BASENAME.test(basename),
+  );
+  return [...handlerModules, ...serviceModules].sort();
+}
 
 test("no bot or scheduled-task handler module references raw ipcMain.handle, electronIpcMain.handle, or handleIpc", async () => {
+  const modules = await discoverBotAndScheduledTaskModules();
+  // Sanity-check that dynamic filesystem discovery found the full surface.
+  assert.ok(
+    modules.length >= 29,
+    `Expected at least 29 discovered Bot/scheduled-task modules, found ${modules.length}`,
+  );
+  const discoveredSet = new Set(modules);
+  for (const required of [
+    "handlers/bots.ts",
+    "handlers/bots-read.ts",
+    "handlers/bot-bubbles.ts",
+    "handlers/bot-computers.ts",
+    "handlers/bot-routines.ts",
+    "handlers/bot-workspace-chats.ts",
+    "handlers/scheduled-tasks.ts",
+    "services/bot-computers/bot-computers-main.ts",
+  ]) {
+    assert.ok(discoveredSet.has(required), `Dynamic discovery missed ${required}`);
+  }
+
   const violations: string[] = [];
 
-  for (const relativePath of BOT_AND_SCHEDULED_TASK_MODULES) {
+  for (const relativePath of modules) {
     const absolutePath = path.join(MAIN_ROOT, relativePath);
     const source = await fs.readFile(absolutePath, "utf8");
     const sourceFile = ts.createSourceFile(
@@ -101,7 +130,7 @@ test("no bot or scheduled-task handler module references raw ipcMain.handle, ele
   );
 });
 
-test("typed Bot IPC group sender policies match the bubble overlay preload allowlist exactly", () => {
+test("typed Bot IPC group sender policies match the bubble overlay preload allowlist and overlay scoping tables exactly", () => {
   const allGroups = [
     BOT_ROUTINE_IPC_GROUP,
     BOT_READ_IPC_GROUP,
@@ -134,6 +163,19 @@ test("typed Bot IPC group sender policies match the bubble overlay preload allow
     [...expectedBotOverlayChannels].sort(),
     "Overlay-reachable Bot channels in typed IPC groups must match bots:* entries in BOT_BUBBLES_INVOKE_CHANNELS",
   );
+
+  // Every overlay-reachable channel must be explicitly accounted for in the fail-closed overlay scoping tables.
+  const mappedOverlayChannels = new Set<string>([
+    "bots:list",
+    ...Object.keys(BOT_BUBBLE_OVERLAY_BOT_ARGUMENT),
+    ...BOT_BUBBLE_OVERLAY_UNSCOPED_CHANNELS,
+  ]);
+  assert.deepEqual(
+    [...overlayReachable].sort(),
+    [...mappedOverlayChannels].sort(),
+    "Overlay-reachable Bot channels must match BOT_BUBBLE_OVERLAY_BOT_ARGUMENT + BOT_BUBBLE_OVERLAY_UNSCOPED_CHANNELS + bots:list",
+  );
+
   assert.equal(BOT_ROUTINE_IPC_GROUP.channels.length, 6);
   assert.equal(BOT_READ_IPC_GROUP.channels.length, 1);
   assert.equal(BOT_IPC_GROUP.channels.length, 87);

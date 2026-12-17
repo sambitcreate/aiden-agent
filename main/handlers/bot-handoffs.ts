@@ -13,7 +13,7 @@
 
 import type { BotHandoffOpened } from "../services/bot-runtime/bot-handoff-open.js";
 import type { BotHandoffs } from "../services/bot-runtime/bot-handoffs.js";
-import { bindTrustedHandlers, singleArg } from "../trusted-ipc-core.js";
+import { singleArg } from "../trusted-ipc-core.js";
 import type { BotHandoffEndpoints } from "./bot-lazy-groups.js";
 import type { GroupHandlers } from "./define-ipc-group.js";
 import { parseBotHandoffAnswer, parseBotHandoffOpen } from "./bot-params.js";
@@ -25,12 +25,6 @@ export interface BotHandoffHandlerPorts<Event = unknown> {
   handoffs: Pick<BotHandoffs, "answer">;
   /** Open the card for the person; `event` is the asking window's request. */
   open(botId: string, waitId: string, event: Event): Promise<BotHandoffOpened>;
-}
-
-export interface BotHandoffHandlerDependencies<
-  Event = unknown,
-> extends BotHandoffHandlerPorts<Event> {
-  handle(channel: string, handler: (event: Event, ...args: unknown[]) => unknown): void;
 }
 
 export function createBotHandoffHandlers<Event = unknown>(
@@ -55,10 +49,4 @@ export function createBotHandoffHandlers<Event = unknown>(
       }),
     },
   };
-}
-
-export function registerBotHandoffHandlers<Event = unknown>(
-  dependencies: BotHandoffHandlerDependencies<Event>,
-): void {
-  bindTrustedHandlers(dependencies.handle, createBotHandoffHandlers(dependencies));
 }

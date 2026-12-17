@@ -13,6 +13,7 @@
 import {
   assertBotBubbleOverlayBotAccess,
   BOT_BUBBLE_OVERLAY_BOT_ARGUMENT,
+  BOT_BUBBLE_OVERLAY_UNSCOPED_CHANNELS,
   type BotBubbleOverlayAccess,
 } from "./windows/bot-bubbles-overlay-access.js";
 
@@ -116,7 +117,11 @@ export function rejectExtraArgs(message: string): (...raw: unknown[]) => [] {
   };
 }
 
-function assertSenderAllowed<TEvent>(
+/**
+ * Validates that `event` is permitted to invoke `channel` under `policy`.
+ * Fails closed for unmapped overlay channels and untrusted/non-main senders.
+ */
+export function assertTrustedIpcSender<TEvent>(
   channel: string,
   policy: TrustedIpcSenderPolicy,
   guards: TrustedIpcSenderGuards<TEvent>,
@@ -133,15 +138,18 @@ function assertSenderAllowed<TEvent>(
     if (!overlay.isTrustedOverlayEvent(event)) {
       throw new Error("Invalid Bot bubble sender.");
     }
-    return { filterBotListForOverlay: false };
+    if (Object.prototype.hasOwnProperty.call(BOT_BUBBLE_OVERLAY_BOT_ARGUMENT, channel)) {
+      assertBotBubbleOverlayBotAccess(overlay, event, channel, rawArgs);
+      return { filterBotListForOverlay: false };
+    }
+    if (BOT_BUBBLE_OVERLAY_UNSCOPED_CHANNELS.has(channel)) {
+      return { filterBotListForOverlay: false };
+    }
+    throw new Error("A bubble can't do that.");
   }
 
   if (policy === "main-or-bubble-overlay") {
     if (fromOverlay && overlay) {
-      // Letting go of a live feed stays safe even if its head just closed.
-      if (channel === "bots:live:unsubscribe") {
-        return { filterBotListForOverlay: false };
-      }
       if (!overlay.isTrustedOverlayEvent(event)) {
         throw new Error("Invalid Bot bubble sender.");
       }
@@ -150,8 +158,12 @@ function assertSenderAllowed<TEvent>(
       }
       if (Object.prototype.hasOwnProperty.call(BOT_BUBBLE_OVERLAY_BOT_ARGUMENT, channel)) {
         assertBotBubbleOverlayBotAccess(overlay, event, channel, rawArgs);
+        return { filterBotListForOverlay: false };
       }
-      return { filterBotListForOverlay: false };
+      if (BOT_BUBBLE_OVERLAY_UNSCOPED_CHANNELS.has(channel)) {
+        return { filterBotListForOverlay: false };
+      }
+      throw new Error("A bubble can't do that.");
     }
     // Non-overlay senders MUST still pass active main-window validation.
     guards.assertMainWindow(event);
@@ -184,7 +196,7 @@ export function createTrustedIpcRegistrar<TEvent = unknown>(
   ): void => {
     const policy: TrustedIpcSenderPolicy = spec.policy ?? "main-window";
     registerRaw(channel, async (event: TEvent, ...rawArgs: unknown[]) => {
-      const { filterBotListForOverlay } = assertSenderAllowed(
+      const { filterBotListForOverlay } = assertTrustedIpcSender(
         channel,
         policy,
         guards,
@@ -206,34 +218,4 @@ export function createTrustedIpcRegistrar<TEvent = unknown>(
   };
 
   return { handle } as TrustedIpcRegistrar<TEvent>;
-}
-
-/**
- * Adapts a typed handler record onto an injected `handle` port for Electron-free
- * unit tests that invoke handler modules directly without a window runtime.
- */
-export function bindTrustedHandlers<TEvent = unknown>(
-  register: (
-    channel: string,
-    listener: (event: TEvent, ...args: unknown[]) => Promise<unknown>,
-  ) => void,
-  handlers: Readonly<
-    Record<
-      string,
-      {
-        readonly decode?: (...raw: unknown[]) => readonly unknown[];
-        readonly handle: (event: TEvent, ...args: never[]) => unknown;
-      }
-    >
-  >,
-): void {
-  for (const [channel, spec] of Object.entries(handlers)) {
-    register(channel, async (event: TEvent, ...rawArgs: unknown[]) => {
-      const decodedArgs = spec.decode ? spec.decode(...rawArgs) : [];
-      return await (spec.handle as (event: TEvent, ...args: unknown[]) => unknown)(
-        event,
-        ...decodedArgs,
-      );
-    });
-  }
 }

@@ -10,7 +10,7 @@ import {
   type BotRoutineModelSettings,
   type BotRoutineModelRun,
 } from "../../renderer/shared/bot-routine-models.js";
-import { bindTrustedHandlers, singleArg } from "../trusted-ipc-core.js";
+import { singleArg } from "../trusted-ipc-core.js";
 import type { BotRoutineModelEndpoints } from "./bot-lazy-groups.js";
 import type { GroupHandlers } from "./define-ipc-group.js";
 
@@ -125,13 +125,4 @@ export function createBotRoutineModelHandlers<Event>(
       handle: (event, { botId }) => withLifetime(event, (service) => service.listRoutines(botId)),
     },
   };
-}
-
-/** The active person can authorize a routine choice; JSON never carries that authority. */
-export function registerBotRoutineModels<Event>(
-  ports: BotRoutineModelHandlerPorts<Event> & {
-    handle(channel: string, handler: (event: Event, input: unknown) => Promise<unknown>): void;
-  },
-) {
-  bindTrustedHandlers(ports.handle, createBotRoutineModelHandlers(ports));
 }
