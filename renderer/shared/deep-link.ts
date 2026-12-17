@@ -2,6 +2,8 @@
 // Dependency-free so Electron main, the renderer, and node:test share the exact
 // same rules.
 
+import { isUserVisibleChat, type ChatSurfaceInput } from "./chat-visibility.js";
+
 export const AIDEN_PROTOCOL_SCHEME = "aiden";
 export const DEEP_LINK_CHAT_NOT_FOUND_PATH = "/deep-link/chat-not-found";
 
@@ -75,6 +77,19 @@ export function parseChatDeepLink(raw: unknown): ParsedChatDeepLink | null {
 export function formatChatDeepLink(chatId: string): string | null {
   if (!isSafeDeepLinkChatId(chatId)) return null;
   return `${AIDEN_CHAT_PREFIX}${chatId}`;
+}
+
+/**
+ * Returns the copyable deep link for a chat only when it is an ordinary saved
+ * chat (not Temporary, Assistant, Bot or feature-owned) in an existing
+ * workspace. Those are exactly the chats the main-window deep-link intake opens.
+ */
+export function formatCopyableChatDeepLink(
+  chat: (ChatSurfaceInput & { id: string }) | undefined,
+  hasWorkspace: boolean,
+): string | null {
+  if (!chat || !hasWorkspace || !isUserVisibleChat(chat)) return null;
+  return formatChatDeepLink(chat.id);
 }
 
 /**

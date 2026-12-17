@@ -10,13 +10,15 @@ export interface ChatPaletteRow {
 }
 
 const EXACT_ID_SCORE = 500;
-const PREFIX_ID_SCORE = 350;
+const PREFIX_ID_SCORE = 180;
+const MIN_ID_PREFIX_LENGTH = 4;
 
 function chatIdScore(chatId: string, trimmedQuery: string): number {
   const lowerId = chatId.toLowerCase();
   const lowerQuery = trimmedQuery.toLowerCase();
   if (lowerId === lowerQuery) return EXACT_ID_SCORE;
-  if (lowerQuery.length >= 2 && lowerId.startsWith(lowerQuery)) return PREFIX_ID_SCORE;
+  if (lowerQuery.length >= MIN_ID_PREFIX_LENGTH && lowerId.startsWith(lowerQuery))
+    return PREFIX_ID_SCORE;
   return 0;
 }
 
@@ -26,7 +28,8 @@ function chatIdScore(chatId: string, trimmedQuery: string): number {
  *   then newest `updatedAt` first.
  * - Pasted `aiden://chat/<id>` links match the target chat ID immediately.
  * - Queries match chat title, workspace display name (via result keywords), and
- *   exact or prefix chat ID without making dates searchable.
+ *   exact or 4+ character prefix chat ID without making dates searchable. ID
+ *   prefixes rank below title matches so short queries don't surface random IDs.
  */
 export function rankChatPaletteResults<T extends ChatPaletteRow>(
   items: readonly T[],

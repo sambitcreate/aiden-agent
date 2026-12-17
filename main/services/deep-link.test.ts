@@ -1,11 +1,14 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
+import { formatCopyableChatDeepLink } from "../../renderer/shared/deep-link.js";
 import {
+  AIDEN_DEV_DEEP_LINK_PROTOCOL_ENV,
   DEEP_LINK_CHAT_NOT_FOUND_PATH,
   createDeepLinkCoordinator,
   extractDeepLinkCandidateFromArgv,
   formatChatDeepLink,
   parseChatDeepLink,
+  shouldRegisterDeepLinkProtocol,
 } from "./deep-link.js";
 
 describe("parseChatDeepLink", () => {
@@ -83,12 +86,68 @@ describe("extractDeepLinkCandidateFromArgv", () => {
   });
 });
 
+describe("shouldRegisterDeepLinkProtocol", () => {
+  test("packaged builds register the OS handler; dev/E2E runs only with explicit opt-in", () => {
+    assert.equal(shouldRegisterDeepLinkProtocol(true, {}), true);
+    assert.equal(shouldRegisterDeepLinkProtocol(false, {}), false);
+    assert.equal(
+      shouldRegisterDeepLinkProtocol(false, { [AIDEN_DEV_DEEP_LINK_PROTOCOL_ENV]: "0" }),
+      false,
+    );
+    assert.equal(
+      shouldRegisterDeepLinkProtocol(false, { [AIDEN_DEV_DEEP_LINK_PROTOCOL_ENV]: "1" }),
+      true,
+    );
+  });
+});
+
+describe("formatCopyableChatDeepLink", () => {
+  test("only saved ordinary chats in an existing workspace can copy a link", () => {
+    assert.equal(
+      formatCopyableChatDeepLink({ id: "chat-regular", workspaceId: "ws-1" }, true),
+      "aiden://chat/chat-regular",
+    );
+    // Temporary chats are hidden from deep-link intake and listRegular.
+    assert.equal(
+      formatCopyableChatDeepLink({ id: "chat-temp", workspaceId: "ws-1", ephemeral: true }, true),
+      null,
+    );
+    assert.equal(
+      formatCopyableChatDeepLink({ id: "chat-assistant", workspaceId: "assistant" }, true),
+      null,
+    );
+    assert.equal(
+      formatCopyableChatDeepLink({ id: "chat-bot", workspaceId: "ws-1", botId: "bot-1" }, true),
+      null,
+    );
+    assert.equal(
+      formatCopyableChatDeepLink(
+        {
+          id: "chat-feature",
+          workspaceId: "ws-1",
+          owner: { kind: "design-project", projectId: "project-1" },
+        },
+        true,
+      ),
+      null,
+    );
+    assert.equal(
+      formatCopyableChatDeepLink({ id: "chat-orphan", workspaceId: "removed" }, false),
+      null,
+    );
+    assert.equal(formatCopyableChatDeepLink(undefined, true), null);
+  });
+});
+
 describe("createDeepLinkCoordinator", () => {
+  const workspace = { id: "ws-1" };
+
   test("queues cold-start deep links until markReadyAndFlush and navigates when regular chat exists", async () => {
     const navigated: string[] = [];
     const warnings: unknown[][] = [];
     const coordinator = createDeepLinkCoordinator({
-      listRegularChats: async () => [{ id: "chat-valid" }],
+      listRegularChats: async () => [{ id: "chat-valid", workspaceId: workspace.id }],
+      listWorkspaces: async () => [workspace],
       navigateToPath: async (targetPath) => {
         navigated.push(targetPath);
       },
@@ -105,11 +164,32 @@ describe("createDeepLinkCoordinator", () => {
     assert.deepEqual(warnings, []);
   });
 
+  test("keeps every cold-start link queued before readiness and flushes them in order", async () => {
+    const navigated: string[] = [];
+    const coordinator = createDeepLinkCoordinator({
+      listRegularChats: async () => [
+        { id: "chat-first", workspaceId: workspace.id },
+        { id: "chat-second", workspaceId: workspace.id },
+      ],
+      listWorkspaces: async () => [workspace],
+      navigateToPath: async (targetPath) => {
+        navigated.push(targetPath);
+      },
+      logWarn: () => {},
+    });
+
+    assert.equal(coordinator.handleIncomingUrl("aiden://chat/chat-first"), "queued");
+    assert.equal(coordinator.handleIncomingUrl("aiden://chat/chat-second"), "queued");
+    await coordinator.markReadyAndFlush();
+    assert.deepEqual(navigated, ["/chat/chat-first", "/chat/chat-second"]);
+  });
+
   test("rejects invalid deep links with a warning and zero navigation side effects", async () => {
     const navigated: string[] = [];
     const warnings: unknown[][] = [];
     const coordinator = createDeepLinkCoordinator({
-      listRegularChats: async () => [{ id: "chat-valid" }],
+      listRegularChats: async () => [{ id: "chat-valid", workspaceId: workspace.id }],
+      listWorkspaces: async () => [workspace],
       navigateToPath: async (targetPath) => {
         navigated.push(targetPath);
       },
@@ -128,8 +208,8 @@ describe("createDeepLinkCoordinator", () => {
   test("routes well-formed missing or non-regular chat IDs to the not-found toast path", async () => {
     const navigated: string[] = [];
     const coordinator = createDeepLinkCoordinator({
-      // Only regular desktop chats are returned here; hidden/assistant threads are absent.
-      listRegularChats: async () => [{ id: "regular-1" }],
+      listRegularChats: async () => [{ id: "regular-1", workspaceId: workspace.id }],
+      listWorkspaces: async () => [workspace],
       navigateToPath: async (targetPath) => {
         navigated.push(targetPath);
       },
@@ -142,10 +222,38 @@ describe("createDeepLinkCoordinator", () => {
     assert.deepEqual(navigated, [DEEP_LINK_CHAT_NOT_FOUND_PATH]);
   });
 
+  test("routes Assistant threads and removed-workspace chats to not-found instead of opening them", async () => {
+    const navigated: string[] = [];
+    const coordinator = createDeepLinkCoordinator({
+      // listRegular includes Assistant threads and stale chats from removed workspaces.
+      listRegularChats: async () => [
+        { id: "assistant-thread", workspaceId: "assistant" },
+        { id: "removed-workspace-chat", workspaceId: "removed-workspace" },
+        { id: "chat-live", workspaceId: workspace.id },
+      ],
+      listWorkspaces: async () => [workspace],
+      navigateToPath: async (targetPath) => {
+        navigated.push(targetPath);
+      },
+      logWarn: () => {},
+    });
+
+    await coordinator.markReadyAndFlush();
+    assert.equal(coordinator.handleIncomingUrl("aiden://chat/assistant-thread"), "dispatched");
+    await coordinator.markReadyAndFlush();
+    assert.equal(
+      coordinator.handleIncomingUrl("aiden://chat/removed-workspace-chat"),
+      "dispatched",
+    );
+    await coordinator.markReadyAndFlush();
+    assert.deepEqual(navigated, [DEEP_LINK_CHAT_NOT_FOUND_PATH, DEEP_LINK_CHAT_NOT_FOUND_PATH]);
+  });
+
   test("handles second-instance argv with no deep link as 'none' and warm deep link as 'dispatched'", async () => {
     const navigated: string[] = [];
     const coordinator = createDeepLinkCoordinator({
-      listRegularChats: async () => [{ id: "chat-42" }],
+      listRegularChats: async () => [{ id: "chat-42", workspaceId: workspace.id }],
+      listWorkspaces: async () => [workspace],
       navigateToPath: async (targetPath) => {
         navigated.push(targetPath);
       },

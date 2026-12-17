@@ -84,6 +84,23 @@ describe("rankChatPaletteResults", () => {
     assert.deepEqual(rankChatPaletteResults(rows, "11", "ws-1"), []);
   });
 
+  test("a short query does not match an ID prefix over a title match", () => {
+    const rows = [
+      row("de-1234", "Weekly review", "ws-1", "Frontend", 200),
+      row("other", "Deploy checklist", "ws-2", "Backend", 100),
+    ];
+
+    assert.deepEqual(
+      rankChatPaletteResults(rows, "de", "ws-1").map((item) => item.chat.id),
+      ["other"],
+    );
+    // Four-character ID prefixes still find the chat, below equal title matches.
+    assert.deepEqual(
+      rankChatPaletteResults(rows, "de-1", "ws-1").map((item) => item.chat.id),
+      ["de-1234"],
+    );
+  });
+
   test("matches pasted aiden://chat/<id> deep links immediately", () => {
     const rows = [
       row("chat-alpha", "Alpha", "ws-1", "Frontend", 100),

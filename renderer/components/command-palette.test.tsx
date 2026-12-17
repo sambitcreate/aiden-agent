@@ -468,3 +468,71 @@ test("chats mode lists regular chats across all workspaces with workspace labels
   await waitFor(() => assert.equal(optionNames().length, 1));
   assert.match(optionNames()[0], /^Billing webhook.*Payments/u);
 });
+
+test("chat search hides Assistant threads and removed-workspace chats, labels No workspace as Chats, and hints at missing deep links", async () => {
+  const noWorkspaceA = {
+    id: "nows-a-0001",
+    name: "No workspace",
+    folderPath: "/tmp/a",
+    permission: "ask",
+    noWorkspace: true,
+  } as Workspace;
+  const noWorkspaceB = {
+    id: "nows-b-0002",
+    name: "No workspace",
+    folderPath: "/tmp/b",
+    permission: "ask",
+    noWorkspace: true,
+  } as Workspace;
+  installBotTestIpc({
+    "workspaces:list": () => [workspace, noWorkspaceA, noWorkspaceB],
+    "chats:list": () => [
+      chat("regular-1", "Regular chat"),
+      { ...chat("assistant-1", "Assistant thread"), workspaceId: "assistant" },
+      { ...chat("orphan-1", "Removed workspace chat"), workspaceId: "removed-ws" },
+      {
+        id: "nows-chat-a",
+        title: "Scratch note",
+        workspaceId: noWorkspaceA.id,
+        createdAt: november,
+        updatedAt: november,
+      },
+      {
+        id: "nows-chat-b",
+        title: "Quick thought",
+        workspaceId: noWorkspaceB.id,
+        createdAt: november,
+        updatedAt: november,
+      },
+    ],
+    "providers:list": () => [],
+    "settings:get": () => ({}),
+    "models:info": () => ({}),
+  });
+
+  await mountWithBotRouter(
+    <WorkspaceProvider>
+      <NewChatActionsProvider value={newChatActions}>
+        <OpenChats />
+        <AppCommandPalette navigationBlockedReason={null} />
+      </NewChatActionsProvider>
+    </WorkspaceProvider>,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Open chats" }));
+  const input = await screen.findByLabelText("Search chats");
+  await screen.findByText("Regular chat");
+  await screen.findByText("Scratch note");
+
+  const names = optionNames();
+  const namesText = names.join("\n");
+  assert.ok(names.some((name) => /^Quick thought.*Chats/u.test(name)));
+  assert.ok(names.some((name) => /^Scratch note.*Chats/u.test(name)));
+  assert.doesNotMatch(namesText, /Assistant thread|Removed workspace chat/u);
+  assert.doesNotMatch(namesText, /nows-a-0001|nows-b-0002|No workspace ·/u);
+
+  fireEvent.change(input, { target: { value: "aiden://chat/missing-chat" } });
+  await waitFor(() =>
+    assert.ok(screen.getByText(/No saved chat matches that link/u, { exact: false })),
+  );
+  assert.equal(screen.queryAllByRole("option").length, 0);
+});

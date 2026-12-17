@@ -1,3 +1,5 @@
+import { persistedChatWorkspaceId } from "../../renderer/shared/chat-workspace.js";
+import { isUserVisibleChat, type ChatSurfaceInput } from "../../renderer/shared/chat-visibility.js";
 import {
   AIDEN_PROTOCOL_SCHEME,
   DEEP_LINK_CHAT_NOT_FOUND_PATH,
@@ -18,10 +20,26 @@ export {
   type ParsedChatDeepLink,
 };
 
+/** Explicit opt-in so unpackaged/dev and E2E runs can exercise the OS handler without taking it from production. */
+export const AIDEN_DEV_DEEP_LINK_PROTOCOL_ENV = "AIDEN_DEV_DEEP_LINK_PROTOCOL";
+
+/** Registers the OS `aiden://` handler only for packaged builds unless a dev/E2E run opts in. */
+export function shouldRegisterDeepLinkProtocol(
+  isPackaged: boolean,
+  environment: NodeJS.ProcessEnv,
+): boolean {
+  return isPackaged || environment[AIDEN_DEV_DEEP_LINK_PROTOCOL_ENV]?.trim() === "1";
+}
+
 export type DeepLinkIntakeOutcome = "rejected" | "queued" | "dispatched";
 
+export interface DeepLinkChatCandidate extends ChatSurfaceInput {
+  id: string;
+}
+
 export interface DeepLinkCoordinatorDeps {
-  listRegularChats: () => Promise<ReadonlyArray<{ id: string }>>;
+  listRegularChats: () => Promise<ReadonlyArray<DeepLinkChatCandidate>>;
+  listWorkspaces: () => Promise<ReadonlyArray<{ id: string }>>;
   navigateToPath: (path: string) => Promise<void>;
   logWarn: (message: string, details?: unknown) => void;
 }
@@ -45,14 +63,25 @@ function summarizeRejectedUrl(rawUrl: unknown): string {
  */
 export function createDeepLinkCoordinator(deps: DeepLinkCoordinatorDeps): DeepLinkCoordinator {
   let ready = false;
-  let pendingChatId: string | null = null;
+  const pendingChatIds: string[] = [];
   let deliveryChain: Promise<void> = Promise.resolve();
 
   const dispatchChatId = (chatId: string): Promise<void> => {
     const run = async () => {
       try {
-        const regularChats = await deps.listRegularChats();
-        const exists = regularChats.some((chat) => chat.id === chatId);
+        const [regularChats, workspaces] = await Promise.all([
+          deps.listRegularChats(),
+          deps.listWorkspaces(),
+        ]);
+        const workspaceIds = new Set(workspaces.map((workspace) => workspace.id));
+        // Assistant threads and chats from a removed workspace can appear in
+        // the unscoped list, but the main chat route must not open them.
+        const exists = regularChats.some(
+          (chat) =>
+            chat.id === chatId &&
+            isUserVisibleChat(chat) &&
+            workspaceIds.has(persistedChatWorkspaceId(chat.workspaceId)),
+        );
         const targetPath = exists ? `/chat/${chatId}` : DEEP_LINK_CHAT_NOT_FOUND_PATH;
         await deps.navigateToPath(targetPath);
       } catch (error) {
@@ -70,7 +99,7 @@ export function createDeepLinkCoordinator(deps: DeepLinkCoordinatorDeps): DeepLi
       return "rejected";
     }
     if (!ready) {
-      pendingChatId = parsed.chatId;
+      pendingChatIds.push(parsed.chatId);
       return "queued";
     }
     void dispatchChatId(parsed.chatId);
@@ -85,11 +114,9 @@ export function createDeepLinkCoordinator(deps: DeepLinkCoordinatorDeps): DeepLi
 
   const markReadyAndFlush = async (): Promise<void> => {
     ready = true;
-    const chatId = pendingChatId;
-    pendingChatId = null;
-    if (chatId !== null) {
+    const queuedChatIds = pendingChatIds.splice(0);
+    for (const chatId of queuedChatIds) {
       await dispatchChatId(chatId);
-      return;
     }
     await deliveryChain;
   };
@@ -98,6 +125,6 @@ export function createDeepLinkCoordinator(deps: DeepLinkCoordinatorDeps): DeepLi
     handleIncomingUrl,
     handleArgv,
     markReadyAndFlush,
-    hasPending: () => pendingChatId !== null,
+    hasPending: () => pendingChatIds.length > 0,
   };
 }

@@ -808,15 +808,17 @@ function RootContent() {
             return;
           }
         }
+        if (payload.path === DEEP_LINK_CHAT_NOT_FOUND_PATH) {
+          toast.error(
+            "Chat not found. It may have been deleted or isn't available in the main window.",
+          );
+          acknowledge("opened");
+          return;
+        }
         const current = latestNavRef.current;
         if (current.navigationBlockedReason) {
           toast.info(current.navigationBlockedReason);
           acknowledge("blocked");
-          return;
-        }
-        if (payload.path === DEEP_LINK_CHAT_NOT_FOUND_PATH) {
-          toast.error("Chat not found. It may have been deleted.");
-          acknowledge("opened");
           return;
         }
         const settingsHandoffPrefix = "/quick-chat-handoff/settings/";

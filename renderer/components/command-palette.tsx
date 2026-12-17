@@ -56,7 +56,12 @@ import {
 import { useActiveWorkspace } from "../lib/workspace-context";
 import { useNewChatActions } from "../lib/new-chat-actions";
 import { newChatWorkspaceChoices } from "../lib/new-chat-workspaces";
-import { NO_WORKSPACE_LABEL, isNoWorkspace, noWorkspaceHome } from "../lib/no-workspace";
+import {
+  NO_WORKSPACE_GROUP_LABEL,
+  NO_WORKSPACE_LABEL,
+  isNoWorkspace,
+  noWorkspaceHome,
+} from "../lib/no-workspace";
 import { useOpenWorkspacePathRow, useWorkspacePathIntake } from "../lib/use-workspace-path-intake";
 import type { WorkspacePathRow } from "../lib/workspace-menu";
 import {
@@ -115,6 +120,9 @@ import {
   type PaletteResult,
 } from "../lib/command-palette-results";
 import { rankChatPaletteResults } from "../lib/command-palette-chat-search";
+import { isUserVisibleChat } from "../shared/chat-visibility";
+import { persistedChatWorkspaceId } from "../shared/chat-workspace";
+import { parseChatDeepLink } from "../shared/deep-link";
 import { resultCountMessage, useDebouncedAnnouncement } from "../lib/use-debounced-announcement";
 import { limitRows, showMoreLabel, useListLimit } from "../lib/list-limit";
 import { MatchText } from "./match-text";
@@ -305,13 +313,31 @@ export function AppCommandPaletteContent({
         : [],
     [bots.data, palette.mode],
   );
-  const workspaceNamesById = React.useMemo(() => workspaceDisplayNameMap(workspaces), [workspaces]);
+  // Hidden No workspace records all read as the Chats group, never their
+  // disambiguated internal identifiers; visible workspaces keep stable labels.
+  const workspaceNamesById = React.useMemo(() => {
+    const names = new Map(workspaceDisplayNameMap(workspaces.filter((w) => !isNoWorkspace(w))));
+    for (const workspace of workspaces) {
+      if (isNoWorkspace(workspace)) names.set(workspace.id, NO_WORKSPACE_GROUP_LABEL);
+    }
+    return names;
+  }, [workspaces]);
+  // The unscoped chat list includes Assistant threads and chats whose
+  // workspace record was removed; only ordinary chats in existing workspaces
+  // are openable in the main window's chat search.
+  const openableChats = React.useMemo(() => {
+    const workspaceIds = new Set(workspaces.map((workspace) => workspace.id));
+    return (allChats.data ?? []).filter(
+      (chat) =>
+        isUserVisibleChat(chat) && workspaceIds.has(persistedChatWorkspaceId(chat.workspaceId)),
+    );
+  }, [allChats.data, workspaces]);
   // Chats match on title, workspace name, exact/prefix ID, and pasted aiden://chat/<id> links.
   // Dates stay out of keywords so a day number doesn't match every chat from that date.
   const chatResults = React.useMemo(
     () =>
       palette.mode === "chats"
-        ? (allChats.data ?? []).map((chat) => {
+        ? openableChats.map((chat) => {
             const workspaceName = chat.workspaceId
               ? (workspaceNamesById.get(chat.workspaceId) ?? "")
               : "";
@@ -326,7 +352,7 @@ export function AppCommandPaletteContent({
             };
           })
         : [],
-    [allChats.data, palette.mode, workspaceNamesById],
+    [openableChats, palette.mode, workspaceNamesById],
   );
   const modelRows = React.useMemo(
     () =>
@@ -502,6 +528,12 @@ export function AppCommandPaletteContent({
     () => (palette.mode === "chats" ? rankChatPaletteResults(chatResults, query, activeId) : []),
     [activeId, chatResults, palette.mode, query],
   );
+  const missingDeepLinkChat =
+    palette.mode === "chats" &&
+    !allChats.isLoading &&
+    !allChats.isError &&
+    matchedChats.length === 0 &&
+    parseChatDeepLink(query.trim()) !== null;
   const chatLimit = useListLimit(CHAT_RESULTS_PAGE, `${palette.open}:${palette.mode}:${query}`);
   const chatPage = limitRows([matchedChats], chatLimit.limit);
   const shownChats = chatPage.sections[0];
@@ -940,7 +972,8 @@ export function AppCommandPaletteContent({
               }}
             />
             <CommandList className="h-[320px] max-h-[min(320px,calc(100vh-12rem))] p-2">
-              {palette.mode === "newChatIn" && pathIntake.pathQuery ? null : (
+              {palette.mode === "newChatIn" &&
+              pathIntake.pathQuery ? null : missingDeepLinkChat ? null : (
                 <CommandEmpty>
                   <Search className="mx-auto mb-2 size-5 text-tertiary" />
                   No{" "}
@@ -1051,6 +1084,19 @@ export function AppCommandPaletteContent({
                   {allChats.isLoading ? <LoadingRow label="Loading chats" /> : null}
                   {allChats.isError ? (
                     <RetryRow result={chatRetryResult} onSelect={() => void allChats.refetch()} />
+                  ) : null}
+                  {missingDeepLinkChat ? (
+                    <p
+                      role="status"
+                      data-chat-deep-link-missing
+                      className="flex items-start gap-2 px-3 py-3 text-small text-secondary"
+                    >
+                      <CircleAlert className="mt-px size-4 shrink-0 text-tertiary" />
+                      <span className="min-w-0 flex-1">
+                        No saved chat matches that link. Check that the link points to a chat on
+                        this computer.
+                      </span>
+                    </p>
                   ) : null}
                   {shownChats.map(({ chat, workspaceName, result, ranges }) => (
                     <PaletteResultItem

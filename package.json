@@ -623,14 +623,6 @@
         "NSLocalNetworkUsageDescription": "Aiden Agent finds and connects to your other Macs on this network so you can use their chats and Bots.",
         "NSBonjourServices": [
           "_aiden-agent._tcp"
-        ],
-        "CFBundleURLTypes": [
-          {
-            "CFBundleURLName": "com.sambitcreate.aiden-agent",
-            "CFBundleURLSchemes": [
-              "aiden"
-            ]
-          }
         ]
       }
     },
