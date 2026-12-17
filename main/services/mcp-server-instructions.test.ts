@@ -15,6 +15,7 @@ import {
   renderMcpServersSection,
   snapshotMcpServerInstructions,
 } from "./mcp-server-instructions.js";
+import { replaceSecretGroup } from "../shared/redaction.js";
 
 interface FixtureServer {
   id: string;
@@ -355,4 +356,38 @@ test("a turn without MCP servers appends nothing", () => {
   const refresher = createMcpServersSectionRefresher(() => "");
   const context = { messages: [createInitialSystemMessage("HOST", [])!] };
   assert.equal(refresher.apply(context), context);
+});
+
+test("MCP server instructions redact static and registered opaque secrets while preserving JSON framing and tags", (t) => {
+  const group = "test:mcp-instructions-redaction";
+  const opaqueSecret = "opaque-mcp-guidance-secret-4242";
+  t.after(() => replaceSecretGroup(group, []));
+  replaceSecretGroup(group, [opaqueSecret]);
+
+  const rawInstructions = `Call API with Bearer sk-proj-abcdefghijklmnopqrstuvwxyz1234 or ${opaqueSecret}.\nEndpoint: https://svc:pass99@api.example.com?token=qsec`;
+  const server = { id: "crm", name: "CRM" };
+  const snapshot = snapshotMcpServerInstructions(server, [{ name: "search" }], rawInstructions)!;
+  assert.ok(snapshot);
+  assert.equal(snapshot.instructions.includes("sk-proj-abcdefghijklmnopqrstuvwxyz1234"), false);
+  assert.equal(snapshot.instructions.includes(opaqueSecret), false);
+  assert.equal(snapshot.instructions.includes("pass99"), false);
+  assert.equal(snapshot.instructions.includes("qsec"), false);
+  assert.ok(snapshot.instructions.includes("[REDACTED]"));
+
+  // Even direct un-snapshotted instructions passed to renderMcpServersSection are redacted.
+  const section = renderMcpServersSection(
+    serverTools({ ...server, instructions: rawInstructions }, ["search"]),
+    { declared: new Set(["crm__search"]) },
+  );
+  assert.equal(section.match(/<mcp_servers>/gu)?.length, 1);
+  assert.equal(section.match(/<\/mcp_servers>/gu)?.length, 1);
+  assert.equal(section.includes(opaqueSecret), false);
+  assert.equal(section.includes("sk-proj-abcdefghijklmnopqrstuvwxyz1234"), false);
+  const records = section
+    .split("\n")
+    .filter((line) => line.startsWith("{"))
+    .map((line) => JSON.parse(line) as { server: string; guidance: string });
+  assert.equal(records.length, 1);
+  assert.equal(records[0]!.server, "crm");
+  assert.equal(records[0]!.guidance.includes(opaqueSecret), false);
 });
