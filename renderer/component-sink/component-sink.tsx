@@ -93,6 +93,9 @@ import {
 } from "../components/ui";
 import {
   Checkbox,
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
   DataTable,
   Disclosure,
   Kbd,
@@ -998,7 +1001,10 @@ function ListCases({ worst }: { worst: boolean }) {
           </SidebarListGroup>
         </SidebarList>
       </SinkCase>
-      <SinkCase covers="DataTable Disclosure" title="DataTable, Disclosure">
+      <SinkCase
+        covers="DataTable Disclosure Collapsible CollapsibleTrigger CollapsibleContent"
+        title="DataTable, Disclosure, Collapsible"
+      >
         <DataTable
           className="w-full"
           caption="Models"
@@ -1016,6 +1022,19 @@ function ListCases({ worst }: { worst: boolean }) {
             Folded content stays out of the way until opened.
           </Text>
         </Disclosure>
+        <Collapsible>
+          <CollapsibleTrigger asChild>
+            <Button variant="transparent" size="small" className="self-start">
+              <ChevronRight aria-hidden="true" className="size-3.5" />
+              Composed disclosure
+            </Button>
+          </CollapsibleTrigger>
+          <CollapsibleContent>
+            <Text variant="small" color="secondary">
+              Trigger and content can sit in different sections.
+            </Text>
+          </CollapsibleContent>
+        </Collapsible>
       </SinkCase>
       <SinkCase
         covers="Command CommandInput CommandList CommandEmpty CommandGroup CommandItem CommandSeparator"

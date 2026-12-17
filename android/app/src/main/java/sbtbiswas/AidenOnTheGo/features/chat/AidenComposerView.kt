@@ -71,18 +71,19 @@ fun AidenComposerView(
     onDraftChange: (String) -> Unit,
     onSend: () -> Unit,
     onStop: () -> Unit,
-    canStop: Boolean = true,
     canSend: Boolean,
     isStreaming: Boolean,
+    isVoiceListening: Boolean,
+    onToggleVoice: () -> Unit,
+    modifier: Modifier = Modifier,
+    canStop: Boolean = true,
     showsRunInputOptions: Boolean = false,
     canSubmitRunInput: Boolean = false,
     onSubmitRunInput: (AidenStreamInputMode) -> Unit = {},
     runInputMode: AidenStreamInputMode = AidenRunInputPresentation.defaultMode,
     onRunInputModeChange: (AidenStreamInputMode) -> Unit = {},
     runInputReceipt: String? = null,
-    isVoiceListening: Boolean,
     isVoiceBusy: Boolean = false,
-    onToggleVoice: () -> Unit,
     pendingAttachments: List<AidenComposerPendingAttachment> = emptyList(),
     onRemoveAttachment: (AidenComposerPendingAttachment) -> Unit = {},
     uploadProgress: AidenUploadProgress? = null,
@@ -102,8 +103,7 @@ fun AidenComposerView(
     recentModelRoutes: List<AidenModelRoute> = emptyList(),
     placeholder: String = stringResource(R.string.chat_composer_placeholder),
     isReadOnly: Boolean = false,
-    voiceErrorMessage: String? = null,
-    modifier: Modifier = Modifier
+    voiceErrorMessage: String? = null
 ) {
     val palette = AidenTheme.palette
     val reduceMotion = aidenReduceMotion()
@@ -588,9 +588,9 @@ fun AidenComposerView(
 
 private data class AidenRunInputModeOption(
     val mode: AidenStreamInputMode,
-    @StringRes val label: Int,
-    @StringRes val detail: Int,
-    @StringRes val actionLabel: Int
+    @param:StringRes val label: Int,
+    @param:StringRes val detail: Int,
+    @param:StringRes val actionLabel: Int
 )
 
 // Menu order matches desktop and iOS: Steer first, then Queue.

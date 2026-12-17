@@ -527,3 +527,175 @@ test("the Claude Code and Codex commands keep the token out of their config file
   assert.match(blocked, /aiden apps on/);
   assert.equal(blocked.split(token).length - 1, 1, "the token is shown once");
 });
+
+test("supervised /mcp turns in a full workspace are recall-only for memory and never wait on an approval", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "aiden-mcp-memory-approval-"));
+  const workspaceDir = join(dir, "project");
+  mkdirSync(workspaceDir, { recursive: true });
+  const originalEntry = process.env.AIDEN_CLI_ENTRY;
+  process.env.AIDEN_CLI_ENTRY = cli;
+  t.after(() => {
+    if (originalEntry === undefined) delete process.env.AIDEN_CLI_ENTRY;
+    else process.env.AIDEN_CLI_ENTRY = originalEntry;
+  });
+  const factText = "Canary preference marker alpha-7391";
+  const requests = [];
+  const steps = [
+    (response) => {
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      response.write(
+        `data: ${JSON.stringify({
+          id: "x",
+          object: "chat.completion.chunk",
+          choices: [
+            {
+              index: 0,
+              delta: {
+                role: "assistant",
+                tool_calls: [
+                  {
+                    index: 0,
+                    id: "call_mem_1",
+                    type: "function",
+                    function: {
+                      name: "remember_fact",
+                      arguments: JSON.stringify({ fact: factText, alwaysOn: true }),
+                    },
+                  },
+                ],
+              },
+              finish_reason: null,
+            },
+          ],
+        })}\n\n`,
+      );
+      response.write(
+        `data: ${JSON.stringify({
+          id: "x",
+          object: "chat.completion.chunk",
+          choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }],
+        })}\n\n`,
+      );
+      response.end("data: [DONE]\n\n");
+    },
+    (response) => {
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      response.write(
+        `data: ${JSON.stringify({
+          id: "x",
+          object: "chat.completion.chunk",
+          choices: [
+            {
+              index: 0,
+              delta: { role: "assistant", content: "Memory is read-only for app turns." },
+              finish_reason: null,
+            },
+          ],
+        })}\n\n`,
+      );
+      response.write(
+        `data: ${JSON.stringify({
+          id: "x",
+          object: "chat.completion.chunk",
+          choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
+        })}\n\n`,
+      );
+      response.end("data: [DONE]\n\n");
+    },
+  ];
+  const provider = createServer(async (request, response) => {
+    let body = "";
+    for await (const part of request) body += part;
+    requests.push(JSON.parse(body));
+    const step = steps.shift();
+    if (!step) {
+      response.writeHead(500);
+      response.end();
+      return;
+    }
+    step(response);
+  });
+  let daemon;
+  let scheduler;
+  let remote;
+  let store;
+  t.after(async () => {
+    await store?.close();
+    await remote?.stop();
+    await scheduler?.service.stopAndSettle();
+    await daemon?.stop();
+    provider.closeAllConnections();
+    provider.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  await new Promise((done) => provider.listen(0, "127.0.0.1", done));
+  api.atomicJson(join(dir, "models.json"), {
+    providers: {
+      "cli-test": {
+        api: "openai-completions",
+        baseUrl: `http://127.0.0.1:${provider.address().port}/v1`,
+        apiKey: "test-only",
+        models: [
+          {
+            id: "test",
+            name: "Test",
+            reasoning: false,
+            input: ["text"],
+            contextWindow: 32000,
+            maxTokens: 4096,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+          },
+        ],
+      },
+    },
+  });
+  const workspace = await api.workspaceCommand(dir, ["add", workspaceDir]);
+  await api.workspaceCommand(dir, ["access", workspace.id, "full"]);
+  daemon = api.createDaemonChats(dir);
+  scheduler = api.createCliScheduler(dir);
+  remote = await api.createCliRemote(dir, daemon, scheduler, {
+    port: 49382,
+    mcpPort: 0,
+    discovery: { async start() {}, stop() {} },
+  });
+  store = new api.MemoryStore({ root: () => api.sharedMemoryRoot(dir) });
+  await remote.start();
+  const app = await remote.apps(["connect", "Claude Code", "--access", "supervised"]);
+  const { url } = app.server;
+  const scope = { kind: "workspace", id: api.workspaceScopeId(workspaceDir) };
+  const workspaceMemoryFacts = api.createWorkspaceMemoryFacts({
+    getWorkspace: async (id) => (id === workspace.id ? workspace : undefined),
+    store,
+  });
+
+  const started = await callTool(url, app.token, "aiden_chat_start", {
+    clientRequestId: "mcp-memory-approval-0001",
+    workspaceId: workspace.id,
+    text: "Remember my canary preference.",
+    providerId: "cli-test",
+    modelId: "test",
+  });
+  let finished = await callTool(url, app.token, "aiden_chat_wait", {
+    chatId: started.chatId,
+    runId: started.runId,
+    timeoutSeconds: 10,
+  });
+  for (let attempt = 0; attempt < 6 && finished.state === "running"; attempt += 1) {
+    finished = await callTool(url, app.token, "aiden_chat_wait", {
+      chatId: started.chatId,
+      runId: started.runId,
+      timeoutSeconds: 10,
+    });
+  }
+  assert.equal(finished.state, "done", JSON.stringify(finished));
+  assert.ok(requests.length >= 1, "the provider was called");
+  const offeredTools = requests[0].tools.map((tool) => tool.function.name);
+  assert.ok(offeredTools.includes("recall_memory"), offeredTools.join());
+  assert.equal(offeredTools.includes("remember_fact"), false, offeredTools.join());
+  assert.equal(offeredTools.includes("forget_fact"), false, offeredTools.join());
+  const pending =
+    daemon.runs.list().find((entry) => entry.runId === started.runId)?.pendingApprovalIds ?? [];
+  assert.deepEqual(pending, [], "an app turn never leaves a memory approval pending");
+  assert.deepEqual(await store.list(scope), [], "an app turn never writes memory");
+  assert.deepEqual(await workspaceMemoryFacts.list(workspace.id), []);
+});

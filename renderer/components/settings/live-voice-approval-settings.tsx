@@ -3,7 +3,7 @@ import { useSettings } from "../../lib/queries";
 import { useSettingsSave } from "../../lib/use-settings-save";
 import { aidenLivePreferences } from "../../shared/aiden-live-settings";
 import { LIVE_VOICE_LANGUAGES, liveVoicePhrases } from "../../shared/live-voice-phrases";
-import { Field, FieldSet, SettingsDisclosure, Switch, Text } from "../ui";
+import { Field, SettingsDisclosure, Switch, Text } from "../ui";
 
 /** "English, Spanish … and Chinese". */
 export function liveVoiceLanguageList(): string {
@@ -42,39 +42,31 @@ export function LiveVoicePhraseList(): React.ReactElement {
   );
 }
 
-/** Settings → Aiden Live → Answer approvals by voice. */
-export function LiveVoiceApprovalSettings(): React.ReactElement {
+/** Row-only voice approval switch for the consolidated Permissions group. */
+export function LiveVoiceApprovalField(): React.ReactElement {
   const settings = useSettings();
   const { saving, save } = useSettingsSave({ guard: "state" });
   const enabled = aidenLivePreferences(settings.data).voiceApprovals;
   return (
-    <>
-      <FieldSet title="Approvals">
-        <Field
-          label="Answer approvals by voice"
-          description={
-            <>
-              When the chat on screen asks to run or change something, Live reads it out and you can
-              say allow or deny. Voice allows once only; passwords, payments and similar requests
-              still need a tap.
-              <span className="mt-1 block">Works in {liveVoiceLanguageList()}.</span>
-            </>
-          }
-        >
-          <Switch
-            aria-label="Answer approvals by voice"
-            checked={enabled}
-            disabled={settings.isLoading || saving}
-            onCheckedChange={(checked) =>
-              void save(
-                { aidenLiveVoiceApprovals: checked },
-                "Couldn’t update Aiden Live settings.",
-              )
-            }
-          />
-        </Field>
-      </FieldSet>
-      {enabled ? <LiveVoicePhraseList /> : null}
-    </>
+    <Field
+      label="Answer approvals by voice"
+      description={
+        <>
+          When the chat on screen asks to run or change something, Live reads it out and you can say
+          allow or deny. Voice allows once only; passwords, payments and similar requests still need
+          a tap.
+          <span className="mt-1 block">Works in {liveVoiceLanguageList()}.</span>
+        </>
+      }
+    >
+      <Switch
+        aria-label="Answer approvals by voice"
+        checked={enabled}
+        disabled={settings.isLoading || saving}
+        onCheckedChange={(checked) =>
+          void save({ aidenLiveVoiceApprovals: checked }, "Couldn’t update Aiden Live settings.")
+        }
+      />
+    </Field>
   );
 }

@@ -8,7 +8,7 @@ import {
   type Session,
 } from "./pi-legacy-harness.js";
 import { NodeExecutionEnv } from "./pi-legacy-harness.js";
-import { lstat, open, readdir, unlink } from "node:fs/promises";
+import fsPromises, { lstat, readdir, unlink } from "node:fs/promises";
 import { constants as fsConstants } from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -47,6 +47,11 @@ export interface InspectedPiSessionFile {
   currentHeaderOwnerId?: string;
   /** Owner hint extracted for pending migration tracking (`metadata.chatId ?? id`). */
   migrationBackupOwnerId?: string;
+  /**
+   * True when line 1 fits within `METADATA_SCAN_BYTES`, decodes as valid UTF-8
+   * JSON, and satisfies `hasChatHistory`'s strict header ownership validation.
+   */
+  historyHeaderValid: boolean;
   session?: PiPersistentSessionMetadata;
 }
 
@@ -141,7 +146,7 @@ export async function inspectPiSessionFile(
     includeSession?: boolean;
   } = {},
 ): Promise<InspectedPiSessionFile> {
-  const handle = await open(
+  const handle = await fsPromises.open(
     filePath,
     fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK,
   );
@@ -163,21 +168,39 @@ export async function inspectPiSessionFile(
   }
 
   let firstNewline = prefix.indexOf(10);
-  let firstLine: string;
+  const headerWithinScanLimit = firstNewline >= 0 || size <= prefix.length;
+  let firstLine = "";
   let fullText: string | undefined;
+  let utf8HeaderValid = true;
   if (firstNewline >= 0) {
-    firstLine = decodeUtf8(prefix.subarray(0, firstNewline));
+    try {
+      firstLine = decodeUtf8(prefix.subarray(0, firstNewline));
+    } catch (error) {
+      if (!(error instanceof TypeError)) throw error;
+      utf8HeaderValid = false;
+    }
   } else if (size <= prefix.length) {
-    firstLine = decodeUtf8(prefix);
+    try {
+      firstLine = decodeUtf8(prefix);
+    } catch (error) {
+      if (!(error instanceof TypeError)) throw error;
+      utf8HeaderValid = false;
+    }
   } else {
-    fullText = decodeUtf8(await readRegularFile(filePath));
-    firstNewline = fullText.indexOf("\n");
-    firstLine = firstNewline >= 0 ? fullText.slice(0, firstNewline) : fullText;
+    const raw = await readRegularFile(filePath);
+    try {
+      fullText = decodeUtf8(raw);
+      firstNewline = fullText.indexOf("\n");
+      firstLine = firstNewline >= 0 ? fullText.slice(0, firstNewline) : fullText;
+    } catch (error) {
+      if (!(error instanceof TypeError)) throw error;
+      utf8HeaderValid = false;
+    }
   }
 
   let parsedHeader: unknown;
   try {
-    parsedHeader = firstLine ? JSON.parse(firstLine) : undefined;
+    parsedHeader = utf8HeaderValid && firstLine ? JSON.parse(firstLine) : undefined;
   } catch {
     parsedHeader = undefined;
   }
@@ -215,11 +238,15 @@ export async function inspectPiSessionFile(
     if (hint) migrationBackupOwnerId = hint;
   }
 
+  const historyHeaderValid =
+    utf8HeaderValid && headerWithinScanLimit && Boolean(legacyOwnerId || currentHeaderOwnerId);
+
   if (isRecord(parsedHeader) && parsedHeader.type === "session" && parsedHeader.version === 3) {
     return {
       stamp,
       modifiedAt: mtimeMs,
       legacyV3: true,
+      historyHeaderValid,
       ...(legacyOwnerId ? { legacyOwnerId } : {}),
       ...(migrationBackupOwnerId ? { migrationBackupOwnerId } : {}),
     };
@@ -266,6 +293,7 @@ export async function inspectPiSessionFile(
       stamp,
       modifiedAt: mtimeMs,
       legacyV3: false,
+      historyHeaderValid,
       ...(currentHeaderOwnerId ? { currentHeaderOwnerId } : {}),
       ...(migrationBackupOwnerId ? { migrationBackupOwnerId } : {}),
       ...(session ? { session } : {}),
@@ -277,6 +305,7 @@ export async function inspectPiSessionFile(
     stamp,
     modifiedAt: mtimeMs,
     legacyV3: false,
+    historyHeaderValid,
     ...(currentHeaderOwnerId ? { currentHeaderOwnerId } : {}),
     ...(migrationBackupOwnerId ? { migrationBackupOwnerId } : {}),
     ...(old

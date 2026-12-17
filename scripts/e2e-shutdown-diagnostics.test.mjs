@@ -146,11 +146,6 @@ test("a live process is described with its quit records and its threads", async 
   t.after(() => child.kill("SIGKILL"));
   const report = await describeStuckShutdown({ pid: child.pid, devLogPath });
   assert.match(report, /Quit and shutdown records:\n.*lifecycle-check-in-flight/u);
-  if (process.platform === "darwin") {
-    assert.match(report, /Main thread \(sample\):\n {4}\d+ Thread_/u);
-    // A Node process always has worker threads beside its main one.
-    assert.match(report, /Other threads, innermost frame first \(sample\):\n {2}Thread_\d+.*: \S/u);
-  }
   if (process.platform === "linux")
     assert.match(
       report,

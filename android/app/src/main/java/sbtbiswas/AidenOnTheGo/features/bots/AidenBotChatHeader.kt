@@ -8,9 +8,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Folder
-import androidx.compose.material.icons.filled.InsertDriveFile
 import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.SdStorage
@@ -310,7 +310,7 @@ private fun AidenBotFileRow(entry: AidenWorkspaceFileEntry, onClick: () -> Unit)
     Surface(onClick = onClick, color = palette.raised, shape = MaterialTheme.shapes.medium, modifier = Modifier.fillMaxWidth()) {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.heightIn(min = 48.dp).padding(horizontal = 8.dp)) {
             Icon(
-                if (entry.kind == AidenWorkspaceFileKind.FILE) Icons.Default.InsertDriveFile else Icons.Default.Folder,
+                if (entry.kind == AidenWorkspaceFileKind.FILE) Icons.AutoMirrored.Filled.InsertDriveFile else Icons.Default.Folder,
                 contentDescription = null,
                 tint = palette.secondary,
                 modifier = Modifier.size(20.dp)

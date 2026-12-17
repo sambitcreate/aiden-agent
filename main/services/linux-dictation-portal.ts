@@ -159,7 +159,7 @@ export class LinuxDictationPortal {
     return new Promise((resolve, reject) => {
       let buffer = "";
       let settled = false;
-      let timer: ReturnType<typeof setTimeout>;
+      const timerRef: { current?: ReturnType<typeof setTimeout> } = {};
       const fail = (message: string) => {
         if (generation !== this.generation) return;
         const wasBound = this.bound;
@@ -171,13 +171,16 @@ export class LinuxDictationPortal {
         if (wasBound) this.callbacks.lost();
       };
       this.cancelPending = () => {
-        clearTimeout(timer);
+        clearTimeout(timerRef.current);
         if (!settled) {
           settled = true;
           reject(new Error("Desktop shortcut setup was cancelled."));
         }
       };
-      timer = setTimeout(() => fail("Desktop shortcut setup timed out."), this.timeoutMs);
+      timerRef.current = setTimeout(
+        () => fail("Desktop shortcut setup timed out."),
+        this.timeoutMs,
+      );
       let child: ChildProcess;
       try {
         child = this.spawnHelper(sanitizedTrigger);
@@ -220,7 +223,7 @@ export class LinuxDictationPortal {
             const triggerDescription = event.triggerDescription.trim() || null;
             this.bound = true;
             settled = true;
-            clearTimeout(timer);
+            clearTimeout(timerRef.current);
             resolve({ triggerDescription });
           } else if (event.type === "activated" && this.bound) {
             if (!this.pressed) {
