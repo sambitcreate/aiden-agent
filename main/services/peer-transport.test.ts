@@ -772,6 +772,56 @@ test("transport diagnoses fixed OS codes without forwarding error text", () => {
   assert.equal(peerConnectionFailure(new Error("ECONNREFUSED private")), "unreachable");
 });
 
+test("SSE onActivity fires inside frameBoundary on both data frames and heartbeat comments", async (t) => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "aiden-peer-activity-"));
+  const identity = await loadOrCreateAidenRemoteTlsIdentity({ directory });
+  const server = https.createServer(
+    {
+      key: identity.privateKey,
+      cert: identity.certificateChain,
+    },
+    (_req, res) => {
+      res.writeHead(200, { "Content-Type": "text/event-stream; charset=utf-8" });
+      res.write(": keepalive\n\n");
+      res.write('id: e1:1\nevent: ping\ndata: {"ok":true}\n\n');
+      res.write(": heartbeat 2\n\n");
+      res.end();
+    },
+  );
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  t.after(async () => {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await rm(directory, { recursive: true, force: true });
+  });
+
+  const transport = new PeerTransport({
+    endpoint: `https://127.0.0.1:${address.port}/api/aiden/v1`,
+    serverSpkiSha256: identity.serverSpkiSha256,
+    caCertificateDerBase64: new X509Certificate(identity.caCertificate).raw.toString("base64"),
+  });
+
+  let activityCount = 0;
+  const frames: string[] = [];
+  const end = await transport.events(
+    {
+      path: "/host/events",
+      onActivity: () => {
+        activityCount += 1;
+        if (activityCount === 2) throw new Error("observer failure must not break stream");
+      },
+    },
+    (frame) => {
+      frames.push(frame);
+    },
+  );
+
+  assert.deepEqual(end, { reason: "eof" });
+  assert.equal(activityCount, 3, "called on both heartbeat comments and the data frame");
+  assert.equal(frames.length, 1);
+});
+
 async function rejectsWithin(
   promise: Promise<unknown>,
   ms: number,
