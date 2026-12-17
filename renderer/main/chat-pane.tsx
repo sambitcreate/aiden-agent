@@ -171,6 +171,7 @@ import {
   AskUserQuestionCountdown,
   AskUserQuestionExpiryNotice,
 } from "../components/ask-user-question-expiry-notice";
+import { ComposerBannerSlot, ComposerBannerStack } from "../components/composer-banner-stack";
 import {
   ComposerFloatingRow,
   composerFloatingRowOffsets,
@@ -5030,192 +5031,253 @@ export function ChatPane({ chatId }: { chatId: string }) {
         {...composerFloatingRowOffsets(floatingChromeVisible, floatingRowHeight)}
         footer={
           <ScrollAreaFooterStack>
-            <EventPresence
-              present={Boolean(pending) || approvalStatus.status !== null}
-              className="aiden-dock-inset chat-content-column flex min-h-0 flex-col pb-2"
-            >
-              {pending ? (
-                <React.Suspense fallback={null}>
-                  <LazyChatApprovalCard
-                    pending={pending}
-                    deciding={decidingApprovalId === pending.approvalId}
-                    onDecide={(decision, options) =>
-                      void decideApproval(pending, decision, options)
+            <ComposerBannerStack exclusivePrompt={Boolean(questionnaire)}>
+              {missingWorkspaceFolder ? (
+                <ComposerBannerSlot key="missing-workspace-folder" group="environment">
+                  <WorkspaceFolderMissingNotice
+                    workspaceName={missingWorkspaceFolder.name}
+                    folder={missingWorkspaceFolder.folder}
+                    {...(missingWorkspaceFolder.worktree
+                      ? { worktree: missingWorkspaceFolder.worktree }
+                      : {})}
+                    checking={folderPresenceQuery.isFetching}
+                    restoring={restoringWorktree}
+                    continuing={continuingInNewChat}
+                    continueChoices={continueChoices}
+                    onContinueIn={(workspaceId) => void continueInNewChat(workspaceId)}
+                    changingFolder={changingMissingFolder}
+                    onChangeFolder={() => void changeMissingFolder(missingWorkspaceFolder.id)}
+                    onMoveChat={
+                      canAttachChatToWorkspace && !attachWorkspaceBlockedReason
+                        ? () => setAttachDialogOpen(true)
+                        : undefined
                     }
-                    cardRef={approvalCardRef}
-                    denyRef={setApprovalDenyRef}
-                    pendingCount={approvals.length}
-                    keyboardShortcuts={!helperChatExpanded}
-                    liveVoice={pendingLiveVoice}
-                    {...repeatNudge}
+                    onCheckAgain={() => void folderPresenceQuery.refetch()}
+                    onRestore={() => void restoreDeletedWorktree(missingWorkspaceFolder.id)}
+                    onNewChatInMain={
+                      newChatActions
+                        ? () => {
+                            const mainWorkspaceId =
+                              missingWorkspaceFolder.worktree?.mainWorkspaceId;
+                            if (mainWorkspaceId) newChatInMainCheckout(mainWorkspaceId);
+                          }
+                        : undefined
+                    }
                   />
-                </React.Suspense>
-              ) : approvalStatus.status ? (
-                <ApprovalStatusLine status={approvalStatus.status} />
+                </ComposerBannerSlot>
               ) : null}
-            </EventPresence>
-            <EventPresence
-              present={showComputerUseContinue}
-              className="aiden-dock-inset chat-content-column pb-2"
-            >
-              {showComputerUseContinue ? (
-                <ComputerUseContinueCallout
-                  onContinue={continueComputerUse}
-                  onDismiss={dismissComputerUseContinue}
-                  continueDisabledReason={
-                    ready ? undefined : (readinessMessage ?? "This chat can’t send right now.")
-                  }
-                />
+              {spending.status ? (
+                <ComposerBannerSlot
+                  key="spending-limit"
+                  group="environment"
+                  keepDuringExclusivePrompt
+                >
+                  <SpendingLimitNotice
+                    status={spending.status}
+                    allowing={spending.allowing}
+                    onAllowMore={() => void spending.allowMore()}
+                  />
+                </ComposerBannerSlot>
               ) : null}
-            </EventPresence>
-            <ComposerFloatingRow
-              onHeightChange={setFloatingRowHeight}
-              onCoveredBottomChange={setSubagentGroupBottomInset}
-            >
-              <TodoPanel snapshot={todoSnapshot} floating={false} active={chatRunLive} />
-              {subagentPill.model && subagentPillShown ? (
-                <SubagentComposerPill
-                  className="agent-event-in"
-                  model={subagentPill.model}
-                  open={subagentTrayOpen}
-                  onOpenChange={setSubagentTrayOpen}
-                  stopPendingRunIds={environmentSubagents.subagentStopPendingRunIds}
-                  stopErrors={environmentSubagents.subagentStopErrorsByRunId}
-                  onOpenRun={environmentPanel.openSubagent}
-                  onOpenPanel={(returnTarget) =>
-                    environmentPanel.showTools("subagents", returnTarget)
-                  }
-                  onStop={environmentPanel.stopSubagent}
-                  onShowInChat={showSubagentsInChat}
-                  shortcut={subagentTrayShortcut}
-                  parentIdle={!isGenerating && !isStartingGeneration}
-                  onDismiss={() => {
-                    setSubagentTrayOpen(false);
-                    subagentPill.dismiss();
-                  }}
-                  returnFocus={() =>
-                    // Stepping aside for its card hands focus to that card.
-                    onScreenSubagentGroupElement(
-                      subagentPillGenerations,
-                    )?.querySelector<HTMLElement>("[data-subagent-chip-group-toggle]") ??
-                    composerRef.current
-                  }
-                />
+              {showGetStartedStrip && !recoveredQuestion ? (
+                <ComposerBannerSlot key="onboarding-get-started" group="environment">
+                  <OnboardingGetStartedStrip
+                    onOpenFolder={openFolderFromGetStarted}
+                    onOpenBotChat={(botId) =>
+                      void navigate({ to: "/bots/$botId/chat", params: { botId } })
+                    }
+                  />
+                </ComposerBannerSlot>
               ) : null}
-            </ComposerFloatingRow>
-            {draft ? null : (
-              <ChatGoalBar
-                chatId={chatId}
-                className="aiden-dock-inset chat-content-column pb-2"
-                onStartProposal={startProposedGoal}
-              />
-            )}
-            {spending.status ? (
-              <SpendingLimitNotice
-                status={spending.status}
-                allowing={spending.allowing}
-                onAllowMore={() => void spending.allowMore()}
-                className="aiden-dock-inset chat-content-column pb-2"
-              />
-            ) : null}
-            {btwView ? (
-              <BtwCard
-                view={btwView}
-                onAsk={(question) => handleSend(question, [], undefined, { btw: true })}
-                onCancel={async () => {
-                  if (btwView.requestId !== "pending") {
-                    await chatsApi.btwCancel(chatId, btwView.requestId);
-                  }
-                }}
-                onClear={async () => {
-                  await chatsApi.btwClear(chatId);
-                  setBtwView(null);
-                }}
-                onClose={async () => {
-                  if (
-                    btwView.requestId !== "pending" &&
-                    (btwView.status === "starting" || btwView.status === "running")
-                  ) {
-                    await chatsApi.btwCancel(chatId, btwView.requestId);
-                  }
-                  setBtwView(null);
-                }}
-              />
-            ) : null}
-            {lateQuestionnaireAnswer && !questionnaire ? (
-              <AskUserQuestionExpiryNotice
-                state="late-answer"
-                sending={lateAnswerSending}
-                queued={isGenerating || isStartingGeneration}
-                onDiscard={() => setLateQuestionnaireAnswer(null)}
-                onSend={() => void sendLateQuestionnaireAnswer()}
-              />
-            ) : null}
-            {questionnaireExpired ? <AskUserQuestionExpiryNotice state="expired" /> : null}
-            {questionnaire?.expiresAt && !questionnaireExpired ? (
-              <AskUserQuestionCountdown
-                key={`countdown:${questionnaire.promptId}`}
-                expiresAt={questionnaire.expiresAt}
-              />
-            ) : null}
-            {recoveredQuestion ? <AskUserQuestionExpiryNotice state="restarted" /> : null}
-            {designModeConsent && !questionnaire ? (
-              <DesignModeConsentCard
-                key={designModeConsent.requestId}
-                request={designModeConsent}
-              />
-            ) : null}
-            {designAppConsents.length > 0 && !questionnaire ? (
-              <React.Suspense fallback={null}>
-                <DesignAppConsentCards requests={designAppConsents} />
-              </React.Suspense>
-            ) : null}
-            {missingWorkspaceFolder && !questionnaire ? (
-              <WorkspaceFolderMissingNotice
-                workspaceName={missingWorkspaceFolder.name}
-                folder={missingWorkspaceFolder.folder}
-                {...(missingWorkspaceFolder.worktree
-                  ? { worktree: missingWorkspaceFolder.worktree }
-                  : {})}
-                checking={folderPresenceQuery.isFetching}
-                restoring={restoringWorktree}
-                continuing={continuingInNewChat}
-                continueChoices={continueChoices}
-                onContinueIn={(workspaceId) => void continueInNewChat(workspaceId)}
-                changingFolder={changingMissingFolder}
-                onChangeFolder={() => void changeMissingFolder(missingWorkspaceFolder.id)}
-                onMoveChat={
-                  canAttachChatToWorkspace && !attachWorkspaceBlockedReason
-                    ? () => setAttachDialogOpen(true)
-                    : undefined
-                }
-                onCheckAgain={() => void folderPresenceQuery.refetch()}
-                onRestore={() => void restoreDeletedWorktree(missingWorkspaceFolder.id)}
-                onNewChatInMain={
-                  newChatActions
-                    ? () => {
-                        const mainWorkspaceId = missingWorkspaceFolder.worktree?.mainWorkspaceId;
-                        if (mainWorkspaceId) newChatInMainCheckout(mainWorkspaceId);
+
+              <ComposerBannerSlot
+                key="composer-floating-row"
+                group="status"
+                keepDuringExclusivePrompt
+              >
+                <ComposerFloatingRow
+                  onHeightChange={setFloatingRowHeight}
+                  onCoveredBottomChange={setSubagentGroupBottomInset}
+                >
+                  <TodoPanel snapshot={todoSnapshot} floating={false} active={chatRunLive} />
+                  {subagentPill.model && subagentPillShown ? (
+                    <SubagentComposerPill
+                      className="agent-event-in"
+                      model={subagentPill.model}
+                      open={subagentTrayOpen}
+                      onOpenChange={setSubagentTrayOpen}
+                      stopPendingRunIds={environmentSubagents.subagentStopPendingRunIds}
+                      stopErrors={environmentSubagents.subagentStopErrorsByRunId}
+                      onOpenRun={environmentPanel.openSubagent}
+                      onOpenPanel={(returnTarget) =>
+                        environmentPanel.showTools("subagents", returnTarget)
                       }
-                    : undefined
-                }
-              />
-            ) : null}
-            {chatSubagentEscalations.length > 0 && !questionnaire ? (
-              <div className="aiden-dock-inset chat-content-column pb-2 space-y-2">
-                <React.Suspense fallback={null}>
-                  {chatSubagentEscalations.map((escalation) => (
-                    <SubagentEscalationCard
-                      key={escalation.escalationId}
-                      escalation={escalation}
-                      onAnswer={environmentPanel.answerSubagentEscalation}
-                      showHelperLabel
-                      onOpenHelper={(runId) => environmentPanel.openSubagent(runId)}
+                      onStop={environmentPanel.stopSubagent}
+                      onShowInChat={showSubagentsInChat}
+                      shortcut={subagentTrayShortcut}
+                      parentIdle={!isGenerating && !isStartingGeneration}
+                      onDismiss={() => {
+                        setSubagentTrayOpen(false);
+                        subagentPill.dismiss();
+                      }}
+                      returnFocus={() =>
+                        // Stepping aside for its card hands focus to that card.
+                        onScreenSubagentGroupElement(
+                          subagentPillGenerations,
+                        )?.querySelector<HTMLElement>("[data-subagent-chip-group-toggle]") ??
+                        composerRef.current
+                      }
                     />
-                  ))}
-                </React.Suspense>
-              </div>
-            ) : null}
+                  ) : null}
+                </ComposerFloatingRow>
+              </ComposerBannerSlot>
+              {draft ? null : (
+                <ComposerBannerSlot key="chat-goal-bar" group="status" keepDuringExclusivePrompt>
+                  <ChatGoalBar chatId={chatId} onStartProposal={startProposedGoal} />
+                </ComposerBannerSlot>
+              )}
+              {btwView ? (
+                <ComposerBannerSlot key="btw-card" group="status" keepDuringExclusivePrompt>
+                  <BtwCard
+                    view={btwView}
+                    onAsk={(question) => handleSend(question, [], undefined, { btw: true })}
+                    onCancel={async () => {
+                      if (btwView.requestId !== "pending") {
+                        await chatsApi.btwCancel(chatId, btwView.requestId);
+                      }
+                    }}
+                    onClear={async () => {
+                      await chatsApi.btwClear(chatId);
+                      setBtwView(null);
+                    }}
+                    onClose={async () => {
+                      if (
+                        btwView.requestId !== "pending" &&
+                        (btwView.status === "starting" || btwView.status === "running")
+                      ) {
+                        await chatsApi.btwCancel(chatId, btwView.requestId);
+                      }
+                      setBtwView(null);
+                    }}
+                  />
+                </ComposerBannerSlot>
+              ) : null}
+              {lateQuestionnaireAnswer ? (
+                <ComposerBannerSlot key="late-questionnaire-answer" group="status">
+                  <AskUserQuestionExpiryNotice
+                    state="late-answer"
+                    sending={lateAnswerSending}
+                    queued={isGenerating || isStartingGeneration}
+                    onDiscard={() => setLateQuestionnaireAnswer(null)}
+                    onSend={() => void sendLateQuestionnaireAnswer()}
+                  />
+                </ComposerBannerSlot>
+              ) : null}
+              {questionnaireExpired ? (
+                <ComposerBannerSlot
+                  key="questionnaire-expired"
+                  group="status"
+                  keepDuringExclusivePrompt
+                >
+                  <AskUserQuestionExpiryNotice state="expired" />
+                </ComposerBannerSlot>
+              ) : null}
+              {questionnaire?.expiresAt && !questionnaireExpired ? (
+                <ComposerBannerSlot
+                  key={`countdown:${questionnaire.promptId}`}
+                  group="status"
+                  keepDuringExclusivePrompt
+                >
+                  <AskUserQuestionCountdown
+                    key={`countdown:${questionnaire.promptId}`}
+                    expiresAt={questionnaire.expiresAt}
+                  />
+                </ComposerBannerSlot>
+              ) : null}
+              {recoveredQuestion ? (
+                <ComposerBannerSlot
+                  key="recovered-question"
+                  group="status"
+                  keepDuringExclusivePrompt
+                >
+                  <AskUserQuestionExpiryNotice state="restarted" />
+                </ComposerBannerSlot>
+              ) : null}
+              {designModeConsent ? (
+                <ComposerBannerSlot key={designModeConsent.requestId} group="status">
+                  <DesignModeConsentCard
+                    key={designModeConsent.requestId}
+                    request={designModeConsent}
+                  />
+                </ComposerBannerSlot>
+              ) : null}
+              {designAppConsents.length > 0 ? (
+                <ComposerBannerSlot key="design-app-consents" group="status">
+                  <React.Suspense fallback={null}>
+                    <DesignAppConsentCards requests={designAppConsents} />
+                  </React.Suspense>
+                </ComposerBannerSlot>
+              ) : null}
+              {chatSubagentEscalations.length > 0 ? (
+                <ComposerBannerSlot key="subagent-escalations" group="status">
+                  <div className="space-y-2">
+                    <React.Suspense fallback={null}>
+                      {chatSubagentEscalations.map((escalation) => (
+                        <SubagentEscalationCard
+                          key={escalation.escalationId}
+                          escalation={escalation}
+                          onAnswer={environmentPanel.answerSubagentEscalation}
+                          showHelperLabel
+                          onOpenHelper={(runId) => environmentPanel.openSubagent(runId)}
+                        />
+                      ))}
+                    </React.Suspense>
+                  </div>
+                </ComposerBannerSlot>
+              ) : null}
+
+              <ComposerBannerSlot key="approval" group="attention">
+                <EventPresence
+                  present={Boolean(pending) || approvalStatus.status !== null}
+                  className={
+                    pending ? "flex min-h-[min(11rem,35dvh)] flex-col" : "flex shrink-0 flex-col"
+                  }
+                >
+                  {pending ? (
+                    <React.Suspense fallback={null}>
+                      <LazyChatApprovalCard
+                        pending={pending}
+                        deciding={decidingApprovalId === pending.approvalId}
+                        onDecide={(decision, options) =>
+                          void decideApproval(pending, decision, options)
+                        }
+                        cardRef={approvalCardRef}
+                        denyRef={setApprovalDenyRef}
+                        pendingCount={approvals.length}
+                        keyboardShortcuts={!helperChatExpanded}
+                        liveVoice={pendingLiveVoice}
+                        {...repeatNudge}
+                      />
+                    </React.Suspense>
+                  ) : approvalStatus.status ? (
+                    <ApprovalStatusLine status={approvalStatus.status} />
+                  ) : null}
+                </EventPresence>
+              </ComposerBannerSlot>
+              <ComposerBannerSlot key="computer-use-continue" group="attention">
+                <EventPresence present={showComputerUseContinue}>
+                  {showComputerUseContinue ? (
+                    <ComputerUseContinueCallout
+                      onContinue={continueComputerUse}
+                      onDismiss={dismissComputerUseContinue}
+                      continueDisabledReason={
+                        ready ? undefined : (readinessMessage ?? "This chat can’t send right now.")
+                      }
+                    />
+                  ) : null}
+                </EventPresence>
+              </ComposerBannerSlot>
+            </ComposerBannerStack>
             {questionnaire ? (
               <AskUserQuestionComposer
                 key={questionnaire.promptId}
@@ -5231,247 +5293,232 @@ export function ChatPane({ chatId }: { chatId: string }) {
                 onRespond={answerRecoveredQuestion}
               />
             ) : (
-              <>
-                {showGetStartedStrip ? (
-                  <div className="aiden-dock-inset chat-content-column pb-2">
-                    <OnboardingGetStartedStrip
-                      onOpenFolder={openFolderFromGetStarted}
-                      onOpenBotChat={(botId) =>
-                        void navigate({ to: "/bots/$botId/chat", params: { botId } })
-                      }
-                    />
-                  </div>
-                ) : null}
-                <Composer
-                  ready={
-                    ready && !imageArtifactRecoveryPending && !imageArtifactRecoveryUnavailable
-                  }
-                  readinessSettingsSection={
-                    !chatReadinessMessage && modelReadinessMessage ? "providers" : undefined
-                  }
-                  readinessMessage={
-                    imageArtifactRecoveryUnavailable
-                      ? VISUAL_ARTIFACT_STAGING_UNAVAILABLE_MESSAGE
-                      : imageArtifactRecoveryPending
-                        ? "A visual artifact could not be recovered. Delete this chat to discard it before sending another message."
-                        : readinessMessage
-                  }
-                  hasMessages={hasMessages}
-                  chatId={chatId}
-                  initialText={draft?.initialText}
-                  placeholder={
-                    deniedApprovalChatId === chatId && approvals.length === 0
-                      ? DENIED_APPROVAL_COMPOSER_PLACEHOLDER
-                      : undefined
-                  }
-                  onSend={handleComposerSend}
-                  freezeWhileSending={Boolean(draft)}
-                  firstMessageSaving={draft?.sending === true}
-                  firstSendStatus={
-                    worktreeSend?.view.status === "failed"
-                      ? "Choose how to continue above."
-                      : undefined
-                  }
-                  onQueue={draft ? undefined : handleComposerQueue}
-                  onSteer={draft || observedRunVisible ? undefined : handleComposerSteer}
-                  hasQueuedMessages={queuedState.messages.length > 0}
-                  offerLive={liveChatReachable(chat.data)}
-                  compactionHeld={queuedState.holdReason === "compaction"}
-                  forkSummaryHold={
-                    forkSummary?.state === "pending" || forkSummary?.state === "failed"
-                      ? forkSummary.state
-                      : undefined
-                  }
-                  queuedMessages={
-                    <QueuedMessages
-                      key={chatId}
-                      queue={messageQueue}
-                      canSteer={canSteerQueued}
-                      onSteer={steerQueued}
-                      returnFocus={returnComposerFocus}
-                    />
-                  }
-                  onStop={handleComposerStop}
-                  isGenerating={
-                    isGenerating || isStartingGeneration || Boolean(visibleDetachedProjection)
-                  }
-                  canStopGeneration={
-                    (canStopGeneration || Boolean(visibleDetachedProjection)) &&
-                    !isStoppingGeneration
-                  }
-                  stoppingGeneration={isStoppingGeneration}
-                  configurationBusy={thinkingSaving}
-                  inputRef={composerRef}
-                  workspace={effectiveWorkspace}
-                  gitBranch={git.data?.isRepo ? git.data.branch : undefined}
-                  gitDetached={git.data?.detached}
-                  gitUnborn={git.data?.unborn}
-                  gitStatus={git.data?.isRepo ? git.data : undefined}
-                  onOpenFolder={openFolder}
-                  onChangeApprovals={changeApprovals}
-                  workspacePickerEnabled={isNewChat}
-                  machinePicker={
-                    // A new chat may run on a paired Mac instead.
-                    isNewChat && newChatMachines.length > 0 ? (
-                      <RemoteMachinePicker
-                        machines={newChatMachines}
-                        selected="local"
-                        // Only a Git project can be cloned. A No workspace chat, a scratch
-                        // folder or any other folder outside a repository has none to offer.
-                        onAddProject={
-                          effectiveWorkspace?.folderPath &&
-                          !isNoWorkspace(effectiveWorkspace) &&
-                          git.data?.isRepo === true
-                            ? () => setCloningProject(true)
-                            : undefined
-                        }
-                        disabled={isGenerating || isStartingGeneration}
-                        onSelect={(machine) => {
-                          if (machine !== "local")
-                            void navigate({ to: "/host/$hostId/new", params: { hostId: machine } });
-                        }}
-                      />
-                    ) : undefined
-                  }
-                  workspaces={workspaces}
-                  onSelectWorkspace={moveNewChatToWorkspace}
-                  onCreateScratchWorkspace={createScratchWorkspace}
-                  onChooseNoWorkspace={chooseNoWorkspace}
-                  onOpenFolderAsWorkspace={openFolderForDraft}
-                  workspaceMenuRequest={workspaceMenuRequest}
-                  onCreateGitWorktree={createGitWorktree}
-                  draftGit={draftGit}
-                  onDraftNewWorktree={draftGit ? selectDraftNewWorktree : undefined}
-                  onGitOperationBusyChange={environmentPanel.setGitOperationBusy}
-                  gitOperationBusy={environmentGuards.gitOperationBusy}
-                  workspaceChangeBlockedReason={
-                    documentAppendReconciliationRequired
-                      ? "Reload Aiden before changing this chat's workspace."
-                      : settingsBlockedReason
-                  }
-                  gitMutationBlockedReason={environmentGuards.gitMutationBlockedReason ?? undefined}
-                  gitWorktreeDescription={
-                    isNewChat
-                      ? "Creates a separate workspace and moves this empty chat there. This checkout stays unchanged."
-                      : "Creates a separate workspace and opens a new chat. This conversation stays here."
-                  }
-                  visionSupported={visionSupported}
-                  pdfSupported={pdfSupported}
-                  currentChatTitle={chat.data?.title}
-                  latestAssistantResponse={latestAssistantResponse}
-                  slashNavigationBlockedReason={settingsBlockedReason}
-                  sideQuestionBlockedReason={sideQuestionBlockedReason}
-                  slashSessionBlockedReason={
-                    documentAppendReconciliationRequired
-                      ? "Reload Aiden before copying this chat."
-                      : imageArtifactRecoveryUnavailable
-                        ? "Open Settings → About → Diagnostics and choose Reveal to locate the image staging file that needs repair."
-                        : imageArtifactRecoveryPending
-                          ? "Delete this chat to discard the unrecovered visual artifact before copying."
+              <Composer
+                ready={ready && !imageArtifactRecoveryPending && !imageArtifactRecoveryUnavailable}
+                readinessSettingsSection={
+                  !chatReadinessMessage && modelReadinessMessage ? "providers" : undefined
+                }
+                readinessMessage={
+                  imageArtifactRecoveryUnavailable
+                    ? VISUAL_ARTIFACT_STAGING_UNAVAILABLE_MESSAGE
+                    : imageArtifactRecoveryPending
+                      ? "A visual artifact could not be recovered. Delete this chat to discard it before sending another message."
+                      : readinessMessage
+                }
+                hasMessages={hasMessages}
+                chatId={chatId}
+                initialText={draft?.initialText}
+                placeholder={
+                  deniedApprovalChatId === chatId && approvals.length === 0
+                    ? DENIED_APPROVAL_COMPOSER_PLACEHOLDER
+                    : undefined
+                }
+                onSend={handleComposerSend}
+                freezeWhileSending={Boolean(draft)}
+                firstMessageSaving={draft?.sending === true}
+                firstSendStatus={
+                  worktreeSend?.view.status === "failed"
+                    ? "Choose how to continue above."
+                    : undefined
+                }
+                onQueue={draft ? undefined : handleComposerQueue}
+                onSteer={draft || observedRunVisible ? undefined : handleComposerSteer}
+                hasQueuedMessages={queuedState.messages.length > 0}
+                offerLive={liveChatReachable(chat.data)}
+                compactionHeld={queuedState.holdReason === "compaction"}
+                forkSummaryHold={
+                  forkSummary?.state === "pending" || forkSummary?.state === "failed"
+                    ? forkSummary.state
+                    : undefined
+                }
+                queuedMessages={
+                  <QueuedMessages
+                    key={chatId}
+                    queue={messageQueue}
+                    canSteer={canSteerQueued}
+                    onSteer={steerQueued}
+                    returnFocus={returnComposerFocus}
+                  />
+                }
+                onStop={handleComposerStop}
+                isGenerating={
+                  isGenerating || isStartingGeneration || Boolean(visibleDetachedProjection)
+                }
+                canStopGeneration={
+                  (canStopGeneration || Boolean(visibleDetachedProjection)) && !isStoppingGeneration
+                }
+                stoppingGeneration={isStoppingGeneration}
+                configurationBusy={thinkingSaving}
+                inputRef={composerRef}
+                workspace={effectiveWorkspace}
+                gitBranch={git.data?.isRepo ? git.data.branch : undefined}
+                gitDetached={git.data?.detached}
+                gitUnborn={git.data?.unborn}
+                gitStatus={git.data?.isRepo ? git.data : undefined}
+                onOpenFolder={openFolder}
+                onChangeApprovals={changeApprovals}
+                workspacePickerEnabled={isNewChat}
+                machinePicker={
+                  // A new chat may run on a paired Mac instead.
+                  isNewChat && newChatMachines.length > 0 ? (
+                    <RemoteMachinePicker
+                      machines={newChatMachines}
+                      selected="local"
+                      // Only a Git project can be cloned. A No workspace chat, a scratch
+                      // folder or any other folder outside a repository has none to offer.
+                      onAddProject={
+                        effectiveWorkspace?.folderPath &&
+                        !isNoWorkspace(effectiveWorkspace) &&
+                        git.data?.isRepo === true
+                          ? () => setCloningProject(true)
                           : undefined
-                  }
-                  slashPaletteBlocked={Boolean(pending)}
-                  slashActionBusy={isGenerating || isStartingGeneration}
-                  onOpenSettings={handleOpenSettings}
-                  onRenameChat={renameChat}
-                  onOpenReview={handleOpenReview}
-                  sessionChat={draft ? undefined : (chat.data ?? undefined)}
-                  authenticatedProviders={authenticatedProviders}
-                  onCloneChat={handleCloneChat}
-                  onForkChat={forkFromMessage}
-                  onForkWithSummary={handleForkWithSummary}
-                  onExportChat={exportChat}
-                  onCompactChat={draft ? undefined : compactChat}
-                  onCancelCompact={draft ? undefined : handleCancelCompact}
-                  onLogoutProvider={logoutProvider}
-                  thinkingControl={
-                    stopSetsEffort &&
-                    !localReasoningVisibilitySupported ? undefined : stopSetsEffort ? (
-                      reasoningVisibilityControl
-                    ) : googleThinkingSupported ? (
-                      <ThinkingControl
-                        level={ownLevelIn(googleThinkingLevels) ?? googleThinkingLevel}
-                        levels={googleThinkingLevels}
-                        canDisable={thinkingMetadata?.thinkingCanDisable !== false}
-                        disabled={modelChangeBlocked}
-                        disabledReason={thinkingDisabledReason}
-                        onChange={(level) => void changeGoogleThinking(level)}
-                      />
-                    ) : codexThinkingSupported ? (
-                      <ThinkingControl
-                        providerLabel="Codex"
-                        level={ownLevelIn(codexThinkingLevels) ?? codexThinkingLevel}
-                        levels={codexThinkingLevels}
-                        disabled={modelChangeBlocked}
-                        disabledReason={thinkingDisabledReason}
-                        onChange={(level) => void changeCodexThinking(level)}
-                      />
-                    ) : anthropicThinkingSupported ? (
-                      <ThinkingControl
-                        providerLabel="Claude"
-                        level={ownLevelIn(anthropicThinkingLevels) ?? anthropicThinkingLevel}
-                        levels={anthropicThinkingLevels}
-                        canDisable={thinkingMetadata?.thinkingCanDisable !== false}
-                        disabled={modelChangeBlocked}
-                        disabledReason={thinkingDisabledReason}
-                        onChange={(level) => void changeAnthropicThinking(level)}
-                      />
-                    ) : providerThinkingSupported ? (
-                      <ThinkingControl
-                        providerLabel={selectedProvider?.label ?? "Model"}
-                        level={ownLevelIn(providerThinkingLevels) ?? providerThinkingLevel}
-                        levels={providerThinkingLevels}
-                        canDisable={
-                          selectedProvider?.kind === "openai" &&
-                          customModelThinkingLevels(thinkingMetadata?.overrides)
-                            ? providerThinkingLevels.includes("off")
-                            : thinkingMetadata?.thinkingCanDisable !== false
-                        }
-                        disabled={modelChangeBlocked}
-                        disabledReason={thinkingDisabledReason}
-                        onChange={(level) => void changeProviderThinking(level)}
-                      />
-                    ) : localReasoningVisibilitySupported ? (
-                      reasoningVisibilityControl
-                    ) : undefined
-                  }
-                  contextMeter={
-                    draft || !showComposerContextUsage ? undefined : (
-                      <ContextMeter
-                        onViewDetails={() => environmentPanel.showTools("context")}
-                        pressure={contextPressure}
-                        compacting={contextCompactPending || timelineCompacting}
-                        recentlyCompacted={contextCompactedFlash}
-                      />
-                    )
-                  }
-                  onDraftChange={onDraftContextChange}
-                  contextHistoryPressure={
-                    draft
-                      ? undefined
-                      : contextHistory.chatId === chatId
-                        ? contextHistory.pressure
-                        : null
-                  }
-                  modelPicker={
-                    <AgentModelPopover
-                      providers={pickerProviders}
-                      providerId={providerId}
-                      model={model}
-                      thinkingLevel={selectionThinkingLevel}
-                      slider={agentSlider}
-                      settingsLoaded={settings.data !== undefined}
-                      seedThinkingLevel={seedThinkingLevelValue}
-                      onChange={handleModelChange}
-                      onSelectStop={handleModelSelectStop}
-                      disabled={modelChangeBlocked}
-                      settingsBlockedReason={settingsBlockedReason}
-                      hiddenModelsByProvider={settings.data?.hiddenModelsByProvider}
-                      onOpenSettings={handleOpenModelSettings}
+                      }
+                      disabled={isGenerating || isStartingGeneration}
+                      onSelect={(machine) => {
+                        if (machine !== "local")
+                          void navigate({ to: "/host/$hostId/new", params: { hostId: machine } });
+                      }}
                     />
-                  }
-                />
-              </>
+                  ) : undefined
+                }
+                workspaces={workspaces}
+                onSelectWorkspace={moveNewChatToWorkspace}
+                onCreateScratchWorkspace={createScratchWorkspace}
+                onChooseNoWorkspace={chooseNoWorkspace}
+                onOpenFolderAsWorkspace={openFolderForDraft}
+                workspaceMenuRequest={workspaceMenuRequest}
+                onCreateGitWorktree={createGitWorktree}
+                draftGit={draftGit}
+                onDraftNewWorktree={draftGit ? selectDraftNewWorktree : undefined}
+                onGitOperationBusyChange={environmentPanel.setGitOperationBusy}
+                gitOperationBusy={environmentGuards.gitOperationBusy}
+                workspaceChangeBlockedReason={
+                  documentAppendReconciliationRequired
+                    ? "Reload Aiden before changing this chat's workspace."
+                    : settingsBlockedReason
+                }
+                gitMutationBlockedReason={environmentGuards.gitMutationBlockedReason ?? undefined}
+                gitWorktreeDescription={
+                  isNewChat
+                    ? "Creates a separate workspace and moves this empty chat there. This checkout stays unchanged."
+                    : "Creates a separate workspace and opens a new chat. This conversation stays here."
+                }
+                visionSupported={visionSupported}
+                pdfSupported={pdfSupported}
+                currentChatTitle={chat.data?.title}
+                latestAssistantResponse={latestAssistantResponse}
+                slashNavigationBlockedReason={settingsBlockedReason}
+                sideQuestionBlockedReason={sideQuestionBlockedReason}
+                slashSessionBlockedReason={
+                  documentAppendReconciliationRequired
+                    ? "Reload Aiden before copying this chat."
+                    : imageArtifactRecoveryUnavailable
+                      ? "Open Settings → About → Diagnostics and choose Reveal to locate the image staging file that needs repair."
+                      : imageArtifactRecoveryPending
+                        ? "Delete this chat to discard the unrecovered visual artifact before copying."
+                        : undefined
+                }
+                slashPaletteBlocked={Boolean(pending)}
+                slashActionBusy={isGenerating || isStartingGeneration}
+                onOpenSettings={handleOpenSettings}
+                onRenameChat={renameChat}
+                onOpenReview={handleOpenReview}
+                sessionChat={draft ? undefined : (chat.data ?? undefined)}
+                authenticatedProviders={authenticatedProviders}
+                onCloneChat={handleCloneChat}
+                onForkChat={forkFromMessage}
+                onForkWithSummary={handleForkWithSummary}
+                onExportChat={exportChat}
+                onCompactChat={draft ? undefined : compactChat}
+                onCancelCompact={draft ? undefined : handleCancelCompact}
+                onLogoutProvider={logoutProvider}
+                thinkingControl={
+                  stopSetsEffort &&
+                  !localReasoningVisibilitySupported ? undefined : stopSetsEffort ? (
+                    reasoningVisibilityControl
+                  ) : googleThinkingSupported ? (
+                    <ThinkingControl
+                      level={ownLevelIn(googleThinkingLevels) ?? googleThinkingLevel}
+                      levels={googleThinkingLevels}
+                      canDisable={thinkingMetadata?.thinkingCanDisable !== false}
+                      disabled={modelChangeBlocked}
+                      disabledReason={thinkingDisabledReason}
+                      onChange={(level) => void changeGoogleThinking(level)}
+                    />
+                  ) : codexThinkingSupported ? (
+                    <ThinkingControl
+                      providerLabel="Codex"
+                      level={ownLevelIn(codexThinkingLevels) ?? codexThinkingLevel}
+                      levels={codexThinkingLevels}
+                      disabled={modelChangeBlocked}
+                      disabledReason={thinkingDisabledReason}
+                      onChange={(level) => void changeCodexThinking(level)}
+                    />
+                  ) : anthropicThinkingSupported ? (
+                    <ThinkingControl
+                      providerLabel="Claude"
+                      level={ownLevelIn(anthropicThinkingLevels) ?? anthropicThinkingLevel}
+                      levels={anthropicThinkingLevels}
+                      canDisable={thinkingMetadata?.thinkingCanDisable !== false}
+                      disabled={modelChangeBlocked}
+                      disabledReason={thinkingDisabledReason}
+                      onChange={(level) => void changeAnthropicThinking(level)}
+                    />
+                  ) : providerThinkingSupported ? (
+                    <ThinkingControl
+                      providerLabel={selectedProvider?.label ?? "Model"}
+                      level={ownLevelIn(providerThinkingLevels) ?? providerThinkingLevel}
+                      levels={providerThinkingLevels}
+                      canDisable={
+                        selectedProvider?.kind === "openai" &&
+                        customModelThinkingLevels(thinkingMetadata?.overrides)
+                          ? providerThinkingLevels.includes("off")
+                          : thinkingMetadata?.thinkingCanDisable !== false
+                      }
+                      disabled={modelChangeBlocked}
+                      disabledReason={thinkingDisabledReason}
+                      onChange={(level) => void changeProviderThinking(level)}
+                    />
+                  ) : localReasoningVisibilitySupported ? (
+                    reasoningVisibilityControl
+                  ) : undefined
+                }
+                contextMeter={
+                  draft || !showComposerContextUsage ? undefined : (
+                    <ContextMeter
+                      onViewDetails={() => environmentPanel.showTools("context")}
+                      pressure={contextPressure}
+                      compacting={contextCompactPending || timelineCompacting}
+                      recentlyCompacted={contextCompactedFlash}
+                    />
+                  )
+                }
+                onDraftChange={onDraftContextChange}
+                contextHistoryPressure={
+                  draft
+                    ? undefined
+                    : contextHistory.chatId === chatId
+                      ? contextHistory.pressure
+                      : null
+                }
+                modelPicker={
+                  <AgentModelPopover
+                    providers={pickerProviders}
+                    providerId={providerId}
+                    model={model}
+                    thinkingLevel={selectionThinkingLevel}
+                    slider={agentSlider}
+                    settingsLoaded={settings.data !== undefined}
+                    seedThinkingLevel={seedThinkingLevelValue}
+                    onChange={handleModelChange}
+                    onSelectStop={handleModelSelectStop}
+                    disabled={modelChangeBlocked}
+                    settingsBlockedReason={settingsBlockedReason}
+                    hiddenModelsByProvider={settings.data?.hiddenModelsByProvider}
+                    onOpenSettings={handleOpenModelSettings}
+                  />
+                }
+              />
             )}
           </ScrollAreaFooterStack>
         }
