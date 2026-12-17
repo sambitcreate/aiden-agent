@@ -6,6 +6,8 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Window } from "happy-dom";
+import { localComputerNoun, runtimeComputerPlatform } from "../../shared/computer-noun";
+import { SETTINGS_DESCRIPTIONS, settingsDescriptions } from "../../shared/settings-descriptions";
 
 registerHooks({
   resolve(specifier, context, next) {
@@ -100,4 +102,22 @@ test("Connectors, Providers, and Skills tab panels render h2 tab headers without
       `${expectedTitle} tab panel renders an h2 content header`,
     );
   }
+});
+
+test("settingsDescriptions names the host computer from the requested noun and platform default", () => {
+  const mac = settingsDescriptions("Mac");
+  const computer = settingsDescriptions("computer");
+  assert.match(mac.remoteAccess, /this Mac/u);
+  assert.match(mac.storage, /this Mac/u);
+  assert.match(computer.remoteAccess, /this computer/u);
+  assert.match(computer.storage, /this computer/u);
+  assert.equal(mac.providers, computer.providers);
+  assert.equal(mac.websearch, computer.websearch);
+  const runtimeNoun = localComputerNoun(runtimeComputerPlatform());
+  assert.equal(SETTINGS_DESCRIPTIONS.storage, settingsDescriptions(runtimeNoun).storage);
+  assert.equal(SETTINGS_DESCRIPTIONS.remoteAccess, settingsDescriptions(runtimeNoun).remoteAccess);
+  // happy-dom defaults to no platform evidence, so the catalog uses "computer" there.
+  const { document } = new Window();
+  document.body.innerHTML = `<p>${SETTINGS_DESCRIPTIONS.storage}</p>`;
+  assert.match(document.body.textContent ?? "", /this (Mac|computer)/u);
 });
