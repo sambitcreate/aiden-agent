@@ -1260,3 +1260,30 @@ test("RemoteBotChatView does not re-render when only partial text changes", asyn
   );
   delete document.documentElement.dataset.reduceMotion;
 });
+
+test("a newly opened Bot chat whose waiting stream fails leaves the loading skeleton and offers Try again", async () => {
+  const { peerCalls } = await mount(HOST, {
+    "remote:peerBotSessionSubscribe": () => ({ subscriptionId: "bot_sub_wait", state: "waiting" }),
+  });
+  await screen.findByRole("status", { name: "Loading chat" });
+  assert.equal(
+    peerCalls().filter((call) => call.operation === "botSession").length,
+    0,
+    "waiting stream skips eager read on mount",
+  );
+
+  await act(async () => {
+    emitBotTestNotification("remote:peer-bot-session", {
+      kind: "failed",
+      hostId: "host_a",
+      botId: "bot_1",
+      message: "Pair this device again to reconnect.",
+    });
+  });
+
+  await screen.findByText("This chat didn’t open");
+  assert.ok(screen.getByText("Pair this device again to reconnect."));
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  await screen.findByText("Two meetings and a dentist.");
+  assert.equal(peerCalls().filter((call) => call.operation === "botSession").length, 1);
+});
