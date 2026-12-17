@@ -15,7 +15,14 @@ import {
 } from "../../../main/services/subagents/subagent-mcp-bounded-fetch.js";
 import { connectMcpClient, createMcpClient } from "../../../main/services/mcp-client.js";
 import { createMcpRemoteTransport } from "../../../main/services/mcp-remote-transport.js";
-import { createMcpStdioTransport } from "../../../main/services/mcp-stdio-transport.js";
+import {
+  attachMcpTransportStderr,
+  createMcpStdioTransport,
+} from "../../../main/services/mcp-stdio-transport.js";
+import {
+  openMcpServerSecretScope,
+  type McpServerSecretScope,
+} from "../../../main/services/mcp-secret-groups.js";
 import {
   AIDEN_MCP_CLIENT_METADATA_URL,
   MCP_OAUTH_LOOPBACK_PORT,
@@ -632,6 +639,7 @@ function untilSignal<T>(pending: Promise<T>, signal: AbortSignal): Promise<T> {
  */
 export function createCliMcpPool(agentDir: string, options: { child?: boolean } = {}) {
   const clients = new Map<string, PoolEntry>();
+  const secretScopes = new Map<string, McpServerSecretScope>();
   const inventories = createMcpToolInventoryCache<McpInventory>();
   const incarnation = createCredentialIncarnations(agentDir);
   let closed = false;
@@ -690,6 +698,12 @@ export function createCliMcpPool(agentDir: string, options: { child?: boolean } 
       // Shutdown or a newer attempt may have landed during the credential reads; start nothing then.
       if (closed || clients.get(server.id) !== entry)
         throw new Error("MCP connection was closed or superseded.");
+      let secretScope = secretScopes.get(server.id);
+      if (!secretScope) {
+        secretScope = openMcpServerSecretScope(server.id);
+        secretScopes.set(server.id, secretScope);
+      }
+      secretScope.replace(resolved);
       const client = createMcpClient("aiden-cli", VERSION);
       entry.attempt = client;
       inventories.watch(client);
@@ -720,7 +734,11 @@ export function createCliMcpPool(agentDir: string, options: { child?: boolean } 
                   if (clients.get(server.id) === entry) clients.delete(server.id);
                 },
               });
-        await connectMcpClient(client, transport, { timeoutMs: 10_000, signal });
+        try {
+          await connectMcpClient(client, transport, { timeoutMs: 10_000, signal });
+        } catch (error) {
+          throw attachMcpTransportStderr(error, transport);
+        }
         throwIfAborted();
         if (closed || clients.get(server.id) !== entry)
           throw new Error("MCP connection was closed or superseded.");
@@ -903,6 +921,8 @@ export function createCliMcpPool(agentDir: string, options: { child?: boolean } 
       await Promise.allSettled(entries.map(async ({ attempt }) => attempt?.close()));
       await Promise.allSettled(entries.map(async ({ pending }) => (await pending).close()));
       clients.clear();
+      for (const scope of secretScopes.values()) scope.release();
+      secretScopes.clear();
     },
   };
 }

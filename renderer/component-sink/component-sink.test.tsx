@@ -6,6 +6,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import * as ui from "../components/ui";
 import * as uiPrimitives from "../components/ui-primitives";
 import * as infoHint from "../components/ui-info-hint";
+import * as composerBanner from "../components/composer-banner";
+import * as composerBannerStack from "../components/composer-banner-stack";
 import * as settingsPage from "../components/settings/settings-page";
 import { APPEARANCE_STORAGE_KEY } from "../lib/appearance-runtime";
 
@@ -35,13 +37,22 @@ const NOT_IN_SINK: Record<string, string> = {
   SettingsAnchorContext: "a React context, not a component",
   SettingsOpenContext: "a React context, not a component",
   SettingsSubpageContext: "a React context, not a component",
+  ComposerBannerSurfaceContext: "a React context, not a component",
+  ComposerBannerGroupContext: "a React context, not a component",
   SurfaceCovered:
     "a context wrapper that renders no element; it hides hover cards under an expanded helper chat",
   DismissHoverSurfaces:
     "a context wrapper that renders no element; it closes hover cards when a side panel opens",
 };
 
-const MODULES: Record<string, unknown>[] = [ui, uiPrimitives, infoHint, settingsPage];
+const MODULES: Record<string, unknown>[] = [
+  ui,
+  uiPrimitives,
+  infoHint,
+  composerBanner,
+  composerBannerStack,
+  settingsPage,
+];
 
 /** Every exported component, with aliases (`FieldLabel` is `Label`) grouped under one value. */
 function exportedComponents(): Map<unknown, string[]> {
