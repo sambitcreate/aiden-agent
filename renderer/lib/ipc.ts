@@ -1176,10 +1176,14 @@ export interface RemoteApprovalPrompt {
   reading?: CommandReading;
 }
 
+export interface GenerationCancelOptions {
+  takeBackOnEmpty?: boolean;
+}
+
 export interface GenerationHandle {
   streamId: string;
   started: Promise<GenerationStartResult>;
-  cancel: (origin: "lifecycle" | "user_stop") => void;
+  cancel: (origin: "lifecycle" | "user_stop", options?: GenerationCancelOptions) => void;
 }
 
 /** Stop a same-document generation after its visible pane has released ownership. */
@@ -1326,7 +1330,7 @@ export function startGeneration(
   return {
     streamId,
     started,
-    cancel: (origin) => {
+    cancel: (origin, options) => {
       if (origin === "lifecycle") {
         if (lifecycleDetached) return;
         lifecycleDetached = true;
@@ -1347,7 +1351,11 @@ export function startGeneration(
         if (userStopRequested) return;
         userStopRequested = true;
       }
-      void invoke("chat:cancel", streamId, origin).catch((error: unknown) => {
+      const cancelPromise =
+        origin === "user_stop" && options?.takeBackOnEmpty === true
+          ? invoke("chat:cancel", streamId, origin, { takeBackOnEmpty: true })
+          : invoke("chat:cancel", streamId, origin);
+      void cancelPromise.catch((error: unknown) => {
         if (origin === "user_stop") {
           callbacks.onError(error instanceof Error ? error.message : String(error));
           dispose();
@@ -1404,7 +1412,7 @@ export function attachGenerationStream(
   const handle: GenerationHandle = {
     streamId,
     started: Promise.resolve({ ok: true as const }),
-    cancel: (origin) => {
+    cancel: (origin, options) => {
       if (origin === "lifecycle") {
         if (lifecycleDetached || stream.settled()) return;
         lifecycleDetached = true;
@@ -1421,7 +1429,11 @@ export function attachGenerationStream(
         if (userStopRequested) return;
         userStopRequested = true;
       }
-      void invoke("chat:cancel", streamId, origin).catch((error: unknown) => {
+      const cancelPromise =
+        origin === "user_stop" && options?.takeBackOnEmpty === true
+          ? invoke("chat:cancel", streamId, origin, { takeBackOnEmpty: true })
+          : invoke("chat:cancel", streamId, origin);
+      void cancelPromise.catch((error: unknown) => {
         if (origin === "user_stop") {
           callbacks.onError(error instanceof Error ? error.message : String(error));
           dispose();

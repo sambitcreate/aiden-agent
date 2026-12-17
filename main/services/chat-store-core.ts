@@ -246,6 +246,15 @@ export function createChatStore(
   const indexListeners = new Set<() => void>();
   const titleListeners = new Set<(chatId: string) => void>();
   const chatRemovedListeners = new Set<(chatId: string) => void>();
+  /**
+   * Tracks chats whose current title was auto-seeded or auto-generated from
+   * their first user message so taking that prompt back restores title eligibility.
+   */
+  const autoTitledFirstMessages = new Map<
+    string,
+    { messageId: string; title: string; previousTitle: string }
+  >();
+  const manuallyRenamedChats = new Set<string>();
   const syncDirectory = durability.syncDirectory ?? syncPath;
   const syncFile = durability.syncFile ?? syncPath;
   const readFile = durability.readFile ?? ((target: string) => fs.readFile(target, "utf-8"));
@@ -2003,6 +2012,7 @@ export function createChatStore(
           inputSource: parseChatInputSource(input.message.inputSource),
           createdAt: now,
         };
+        const explicitTitle = input.title?.trim();
         const chat: Chat = {
           id: input.id,
           workspaceId: input.workspaceId,
@@ -2012,13 +2022,25 @@ export function createChatStore(
           ...(input.model && isGenerationThinkingLevel(input.thinkingLevel)
             ? { thinkingLevel: input.thinkingLevel }
             : {}),
-          title: input.title?.trim() || deriveChatTitleSeed(message),
+          title: explicitTitle || deriveChatTitleSeed(message),
           createdAt: now,
           updatedAt: now,
           messages: [message],
           firstMessageCommit: { turnId: input.turnId, fingerprint: input.fingerprint },
         };
-        return installNewChat(chat, input.assertCurrent);
+        const installed = await installNewChat(chat, input.assertCurrent);
+        if (!explicitTitle || isDefaultChatTitle(explicitTitle)) {
+          autoTitledFirstMessages.set(chat.id, {
+            messageId: message.id,
+            title: installed.title,
+            previousTitle: DEFAULT_CHAT_TITLE,
+          });
+          manuallyRenamedChats.delete(chat.id);
+        } else {
+          autoTitledFirstMessages.delete(chat.id);
+          manuallyRenamedChats.add(chat.id);
+        }
+        return installed;
       });
     },
 
@@ -2051,9 +2073,10 @@ export function createChatStore(
           throw new Error("Invalid chat lineage.");
         }
         const now = Date.now();
+        const initialTitle = input.title?.trim() || DEFAULT_CHAT_TITLE;
         const chat: Chat = {
           id,
-          title: input.title?.trim() || DEFAULT_CHAT_TITLE,
+          title: initialTitle,
           workspaceId: input.workspaceId ?? DEFAULT_WORKSPACE_ID,
           ...(input.botId ? { botId: input.botId } : {}),
           ...(owner ? { owner } : {}),
@@ -2065,7 +2088,11 @@ export function createChatStore(
           updatedAt: now,
           messages: [],
         };
-        return installNewChat(chat, input.assertCurrent);
+        const installed = await installNewChat(chat, input.assertCurrent);
+        if (!isDefaultChatTitle(initialTitle)) {
+          manuallyRenamedChats.add(id);
+        }
+        return installed;
       });
     },
 
@@ -2336,12 +2363,17 @@ export function createChatStore(
       title: string,
       assertCurrent: (chat: Chat) => void | Promise<void> = () => undefined,
     ): Promise<Chat> {
-      return withTitleNotice(id, (before) =>
+      const updated = await withTitleNotice(id, (before) =>
         updateStoredChat(id, assertCurrent, (chat) => {
           before.title = chat.title;
           chat.title = title.trim() || chat.title;
         }),
       );
+      if (title.trim()) {
+        autoTitledFirstMessages.delete(id);
+        manuallyRenamedChats.add(id);
+      }
+      return updated;
     },
 
     /**
@@ -2375,7 +2407,12 @@ export function createChatStore(
       expectedTitle: string,
       title: string,
     ): Promise<Chat | null> {
-      return replaceChatTitleIf(id, title, (chat) => chat.title === expectedTitle);
+      const updated = await replaceChatTitleIf(id, title, (chat) => chat.title === expectedTitle);
+      if (updated) {
+        autoTitledFirstMessages.delete(id);
+        manuallyRenamedChats.add(id);
+      }
+      return updated;
     },
 
     /** Move only an untouched new chat so its workspace can be chosen from the composer. */
@@ -2762,6 +2799,8 @@ export function createChatStore(
           await refreshKnownChatsDirStamp(directory);
         }
         await removeFromIndexDurably(id);
+        autoTitledFirstMessages.delete(id);
+        manuallyRenamedChats.delete(id);
         notifyChatRemoved(id);
         await afterChatImagesDropped();
       });
@@ -2858,14 +2897,25 @@ export function createChatStore(
             if (meta.thinkingLevel) chat.thinkingLevel = meta.thinkingLevel;
             else delete chat.thinkingLevel;
           }
+          const previousTitle = chat.title;
+          let autoSeededTitle = false;
           if (meta?.autoTitle && isFirstUserMessage && isDefaultChatTitle(chat.title)) {
             chat.title = deriveChatTitleSeed(full);
+            autoSeededTitle = true;
           }
           await writeChatAndMeta(chat, () => {
             if (meta?.isCurrent && !meta.isCurrent()) {
               throw new Error("The renderer document is no longer active.");
             }
           });
+          if (autoSeededTitle) {
+            autoTitledFirstMessages.set(id, {
+              messageId: full.id,
+              title: chat.title,
+              previousTitle,
+            });
+            manuallyRenamedChats.delete(id);
+          }
           return chat;
         }),
       );
@@ -2874,6 +2924,8 @@ export function createChatStore(
     /**
      * Pop the trailing user message when it still matches `messageId` (used to
      * take back an unanswered prompt stopped before any assistant output).
+     * Restores the default title when the popped prompt was the first user
+     * message that auto-titled the chat.
      */
     async removeTrailingUserMessage(
       id: string,
@@ -2883,37 +2935,79 @@ export function createChatStore(
         isCurrent?: () => boolean;
       },
     ): Promise<Chat | null> {
-      return shared([id], true, async () => {
-        const chat = await readChat(id, "owner");
-        if (!chat) return null;
-        if (options?.rejectFeatureOwned && chat.owner !== undefined) {
-          throw new Error(
-            "This conversation belongs to another Aiden feature and cannot be written from chat.",
-          );
-        }
-        if (options?.isCurrent && !options.isCurrent()) {
-          throw new Error("The renderer document is no longer active.");
-        }
-        const last = chat.messages[chat.messages.length - 1];
-        if (!last || last.role !== "user" || last.id !== messageId) {
-          return null;
-        }
-        chat.messages.pop();
-        chat.updatedAt = Date.now();
-        await writeChatAndMeta(chat, () => {
+      return withTitleNotice(id, (before) =>
+        shared([id], true, async () => {
+          const chat = await readChat(id, "owner");
+          if (!chat) return null;
+          before.title = chat.title;
+          if (options?.rejectFeatureOwned && chat.owner !== undefined) {
+            throw new Error(
+              "This conversation belongs to another Aiden feature and cannot be written from chat.",
+            );
+          }
           if (options?.isCurrent && !options.isCurrent()) {
             throw new Error("The renderer document is no longer active.");
           }
-        });
-        return chat;
-      });
+          const last = chat.messages[chat.messages.length - 1];
+          if (!last || last.role !== "user" || last.id !== messageId) {
+            return null;
+          }
+          const wasFirstUserMessage = chat.messages
+            .slice(0, -1)
+            .every((entry) => entry.role !== "user");
+          chat.messages.pop();
+          if (wasFirstUserMessage) {
+            const tracked = autoTitledFirstMessages.get(id);
+            const matchesTracked = tracked?.messageId === last.id && tracked.title === chat.title;
+            const matchesSeed =
+              !isDefaultChatTitle(chat.title) &&
+              chat.title.trim() === deriveChatTitleSeed(last).trim();
+            if (matchesTracked || (!manuallyRenamedChats.has(id) && matchesSeed)) {
+              chat.title = tracked?.previousTitle ?? DEFAULT_CHAT_TITLE;
+            }
+            autoTitledFirstMessages.delete(id);
+          }
+          chat.updatedAt = Date.now();
+          await writeChatAndMeta(chat, () => {
+            if (options?.isCurrent && !options.isCurrent()) {
+              throw new Error("The renderer document is no longer active.");
+            }
+          });
+          return chat;
+        }),
+      );
     },
 
     /** Replace only the untouched first-message seed, preserving any manual rename. */
-    async replaceAutoTitle(id: string, expectedSeed: string, title: string): Promise<Chat | null> {
-      return replaceChatTitleIf(id, title, (chat) =>
-        canReplaceGeneratedChatTitle(chat.title, expectedSeed),
+    async replaceAutoTitle(
+      id: string,
+      expectedSeed: string,
+      title: string,
+      expectedFirstUserMessageId?: string,
+    ): Promise<Chat | null> {
+      const updated = await replaceChatTitleIf(
+        id,
+        title,
+        (chat) =>
+          canReplaceGeneratedChatTitle(chat.title, expectedSeed) &&
+          (expectedFirstUserMessageId === undefined ||
+            chat.messages.some(
+              (entry) => entry.role === "user" && entry.id === expectedFirstUserMessageId,
+            )),
       );
+      if (updated) {
+        const tracked = autoTitledFirstMessages.get(id);
+        const firstUser = updated.messages.find((entry) => entry.role === "user");
+        const messageId = expectedFirstUserMessageId ?? tracked?.messageId ?? firstUser?.id;
+        if (messageId) {
+          autoTitledFirstMessages.set(id, {
+            messageId,
+            title: updated.title,
+            previousTitle: tracked?.previousTitle ?? DEFAULT_CHAT_TITLE,
+          });
+        }
+      }
+      return updated;
     },
   };
 }

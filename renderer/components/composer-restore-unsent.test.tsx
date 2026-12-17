@@ -58,7 +58,13 @@ afterEach(() => {
   takeComposerAttachmentSeed(DRAFT.id);
 });
 
-function Harness({ saving }: { saving: boolean }) {
+function Harness({
+  saving,
+  onSend = async () => undefined,
+}: {
+  saving: boolean;
+  onSend?: React.ComponentProps<typeof Composer>["onSend"];
+}) {
   return (
     <QueryClientProvider client={queryClient}>
       <TooltipProvider>
@@ -72,7 +78,7 @@ function Harness({ saving }: { saving: boolean }) {
             freezeWhileSending
             firstMessageSaving={saving}
             onRenameChat={() => undefined}
-            onSend={async () => undefined}
+            onSend={onSend}
             onStop={() => undefined}
             isGenerating={false}
           />
@@ -192,24 +198,94 @@ test("hydrating image attachment bytes before restoreUnsentMessage restores text
   assert.ok(screen.queryAllByText("Header nav").length > 0, "the grabbed element chip is restored");
 });
 
-test("typing in the composer bumps the draft revision so late take-back does not overwrite new input", async () => {
-  render(<Harness saving={false} />);
+test("restoreUnsentMessage restores skill chip, flushes draft immediately, preserves concurrent edits, and tracks voice inputSource", async () => {
+  const sent: Array<{
+    text: string;
+    skillName?: string;
+    inputSource?: string;
+  }> = [];
+  render(
+    <Harness
+      saving={false}
+      onSend={async (text, _attachments, skill, options) => {
+        sent.push({
+          text,
+          skillName: skill?.displayName,
+          inputSource: options?.inputSource,
+        });
+      }}
+    />,
+  );
   await settle();
 
-  const stopRevision = getComposerDraftRevision(DRAFT.id);
   const textbox = screen.getByRole("textbox") as HTMLTextAreaElement;
+  const skill = {
+    workspaceId: TEST_WORKSPACE.id,
+    invocation: {
+      version: 1 as const,
+      invocationId: "skill-review",
+      displayName: "Review PR",
+      source: "workspace" as const,
+    },
+  };
+
+  // 1. Restoring a voice prompt with no concurrent edits flushes localStorage synchronously
+  // and keeps inputSource="voice" if re-sent without editing.
   await act(async () => {
-    fireEvent.change(textbox, { target: { value: "New prompt typed while stopping" } });
+    restoreUnsentMessage(DRAFT.id, "Check failing tests", [], [], { inputSource: "voice" });
   });
   await settle();
+  assert.equal(textbox.value, "Check failing tests");
+  const persisted = localStorage.getItem(`aiden:composer-draft:${DRAFT.id}`);
+  assert.ok(persisted, "restored draft must be flushed to localStorage immediately");
+  assert.equal(JSON.parse(persisted).text, "Check failing tests");
 
-  assert.ok(
-    getComposerDraftRevision(DRAFT.id) > stopRevision,
-    "typing bumps the per-chat draft revision",
-  );
-  // Guarded take-back skips restoreUnsentMessage when revision no longer matches.
-  if (getComposerDraftRevision(DRAFT.id) === stopRevision) {
-    restoreUnsentMessage(DRAFT.id, "Old stopped prompt", [NOTES]);
-  }
-  assert.equal(textbox.value, "New prompt typed while stopping");
+  await act(async () => {
+    fireEvent.keyDown(textbox, { key: "Enter" });
+  });
+  await settle();
+  assert.deepEqual(sent[0], {
+    text: "Check failing tests",
+    skillName: undefined,
+    inputSource: "voice",
+  });
+
+  // 2. Editing a restored voice prompt clears inputSource before re-sending.
+  await act(async () => {
+    restoreUnsentMessage(DRAFT.id, "Voice prompt", [], [], { inputSource: "voice" });
+  });
+  await settle();
+  await act(async () => {
+    fireEvent.change(textbox, { target: { value: "Voice prompt edited by hand" } });
+  });
+  await settle();
+  await act(async () => {
+    fireEvent.keyDown(textbox, { key: "Enter" });
+  });
+  await settle();
+  assert.deepEqual(sent[1], {
+    text: "Voice prompt edited by hand",
+    skillName: undefined,
+    inputSource: undefined,
+  });
+
+  // 3. Concurrent typing before restoreUnsentMessage merges both texts instead of losing either,
+  // and restores the skill chip.
+  const revBeforeTyping = getComposerDraftRevision(DRAFT.id);
+  await act(async () => {
+    fireEvent.change(textbox, { target: { value: "Typed during IPC" } });
+  });
+  await settle();
+  assert.ok(getComposerDraftRevision(DRAFT.id) > revBeforeTyping);
+
+  await act(async () => {
+    restoreUnsentMessage(DRAFT.id, "Taken back prompt", [NOTES], [], { selectedSkill: skill });
+  });
+  await settle();
+  assert.equal(textbox.value, "Taken back prompt\n\nTyped during IPC");
+  assert.ok(screen.queryAllByText("notes.txt").length > 0);
+  assert.ok(screen.queryAllByText("Review PR").length > 0, "selected skill chip is restored");
+  const mergedRaw = localStorage.getItem(`aiden:composer-draft:${DRAFT.id}`);
+  assert.ok(mergedRaw);
+  assert.equal(JSON.parse(mergedRaw).text, "Taken back prompt\n\nTyped during IPC");
 });

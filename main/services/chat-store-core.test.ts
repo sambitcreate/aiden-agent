@@ -2715,3 +2715,103 @@ test("removeTrailingUserMessage retains partial assistant replies and refuses fe
   );
   assert.equal((await store.get(owned.id))?.messages.length, 1);
 });
+
+test("removeTrailingUserMessage rolls back auto-seeded and auto-generated titles while preserving manual renames", async (t) => {
+  const store = await testStore(t);
+
+  // 1. Auto-seeded first message via appendMessage resets title and restores first-turn eligibility.
+  const chat = await store.create({ workspaceId: "ws-title" });
+  const titleChanges: string[] = [];
+  store.onTitleChanged((chatId) => titleChanges.push(chatId));
+
+  const seeded = await store.appendMessage(
+    chat.id,
+    { role: "user", content: "Draft first prompt to abort" },
+    { autoTitle: true },
+  );
+  assert.equal(seeded.title, "Draft first prompt to abort");
+  const firstId = seeded.messages[0]!.id;
+
+  const rolledBack = await store.removeTrailingUserMessage(chat.id, firstId);
+  assert.ok(rolledBack);
+  assert.equal(rolledBack.messages.length, 0);
+  assert.equal(rolledBack.title, "New agent");
+  assert.equal(titleChanges.filter((id) => id === chat.id).length, 2);
+
+  // Late in-flight background auto-title for the taken-back message is rejected.
+  assert.equal(
+    await store.replaceAutoTitle(chat.id, seeded.title, "Stale Generated Title", firstId),
+    null,
+  );
+  assert.equal((await store.get(chat.id))?.title, "New agent");
+
+  // Next real first prompt still satisfies default title and seeds cleanly.
+  const secondFirst = await store.appendMessage(
+    chat.id,
+    { role: "user", content: "Real first prompt" },
+    { autoTitle: true },
+  );
+  assert.equal(secondFirst.title, "Real first prompt");
+
+  // 2. Background replaceAutoTitle completed before take-back also rolls back to default title.
+  const autoReplaced = await store.replaceAutoTitle(
+    chat.id,
+    secondFirst.title,
+    "Generated First Title",
+    secondFirst.messages[0]!.id,
+  );
+  assert.equal(autoReplaced?.title, "Generated First Title");
+  const rolledBackAfterAuto = await store.removeTrailingUserMessage(
+    chat.id,
+    secondFirst.messages[0]!.id,
+  );
+  assert.equal(rolledBackAfterAuto?.title, "New agent");
+
+  // 3. First message created via createWithFirstMessage also rolls back its seeded title.
+  const createdWithFirst = await store.createWithFirstMessage({
+    id: "chat-first-takeback",
+    workspaceId: "ws-title",
+    turnId: "turn-first",
+    fingerprint: "fp-first",
+    message: { id: "msg-first", content: "Created draft prompt" },
+    assertCurrent: () => {},
+  });
+  assert.equal(createdWithFirst.title, "Created draft prompt");
+  const rolledBackCreated = await store.removeTrailingUserMessage(createdWithFirst.id, "msg-first");
+  assert.equal(rolledBackCreated?.title, "New agent");
+  assert.equal(rolledBackCreated?.messages.length, 0);
+
+  // 4. Manual rename before take-back is preserved.
+  const manualChat = await store.create({ workspaceId: "ws-title" });
+  const manualPrompt = await store.appendMessage(
+    manualChat.id,
+    { role: "user", content: "Prompt before manual rename" },
+    { autoTitle: true },
+  );
+  await store.rename(manualChat.id, "Custom Kept Title");
+  const manualRolledBack = await store.removeTrailingUserMessage(
+    manualChat.id,
+    manualPrompt.messages[0]!.id,
+  );
+  assert.equal(manualRolledBack?.title, "Custom Kept Title");
+  assert.equal(manualRolledBack?.messages.length, 0);
+
+  // 5. Removing a later user message leaves the chat's title intact.
+  const multiChat = await store.create({ workspaceId: "ws-title" });
+  await store.appendMessage(
+    multiChat.id,
+    { role: "user", content: "Original question" },
+    { autoTitle: true },
+  );
+  await store.appendMessage(multiChat.id, { role: "assistant", content: "Original answer" });
+  const followUp = await store.appendMessage(multiChat.id, {
+    role: "user",
+    content: "Follow-up to take back",
+  });
+  const multiRolledBack = await store.removeTrailingUserMessage(
+    multiChat.id,
+    followUp.messages[2]!.id,
+  );
+  assert.equal(multiRolledBack?.title, "Original question");
+  assert.equal(multiRolledBack?.messages.length, 2);
+});

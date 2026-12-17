@@ -7,11 +7,14 @@ import { aidenAppToolUnavailableReason, createAidenAppTools } from "./aiden-app-
 import { appControlsService } from "./app-controls-main.js";
 import {
   decideGenerationTerminal,
+  hasVisibleAssistantOutput,
   runAdmittedGeneration,
   runEveryStep,
   settleGenerationOwnership,
+  shouldSkipEmptyCancelledReply,
   type GenerationOwnershipEntry,
 } from "./generation-settlement.js";
+import type { ChatCancelOptions } from "./chat-cancel.js";
 import type { AppControlPanel } from "../../renderer/shared/app-controls.js";
 import { canUseProviderAuthenticatedMcp } from "./mcp-provider-auth-core.js";
 import { providerRegistry } from "./provider-registry.js";
@@ -997,6 +1000,7 @@ interface OwnerBoundGeneration extends GenerationOwnershipEntry {
   stopCacheWarming?: () => void;
   cancelRequested: boolean;
   cancellationOrigin?: GenerationCancellationOrigin;
+  takeBackOnEmpty?: boolean;
   rendererDetached: boolean;
   /** Nobody attends this run's prompts, so a refused one is not left for the Inbox. */
   promptsUnattended: boolean;
@@ -1009,6 +1013,8 @@ interface ActiveGeneration extends OwnerBoundGeneration {
   agent: PiAgentRuntimeHarness;
   /** Set when a computer_use or fill_form call first reaches the access gate. */
   computerUseActivated?: boolean;
+  /** Set when mid-flight run input (steer/queue/notice) commits to the chat during this run. */
+  midFlightInputCommitted?: boolean;
   completion: Promise<void> | null;
   /** A steered send stops this run's still-running subagents. */
   stopSubagentsForGuidance?: () => void;
@@ -1056,7 +1062,13 @@ async function personSteeredStartedChat(chatId: string): Promise<void> {
 const runInputAdmission = createChatRunInputAdmission({
   active,
   isChatDeleting: (chatId) => chatDeletionGate.isDeleting(chatId),
-  appendMessage: (chatId, message, meta) => chatStore.appendMessage(chatId, message, meta),
+  appendMessage: async (chatId, message, meta) => {
+    const updated = await chatStore.appendMessage(chatId, message, meta);
+    for (const entry of active.values()) {
+      if (entry.chatId === chatId) entry.midFlightInputCommitted = true;
+    }
+    return updated;
+  },
   readChat: (chatId) => chatStore.get(chatId),
   // A steer or follow-up is the person writing in the chat, so it ends a
   // snooze, and a chat another chat started is theirs from now on (Phase 5).
@@ -5023,6 +5035,33 @@ export const llmClient = {
           ),
       });
     };
+    const canSuppressEmptyUserStop = (
+      cancellationOrigin: GenerationCancellationOrigin | undefined,
+      entry: Pick<OwnerBoundGeneration, "takeBackOnEmpty" | "rendererDetached"> & {
+        midFlightInputCommitted?: boolean;
+      },
+      extra?: {
+        hasVisibleOutput?: boolean;
+        timelineStatus?: ReturnType<GenerationTimelineProjector["snapshot"]>["status"];
+        undeliveredGuidanceCount?: number;
+        owedCommittedCount?: number;
+      },
+    ): boolean => {
+      const liveOwner = currentOwner();
+      return shouldSkipEmptyCancelledReply({
+        hasVisibleOutput: extra?.hasVisibleOutput ?? false,
+        timelineStatus: extra?.timelineStatus ?? "cancelled",
+        cancellationOrigin,
+        takeBackOnEmpty: entry.takeBackOnEmpty,
+        rendererDetached: entry.rendererDetached,
+        midFlightInputCommitted: entry.midFlightInputCommitted,
+        undeliveredGuidanceCount: extra?.undeliveredGuidanceCount,
+        owedCommittedCount: extra?.owedCommittedCount,
+        ownerKind: liveOwner.kind,
+        ownerId: liveOwner.id,
+        ownerDestroyed: liveOwner.isDestroyed(),
+      });
+    };
     escape.settle = async () => {
       const cancelled = initialization.cancelRequested || initialization.controller.signal.aborted;
       await persistInitializationTerminal(
@@ -5170,9 +5209,11 @@ export const llmClient = {
       );
     } catch (error) {
       if (initialization.cancelRequested || initialization.controller.signal.aborted) {
-        const isLocalUserStop =
-          initialization.cancellationOrigin === "user_stop" && currentOwner().kind !== "remote";
-        if (!isLocalUserStop) {
+        const suppressEmptyStop = canSuppressEmptyUserStop(
+          initialization.cancellationOrigin,
+          initialization,
+        );
+        if (!suppressEmptyStop) {
           await persistInitializationTerminal("cancelled", initialization.cancellationOrigin);
         }
         sendGeneration(streamId, "chat:done", {
@@ -5180,7 +5221,7 @@ export const llmClient = {
           content: "",
           cancelled: true,
           cancellationOrigin: initialization.cancellationOrigin,
-          ...(isLocalUserStop ? { emptyOutput: true } : {}),
+          ...(suppressEmptyStop ? { emptyOutput: true } : {}),
         });
         settleGeneration(streamId, params, initialization, initializing);
         return false;
@@ -5597,6 +5638,7 @@ export const llmClient = {
       reasoning: string,
       finalTimeline: ReturnType<GenerationTimelineProjector["snapshot"]>,
       providerFailure?: ProviderFailureV1,
+      terminalCounts?: { undeliveredGuidanceCount: number; owedCommittedCount: number },
     ) => {
       const foregroundSnapshots = subagentSupervisor?.snapshots() ?? [];
       const backgroundSnapshots =
@@ -5615,29 +5657,39 @@ export const llmClient = {
       const mergedSnapshots = [...foregroundSnapshots, ...backgroundSnapshots];
       const subagents = subagentMessageReference(streamId, mergedSnapshots);
       const assistantAttachments = uniqueResponseImages(sharedImages, displayedImages);
-      const hasVisibleOutput =
-        Boolean(content.trim()) ||
-        finalTimeline.steps.length > 0 ||
-        Boolean(subagents) ||
-        Boolean(providerFailure) ||
-        assistantAttachments.length > 0 ||
-        displayedHtmlArtifacts.length > 0 ||
-        displayedUiVisuals.length > 0 ||
-        appPanels.length > 0;
-      const isEmptyLocalUserStop =
-        !hasVisibleOutput &&
-        finalTimeline.status === "cancelled" &&
-        finalTimeline.cancellationOrigin === "user_stop" &&
-        currentOwner().kind !== "remote";
+      const hasVisibleOutput = hasVisibleAssistantOutput({
+        content,
+        timelineSteps: finalTimeline.steps,
+        hasSubagents: Boolean(subagents),
+        hasProviderFailure: Boolean(providerFailure),
+        attachmentCount: assistantAttachments.length,
+        htmlArtifactCount: displayedHtmlArtifacts.length,
+        uiVisualCount: displayedUiVisuals.length,
+        appPanelCount: appPanels.length,
+      });
+      const currentEntry = active.get(streamId) ?? initialization;
+      const suppressEmptyStop = canSuppressEmptyUserStop(
+        finalTimeline.cancellationOrigin,
+        currentEntry,
+        {
+          hasVisibleOutput,
+          timelineStatus: finalTimeline.status,
+          undeliveredGuidanceCount: terminalCounts?.undeliveredGuidanceCount ?? 0,
+          owedCommittedCount: terminalCounts?.owedCommittedCount ?? 0,
+        },
+      );
       if (
-        isEmptyLocalUserStop ||
-        (!hasVisibleOutput && !reasoning.trim() && finalTimeline.status !== "cancelled")
+        suppressEmptyStop ||
+        (!hasVisibleOutput &&
+          !reasoning.trim() &&
+          finalTimeline.steps.length === 0 &&
+          finalTimeline.status !== "cancelled")
       ) {
         return {
           chat: undefined,
           error: undefined,
           messageId: undefined,
-          ...(isEmptyLocalUserStop ? { emptyOutput: true as const } : {}),
+          ...(suppressEmptyStop ? { emptyOutput: true as const } : {}),
         };
       }
       try {
@@ -8286,9 +8338,11 @@ export const llmClient = {
       formFill?.revoke();
       await computerUse?.close().catch(() => {});
       if (initialization.cancelRequested || initialization.controller.signal.aborted) {
-        const isLocalUserStop =
-          initialization.cancellationOrigin === "user_stop" && currentOwner().kind !== "remote";
-        if (!isLocalUserStop) {
+        const suppressEmptyStop = canSuppressEmptyUserStop(
+          initialization.cancellationOrigin,
+          initialization,
+        );
+        if (!suppressEmptyStop) {
           await persistInitializationTerminal("cancelled", initialization.cancellationOrigin);
         }
         sendGeneration(streamId, "chat:done", {
@@ -8296,7 +8350,7 @@ export const llmClient = {
           content: "",
           cancelled: true,
           cancellationOrigin: initialization.cancellationOrigin,
-          ...(isLocalUserStop ? { emptyOutput: true } : {}),
+          ...(suppressEmptyStop ? { emptyOutput: true } : {}),
         });
         settleGeneration(streamId, params, initialization, initializing);
         return false;
@@ -8503,6 +8557,7 @@ export const llmClient = {
       workspaceId: initialization.workspaceId,
       cancelRequested: initialization.cancelRequested,
       cancellationOrigin: initialization.cancellationOrigin,
+      takeBackOnEmpty: initialization.takeBackOnEmpty,
       rendererDetached: initialization.rendererDetached,
       promptsUnattended: initialization.promptsUnattended,
       runsWorkflowResume,
@@ -8655,6 +8710,21 @@ export const llmClient = {
       })();
       return promotedRunAbandoned;
     };
+    const finishCancelledPromotedRun = async (): Promise<false> => {
+      const cancellationOrigin =
+        activeGeneration.cancellationOrigin ?? initialization.cancellationOrigin;
+      const suppressEmptyStop = canSuppressEmptyUserStop(cancellationOrigin, activeGeneration);
+      await abandonPromotedRun("cancelled", { skipPersistTerminal: suppressEmptyStop });
+      sendGeneration(streamId, "chat:done", {
+        streamId,
+        content: "",
+        cancelled: true,
+        cancellationOrigin,
+        ...(suppressEmptyStop ? { emptyOutput: true } : {}),
+      });
+      settleRun([], true);
+      return false;
+    };
     escape.settle = async () => {
       goalRunFailed = !activeGeneration.cancelRequested;
       try {
@@ -8664,20 +8734,7 @@ export const llmClient = {
       }
     };
     if (initialization.cancelRequested || activeGeneration.cancelRequested) {
-      const cancellationOrigin =
-        activeGeneration.cancellationOrigin ?? initialization.cancellationOrigin;
-      const isLocalUserStop =
-        cancellationOrigin === "user_stop" && currentOwner().kind !== "remote";
-      await abandonPromotedRun("cancelled", { skipPersistTerminal: isLocalUserStop });
-      sendGeneration(streamId, "chat:done", {
-        streamId,
-        content: "",
-        cancelled: true,
-        cancellationOrigin,
-        ...(isLocalUserStop ? { emptyOutput: true } : {}),
-      });
-      settleRun([], true);
-      return false;
+      return finishCancelledPromotedRun();
     }
 
     if (generationChat.computerUsePendingContinue === true) {
@@ -8727,68 +8784,81 @@ export const llmClient = {
     };
     const withUndeliveredGuidance = <T extends object>(payload: T) =>
       undeliveredGuidance.length > 0 ? { ...payload, undeliveredGuidance } : payload;
-    const unregisterAcpHost =
-      harnessProvider &&
-      canHostAcpHarness({
-        rendererOwner: owner.id !== 0,
-        remoteOwner: owner.kind === "remote",
-        bot: preparedBotContext !== undefined,
-        assistant: authoritativeMode !== undefined,
-        usageSource: options.usageSource,
-      })
-        ? acpHosts.register(
-            createAcpGenerationHost({
-              chatId: params.chatId,
-              streamId,
-              label: runtime.provider.label,
-              folderPath,
-              // Bind file access to this exact directory for the whole turn.
-              ...(folderPath
-                ? {
-                    folderIdentity: await captureRootIdentity(folderPath).catch(
-                      (error: unknown) => {
-                        // No identity means no agent file access this turn.
-                        logger.warn(
-                          "acp",
-                          "Could not capture the chat folder identity; agent file access is off.",
-                          error,
-                        );
-                        return undefined;
-                      },
-                    ),
-                  }
-                : {}),
-              scratchDir: await acpScratch.directoryFor(params.chatId),
-              permission: () => permission,
-              timeline,
-              stoppedByUser: generationStoppedByUser,
-              requestApproval: (prompt, approvalSignal) =>
-                approvals.request(prompt, approvalSignal, currentOwnerDocumentId()),
-              takeApprovalScope: (approvalStreamId, toolCallId) =>
-                approvals.takeDecisionPayload(approvalStreamId, toolCallId)?.scope,
-              requestQuestion: (toolCallId, questions, questionSignal) =>
-                questionnaires.request(
-                  { streamId, toolCallId, questions },
-                  currentOwnerDocumentId(),
-                  questionSignal,
-                ),
-              onFileWrite: (producedFile) => {
-                const toolName = producedFile.operation === "written" ? "write_file" : "edit_file";
-                notifyWorkspaceFilesTouched(workspaceId, toolName);
-                noteOwnAppWrite(designLiveEnabled(), workspaceId, toolName, { producedFile });
-                routeWrittenFile(
-                  toolName,
-                  { producedFile },
-                  {
-                    ...(inspectWrittenPage ? { inspectPage: inspectWrittenPage } : {}),
-                    ...(placeWrittenRoute ? { placeRoute: placeWrittenRoute } : {}),
-                    ...(placeWrittenComponent ? { placeComponent: placeWrittenComponent } : {}),
-                  },
-                );
-              },
-            }),
-          )
-        : undefined;
+    let unregisterAcpHost: (() => void) | undefined;
+    try {
+      unregisterAcpHost =
+        harnessProvider &&
+        canHostAcpHarness({
+          rendererOwner: owner.id !== 0,
+          remoteOwner: owner.kind === "remote",
+          bot: preparedBotContext !== undefined,
+          assistant: authoritativeMode !== undefined,
+          usageSource: options.usageSource,
+        })
+          ? acpHosts.register(
+              createAcpGenerationHost({
+                chatId: params.chatId,
+                streamId,
+                label: runtime.provider.label,
+                folderPath,
+                // Bind file access to this exact directory for the whole turn.
+                ...(folderPath
+                  ? {
+                      folderIdentity: await captureRootIdentity(folderPath).catch(
+                        (error: unknown) => {
+                          // No identity means no agent file access this turn.
+                          logger.warn(
+                            "acp",
+                            "Could not capture the chat folder identity; agent file access is off.",
+                            error,
+                          );
+                          return undefined;
+                        },
+                      ),
+                    }
+                  : {}),
+                scratchDir: await acpScratch.directoryFor(params.chatId),
+                permission: () => permission,
+                timeline,
+                stoppedByUser: generationStoppedByUser,
+                requestApproval: (prompt, approvalSignal) =>
+                  approvals.request(prompt, approvalSignal, currentOwnerDocumentId()),
+                takeApprovalScope: (approvalStreamId, toolCallId) =>
+                  approvals.takeDecisionPayload(approvalStreamId, toolCallId)?.scope,
+                requestQuestion: (toolCallId, questions, questionSignal) =>
+                  questionnaires.request(
+                    { streamId, toolCallId, questions },
+                    currentOwnerDocumentId(),
+                    questionSignal,
+                  ),
+                onFileWrite: (producedFile) => {
+                  const toolName =
+                    producedFile.operation === "written" ? "write_file" : "edit_file";
+                  notifyWorkspaceFilesTouched(workspaceId, toolName);
+                  noteOwnAppWrite(designLiveEnabled(), workspaceId, toolName, { producedFile });
+                  routeWrittenFile(
+                    toolName,
+                    { producedFile },
+                    {
+                      ...(inspectWrittenPage ? { inspectPage: inspectWrittenPage } : {}),
+                      ...(placeWrittenRoute ? { placeRoute: placeWrittenRoute } : {}),
+                      ...(placeWrittenComponent ? { placeComponent: placeWrittenComponent } : {}),
+                    },
+                  );
+                },
+              }),
+            )
+          : undefined;
+    } catch (error) {
+      if (activeGeneration.cancelRequested) {
+        return finishCancelledPromotedRun();
+      }
+      throw error;
+    }
+    if (activeGeneration.cancelRequested) {
+      unregisterAcpHost?.();
+      return finishCancelledPromotedRun();
+    }
     // The completion task below ends the run on every path from here.
     escape.settle = async () => {};
     // Set once the reply was saved and shown; only then may its chat stay warm.
@@ -8986,7 +9056,10 @@ export const llmClient = {
             full,
             claimCheckOptions,
           );
-          const persisted = await persistAssistant(full, reasoning, finalTimeline);
+          const persisted = await persistAssistant(full, reasoning, finalTimeline, undefined, {
+            undeliveredGuidanceCount: undeliveredGuidance.length,
+            owedCommittedCount: owedCommittedIds.length,
+          });
           await finalizePiTurnPersistence(persisted);
           if (persisted.error) {
             sendGeneration(
@@ -8994,10 +9067,18 @@ export const llmClient = {
               "chat:error",
               withUndeliveredGuidance({
                 streamId,
-                message: `The response completed but could not be saved: ${persisted.error}`,
+                message: wasCancelled
+                  ? `Generation stopped, and the partial response could not be saved: ${persisted.error}`
+                  : `The response completed but could not be saved: ${persisted.error}`,
                 content: full || undefined,
                 reasoning: reasoning || undefined,
                 timeline: finalTimeline,
+                ...(wasCancelled
+                  ? {
+                      cancelled: true,
+                      cancellationOrigin: activeGeneration.cancellationOrigin,
+                    }
+                  : {}),
               }),
             );
           } else {
@@ -9345,6 +9426,7 @@ export const llmClient = {
     streamId: string,
     origin: GenerationCancellationOrigin,
     ownerDocumentId?: string,
+    options?: ChatCancelOptions,
   ): boolean {
     const initialization = initializing.get(streamId);
     const generation = active.get(streamId);
@@ -9373,9 +9455,17 @@ export const llmClient = {
     // A summary written in the background for this chat is not applied after Stop.
     const stoppedChatId = initialization?.chatId ?? generation?.chatId;
     if (stoppedChatId) chatPromptGenerationStopped(stoppedChatId);
+    const allowTakeBackOnEmpty =
+      origin === "user_stop" &&
+      options?.takeBackOnEmpty === true &&
+      owner.kind !== "remote" &&
+      owner.id !== 0 &&
+      !(initialization?.rendererDetached || generation?.rendererDetached) &&
+      !owner.isDestroyed?.();
     if (initialization) {
       initialization.cancelRequested = true;
       initialization.cancellationOrigin = origin;
+      if (allowTakeBackOnEmpty) initialization.takeBackOnEmpty = true;
       initialization.stopCacheWarming?.();
       initialization.controller.abort(new Error("Chat initialization cancelled."));
       endLoadMonitor(initialization, streamId, false);
@@ -9385,6 +9475,7 @@ export const llmClient = {
     if (generation) {
       generation.cancelRequested = true;
       generation.cancellationOrigin = origin;
+      if (allowTakeBackOnEmpty) generation.takeBackOnEmpty = true;
       generation.stopCacheWarming?.();
       // A quit leaves the reply resumable on the next launch; Stop does not.
       if (origin === "application_shutdown") generation.agent.abortForShutdown();

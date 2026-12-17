@@ -951,15 +951,28 @@ export function ChatPane({ chatId }: { chatId: string }) {
     grabbedElements: GrabbedElementContextV1[];
     hasExtraDraft: boolean;
   }>({ text: "", attachments: [], grabbedElements: [], hasExtraDraft: false });
+  const activeSubmittedPromptRef = React.useRef<{
+    chatId: string;
+    streamId: string;
+    messageId: string;
+    workspaceId?: string;
+    skillInvocation?: SkillInvocationV1;
+    inputSource?: ChatInputSourceV1;
+  } | null>(null);
   const pendingTakeBackRef = React.useRef<{
     chatId: string;
     streamId: string;
     messageId: string;
+    workspaceId?: string;
+    skillInvocation?: SkillInvocationV1;
+    inputSource?: ChatInputSourceV1;
     draftRevision: number;
   } | null>(null);
   React.useEffect(() => {
+    activeSubmittedPromptRef.current = null;
     pendingTakeBackRef.current = null;
     return () => {
+      activeSubmittedPromptRef.current = null;
       pendingTakeBackRef.current = null;
     };
   }, [chatId]);
@@ -2248,6 +2261,7 @@ export function ChatPane({ chatId }: { chatId: string }) {
         onDone: async (full, finalTimeline, updatedChat, finalReasoning, doneMeta) => {
           const completedStreamId = generationRef.current?.streamId;
           const pendingTakeBack = pendingTakeBackRef.current;
+          activeSubmittedPromptRef.current = null;
           pendingTakeBackRef.current = null;
           if (generationIntentRef.current !== generationIntent) return;
           generationRef.current = null;
@@ -2311,18 +2325,36 @@ export function ChatPane({ chatId }: { chatId: string }) {
                     await qc.cancelQueries({ queryKey: queryKeys.chat(chatId), exact: true });
                     qc.setQueryData(queryKeys.chat(chatId), rolledBackChat);
                     void qc.invalidateQueries({ queryKey: queryKeys.chats });
-                    if (getComposerDraftRevision(chatId) === pendingTakeBack.draftRevision) {
-                      restoreUnsentMessage(
-                        chatId,
-                        trailingMessage.content,
-                        hydratedAttachments,
-                        trailingMessage.grabbedElements ?? [],
+                    const draftUnchanged =
+                      getComposerDraftRevision(chatId) === pendingTakeBack.draftRevision;
+                    const restoredSkillWorkspaceId =
+                      pendingTakeBack.workspaceId ?? effectiveWorkspaceIdRef.current;
+                    const restoredSkill =
+                      pendingTakeBack.skillInvocation && restoredSkillWorkspaceId
+                        ? {
+                            workspaceId: restoredSkillWorkspaceId,
+                            invocation: pendingTakeBack.skillInvocation,
+                          }
+                        : undefined;
+                    const restoredInputSource = draftUnchanged
+                      ? (pendingTakeBack.inputSource ?? trailingMessage.inputSource)
+                      : undefined;
+                    restoreUnsentMessage(
+                      chatId,
+                      trailingMessage.content,
+                      hydratedAttachments,
+                      trailingMessage.grabbedElements ?? [],
+                      restoredSkill || restoredInputSource
+                        ? {
+                            ...(restoredSkill ? { selectedSkill: restoredSkill } : {}),
+                            ...(restoredInputSource ? { inputSource: restoredInputSource } : {}),
+                          }
+                        : undefined,
+                    );
+                    if (mountedRef.current && chatIdRef.current === chatId) {
+                      requestAnimationFrame(() =>
+                        composerRef.current?.focus({ preventScroll: true }),
                       );
-                      if (mountedRef.current) {
-                        requestAnimationFrame(() =>
-                          composerRef.current?.focus({ preventScroll: true }),
-                        );
-                      }
                     }
                   }
                 }
@@ -2361,6 +2393,7 @@ export function ChatPane({ chatId }: { chatId: string }) {
           }
         },
         onError: (message, partialContent, finalTimeline, updatedChat, finalReasoning) => {
+          activeSubmittedPromptRef.current = null;
           pendingTakeBackRef.current = null;
           chatMessageQueue(chatId).pause();
           void (async () => {
@@ -2476,7 +2509,15 @@ export function ChatPane({ chatId }: { chatId: string }) {
   );
 
   const runGeneration = React.useCallback(
-    (messageTurnId: string) => {
+    (
+      messageTurnId: string,
+      submittedPrompt?: {
+        messageId: string;
+        workspaceId?: string;
+        skillInvocation?: SkillInvocationV1;
+        inputSource?: ChatInputSourceV1;
+      },
+    ) => {
       const generationIntent = generationIntentRef.current;
       liveTurnStore.clearTextStreamingTimer();
       liveTurnStore.update({
@@ -2524,6 +2565,20 @@ export function ChatPane({ chatId }: { chatId: string }) {
       );
       generationRef.current = handle;
       generationChatIdRef.current = chatId;
+      activeSubmittedPromptRef.current =
+        submittedPrompt && !goalRoundToken
+          ? {
+              chatId,
+              streamId: handle.streamId,
+              messageId: submittedPrompt.messageId,
+              workspaceId: submittedPrompt.workspaceId ?? effectiveWorkspaceIdRef.current,
+              ...(submittedPrompt.skillInvocation
+                ? { skillInvocation: submittedPrompt.skillInvocation }
+                : {}),
+              ...(submittedPrompt.inputSource ? { inputSource: submittedPrompt.inputSource } : {}),
+            }
+          : null;
+      pendingTakeBackRef.current = null;
       return handle.started;
     },
     [
@@ -2576,6 +2631,7 @@ export function ChatPane({ chatId }: { chatId: string }) {
         goalSource?: "slash" | "proposal";
         inputSource?: ChatInputSourceV1;
         grabbedElements?: GrabbedElementContextV1[];
+        hasDesignContext?: boolean;
       },
     ) => {
       // Only Aiden Live's chat tools set this; the message shows "By voice".
@@ -2899,7 +2955,17 @@ export function ChatPane({ chatId }: { chatId: string }) {
               toast.error(error instanceof Error ? error.message : "The goal could not be set.");
             });
         }
-        void runGeneration(messageTurnId).then((started) => {
+        const submittedMessage = updated.messages[updated.messages.length - 1];
+        const submittedPrompt =
+          submittedMessage?.role === "user" && !options?.hasDesignContext && !options?.goal
+            ? {
+                messageId: submittedMessage.id,
+                workspaceId: updated.workspaceId ?? effectiveWorkspaceIdRef.current,
+                ...(skillInvocation ? { skillInvocation } : {}),
+                ...(inputSource ? { inputSource } : {}),
+              }
+            : undefined;
+        void runGeneration(messageTurnId, submittedPrompt).then((started) => {
           if (!started.ok && mountedRef.current && chatIdRef.current === chatId) {
             liveTurnStore.update({ error: started.error.message });
           }
@@ -3003,19 +3069,33 @@ export function ChatPane({ chatId }: { chatId: string }) {
       cloneDraftRef.current.attachments.length === 0 &&
       cloneDraftRef.current.grabbedElements.length === 0 &&
       !cloneDraftRef.current.hasExtraDraft;
+    const submittedPrompt = activeSubmittedPromptRef.current;
     const latestChat = qc.getQueryData<Chat>(queryKeys.chat(chatId)) ?? chat.data;
     const trailingMessage = latestChat?.messages[latestChat.messages.length - 1];
     pendingTakeBackRef.current =
-      composerDraftEmpty && trailingMessage?.role === "user"
+      composerDraftEmpty &&
+      submittedPrompt &&
+      submittedPrompt.chatId === chatId &&
+      submittedPrompt.streamId === generationRef.current.streamId &&
+      trailingMessage?.role === "user" &&
+      trailingMessage.id === submittedPrompt.messageId
         ? {
             chatId,
             streamId: generationRef.current.streamId,
-            messageId: trailingMessage.id,
+            messageId: submittedPrompt.messageId,
+            workspaceId: submittedPrompt.workspaceId,
+            ...(submittedPrompt.skillInvocation
+              ? { skillInvocation: submittedPrompt.skillInvocation }
+              : {}),
+            ...(submittedPrompt.inputSource ? { inputSource: submittedPrompt.inputSource } : {}),
             draftRevision: getComposerDraftRevision(chatId),
           }
         : null;
     liveTurnStore.update({ isStoppingGeneration: true, canStopGeneration: false });
-    generationRef.current.cancel("user_stop");
+    generationRef.current.cancel(
+      "user_stop",
+      pendingTakeBackRef.current ? { takeBackOnEmpty: true } : undefined,
+    );
     return true;
   }, [
     canStopGeneration,
@@ -3174,6 +3254,12 @@ export function ChatPane({ chatId }: { chatId: string }) {
         live: () => generationRef.current?.streamId === streamId && !stopRequestedRef.current,
       });
       if (receipt.committed && receipt.messageId) {
+        if (activeSubmittedPromptRef.current?.streamId === streamId) {
+          activeSubmittedPromptRef.current = null;
+        }
+        if (pendingTakeBackRef.current?.streamId === streamId) {
+          pendingTakeBackRef.current = null;
+        }
         const committed = {
           messageId: receipt.messageId,
           text,
@@ -3837,6 +3923,8 @@ export function ChatPane({ chatId }: { chatId: string }) {
             (handle) => {
               // Install handle BEFORE replaying buffered notifications so a
               // buffered terminal `chat:done`/`chat:error` clears it cleanly.
+              activeSubmittedPromptRef.current = null;
+              pendingTakeBackRef.current = null;
               generationRef.current = handle;
               generationChatIdRef.current = chatId;
             },

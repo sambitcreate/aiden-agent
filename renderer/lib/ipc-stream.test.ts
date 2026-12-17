@@ -1095,3 +1095,37 @@ test("chat:done forwards cancelled, cancellationOrigin, and emptyOutput to Strea
     restore();
   }
 });
+
+test("GenerationHandle.cancel forwards takeBackOnEmpty only when opted in on user_stop", async () => {
+  const { bridge, restore } = installFakeBridge();
+  try {
+    const callbacks = {
+      onDelta: () => {},
+      onDone: () => {},
+      onError: () => {},
+    };
+    const optedIn = startGeneration(
+      { chatId: "chat-opt-in", workspaceId: "ws-1", providerId: "openai", model: "gpt-5" },
+      callbacks,
+      "turn-opt-in",
+    );
+    await optedIn.started;
+    optedIn.cancel("user_stop", { takeBackOnEmpty: true });
+
+    const plainStop = startGeneration(
+      { chatId: "chat-plain", workspaceId: "ws-1", providerId: "openai", model: "gpt-5" },
+      callbacks,
+      "turn-plain",
+    );
+    await plainStop.started;
+    plainStop.cancel("user_stop");
+
+    const cancelCalls = bridge.invokes.filter((call) => call.channel === "chat:cancel");
+    assert.deepEqual(cancelCalls, [
+      { channel: "chat:cancel", args: ["turn-opt-in", "user_stop", { takeBackOnEmpty: true }] },
+      { channel: "chat:cancel", args: ["turn-plain", "user_stop"] },
+    ]);
+  } finally {
+    restore();
+  }
+});

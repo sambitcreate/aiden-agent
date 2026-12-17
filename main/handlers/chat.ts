@@ -12,7 +12,11 @@ import {
   desktopChatExecutionOptions,
   startGenerationAndMaybeTitle,
 } from "../services/chat-generation-start.js";
-import { isExplicitUserStop, parseChatCancelOrigin } from "../services/chat-cancel.js";
+import {
+  isExplicitUserStop,
+  parseChatCancelOptions,
+  parseChatCancelOrigin,
+} from "../services/chat-cancel.js";
 import { chatTitleService } from "../services/chat-title.js";
 import { llmClient, type TurnSettingsSnapshot } from "../services/llm-client.js";
 import { chatGenerationOwner } from "../services/chat-generation-owner.js";
@@ -108,30 +112,37 @@ export function registerChatGenerationHandlers(): void {
     },
   );
 
-  ipcMain.handle("chat:cancel", async (event, streamId: unknown, origin: unknown) => {
-    if (!isSafeSubagentIdentifier(streamId)) {
-      throw new Error("Invalid chat stream identifier.");
-    }
-    const parsedOrigin = parseChatCancelOrigin(origin);
-    if (!parsedOrigin) {
-      throw new Error("Invalid chat cancellation origin.");
-    }
-    const owner = chatGenerationOwner(event);
-    if (parsedOrigin === "lifecycle") {
-      if (llmClient.detachRenderer(streamId, owner.documentId)) {
-        logger.info("chat", JSON.stringify({ event: "renderer_lifecycle_detached", streamId }));
+  ipcMain.handle(
+    "chat:cancel",
+    async (event, streamId: unknown, origin: unknown, options: unknown = undefined) => {
+      if (!isSafeSubagentIdentifier(streamId)) {
+        throw new Error("Invalid chat stream identifier.");
       }
-      return;
-    }
-    const cancelled = llmClient.cancel(streamId, "user_stop", owner.documentId);
-    if (cancelled && isExplicitUserStop(parsedOrigin)) {
-      // This structured lifecycle event is intentionally content-free. Besides
-      // normal diagnostics, packaged acceptance accepts it only when the
-      // renderer identifies the visible Stop control as the cancellation origin.
-      logger.info("chat", JSON.stringify({ event: "renderer_user_stop", streamId }));
-    }
-    return cancelled;
-  });
+      const parsedOrigin = parseChatCancelOrigin(origin);
+      if (!parsedOrigin) {
+        throw new Error("Invalid chat cancellation origin.");
+      }
+      const parsedOptions = parseChatCancelOptions(options);
+      if (!parsedOptions) {
+        throw new Error("Invalid chat cancellation options.");
+      }
+      const owner = chatGenerationOwner(event);
+      if (parsedOrigin === "lifecycle") {
+        if (llmClient.detachRenderer(streamId, owner.documentId)) {
+          logger.info("chat", JSON.stringify({ event: "renderer_lifecycle_detached", streamId }));
+        }
+        return;
+      }
+      const cancelled = llmClient.cancel(streamId, "user_stop", owner.documentId, parsedOptions);
+      if (cancelled && isExplicitUserStop(parsedOrigin)) {
+        // This structured lifecycle event is intentionally content-free. Besides
+        // normal diagnostics, packaged acceptance accepts it only when the
+        // renderer identifies the visible Stop control as the cancellation origin.
+        logger.info("chat", JSON.stringify({ event: "renderer_user_stop", streamId }));
+      }
+      return cancelled;
+    },
+  );
 
   // Shared foreground admission for mid-flight input (Remote Slice 2). The
   // Remote API inputs route reaches the same Mac-owned boundary; the renderer

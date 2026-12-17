@@ -19,6 +19,8 @@ import {
   stageComposerText,
   subscribeRestoredUnsentMessage,
   subscribeStagedComposerText,
+  takeComposerInputSourceSeed,
+  takeComposerSkillSeed,
 } from "./composer-draft-store";
 import {
   GRABBED_ELEMENT_SCHEMA_VERSION,
@@ -301,4 +303,48 @@ test("per-chat draft revision increments on text, attachment, grabbed-element, a
   assert.equal(afterManualBump, afterGrabbed + 1);
   assert.equal(getComposerDraftRevision(chatA), afterManualBump);
   assert.equal(getComposerDraftRevision(chatB), initialB);
+});
+
+test("restoreUnsentMessage flushes mounted drafts immediately and seeds skill and inputSource when unmounted", () => {
+  const mountedChat = "chat-restore-flush";
+  const unmountedChat = "chat-restore-seeds";
+  const selectedSkill = {
+    workspaceId: "ws-1",
+    invocation: {
+      version: 1 as const,
+      invocationId: "skill-1",
+      displayName: "Review",
+      source: "workspace" as const,
+    },
+  };
+
+  // Mounted composer listener writes via saveComposerDraftText (normally debounced 400ms);
+  // restoreUnsentMessage flushes it synchronously to localStorage with zero debounce window.
+  const unsubscribe = subscribeRestoredUnsentMessage(mountedChat, (restored) => {
+    saveComposerDraftText(mountedChat, restored.text);
+  });
+  try {
+    restoreUnsentMessage(mountedChat, "Taken back prompt", [], [], {
+      selectedSkill,
+      inputSource: "voice",
+    });
+    const raw = localStorage.getItem(`aiden:composer-draft:${mountedChat}`);
+    assert.ok(raw, "restored draft is persisted synchronously without waiting for debounce");
+    assert.equal(JSON.parse(raw).text, "Taken back prompt");
+  } finally {
+    unsubscribe();
+    discardComposerDraft(mountedChat);
+  }
+
+  // Unmounted composer stores text synchronously and seeds skill + inputSource in memory.
+  restoreUnsentMessage(unmountedChat, "Unmounted voice prompt", [], [], {
+    selectedSkill,
+    inputSource: "voice",
+  });
+  assert.equal(loadComposerDraft(unmountedChat).text, "Unmounted voice prompt");
+  assert.deepEqual(takeComposerSkillSeed(unmountedChat), selectedSkill);
+  assert.equal(takeComposerSkillSeed(unmountedChat), undefined);
+  assert.equal(takeComposerInputSourceSeed(unmountedChat), "voice");
+  assert.equal(takeComposerInputSourceSeed(unmountedChat), undefined);
+  discardComposerDraft(unmountedChat);
 });

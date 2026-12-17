@@ -215,7 +215,10 @@ import {
   subscribeStagedComposerText,
   mergeStagedComposerText,
   takeComposerAttachmentSeed,
+  takeComposerInputSourceSeed,
+  takeComposerSkillSeed,
 } from "../lib/composer-draft-store";
+import type { ChatInputSourceV1 } from "../shared/chat-input-source";
 import {
   COMPOSER_SLASH_PALETTE_ID,
   COMPOSER_SLASH_RETRY_ID,
@@ -338,6 +341,8 @@ interface ComposerProps {
       btw?: boolean;
       goal?: string;
       grabbedElements?: GrabbedElementContextV1[];
+      inputSource?: ChatInputSourceV1;
+      hasDesignContext?: boolean;
     },
   ) => Promise<void>;
   onQueue?: ComposerProps["onSend"];
@@ -686,10 +691,12 @@ export const Composer = React.memo(function Composer({
   const markSlashInteraction = React.useCallback(() => {
     slashInteractionRevisionRef.current += 1;
   }, []);
+  const restoredInputSourceRef = React.useRef<ChatInputSourceV1 | undefined>(undefined);
   const setText = React.useCallback(
     (value: React.SetStateAction<string>, options?: { persist?: boolean }) => {
       const current = draftRef.current;
       const text = typeof value === "function" ? value(current.text) : value;
+      restoredInputSourceRef.current = undefined;
       draftRef.current = {
         text,
         slashTracker: updateSlashSessionTracker(current.slashTracker, text),
@@ -792,6 +799,11 @@ export const Composer = React.memo(function Composer({
     () => withoutGrabbedElementThumbnails(attachments),
     [attachments],
   );
+  const [skillSelection, dispatchSkillSelection] = React.useReducer(selectedSkillComposerReducer, {
+    selected: undefined,
+    revision: 0,
+  });
+  const selectedSkill = skillSelection.selected;
   React.useEffect(() => {
     const seed = takeComposerAttachmentSeed(chatId) ?? [];
     const savedThumbnails = loadComposerDraftGrabbedThumbnails(chatId);
@@ -806,14 +818,26 @@ export const Composer = React.memo(function Composer({
         saveComposerDraftGrabbedElements(chatId, grabbedElementsRef.current, merged);
       }
     }
+    const skillSeed = takeComposerSkillSeed(chatId);
+    if (skillSeed) {
+      dispatchSkillSelection({ type: "restore", selected: skillSeed });
+    }
+    restoredInputSourceRef.current = takeComposerInputSourceSeed(chatId);
   }, [chatId, updateAttachments]);
   // An unsent message handed back after this composer opened (a cancelled
-  // worktree send the user came back to): its text, attachments, and grabbed elements.
+  // worktree send or early-stop take-back): its text, attachments, grabbed
+  // elements, selected skill, and input source.
   React.useEffect(
     () =>
       subscribeRestoredUnsentMessage(chatId, (restored) => {
         const base = closeHistoryForExternalUpdate();
+        const hadExistingDraft = Boolean(
+          (base ?? draftRef.current.text).trim() ||
+          attachmentsRef.current.length > 0 ||
+          grabbedElementsRef.current.length > 0,
+        );
         setText((current) => failedSendDraft(restored.text, base ?? current));
+        flushComposerDraft(chatId);
         let nextAttachments = attachmentsRef.current;
         if (restored.attachments.length > 0) {
           attachmentRevisionRef.current += 1;
@@ -829,6 +853,13 @@ export const Composer = React.memo(function Composer({
             nextAttachments,
           );
         }
+        if (restored.selectedSkill) {
+          bumpComposerDraftRevision(chatId);
+          dispatchSkillSelection({ type: "restore", selected: restored.selectedSkill });
+        }
+        if (restored.inputSource && !hadExistingDraft) {
+          restoredInputSourceRef.current = restored.inputSource;
+        }
       }),
     [chatId, closeHistoryForExternalUpdate, setText, updateAttachments, updateGrabbedElements],
   );
@@ -837,19 +868,6 @@ export const Composer = React.memo(function Composer({
   React.useLayoutEffect(() => {
     onDraftChangeRef.current = onDraftChange;
   }, [onDraftChange]);
-  const [skillSelection, dispatchSkillSelection] = React.useReducer(selectedSkillComposerReducer, {
-    selected: undefined,
-    revision: 0,
-  });
-  const selectedSkill = skillSelection.selected;
-  React.useEffect(() => {
-    onDraftChangeRef.current?.(
-      text,
-      attachments,
-      grabbedElements,
-      mentions.length > 0 || Boolean(selectedSkill),
-    );
-  }, [text, attachments, grabbedElements, mentions, selectedSkill]);
   const steerEligible =
     Boolean(onSteer) && attachments.length === 0 && grabbedElements.length === 0 && !selectedSkill;
   const busyMode = effectiveBusySendMode(busyChoice ?? busyDefault, steerEligible);
@@ -1134,6 +1152,35 @@ export const Composer = React.memo(function Composer({
   const storedElementChips = useDesignElementChips(chatId);
   const elementChipsLive = designLive && designControls?.on === true;
   const elementChips = elementChipsLive ? storedElementChips : NO_ELEMENT_CHIPS;
+  const designDraftStateRef = React.useRef<{
+    chatId: string;
+    hasCommentTray: boolean;
+    elementChipCount: number;
+  } | null>(null);
+  React.useEffect(() => {
+    const hasCommentTray = commentTray !== null;
+    const elementChipCount = elementChips.length;
+    const prev = designDraftStateRef.current;
+    if (
+      prev &&
+      prev.chatId === chatId &&
+      (prev.hasCommentTray !== hasCommentTray || prev.elementChipCount !== elementChipCount)
+    ) {
+      bumpComposerDraftRevision(chatId);
+    }
+    designDraftStateRef.current = { chatId, hasCommentTray, elementChipCount };
+  }, [chatId, commentTray, elementChips.length]);
+  React.useEffect(() => {
+    onDraftChangeRef.current?.(
+      text,
+      attachments,
+      grabbedElements,
+      mentions.length > 0 ||
+        Boolean(selectedSkill) ||
+        commentTray !== null ||
+        elementChips.length > 0,
+    );
+  }, [text, attachments, grabbedElements, mentions, selectedSkill, commentTray, elementChips]);
   const workspaceIdForChips = workspace?.id;
   React.useLayoutEffect(() => {
     noteDesignElementChipsWorkspace(chatId, workspaceIdForChips);
@@ -2037,6 +2084,8 @@ export const Composer = React.memo(function Composer({
       afterForkSummary?: boolean;
       /** Chips already written into `sendText`; they clear, and come back as chips if the send fails. */
       mentions?: readonly ComposerMention[];
+      /** Design comment tray or element chips were attached and finalized for this send. */
+      hasDesignContext?: boolean;
     }): Promise<boolean> => {
       // React state does not close the same-tick Enter + click window. Claim
       // the send synchronously before making any optimistic UI changes.
@@ -2058,6 +2107,15 @@ export const Composer = React.memo(function Composer({
         throw error;
       }
 
+      const submittedInputSource =
+        payload.attachments.length === 0 &&
+        (payload.grabbedElements?.length ?? 0) === 0 &&
+        !payload.selectedSkill &&
+        (payload.mentions?.length ?? 0) === 0 &&
+        !payload.hasDesignContext
+          ? restoredInputSourceRef.current
+          : undefined;
+      restoredInputSourceRef.current = undefined;
       setText("");
       const submittedMentions = payload.mentions ?? [];
       if (submittedMentions.length) {
@@ -2096,7 +2154,12 @@ export const Composer = React.memo(function Composer({
               : onSend;
         }
         const sendOptions =
-          payload.visualize || payload.btw || payload.goal || submittedGrabbedElements.length > 0
+          payload.visualize ||
+          payload.btw ||
+          payload.goal ||
+          submittedGrabbedElements.length > 0 ||
+          submittedInputSource ||
+          payload.hasDesignContext
             ? {
                 ...(payload.visualize ? { visualize: payload.visualize } : {}),
                 ...(payload.btw ? { btw: payload.btw } : {}),
@@ -2104,6 +2167,8 @@ export const Composer = React.memo(function Composer({
                 ...(submittedGrabbedElements.length > 0
                   ? { grabbedElements: submittedGrabbedElements }
                   : {}),
+                ...(submittedInputSource ? { inputSource: submittedInputSource } : {}),
+                ...(payload.hasDesignContext ? { hasDesignContext: true } : {}),
               }
             : undefined;
         await submit(
@@ -2141,6 +2206,9 @@ export const Composer = React.memo(function Composer({
         const restoredDraft = failedSendDraft(payload.draftText, currentDraft);
         if (textRevisionRef.current === optimisticTextRevision || restoredDraft !== currentDraft) {
           setText(restoredDraft);
+          if (submittedInputSource && textRevisionRef.current === optimisticTextRevision + 1) {
+            restoredInputSourceRef.current = submittedInputSource;
+          }
         }
 
         const currentAttachments = attachmentsRef.current;
@@ -3132,6 +3200,7 @@ export const Composer = React.memo(function Composer({
         afterCompaction: !isGenerating && queueDuringCompaction,
         afterForkSummary: !isGenerating && !queueDuringCompaction && queueForForkSummary,
         mentions,
+        hasDesignContext: Boolean(trayComments || peekedChips),
       });
       if (sent) {
         commentSend?.done();

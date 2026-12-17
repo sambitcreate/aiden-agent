@@ -1,5 +1,7 @@
 import type { Attachment } from "./types";
 import type { GrabbedElementContextV1 } from "../shared/browser-element-grab";
+import type { ChatInputSourceV1 } from "../shared/chat-input-source";
+import type { SelectedSkillInvocation } from "./slash-command-core";
 
 /** Device-local text drafts. Attachment bytes stay in the attachment picker. */
 interface StoredComposerDraft {
@@ -165,6 +167,8 @@ export function discardComposerDraft(chatId: string): void {
   bumpComposerDraftRevision(chatId);
   attachmentSeeds.delete(chatId);
   grabbedElementDrafts.delete(chatId);
+  skillSeeds.delete(chatId);
+  inputSourceSeeds.delete(chatId);
   pendingDrafts.delete(chatId);
   if (pendingDrafts.size === 0) clearPendingTimers();
   try {
@@ -177,6 +181,8 @@ export function discardComposerDraft(chatId: string): void {
 // One-shot, in-memory attachment seeds for a composer that is about to open
 // (Edit in fork). Never persisted: attachment bytes stay out of storage.
 const attachmentSeeds = new Map<string, Attachment[]>();
+const skillSeeds = new Map<string, SelectedSkillInvocation>();
+const inputSourceSeeds = new Map<string, ChatInputSourceV1>();
 
 // Per-chat in-memory grabbed browser element drafts (and their linked cropped
 // thumbnails). Never persisted to localStorage.
@@ -271,6 +277,27 @@ export function seedComposerAttachments(chatId: string, attachments: readonly At
 export function takeComposerAttachmentSeed(chatId: string): Attachment[] | undefined {
   const seed = attachmentSeeds.get(chatId);
   attachmentSeeds.delete(chatId);
+  return seed;
+}
+
+export function seedComposerSkill(chatId: string, selectedSkill: SelectedSkillInvocation): void {
+  bumpComposerDraftRevision(chatId);
+  skillSeeds.set(chatId, structuredClone(selectedSkill));
+}
+
+export function takeComposerSkillSeed(chatId: string): SelectedSkillInvocation | undefined {
+  const seed = skillSeeds.get(chatId);
+  skillSeeds.delete(chatId);
+  return seed;
+}
+
+export function seedComposerInputSource(chatId: string, inputSource: ChatInputSourceV1): void {
+  inputSourceSeeds.set(chatId, inputSource);
+}
+
+export function takeComposerInputSourceSeed(chatId: string): ChatInputSourceV1 | undefined {
+  const seed = inputSourceSeeds.get(chatId);
+  inputSourceSeeds.delete(chatId);
   return seed;
 }
 
@@ -405,28 +432,39 @@ export function subscribeGuidanceRestore(
   };
 }
 
+export interface RestoreUnsentMessageOptions {
+  selectedSkill?: SelectedSkillInvocation;
+  inputSource?: ChatInputSourceV1;
+}
+
 type RestoredMessageListener = (restored: {
   text: string;
   attachments: Attachment[];
   grabbedElements?: GrabbedElementContextV1[];
+  selectedSkill?: SelectedSkillInvocation;
+  inputSource?: ChatInputSourceV1;
 }) => void;
 const restoredMessageListeners = new Map<string, Set<RestoredMessageListener>>();
 
 /**
- * Give an unsent message back to its draft: text, attachments, and grabbed
- * browser elements. A mounted composer takes all now; otherwise the text is
- * saved and attachments / grabbed elements are seeded in memory for the
- * composer that opens next.
+ * Give an unsent message back to its draft: text, attachments, grabbed browser
+ * elements, selected skill, and input source. A mounted composer takes all now
+ * and flushes text to storage immediately; otherwise the text is saved now and
+ * attachments / grabbed elements / skill / input source are seeded in memory
+ * for the composer that opens next.
  */
 export function restoreUnsentMessage(
   chatId: string,
   text: string,
   attachments: readonly Attachment[],
   grabbedElements: readonly GrabbedElementContextV1[] = [],
+  options?: RestoreUnsentMessageOptions,
 ): void {
   bumpComposerDraftRevision(chatId);
   const copy = attachments.map((attachment) => ({ ...attachment }));
   const elementsCopy = grabbedElements.map((element) => structuredClone(element));
+  const skillCopy = options?.selectedSkill ? structuredClone(options.selectedSkill) : undefined;
+  const inputSource = options?.inputSource;
   const listeners = restoredMessageListeners.get(chatId);
   if (listeners?.size) {
     for (const listener of [...listeners]) {
@@ -434,8 +472,11 @@ export function restoreUnsentMessage(
         text,
         attachments: copy,
         ...(elementsCopy.length > 0 ? { grabbedElements: elementsCopy } : {}),
+        ...(skillCopy ? { selectedSkill: skillCopy } : {}),
+        ...(inputSource ? { inputSource } : {}),
       });
     }
+    flushComposerDraft(chatId);
     return;
   }
   if (text.trim()) {
@@ -445,6 +486,8 @@ export function restoreUnsentMessage(
   }
   if (copy.length > 0) seedComposerAttachments(chatId, copy);
   if (elementsCopy.length > 0) saveComposerDraftGrabbedElements(chatId, elementsCopy, copy);
+  if (skillCopy) seedComposerSkill(chatId, skillCopy);
+  if (inputSource) seedComposerInputSource(chatId, inputSource);
 }
 
 export function subscribeRestoredUnsentMessage(

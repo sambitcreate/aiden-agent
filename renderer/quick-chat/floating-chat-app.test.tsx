@@ -458,7 +458,13 @@ test("failed expandToMain unlocks Expand button and Stop clears queued follow-up
       });
     });
 
-    assert.equal(calls.filter((c) => c.channel === "chat:cancel").length, 1);
+    const cancelCalls = calls.filter((c) => c.channel === "chat:cancel");
+    assert.equal(cancelCalls.length, 1);
+    assert.deepEqual(
+      cancelCalls[0]?.args,
+      [String(startCall.args[0]), "user_stop"],
+      "Quick Chat Stop omits takeBackOnEmpty so main preserves cancelled turns",
+    );
     assert.equal(calls.filter((c) => c.channel === "chats:appendMessage").length, 0);
     assert.equal(modalInput.value, "Queued follow-up");
   } finally {
