@@ -233,8 +233,9 @@ data class AidenServer(
 
     /**
      * The Mac offers `bot:handoffs` (revision 37). There is no `/server` feature token: the
-     * offer in `serverCapabilities` is the whole signal, and this phone asks for it in a call of
-     * its own, so a Mac that refuses the name can't take another grant down with it.
+     * offer in `serverCapabilities` is the whole signal; phones negotiate it in the batched
+     * request and fall back per-group, so a Mac that refuses the name can't take another grant
+     * down with it.
      */
     val offersBotHandoffs: Boolean
         get() = serverCapabilities?.contains(AidenRemoteCapability.BOT_HANDOFFS) == true
@@ -253,7 +254,8 @@ data class AidenServer(
 
     /**
      * The Mac offers `schedule:cards` (revision 39). Like `bot:handoffs`, the offer
-     * in `serverCapabilities` is the whole signal, and this phone asks for it in a call of its own.
+     * in `serverCapabilities` is the whole signal; phones negotiate it in the batched request and fall
+     * back per-group on refusal.
      */
     val offersScheduleCards: Boolean
         get() = serverCapabilities?.contains(AidenRemoteCapability.SCHEDULE_CARDS) == true
@@ -267,7 +269,8 @@ data class AidenServer(
 
     /**
      * The Mac offers `bot:images` (revision 45). Like `schedule:cards`, the offer in
-     * `serverCapabilities` is the whole signal, and this phone asks for it in a call of its own.
+     * `serverCapabilities` is the whole signal; phones negotiate it in the batched request and fall
+     * back per-group on refusal.
      */
     val offersBotImages: Boolean
         get() = serverCapabilities?.contains(AidenRemoteCapability.BOT_IMAGES) == true

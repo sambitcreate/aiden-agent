@@ -173,16 +173,17 @@ export class DataStore<T> {
     const beforeAccess = this.options.beforeAccess;
     if (!beforeAccess) return;
     if (!this.beforeAccessPromise) {
-      let pending: Promise<void> | undefined;
-      pending = (async () => {
+      const pendingRef: { current?: Promise<void> } = {};
+      const pending: Promise<void> = (async () => {
         try {
           await beforeAccess(this.ownedPublicationPaths);
         } finally {
-          if (this.beforeAccessPromise === pending) {
+          if (this.beforeAccessPromise === pendingRef.current) {
             this.beforeAccessPromise = null;
           }
         }
       })();
+      pendingRef.current = pending;
       this.beforeAccessPromise = pending;
     }
     return this.beforeAccessPromise;

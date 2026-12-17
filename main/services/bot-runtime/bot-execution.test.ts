@@ -988,7 +988,7 @@ test("person can acknowledge an older dismissed routine's actual unknown receipt
     settings: async () => ({ botMonthUsd: 2, routineRunUsd: 1 }),
     broadcast() {},
   });
-  let service!: BotSessionRuntime;
+  const serviceRef: { current?: BotSessionRuntime } = {};
   const interrupted = new Set<string>(),
     waiting = new Map<string, () => void>();
   const observedInterruption = (submissionId: string) =>
@@ -999,7 +999,8 @@ test("person can acknowledge an older dismissed routine's actual unknown receipt
         });
   const issues = createBotIssueService({
     store: createBotIssueStore({ profileDir: () => folder }),
-    appendEntry: (botId, kind, data) => service.appendEntry(botId, kind, data as JsonValue),
+    appendEntry: (botId, kind, data) =>
+      serviceRef.current!.appendEntry(botId, kind, data as JsonValue),
     funnel: { deliver: async () => "sent" },
     actions: {
       resumeRoutine: async () => "missing",
@@ -1059,7 +1060,7 @@ test("person can acknowledge an older dismissed routine's actual unknown receipt
     return actual !== undefined;
   };
   env.port.dismissed = (botId, bound) => issueLifecycle.dismissed(botId, bound);
-  service = await createBotSessionService({
+  const service = await createBotSessionService({
     profileDir: folder,
     models: env.models,
     execution: env.port,
@@ -1076,6 +1077,7 @@ test("person can acknowledge an older dismissed routine's actual unknown receipt
       }
     },
   });
+  serviceRef.current = service;
   t.after(() => service.shutdown());
   env.faux.setResponses([
     fauxAssistantMessage("A outcome with unknown cost"),

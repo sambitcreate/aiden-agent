@@ -21,7 +21,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Test
-import sbtbiswas.AidenOnTheGo.features.remote.aidenRequestRevision71Capability
 import sbtbiswas.AidenOnTheGo.models.*
 import sbtbiswas.AidenOnTheGo.networking.AidenRemoteClient
 import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteCapability
@@ -86,7 +85,7 @@ class AidenRemotePhoneDirectionContractTest {
             server.enqueue(MockResponse().setResponseCode(200).setBody(
                 """{"protocolVersion":1,"instanceId":"inst_71","name":"Mac","appVersion":"1.0.0","connectionMode":"lan","serverTime":"2026-11-27T12:00:00.000Z","capabilities":$granted,"serverCapabilities":$granted}"""
             ))
-            val negotiated = requireNotNull(aidenRequestRevision71Capability(capability, client, offering, installation))
+            val negotiated = requireNotNull(aidenNegotiateForTest(client, offering, installation))
             val ask = server.takeRequest(5, TimeUnit.SECONDS)!!
             assertEquals("/api/aiden/v1/device/capabilities", ask.path)
             assertEquals(
@@ -97,7 +96,7 @@ class AidenRemotePhoneDirectionContractTest {
             assertEquals(base + capability, negotiated.granted)
 
             // A Mac that doesn't offer it is never asked.
-            assertNull(aidenRequestRevision71Capability(capability, client, offering.copy(serverCapabilities = base), installation))
+            assertNull(aidenNegotiateForTest(client, offering.copy(serverCapabilities = base), installation))
         }
     }
 

@@ -12,7 +12,13 @@ import process from "node:process";
 import { fileURLToPath } from "node:url";
 import { AREA_NAMES } from "./ci-changes.mjs";
 import { discoverSpecs } from "./ci-e2e-shards.mjs";
-import { isDarwinDivergentE2ESpec, readE2ESpecMap } from "./ci-related-tests.mjs";
+import {
+  isDarwinDivergentE2ESpec,
+  isDarwinDivergentUnitTest,
+  readE2ESpecMap,
+  unitTestHasDarwinPlatformBranch,
+  unitTestHasLinuxPlatformBranch,
+} from "./ci-related-tests.mjs";
 import { PLAN_DECISIONS, REQUIRED_JOB_RULES } from "./ci-required.mjs";
 import {
   PROJECT_ROOT,
@@ -1531,6 +1537,9 @@ test("desktop E2E and unit work are sharded with independent Apple and iOS check
   const subagentSmokeVerify = jobs.verify.steps.findIndex(
     (step) => step.run === "npm run test:subagent-worker-smoke:run",
   );
+  const workflowSmokeVerify = jobs.verify.steps.findIndex(
+    (step) => step.run === "npm run test:workflow-script-worker-smoke:run",
+  );
   const diagnosticsVerify = jobs.verify.steps.findIndex(
     (step) => step.run === "npm run test:e2e:diagnostics:production:run",
   );
@@ -1539,8 +1548,9 @@ test("desktop E2E and unit work are sharded with independent Apple and iOS check
       rebuildVerifyNative > restoreVerify &&
       smokeVerify > rebuildVerifyNative &&
       subagentSmokeVerify > rebuildVerifyNative &&
+      workflowSmokeVerify > rebuildVerifyNative &&
       diagnosticsVerify > rebuildVerifyNative,
-    "jobs.verify must restore linux-desktop-build.tar and rebuild darwin C helpers before running Electron smokes and production diagnostics",
+    "jobs.verify must restore linux-desktop-build.tar and rebuild darwin C helpers before running Electron smokes, workflow worker smoke, and production diagnostics",
   );
   const linuxDistStep = jobs.linux.steps.find(
     (step) => step.name === "Build, install, and verify Linux distributions",
@@ -1625,6 +1635,123 @@ test("every darwin-divergent E2E spec appears in map.macos or map.hostOnly", () 
   );
   assert.equal(
     isDarwinDivergentE2ESpec("both-desktop.spec.ts", { readFile: readSynthetic }),
+    false,
+  );
+});
+
+test("core-git, runtime-subagents, and renderer-other hold zero unallowlisted Darwin-divergent unit tests", () => {
+  const registry = readRegistry();
+  const allowlist = new Set(
+    (registry.darwinDivergentUnitAllowlist ?? []).map((entry) => entry.file),
+  );
+  const validation = validateRegistry();
+  assert.deepEqual(validation.darwinDivergentUnitAllowlist, [...allowlist].sort());
+  const nonMacLanes = registry.lanes.filter((lane) => lane.name !== "macos");
+  const misplaced = [];
+  for (const lane of nonMacLanes) {
+    for (const file of lane.files) {
+      if (allowlist.has(file)) continue;
+      if (isDarwinDivergentUnitTest(file)) {
+        misplaced.push(`${lane.name}:${file}`);
+      }
+    }
+  }
+  assert.deepEqual(
+    misplaced,
+    [],
+    `Darwin-divergent unit tests must belong to lanes.macos: ${misplaced.join(", ")}`,
+  );
+
+  const syntheticUnitFiles = {
+    "main/services/skip-darwin.test.ts":
+      'import test from "node:test";\ntest("x", { skip: process.platform !== "darwin" }, () => {});\n',
+    "main/services/skip-apfs.test.ts":
+      'import test from "node:test";\ntest("x", async (t) => { if (!(await caseInsensitive(dir))) { t.skip("case-sensitive"); return; } });\n',
+    "main/services/darwin-assert.test.ts":
+      'import test from "node:test";\ntest("x", () => { if (process.platform === "darwin") { assert.ok(true); } });\n',
+    "main/services/win-skip.test.ts":
+      'import test from "node:test";\ntest("x", { skip: process.platform === "win32" }, () => {});\n',
+    "main/services/linux-only-skip.test.ts":
+      'import test from "node:test";\ntest("x", { skip: process.platform !== "linux" }, () => {});\n',
+    "main/services/env-cleanup.test.ts":
+      'import test from "node:test";\ntest("x", () => { if (process.platform === "darwin") delete env.__CF_USER_TEXT_ENCODING; });\n',
+    "main/services/darwin-label.test.ts":
+      'import test from "node:test";\ntest("x", () => { const noun = process.platform === "darwin" ? "Mac" : "computer"; assert.ok(noun); });\n',
+    "main/services/darwin-else.test.ts":
+      'import test from "node:test";\ntest("x", () => { if (process.platform === "darwin") { assert.ok(true); } else { throw new Error("linux"); } });\n',
+    "main/services/linux-label.test.ts":
+      'import test from "node:test";\ntest("x", () => { const kind = process.platform === "linux" ? "a" : "b"; assert.ok(kind); });\n',
+  };
+  const readSyntheticUnit = (file) => {
+    if (file in syntheticUnitFiles) return syntheticUnitFiles[file];
+    throw new Error(`missing ${file}`);
+  };
+  assert.equal(
+    isDarwinDivergentUnitTest("main/services/skip-darwin.test.ts", { readFile: readSyntheticUnit }),
+    true,
+  );
+  assert.equal(
+    isDarwinDivergentUnitTest("main/services/skip-apfs.test.ts", { readFile: readSyntheticUnit }),
+    true,
+  );
+  assert.equal(
+    isDarwinDivergentUnitTest("main/services/darwin-assert.test.ts", {
+      readFile: readSyntheticUnit,
+    }),
+    true,
+  );
+  assert.equal(
+    isDarwinDivergentUnitTest("main/services/win-skip.test.ts", { readFile: readSyntheticUnit }),
+    false,
+  );
+  assert.equal(
+    isDarwinDivergentUnitTest("main/services/linux-only-skip.test.ts", {
+      readFile: readSyntheticUnit,
+    }),
+    false,
+  );
+  assert.equal(
+    isDarwinDivergentUnitTest("main/services/env-cleanup.test.ts", {
+      readFile: readSyntheticUnit,
+    }),
+    false,
+  );
+  // The bare-comparison detector catches runtime-only platform branches without
+  // flagging them as Darwin-divergent unit tests.
+  assert.equal(
+    isDarwinDivergentUnitTest("main/services/darwin-label.test.ts", {
+      readFile: readSyntheticUnit,
+    }),
+    false,
+  );
+  assert.equal(
+    unitTestHasDarwinPlatformBranch("main/services/darwin-label.test.ts", {
+      readFile: readSyntheticUnit,
+    }),
+    true,
+  );
+  assert.equal(
+    unitTestHasLinuxPlatformBranch("main/services/darwin-else.test.ts", {
+      readFile: readSyntheticUnit,
+    }),
+    true,
+  );
+  assert.equal(
+    unitTestHasLinuxPlatformBranch("main/services/linux-label.test.ts", {
+      readFile: readSyntheticUnit,
+    }),
+    true,
+  );
+  assert.equal(
+    unitTestHasLinuxPlatformBranch("main/services/linux-only-skip.test.ts", {
+      readFile: readSyntheticUnit,
+    }),
+    true,
+  );
+  assert.equal(
+    unitTestHasLinuxPlatformBranch("main/services/darwin-label.test.ts", {
+      readFile: readSyntheticUnit,
+    }),
     false,
   );
 });
@@ -1727,19 +1854,46 @@ test("every release build and publisher requires main even on manual dispatch", 
   assert.ok(e2eStep, "release macos-e2e job must run sharded Electron E2E");
   assert.equal(e2eStep["continue-on-error"], undefined);
 
+  const macosBuildModelCatalogIndex = jobs["macos-build"].steps.findIndex(
+    (step) => step.run === "npm run test:model-catalog",
+  );
+  assert.ok(
+    macosBuildModelCatalogIndex >= 0,
+    "release macos-build job must run npm run test:model-catalog",
+  );
+  assert.equal(
+    jobs["macos-build"].steps[macosBuildModelCatalogIndex]["continue-on-error"],
+    undefined,
+  );
+
   const diagSteps = jobs["macos-e2e-diagnostics"].steps;
   const workerSmokeIndex = diagSteps.findIndex(
     (step) => step.run === "npm run test:subagent-worker-smoke:run",
+  );
+  const workflowWorkerSmokeIndex = diagSteps.findIndex(
+    (step) => step.run === "npm run test:workflow-script-worker-smoke:run",
   );
   const prodDiagIndex = diagSteps.findIndex(
     (step) => step.run === "npm run test:e2e:diagnostics:production",
   );
   assert.ok(
-    workerSmokeIndex >= 0 && prodDiagIndex > workerSmokeIndex,
-    "release macos-e2e-diagnostics job must run subagent worker smoke and production diagnostics",
+    workerSmokeIndex >= 0 &&
+      workflowWorkerSmokeIndex > workerSmokeIndex &&
+      prodDiagIndex > workflowWorkerSmokeIndex,
+    "release macos-e2e-diagnostics job must run subagent worker smoke, workflow script worker smoke, and production diagnostics",
   );
   assert.equal(diagSteps[workerSmokeIndex]["continue-on-error"], undefined);
+  assert.equal(diagSteps[workflowWorkerSmokeIndex]["continue-on-error"], undefined);
   assert.equal(diagSteps[prodDiagIndex]["continue-on-error"], undefined);
+
+  const linuxReleaseVerifyStep = jobs["linux-release"].steps.find((step) =>
+    String(step.run ?? "").includes("npm run test:linux-contracts"),
+  );
+  assert.ok(
+    linuxReleaseVerifyStep &&
+      String(linuxReleaseVerifyStep.run).includes("npm run test:model-catalog"),
+    "release linux-release job must run npm run test:model-catalog",
+  );
 });
 
 test("server-bundle workflow runs CLI tests on a keyless bundle before building and packing the keyed tarball", async () => {
@@ -1751,6 +1905,11 @@ test("server-bundle workflow runs CLI tests on a keyless bundle before building 
       String(step.run ?? "").includes("npm run cli:build") &&
       String(step.run ?? "").includes("npm --prefix packages/cli test"),
   );
+  const workerSmokeIndex = steps.findIndex(
+    (step) =>
+      step.run ===
+      "node scripts/workflow-script-worker-smoke.mjs packages/cli/dist/app/workflow-script-host.cjs",
+  );
   const keyedDistIndex = steps.findIndex((step) => step.run === "npm run cli:dist");
   const packIndex = steps.findIndex((step) =>
     String(step.run ?? "").includes("npm pack ./packages/cli"),
@@ -1759,10 +1918,21 @@ test("server-bundle workflow runs CLI tests on a keyless bundle before building 
   assert.equal(steps[keylessTestIndex].env?.AIDEN_POSTHOG_PROJECT_KEY, undefined);
   assert.doesNotMatch(steps[keylessTestIndex].run, /AIDEN_POSTHOG_PROJECT_KEY/u);
   assert.ok(
-    keyedDistIndex > keylessTestIndex,
-    "keyed cli:dist build must follow keyless CLI test execution",
+    workerSmokeIndex > keylessTestIndex && keyedDistIndex > workerSmokeIndex,
+    "server-bundle must smoke keyless workflow-script-host.cjs before keyed cli:dist build",
   );
+  assert.equal(steps[workerSmokeIndex].env?.AIDEN_POSTHOG_PROJECT_KEY, undefined);
+  assert.equal(steps[workerSmokeIndex]["continue-on-error"], undefined);
   assert.ok(packIndex > keyedDistIndex, "npm pack must follow keyed cli:dist build");
+
+  const cliDockerfile = await readFile(
+    new URL("../packages/cli/Dockerfile", import.meta.url),
+    "utf8",
+  );
+  assert.match(
+    cliDockerfile,
+    /RUN node scripts\/workflow-script-worker-smoke\.mjs packages\/cli\/dist\/app\/workflow-script-host\.cjs/u,
+  );
 });
 
 const PINNED_UPLOAD_ARTIFACT = "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02";
@@ -2933,7 +3103,6 @@ test("provenance policy rejects bypasses, incomplete subjects, ordering regressi
 
 test("CI supersedes older PR and main runs, keeps dispatches independent, and keeps portable static checks on Linux", async () => {
   const workflow = parse(await readFile(workflowUrl, "utf8"));
-  const serverBundleWorkflow = parse(await readFile(serverBundleWorkflowUrl, "utf8"));
   const packageJson = JSON.parse(await readFile(packageJsonUrl, "utf8"));
   assert.equal(
     workflow.concurrency["cancel-in-progress"],
@@ -2972,9 +3141,27 @@ test("CI supersedes older PR and main runs, keeps dispatches independent, and ke
     /\btsc --noEmit --project tests\/e2e\/tsconfig\.json$/u,
   );
   assert.match(packageJson.scripts["test:cli"], /\bnpm --prefix packages\/cli run type-check\b/u);
+  for (const [name, job] of Object.entries(workflow.jobs))
+    assert.ok(job["timeout-minutes"] > 0, name);
+  assert.equal(workflow.jobs.timings["continue-on-error"], true);
+  assert.equal(workflow.jobs.timings.permissions.actions, "read");
+  assert.deepEqual(workflow.jobs.timings.needs, ["required", "linux-required", "ios-27"]);
+});
+
+test("CLI lint runs from the repository root in test:cli, server-bundle.yml, and packages/cli/Dockerfile", async () => {
+  const packageJson = JSON.parse(await readFile(packageJsonUrl, "utf8"));
+  assert.match(packageJson.scripts["test:cli"], /\bnpm --prefix packages\/cli run lint\b/u);
+  const cliPackageJson = JSON.parse(
+    await readFile(new URL("../packages/cli/package.json", import.meta.url), "utf8"),
+  );
+  assert.match(cliPackageJson.scripts?.lint ?? "", /^cd \.\.\/\.\. && eslint packages\/cli$/u);
+  const serverBundleWorkflow = parse(await readFile(serverBundleWorkflowUrl, "utf8"));
   const bundleSteps = serverBundleWorkflow.jobs.bundle.steps;
   const bundleInstallIndex = bundleSteps.findIndex((step) =>
     step.run?.includes("npm ci --prefix packages/cli"),
+  );
+  const bundleLintIndex = bundleSteps.findIndex(
+    (step) => step.run === "npm --prefix packages/cli run lint",
   );
   const bundleTypeCheckIndex = bundleSteps.findIndex(
     (step) => step.run === "npm --prefix packages/cli run type-check",
@@ -2982,15 +3169,27 @@ test("CI supersedes older PR and main runs, keeps dispatches independent, and ke
   const bundleBuildIndex = bundleSteps.findIndex((step) => step.run === "npm run cli:dist");
   assert.ok(
     bundleInstallIndex >= 0 &&
+      bundleInstallIndex < bundleLintIndex &&
+      bundleLintIndex < bundleBuildIndex,
+    "server-bundle.yml must run packages/cli lint after install and before building cli:dist",
+  );
+  assert.ok(
+    bundleInstallIndex >= 0 &&
       bundleInstallIndex < bundleTypeCheckIndex &&
       bundleTypeCheckIndex < bundleBuildIndex,
     "server-bundle.yml must run packages/cli type-check after install and before building cli:dist",
   );
-  for (const [name, job] of Object.entries(workflow.jobs))
-    assert.ok(job["timeout-minutes"] > 0, name);
-  assert.equal(workflow.jobs.timings["continue-on-error"], true);
-  assert.equal(workflow.jobs.timings.permissions.actions, "read");
-  assert.deepEqual(workflow.jobs.timings.needs, ["required", "linux-required", "ios-27"]);
+  const cliDockerfile = await readFile(
+    new URL("../packages/cli/Dockerfile", import.meta.url),
+    "utf8",
+  );
+  const copyConfigIndex = cliDockerfile.search(/^COPY\s+.*\beslint\.config\.js\b/mu);
+  const dockerLintIndex = cliDockerfile.search(/\bnpm run lint --prefix packages\/cli\b/u);
+  const dockerBuildIndex = cliDockerfile.search(/\bnpm run build --prefix packages\/cli\b/u);
+  assert.ok(
+    copyConfigIndex >= 0 && copyConfigIndex < dockerLintIndex && dockerLintIndex < dockerBuildIndex,
+    "packages/cli/Dockerfile must copy eslint.config.js and run packages/cli lint before building",
+  );
 });
 
 test("verify:static, type-check heap limits, and contributor docs stay in parity with ci.yml static and policy gates", async () => {
@@ -2999,10 +3198,28 @@ test("verify:static, type-check heap limits, and contributor docs stay in parity
   const manifest = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
   const { scripts, dependencies = {}, devDependencies = {} } = manifest;
 
+  for (const [label, job] of [
+    ["ci.yml jobs.policy", workflow.jobs.policy],
+    ["ci.yml jobs.unit", workflow.jobs.unit],
+    ["release.yml jobs.unit", releaseWorkflow.jobs.unit],
+  ]) {
+    const checkoutStep = job.steps.find((step) => step.uses?.startsWith("actions/checkout@"));
+    assert.ok(checkoutStep, `${label} must check out source`);
+    assert.equal(checkoutStep.with?.["fetch-depth"], 0, `${label} must fetch full commit history`);
+    assert.equal(checkoutStep.with?.filter, "blob:none", `${label} must use blobless clone`);
+  }
+
   const extractNpmRunScripts = (job) =>
     job.steps
       .flatMap((step) =>
-        [...String(step.run ?? "").matchAll(/npm run ([\w:-]+)/gu)].map((match) => match[1]),
+        [...String(step.run ?? "").matchAll(/npm(?: --prefix ([^\s]+))? run ([\w:-]+)/gu)].map(
+          (match) => {
+            const [, prefix, scriptName] = match;
+            if (!prefix) return scriptName;
+            const prefixName = path.posix.basename(prefix.replaceAll("\\", "/"));
+            return `${scriptName}:${prefixName}`;
+          },
+        ),
       )
       .filter((name) => name !== "ci");
 
@@ -3015,12 +3232,16 @@ test("verify:static, type-check heap limits, and contributor docs stay in parity
     "format:check",
     "type-check",
     "type-check:e2e",
+    "type-check:cli",
+    "check:rust",
     "lint",
     "check:aiden-rules",
   ]);
 
   const { STATIC_VERIFICATION_GATES } = await import("./run-verify-static.mjs");
   assert.equal(scripts["verify:static"], "node scripts/run-verify-static.mjs");
+  assert.equal(scripts["type-check:cli"], "node scripts/run-cli-type-check.mjs");
+  assert.equal(scripts["check:rust"], "node scripts/check-rust-static.mjs");
   assert.deepEqual(STATIC_VERIFICATION_GATES, ciStaticAndPolicyGates);
   assert.equal(scripts.prepare, "node scripts/install-git-hooks.mjs");
   for (const forbiddenPkg of ["husky", "lefthook", "simple-git-hooks", "lint-staged"]) {
@@ -3048,6 +3269,12 @@ test("verify:static, type-check heap limits, and contributor docs stay in parity
       `${scriptName} must set 4096 MB heap limit`,
     );
   }
+  const { CLI_HEAP_FLAG } = await import("./run-cli-type-check.mjs");
+  assert.equal(
+    CLI_HEAP_FLAG,
+    "--max-old-space-size=4096",
+    "type-check:cli must set 4096 MB heap limit",
+  );
 
   const releaseTypeCheckStep = releaseWorkflow.jobs["macos-build"].steps.find(
     (step) => step.name === "Verify TypeScript",
@@ -3068,6 +3295,71 @@ test("verify:static, type-check heap limits, and contributor docs stay in parity
   const hooksDoc = await readFile(new URL("../docs/hooks.md", import.meta.url), "utf8");
   assert.match(hooksDoc, /\.githooks\b/u, "docs/hooks.md must clarify repository .githooks");
   assert.match(hooksDoc, /\bverify:static\b/u, "docs/hooks.md must reference verify:static");
+  for (const gate of ciStaticAndPolicyGates) {
+    assert.ok(hooksDoc.includes(gate), `docs/hooks.md must document ${gate}`);
+  }
+});
+
+test("pre-commit shouldRunCiPolicy covers every policy surface enforced by test:ci-policy", async () => {
+  const { shouldRunCiPolicy } = await import("./run-pre-commit.mjs");
+  const modified = (stagedPath) => ({
+    present: new Map([[stagedPath, { status: "M", mode: "100644" }]]),
+    deleted: new Set(),
+  });
+  const added = (stagedPath) => ({
+    present: new Map([[stagedPath, { status: "A", mode: "100644" }]]),
+    deleted: new Set(),
+  });
+
+  const mustTriggerModified = [
+    "eslint.config.js",
+    "eslint.config.mjs",
+    "eslint.config.cjs",
+    ".oxfmtrc.json",
+    ".oxfmtrc.jsonc",
+    ".git-blame-ignore-revs",
+    "tests/e2e/settings-unification.spec.ts",
+    "tests/e2e/nested/feature.spec.ts",
+    "packages/cli/package.json",
+    "packages/cli/package-lock.json",
+    "packages/cli/Dockerfile",
+    "packages/cli/Dockerfile.dockerignore",
+    "native/linux-managed-payload/Cargo.toml",
+    "native/linux-managed-payload/Cargo.lock",
+    "native/apple-foundation-models/Package.swift",
+    "ios/AidenOnTheGoUITests/LaunchTests.swift",
+    "tools/uncovered.ts",
+    "benchmarks/uncovered.mts",
+    "packages/cli/scripts/uncovered.ts",
+  ];
+  for (const stagedPath of mustTriggerModified) {
+    assert.equal(
+      shouldRunCiPolicy(modified(stagedPath)),
+      true,
+      `Expected modified ${stagedPath} to trigger test:ci-policy in pre-commit`,
+    );
+  }
+  assert.equal(
+    shouldRunCiPolicy(added("tools/new-uncovered.cts")),
+    true,
+    "Expected added uncovered .cts file to trigger test:ci-policy in pre-commit",
+  );
+
+  const shouldNotTriggerModified = [
+    "main/services/example.ts",
+    "renderer/components/example.tsx",
+    "packages/cli/src/example.ts",
+    "resources/design-app-template/src/App.tsx",
+    "tests/fixtures/sample-app/src/index.ts",
+    "README.md",
+  ];
+  for (const stagedPath of shouldNotTriggerModified) {
+    assert.equal(
+      shouldRunCiPolicy(modified(stagedPath)),
+      false,
+      `Did not expect ordinary modified ${stagedPath} to trigger test:ci-policy`,
+    );
+  }
 });
 
 test("every git-tracked TypeScript file belongs to a CI-checked tsconfig.json project", () => {
