@@ -1688,7 +1688,8 @@ textarea {
 
 :root[data-reduce-motion="false"] .agent-event-presence[data-presence="visible"],
 :root[data-reduce-motion="false"] .activity-feed[data-animate="true"][data-presence="visible"],
-:root[data-reduce-motion="false"] .agent-event-in {
+:root[data-reduce-motion="false"] .agent-event-in,
+:root[data-reduce-motion="false"] [data-composer-banner] {
   animation: aiden-agent-event-in var(--motion-duration) var(--motion-easing) both;
 }
 
@@ -2997,4 +2998,49 @@ textarea {
 .diff-viewer-chunk {
   content-visibility: auto;
   contain-intrinsic-block-size: auto var(--diff-chunk-height, 900px);
+}
+
+/* ── Composer banner stack ─────────────────────────────────────────────── */
+:root[data-reduce-motion="true"] [data-composer-banner] {
+  animation: none;
+}
+
+[data-composer-banner-stack] > [data-composer-banner][data-banner-group="attention"] {
+  flex-shrink: 0;
+}
+
+[data-composer-banner-stack][data-layout="attached"]:has(> :not([data-composer-banner-overlay])) {
+  padding-bottom: 0.5rem;
+}
+
+[data-composer-banner-stack][data-layout="attached"]
+  > :not([data-composer-banner-overlay])
+  ~ :not([data-composer-banner-overlay]) {
+  margin-top: 0.5rem;
+}
+
+[data-composer-banner][data-surface="attached"] {
+  border-radius: var(--radius-card);
+}
+
+[data-composer-banner-stack][data-layout="attached"]
+  > [data-composer-banner][data-surface="attached"]:has(
+    + [data-composer-banner][data-surface="attached"],
+    + [data-composer-banner-overlay] + [data-composer-banner][data-surface="attached"]
+  ) {
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
+}
+
+[data-composer-banner-stack][data-layout="attached"]
+  > [data-composer-banner][data-surface="attached"]
+  + [data-composer-banner][data-surface="attached"],
+[data-composer-banner-stack][data-layout="attached"]
+  > [data-composer-banner][data-surface="attached"]
+  + [data-composer-banner-overlay]
+  + [data-composer-banner][data-surface="attached"] {
+  margin-top: 0;
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
+  box-shadow: inset 0 1px 0 var(--border-separator);
 }

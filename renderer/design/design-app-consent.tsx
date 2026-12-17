@@ -583,7 +583,7 @@ export function DesignAppConsentCards({
   requests: readonly DesignAppConsentRequest[];
 }) {
   return (
-    <div className="aiden-dock-inset chat-content-column flex flex-col gap-2 pb-2">
+    <div className="flex flex-col gap-2">
       {requests.map((request) => (
         <DesignAppConsentCard
           key={request.requestId}
