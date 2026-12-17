@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import {
   chmodSync,
   closeSync,
@@ -13,7 +14,11 @@ import {
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { initializeSqliteReclamation, reclaimSqlitePages } from "./sqlite-reclamation.js";
-import { applyScheduleRunsMigrations } from "./sqlite-migrations/schedule-runs/index.js";
+import {
+  UnsupportedScheduleRunsSchemaError,
+  UnversionedScheduleRunsDatabaseError,
+  applyScheduleRunsMigrations,
+} from "./sqlite-migrations/schedule-runs/index.js";
 import type { ScheduledRun } from "./types.js";
 
 export const SCHEDULE_RUNS_DB_FILE = "schedule-runs-v1.sqlite";
@@ -35,6 +40,7 @@ export interface ScheduleRunLedger {
     runId: string,
   ): Promise<ScheduledRun | undefined> | ScheduledRun | undefined;
   removeRuns(taskId: string): Promise<void> | void;
+  pruneOrphanRuns?(knownTaskIds: ReadonlySet<string>): Promise<number> | number;
   listChatIds?(): Promise<string[]> | string[];
   close?(): void;
 }
@@ -51,6 +57,8 @@ export interface SqliteScheduleRunLedgerOptions {
   /** Maximum total payload bytes retained across all tasks (unsettled pending fires are never evicted). */
   maxBytes?: number;
   now?: () => number;
+  /** Diagnostic hook called when a corrupt database or legacy JSON file is quarantined. */
+  onWarning?: (message: string, error?: unknown) => void;
 }
 
 interface FileIdentity {
@@ -83,6 +91,52 @@ function parseLegacyRunsJson(raw: unknown): unknown[] {
     return (raw as { runs: unknown[] }).runs;
   }
   throw new Error("Legacy schedule-runs.json has an unrecognized format.");
+}
+
+function isCorruptSqliteError(error: unknown): boolean {
+  if (error instanceof UnsupportedScheduleRunsSchemaError) return false;
+  if (error instanceof UnversionedScheduleRunsDatabaseError) return true;
+  const candidate = error as { code?: unknown; errcode?: unknown; message?: unknown } | null;
+  if (candidate === null || typeof candidate !== "object") return false;
+  if (
+    candidate.code === "ERR_SQLITE_ERROR" &&
+    (candidate.errcode === 26 || candidate.errcode === 11)
+  ) {
+    return true;
+  }
+  return (
+    typeof candidate.message === "string" &&
+    /file is not a database|database disk image is malformed|corrupt schedule-runs database/iu.test(
+      candidate.message,
+    )
+  );
+}
+
+function quarantineDatabaseAside(file: string, now: number): string {
+  const suffix = `${now}-${randomUUID().slice(0, 8)}`;
+  const moved = `${file}.corrupt-${suffix}`;
+  for (const sidecar of ["", "-wal", "-shm"]) {
+    const src = `${file}${sidecar}`;
+    if (!existsSync(src)) continue;
+    try {
+      renameSync(src, `${moved}${sidecar}`);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+  }
+  return moved;
+}
+
+function quarantineLegacyFileAside(legacyFile: string, now: number): string | null {
+  try {
+    const info = lstatSync(legacyFile);
+    if (info.isDirectory()) return null;
+    const moved = `${legacyFile}.corrupt-${now}-${randomUUID().slice(0, 8)}`;
+    renameSync(legacyFile, moved);
+    return moved;
+  } catch {
+    return null;
+  }
 }
 
 export class SqliteScheduleRunLedger implements ScheduleRunLedger {
@@ -138,14 +192,11 @@ export class SqliteScheduleRunLedger implements ScheduleRunLedger {
     return this.opening;
   }
 
-  private async openDatabase(): Promise<DatabaseSync> {
-    const root = await this.options.root();
-    if (!path.isAbsolute(root)) {
-      throw new Error("Schedule-runs storage root must be an absolute path.");
-    }
-    mkdirSync(root, { recursive: true, mode: 0o700 });
-    const rootIdentity = assertPrivatePath(root, true);
-    const file = path.join(root, SCHEDULE_RUNS_DB_FILE);
+  private openAndInitializeDatabase(
+    root: string,
+    rootIdentity: FileIdentity,
+    file: string,
+  ): DatabaseSync {
     const flags =
       constants.O_CREAT |
       constants.O_RDWR |
@@ -170,6 +221,14 @@ export class SqliteScheduleRunLedger implements ScheduleRunLedger {
       db.exec("PRAGMA journal_mode=WAL;");
       db.exec("PRAGMA synchronous=FULL;");
       applyScheduleRunsMigrations(db);
+      const quickCheck = db.prepare("PRAGMA quick_check(1)").get() as
+        | { quick_check?: string }
+        | undefined;
+      if (quickCheck?.quick_check !== "ok") {
+        throw new Error(
+          `Corrupt schedule-runs database (quick_check: ${quickCheck?.quick_check ?? "unknown"}).`,
+        );
+      }
       this.rootDir = root;
       this.dbFile = file;
       this.rootIdentity = rootIdentity;
@@ -181,7 +240,36 @@ export class SqliteScheduleRunLedger implements ScheduleRunLedger {
       return db;
     } catch (error) {
       db.close();
+      this.rootDir = null;
+      this.dbFile = null;
+      this.rootIdentity = null;
+      this.fileIdentity = null;
       throw error;
+    }
+  }
+
+  private async openDatabase(): Promise<DatabaseSync> {
+    const root = await this.options.root();
+    if (!path.isAbsolute(root)) {
+      throw new Error("Schedule-runs storage root must be an absolute path.");
+    }
+    mkdirSync(root, { recursive: true, mode: 0o700 });
+    const rootIdentity = assertPrivatePath(root, true);
+    const file = path.join(root, SCHEDULE_RUNS_DB_FILE);
+
+    try {
+      return this.openAndInitializeDatabase(root, rootIdentity, file);
+    } catch (error) {
+      // Preserve future schema versions untouched (fail-closed) rather than quarantining them.
+      if (!isCorruptSqliteError(error)) {
+        throw error;
+      }
+      const quarantined = quarantineDatabaseAside(file, this.now());
+      this.options.onWarning?.(
+        `Quarantined corrupt schedule-runs SQLite database to ${quarantined} and recreated a clean ledger.`,
+        error,
+      );
+      return this.openAndInitializeDatabase(root, rootIdentity, file);
     }
   }
 
@@ -199,25 +287,42 @@ export class SqliteScheduleRunLedger implements ScheduleRunLedger {
       return;
     }
 
-    const stat = lstatSync(legacyFile);
-    if (stat.isSymbolicLink() || !stat.isFile()) {
-      throw new Error(`Unsafe legacy schedule-runs file: ${legacyFile}`);
-    }
-    if (stat.size > LEGACY_JSON_MAX_BYTES) {
-      throw new Error(`Legacy schedule-runs file exceeds ${LEGACY_JSON_MAX_BYTES} bytes.`);
-    }
+    let validRuns: ScheduledRun[];
+    try {
+      const stat = lstatSync(legacyFile);
+      if (stat.isSymbolicLink() || !stat.isFile()) {
+        throw new Error(`Unsafe legacy schedule-runs file: ${legacyFile}`);
+      }
+      if (stat.size > LEGACY_JSON_MAX_BYTES) {
+        throw new Error(`Legacy schedule-runs file exceeds ${LEGACY_JSON_MAX_BYTES} bytes.`);
+      }
 
-    const rawText = readFileSync(legacyFile, "utf8");
-    const parsed = parseLegacyRunsJson(JSON.parse(rawText) as unknown);
-    const validRuns: ScheduledRun[] = [];
-    const seen = new Set<string>();
-    for (const item of parsed) {
-      const normalized = this.options.normalizeRun(item);
-      if (!normalized) continue;
-      const key = `${normalized.taskId}\0${normalized.id}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      validRuns.push(normalized);
+      const rawText = readFileSync(legacyFile, "utf8");
+      const parsed = parseLegacyRunsJson(JSON.parse(rawText) as unknown);
+      validRuns = [];
+      const seen = new Set<string>();
+      for (const item of parsed) {
+        const normalized = this.options.normalizeRun(item);
+        if (!normalized) continue;
+        const key = `${normalized.taskId}\0${normalized.id}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        validRuns.push(normalized);
+      }
+    } catch (error) {
+      // Park an unreadable/corrupt legacy schedule-runs.json aside and continue cleanly
+      // rather than permanently wedging SQLite ledger startup.
+      const quarantined = quarantineLegacyFileAside(legacyFile, this.now());
+      this.options.onWarning?.(
+        quarantined
+          ? `Quarantined unreadable legacy schedule-runs.json to ${quarantined}; starting with an empty run ledger.`
+          : `Could not import legacy schedule-runs.json; starting with an empty run ledger.`,
+        error,
+      );
+      db.prepare("UPDATE ledger_metadata SET legacy_migrated_at = ? WHERE singleton = 1").run(
+        this.now(),
+      );
+      return;
     }
 
     const insert = db.prepare(
@@ -407,6 +512,35 @@ export class SqliteScheduleRunLedger implements ScheduleRunLedger {
     }
   }
 
+  async pruneOrphanRuns(knownTaskIds: ReadonlySet<string>): Promise<number> {
+    const db = await this.ensureOpen();
+    let deleted = 0;
+    db.exec("BEGIN IMMEDIATE;");
+    try {
+      const taskRows = db.prepare("SELECT DISTINCT task_id FROM schedule_runs").all() as Array<{
+        task_id: string;
+      }>;
+      const deleteTaskRuns = db.prepare("DELETE FROM schedule_runs WHERE task_id = ?");
+      for (const row of taskRows) {
+        if (knownTaskIds.has(row.task_id)) continue;
+        const info = deleteTaskRuns.run(row.task_id);
+        deleted += Number(info.changes);
+      }
+      db.exec("COMMIT;");
+    } catch (error) {
+      try {
+        db.exec("ROLLBACK;");
+      } catch {
+        // Ignore rollback error.
+      }
+      throw error;
+    }
+    if (deleted > 0) {
+      reclaimSqlitePages(db);
+    }
+    return deleted;
+  }
+
   async listChatIds(): Promise<string[]> {
     const db = await this.ensureOpen();
     const rows = db
@@ -427,9 +561,14 @@ export class SqliteScheduleRunLedger implements ScheduleRunLedger {
 
 /**
  * Read distinct non-null `chat_id`s from `schedule-runs-v1.sqlite` if the database exists.
+ * When `knownTaskIds` is supplied, only `chat_id`s belonging to rows whose `task_id` is in
+ * `knownTaskIds` are returned so orphaned rows from deleted tasks never keep chats reserved forever.
  * Returns `[]` on confirmed `ENOENT`; throws on unreadable or corrupt databases (fail-closed).
  */
-export function readScheduledRunChatIdsFromSqlite(rootDir: string): string[] {
+export function readScheduledRunChatIdsFromSqlite(
+  rootDir: string,
+  knownTaskIds?: ReadonlySet<string>,
+): string[] {
   const dbPath = path.join(rootDir, SCHEDULE_RUNS_DB_FILE);
   if (!existsSync(dbPath)) return [];
   const db = new DatabaseSync(dbPath, { readOnly: true });
@@ -438,10 +577,22 @@ export function readScheduledRunChatIdsFromSqlite(rootDir: string): string[] {
       .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'schedule_runs'")
       .get();
     if (!table) return [];
+    if (knownTaskIds === undefined) {
+      const rows = db
+        .prepare("SELECT DISTINCT chat_id FROM schedule_runs WHERE chat_id IS NOT NULL")
+        .all() as Array<{ chat_id: string }>;
+      return rows.map((row) => row.chat_id);
+    }
     const rows = db
-      .prepare("SELECT DISTINCT chat_id FROM schedule_runs WHERE chat_id IS NOT NULL")
-      .all() as Array<{ chat_id: string }>;
-    return rows.map((row) => row.chat_id);
+      .prepare("SELECT DISTINCT task_id, chat_id FROM schedule_runs WHERE chat_id IS NOT NULL")
+      .all() as Array<{ task_id: string; chat_id: string }>;
+    const chatIds = new Set<string>();
+    for (const row of rows) {
+      if (knownTaskIds.has(row.task_id)) {
+        chatIds.add(row.chat_id);
+      }
+    }
+    return [...chatIds];
   } finally {
     db.close();
   }

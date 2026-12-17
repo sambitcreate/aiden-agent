@@ -82,13 +82,52 @@ export function createScheduleTasksPersistenceAdapter(
 }
 
 /**
+ * Extract all string `id` and `chatId` values from either a legacy bare array or a version 1
+ * `{ version: 1, tasks: [...] }` JSON document.
+ * Throws if the document is not a recognized safe shape.
+ */
+export function extractScheduledTaskRefsFromJson(parsed: unknown): {
+  taskIds: string[];
+  chatIds: string[];
+} {
+  let records: unknown;
+  if (Array.isArray(parsed)) {
+    records = parsed;
+  } else if (
+    isPlainRecord(parsed) &&
+    parsed.version === SCHEDULE_TASKS_SCHEMA_VERSION &&
+    Array.isArray(parsed.tasks)
+  ) {
+    records = parsed.tasks;
+  } else {
+    throw new Error("Scheduled chat references could not be read safely.");
+  }
+  const taskIds: string[] = [];
+  const chatIds: string[] = [];
+  for (const record of records as unknown[]) {
+    if (!isPlainRecord(record)) {
+      throw new Error("Scheduled chat references could not be read safely.");
+    }
+    if (typeof record.id === "string" && record.id) {
+      taskIds.push(record.id);
+    }
+    if (typeof record.chatId === "string") {
+      chatIds.push(record.chatId);
+    }
+  }
+  return { taskIds, chatIds };
+}
+
+/**
  * Extract all string `chatId` values from either a legacy bare array or a version 1
  * `{ version: 1, tasks: [...] }` / `{ version: 1, runs: [...] }` JSON document.
+ * When `knownTaskIds` is supplied for `"runs"`, only runs belonging to those task IDs are included.
  * Throws if the document is not a recognized safe shape.
  */
 export function extractScheduledChatIdsFromJson(
   parsed: unknown,
   envelopeKey: "tasks" | "runs",
+  knownTaskIds?: ReadonlySet<string>,
 ): string[] {
   let records: unknown;
   if (Array.isArray(parsed)) {
@@ -106,6 +145,13 @@ export function extractScheduledChatIdsFromJson(
   for (const record of records as unknown[]) {
     if (!isPlainRecord(record)) {
       throw new Error("Scheduled chat references could not be read safely.");
+    }
+    if (
+      envelopeKey === "runs" &&
+      knownTaskIds !== undefined &&
+      (typeof record.taskId !== "string" || !knownTaskIds.has(record.taskId))
+    ) {
+      continue;
     }
     if (typeof record.chatId === "string") {
       chatIds.push(record.chatId);

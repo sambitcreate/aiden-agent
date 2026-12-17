@@ -1052,9 +1052,36 @@ export function createScheduleStore(
   resolveProviderId: (providerId: string | undefined) => Promise<string | undefined> = async (
     providerId,
   ) => migrateLegacyPiProviderId(providerId),
+  onLedgerError?: (message: string, error: unknown) => void,
 ) {
   const chatClaims = new Map<string, Promise<string>>();
   const pendingRoutineListeners = new Set<() => void>();
+  const pendingOrphanRunDeletes = new Set<string>();
+
+  async function drainPendingOrphanRunDeletes(): Promise<void> {
+    if (pendingOrphanRunDeletes.size === 0) return;
+    for (const orphanTaskId of [...pendingOrphanRunDeletes]) {
+      try {
+        if (isScheduleRunLedger(runs)) {
+          await runs.removeRuns(orphanTaskId);
+        } else {
+          await runs.update((draft) => {
+            const kept = draft.filter(
+              (value) => normalizeStoredRun(value)?.taskId !== orphanTaskId,
+            );
+            draft.splice(0, draft.length, ...kept);
+          });
+        }
+        pendingOrphanRunDeletes.delete(orphanTaskId);
+      } catch (error) {
+        onLedgerError?.(
+          `Deferred cleanup of orphaned runs for task ${orphanTaskId} failed.`,
+          error,
+        );
+        break;
+      }
+    }
+  }
 
   function notifyPendingRoutineListeners(): void {
     for (const listener of [...pendingRoutineListeners]) listener();
@@ -1562,20 +1589,58 @@ export function createScheduleStore(
       });
     },
 
+    /** Sweep runs belonging to task IDs no longer present in `schedules.json` (or `extraKnownTaskIds`). */
+    async pruneOrphanRuns(extraKnownTaskIds?: ReadonlySet<string>): Promise<number> {
+      const known = new Set<string>((await list()).map((task) => task.id));
+      if (extraKnownTaskIds) {
+        for (const id of extraKnownTaskIds) known.add(id);
+      }
+      if (isScheduleRunLedger(runs)) {
+        if (!runs.pruneOrphanRuns) return 0;
+        const deleted = await runs.pruneOrphanRuns(known);
+        for (const id of [...pendingOrphanRunDeletes]) {
+          if (!known.has(id)) pendingOrphanRunDeletes.delete(id);
+        }
+        return deleted;
+      }
+      let deleted = 0;
+      await runs.update((draft) => {
+        const kept = draft.filter((value) => {
+          const normalized = normalizeStoredRun(value);
+          if (!normalized || !known.has(normalized.taskId)) {
+            deleted += 1;
+            return false;
+          }
+          return true;
+        });
+        draft.splice(0, draft.length, ...kept);
+      });
+      return deleted;
+    },
+
     async remove(id: string): Promise<void> {
       await tasks.update((draft) => {
         const index = draft.findIndex((value) => normalizeStoredTask(value)?.id === id);
         if (index < 0) throw new Error(`Scheduled task ${id} not found.`);
         draft.splice(index, 1);
       });
-      if (isScheduleRunLedger(runs)) {
-        await runs.removeRuns(id);
-        return;
+      try {
+        if (isScheduleRunLedger(runs)) {
+          await runs.removeRuns(id);
+        } else {
+          await runs.update((draft) => {
+            const kept = draft.filter((value) => normalizeStoredRun(value)?.taskId !== id);
+            draft.splice(0, draft.length, ...kept);
+          });
+        }
+        pendingOrphanRunDeletes.delete(id);
+        await drainPendingOrphanRunDeletes();
+      } catch (error) {
+        // The task is already durably removed from schedules.json; do not fail removal
+        // or strand retries on "not found" if the run ledger is temporarily unavailable.
+        pendingOrphanRunDeletes.add(id);
+        onLedgerError?.(`Could not remove runs for deleted task ${id}.`, error);
       }
-      await runs.update((draft) => {
-        const kept = draft.filter((value) => normalizeStoredRun(value)?.taskId !== id);
-        draft.splice(0, draft.length, ...kept);
-      });
     },
 
     async recordRun(
@@ -1618,6 +1683,7 @@ export function createScheduleStore(
       if (isScheduleRunLedger(runs)) {
         if (!isCurrent()) throw new Error("The renderer document is no longer active.");
         await runs.recordRun(stored, pendingIds, globalProtectedIds);
+        await drainPendingOrphanRunDeletes();
       } else {
         await runs.update((draft) => {
           const normalized = draft

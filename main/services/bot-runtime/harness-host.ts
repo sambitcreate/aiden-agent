@@ -70,8 +70,11 @@ export interface BotHarnessHostOptions {
   models: Models | ((botId: string) => Models);
   settings?: HarnessSettings;
   idleCloseMs?: number;
-  /** Optional configuration for throttled idle `session.sqlite` compaction (`false` disables). */
-  idleCompaction?: Omit<SessionCompactionRunOptions, "signal"> | false;
+  /**
+   * Opt-in configuration for throttled idle `session.sqlite` compaction.
+   * Disabled by default when omitted or `false`.
+   */
+  idleCompaction?: Omit<SessionCompactionRunOptions, "signal"> | boolean;
   now?: () => number;
   /** Receives extension failures that do not fail an operation. */
   onReport?(botId: string, error: unknown): void;
@@ -249,11 +252,12 @@ export async function createBotHarnessHost(
   }
 
   function startIdleCompaction(botId: string): void {
-    if (shutDown || deleted.has(botId) || open.has(botId) || opts.idleCompaction === false) return;
+    if (shutDown || deleted.has(botId) || open.has(botId) || !opts.idleCompaction) return;
     if (activeCompactions.has(botId)) return;
+    const compactionOptions = opts.idleCompaction === true ? {} : opts.idleCompaction;
     const controller = new AbortController();
     const promise = runSessionCompaction(sessionFile(botId), {
-      ...(opts.idleCompaction ?? {}),
+      ...compactionOptions,
       signal: controller.signal,
     })
       .then(() => undefined)

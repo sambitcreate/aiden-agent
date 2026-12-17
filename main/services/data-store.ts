@@ -85,6 +85,13 @@ export interface DataStoreOptions<T> {
   schemaVersion?: number;
   /** Extract an integer schema version from parsed JSON (return null for legacy/unversioned payloads). */
   getSchemaVersion?: (value: unknown) => number | null;
+  /** Diagnostic hook invoked when a newer schema version isolates reads/writes to `.v{N}`. */
+  onFallbackIsolated?: (info: {
+    primaryPath: string;
+    isolatedPath: string;
+    detectedVersion: number;
+    supportedVersion: number;
+  }) => void;
   /** Abort a save based on a stale snapshot when the backing file changed. */
   rejectExternalChanges?: boolean;
   /** Test seam for racing a protected publication after the destination is held. */
@@ -209,14 +216,21 @@ export class DataStore<T> {
     return `${targetPath}.last-good`;
   }
 
-  private isFutureVersion(parsed: unknown): boolean {
-    if (this.options.schemaVersion === undefined || !this.options.getSchemaVersion) return false;
+  private detectFutureVersion(parsed: unknown): number | null {
+    if (this.options.schemaVersion === undefined || !this.options.getSchemaVersion) return null;
     const detected = this.options.getSchemaVersion(parsed);
-    return (
+    if (
       typeof detected === "number" &&
       Number.isSafeInteger(detected) &&
       detected > this.options.schemaVersion
-    );
+    ) {
+      return detected;
+    }
+    return null;
+  }
+
+  private isFutureVersion(parsed: unknown): boolean {
+    return this.detectFutureVersion(parsed) !== null;
   }
 
   private async tryReadLastGood(
@@ -291,11 +305,19 @@ export class DataStore<T> {
             this.diskSnapshot = Buffer.from(bytes);
             const parsed = JSON.parse(data) as unknown;
             await this.options.beforeLoadCommit?.();
-            if (!this.fallbackIsolated && this.isFutureVersion(parsed)) {
+            const futureVersion = !this.fallbackIsolated ? this.detectFutureVersion(parsed) : null;
+            if (futureVersion !== null) {
               this.fallbackIsolated = true;
+              const isolatedPath = this.activePath(targetPath);
+              this.options.onFallbackIsolated?.({
+                primaryPath: targetPath,
+                isolatedPath,
+                detectedVersion: futureVersion,
+                supportedVersion: this.options.schemaVersion!,
+              });
               bytes = undefined;
               data = undefined;
-              return loadFromTarget(this.activePath(targetPath));
+              return loadFromTarget(isolatedPath);
             }
             this.unsafe = this.options.isSafe ? !this.options.isSafe(parsed) : false;
             const next = this.options.normalize ? this.options.normalize(parsed) : (parsed as T);
@@ -306,6 +328,7 @@ export class DataStore<T> {
             // be allowed to quietly destroy it.
             const code = (error as NodeJS.ErrnoException).code;
             let fileExists = true;
+            let canRecoverFromLastGood = false;
             if (code === "ENOENT") {
               // readFile also reports ENOENT for a dangling symlink. That is an
               // existing user-owned filesystem object, not the ordinary
@@ -316,11 +339,17 @@ export class DataStore<T> {
               } catch (lstatError) {
                 fileExists = (lstatError as NodeJS.ErrnoException).code !== "ENOENT";
                 corrupt = fileExists;
+                canRecoverFromLastGood = !fileExists;
               }
             } else {
               corrupt = true;
+              // Only parse/UTF-8 corruption may recover from `.last-good`.
+              // Size-limit (`EFBIG`), permission, and non-regular-file errors must
+              // never roll back to a stale backup or park the primary file aside.
+              canRecoverFromLastGood =
+                code !== "EFBIG" && (error instanceof SyntaxError || error instanceof TypeError);
             }
-            const restored = await this.tryReadLastGood(targetPath);
+            const restored = canRecoverFromLastGood ? await this.tryReadLastGood(targetPath) : null;
             if (restored !== null) {
               if (corrupt && this.options.preserveCorruptFile !== false) {
                 await this.preserveCorrupt(targetPath).catch(() => undefined);

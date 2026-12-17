@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
-import { reclaimSqlitePages } from "../sqlite-reclamation.js";
+import { convertSqliteToIncrementalAutoVacuum, reclaimSqlitePages } from "../sqlite-reclamation.js";
 
 export const DEFAULT_COMPACTION_BATCH_SIZE = 100;
 export const DEFAULT_COMPACTION_MAX_BATCHES = 20;
@@ -14,6 +14,10 @@ export interface SessionCompactionBatchOptions {
   batchSize?: number;
   /** Number of most recent terminal tasks to retain per conversation. */
   retainTerminalTasks?: number;
+  /** Inspect candidates without mutating the database. */
+  dryRun?: boolean;
+  /** Abort signal checked before starting a batch. */
+  signal?: AbortSignal;
   now?: () => number;
 }
 
@@ -21,9 +25,12 @@ export interface SessionCompactionBatchResult {
   deletedRevisions: number;
   deletedTasks: number;
   rowsAffected: number;
+  candidateRevisions: number;
+  candidateTasks: number;
+  dryRun: boolean;
   durationMs: number;
   hasMore: boolean;
-  skippedReason?: "missing_tables" | "active_tasks" | "active_submissions";
+  skippedReason?: "missing_tables" | "active_tasks" | "active_submissions" | "aborted";
 }
 
 export interface SessionCompactionRunOptions extends SessionCompactionBatchOptions {
@@ -35,19 +42,43 @@ export interface SessionCompactionRunOptions extends SessionCompactionBatchOptio
   maxRestMs?: number;
   /** Multiplier applied to batch duration to compute adaptive rest pause. */
   restMultiplier?: number;
+  /**
+   * Whether to safely convert a legacy `auto_vacuum=0` database to
+   * `auto_vacuum=INCREMENTAL` via `VACUUM INTO` after deleting rows.
+   * Defaults to `true` (ignored during `dryRun`).
+   */
+  convertLegacyAutoVacuum?: boolean;
   /** Abort signal cancelled immediately if the bot wakes up or shuts down. */
   signal?: AbortSignal;
   /** Injectable sleep helper for deterministic testing. */
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
 }
 
+/** Explicit default policy passed by desktop and CLI Bot session hosts. */
+export const DEFAULT_BOT_IDLE_COMPACTION: Readonly<Omit<SessionCompactionRunOptions, "signal">> =
+  Object.freeze({
+    batchSize: DEFAULT_COMPACTION_BATCH_SIZE,
+    maxBatches: DEFAULT_COMPACTION_MAX_BATCHES,
+    minRestMs: DEFAULT_COMPACTION_MIN_REST_MS,
+    maxRestMs: DEFAULT_COMPACTION_MAX_REST_MS,
+    restMultiplier: DEFAULT_COMPACTION_REST_MULTIPLIER,
+    retainTerminalTasks: DEFAULT_RETAIN_TERMINAL_TASKS,
+    convertLegacyAutoVacuum: true,
+  });
+
 export interface SessionCompactionRunResult {
   batchesRun: number;
   deletedRevisions: number;
   deletedTasks: number;
   totalRowsAffected: number;
+  candidateRevisions: number;
+  candidateTasks: number;
+  dryRun: boolean;
   restPausesMs: number[];
   reclaimed: boolean;
+  reclaimedPages: number;
+  reclaimedBytes: number;
+  convertedAutoVacuum: boolean;
   aborted: boolean;
   skippedReason?: "missing_file" | "missing_tables" | "active_tasks" | "active_submissions";
 }
@@ -103,16 +134,77 @@ export function isSessionIdleForMaintenance(db: DatabaseSync): {
   return { idle: true };
 }
 
+function selectSupersededRevisionCandidates(
+  db: DatabaseSync,
+  limit: number,
+): Array<{ document_id: number; seq: number }> {
+  // Strictly prune ONLY documents whose persisted record explicitly declares
+  // `history: "latest"` and ONLY revisions strictly below the document's newest
+  // `base` revision. Never assume non-conversation scope or `retired_at` implies
+  // discardable history (`history: "full"` / `"rewindable"` documents retain history).
+  return db
+    .prepare(
+      `SELECT dr.document_id, dr.seq
+       FROM document_revisions AS dr
+       INNER JOIN documents AS d ON d.id = dr.document_id
+       WHERE json_extract(d.record, '$.history') = 'latest'
+         AND dr.seq < COALESCE(
+           (SELECT MAX(b.seq) FROM document_revisions AS b
+            WHERE b.document_id = dr.document_id AND b.kind = 'base'),
+           0
+         )
+       ORDER BY dr.document_id ASC, dr.seq ASC
+       LIMIT ?`,
+    )
+    .all(limit) as Array<{ document_id: number; seq: number }>;
+}
+
+function selectPrunableTerminalTaskCandidates(
+  db: DatabaseSync,
+  retainTerminalTasks: number,
+  limit: number,
+): Array<{ id: number }> {
+  if (limit <= 0) return [];
+  return db
+    .prepare(
+      `SELECT ranked.id
+       FROM (
+         SELECT
+           t.id,
+           ROW_NUMBER() OVER (PARTITION BY t.conversation_id ORDER BY t.id DESC) AS rn
+         FROM tasks AS t
+         WHERE t.status = 'terminal'
+       ) AS ranked
+       WHERE ranked.rn > ?
+         AND NOT EXISTS (
+           SELECT 1 FROM conversations AS c WHERE c.owner_task_id = ranked.id
+         )
+         AND NOT EXISTS (
+           SELECT 1 FROM documents AS d
+           WHERE d.scope_kind = 'task' AND d.owner_id = ranked.id
+         )
+         AND NOT EXISTS (
+           SELECT 1 FROM tasks AS child
+           WHERE json_extract(child.record, '$.owner.taskId') = ranked.id
+         )
+       ORDER BY ranked.id ASC
+       LIMIT ?`,
+    )
+    .all(retainTerminalTasks, limit) as Array<{ id: number }>;
+}
+
 /**
  * Executes a single bounded compaction batch against `session.sqlite`.
  *
  * Only deletes rows that are provably superseded and never needed by active Pi Durable
- * tasks or uncommitted checkpoints:
- * 1. Superseded `document_revisions` rows (`seq < latest base seq`) for current-only
- *    (`scope_kind != 'conversation'` or `json_extract(record, '$.history') = 'latest'`)
- *    or retired (`retired_at IS NOT NULL`) documents.
+ * tasks, historical reads, or uncommitted checkpoints:
+ * 1. Superseded `document_revisions` rows (`seq < latest base seq`) strictly for documents
+ *    whose record explicitly declares `history = 'latest'`. Documents with `history: 'full'`,
+ *    `history: 'rewindable'`, or unspecified history are never stripped regardless of scope
+ *    or retirement status.
  * 2. Old `terminal` task rows beyond `retainTerminalTasks` per conversation that are not
- *    referenced by `conversations.owner_task_id` or any task-scoped document.
+ *    referenced by `conversations.owner_task_id`, any task-scoped document, or another task's
+ *    `owner.taskId`.
  */
 export function compactSessionBatch(
   db: DatabaseSync,
@@ -123,8 +215,23 @@ export function compactSessionBatch(
     0,
     options.retainTerminalTasks ?? DEFAULT_RETAIN_TERMINAL_TASKS,
   );
+  const dryRun = options.dryRun === true;
   const now = options.now ?? Date.now;
   const startedAt = now();
+
+  if (options.signal?.aborted) {
+    return {
+      deletedRevisions: 0,
+      deletedTasks: 0,
+      rowsAffected: 0,
+      candidateRevisions: 0,
+      candidateTasks: 0,
+      dryRun,
+      durationMs: Math.max(0, now() - startedAt),
+      hasMore: false,
+      skippedReason: "aborted",
+    };
+  }
 
   const idleCheck = isSessionIdleForMaintenance(db);
   if (!idleCheck.idle) {
@@ -132,9 +239,33 @@ export function compactSessionBatch(
       deletedRevisions: 0,
       deletedTasks: 0,
       rowsAffected: 0,
+      candidateRevisions: 0,
+      candidateTasks: 0,
+      dryRun,
       durationMs: Math.max(0, now() - startedAt),
       hasMore: false,
       skippedReason: idleCheck.reason,
+    };
+  }
+
+  if (dryRun) {
+    const revCandidates = selectSupersededRevisionCandidates(db, batchSize);
+    const remainingBudget = batchSize - revCandidates.length;
+    const taskCandidates = selectPrunableTerminalTaskCandidates(
+      db,
+      retainTerminalTasks,
+      remainingBudget,
+    );
+    const totalCandidates = revCandidates.length + taskCandidates.length;
+    return {
+      deletedRevisions: 0,
+      deletedTasks: 0,
+      rowsAffected: 0,
+      candidateRevisions: revCandidates.length,
+      candidateTasks: taskCandidates.length,
+      dryRun: true,
+      durationMs: Math.max(0, now() - startedAt),
+      hasMore: totalCandidates >= batchSize,
     };
   }
 
@@ -151,6 +282,9 @@ export function compactSessionBatch(
         deletedRevisions: 0,
         deletedTasks: 0,
         rowsAffected: 0,
+        candidateRevisions: 0,
+        candidateTasks: 0,
+        dryRun: false,
         durationMs: Math.max(0, now() - startedAt),
         hasMore: false,
         skippedReason: recheck.reason,
@@ -158,25 +292,7 @@ export function compactSessionBatch(
     }
 
     // 1. Delete up to `batchSize` superseded document_revisions rows.
-    const revCandidates = db
-      .prepare(
-        `SELECT dr.document_id, dr.seq
-         FROM document_revisions AS dr
-         INNER JOIN documents AS d ON d.id = dr.document_id
-         WHERE (
-           d.retired_at IS NOT NULL
-           OR d.scope_kind != 'conversation'
-           OR json_extract(d.record, '$.history') = 'latest'
-         )
-         AND dr.seq < COALESCE(
-           (SELECT MAX(b.seq) FROM document_revisions AS b
-            WHERE b.document_id = dr.document_id AND b.kind = 'base'),
-           0
-         )
-         ORDER BY dr.document_id ASC, dr.seq ASC
-         LIMIT ?`,
-      )
-      .all(batchSize) as Array<{ document_id: number; seq: number }>;
+    const revCandidates = selectSupersededRevisionCandidates(db, batchSize);
 
     if (revCandidates.length > 0) {
       const deleteRev = db.prepare(
@@ -191,28 +307,11 @@ export function compactSessionBatch(
     // 2. If budget remains in this batch, prune old unreferenced terminal tasks beyond retain window.
     const remainingBudget = batchSize - deletedRevisions;
     if (remainingBudget > 0) {
-      const taskCandidates = db
-        .prepare(
-          `SELECT ranked.id
-           FROM (
-             SELECT
-               t.id,
-               ROW_NUMBER() OVER (PARTITION BY t.conversation_id ORDER BY t.id DESC) AS rn
-             FROM tasks AS t
-             WHERE t.status = 'terminal'
-           ) AS ranked
-           WHERE ranked.rn > ?
-             AND NOT EXISTS (
-               SELECT 1 FROM conversations AS c WHERE c.owner_task_id = ranked.id
-             )
-             AND NOT EXISTS (
-               SELECT 1 FROM documents AS d
-               WHERE d.scope_kind = 'task' AND d.owner_id = ranked.id
-             )
-           ORDER BY ranked.id ASC
-           LIMIT ?`,
-        )
-        .all(retainTerminalTasks, remainingBudget) as Array<{ id: number }>;
+      const taskCandidates = selectPrunableTerminalTaskCandidates(
+        db,
+        retainTerminalTasks,
+        remainingBudget,
+      );
 
       if (taskCandidates.length > 0) {
         const deleteTask = db.prepare("DELETE FROM tasks WHERE id = ?");
@@ -238,6 +337,9 @@ export function compactSessionBatch(
     deletedRevisions,
     deletedTasks,
     rowsAffected,
+    candidateRevisions: deletedRevisions,
+    candidateTasks: deletedTasks,
+    dryRun: false,
     durationMs: Math.max(0, now() - startedAt),
     hasMore: rowsAffected >= batchSize,
   };
@@ -258,13 +360,15 @@ export function computeAdaptiveRestMs(
  *
  * Runs up to `maxBatches` bounded batches, releasing the SQLite connection between
  * batches during adaptive rest pauses, yielding immediately if `signal` aborts,
- * and finishing with `reclaimSqlitePages`.
+ * and finishing with verified page reclamation (and safe offline conversion from
+ * legacy `auto_vacuum=0` when enabled and rows were pruned).
  */
 export async function runSessionCompaction(
   sessionPath: string,
   options: SessionCompactionRunOptions = {},
 ): Promise<SessionCompactionRunResult> {
-  const maxBatches = Math.max(1, options.maxBatches ?? DEFAULT_COMPACTION_MAX_BATCHES);
+  const dryRun = options.dryRun === true;
+  const maxBatches = dryRun ? 1 : Math.max(1, options.maxBatches ?? DEFAULT_COMPACTION_MAX_BATCHES);
   const sleep = options.sleep ?? defaultSleep;
   const signal = options.signal;
 
@@ -273,8 +377,14 @@ export async function runSessionCompaction(
     deletedRevisions: 0,
     deletedTasks: 0,
     totalRowsAffected: 0,
+    candidateRevisions: 0,
+    candidateTasks: 0,
+    dryRun,
     restPausesMs: [],
     reclaimed: false,
+    reclaimedPages: 0,
+    reclaimedBytes: 0,
+    convertedAutoVacuum: false,
     aborted: false,
   };
 
@@ -294,9 +404,11 @@ export async function runSessionCompaction(
     }
 
     let batchResult: SessionCompactionBatchResult;
-    const db = new DatabaseSync(sessionPath);
+    const db = dryRun
+      ? new DatabaseSync(sessionPath, { readOnly: true })
+      : new DatabaseSync(sessionPath);
     try {
-      db.exec("PRAGMA busy_timeout=500");
+      if (!dryRun) db.exec("PRAGMA busy_timeout=500");
       batchResult = compactSessionBatch(db, options);
     } finally {
       db.close();
@@ -306,12 +418,18 @@ export async function runSessionCompaction(
     summary.deletedRevisions += batchResult.deletedRevisions;
     summary.deletedTasks += batchResult.deletedTasks;
     summary.totalRowsAffected += batchResult.rowsAffected;
+    summary.candidateRevisions += batchResult.candidateRevisions;
+    summary.candidateTasks += batchResult.candidateTasks;
 
+    if (batchResult.skippedReason === "aborted") {
+      summary.aborted = true;
+      break;
+    }
     if (batchResult.skippedReason) {
       summary.skippedReason = batchResult.skippedReason;
       break;
     }
-    if (batchResult.rowsAffected === 0 || !batchResult.hasMore) {
+    if (dryRun || batchResult.rowsAffected === 0 || !batchResult.hasMore) {
       break;
     }
     if (batchIndex + 1 < maxBatches) {
@@ -325,14 +443,40 @@ export async function runSessionCompaction(
     }
   }
 
-  if (!summary.aborted && !summary.skippedReason && existsSync(sessionPath)) {
-    const db = new DatabaseSync(sessionPath);
+  if (!dryRun && !summary.aborted && !summary.skippedReason && existsSync(sessionPath)) {
+    let autoVacuumMode = 0;
+    const probe = new DatabaseSync(sessionPath);
     try {
-      db.exec("PRAGMA busy_timeout=500");
-      reclaimSqlitePages(db);
-      summary.reclaimed = true;
+      probe.exec("PRAGMA busy_timeout=500");
+      const modeRow = probe.prepare("PRAGMA auto_vacuum").get() as
+        | { auto_vacuum: number }
+        | undefined;
+      autoVacuumMode = Number(modeRow?.auto_vacuum ?? 0);
+      if (autoVacuumMode === 2) {
+        const reclaimed = reclaimSqlitePages(probe);
+        summary.reclaimed = reclaimed.reclaimed;
+        summary.reclaimedPages = reclaimed.reclaimedPages;
+        summary.reclaimedBytes = reclaimed.reclaimedBytes;
+      }
     } finally {
-      db.close();
+      probe.close();
+    }
+
+    if (
+      autoVacuumMode === 0 &&
+      options.convertLegacyAutoVacuum !== false &&
+      summary.totalRowsAffected > 0 &&
+      !signal?.aborted
+    ) {
+      const conversion = await convertSqliteToIncrementalAutoVacuum(sessionPath, {
+        canConvert: (db) => !signal?.aborted && isSessionIdleForMaintenance(db).idle,
+      });
+      if (conversion.converted) {
+        summary.convertedAutoVacuum = true;
+        const reclaimedBytes = conversion.reclaimedBytes ?? 0;
+        summary.reclaimedBytes = reclaimedBytes;
+        summary.reclaimed = reclaimedBytes > 0;
+      }
     }
   }
 

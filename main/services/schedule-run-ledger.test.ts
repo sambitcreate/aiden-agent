@@ -258,3 +258,152 @@ test("SqliteScheduleRunLedger migrates legacy schedule-runs.json once and preser
     ledger.close();
   }
 });
+
+test("SqliteScheduleRunLedger quarantines corrupt SQLite DB and recreates a clean ledger", async () => {
+  const dir = tempDir("aiden-run-ledger-corrupt-");
+  const dbPath = path.join(dir, SCHEDULE_RUNS_DB_FILE);
+  writeFileSync(dbPath, "not a sqlite database at all");
+
+  const warnings: string[] = [];
+  const ledger = new SqliteScheduleRunLedger({
+    root: () => dir,
+    normalizeRun: normalizeStoredRun,
+    now: () => 1_750_000_000_000,
+    onWarning: (message) => warnings.push(message),
+  });
+  try {
+    assert.deepEqual(await ledger.listRuns("task-1", 10), []);
+    await ledger.recordRun(makeRun("task-1", "run-recovered", 10_000), new Set());
+    assert.deepEqual(
+      (await ledger.listRuns("task-1", 10)).map((r) => r.id),
+      ["run-recovered"],
+    );
+    assert.equal(warnings.length, 1);
+    assert.ok(
+      readdirSync(dir).some((name) => name.startsWith(`${SCHEDULE_RUNS_DB_FILE}.corrupt-`)),
+      "corrupt SQLite DB should be quarantined aside",
+    );
+  } finally {
+    ledger.close();
+  }
+});
+
+test("SqliteScheduleRunLedger quarantines unparseable legacy schedule-runs.json instead of wedging open", async () => {
+  const dir = tempDir("aiden-run-ledger-bad-legacy-");
+  writeFileSync(path.join(dir, "schedule-runs.json"), "{corrupt legacy json");
+
+  const warnings: string[] = [];
+  const ledger = new SqliteScheduleRunLedger({
+    root: () => dir,
+    normalizeRun: normalizeStoredRun,
+    now: () => 1_760_000_000_000,
+    onWarning: (message) => warnings.push(message),
+  });
+  try {
+    assert.deepEqual(await ledger.listRuns("task-1", 10), []);
+    await ledger.recordRun(makeRun("task-1", "run-after-bad-legacy", 20_000), new Set());
+    assert.deepEqual(
+      (await ledger.listRuns("task-1", 10)).map((r) => r.id),
+      ["run-after-bad-legacy"],
+    );
+    assert.equal(warnings.length, 1);
+    const entries = readdirSync(dir);
+    assert.ok(!entries.includes("schedule-runs.json"));
+    assert.ok(
+      entries.some((name) => name.startsWith("schedule-runs.json.corrupt-")),
+      "corrupt legacy file should be quarantined aside",
+    );
+  } finally {
+    ledger.close();
+  }
+});
+
+test("scheduleStore.remove tolerates ledger failure, sweeps orphans on recovery, and readScheduledRunChatIdsFromSqlite filters by active tasks", async () => {
+  const dir = tempDir("aiden-run-ledger-orphans-");
+  const ledger = new SqliteScheduleRunLedger({
+    root: () => dir,
+    normalizeRun: normalizeStoredRun,
+  });
+  let failRemove = false;
+  const ledgerErrors: string[] = [];
+  const wrappedLedger = {
+    recordRun: ledger.recordRun.bind(ledger),
+    listRuns: ledger.listRuns.bind(ledger),
+    getRun: ledger.getRun.bind(ledger),
+    pruneOrphanRuns: ledger.pruneOrphanRuns.bind(ledger),
+    removeRuns: async (taskId: string) => {
+      if (failRemove) throw new Error("Simulated ledger unavailability");
+      return ledger.removeRuns(taskId);
+    },
+  };
+  try {
+    const store = createScheduleStore(
+      new MemoryPersistence<unknown[]>([]),
+      wrappedLedger,
+      () => 1_800_000_000_000,
+      undefined,
+      (message) => ledgerErrors.push(message),
+    );
+    const t1 = await store.save({
+      name: "Keep me",
+      mode: "llm",
+      cron: "0 9 * * *",
+      timezone: "UTC",
+      prompt: "Keep",
+    });
+    const t2 = await store.save({
+      name: "Delete me",
+      mode: "llm",
+      cron: "0 10 * * *",
+      timezone: "UTC",
+      prompt: "Delete",
+    });
+    await store.recordRun({
+      taskId: t1.id,
+      startedAt: 1_000,
+      finishedAt: 1_100,
+      result: "success",
+      output: "ok1",
+      chatId: "chat-live",
+    });
+    await store.recordRun({
+      taskId: t2.id,
+      startedAt: 2_000,
+      finishedAt: 2_100,
+      result: "success",
+      output: "ok2",
+      chatId: "chat-orphan",
+    });
+
+    // Simulate ledger failure during remove(): task must still be removed cleanly.
+    failRemove = true;
+    await store.remove(t2.id);
+    assert.equal(await store.get(t2.id), undefined);
+    assert.equal(ledgerErrors.length, 1);
+
+    // Even before orphan sweep runs, filtering by active task IDs excludes deleted task's chat_id.
+    assert.deepEqual(readScheduledRunChatIdsFromSqlite(dir, new Set([t1.id])), ["chat-live"]);
+
+    // Once ledger recovers, next recordRun drains pending orphan deletes automatically.
+    failRemove = false;
+    await store.recordRun({
+      taskId: t1.id,
+      startedAt: 3_000,
+      finishedAt: 3_100,
+      result: "success",
+      output: "ok3",
+      chatId: "chat-live",
+    });
+    assert.deepEqual(await ledger.listRuns(t2.id, 10), []);
+
+    // Explicit pruneOrphanRuns removes any pre-existing orphan task rows.
+    await ledger.recordRun(
+      makeRun("ghost-task", "ghost-run", 4_000, { chatId: "chat-ghost" }),
+      new Set(),
+    );
+    assert.equal(await store.pruneOrphanRuns(), 1);
+    assert.deepEqual(await ledger.listRuns("ghost-task", 10), []);
+  } finally {
+    ledger.close();
+  }
+});

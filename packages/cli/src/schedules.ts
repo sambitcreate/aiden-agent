@@ -138,6 +138,11 @@ export function createCliCodemodeStateStore(file: string): JsonStore<CodemodeSta
       lastGoodBackup: true,
       schemaVersion: CODEMODE_STATE_SCHEMA_VERSION,
       getSchemaVersion: extractCodemodeStateVersion,
+      onFallbackIsolated: ({ primaryPath, isolatedPath, detectedVersion, supportedVersion }) => {
+        process.stderr.write(
+          `aiden: detected newer codemode state schema v${detectedVersion} at ${primaryPath} (supports v${supportedVersion}); isolating reads and writes to ${isolatedPath}\n`,
+        );
+      },
     },
   );
 }
@@ -607,6 +612,11 @@ export function createCliScheduler(agentDir: string) {
       lastGoodBackup: true,
       schemaVersion: SCHEDULE_TASKS_SCHEMA_VERSION,
       getSchemaVersion: extractScheduleTasksVersion,
+      onFallbackIsolated: ({ primaryPath, isolatedPath, detectedVersion, supportedVersion }) => {
+        process.stderr.write(
+          `aiden: detected newer schedules schema v${detectedVersion} at ${primaryPath} (supports v${supportedVersion}); isolating reads and writes to ${isolatedPath}\n`,
+        );
+      },
     },
   );
   const codemodeStateStore = createCliCodemodeStateStore(
@@ -617,8 +627,12 @@ export function createCliScheduler(agentDir: string) {
     root: () => agentDir,
     normalizeRun: normalizeStoredRun,
     runsPerTask: RUNS_PER_TASK,
+    onWarning: (message, error) =>
+      process.stderr.write(`aiden: ${message}${error ? ` (${String(error)})` : ""}\n`),
   });
-  const store = createScheduleStore(tasks, runLedger);
+  const store = createScheduleStore(tasks, runLedger, Date.now, undefined, (message, error) =>
+    process.stderr.write(`aiden: ${message} (${String(error)})\n`),
+  );
   const active = new Map<string, AbortController>();
   let botPorts: BotRoutineExecutorPorts | undefined;
   const routineExecutor = createBotRoutineExecutor({
@@ -628,6 +642,10 @@ export function createCliScheduler(agentDir: string) {
       return botPorts;
     },
     broadcast: () => {},
+    onRecordRunError: (taskId, error) =>
+      process.stderr.write(
+        `aiden: failed to record Bot routine run for task ${taskId}: ${String(error)}\n`,
+      ),
   });
 
   const wakeLimiter = createCliCodemodeWakeLimiter(codemodeStateStore);
@@ -818,7 +836,7 @@ export function createCliScheduler(agentDir: string) {
         } finally {
           active.delete(task.id);
         }
-        const recorded = await store.recordRun({
+        const runInput: Omit<ScheduledRun, "id"> = {
           taskId: task.id,
           startedAt,
           finishedAt: Date.now(),
@@ -827,7 +845,16 @@ export function createCliScheduler(agentDir: string) {
           error,
           // A run started by hand never counts toward pausing the task.
           ...(trigger?.kind === "manual" ? { byHand: true as const } : {}),
-        });
+        };
+        let recorded: ScheduledRun;
+        try {
+          recorded = await store.recordRun(runInput);
+        } catch (recordError) {
+          process.stderr.write(
+            `aiden: failed to record scheduled run for task ${task.id}: ${String(recordError)}\n`,
+          );
+          recorded = { ...runInput, id: `unrecorded-${task.id}-${startedAt}` };
+        }
         if (!error) {
           if (pendingPrecheckState) {
             await persistCodemodeState(task.id, pendingPrecheckState).catch(() => {});
@@ -887,14 +914,20 @@ export function createCliScheduler(agentDir: string) {
         }
         const now = Date.now();
         if (task.expiresAt !== undefined && now >= task.expiresAt) {
-          await store.recordRun({
-            taskId: task.id,
-            startedAt: now,
-            finishedAt: now,
-            result: "skipped",
-            reason: "expired",
-            output: "Skipped: this task reached its expiration time.",
-          });
+          await store
+            .recordRun({
+              taskId: task.id,
+              startedAt: now,
+              finishedAt: now,
+              result: "skipped",
+              reason: "expired",
+              output: "Skipped: this task reached its expiration time.",
+            })
+            .catch((recordError: unknown) =>
+              process.stderr.write(
+                `aiden: failed to record expired run for task ${task.id}: ${String(recordError)}\n`,
+              ),
+            );
           await markTaskCompleted(task.id, "expired");
           watchEntries.delete(taskId);
           return;
@@ -925,14 +958,20 @@ export function createCliScheduler(agentDir: string) {
             return;
           }
           entry.failures += 1;
-          await store.recordRun({
-            taskId: task.id,
-            startedAt: now,
-            finishedAt: Date.now(),
-            result: "error",
-            output: "",
-            error: outcome.error,
-          });
+          await store
+            .recordRun({
+              taskId: task.id,
+              startedAt: now,
+              finishedAt: Date.now(),
+              result: "error",
+              output: "",
+              error: outcome.error,
+            })
+            .catch((recordError: unknown) =>
+              process.stderr.write(
+                `aiden: failed to record watch error for task ${task.id}: ${String(recordError)}\n`,
+              ),
+            );
           if (entry.failures >= WATCH_FAILURES_TO_PAUSE) {
             await baseService.pause(task.id).catch(() => {});
             watchEntries.delete(taskId);
@@ -1035,14 +1074,20 @@ export function createCliScheduler(agentDir: string) {
     for (const task of allTasks) {
       if (!task.enabled || !isCodemodeWatchTrigger(task.trigger)) continue;
       if (task.expiresAt !== undefined && now >= task.expiresAt) {
-        await store.recordRun({
-          taskId: task.id,
-          startedAt: now,
-          finishedAt: now,
-          result: "skipped",
-          reason: "expired",
-          output: "Skipped: this task reached its expiration time.",
-        });
+        await store
+          .recordRun({
+            taskId: task.id,
+            startedAt: now,
+            finishedAt: now,
+            result: "skipped",
+            reason: "expired",
+            output: "Skipped: this task reached its expiration time.",
+          })
+          .catch((recordError: unknown) =>
+            process.stderr.write(
+              `aiden: failed to record expired run for task ${task.id}: ${String(recordError)}\n`,
+            ),
+          );
         await markTaskCompleted(task.id, "expired").catch(() => {});
         continue;
       }

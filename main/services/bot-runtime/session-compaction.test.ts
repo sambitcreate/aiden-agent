@@ -18,8 +18,11 @@ import {
   computeAdaptiveRestMs,
   runSessionCompaction,
 } from "./session-compaction.js";
+import { createBotSessionService } from "./bot-session-service.js";
 import { createFauxModels, FAUX_MODEL_REF, waitFor } from "./test-support/faux.js";
+import { recordingDeps } from "./test-support/fixtures.js";
 import { AIDEN_PI_CLIENT_IDENTITY } from "../pi-client-identity.js";
+import { initializeSqliteReclamation } from "../sqlite-reclamation.js";
 
 const ctx = BACKGROUND_CONTEXT;
 const roots: string[] = [];
@@ -169,7 +172,7 @@ test("runSessionCompaction uses adaptive rest pauses, respects AbortSignal, and 
   const sessionPath = path.join(dir, "session.sqlite");
   await createSeededSession(sessionPath);
 
-  // Seed 15 superseded revisions.
+  // Seed 15 large superseded revisions so freeing them reclaims pages/bytes.
   const db = new DatabaseSync(sessionPath);
   const liveDoc = db
     .prepare(
@@ -184,12 +187,21 @@ test("runSessionCompaction uses adaptive rest pauses, respects AbortSignal, and 
   db.prepare(
     "INSERT INTO document_revisions (document_id, seq, kind, version, content) VALUES (?, ?, 'base', 1, '{}')",
   ).run(liveDoc.id, liveDoc.latest_seq + 50);
+  const largeDelta = JSON.stringify({ pad: "x".repeat(4096) });
   for (let i = 1; i <= 15; i += 1) {
     db.prepare(
-      "INSERT INTO document_revisions (document_id, seq, kind, version, content) VALUES (?, ?, 'delta', 1, '[]')",
-    ).run(liveDoc.id, liveDoc.latest_seq + i);
+      "INSERT INTO document_revisions (document_id, seq, kind, version, content) VALUES (?, ?, 'delta', 1, ?)",
+    ).run(liveDoc.id, liveDoc.latest_seq + i, largeDelta);
   }
   db.close();
+
+  // Dry-run inspects candidates without mutating rows or claiming reclamation.
+  const dry = await runSessionCompaction(sessionPath, { batchSize: 100, dryRun: true });
+  assert.equal(dry.dryRun, true);
+  assert.equal(dry.deletedRevisions, 0);
+  assert.ok(dry.candidateRevisions >= 15);
+  assert.equal(dry.reclaimed, false);
+  assert.equal(dry.convertedAutoVacuum, false);
 
   const sleeps: number[] = [];
   const result = await runSessionCompaction(sessionPath, {
@@ -204,8 +216,16 @@ test("runSessionCompaction uses adaptive rest pauses, respects AbortSignal, and 
   assert.ok(result.batchesRun >= 3);
   assert.ok(result.deletedRevisions >= 15);
   assert.ok(sleeps.length >= 2, "must insert adaptive rest pauses between batches");
+  assert.equal(result.convertedAutoVacuum, true, "legacy auto_vacuum=0 DB converted offline");
   assert.equal(result.reclaimed, true);
+  assert.ok(result.reclaimedBytes > 0);
   assert.equal(result.aborted, false);
+
+  // A second pass with nothing to delete or reclaim accurately reports reclaimed = false.
+  const noop = await runSessionCompaction(sessionPath);
+  assert.equal(noop.totalRowsAffected, 0);
+  assert.equal(noop.reclaimed, false);
+  assert.equal(noop.reclaimedPages, 0);
 
   // Verify AbortSignal stops immediately.
   const controller = new AbortController();
@@ -213,6 +233,336 @@ test("runSessionCompaction uses adaptive rest pauses, respects AbortSignal, and 
   const aborted = await runSessionCompaction(sessionPath, { signal: controller.signal });
   assert.equal(aborted.aborted, true);
   assert.equal(aborted.batchesRun, 0);
+});
+
+test("compactSessionBatch never strips history from history='full', 'rewindable', or unspecified-history documents regardless of scope or retirement", async () => {
+  const dir = tempDir("aiden-session-preserve-");
+  const sessionPath = path.join(dir, "session.sqlite");
+  const initDb = new DatabaseSync(sessionPath);
+  initializeSqliteReclamation(initDb);
+  initDb.close();
+  await createSeededSession(sessionPath);
+
+  const db = new DatabaseSync(sessionPath);
+  try {
+    const protectedDocs = [
+      {
+        id: 8101,
+        kind: "test.session-full",
+        scopeKind: "session",
+        ownerId: 0,
+        retiredAt: null,
+        record: {
+          id: 8101,
+          kind: "test.session-full",
+          scope: { kind: "session" },
+          history: "full",
+          fork: "none",
+          createdAt: 1,
+        },
+      },
+      {
+        id: 8102,
+        kind: "test.task-rewindable",
+        scopeKind: "task",
+        ownerId: 42,
+        retiredAt: 50,
+        record: {
+          id: 8102,
+          kind: "test.task-rewindable",
+          scope: { kind: "task", taskId: 42 },
+          history: "rewindable",
+          fork: "none",
+          createdAt: 1,
+          retiredAt: 50,
+        },
+      },
+      {
+        id: 8103,
+        kind: "test.conv-retired-full",
+        scopeKind: "conversation",
+        ownerId: 1,
+        retiredAt: 50,
+        record: {
+          id: 8103,
+          kind: "test.conv-retired-full",
+          scope: { kind: "conversation", conversationId: 1 },
+          history: "full",
+          fork: "none",
+          createdAt: 1,
+          retiredAt: 50,
+        },
+      },
+      {
+        id: 8104,
+        kind: "test.session-unspecified",
+        scopeKind: "session",
+        ownerId: 0,
+        retiredAt: null,
+        record: {
+          id: 8104,
+          kind: "test.session-unspecified",
+          scope: { kind: "session" },
+          createdAt: 1,
+        },
+      },
+    ];
+
+    for (const doc of protectedDocs) {
+      db.prepare(
+        `INSERT INTO documents (id, kind, family, key_value, scope_kind, owner_id, created_at, retired_at, record)
+         VALUES (?, ?, 0, '', ?, ?, 1, ?, ?)`,
+      ).run(
+        doc.id,
+        doc.kind,
+        doc.scopeKind,
+        doc.ownerId,
+        doc.retiredAt,
+        JSON.stringify(doc.record),
+      );
+      db.prepare(
+        "INSERT INTO document_revisions (document_id, seq, kind, version, content) VALUES (?, 1, 'base', 1, '{}')",
+      ).run(doc.id);
+      db.prepare(
+        "INSERT INTO document_revisions (document_id, seq, kind, version, content) VALUES (?, 2, 'delta', 1, '[]')",
+      ).run(doc.id);
+      db.prepare(
+        "INSERT INTO document_revisions (document_id, seq, kind, version, content) VALUES (?, 10, 'base', 1, '{}')",
+      ).run(doc.id);
+    }
+
+    // Run compaction: NONE of the protected documents' historical revisions may be deleted.
+    const batch = compactSessionBatch(db, { batchSize: 100 });
+    assert.equal(batch.skippedReason, undefined);
+    for (const doc of protectedDocs) {
+      const count = (
+        db
+          .prepare("SELECT COUNT(*) AS cnt FROM document_revisions WHERE document_id = ?")
+          .get(doc.id) as { cnt: number }
+      ).cnt;
+      assert.equal(
+        count,
+        3,
+        `expected all 3 revisions of ${doc.kind} to remain intact after compaction`,
+      );
+    }
+  } finally {
+    db.close();
+  }
+});
+
+test("runSessionCompaction accurately reports reclaimed=false on auto_vacuum=0 when conversion is disabled", async () => {
+  const dir = tempDir("aiden-session-noreclaim-");
+  const sessionPath = path.join(dir, "session.sqlite");
+  await createSeededSession(sessionPath);
+
+  const db = new DatabaseSync(sessionPath);
+  const liveDoc = db
+    .prepare(
+      `SELECT d.id, MAX(dr.seq) AS latest_seq
+       FROM documents d
+       INNER JOIN document_revisions dr ON dr.document_id = d.id AND dr.kind = 'base'
+       WHERE json_extract(d.record, '$.history') = 'latest'
+       GROUP BY d.id
+       LIMIT 1`,
+    )
+    .get() as { id: number; latest_seq: number };
+  db.prepare(
+    "INSERT INTO document_revisions (document_id, seq, kind, version, content) VALUES (?, ?, 'base', 1, '{}')",
+  ).run(liveDoc.id, liveDoc.latest_seq + 50);
+  db.prepare(
+    "INSERT INTO document_revisions (document_id, seq, kind, version, content) VALUES (?, ?, 'delta', 1, ?)",
+  ).run(liveDoc.id, liveDoc.latest_seq + 1, JSON.stringify({ pad: "y".repeat(8192) }));
+  db.close();
+
+  const res = await runSessionCompaction(sessionPath, { convertLegacyAutoVacuum: false });
+  assert.ok(res.deletedRevisions >= 1);
+  assert.equal(res.convertedAutoVacuum, false);
+  assert.equal(res.reclaimed, false);
+  assert.equal(res.reclaimedPages, 0);
+});
+
+test("createBotHarnessHost and createBotSessionService keep idle compaction opt-in by default", async () => {
+  const profile = tempDir("aiden-host-optin-");
+  const fauxModels = createFauxModels([fauxAssistantMessage("one"), fauxAssistantMessage("two")]);
+  const service = await createBotSessionService({
+    profileDir: profile,
+    models: fauxModels.models,
+    extension: recordingDeps(),
+    resolveModel: async () => FAUX_MODEL_REF,
+    knownBotIds: async () => new Set(["bot-optin"]),
+    idleCloseMs: 40,
+    // idleCompaction intentionally omitted -> must NOT compact on idle close.
+  });
+  try {
+    const sent = await service.send("bot-optin", { text: "hi", requestId: "req-1" });
+    await service.awaitReply("bot-optin", sent.submissionId, new AbortController().signal);
+    const sessionPath = path.join(profile, "bots", "bot-optin", BOT_SESSION_FILE);
+    await waitFor(
+      () => {
+        // Wait past idleCloseMs for the harness to close.
+        const check = new DatabaseSync(sessionPath, { readOnly: true });
+        try {
+          return (
+            check
+              .prepare("SELECT 1 FROM submissions WHERE status IN ('queued', 'placed') LIMIT 1")
+              .get() === undefined
+          );
+        } finally {
+          check.close();
+        }
+      },
+      { what: "turn settlement" },
+    );
+    await new Promise((resolve) => setTimeout(resolve, 120));
+
+    // Seed superseded revisions on a history='latest' doc, then reopen + let idle close happen again.
+    const db = new DatabaseSync(sessionPath);
+    const docId = 9050;
+    db.prepare(
+      `INSERT INTO documents (id, kind, family, key_value, scope_kind, owner_id, created_at, retired_at, record)
+       VALUES (?, 'test.optin', 0, '', 'conversation', 1, 1, NULL, ?)`,
+    ).run(
+      docId,
+      JSON.stringify({
+        id: docId,
+        kind: "test.optin",
+        scope: { kind: "conversation", conversationId: 1 },
+        history: "latest",
+        fork: "none",
+        createdAt: 1,
+      }),
+    );
+    db.prepare(
+      "INSERT INTO document_revisions (document_id, seq, kind, version, content) VALUES (?, 10, 'base', 1, '{}')",
+    ).run(docId);
+    db.prepare(
+      "INSERT INTO document_revisions (document_id, seq, kind, version, content) VALUES (?, 1, 'delta', 1, '[]')",
+    ).run(docId);
+    db.close();
+
+    const sent2 = await service.send("bot-optin", { text: "again", requestId: "req-2" });
+    await service.awaitReply("bot-optin", sent2.submissionId, new AbortController().signal);
+    await new Promise((resolve) => setTimeout(resolve, 150));
+
+    const verify = new DatabaseSync(sessionPath, { readOnly: true });
+    try {
+      const cnt = (
+        verify
+          .prepare(
+            "SELECT COUNT(*) AS cnt FROM document_revisions WHERE document_id = ? AND seq < 10",
+          )
+          .get(docId) as { cnt: number }
+      ).cnt;
+      assert.equal(cnt, 1, "idle compaction must not run when idleCompaction is omitted");
+    } finally {
+      verify.close();
+    }
+  } finally {
+    await service.shutdown();
+  }
+});
+
+test("createBotSessionService forwards explicit idleCompaction policy to compact safely after idle close", async () => {
+  const profile = tempDir("aiden-service-explicit-compact-");
+  const fauxModels = createFauxModels([fauxAssistantMessage("one"), fauxAssistantMessage("two")]);
+  const service = await createBotSessionService({
+    profileDir: profile,
+    models: fauxModels.models,
+    extension: recordingDeps(),
+    resolveModel: async () => FAUX_MODEL_REF,
+    knownBotIds: async () => new Set(["bot-explicit"]),
+    idleCloseMs: 40,
+    idleCompaction: {
+      batchSize: 10,
+      minRestMs: 0,
+      maxRestMs: 5,
+      sleep: async () => undefined,
+    },
+  });
+  try {
+    const sent = await service.send("bot-explicit", { text: "hi", requestId: "req-e1" });
+    await service.awaitReply("bot-explicit", sent.submissionId, new AbortController().signal);
+    await new Promise((resolve) => setTimeout(resolve, 120));
+
+    const sessionPath = path.join(profile, "bots", "bot-explicit", BOT_SESSION_FILE);
+    const db = new DatabaseSync(sessionPath);
+    db.prepare(
+      `INSERT INTO documents (id, kind, family, key_value, scope_kind, owner_id, created_at, retired_at, record)
+       VALUES (9060, 'test.latest', 0, '', 'conversation', 1, 1, NULL, ?)`,
+    ).run(
+      JSON.stringify({
+        id: 9060,
+        kind: "test.latest",
+        scope: { kind: "conversation", conversationId: 1 },
+        history: "latest",
+        fork: "none",
+        createdAt: 1,
+      }),
+    );
+    db.prepare(
+      "INSERT INTO document_revisions (document_id, seq, kind, version, content) VALUES (9060, 1, 'delta', 1, '[]')",
+    ).run();
+    db.prepare(
+      "INSERT INTO document_revisions (document_id, seq, kind, version, content) VALUES (9060, 10, 'base', 1, '{}')",
+    ).run();
+    db.prepare(
+      `INSERT INTO documents (id, kind, family, key_value, scope_kind, owner_id, created_at, retired_at, record)
+       VALUES (9061, 'test.full', 0, '', 'session', 0, 1, NULL, ?)`,
+    ).run(
+      JSON.stringify({
+        id: 9061,
+        kind: "test.full",
+        scope: { kind: "session" },
+        history: "full",
+        fork: "none",
+        createdAt: 1,
+      }),
+    );
+    db.prepare(
+      "INSERT INTO document_revisions (document_id, seq, kind, version, content) VALUES (9061, 1, 'delta', 1, '[]')",
+    ).run();
+    db.prepare(
+      "INSERT INTO document_revisions (document_id, seq, kind, version, content) VALUES (9061, 10, 'base', 1, '{}')",
+    ).run();
+    db.close();
+
+    const sent2 = await service.send("bot-explicit", { text: "again", requestId: "req-e2" });
+    await service.awaitReply("bot-explicit", sent2.submissionId, new AbortController().signal);
+
+    await waitFor(
+      () => {
+        const check = new DatabaseSync(sessionPath, { readOnly: true });
+        try {
+          const latestSuperseded = (
+            check
+              .prepare(
+                "SELECT COUNT(*) AS cnt FROM document_revisions WHERE document_id = 9060 AND seq < 10",
+              )
+              .get() as { cnt: number }
+          ).cnt;
+          return latestSuperseded === 0;
+        } finally {
+          check.close();
+        }
+      },
+      { what: "explicit service idleCompaction to prune history='latest'" },
+    );
+
+    const check = new DatabaseSync(sessionPath, { readOnly: true });
+    try {
+      const fullCount = (
+        check
+          .prepare("SELECT COUNT(*) AS cnt FROM document_revisions WHERE document_id = 9061")
+          .get() as { cnt: number }
+      ).cnt;
+      assert.equal(fullCount, 2, "non-conversation history='full' doc must remain untouched");
+    } finally {
+      check.close();
+    }
+  } finally {
+    await service.shutdown();
+  }
 });
 
 test("harness-host triggers throttled background compaction on idle close and aborts cleanly on reopen", async () => {

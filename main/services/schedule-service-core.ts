@@ -622,19 +622,25 @@ export function createScheduleServiceCore(dependencies: ScheduleServiceDependenc
             isCurrent,
           );
           if (!isCurrent()) throw new Error("This scheduled task was cancelled.");
-          const skipped = await store.recordRun(
-            {
-              id: `expired:${task.id}:${nowMs}`,
-              taskId: task.id,
-              startedAt: nowMs,
-              finishedAt: nowMs,
-              result: "skipped",
-              reason: "expired",
-              output: EXPIRED_OUTPUT,
-              chatId: task.chatId,
-            },
-            isCurrent,
-          );
+          const skippedInput: ScheduledRun = {
+            id: `expired:${task.id}:${nowMs}`,
+            taskId: task.id,
+            startedAt: nowMs,
+            finishedAt: nowMs,
+            result: "skipped",
+            reason: "expired",
+            output: EXPIRED_OUTPUT,
+            chatId: task.chatId,
+          };
+          let skipped: ScheduledRun = skippedInput;
+          try {
+            skipped = await store.recordRun(skippedInput, isCurrent);
+          } catch (recordError) {
+            dependencies.error(
+              `Could not record expired skip for scheduled task ${task.id}.`,
+              recordError,
+            );
+          }
           stopJob(task.id);
           dependencies.broadcast({ taskId: task.id });
           return skipped;
@@ -665,19 +671,25 @@ export function createScheduleServiceCore(dependencies: ScheduleServiceDependenc
             );
             if (!isCurrent()) throw new Error("This scheduled task was cancelled.");
           }
-          const skipped = await store.recordRun(
-            {
-              id: `late:${task.id}:${fireTime}`,
-              taskId: task.id,
-              startedAt: at,
-              finishedAt: at,
-              result: "skipped",
-              reason: "too_late",
-              output: TOO_LATE_OUTPUT,
-              chatId: claimed.chatId,
-            },
-            isCurrent,
-          );
+          const skippedInput: ScheduledRun = {
+            id: `late:${task.id}:${fireTime}`,
+            taskId: task.id,
+            startedAt: at,
+            finishedAt: at,
+            result: "skipped",
+            reason: "too_late",
+            output: TOO_LATE_OUTPUT,
+            chatId: claimed.chatId,
+          };
+          let skipped: ScheduledRun = skippedInput;
+          try {
+            skipped = await store.recordRun(skippedInput, isCurrent);
+          } catch (recordError) {
+            dependencies.error(
+              `Could not record late skip for scheduled task ${task.id}.`,
+              recordError,
+            );
+          }
           if (
             !claimed.enabled ||
             task.runAt !== undefined ||

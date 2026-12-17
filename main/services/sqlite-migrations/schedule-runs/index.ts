@@ -8,6 +8,25 @@ export const SCHEDULE_RUNS_MIGRATIONS: readonly SqliteMigration[] = [MIGRATION_0
 export const LATEST_SCHEDULE_RUNS_SCHEMA_VERSION =
   SCHEDULE_RUNS_MIGRATIONS[SCHEDULE_RUNS_MIGRATIONS.length - 1]!.version;
 
+export class UnsupportedScheduleRunsSchemaError extends Error {
+  constructor(
+    readonly foundVersion: number,
+    readonly maxSupportedVersion: number,
+  ) {
+    super(
+      `Unsupported schedule-runs schema version ${foundVersion} (max supported: ${maxSupportedVersion}).`,
+    );
+    this.name = "UnsupportedScheduleRunsSchemaError";
+  }
+}
+
+export class UnversionedScheduleRunsDatabaseError extends Error {
+  constructor() {
+    super("Unversioned schedule-runs database.");
+    this.name = "UnversionedScheduleRunsDatabaseError";
+  }
+}
+
 export function readSqliteUserVersion(db: DatabaseSync): number {
   const row = db.prepare("PRAGMA user_version").get() as { user_version: number } | undefined;
   return Number(row?.user_version ?? 0);
@@ -24,15 +43,16 @@ export function applyScheduleRunsMigrations(
 ): number {
   const currentVersion = readSqliteUserVersion(db);
   if (currentVersion > LATEST_SCHEDULE_RUNS_SCHEMA_VERSION) {
-    throw new Error(
-      `Unsupported schedule-runs schema version ${currentVersion} (max supported: ${LATEST_SCHEDULE_RUNS_SCHEMA_VERSION}).`,
+    throw new UnsupportedScheduleRunsSchemaError(
+      currentVersion,
+      LATEST_SCHEDULE_RUNS_SCHEMA_VERSION,
     );
   }
   if (
     currentVersion === 0 &&
     db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' LIMIT 1").get()
   ) {
-    throw new Error("Unversioned schedule-runs database.");
+    throw new UnversionedScheduleRunsDatabaseError();
   }
 
   const pending = SCHEDULE_RUNS_MIGRATIONS.filter(

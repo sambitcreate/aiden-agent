@@ -855,18 +855,66 @@ test("CLI JsonStore enforces version 1 envelopes, .last-good recovery, .v1 isola
     name: "JsonStoreCorruptWriteError",
   });
 
-  // 4. Future v2 file routes writes to `.v1` without modifying primary.
+  // 4. Future v2 file routes writes to `.v1` without modifying primary and fires onFallbackIsolated.
   const futureDir = temporary(t);
   const futureFile = join(futureDir, "schedule-codemode-state.json");
   const v2Raw = JSON.stringify({ version: 2, entries: { future: { runs: 9, updatedAt: 9 } } });
   writeFileSync(futureFile, v2Raw);
-  const v1Store = api.createCliCodemodeStateStore(futureFile);
+  const isolatedWarnings = [];
+  const v1Store = new api.JsonStore(
+    futureFile,
+    { version: 1, entries: {} },
+    {
+      maxBytes: 4 * 1024 * 1024,
+      preserveCorruptFile: true,
+      lastGoodBackup: true,
+      schemaVersion: 1,
+      getSchemaVersion: (value) =>
+        value && typeof value === "object" && Number.isSafeInteger(value.version)
+          ? value.version
+          : null,
+      onFallbackIsolated: (info) => isolatedWarnings.push(info),
+    },
+  );
   assert.equal(await v1Store.isFallbackIsolated(), true);
+  assert.deepEqual(isolatedWarnings, [
+    {
+      primaryPath: futureFile,
+      isolatedPath: `${futureFile}.v1`,
+      detectedVersion: 2,
+      supportedVersion: 1,
+    },
+  ]);
   await v1Store.save({ version: 1, entries: { local: { runs: 1, updatedAt: 1 } } });
   assert.equal(readFileSync(futureFile, "utf8"), v2Raw);
   assert.equal(existsSync(`${futureFile}.v1`), true);
 
-  // 5. Enforce maxBytes on CLI JsonStore.
+  // 5. Oversized primary file (EFBIG) must NOT roll back to `.last-good` or overwrite primary.
+  const efbigDir = temporary(t);
+  const efbigFile = join(efbigDir, "tiny-oversized.json");
+  const backupPayload = JSON.stringify({ version: 1, tasks: ["stale-backup"] });
+  const oversizedPayload = JSON.stringify({ version: 1, tasks: ["x".repeat(300)] });
+  writeFileSync(`${efbigFile}.last-good`, backupPayload);
+  writeFileSync(efbigFile, oversizedPayload);
+  const efbigStore = new api.JsonStore(
+    efbigFile,
+    { version: 1, tasks: [] },
+    {
+      maxBytes: 128,
+      preserveCorruptFile: true,
+      rejectCorruptWrite: true,
+      lastGoodBackup: true,
+    },
+  );
+  const efbigLoaded = await efbigStore.load();
+  assert.deepEqual(efbigLoaded.tasks, []);
+  assert.equal(await efbigStore.loadedFromCorruptFile(), true);
+  assert.equal(readFileSync(efbigFile, "utf8"), oversizedPayload);
+  await assert.rejects(() => efbigStore.save({ version: 1, tasks: [] }), {
+    name: "JsonStoreCorruptWriteError",
+  });
+
+  // 6. Enforce maxBytes on CLI JsonStore write.
   const tinyStore = new api.JsonStore(
     join(temporary(t), "tiny.json"),
     { version: 1, tasks: [] },

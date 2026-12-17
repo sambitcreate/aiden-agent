@@ -2227,3 +2227,45 @@ test("aborting during awaitReply keeps an automatic fire receipt unsettled and s
     "automatic fire receipt stays pending so restart recovery can observe the admitted turn",
   );
 });
+
+test("Bot routine executor decouples recordRun failures from delivery, settleRoutineFire, and broadcast", async () => {
+  const h = harness();
+  const routine = await h.routines.create({
+    botId: "bot-scout",
+    name: "Ledger resilient brief",
+    schedule: { kind: "daily", time: "07:30" },
+    prompt: "Summarize updates.",
+  });
+  const task = (await h.store.get(routine.id))!;
+  const recordErrors: Array<{ taskId: string; error: unknown }> = [];
+  const broadcasts: Array<Record<string, unknown>> = [];
+  const failingExecutor = createBotRoutineExecutor({
+    store: {
+      recordRun: async () => {
+        throw new Error("Simulated SQLite ledger write error");
+      },
+      runById: h.store.runById.bind(h.store),
+      get: h.store.get.bind(h.store),
+      settleRoutineFire: h.store.settleRoutineFire.bind(h.store),
+    },
+    ports: () => h.session,
+    deliver: async (input) => {
+      h.session.deliveries.push(input);
+      return { delivered: true, suppressed: false } as never;
+    },
+    broadcast: (payload) => broadcasts.push(payload),
+    onRecordRunError: (taskId, error) => recordErrors.push({ taskId, error }),
+  });
+
+  const run = await failingExecutor.run(task, {
+    trigger: { kind: "manual", key: "ledger-fail-1" },
+    runId: "run-ledger-fail-1",
+    signal: new AbortController().signal,
+  });
+
+  assert.equal(run.result, "success");
+  assert.equal(recordErrors.length, 1);
+  assert.equal(recordErrors[0]?.taskId, routine.id);
+  assert.equal(h.session.deliveries.length, 1, "routine delivery must still fire");
+  assert.equal(broadcasts.length, 1, "bots:changed broadcast must still fire");
+});

@@ -40,7 +40,16 @@ after(() => {
   for (const dir of roots) rmSync(dir, { recursive: true, force: true });
 });
 
-function createDesktopScheduleEnvelopeStore(root: string, maxBytes = 16 * 1024 * 1024) {
+function createDesktopScheduleEnvelopeStore(
+  root: string,
+  maxBytes = 16 * 1024 * 1024,
+  onFallbackIsolated?: (info: {
+    primaryPath: string;
+    isolatedPath: string;
+    detectedVersion: number;
+    supportedVersion: number;
+  }) => void,
+) {
   return new DataStore<ScheduleTasksEnvelope>(
     "schedules.json",
     defaultScheduleTasksEnvelope(),
@@ -57,6 +66,7 @@ function createDesktopScheduleEnvelopeStore(root: string, maxBytes = 16 * 1024 *
       lastGoodBackup: true,
       schemaVersion: SCHEDULE_TASKS_SCHEMA_VERSION,
       getSchemaVersion: extractScheduleTasksVersion,
+      ...(onFallbackIsolated ? { onFallbackIsolated } : {}),
     },
   );
 }
@@ -105,14 +115,31 @@ test("desktop schedules.json transparently migrates legacy array to v1 envelope,
     DataStoreCorruptWriteError,
   );
 
-  // 4. Future schema version (v2) on disk -> isolates writes to `.v1` without modifying primary v2 file.
+  // 4. Future schema version (v2) on disk -> isolates writes to `.v1` without modifying primary v2 file
+  //    and invokes the `onFallbackIsolated` diagnostic hook.
   const futureRoot = tempDir();
   const futurePrimary = path.join(futureRoot, "schedules.json");
   const futurePayload = JSON.stringify({ version: 2, tasks: [{ id: "future-v2" }] });
   writeFileSync(futurePrimary, futurePayload);
-  const v1Store = createDesktopScheduleEnvelopeStore(futureRoot);
+  const isolatedEvents: Array<{
+    primaryPath: string;
+    isolatedPath: string;
+    detectedVersion: number;
+    supportedVersion: number;
+  }> = [];
+  const v1Store = createDesktopScheduleEnvelopeStore(futureRoot, 16 * 1024 * 1024, (info) =>
+    isolatedEvents.push(info),
+  );
   await v1Store.load();
   assert.equal(await v1Store.isFallbackIsolated(), true);
+  assert.deepEqual(isolatedEvents, [
+    {
+      primaryPath: futurePrimary,
+      isolatedPath: `${futurePrimary}.v1`,
+      detectedVersion: 2,
+      supportedVersion: 1,
+    },
+  ]);
   await v1Store.save({ version: 1, tasks: [{ id: "isolated-v1" }] });
   assert.equal(
     readFileSync(futurePrimary, "utf8"),
@@ -125,7 +152,32 @@ test("desktop schedules.json transparently migrates legacy array to v1 envelope,
   assert.equal(isolatedOnDisk.version, 1);
   assert.deepEqual(isolatedOnDisk.tasks, [{ id: "isolated-v1" }]);
 
-  // 5. Enforce maxBytes ceiling.
+  // 5. Oversized primary file (EFBIG) must NOT roll back to `.last-good` or park primary as `.invalid-*`.
+  const oversizedRoot = tempDir("aiden-efbig-");
+  const oversizedPrimary = path.join(oversizedRoot, "schedules.json");
+  const validBackup = JSON.stringify({ version: 1, tasks: [{ id: "stale-backup" }] });
+  const oversizedValid = JSON.stringify({
+    version: 1,
+    tasks: [{ id: "huge", data: "x".repeat(400) }],
+  });
+  writeFileSync(`${oversizedPrimary}.last-good`, validBackup);
+  writeFileSync(oversizedPrimary, oversizedValid);
+  const efbigStore = createDesktopScheduleEnvelopeStore(oversizedRoot, 128);
+  const efbigLoaded = await efbigStore.load();
+  assert.deepEqual(efbigLoaded.tasks, [], "EFBIG must not silently roll back to stale .last-good");
+  assert.equal(await efbigStore.loadedFromCorruptFile(), true);
+  assert.equal(
+    readdirSync(oversizedRoot).some((name) => name.startsWith("schedules.json.invalid-")),
+    false,
+    "EFBIG must not quarantine oversized primary file as .invalid-*",
+  );
+  assert.equal(readFileSync(oversizedPrimary, "utf8"), oversizedValid);
+  await assert.rejects(
+    () => efbigStore.save({ version: 1, tasks: [] }),
+    DataStoreCorruptWriteError,
+  );
+
+  // 6. Enforce maxBytes ceiling on write.
   const cappedStore = createDesktopScheduleEnvelopeStore(tempDir(), 64);
   await assert.rejects(
     () => cappedStore.save({ version: 1, tasks: [{ id: "big", payload: "x".repeat(200) }] }),
@@ -231,7 +283,8 @@ test("convertSqliteToIncrementalAutoVacuum safely converts legacy session.sqlite
 
   // Safe offline conversion.
   const conversion = await convertSqliteToIncrementalAutoVacuum(sessionPath);
-  assert.deepEqual(conversion, { converted: true, reason: "converted" });
+  assert.equal(conversion.converted, true);
+  assert.equal(conversion.reason, "converted");
 
   // Second call is a no-op.
   const second = await convertSqliteToIncrementalAutoVacuum(sessionPath);
@@ -242,7 +295,8 @@ test("convertSqliteToIncrementalAutoVacuum safely converts legacy session.sqlite
     Number((afterDb.prepare("PRAGMA auto_vacuum").get() as { auto_vacuum: number }).auto_vacuum),
     2,
   );
-  reclaimSqlitePages(afterDb);
+  const reclaimRes = reclaimSqlitePages(afterDb);
+  assert.equal(reclaimRes.autoVacuumMode, 2);
   afterDb.close();
 
   // Reopen with Pi Durable and verify conversation history is 100% intact.
@@ -263,5 +317,88 @@ test("convertSqliteToIncrementalAutoVacuum safely converts legacy session.sqlite
     assert.equal(answers.length, 1);
   } finally {
     await reopenedHarness.close(BACKGROUND_CONTEXT);
+  }
+});
+
+test("convertSqliteToIncrementalAutoVacuum refuses safely when WAL checkpoint is busy and preserves WAL commits", async () => {
+  const dir = tempDir("aiden-busy-wal-");
+  const dbPath = path.join(dir, "legacy.sqlite");
+
+  const writer = new DatabaseSync(dbPath);
+  writer.exec("PRAGMA journal_mode=WAL;");
+  writer.exec("CREATE TABLE items (id INTEGER PRIMARY KEY, body TEXT);");
+  writer.exec("INSERT INTO items VALUES (1, 'initial');");
+
+  // Open a second connection holding an active read transaction so wal_checkpoint(TRUNCATE) is busy.
+  const reader = new DatabaseSync(dbPath);
+  reader.exec("BEGIN TRANSACTION;");
+  reader.prepare("SELECT * FROM items").all();
+
+  // Commit a new row into WAL while the reader holds the snapshot.
+  writer.exec("INSERT INTO items VALUES (2, 'wal-only-commit');");
+
+  try {
+    const result = await convertSqliteToIncrementalAutoVacuum(dbPath);
+    assert.deepEqual(result, { converted: false, reason: "busy" });
+  } finally {
+    reader.exec("COMMIT;");
+    reader.close();
+    writer.close();
+  }
+
+  // Verify the WAL commit was never lost and auto_vacuum was not corrupted.
+  const verify = new DatabaseSync(dbPath, { readOnly: true });
+  try {
+    const rows = verify.prepare("SELECT id, body FROM items ORDER BY id").all() as Array<{
+      id: number;
+      body: string;
+    }>;
+    assert.deepEqual(
+      rows.map((r) => ({ id: r.id, body: r.body })),
+      [
+        { id: 1, body: "initial" },
+        { id: 2, body: "wal-only-commit" },
+      ],
+    );
+  } finally {
+    verify.close();
+  }
+});
+
+test("reclaimSqlitePages accurately reports reclaimed pages and bytes only when incremental_vacuum frees pages", () => {
+  const dir = tempDir("aiden-reclaim-measure-");
+  const legacyPath = path.join(dir, "mode0.sqlite");
+  const legacy = new DatabaseSync(legacyPath);
+  try {
+    legacy.exec("CREATE TABLE blob (id INTEGER PRIMARY KEY, data TEXT);");
+    for (let i = 0; i < 40; i += 1) {
+      legacy.prepare("INSERT INTO blob VALUES (?, ?)").run(i, "a".repeat(2048));
+    }
+    legacy.exec("DELETE FROM blob;");
+    const res = reclaimSqlitePages(legacy);
+    assert.equal(res.autoVacuumMode, 0);
+    assert.equal(res.reclaimed, false);
+    assert.equal(res.reclaimedPages, 0);
+    assert.equal(res.reclaimedBytes, 0);
+  } finally {
+    legacy.close();
+  }
+
+  const incPath = path.join(dir, "mode2.sqlite");
+  const inc = new DatabaseSync(incPath);
+  try {
+    inc.exec("PRAGMA auto_vacuum=INCREMENTAL;");
+    inc.exec("CREATE TABLE blob (id INTEGER PRIMARY KEY, data TEXT);");
+    for (let i = 0; i < 40; i += 1) {
+      inc.prepare("INSERT INTO blob VALUES (?, ?)").run(i, "b".repeat(2048));
+    }
+    inc.exec("DELETE FROM blob;");
+    const res = reclaimSqlitePages(inc);
+    assert.equal(res.autoVacuumMode, 2);
+    assert.equal(res.reclaimed, true);
+    assert.ok(res.reclaimedPages > 0);
+    assert.ok(res.reclaimedBytes > 0);
+  } finally {
+    inc.close();
   }
 });

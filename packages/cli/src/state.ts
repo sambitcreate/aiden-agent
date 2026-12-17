@@ -302,6 +302,13 @@ export interface JsonStoreOptions<T = unknown> {
   schemaVersion?: number;
   /** Extract an integer schema version from parsed JSON (return null for legacy/unversioned payloads). */
   getSchemaVersion?: (value: unknown) => number | null;
+  /** Diagnostic hook invoked when a newer schema version isolates reads/writes to `.v{N}`. */
+  onFallbackIsolated?: (info: {
+    primaryPath: string;
+    isolatedPath: string;
+    detectedVersion: number;
+    supportedVersion: number;
+  }) => void;
 }
 
 export class JsonStoreCorruptWriteError extends Error {
@@ -318,6 +325,16 @@ export class JsonStoreUnsafeWriteError extends Error {
   }
 }
 
+function fileTooLargeError(file: string, maxBytes: number): Error {
+  const error = new Error(`${file} exceeds maximum allowed size of ${maxBytes} bytes.`);
+  Object.assign(error, { code: "EFBIG" });
+  return error;
+}
+
+function decodeStrictUtf8(bytes: Uint8Array): string {
+  return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+}
+
 function readBoundedRegularFileSync(file: string, maxBytes?: number): Buffer {
   const flags =
     fsConstants.O_RDONLY |
@@ -326,10 +343,12 @@ function readBoundedRegularFileSync(file: string, maxBytes?: number): Buffer {
   try {
     const stat = fstatSync(fd);
     if (!stat.isFile()) {
-      throw new Error(`${file} is not a regular file.`);
+      const error = new Error(`${file} is not a regular file.`);
+      Object.assign(error, { code: "EFTYPE" });
+      throw error;
     }
     if (maxBytes !== undefined && stat.size > maxBytes) {
-      throw new Error(`${file} exceeds maximum allowed size of ${maxBytes} bytes.`);
+      throw fileTooLargeError(file, maxBytes);
     }
     const chunks: Buffer[] = [];
     let total = 0;
@@ -340,7 +359,7 @@ function readBoundedRegularFileSync(file: string, maxBytes?: number): Buffer {
       if (bytesRead === 0) break;
       total += bytesRead;
       if (maxBytes !== undefined && total > maxBytes) {
-        throw new Error(`${file} exceeds maximum allowed size of ${maxBytes} bytes.`);
+        throw fileTooLargeError(file, maxBytes);
       }
       chunks.push(bytesRead === chunkSize ? buf : buf.subarray(0, bytesRead));
     }
@@ -425,21 +444,28 @@ export class JsonStore<T> {
     );
   }
 
-  private isFutureVersion(parsed: unknown): boolean {
-    if (this.options.schemaVersion === undefined || !this.options.getSchemaVersion) return false;
+  private detectFutureVersion(parsed: unknown): number | null {
+    if (this.options.schemaVersion === undefined || !this.options.getSchemaVersion) return null;
     const detected = this.options.getSchemaVersion(parsed);
-    return (
+    if (
       typeof detected === "number" &&
       Number.isSafeInteger(detected) &&
       detected > this.options.schemaVersion
-    );
+    ) {
+      return detected;
+    }
+    return null;
+  }
+
+  private isFutureVersion(parsed: unknown): boolean {
+    return this.detectFutureVersion(parsed) !== null;
   }
 
   private tryReadLastGood(targetFile: string): unknown | undefined {
     if (!this.options.lastGoodBackup) return undefined;
     try {
       const bytes = readBoundedRegularFileSync(`${targetFile}.last-good`, this.options.maxBytes);
-      const parsed = JSON.parse(bytes.toString("utf8")) as unknown;
+      const parsed = JSON.parse(decodeStrictUtf8(bytes)) as unknown;
       if (this.isFutureVersion(parsed)) return undefined;
       if (this.options.isSafe && !this.options.isSafe(parsed)) return undefined;
       return parsed;
@@ -466,9 +492,18 @@ export class JsonStore<T> {
     const loadTarget = (targetFile: string, fallbackIsolated: boolean): LoadedJsonState<T> => {
       try {
         const bytes = readBoundedRegularFileSync(targetFile, this.options.maxBytes);
-        const parsed = JSON.parse(bytes.toString("utf8")) as unknown;
-        if (!fallbackIsolated && this.isFutureVersion(parsed)) {
+        const parsed = JSON.parse(decodeStrictUtf8(bytes)) as unknown;
+        const futureVersion = !fallbackIsolated ? this.detectFutureVersion(parsed) : null;
+        if (futureVersion !== null) {
           const isolatedFile = `${targetFile}.v${this.options.schemaVersion}`;
+          if (!this.lastFallbackIsolated) {
+            this.options.onFallbackIsolated?.({
+              primaryPath: targetFile,
+              isolatedPath: isolatedFile,
+              detectedVersion: futureVersion,
+              supportedVersion: this.options.schemaVersion!,
+            });
+          }
           return loadTarget(isolatedFile, true);
         }
         const unsafe = this.options.isSafe ? !this.options.isSafe(parsed) : false;
@@ -477,15 +512,22 @@ export class JsonStore<T> {
       } catch (error) {
         const code = (error as NodeJS.ErrnoException).code;
         let corrupt = true;
+        let canRecoverFromLastGood = false;
         if (code === "ENOENT") {
           try {
             lstatSync(targetFile);
             corrupt = true;
           } catch (lstatError) {
             corrupt = (lstatError as NodeJS.ErrnoException).code !== "ENOENT";
+            canRecoverFromLastGood = !corrupt;
           }
+        } else {
+          // Only parse/UTF-8 corruption may recover from `.last-good`.
+          // Oversized (`EFBIG`), permission, and non-regular-file errors stay fail-closed.
+          canRecoverFromLastGood =
+            code !== "EFBIG" && (error instanceof SyntaxError || error instanceof TypeError);
         }
-        const restored = this.tryReadLastGood(targetFile);
+        const restored = canRecoverFromLastGood ? this.tryReadLastGood(targetFile) : undefined;
         if (restored !== undefined) {
           if (corrupt && this.options.preserveCorruptFile !== false) {
             try {
