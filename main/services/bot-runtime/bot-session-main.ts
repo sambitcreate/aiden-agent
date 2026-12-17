@@ -132,7 +132,7 @@ import { createBotAllowList, reconcileBotAllowListHistory } from "./bot-allow-li
 import { toolApprovalRules } from "../tool-approval-rules-main.js";
 import { wireBotAttention } from "./bot-attention.js";
 import { botQuestions } from "./bot-questions-main.js";
-import { botRunStalls, createBotRunWatchdog } from "./bot-run-watchdog.js";
+import { botRunStalls, createBotRunWatchdog, stopBotRunForStall } from "./bot-run-watchdog.js";
 import { checkBotTurnClaims } from "./bot-claim-check.js";
 import { commitmentReviewExtras } from "../bot-commitments/commitments-main.js";
 import { renderBotLessons } from "../bot-lessons/prompt.js";
@@ -1618,10 +1618,12 @@ interface WatchedRun {
   submissionId: string;
   at: number;
   quiet: boolean | null;
-  /** The person's messages waiting behind this turn; a stop would withdraw them. */
+  /** The person's messages waiting behind this turn; while any wait, leave the routine running. */
   queued: number;
   /** The progress watch never started, so `at` can't advance: never stop this run as stalled. */
   unobserved?: boolean;
+  /** A stall stop was refused for this run (a person steered into the same turn); treat it as attended. */
+  stallDeclined?: boolean;
   unsubscribe?: () => void;
 }
 const watchedRuns = new Map<string, WatchedRun>();
@@ -1690,10 +1692,12 @@ const runWatchdog = createBotRunWatchdog({
     const run = watchedRuns.get(botId);
     // A run whose progress can't be seen is unknown, and an unknown run is never stopped.
     if (run?.unobserved) return null;
-    // A routine with the person's messages waiting is left running, never stopped.
+    // A run a person steered into, or one with the person's messages waiting, is attended.
+    if (run?.stallDeclined) return "attended";
     if (run?.quiet === true) return run.queued > 0 ? "attended" : "routine";
     return run?.quiet === false ? "attended" : null;
   },
+  runIdentity: (botId) => watchedRuns.get(botId)?.submissionId,
   isWaitingOnPerson: (botId) =>
     botHandoffs.pending(botId).length > 0 ||
     botAccessRequests.pending(botId).length > 0 ||
@@ -1702,13 +1706,22 @@ const runWatchdog = createBotRunWatchdog({
   // Held back only: a test request already sent can still hang, and the watchdog catches it.
   isWaitingOnUsageLimit: (botId) => usageLimits.gate.isHeld({ kind: "bot", id: botId }),
   stopForStall: async (botId) => {
-    botRunStalls.mark(botId);
-    try {
-      await (await botSessionRuntime()).stop(botId);
-    } catch (error) {
-      botRunStalls.consume(botId);
-      throw error;
-    }
+    const run = watchedRuns.get(botId);
+    const submissionId = run?.submissionId;
+    if (!submissionId) return;
+    const result = await stopBotRunForStall({
+      botId,
+      submissionId,
+      stalls: botRunStalls,
+      stop: async (expectedSubmissionId) =>
+        (
+          await (
+            await botSessionRuntime()
+          ).stopWithOutcome(botId, { expectedSubmissionId, preserveQueued: true })
+        ).outcome,
+    });
+    if (result === "mixed_inputs" && watchedRuns.get(botId) === run) run.stallDeclined = true;
+    return result;
   },
   now: Date.now,
   setInterval: (fn, ms) => {
