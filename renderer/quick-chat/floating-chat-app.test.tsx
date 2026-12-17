@@ -1243,3 +1243,94 @@ test("chat:done with matching settlement delta merges in place without calling c
     qc.clear();
   }
 });
+
+test("FloatingChatApp retains visible reply text when delta settlement rejects and fallback chats:get fails", async () => {
+  let capturedChatId = "";
+  let getCalls = 0;
+  const { qc, calls } = mountFloatingApp({
+    "chats:createWithFirstMessage": (input: unknown) => {
+      const req = input as {
+        draftId: string;
+        workspaceId: string;
+        ephemeral?: true;
+        message: { content: string };
+      };
+      capturedChatId = req.draftId;
+      return {
+        id: req.draftId,
+        workspaceId: req.workspaceId,
+        ...(req.ephemeral ? { ephemeral: true as const } : {}),
+        title: req.message.content,
+        providerId: "lmstudio",
+        model: "local-model",
+        summaryRevision: "rev-1",
+        messages: [{ id: "m-user-1", role: "user", content: req.message.content, createdAt: 10 }],
+        createdAt: 10,
+        updatedAt: 10,
+      } satisfies Chat;
+    },
+    "chats:get": () => {
+      getCalls += 1;
+      throw new Error("temporary read failure");
+    },
+  });
+
+  try {
+    const input = await screen.findByTestId("quick-chat-input");
+    fireEvent.change(input, { target: { value: "Keep visible test" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    await waitFor(() => {
+      assert.ok(calls.some((call) => call.channel === "chat:start"));
+    });
+    const startCall = calls.find((call) => call.channel === "chat:start")!;
+    const streamId = String(startCall.args[0]);
+
+    await act(async () => {
+      emitBotTestNotification("chat:delta", {
+        streamId,
+        delta: "Persisted reply must stay visible",
+      });
+      emitBotTestNotification("chat:done", {
+        streamId,
+        content: "Persisted reply must stay visible",
+        settlement: {
+          chatId: capturedChatId,
+          message: {
+            id: "m-assistant-1",
+            role: "assistant",
+            content: "Persisted reply must stay visible",
+            createdAt: 20,
+            model: "local-model",
+          },
+          meta: {
+            id: capturedChatId,
+            workspaceId: "nows-ephemeral-1",
+            ephemeral: true,
+            title: "Keep visible test",
+            providerId: "lmstudio",
+            model: "local-model",
+            lastAssistantAt: 20,
+            lastAssistantSequence: 1,
+            lastAssistantMessageId: "m-assistant-1",
+            createdAt: 10,
+            updatedAt: 20,
+          },
+          summaryRevision: "rev-9",
+          previousSummaryRevision: "rev-diverged",
+          messageCount: 2,
+        },
+      });
+    });
+
+    await waitFor(() => {
+      assert.equal(getCalls, 1);
+      assert.ok(
+        (document.body.textContent ?? "").includes("Persisted reply must stay visible"),
+        "reply must stay visible when both delta merge and fallback chats:get fail",
+      );
+    });
+  } finally {
+    qc.clear();
+  }
+});

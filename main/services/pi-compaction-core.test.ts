@@ -3150,6 +3150,43 @@ test("with skills off, the on-demand tools a turn declared are still recorded fo
   assert.deepEqual(onDemandDeclaredOfBranch(await turnThree.getBranch()), ["render_ui"]);
 });
 
+test("aiden.on-demand-declared.v1 written inside a committed turn lease survives a later turn rollback", async () => {
+  const { model } = compactionFixture();
+  const session = await memorySession();
+  await syncChatMessagesToPiSession(
+    session,
+    [{ id: "u1", role: "user", content: "Load render_artifact", createdAt: 10 }],
+    model,
+    false,
+  );
+
+  // Turn 1 writes its on-demand tool record inside its visible-turn lease before commit.
+  const turnOneLease = await beginPiVisibleTurnLease(session);
+  assert.equal(turnOneLease.started, true);
+  await session.appendMessage({
+    ...assistant(model),
+    content: [{ type: "text", text: "Loaded render_artifact." }],
+  });
+  await session.appendCustomEntry(ON_DEMAND_DECLARED_ENTRY, {
+    names: ["render_artifact", "preview_visual"],
+  });
+  await turnOneLease.commit("a1");
+
+  // Turn 2 opens its own lease, loads another tool, then rolls back.
+  const turnTwoLease = await beginPiVisibleTurnLease(session);
+  assert.equal(turnTwoLease.started, true);
+  await session.appendCustomEntry(ON_DEMAND_DECLARED_ENTRY, {
+    names: ["render_artifact", "preview_visual", "make_schedule"],
+  });
+  await turnTwoLease.rollback();
+
+  // Turn 1's committed declaration survives Turn 2's rollback; Turn 2's uncommitted one is gone.
+  assert.deepEqual(onDemandDeclaredOfBranch(await session.getBranch()), [
+    "render_artifact",
+    "preview_visual",
+  ]);
+});
+
 test("skill-free visible context compacts and reopens through the real JSONL repository", async (t) => {
   const root = await temporaryDirectory(t, "aiden-skill-free-jsonl-");
   const { model, models, faux } = compactionFixture();

@@ -4,6 +4,7 @@
 export const DEFAULT_POST_TURN_MAX_RETRIES = 5;
 export const DEFAULT_POST_TURN_BASE_DELAY_MS = 100;
 export const DEFAULT_POST_TURN_MAX_DELAY_MS = 5_000;
+export const DEFAULT_POST_TURN_DRAIN_TIMEOUT_MS = 5_000;
 
 export interface PostTurnSettlementTaskOptions {
   /** Maximum number of retry attempts after an initial failure (default: 5). */
@@ -44,6 +45,7 @@ interface QueuedTask {
 interface ChatQueueState {
   readonly tasks: QueuedTask[];
   running: boolean;
+  activeDrains: number;
   wakeController: AbortController | null;
   drainWaiters: Array<() => void>;
 }
@@ -148,6 +150,11 @@ export function createPostTurnSettlementQueue(
         }
         const wakeController = new AbortController();
         state.wakeController = wakeController;
+        if (state.activeDrains > 0) {
+          // A caller is actively draining this chat: signal immediate wake so
+          // retry backoff does not stall deletion, transfer, or shutdown.
+          wakeController.abort();
+        }
         try {
           await sleep(delayMs, wakeController.signal);
         } finally {
@@ -179,16 +186,29 @@ export function createPostTurnSettlementQueue(
     })();
   }
 
-  function waitForStateDrain(chatId: string): Promise<void> {
+  async function waitForStateDrain(
+    chatId: string,
+    timeoutMs: number | undefined,
+  ): Promise<boolean> {
     const state = queues.get(chatId);
     if (!state || (!state.running && state.tasks.length === 0)) {
-      return Promise.resolve();
+      return true;
     }
+    state.activeDrains += 1;
     // Expedite any pending backoff sleep so deletion, transfer, or shutdown drains promptly.
     state.wakeController?.abort();
-    return new Promise<void>((resolve) => {
-      state.drainWaiters.push(resolve);
+    let wake!: () => void;
+    const drainPromise = new Promise<void>((resolve) => {
+      wake = resolve;
+      state.drainWaiters.push(wake);
     });
+    try {
+      return await withTimeout(drainPromise, timeoutMs);
+    } finally {
+      state.activeDrains = Math.max(0, state.activeDrains - 1);
+      const index = state.drainWaiters.indexOf(wake);
+      if (index >= 0) state.drainWaiters.splice(index, 1);
+    }
   }
 
   async function withTimeout(
@@ -204,7 +224,6 @@ export function createPostTurnSettlementQueue(
       promise.then(() => true),
       new Promise<boolean>((resolve) => {
         timer = setTimeout(() => resolve(false), Math.max(0, timeoutMs));
-        timer.unref?.();
       }),
     ]);
     if (timer !== undefined) clearTimeout(timer);
@@ -218,6 +237,7 @@ export function createPostTurnSettlementQueue(
         state = {
           tasks: [],
           running: false,
+          activeDrains: 0,
           wakeController: null,
           drainWaiters: [],
         };
@@ -231,18 +251,26 @@ export function createPostTurnSettlementQueue(
       pump(chatId, state);
     },
 
-    async drainChat(chatId, timeoutMs) {
-      return withTimeout(waitForStateDrain(chatId), timeoutMs);
+    async drainChat(chatId, timeoutMs = DEFAULT_POST_TURN_DRAIN_TIMEOUT_MS) {
+      return waitForStateDrain(chatId, timeoutMs);
     },
 
     async flushAll(timeoutMs) {
-      const waitAll = async () => {
-        while (queues.size > 0) {
-          const snapshot = [...queues.keys()];
-          await Promise.all(snapshot.map((chatId) => waitForStateDrain(chatId)));
+      const deadline = timeoutMs === undefined ? undefined : Date.now() + Math.max(0, timeoutMs);
+      while (queues.size > 0) {
+        const remaining = deadline === undefined ? undefined : Math.max(0, deadline - Date.now());
+        if (remaining !== undefined && remaining <= 0) {
+          return false;
         }
-      };
-      return withTimeout(waitAll(), timeoutMs);
+        const snapshot = [...queues.keys()];
+        const results = await Promise.all(
+          snapshot.map((chatId) => waitForStateDrain(chatId, remaining)),
+        );
+        if (results.some((settled) => !settled)) {
+          return false;
+        }
+      }
+      return true;
     },
 
     pendingCount(chatId) {

@@ -23,6 +23,9 @@ export const SHUTDOWN_BUDGET_MS = {
   // llmClient.shutdown() bounds both of its waits by the one 6 s generation
   // grace; the extra second covers aborting and settling around them.
   parentGenerations: 7_000,
+  // Best-effort flush of deferred post-turn artifact cleanup, canvas placement,
+  // and helper transcript saves after parent generations settle.
+  postTurnSettlement: 1_000,
   backgroundJobs: 6_000,
   // backgroundSubagentMain.shutdown(2_000) bounds its own drain + coordinator shutdown at 2 s.
   backgroundSubagents: 3_000,
@@ -96,6 +99,7 @@ export const SHUTDOWN_HARD_CEILING_MS = (() => {
     b.storageCleanup +
     b.geminiLive +
     b.parentGenerations +
+    b.postTurnSettlement +
     b.backgroundJobs +
     b.backgroundSubagents +
     b.designViews +

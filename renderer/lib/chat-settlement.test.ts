@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { applyChatTurnSettlement } from "./chat-settlement";
+import { applyChatTurnSettlement, chatIncludesSettlementTarget } from "./chat-settlement";
 import type { Chat, ChatTurnSettlement } from "./types";
 
 function sampleChat(overrides: Partial<Chat> = {}): Chat {
@@ -129,4 +129,89 @@ test("applyChatTurnSettlement supports metadata-only settlement when no message 
   assert.equal(result.chat.title, "Renamed Chat");
   assert.equal(result.chat.updatedAt, 2_500);
   assert.equal(result.chat.summaryRevision, "rev-2");
+});
+
+test("applyChatTurnSettlement fails closed when summaryRevision or previousSummaryRevision is missing", () => {
+  // Legacy cached row without summaryRevision must resync instead of trusting messageCount alone.
+  assert.deepEqual(
+    applyChatTurnSettlement(
+      sampleChat({ summaryRevision: undefined }),
+      sampleSettlement({ previousSummaryRevision: "rev-1", summaryRevision: "rev-2" }),
+    ),
+    { ok: false, reason: "revision_mismatch" },
+  );
+
+  // Missing settlement.summaryRevision fails closed.
+  assert.deepEqual(
+    applyChatTurnSettlement(
+      sampleChat({ summaryRevision: "rev-1" }),
+      sampleSettlement({ previousSummaryRevision: "rev-1", summaryRevision: undefined }),
+    ),
+    { ok: false, reason: "revision_mismatch" },
+  );
+
+  // Missing previousSummaryRevision on append fails closed even when messageCount matches.
+  assert.deepEqual(
+    applyChatTurnSettlement(
+      sampleChat({ summaryRevision: "rev-1" }),
+      sampleSettlement({ previousSummaryRevision: undefined, summaryRevision: "rev-2" }),
+    ),
+    { ok: false, reason: "revision_mismatch" },
+  );
+
+  // Unchanged summaryRevision on append fails closed.
+  assert.deepEqual(
+    applyChatTurnSettlement(
+      sampleChat({ summaryRevision: "rev-1" }),
+      sampleSettlement({ previousSummaryRevision: "rev-1", summaryRevision: "rev-1" }),
+    ),
+    { ok: false, reason: "revision_mismatch" },
+  );
+
+  // Metadata-only settlement without revisions fails closed.
+  assert.deepEqual(
+    applyChatTurnSettlement(
+      sampleChat({ summaryRevision: undefined }),
+      sampleSettlement({
+        message: undefined,
+        messageCount: 1,
+        previousSummaryRevision: undefined,
+        summaryRevision: "rev-2",
+      }),
+    ),
+    { ok: false, reason: "revision_mismatch" },
+  );
+});
+
+test("chatIncludesSettlementTarget recognizes when a refreshed chat catches up to a pending settlement", () => {
+  const target = {
+    chatId: "chat-1",
+    messageId: "assistant-1",
+    summaryRevision: "rev-2",
+    messageCount: 2,
+  };
+  assert.equal(chatIncludesSettlementTarget(sampleChat(), target), false);
+  assert.equal(
+    chatIncludesSettlementTarget(sampleChat({ summaryRevision: "rev-2" }), target),
+    true,
+  );
+  assert.equal(
+    chatIncludesSettlementTarget(
+      sampleChat({
+        messages: [
+          ...sampleChat().messages,
+          { id: "assistant-1", role: "assistant", content: "Hi!", createdAt: 2_000 },
+        ],
+      }),
+      target,
+    ),
+    true,
+  );
+  assert.equal(
+    chatIncludesSettlementTarget(
+      sampleChat({ id: "other-chat", summaryRevision: "rev-2" }),
+      target,
+    ),
+    false,
+  );
 });

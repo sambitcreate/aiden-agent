@@ -39,6 +39,32 @@ function mergeChatMeta(cached: Chat, settlement: ChatTurnSettlement): Chat {
  * Returns `{ ok: false }` when the cache is missing or diverged so the caller
  * can resync via `chatsApi.get`.
  */
+export interface PendingSettlementResyncTarget {
+  readonly chatId: string;
+  readonly messageId?: string;
+  readonly summaryRevision?: string;
+  readonly messageCount: number;
+}
+
+/**
+ * Returns true once an authoritative chat read contains the settled turn that
+ * failed an optimistic delta merge + immediate resync, so retained live output
+ * can safely clear without dropping visible content.
+ */
+export function chatIncludesSettlementTarget(
+  chat: Chat | null | undefined,
+  target: PendingSettlementResyncTarget | null | undefined,
+): boolean {
+  if (!chat || !target || chat.id !== target.chatId) return false;
+  if (target.messageId && chat.messages.some((message) => message.id === target.messageId)) {
+    return true;
+  }
+  if (target.summaryRevision && chat.summaryRevision === target.summaryRevision) {
+    return true;
+  }
+  return !target.messageId && chat.messages.length >= target.messageCount;
+}
+
 export function applyChatTurnSettlement(
   cached: Chat | null | undefined,
   settlement: ChatTurnSettlement,
@@ -49,6 +75,11 @@ export function applyChatTurnSettlement(
   if (cached.id !== settlement.chatId) {
     return { ok: false, reason: "chat_id_mismatch" };
   }
+  // Fail closed when either side lacks a summaryRevision (e.g. legacy rows):
+  // message-count equality alone cannot detect same-length divergence.
+  if (!cached.summaryRevision || !settlement.summaryRevision) {
+    return { ok: false, reason: "revision_mismatch" };
+  }
 
   const incoming = settlement.message;
   if (incoming) {
@@ -58,11 +89,7 @@ export function applyChatTurnSettlement(
       if (cached.messages.length !== settlement.messageCount) {
         return { ok: false, reason: "count_mismatch" };
       }
-      if (
-        cached.summaryRevision &&
-        settlement.summaryRevision &&
-        cached.summaryRevision !== settlement.summaryRevision
-      ) {
+      if (cached.summaryRevision !== settlement.summaryRevision) {
         return { ok: false, reason: "revision_mismatch" };
       }
       const merged = mergeChatMeta(cached, settlement);
@@ -79,17 +106,9 @@ export function applyChatTurnSettlement(
       return { ok: false, reason: "count_mismatch" };
     }
     if (
-      cached.summaryRevision &&
-      settlement.previousSummaryRevision &&
-      cached.summaryRevision !== settlement.previousSummaryRevision
-    ) {
-      return { ok: false, reason: "revision_mismatch" };
-    }
-    if (
-      !settlement.previousSummaryRevision &&
-      cached.summaryRevision &&
-      settlement.summaryRevision &&
-      cached.summaryRevision === settlement.summaryRevision
+      !settlement.previousSummaryRevision ||
+      cached.summaryRevision !== settlement.previousSummaryRevision ||
+      settlement.summaryRevision === settlement.previousSummaryRevision
     ) {
       return { ok: false, reason: "revision_mismatch" };
     }
@@ -108,11 +127,11 @@ export function applyChatTurnSettlement(
   if (cached.messages.length !== settlement.messageCount) {
     return { ok: false, reason: "count_mismatch" };
   }
-  if (
-    cached.summaryRevision &&
-    settlement.previousSummaryRevision &&
-    cached.summaryRevision !== settlement.previousSummaryRevision
-  ) {
+  const matchesPrevious =
+    Boolean(settlement.previousSummaryRevision) &&
+    cached.summaryRevision === settlement.previousSummaryRevision;
+  const matchesIdempotentCurrent = cached.summaryRevision === settlement.summaryRevision;
+  if (!matchesPrevious && !matchesIdempotentCurrent) {
     return { ok: false, reason: "revision_mismatch" };
   }
   return { ok: true, chat: mergeChatMeta(cached, settlement) };

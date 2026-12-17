@@ -165,3 +165,65 @@ test("drainChat expedites pending retry backoff so deletion/transfer/shutdown do
   assert.equal(attempt, 2);
   assert.ok(elapsed < 5_000, `expected expedited drain, took ${elapsed}ms`);
 });
+
+test("drainChat enforces a bounded deadline on hung tasks and cleans up waiters cleanly", async () => {
+  const queue = createPostTurnSettlementQueue({ sleep: async () => undefined });
+  let releaseHung!: () => void;
+  const hungGate = new Promise<void>((resolve) => {
+    releaseHung = resolve;
+  });
+
+  queue.enqueue("chat-hung", "hung-task", async () => {
+    await hungGate;
+  });
+
+  const drainedBeforeRelease = await queue.drainChat("chat-hung", 25);
+  assert.equal(drainedBeforeRelease, false);
+  assert.equal(queue.pendingCount("chat-hung"), 1);
+
+  releaseHung();
+  const drainedAfterRelease = await queue.drainChat("chat-hung", 1_000);
+  assert.equal(drainedAfterRelease, true);
+  assert.equal(queue.pendingCount("chat-hung"), 0);
+});
+
+test("drainChat expedites multiple consecutive retry sleeps while actively draining", async () => {
+  let attempts = 0;
+  let abortedCount = 0;
+  const queue = createPostTurnSettlementQueue({
+    maxRetries: 3,
+    baseDelayMs: 30_000,
+    sleep: (ms, signal) =>
+      new Promise<void>((resolve) => {
+        if (signal?.aborted) {
+          abortedCount += 1;
+          resolve();
+          return;
+        }
+        const timer = setTimeout(resolve, ms);
+        signal?.addEventListener(
+          "abort",
+          () => {
+            abortedCount += 1;
+            clearTimeout(timer);
+            resolve();
+          },
+          { once: true },
+        );
+      }),
+  });
+
+  queue.enqueue("chat-multi-retry", "flaky", async () => {
+    attempts += 1;
+    if (attempts < 4) throw new Error(`fail-${attempts}`);
+  });
+
+  const start = Date.now();
+  const drained = await queue.drainChat("chat-multi-retry", 1_000);
+  const elapsed = Date.now() - start;
+
+  assert.equal(drained, true);
+  assert.equal(attempts, 4);
+  assert.equal(abortedCount, 3);
+  assert.ok(elapsed < 500, `expected immediate retry during drain, took ${elapsed}ms`);
+});

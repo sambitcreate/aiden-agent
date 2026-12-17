@@ -792,6 +792,29 @@ async function runShutdownAndQuit(settingsPrepared: boolean): Promise<void> {
     },
   });
 
+  // Best-effort drain of queued post-turn side effects (artifact cleanup,
+  // canvas placement, helper transcripts) before design views and accounting
+  // flush. Never folded into parentSettled / soak lifecycle status.
+  processTeardownRegistry.register({
+    order: TEARDOWN_ORDER.BACKGROUND_WORK,
+    scope: "main",
+    label: "Post-turn settlement",
+    budgetMs: SHUTDOWN_BUDGET_MS.postTurnSettlement,
+    run: async () => {
+      const loadedLlmClient = peekLoadedSubsystem("llmClient");
+      if (!loadedLlmClient) return;
+      const drained = await loadedLlmClient.flushPostTurnSettlement(
+        SHUTDOWN_BUDGET_MS.postTurnSettlement,
+      );
+      if (!drained) {
+        logger.warn(
+          "main",
+          "Post-turn settlement tasks did not finish before the shutdown deadline; continuing shutdown.",
+        );
+      }
+    },
+  });
+
   // Background jobs and goal checks stop with the app; follows and
   // goals are saved for the next launch. Bounded so a stuck job never holds quit.
   processTeardownRegistry.register({
