@@ -269,7 +269,7 @@ test("HTTP Chat projections reject invalid stored fields before success headers"
 });
 
 test("HTTP client resumes, approves, denies, and cancels device-owned mocked turns without duplicate messages", async () => {
-  let chat: Chat = {
+  const chat: Chat = {
     id: "chat-1",
     title: "Remote chat",
     workspaceId: "workspace-1",

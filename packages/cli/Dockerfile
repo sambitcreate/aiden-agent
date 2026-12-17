@@ -17,8 +17,8 @@ COPY resources ./resources
 COPY native ./native
 COPY scripts ./scripts
 COPY packages/cli ./packages/cli
-COPY THIRD_PARTY_NOTICES.md ./
-RUN npm run build --prefix packages/cli && npm run type-check --prefix packages/cli
+COPY eslint.config.js THIRD_PARTY_NOTICES.md ./
+RUN npm run lint --prefix packages/cli && npm run build --prefix packages/cli && npm run type-check --prefix packages/cli
 
 RUN node scripts/workflow-script-worker-smoke.mjs packages/cli/dist/app/workflow-script-host.cjs
 

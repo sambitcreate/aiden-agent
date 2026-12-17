@@ -211,22 +211,22 @@ export function SubagentAgentsSettings(): React.ReactElement {
   };
 
   return (
-    <div className="flex flex-col gap-6">
+    <div>
       {data && !data.enabled ? (
-        <Callout color="warning">
+        <Callout color="warning" className="mb-7">
           Custom Markdown subagents are disabled for this launch
           (`AIDEN_SUBAGENT_CUSTOM_AGENTS_ENABLED=0`).
         </Callout>
       ) : null}
 
       {data?.trustStoreError ? (
-        <Callout color="red">
+        <Callout color="red" className="mb-7">
           The custom agent trust store could not be loaded: {data.trustStoreError}
         </Callout>
       ) : null}
 
       {query.isError ? (
-        <Callout color="red">
+        <Callout color="red" className="mb-7">
           {errorMessage(query.error, "Could not load subagent definitions.")}
         </Callout>
       ) : null}

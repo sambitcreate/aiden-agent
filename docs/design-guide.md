@@ -245,7 +245,13 @@ destructive rows highlight with the danger fill rather than the accent.
 
 Preserve neutral `focus-visible` outlines on non-text controls (including native
 `range`, `color`, `checkbox`, and `radio` inputs), accessible labels
-for icon actions, disabled semantics, and existing hit-target sizes. Because the
+for icon actions, disabled semantics, and existing hit-target sizes. Icon-only
+controls smaller than 24 × 24 px grow their interactive box to at least 24 × 24 px
+to meet WCAG 2.2 AA SC 2.5.8 (Target Size (Minimum)), keeping the glyph centered
+and its visual weight unchanged — for example `InfoHint`'s `size-6` trigger with
+a `size-3.5` icon. The minimum gives pointer and touch users a forgiving target
+for small icon buttons; prefer the next standard size over invisible padding
+hacks, and accept the small layout footprint where a row has room. Because the
 global keyboard focus rule sets `outline-offset: var(--keyboard-focus-offset, 2px) !important`,
 adjust inset or outset rings by setting `--keyboard-focus-offset` (for example
 `[--keyboard-focus-offset:-2px]` on full-width card rows like `FieldRowButton`
@@ -410,8 +416,17 @@ elsewhere stays there. Candidates under `aria-hidden="true"` are skipped too.
   first, then whatever had focus when they opened, then the fallbacks.
 - Tooltips share one provider at the root: 300 ms before the first opens, then
   a 400 ms window in which the next opens at once. Set no per-tooltip delay.
+- `InfoHint` is a clickable popover rather than a `Tooltip`, so it keeps its own
+  timing instead of using `TooltipProvider`: 250 ms of pointer rest to open and a
+  300 ms grace to close, long enough for the pointer to cross its 6 px offset into
+  the hint text. Its pinned open state ignores pointer leave.
 - A tooltip does not open when `returnFocus` puts focus back on its trigger;
   Radix Tooltip would otherwise open on any focus, programmatic or not.
+- Use the shared `Tooltip` instead of a native `title` so keyboard and screen
+  reader users get the hint. A natively `disabled` button cannot open or focus
+  its tooltip, so keep its information in its `aria-label` or a static
+  `aria-describedby`. Control tooltips that carry an explanation or advice need
+  a persistent description in the DOM, not only the portaled tooltip content.
 
 ## Search and highlight
 
