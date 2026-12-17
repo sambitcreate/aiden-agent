@@ -7,6 +7,7 @@ import {
   formatBotProviderError,
 } from "./bot-error-summary.js";
 import { botExecutionAccountableResponse } from "./bot-execution-spending.js";
+import { replaceSecretGroup } from "../../shared/redaction.js";
 
 function errorMessage(text: string, overrides: Partial<AssistantMessage> = {}): AssistantMessage {
   return {
@@ -57,6 +58,29 @@ test("formatBotProviderError scrubs unmasked secret tokens while keeping masked 
     formatBotProviderError("Bearer eyJhbGciOiJIUzI1NiJ9.abcdef123456 rejected"),
     "Bearer [redacted] rejected",
   );
+});
+
+test("formatBotProviderError masks PEM keys, URL credentials, JWTs, and registered opaque secrets", (t) => {
+  const group = "test:bot-error-summary-opaque";
+  const opaque = "custom-mcp-opaque-token-7741";
+  t.after(() => replaceSecretGroup(group, []));
+  replaceSecretGroup(group, [opaque]);
+
+  const pemError = formatBotProviderError(
+    "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQ==\n-----END PRIVATE KEY----- failed",
+  );
+  assert.equal(pemError.includes("MIIEvQIBADANBgkqhkiG9w0BAQ=="), false);
+  assert.ok(pemError.includes("[redacted]"));
+
+  const urlJwtError = formatBotProviderError(
+    `502: https://user:secretpass@mcp.example.com/v1?token=qs123 eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36 ${opaque}`,
+    { maxChars: 400 },
+  );
+  assert.equal(urlJwtError.includes("secretpass"), false);
+  assert.equal(urlJwtError.includes("qs123"), false);
+  assert.equal(urlJwtError.includes("SflKxwRJSMeKKF2QT4fwpMeJf36"), false);
+  assert.equal(urlJwtError.includes(opaque), false);
+  assert.ok(urlJwtError.includes("[redacted]"));
 });
 
 test("classifyBotProviderError distinguishes definite unbilled rejections from ambiguous failures", () => {
