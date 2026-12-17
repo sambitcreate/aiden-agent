@@ -44,10 +44,12 @@ class AidenBotRevision25ContractTest {
 
     private fun pair(key: String, part: String) = fixture.getValue(key).jsonObject.getValue(part)
 
+    private val lenientJson = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+
     @Test
     fun fixtureIsRevision25AndAdvertisesTheBotFeatures() {
         assertTrue((fixture.getValue("contractRevision") as JsonPrimitive).content.toInt() >= 25)
-        val server = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+        val server = lenientJson
             .decodeFromJsonElement(AidenServer.serializer(), fixture.getValue("server"))
         assertTrue(server.supportsBotDurableSession)
         assertTrue(server.supportsBotRoutines)
@@ -59,7 +61,7 @@ class AidenBotRevision25ContractTest {
     @Test
     fun fixtureIsRevision27AndAdvertisesMemoryAndProactivity() {
         assertTrue((fixture.getValue("contractRevision") as JsonPrimitive).content.toInt() >= 27)
-        val server = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+        val server = lenientJson
             .decodeFromJsonElement(AidenServer.serializer(), fixture.getValue("server"))
         assertTrue(server.supportsBotMemory)
         assertTrue(server.supportsBotProactive)

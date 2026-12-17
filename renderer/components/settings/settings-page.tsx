@@ -8,7 +8,7 @@ import {
 import { Text } from "../ui";
 import { Tabs, tabIds } from "../ui-primitives";
 
-/** The spot on the page to scroll into view, such as `links` on Appearance or `bots` on Approvals. A new `request` scrolls again. */
+/** The spot on the page to scroll into view, such as `links` on Appearance or `botBubbles` on Bots. A new `request` scrolls again. */
 export const SettingsAnchorContext = React.createContext<{
   section: SettingsSection;
   request: number;
@@ -22,13 +22,21 @@ export function SettingsPage({
   title,
   description,
   heading = true,
+  headingRef,
   children,
-}: React.PropsWithChildren<{ title: string; description: string; heading?: boolean }>) {
+}: React.PropsWithChildren<{
+  title: string;
+  description: string;
+  heading?: boolean;
+  headingRef?: React.Ref<HTMLHeadingElement>;
+}>) {
   return (
     <div className="settings-page">
       {heading ? (
         <header className="settings-page-heading">
-          <h1>{title}</h1>
+          <h1 ref={headingRef} tabIndex={-1} className="outline-none">
+            {title}
+          </h1>
           <p>{description}</p>
         </header>
       ) : null}
@@ -109,7 +117,7 @@ export function SettingsPageTabs({
 }>) {
   const idBase = React.useId();
   if (page.tabs.length < 2) return children;
-  // An anchor (Bot messaging on Approvals) shows the tab that holds it.
+  // An anchor (Bot bubbles on Bots) shows the tab that holds it.
   const tab = settingsTabFor(page, section);
   const ids = tabIds(idBase, tab);
   return (

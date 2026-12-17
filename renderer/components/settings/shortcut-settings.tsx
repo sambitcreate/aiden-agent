@@ -324,16 +324,6 @@ export function ShortcutSettings() {
 
   return (
     <div>
-      <div className="settings-page-heading">
-        <Text as="h1" variant="heading1">
-          Keyboard shortcuts
-        </Text>
-        <Text as="p" color="secondary" className="mt-1 max-w-[42rem]">
-          One command map powers the app, command palette, menus, and these controls. Global
-          shortcuts work while Aiden is in the background.
-        </Text>
-      </div>
-
       <ListSearchField
         noun="keyboard shortcuts"
         value={query}

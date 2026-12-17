@@ -459,11 +459,11 @@ test("access revoked while a review answer is pending stops its save and any fur
 });
 
 test("access revoked while a save is inside the store never publishes it", async () => {
-  let hold: ReturnType<typeof holdNextRead> | undefined;
+  const holdRef: { current?: ReturnType<typeof holdNextRead> } = {};
   const script = scripted([
     () => {
       // The next memory read is the store's own, inside the queued apply.
-      hold!.arm();
+      holdRef.current!.arm();
       return addFact("Has two kids.")();
     },
     nothing,
@@ -471,7 +471,8 @@ test("access revoked while a save is inside the store never publishes it", async
   const { harness, conversation, review, personTurns, userFile, authority } = await setup(
     script.steps,
   );
-  hold = holdNextRead(path.dirname(userFile));
+  const hold = holdNextRead(path.dirname(userFile));
+  holdRef.current = hold;
   try {
     await personTurns(10);
     const running = review.runNow(BOT);
