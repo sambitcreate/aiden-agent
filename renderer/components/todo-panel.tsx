@@ -77,15 +77,31 @@ export function ComposerFloatingRow({
     return () => observer.disconnect();
   }, []);
   useLayoutEffect(() => {
-    const dock = rowRef.current?.parentElement;
-    if (!dock || typeof ResizeObserver === "undefined") return;
+    const row = rowRef.current;
+    if (!row || typeof ResizeObserver === "undefined") return;
+    // Observe the full ScrollArea footer / footer stack (which includes the
+    // composer below any banner stack) so composer growth always updates the
+    // covered-bottom inset, even when ComposerFloatingRow lives inside
+    // ComposerBannerStack.
+    const targets = new Set<HTMLElement>();
+    const footer = row.closest<HTMLElement>("[data-scroll-area-footer]");
+    const footerStack = row.closest<HTMLElement>("[data-scroll-area-footer-stack]");
+    if (footer) targets.add(footer);
+    if (footerStack) targets.add(footerStack);
+    if (targets.size === 0) {
+      const fallback =
+        (row.offsetParent instanceof HTMLElement ? row.offsetParent : null) ?? row.parentElement;
+      if (fallback) targets.add(fallback);
+    }
+    if (targets.size === 0) return;
     const update = () => {
-      const row = rowRef.current;
-      if (row) reportCovered.current?.(window.innerHeight - row.getBoundingClientRect().bottom);
+      const current = rowRef.current;
+      if (current)
+        reportCovered.current?.(window.innerHeight - current.getBoundingClientRect().bottom);
     };
     update();
     const observer = new ResizeObserver(update);
-    observer.observe(dock);
+    for (const target of targets) observer.observe(target);
     window.addEventListener("resize", update);
     return () => {
       observer.disconnect();

@@ -32,13 +32,29 @@ export interface ComposerBannerSlotProps {
   children?: React.ReactNode;
 }
 
+const ComposerBannerStackContext = React.createContext(false);
+
+const NESTED_SLOT_ERROR =
+  "ComposerBannerSlot must be a direct child of ComposerBannerStack (or inside a React.Fragment); nested slots cannot be priority-ordered or suppressed.";
+
 /**
  * Declarative slot for mounting either a `ComposerBanner` or a custom interactive card
  * (`LazyChatApprovalCard`, `ComposerFloatingRow`, `NeedsYouSlotBody`, etc.) into a
  * fixed priority group inside `ComposerBannerStack`.
+ *
+ * Must be placed as a direct child of `ComposerBannerStack` (or inside a `React.Fragment`).
+ * Nesting a slot inside a wrapper element, custom component, or another slot throws instead
+ * of silently demoting its priority group or `exclusivePrompt` rules.
  */
-export function ComposerBannerSlot({ children }: ComposerBannerSlotProps) {
-  return <>{children}</>;
+export function ComposerBannerSlot({ group, children }: ComposerBannerSlotProps) {
+  if (React.useContext(ComposerBannerStackContext)) {
+    throw new Error(NESTED_SLOT_ERROR);
+  }
+  return (
+    <ComposerBannerGroupContext.Provider value={group}>
+      {children}
+    </ComposerBannerGroupContext.Provider>
+  );
 }
 
 interface CollectedSlot {
@@ -55,6 +71,19 @@ function hasRenderableChild(node: React.ReactNode): boolean {
   return true;
 }
 
+function assertNoNestedSlot(node: React.ReactNode): void {
+  React.Children.forEach(node, (child) => {
+    if (!React.isValidElement(child)) return;
+    if (child.type === ComposerBannerSlot) {
+      throw new Error(NESTED_SLOT_ERROR);
+    }
+    const props = child.props as { children?: React.ReactNode } | null;
+    if (props?.children !== undefined) {
+      assertNoNestedSlot(props.children);
+    }
+  });
+}
+
 function collectSlots(children: React.ReactNode, out: CollectedSlot[], prefix = "slot"): void {
   React.Children.forEach(children, (child, index) => {
     if (child === null || child === undefined || typeof child === "boolean") return;
@@ -66,6 +95,7 @@ function collectSlots(children: React.ReactNode, out: CollectedSlot[], prefix = 
       }
       if (child.type === ComposerBannerSlot) {
         const slotProps = child.props as ComposerBannerSlotProps;
+        assertNoNestedSlot(slotProps.children);
         if (!hasRenderableChild(slotProps.children)) return;
         out.push({
           key: child.key !== null ? String(child.key) : `${prefix}-${index}`,
@@ -76,6 +106,7 @@ function collectSlots(children: React.ReactNode, out: CollectedSlot[], prefix = 
         });
         return;
       }
+      assertNoNestedSlot(child);
       // Bare elements default to the `status` group so callers can also pass plain banners.
       out.push({
         key: child.key !== null ? String(child.key) : `${prefix}-${index}`,
@@ -112,8 +143,9 @@ export interface ComposerBannerStackProps extends React.HTMLAttributes<HTMLDivEl
  * Priority-ordered stack of notices and interactive cards mounted above a composer.
  *
  * Does not set `position: relative`, preserving `ComposerFloatingRow` `bottom-full`
- * anchoring against `ScrollArea`'s footer container, and preserves `min-h-0` shrinking
- * for tall approval cards.
+ * anchoring against `ScrollArea`'s footer container, and uses `justify-end` so vertical
+ * overflow exits through the top (`environment` -> `status`) while keeping `attention`
+ * cards anchored above the composer.
  */
 export function ComposerBannerStack({
   layout = "attached",
@@ -141,28 +173,30 @@ export function ComposerBannerStack({
   if (visibleCount === 0) return null;
 
   return (
-    <ComposerBannerSurfaceContext.Provider value={layout}>
-      <div
-        data-composer-banner-stack=""
-        data-layout={layout}
-        data-exclusive-prompt={exclusivePrompt ? "true" : undefined}
-        className={cn(
-          "flex min-h-0 flex-col empty:hidden",
-          layout === "attached"
-            ? "composer-banner-stack-attached aiden-dock-inset chat-content-column"
-            : "gap-2",
-          className,
-        )}
-        {...props}
-      >
-        {COMPOSER_BANNER_GROUPS.map((group) =>
-          visibleByGroup[group].map((slot) => (
-            <ComposerBannerGroupContext.Provider key={`${group}:${slot.key}`} value={group}>
-              {slot.children}
-            </ComposerBannerGroupContext.Provider>
-          )),
-        )}
-      </div>
-    </ComposerBannerSurfaceContext.Provider>
+    <ComposerBannerStackContext.Provider value={true}>
+      <ComposerBannerSurfaceContext.Provider value={layout}>
+        <div
+          data-composer-banner-stack=""
+          data-layout={layout}
+          data-exclusive-prompt={exclusivePrompt ? "true" : undefined}
+          className={cn(
+            "flex min-h-0 flex-col justify-end empty:hidden",
+            layout === "attached"
+              ? "composer-banner-stack-attached aiden-dock-inset chat-content-column"
+              : "gap-2",
+            className,
+          )}
+          {...props}
+        >
+          {COMPOSER_BANNER_GROUPS.map((group) =>
+            visibleByGroup[group].map((slot) => (
+              <ComposerBannerGroupContext.Provider key={`${group}:${slot.key}`} value={group}>
+                {slot.children}
+              </ComposerBannerGroupContext.Provider>
+            )),
+          )}
+        </div>
+      </ComposerBannerSurfaceContext.Provider>
+    </ComposerBannerStackContext.Provider>
   );
 }

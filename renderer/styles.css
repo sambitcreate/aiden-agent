@@ -1688,7 +1688,8 @@ textarea {
 
 :root[data-reduce-motion="false"] .agent-event-presence[data-presence="visible"],
 :root[data-reduce-motion="false"] .activity-feed[data-animate="true"][data-presence="visible"],
-:root[data-reduce-motion="false"] .agent-event-in {
+:root[data-reduce-motion="false"] .agent-event-in,
+:root[data-reduce-motion="false"] [data-composer-banner] {
   animation: aiden-agent-event-in var(--motion-duration) var(--motion-easing) both;
 }
 
@@ -3000,23 +3001,12 @@ textarea {
 }
 
 /* ── Composer banner stack ─────────────────────────────────────────────── */
-@keyframes aiden-banner-enter {
-  from {
-    opacity: 0;
-    transform: translateY(4px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
-:root:not([data-reduce-motion="true"]) [data-composer-banner] {
-  animation: aiden-banner-enter var(--motion-duration) var(--motion-easing) both;
-}
-
 :root[data-reduce-motion="true"] [data-composer-banner] {
   animation: none;
+}
+
+[data-composer-banner-stack] > [data-composer-banner][data-banner-group="attention"] {
+  flex-shrink: 0;
 }
 
 [data-composer-banner-stack][data-layout="attached"]:has(> :not([data-composer-banner-overlay])) {
@@ -3025,7 +3015,7 @@ textarea {
 
 [data-composer-banner-stack][data-layout="attached"]
   > :not([data-composer-banner-overlay])
-  + :not([data-composer-banner-overlay]) {
+  ~ :not([data-composer-banner-overlay]) {
   margin-top: 0.5rem;
 }
 
@@ -3035,7 +3025,8 @@ textarea {
 
 [data-composer-banner-stack][data-layout="attached"]
   > [data-composer-banner][data-surface="attached"]:has(
-    + [data-composer-banner][data-surface="attached"]
+    + [data-composer-banner][data-surface="attached"],
+    + [data-composer-banner-overlay] + [data-composer-banner][data-surface="attached"]
   ) {
   border-bottom-left-radius: 0;
   border-bottom-right-radius: 0;
@@ -3043,6 +3034,10 @@ textarea {
 
 [data-composer-banner-stack][data-layout="attached"]
   > [data-composer-banner][data-surface="attached"]
+  + [data-composer-banner][data-surface="attached"],
+[data-composer-banner-stack][data-layout="attached"]
+  > [data-composer-banner][data-surface="attached"]
+  + [data-composer-banner-overlay]
   + [data-composer-banner][data-surface="attached"] {
   margin-top: 0;
   border-top-left-radius: 0;

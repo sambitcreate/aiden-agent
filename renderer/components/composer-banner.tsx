@@ -1,8 +1,9 @@
 import * as React from "react";
 import { Info, X } from "lucide-react";
+import { isRestoringFocus, returnFocus } from "../lib/focus-return";
 import { cn } from "../lib/ui-utils";
 import { Button } from "./ui-core";
-import { Popover, PopoverContent, PopoverTrigger } from "./ui-overlays";
+import { Popover, PopoverAnchor, PopoverContent } from "./ui-overlays";
 
 export type ComposerBannerSurface = "attached" | "detached";
 export type ComposerBannerTone = "neutral" | "info" | "warning" | "error" | "success";
@@ -132,6 +133,8 @@ export interface ComposerBannerNoticeTextProps extends React.HTMLAttributes<HTML
   singleLine?: boolean;
 }
 
+const OVERFLOW_CLOSE_DELAY_MS = 150;
+
 /**
  * Notice text that truncates cleanly on narrow viewports and automatically
  * exposes a hover/focus details popover whenever single-line text overflows.
@@ -145,10 +148,44 @@ export function ComposerBannerNoticeText({
   ...props
 }: ComposerBannerNoticeTextProps) {
   const textRef = React.useRef<HTMLSpanElement>(null);
+  const triggerRef = React.useRef<HTMLButtonElement | null>(null);
+  const contentRef = React.useRef<HTMLDivElement | null>(null);
+  const contentHadFocusRef = React.useRef(false);
+  const closeTimerRef = React.useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const contentId = React.useId();
   const [overflowing, setOverflowing] = React.useState(false);
   const [hoverOpen, setHoverOpen] = React.useState(false);
   const [focusOpen, setFocusOpen] = React.useState(false);
   const [clickOpen, setClickOpen] = React.useState(false);
+
+  const clearCloseTimer = React.useCallback(() => {
+    clearTimeout(closeTimerRef.current);
+    closeTimerRef.current = undefined;
+  }, []);
+
+  React.useEffect(() => clearCloseTimer, [clearCloseTimer]);
+
+  const handleClose = React.useCallback(() => {
+    clearCloseTimer();
+    setHoverOpen(false);
+    setFocusOpen(false);
+    setClickOpen(false);
+    const content = contentRef.current;
+    const hadFocus =
+      contentHadFocusRef.current || Boolean(content?.contains(document.activeElement));
+    contentHadFocusRef.current = false;
+    if (hadFocus) {
+      returnFocus([triggerRef.current], { region: null, closing: content });
+    }
+  }, [clearCloseTimer]);
+
+  const scheduleHoverClose = React.useCallback(() => {
+    clearCloseTimer();
+    closeTimerRef.current = setTimeout(() => {
+      closeTimerRef.current = undefined;
+      setHoverOpen(false);
+    }, OVERFLOW_CLOSE_DELAY_MS);
+  }, [clearCloseTimer]);
 
   const measure = React.useCallback(() => {
     const el = textRef.current;
@@ -192,38 +229,68 @@ export function ComposerBannerNoticeText({
         <Popover
           open={open}
           onOpenChange={(next) => {
-            if (!next) {
-              setHoverOpen(false);
-              setFocusOpen(false);
-              setClickOpen(false);
-            } else {
-              setClickOpen(true);
-            }
+            if (!next) handleClose();
           }}
         >
-          <PopoverTrigger asChild>
-            <button
-              type="button"
+          <PopoverAnchor asChild>
+            <Button
+              ref={triggerRef}
+              variant="transparent"
+              size="small"
+              iconOnly
               data-composer-banner-overflow-trigger=""
+              data-state={open ? "open" : "closed"}
               aria-label={detailsLabel}
-              onMouseEnter={() => setHoverOpen(true)}
-              onMouseLeave={() => setHoverOpen(false)}
-              onFocus={() => setFocusOpen(true)}
-              onBlur={() => setFocusOpen(false)}
-              onClick={() => setClickOpen((prev) => !prev)}
-              className="inline-flex size-5 shrink-0 items-center justify-center rounded-sm text-tertiary transition-colors hover:bg-control hover:text-primary"
+              aria-expanded={open}
+              aria-describedby={open ? contentId : undefined}
+              onMouseEnter={() => {
+                clearCloseTimer();
+                setHoverOpen(true);
+              }}
+              onMouseLeave={scheduleHoverClose}
+              onFocus={() => {
+                if (!isRestoringFocus()) setFocusOpen(true);
+              }}
+              onBlur={(event) => {
+                if (!contentRef.current?.contains(event.relatedTarget as Node | null)) {
+                  setFocusOpen(false);
+                }
+              }}
+              onClick={() => {
+                clearCloseTimer();
+                if (clickOpen) {
+                  handleClose();
+                } else {
+                  setClickOpen(true);
+                }
+              }}
+              className="shrink-0 text-tertiary hover:text-primary data-[state=open]:bg-list-selection data-[state=open]:text-primary"
             >
               <Info className="size-3.5" aria-hidden="true" />
-            </button>
-          </PopoverTrigger>
+            </Button>
+          </PopoverAnchor>
           <PopoverContent
+            ref={contentRef}
+            id={contentId}
             align="end"
             side="top"
             data-composer-banner-overflow-details=""
             onOpenAutoFocus={(event) => event.preventDefault()}
             onCloseAutoFocus={(event) => event.preventDefault()}
-            onMouseEnter={() => setHoverOpen(true)}
-            onMouseLeave={() => setHoverOpen(false)}
+            onFocus={() => {
+              contentHadFocusRef.current = true;
+            }}
+            onBlur={(event) => {
+              if (event.relatedTarget) contentHadFocusRef.current = false;
+            }}
+            onInteractOutside={(event) => {
+              if (triggerRef.current?.contains(event.target as Node)) event.preventDefault();
+            }}
+            onMouseEnter={() => {
+              clearCloseTimer();
+              setHoverOpen(true);
+            }}
+            onMouseLeave={scheduleHoverClose}
             className="max-w-80 p-3 text-small text-primary [overflow-wrap:anywhere]"
           >
             {details ?? children}

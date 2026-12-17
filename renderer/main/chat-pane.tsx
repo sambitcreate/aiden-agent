@@ -5235,7 +5235,9 @@ export function ChatPane({ chatId }: { chatId: string }) {
               <ComposerBannerSlot key="approval" group="attention">
                 <EventPresence
                   present={Boolean(pending) || approvalStatus.status !== null}
-                  className="flex min-h-0 flex-col"
+                  className={
+                    pending ? "flex min-h-[min(11rem,35dvh)] flex-col" : "flex shrink-0 flex-col"
+                  }
                 >
                   {pending ? (
                     <React.Suspense fallback={null}>
