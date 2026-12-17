@@ -1,6 +1,12 @@
 import * as React from "react";
 import { Clock, RotateCcw } from "lucide-react";
-import { Button, Callout, Text } from "./ui";
+import {
+  ComposerBanner,
+  ComposerBannerActions,
+  ComposerBannerContent,
+  ComposerBannerIcon,
+} from "./composer-banner";
+import { Button, Text } from "./ui";
 
 /** Remaining time at which the countdown is announced once to assistive tech. */
 export const ASK_USER_QUESTION_ANNOUNCE_MS = 30_000;
@@ -37,7 +43,7 @@ export function AskUserQuestionCountdown({
   if (remaining === 0) return null;
   const announce = remaining <= ASK_USER_QUESTION_ANNOUNCE_MS;
   return (
-    <div className="aiden-dock-inset chat-content-column flex justify-end pb-1">
+    <div className="flex justify-end pb-1">
       <Text variant="small" color="tertiary" className="flex items-center gap-1.5 tabular-nums">
         <Clock className="size-3.5 shrink-0" aria-hidden="true" />
         <span aria-hidden="true">Aiden continues on its own in {formatRemaining(remaining)}</span>
@@ -74,47 +80,48 @@ export type AskUserQuestionExpiryNoticeProps =
 
 export function AskUserQuestionExpiryNotice(props: AskUserQuestionExpiryNoticeProps) {
   return (
-    <div className="aiden-dock-inset chat-content-column pb-2">
-      <Callout
-        role="status"
-        aria-label={
-          props.state === "expired"
-            ? "Question expired"
+    <ComposerBanner
+      tone="neutral"
+      role="status"
+      aria-label={
+        props.state === "expired"
+          ? "Question expired"
+          : props.state === "restarted"
+            ? "Question from before a restart"
+            : "Late answer"
+      }
+    >
+      <ComposerBannerIcon tone="neutral">
+        {props.state === "restarted" ? (
+          <RotateCcw className="size-3.5" aria-hidden="true" />
+        ) : (
+          <Clock className="size-3.5" aria-hidden="true" />
+        )}
+      </ComposerBannerIcon>
+      <ComposerBannerContent>
+        <p className="text-small text-secondary">
+          {props.state === "expired"
+            ? "This question expired, so Aiden continued with its best judgement. You can still answer, and Aiden will offer to send it as a follow-up message."
             : props.state === "restarted"
-              ? "Question from before a restart"
-              : "Late answer"
-        }
-      >
-        <p className="flex items-start gap-2 text-small text-secondary">
-          {props.state === "restarted" ? (
-            <RotateCcw className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
-          ) : (
-            <Clock className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
-          )}
-          <span>
-            {props.state === "expired"
-              ? "This question expired, so Aiden continued with its best judgement. You can still answer, and Aiden will offer to send it as a follow-up message."
-              : props.state === "restarted"
-                ? "Aiden closed while asking this. Your answers go as a new message, and Aiden picks up from there."
-                : `Your answer arrived after the question expired. Send it as a follow-up so Aiden can adjust${props.queued ? " once the current response finishes" : ""}.`}
-          </span>
+              ? "Aiden closed while asking this. Your answers go as a new message, and Aiden picks up from there."
+              : `Your answer arrived after the question expired. Send it as a follow-up so Aiden can adjust${props.queued ? " once the current response finishes" : ""}.`}
         </p>
-        {props.state === "late-answer" ? (
-          <div className="mt-1 flex justify-end gap-1.5">
-            <Button
-              variant="transparent"
-              size="small"
-              disabled={props.sending}
-              onClick={props.onDiscard}
-            >
-              Discard
-            </Button>
-            <Button variant="accent" size="small" disabled={props.sending} onClick={props.onSend}>
-              {props.sending ? "Sending…" : props.queued ? "Queue follow-up" : "Send as follow-up"}
-            </Button>
-          </div>
-        ) : null}
-      </Callout>
-    </div>
+      </ComposerBannerContent>
+      {props.state === "late-answer" ? (
+        <ComposerBannerActions>
+          <Button
+            variant="transparent"
+            size="small"
+            disabled={props.sending}
+            onClick={props.onDiscard}
+          >
+            Discard
+          </Button>
+          <Button variant="accent" size="small" disabled={props.sending} onClick={props.onSend}>
+            {props.sending ? "Sending…" : props.queued ? "Queue follow-up" : "Send as follow-up"}
+          </Button>
+        </ComposerBannerActions>
+      ) : null}
+    </ComposerBanner>
   );
 }
