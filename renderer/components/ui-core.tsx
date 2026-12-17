@@ -716,6 +716,9 @@ export function SettingsDisclosure({
   description,
   badge,
   trailing,
+  action,
+  open: controlledOpen,
+  onOpenChange,
   defaultOpen = false,
   variant = "card",
   followDefaultOpen = false,
@@ -730,6 +733,11 @@ export function SettingsDisclosure({
   badge?: React.ReactNode;
   /** Trailing metadata or badge shown before the chevron. */
   trailing?: React.ReactNode;
+  /** An optional interactive action placed before the chevron in the summary row. */
+  action?: React.ReactNode;
+  /** Controlled open state; pair with `onOpenChange`. */
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
   defaultOpen?: boolean;
   /** "card" is a standalone settings card; "inset" sits inside a card, dialog or sheet. */
   variant?: "card" | "inset";
@@ -737,16 +745,32 @@ export function SettingsDisclosure({
   followDefaultOpen?: boolean;
   className?: string;
 }>) {
-  const [open, setOpen] = React.useState(defaultOpen);
+  const detailsRef = React.useRef<HTMLDetailsElement>(null);
+  const [uncontrolledOpen, setUncontrolledOpen] = React.useState(defaultOpen);
   const [touched, setTouched] = React.useState(false);
-  if (!touched) {
-    if (defaultOpen && !open) setOpen(true);
-    else if (followDefaultOpen && !defaultOpen && open) setOpen(false);
+  if (controlledOpen === undefined && !touched) {
+    if (defaultOpen && !uncontrolledOpen) setUncontrolledOpen(true);
+    else if (followDefaultOpen && !defaultOpen && uncontrolledOpen) setUncontrolledOpen(false);
   }
+  const open = controlledOpen ?? uncontrolledOpen;
+  const toggle = () => {
+    const next = !open;
+    if (controlledOpen === undefined) {
+      setTouched(true);
+      setUncontrolledOpen(next);
+    }
+    onOpenChange?.(next);
+  };
   const inset = variant === "inset";
   return (
     <details
+      ref={detailsRef}
       open={open}
+      onToggle={(event) => {
+        if (event.currentTarget.open !== open) {
+          event.currentTarget.open = open;
+        }
+      }}
       className={cn(
         inset
           ? "group relative overflow-visible after:pointer-events-none after:absolute after:inset-x-4 after:bottom-0 after:h-px after:bg-separator last:after:hidden"
@@ -764,8 +788,11 @@ export function SettingsDisclosure({
         )}
         onClick={(event) => {
           event.preventDefault();
-          setTouched(true);
-          setOpen(!open);
+          if (event.target instanceof Element && event.target.closest("[data-disclosure-action]")) {
+            if (detailsRef.current) detailsRef.current.open = open;
+            return;
+          }
+          toggle();
         }}
       >
         <span className="min-w-0 flex-1">
@@ -785,6 +812,11 @@ export function SettingsDisclosure({
           ) : null}
         </span>
         {trailing ? <span className="inline-flex shrink-0 items-center">{trailing}</span> : null}
+        {action ? (
+          <span data-disclosure-action="" className="inline-flex shrink-0 items-center">
+            {action}
+          </span>
+        ) : null}
         <ChevronDown
           aria-hidden="true"
           className="size-4 shrink-0 text-tertiary transition-transform duration-(--motion-duration) ease-standard group-open:rotate-180 motion-reduce:transition-none"
