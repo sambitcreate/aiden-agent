@@ -1,7 +1,7 @@
 import "../../main/bots/test-dom";
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import {
   describeToolApprovalRule,
   rememberableApprovalScopes,
@@ -15,11 +15,14 @@ import type {
 } from "../../shared/approval-rules.js";
 import {
   AddApprovalRuleDialog,
+  ApprovalRulesSettings,
   ApprovalRulesSettingsView,
   approvalRuleRowKey,
   typedRuleOptions,
   type ApprovalRulesSettingsViewProps,
 } from "./approval-rules-settings.js";
+import { installBotTestIpc } from "../../main/bots/test-dom";
+import { mountWithBotRouter } from "../../main/bots/test-providers";
 import {
   AppCapabilitiesProvider,
   DISABLED_APP_CAPABILITIES,
@@ -187,9 +190,22 @@ test("the segmented control and Remove report the row they belong to", () => {
   );
 });
 
-test("in Never ask only Block rules apply: the page says so and the other rows read as dimmed", () => {
+test("in Never ask only Block rules apply: Blocked stays expanded while inert groups fold and dim their rows", () => {
   view({ mode: "never" });
   assert.ok(screen.getByText(/In Never ask, only Block rules apply/u));
+  assert.ok(within(group("Blocked")).getByText("bank.example"));
+  const allowTitle = screen.getByText("Always allow");
+  const askTitle = screen.getByText("Always ask");
+  const allow = allowTitle.closest("details") as HTMLDetailsElement;
+  const ask = askTitle.closest("details") as HTMLDetailsElement;
+  assert.equal(allow.open, false);
+  assert.equal(ask.open, false);
+  within(allow).getByText("2 rules · Not applied in Never ask");
+  within(ask).getByText("1 rule · Not applied in Never ask");
+  fireEvent.click(allowTitle);
+  fireEvent.click(askTitle);
+  assert.equal(allow.open, true);
+  assert.equal(ask.open, true);
   const dimmed = (title: string) =>
     screen.getByRole("group", { name: title }).className.includes("opacity-55");
   assert.equal(dimmed("Gmail"), true);
@@ -200,6 +216,21 @@ test("in Never ask only Block rules apply: the page says so and the other rows r
   );
   assert.equal(dimmed("bank.example"), false);
   assert.equal(dimmed("Run commands"), false);
+});
+
+test("in Never ask an empty Blocked group stays visible while populated inert groups fold", () => {
+  const calls = view({ rows: [ROWS[0]!], mode: "never" });
+  const blocked = group("Blocked");
+  within(blocked).getByText(/Add a rule to stop something in every mode/u);
+  fireEvent.click(within(blocked).getByRole("button", { name: "Add a rule to Blocked" }));
+  const allowTitle = screen.getByText("Always allow");
+  const allow = allowTitle.closest("details") as HTMLDetailsElement;
+  assert.equal(allow.open, false);
+  within(allow).getByText("1 rule · Not applied in Never ask");
+  fireEvent.click(allowTitle);
+  assert.equal(allow.open, true);
+  within(allow).getByText("Gmail");
+  assert.deepEqual(calls, ["add block"]);
 });
 
 test("a save in flight disables every row's controls and names the busy row", () => {
@@ -225,18 +256,47 @@ test("loading and a failed read offer no rule actions; Try again reads again", (
   assert.deepEqual(calls, ["retry"]);
 });
 
-test("the trust links open their pages, and the locked note is always there", () => {
+test("with zero standing rules, Rules and Also decides what runs start collapsed while the locked note stays visible", () => {
   const calls = view({ rows: [] });
-  fireEvent.click(screen.getByRole("button", { name: "Open Hooks" }));
-  fireEvent.click(screen.getByRole("button", { name: "Open Bot messaging" }));
-  fireEvent.click(screen.getByRole("button", { name: "Open Paired devices" }));
-  assert.deepEqual(calls, ["open hooks", "open bots", "open remoteAccess"]);
-  assert.ok(
-    screen.getByText(
-      /Passwords and two-factor codes always come to you, in every mode\. Purchases and money do too, except in Never ask/u,
-    ),
+  const rulesDetails = screen
+    .getByText("No standing rules yet · Add allow, ask, or block rules")
+    .closest("details") as HTMLDetailsElement;
+  assert.equal(rulesDetails.open, false);
+  // Clicking Add rule in the disclosure header opens the add dialog without expanding the fold.
+  fireEvent.click(within(rulesDetails).getByRole("button", { name: "Add rule" }));
+  assert.equal(rulesDetails.open, false);
+  assert.deepEqual(calls, ["add ask"]);
+
+  const trustDetails = screen
+    .getByText("Hooks, Approved folders, Paired devices, and Bot messaging")
+    .closest("details") as HTMLDetailsElement;
+  assert.equal(trustDetails.open, false);
+  fireEvent.click(within(trustDetails).getByText("Also decides what runs"));
+  assert.equal(trustDetails.open, true);
+  fireEvent.click(within(trustDetails).getByRole("button", { name: "Open Hooks" }));
+  fireEvent.click(within(trustDetails).getByRole("button", { name: "Open Bot messaging" }));
+  fireEvent.click(within(trustDetails).getByRole("button", { name: "Open Paired devices" }));
+  assert.deepEqual(calls, ["add ask", "open hooks", "open bots", "open remoteAccess"]);
+
+  const lockNote = screen.getByText(
+    /Passwords and two-factor codes always come to you, in every mode\. Purchases and money do too, except in Never ask/u,
   );
-  assert.ok(within(group("Always allow")).getByText(/Choose Always on a card/u));
+  assert.equal(lockNote.closest("details"), null, "the locked note stays outside disclosures");
+});
+
+test("when some rule groups are populated, populated groups stay expanded and empty groups fold behind a compact disclosure", () => {
+  const calls = view({ rows: [ROWS[0]!] });
+  assert.ok(within(group("Always allow")).getByText("Gmail"));
+  assert.equal(screen.queryByRole("heading", { name: "Always ask" }), null);
+  assert.equal(screen.queryByRole("heading", { name: "Blocked" }), null);
+  const otherDetails = screen
+    .getByText("Always ask, Blocked · No rules yet")
+    .closest("details") as HTMLDetailsElement;
+  assert.equal(otherDetails.open, false);
+  fireEvent.click(within(otherDetails).getByText("Other rule groups"));
+  assert.equal(otherDetails.open, true);
+  fireEvent.click(within(otherDetails).getByRole("button", { name: "Add a rule to Blocked" }));
+  assert.deepEqual(calls, ["add block"]);
 });
 
 test("the Bot messaging trust link is hidden where Bots are unavailable", () => {
@@ -395,4 +455,62 @@ test("Block on a Bot's site allowance asks first, because it blocks the whole si
   // Ask needs no warning: it narrows nothing.
   fireEvent.click(within(site).getByRole("radio", { name: "Ask" }));
   assert.deepEqual(calls, ["decide calendar.example block", "decide calendar.example ask"]);
+});
+
+test("adding the first rule from the header defaults to Ask and returns focus to the new group's Add rule trigger", async () => {
+  let rows: ApprovalRuleRow[] = [];
+  const added: ApprovalRuleAddInput[] = [];
+  installBotTestIpc({
+    "settings:get": () => ({ approvalMode: "ask" }),
+    "providers:list": () => [],
+    "chat:approvalRules:list": () => ({ rows }),
+    "chat:approvalRules:picker": () => [
+      {
+        target: { kind: "tool", tool: "browser_click" },
+        label: "Click on web pages",
+        group: "Aiden",
+      },
+    ],
+    "chat:approvalRules:add": (input) => {
+      const next = input as ApprovalRuleAddInput;
+      added.push(next);
+      rows = [
+        {
+          ref: { source: "rule", id: "r1" },
+          group: next.decision,
+          title: "Click on web pages",
+          kind: "Tool",
+          scope: { kind: "mac" },
+          decisions: ["allow", "ask", "block"],
+        },
+      ];
+      return {};
+    },
+  });
+  await mountWithBotRouter(
+    <TooltipProvider>
+      <ApprovalRulesSettings />
+    </TooltipProvider>,
+    { initialPath: "/settings" },
+  );
+  const trigger = await screen.findByRole("button", { name: "Add rule" });
+  act(() => trigger.focus());
+  fireEvent.click(trigger);
+  const option = await screen.findByText("Click on web pages");
+  fireEvent.click(option);
+  const decision = screen.getByRole("radiogroup", { name: "Decision" });
+  assert.equal(
+    within(decision)
+      .getAllByRole("radio")
+      .find((radio) => radio.getAttribute("aria-checked") === "true")?.textContent,
+    "Ask",
+  );
+  const dialog = screen.getByRole("dialog");
+  await act(async () => {
+    fireEvent.click(within(dialog).getByRole("button", { name: "Add rule" }));
+  });
+  await waitFor(() => assert.equal(screen.queryByRole("dialog"), null));
+  assert.equal(added[0]?.decision, "ask");
+  const groupTrigger = await screen.findByRole("button", { name: "Add a rule to Always ask" });
+  await waitFor(() => assert.equal(document.activeElement, groupTrigger));
 });
