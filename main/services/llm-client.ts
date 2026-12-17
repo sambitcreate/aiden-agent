@@ -448,7 +448,10 @@ import {
   createWorkflowWorktreeInspector,
   readGitHeadSha,
 } from "./subagents/workflow-resume-service.js";
-import { assistantSettingsPages, settingsPathLabel } from "../../renderer/lib/settings-section.js";
+import {
+  assistantSettingsPages,
+  settingsPathLabel,
+} from "../../renderer/shared/settings-section.js";
 import {
   SUBAGENT_TRANSCRIPT_TURN_END_WAIT_MS,
   SubagentSupervisor,
