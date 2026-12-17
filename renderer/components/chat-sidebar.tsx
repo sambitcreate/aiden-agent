@@ -2015,9 +2015,10 @@ function WorkspaceChatSidebar({
   };
 
   // Warm the newest transcript page before the click lands so opening a chat does not blank
-  // the pane on `chat.isLoading`. Cached entries resolve without a second read.
+  // the pane on `chat.isLoading`. Never overwrite an already-cached or active paged window.
   const prefetchChat = React.useCallback(
     (id: string) => {
+      if (qc.getQueryData(queryKeys.chat(id)) !== undefined) return;
       void qc.prefetchQuery({
         queryKey: queryKeys.chat(id),
         queryFn: () => chatsApi.getWindow(id, { edge: "newest" }),
@@ -2138,14 +2139,29 @@ function WorkspaceChatSidebar({
   const sendLocalChatRead = async (chat: ChatMeta): Promise<boolean> => {
     if (chat.lastAssistantMessageId) return chatsApi.markRead(chat.id, chat.lastAssistantMessageId);
     // Rows saved by an older build carry only the reply timestamp and sequence.
-    const session = await qc.fetchQuery({
-      queryKey: queryKeys.chat(chat.id),
-      queryFn: () => chatsApi.get(chat.id),
-      staleTime: 0,
-    });
-    const through = session
-      ? markReadThroughMessageId(session.messages, chat.lastAssistantAt, chat.lastAssistantSequence)
-      : null;
+    // Check the newest window first without polluting the renderer query cache
+    // with an unbounded full transcript.
+    const windowChat = await chatsApi.getWindow(chat.id, { edge: "newest" });
+    if (!windowChat) return false;
+    const windowStart = windowChat.windowStartIndex ?? 0;
+    let through: string | null = null;
+    if (chat.lastAssistantSequence !== undefined) {
+      if (chat.lastAssistantSequence >= windowStart) {
+        through = markReadThroughMessageId(
+          windowChat.messages,
+          chat.lastAssistantAt,
+          chat.lastAssistantSequence - windowStart,
+        );
+      }
+    } else {
+      through = markReadThroughMessageId(windowChat.messages, chat.lastAssistantAt, undefined);
+    }
+    if (!through && windowChat.windowHasOlder) {
+      const full = await chatsApi.get(chat.id);
+      through = full
+        ? markReadThroughMessageId(full.messages, chat.lastAssistantAt, chat.lastAssistantSequence)
+        : null;
+    }
     if (!through) return false;
     // The host writes no marker when the chat or that message is gone by now.
     return await chatsApi.markRead(chat.id, through);

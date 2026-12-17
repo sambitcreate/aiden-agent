@@ -157,9 +157,13 @@ page file's old words back and `⇧⌘Z` writes them again.
 
 `↑` in an empty message box opens message history above the composer, fills the box with your latest sent prompt, and shows its paired reply beneath the list. Press `↑` and `↓` to step through earlier prompts (moving `↓` past the latest entry restores the empty box), `↩` or click a row to keep that prompt in the box for editing or sending, `Esc` to close and restore the box, or `⌥↩` (`Alt+Enter` on Linux and Windows) on a settled turn to open **Edit in fork** just before that prompt. Moving the caret or typing detaches history so arrow keys edit normally. It does nothing when the box already holds text, attachments, mentions, or a skill, or while voice input is recording or waiting for its final transcript. `⌥↑` works
 from the conversation or an empty message box; `⌥↓` past the latest reply
-returns to the message box. Find in chat searches the conversation on screen,
-ignoring case, and keeps counting as replies stream in. A word split by
-formatting (half bold) is not found.
+returns to the message box. In a long local chat, `Home` and `End` with the
+conversation focused jump to the oldest and newest pages without mounting the
+entire history at once. Find in chat searches the full local conversation
+(including older turns not currently on screen, jumping directly to matches) and
+searches the loaded transcript on remote or unsent chats, ignoring case, and
+keeps counting as replies stream in. A word split by formatting (half bold) is
+not found.
 
 The approval keys are fixed rather than set in Settings. They act only on the
 open chat's approval (the first one in a Bot chat), and only from the message

@@ -446,6 +446,7 @@ import {
   LOCAL_CHAT_WINDOW_PAGE_SIZE,
   mergeNewerLocalWindow,
   mergeOlderLocalWindow,
+  mergeSettledLocalChatSnapshot,
   replaceLocalWindow,
 } from "../lib/chat-window";
 
@@ -1130,6 +1131,58 @@ export function ChatPane({ chatId }: { chatId: string }) {
   const composerRef = React.useRef<HTMLTextAreaElement | null>(null);
   useCommandHandler("composer.focus", () => composerRef.current?.focus());
   const windowLoadInFlightRef = React.useRef<string | null>(null);
+  // Shared monotonic epoch & request sequence across all window paging and jump
+  // operations so late/out-of-order IPC responses can never splice into a
+  // replaced window or overwrite a newer jump.
+  const windowEpochRef = React.useRef(0);
+  const windowRequestSeqRef = React.useRef(0);
+
+  React.useLayoutEffect(() => {
+    windowEpochRef.current += 1;
+    windowRequestSeqRef.current += 1;
+    windowLoadInFlightRef.current = null;
+  }, [chatId]);
+
+  const handleJumpToNewest = React.useCallback(async () => {
+    if (openedDraft) return;
+    const activeChatId = chatIdRef.current;
+    const epoch = ++windowEpochRef.current;
+    const seq = ++windowRequestSeqRef.current;
+    const token = `newest:${activeChatId}:${seq}`;
+    windowLoadInFlightRef.current = token;
+    try {
+      const page = await chatsApi.getWindow(activeChatId, {
+        edge: "newest",
+        limit: LOCAL_CHAT_WINDOW_PAGE_SIZE,
+      });
+      if (
+        !page ||
+        chatIdRef.current !== activeChatId ||
+        windowEpochRef.current !== epoch ||
+        windowRequestSeqRef.current !== seq
+      ) {
+        return;
+      }
+      qc.setQueryData<Chat | null>(
+        queryKeys.chat(activeChatId),
+        replaceLocalWindow({
+          chat: page,
+          hasOlder: Boolean(page.windowHasOlder),
+          hasNewer: Boolean(page.windowHasNewer),
+          totalMessageCount: page.totalMessageCount ?? page.messages.length,
+          windowStartIndex: page.windowStartIndex,
+          revision: page.windowRevision ?? `${page.updatedAt}:${page.messages.length}`,
+          cursorFound: page.windowCursorFound,
+        }),
+      );
+    } catch {
+      // Ignore transient read errors; the current window stays intact.
+    } finally {
+      if (windowLoadInFlightRef.current === token) {
+        windowLoadInFlightRef.current = null;
+      }
+    }
+  }, [openedDraft, qc]);
 
   const handleLoadOlder = React.useCallback(() => {
     if (openedDraft || windowLoadInFlightRef.current) return;
@@ -1137,11 +1190,21 @@ export function ChatPane({ chatId }: { chatId: string }) {
     const cached = qc.getQueryData<Chat | null>(queryKeys.chat(activeChatId));
     if (!cached || !cached.windowHasOlder || cached.messages.length === 0) return;
     const firstId = cached.messages[0]!.id;
-    windowLoadInFlightRef.current = `older:${activeChatId}:${firstId}`;
+    const expectedRevision = cached.windowRevision;
+    const epoch = windowEpochRef.current;
+    const seq = ++windowRequestSeqRef.current;
+    const token = `older:${activeChatId}:${firstId}:${seq}`;
+    windowLoadInFlightRef.current = token;
     void chatsApi
       .getWindow(activeChatId, { before: firstId, limit: LOCAL_CHAT_WINDOW_PAGE_SIZE })
       .then((page) => {
-        if (!page || chatIdRef.current !== activeChatId) return;
+        if (!page || chatIdRef.current !== activeChatId || windowEpochRef.current !== epoch) return;
+        if (page.windowCursorFound === false) {
+          // Cursor disappeared on disk (e.g. rewritten/compacted); resync to newest
+          // instead of silently disabling paging.
+          void handleJumpToNewest();
+          return;
+        }
         qc.setQueryData<Chat | null>(queryKeys.chat(activeChatId), (current) =>
           current
             ? mergeOlderLocalWindow(
@@ -1151,20 +1214,26 @@ export function ChatPane({ chatId }: { chatId: string }) {
                   hasOlder: Boolean(page.windowHasOlder),
                   hasNewer: Boolean(page.windowHasNewer),
                   totalMessageCount: page.totalMessageCount ?? page.messages.length,
+                  windowStartIndex: page.windowStartIndex,
                   revision: page.windowRevision ?? `${page.updatedAt}:${page.messages.length}`,
+                  cursorFound: page.windowCursorFound,
                 },
-                LOCAL_CHAT_MAX_WINDOW_MESSAGES,
+                {
+                  maxMessages: LOCAL_CHAT_MAX_WINDOW_MESSAGES,
+                  expectedBeforeId: firstId,
+                  expectedRevision,
+                },
               )
             : page,
         );
       })
       .catch(() => undefined)
       .finally(() => {
-        if (windowLoadInFlightRef.current === `older:${activeChatId}:${firstId}`) {
+        if (windowLoadInFlightRef.current === token) {
           windowLoadInFlightRef.current = null;
         }
       });
-  }, [openedDraft, qc]);
+  }, [handleJumpToNewest, openedDraft, qc]);
 
   const handleLoadNewer = React.useCallback(() => {
     if (openedDraft || windowLoadInFlightRef.current) return;
@@ -1172,11 +1241,19 @@ export function ChatPane({ chatId }: { chatId: string }) {
     const cached = qc.getQueryData<Chat | null>(queryKeys.chat(activeChatId));
     if (!cached || !cached.windowHasNewer || cached.messages.length === 0) return;
     const lastId = cached.messages[cached.messages.length - 1]!.id;
-    windowLoadInFlightRef.current = `newer:${activeChatId}:${lastId}`;
+    const expectedRevision = cached.windowRevision;
+    const epoch = windowEpochRef.current;
+    const seq = ++windowRequestSeqRef.current;
+    const token = `newer:${activeChatId}:${lastId}:${seq}`;
+    windowLoadInFlightRef.current = token;
     void chatsApi
       .getWindow(activeChatId, { after: lastId, limit: LOCAL_CHAT_WINDOW_PAGE_SIZE })
       .then((page) => {
-        if (!page || chatIdRef.current !== activeChatId) return;
+        if (!page || chatIdRef.current !== activeChatId || windowEpochRef.current !== epoch) return;
+        if (page.windowCursorFound === false) {
+          void handleJumpToNewest();
+          return;
+        }
         qc.setQueryData<Chat | null>(queryKeys.chat(activeChatId), (current) =>
           current
             ? mergeNewerLocalWindow(
@@ -1186,40 +1263,17 @@ export function ChatPane({ chatId }: { chatId: string }) {
                   hasOlder: Boolean(page.windowHasOlder),
                   hasNewer: Boolean(page.windowHasNewer),
                   totalMessageCount: page.totalMessageCount ?? page.messages.length,
+                  windowStartIndex: page.windowStartIndex,
                   revision: page.windowRevision ?? `${page.updatedAt}:${page.messages.length}`,
+                  cursorFound: page.windowCursorFound,
                 },
-                LOCAL_CHAT_MAX_WINDOW_MESSAGES,
+                {
+                  maxMessages: LOCAL_CHAT_MAX_WINDOW_MESSAGES,
+                  expectedAfterId: lastId,
+                  expectedRevision,
+                },
               )
             : page,
-        );
-      })
-      .catch(() => undefined)
-      .finally(() => {
-        if (windowLoadInFlightRef.current === `newer:${activeChatId}:${lastId}`) {
-          windowLoadInFlightRef.current = null;
-        }
-      });
-  }, [openedDraft, qc]);
-
-  const handleJumpToOldest = React.useCallback(() => {
-    if (openedDraft) return;
-    const activeChatId = chatIdRef.current;
-    const token = `oldest:${activeChatId}`;
-    if (windowLoadInFlightRef.current === token) return;
-    windowLoadInFlightRef.current = token;
-    void chatsApi
-      .getWindow(activeChatId, { edge: "oldest", limit: LOCAL_CHAT_WINDOW_PAGE_SIZE })
-      .then((page) => {
-        if (!page || chatIdRef.current !== activeChatId) return;
-        qc.setQueryData<Chat | null>(
-          queryKeys.chat(activeChatId),
-          replaceLocalWindow({
-            chat: page,
-            hasOlder: Boolean(page.windowHasOlder),
-            hasNewer: Boolean(page.windowHasNewer),
-            totalMessageCount: page.totalMessageCount ?? page.messages.length,
-            revision: page.windowRevision ?? `${page.updatedAt}:${page.messages.length}`,
-          }),
         );
       })
       .catch(() => undefined)
@@ -1228,18 +1282,26 @@ export function ChatPane({ chatId }: { chatId: string }) {
           windowLoadInFlightRef.current = null;
         }
       });
-  }, [openedDraft, qc]);
+  }, [handleJumpToNewest, openedDraft, qc]);
 
-  const handleJumpToNewest = React.useCallback(() => {
+  const handleJumpToOldest = React.useCallback(() => {
     if (openedDraft) return;
     const activeChatId = chatIdRef.current;
-    const token = `newest:${activeChatId}`;
-    if (windowLoadInFlightRef.current === token) return;
+    const epoch = ++windowEpochRef.current;
+    const seq = ++windowRequestSeqRef.current;
+    const token = `oldest:${activeChatId}:${seq}`;
     windowLoadInFlightRef.current = token;
     void chatsApi
-      .getWindow(activeChatId, { edge: "newest", limit: LOCAL_CHAT_WINDOW_PAGE_SIZE })
+      .getWindow(activeChatId, { edge: "oldest", limit: LOCAL_CHAT_WINDOW_PAGE_SIZE })
       .then((page) => {
-        if (!page || chatIdRef.current !== activeChatId) return;
+        if (
+          !page ||
+          chatIdRef.current !== activeChatId ||
+          windowEpochRef.current !== epoch ||
+          windowRequestSeqRef.current !== seq
+        ) {
+          return;
+        }
         qc.setQueryData<Chat | null>(
           queryKeys.chat(activeChatId),
           replaceLocalWindow({
@@ -1247,7 +1309,9 @@ export function ChatPane({ chatId }: { chatId: string }) {
             hasOlder: Boolean(page.windowHasOlder),
             hasNewer: Boolean(page.windowHasNewer),
             totalMessageCount: page.totalMessageCount ?? page.messages.length,
+            windowStartIndex: page.windowStartIndex,
             revision: page.windowRevision ?? `${page.updatedAt}:${page.messages.length}`,
+            cursorFound: page.windowCursorFound,
           }),
         );
       })
@@ -1265,21 +1329,40 @@ export function ChatPane({ chatId }: { chatId: string }) {
       const activeChatId = chatIdRef.current;
       const cached = qc.getQueryData<Chat | null>(queryKeys.chat(activeChatId));
       if (cached?.messages.some((message) => message.id === messageId)) return;
-      const page = await chatsApi.getWindow(activeChatId, {
-        around: messageId,
-        limit: LOCAL_CHAT_WINDOW_PAGE_SIZE,
-      });
-      if (!page || chatIdRef.current !== activeChatId) return;
-      qc.setQueryData<Chat | null>(
-        queryKeys.chat(activeChatId),
-        replaceLocalWindow({
-          chat: page,
-          hasOlder: Boolean(page.windowHasOlder),
-          hasNewer: Boolean(page.windowHasNewer),
-          totalMessageCount: page.totalMessageCount ?? page.messages.length,
-          revision: page.windowRevision ?? `${page.updatedAt}:${page.messages.length}`,
-        }),
-      );
+      const epoch = ++windowEpochRef.current;
+      const seq = ++windowRequestSeqRef.current;
+      const token = `around:${activeChatId}:${messageId}:${seq}`;
+      windowLoadInFlightRef.current = token;
+      try {
+        const page = await chatsApi.getWindow(activeChatId, {
+          around: messageId,
+          limit: LOCAL_CHAT_WINDOW_PAGE_SIZE,
+        });
+        if (
+          !page ||
+          chatIdRef.current !== activeChatId ||
+          windowEpochRef.current !== epoch ||
+          windowRequestSeqRef.current !== seq
+        ) {
+          return;
+        }
+        qc.setQueryData<Chat | null>(
+          queryKeys.chat(activeChatId),
+          replaceLocalWindow({
+            chat: page,
+            hasOlder: Boolean(page.windowHasOlder),
+            hasNewer: Boolean(page.windowHasNewer),
+            totalMessageCount: page.totalMessageCount ?? page.messages.length,
+            windowStartIndex: page.windowStartIndex,
+            revision: page.windowRevision ?? `${page.updatedAt}:${page.messages.length}`,
+            cursorFound: page.windowCursorFound,
+          }),
+        );
+      } finally {
+        if (windowLoadInFlightRef.current === token) {
+          windowLoadInFlightRef.current = null;
+        }
+      }
     },
     [openedDraft, qc],
   );
@@ -2430,10 +2513,16 @@ export function ChatPane({ chatId }: { chatId: string }) {
           });
           if (updatedChat) {
             await qc.cancelQueries({ queryKey: queryKeys.chat(chatId), exact: true });
-            qc.setQueryData(queryKeys.chat(chatId), updatedChat);
+            qc.setQueryData<Chat | null>(queryKeys.chat(chatId), (current) =>
+              mergeSettledLocalChatSnapshot(current, updatedChat, {
+                preserveHistoryWindow: true,
+              }),
+            );
             void qc.invalidateQueries({ queryKey: queryKeys.chats });
           }
-          await waitForStreamHandoff(Boolean(full.trim()));
+          const viewingHistory =
+            qc.getQueryData<Chat | null>(queryKeys.chat(chatId))?.windowHasNewer === true;
+          await waitForStreamHandoff(!viewingHistory && Boolean(full.trim()));
           if (generationIntentRef.current !== generationIntent) return;
           if (mountedRef.current) {
             streamingArtifactsRef.current = [];
@@ -2504,10 +2593,16 @@ export function ChatPane({ chatId }: { chatId: string }) {
             const partial = resolvedPartialContent.trim();
             if (updatedChat) {
               await qc.cancelQueries({ queryKey: queryKeys.chat(chatId), exact: true });
-              qc.setQueryData(queryKeys.chat(chatId), updatedChat);
+              qc.setQueryData<Chat | null>(queryKeys.chat(chatId), (current) =>
+                mergeSettledLocalChatSnapshot(current, updatedChat, {
+                  preserveHistoryWindow: true,
+                }),
+              );
               void qc.invalidateQueries({ queryKey: queryKeys.chats });
             }
-            if (partial) {
+            const viewingHistory =
+              qc.getQueryData<Chat | null>(queryKeys.chat(chatId))?.windowHasNewer === true;
+            if (partial && !viewingHistory) {
               liveTurnStore.update({
                 streamingText: resolvedPartialContent,
                 streamComplete: true,
@@ -2938,6 +3033,7 @@ export function ChatPane({ chatId }: { chatId: string }) {
           }
           throw appendError;
         }
+        windowEpochRef.current += 1;
         await installAppendedChatSnapshot(qc, chatId, updated);
         if (firstDraft) {
           // Only suppress the immediate mount `chats:get` when this pane is
@@ -5188,6 +5284,7 @@ export function ChatPane({ chatId }: { chatId: string }) {
         autoScrollResetKey={chatId}
         autoScrollDeps={[
           messages.length,
+          messages[messages.length - 1]?.id,
           hasDisplayedStreamingText,
           worktreeSend?.view.status,
           worktreeSend?.view.progress.phase,
@@ -5195,6 +5292,9 @@ export function ChatPane({ chatId }: { chatId: string }) {
           questionnaire?.promptId,
         ]}
         showScrollToBottomButton
+        onJumpToBottom={
+          !openedDraft && chat.data?.windowHasNewer === true ? handleJumpToNewest : undefined
+        }
         streaming={hasDisplayedStreamingText}
         {...composerFloatingRowOffsets(floatingChromeVisible, floatingRowHeight)}
         footer={

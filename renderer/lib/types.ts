@@ -282,6 +282,8 @@ export interface ChatWindowReadResponse extends ChatReadResponse {
   totalMessageCount: number;
   windowStartIndex: number;
   revision: string;
+  /** False when a requested `before`/`after`/`around` cursor ID was not found in the chat. */
+  cursorFound?: boolean;
 }
 
 export type ChatMetadataUpdated = ChatMetadataUpdatedPatch;

@@ -157,7 +157,37 @@ const QUARANTINED_PAYLOAD =
   /^\.([A-Za-z0-9._:-]+)\.json\.[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.corrupt$/u;
 const CHAT_READ_CACHE_LIMIT = 32;
 export const CHAT_READ_CACHE_MAX_BYTES = 32 * 1024 * 1024;
+const OVERSIZED_CHAT_CACHE_MULTIPLIER = 4;
+const OVERSIZED_CHAT_CACHE_TTL_MS = 30_000;
 const INDEX_SCAN_CONCURRENCY = 12;
+
+/** Bounded, allocation-free recursive byte estimator for opaque JSON fields (such as `pi`). */
+function estimateUnknownValueBytes(value: unknown, depth = 0, seen?: Set<object>): number {
+  if (value === null || value === undefined) return 0;
+  const kind = typeof value;
+  if (kind === "string") return (value as string).length * 2;
+  if (kind === "number" || kind === "boolean" || kind === "bigint") return 8;
+  if (kind !== "object") return 0;
+  if (depth >= 12) return 256;
+  const obj = value as object;
+  if (ArrayBuffer.isView(obj)) return obj.byteLength;
+  if (obj instanceof ArrayBuffer) return obj.byteLength;
+  const visited = seen ?? new Set<object>();
+  if (visited.has(obj)) return 0;
+  visited.add(obj);
+  if (Array.isArray(obj)) {
+    let bytes = 32;
+    for (let i = 0; i < obj.length; i++) {
+      bytes += estimateUnknownValueBytes(obj[i], depth + 1, visited);
+    }
+    return bytes;
+  }
+  let bytes = 64;
+  for (const [key, entry] of Object.entries(obj as Record<string, unknown>)) {
+    bytes += key.length * 2 + estimateUnknownValueBytes(entry, depth + 1, visited);
+  }
+  return bytes;
+}
 
 /** Fast upper-bound byte estimate for a cached Chat in main-process memory. */
 export function estimateChatBytes(chat: Chat): number {
@@ -175,11 +205,16 @@ export function estimateChatBytes(chat: Chat): number {
       }
     }
     if (message.timeline) {
-      bytes += 256 + message.timeline.steps.length * 256;
+      bytes += estimateUnknownValueBytes(message.timeline);
     }
     if (message.pi !== undefined) {
-      bytes += 512;
+      bytes += estimateUnknownValueBytes(message.pi);
     }
+    if (message.uiVisuals) bytes += estimateUnknownValueBytes(message.uiVisuals);
+    if (message.htmlArtifacts) bytes += estimateUnknownValueBytes(message.htmlArtifacts);
+    if (message.grabbedElements) bytes += estimateUnknownValueBytes(message.grabbedElements);
+    if (message.appPanels) bytes += estimateUnknownValueBytes(message.appPanels);
+    if (message.notice) bytes += estimateUnknownValueBytes(message.notice);
   }
   return bytes;
 }
@@ -357,8 +392,13 @@ export function createChatStore(
     0,
     durability.chatReadCacheMaxBytes ?? CHAT_READ_CACHE_MAX_BYTES,
   );
-  const chatCache = new Map<string, { stamp: string; chat: Chat; bytes: number }>();
+  const chatCache = new Map<
+    string,
+    { stamp: string; chat: Chat; bytes: number; oversized?: boolean }
+  >();
   let chatCacheBytes = 0;
+  let oversizedCacheTimer: ReturnType<typeof setTimeout> | undefined;
+  let oversizedCacheChatId: string | null = null;
   let quarantinedIds: Set<string> | null = null;
   let knownChatsDirStamp: string | null = null;
 
@@ -388,17 +428,52 @@ export function createChatStore(
     knownChatsDirStamp = await statStamp(directory).catch(() => null);
   }
 
+  function clearOversizedCacheTimer(): void {
+    if (oversizedCacheTimer !== undefined) {
+      clearTimeout(oversizedCacheTimer);
+      oversizedCacheTimer = undefined;
+    }
+    oversizedCacheChatId = null;
+  }
+
+  function scheduleOversizedCacheEviction(id: string): void {
+    clearOversizedCacheTimer();
+    oversizedCacheChatId = id;
+    oversizedCacheTimer = setTimeout(() => {
+      oversizedCacheTimer = undefined;
+      if (oversizedCacheChatId === id) {
+        oversizedCacheChatId = null;
+        deleteChatCache(id);
+      }
+    }, OVERSIZED_CHAT_CACHE_TTL_MS);
+    oversizedCacheTimer.unref?.();
+  }
+
   function deleteChatCache(id: string): void {
     const existing = chatCache.get(id);
     if (!existing) return;
     chatCache.delete(id);
     chatCacheBytes = Math.max(0, chatCacheBytes - existing.bytes);
+    if (oversizedCacheChatId === id) clearOversizedCacheTimer();
   }
 
   function touchChatCache(id: string, stamp: string, chat: Chat): void {
     deleteChatCache(id);
+    if (chatReadCacheMaxBytes <= 0) return;
     const bytes = estimateChatBytes(chat);
-    if (bytes > chatReadCacheMaxBytes) return;
+    const oversizedLimit = chatReadCacheMaxBytes * OVERSIZED_CHAT_CACHE_MULTIPLIER;
+    if (bytes > oversizedLimit) return;
+    if (bytes > chatReadCacheMaxBytes) {
+      // Retain a single hot oversized chat (evicting all other entries) with a
+      // short idle TTL so paging/searching it avoids repeated full-file reads.
+      clearOversizedCacheTimer();
+      chatCache.clear();
+      chatCacheBytes = 0;
+      chatCache.set(id, { stamp, chat: structuredClone(chat), bytes, oversized: true });
+      chatCacheBytes = bytes;
+      scheduleOversizedCacheEviction(id);
+      return;
+    }
     chatCache.set(id, { stamp, chat: structuredClone(chat), bytes });
     chatCacheBytes += bytes;
     while (chatCache.size > CHAT_READ_CACHE_LIMIT || chatCacheBytes > chatReadCacheMaxBytes) {
@@ -1243,6 +1318,7 @@ export function createChatStore(
       if (cached && cached.stamp === stamp) {
         chatCache.delete(id);
         chatCache.set(id, cached);
+        if (cached.oversized) scheduleOversizedCacheEviction(id);
         return options?.cloneCached === false ? cached.chat : structuredClone(cached.chat);
       }
     }

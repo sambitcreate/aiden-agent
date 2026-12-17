@@ -2776,4 +2776,162 @@ test("readChatWindowForRenderer and searchChatForRenderer slice and search a 1,0
   });
   assert.equal(jumped.chat?.messages.length, 50);
   assert.ok(jumped.chat?.messages.some((m) => m.id === "msg-12"));
+  assert.equal(jumped.cursorFound, true);
+
+  // Unknown cursors must report cursorFound=false without falsely claiming end-of-history.
+  const unknownBefore = await readChatWindowForRenderer(deps, created.id, {
+    before: "nonexistent-msg",
+    limit: 50,
+  });
+  assert.equal(unknownBefore.cursorFound, false);
+  assert.equal(unknownBefore.hasOlder, true);
+  assert.equal(unknownBefore.chat?.messages.length, 0);
+
+  const unknownAfter = await readChatWindowForRenderer(deps, created.id, {
+    after: "nonexistent-msg",
+    limit: 50,
+  });
+  assert.equal(unknownAfter.cursorFound, false);
+  assert.equal(unknownAfter.hasNewer, true);
+  assert.equal(unknownAfter.chat?.messages.length, 0);
+
+  const unknownAround = await readChatWindowForRenderer(deps, created.id, {
+    around: "nonexistent-msg",
+    limit: 50,
+  });
+  assert.equal(unknownAround.cursorFound, false);
+  assert.equal(unknownAround.chat?.messages.length, 50);
+
+  // Actual boundary cursors report cursorFound=true and honest edge flags.
+  const atOldest = await readChatWindowForRenderer(deps, created.id, {
+    before: "msg-0",
+    limit: 50,
+  });
+  assert.equal(atOldest.cursorFound, true);
+  assert.equal(atOldest.hasOlder, false);
+
+  const atNewest = await readChatWindowForRenderer(deps, created.id, {
+    after: "msg-999",
+    limit: 50,
+  });
+  assert.equal(atNewest.cursorFound, true);
+  assert.equal(atNewest.hasNewer, false);
+});
+
+test("estimateChatBytes accounts for pi payloads and chatCache retains a single hot oversized chat until evicted", async (t) => {
+  const { estimateChatBytes } = await import("./chat-store-core.js");
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-cache-oversized-"));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const maxBytes = 40_000;
+  const store = createChatStore(async () => directory, undefined, {
+    chatReadCacheMaxBytes: maxBytes,
+  });
+
+  // Large `pi` payload must be counted accurately rather than as a flat 512 bytes.
+  const heavyChat = await store.create({ title: "Oversized pi chat" });
+  await store.appendMessage(heavyChat.id, {
+    id: "m-pi",
+    role: "assistant",
+    content: "Short reply",
+    createdAt: 1000,
+    pi: {
+      role: "assistant",
+      content: [{ type: "text", text: "z".repeat(30_000) }],
+      api: "anthropic-messages",
+      provider: "anthropic",
+      model: "claude-test",
+      usage: {
+        input: 8,
+        output: 4,
+        cacheRead: 0,
+        cacheWrite: 0,
+        totalTokens: 12,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+      },
+      stopReason: "stop",
+      timestamp: 1000,
+    },
+  });
+
+  const loadedHeavy = await store.getWithImageReferences(heavyChat.id);
+  assert.ok(loadedHeavy);
+  const estimated = estimateChatBytes(loadedHeavy);
+  assert.ok(
+    estimated > 60_000,
+    `estimateChatBytes should include 30k-char pi payload (got ${estimated})`,
+  );
+
+  // Single hot oversized chat (> maxBytes, <= 4x maxBytes) stays cached across read-only reads.
+  let ref1: unknown = null;
+  let ref2: unknown = null;
+  await store.readWithImageReferencesReadOnly(heavyChat.id, (chat) => {
+    ref1 = chat;
+  });
+  await store.readWithImageReferencesReadOnly(heavyChat.id, (chat) => {
+    ref2 = chat;
+  });
+  assert.ok(ref1 !== null);
+  assert.equal(ref1, ref2, "oversized hot chat is cached across repeated read-only slices");
+  assert.equal(store.getCacheStats().entries, 1);
+
+  // Loading another normal chat immediately evicts the oversized chat and restores <= maxBytes.
+  const smallChat = await store.create({ title: "Small chat" });
+  await store.appendMessage(smallChat.id, {
+    id: "m-small",
+    role: "user",
+    content: "hello",
+    createdAt: 2000,
+  });
+  assert.ok(await store.getWithImageReferences(smallChat.id));
+  const stats = store.getCacheStats();
+  assert.ok(
+    stats.bytes <= maxBytes,
+    `normal chat load should evict oversized entry (bytes=${stats.bytes}, maxBytes=${maxBytes})`,
+  );
+  assert.equal(stats.entries, 1);
+});
+
+test("searchChatMessages aligns with visible rendered text and enforces query/scan bounds", async () => {
+  const { MAX_CHAT_SEARCH_QUERY_CHARS, searchChatMessages } =
+    await import("./visible-chat-projection.js");
+  const chat = {
+    id: "search-vis",
+    title: "Search",
+    createdAt: 1,
+    updatedAt: 2,
+    messages: [
+      {
+        id: "m-1",
+        role: "assistant" as const,
+        content:
+          "Read [docs](https://example.com/secret-needle) and **visible needle** and `code needle`.",
+        reasoning: "Hidden collapsed reasoning mentions secret-needle and visible needle.",
+        createdAt: 1,
+      },
+      {
+        id: "m-2",
+        role: "user" as const,
+        content: "User text with https://example.com/secret-needle verbatim",
+        createdAt: 2,
+      },
+    ],
+  };
+
+  // Hidden reasoning and assistant Markdown link URLs are not counted.
+  const secretResult = searchChatMessages(chat, "secret-needle");
+  assert.equal(secretResult.totalMatches, 1);
+  assert.equal(secretResult.matches[0]?.messageId, "m-2");
+
+  // Visible assistant prose + inline code both match without counting collapsed reasoning.
+  const visibleResult = searchChatMessages(chat, "needle");
+  assert.equal(visibleResult.totalMatches, 3, "2 visible in assistant + 1 in user");
+
+  // Query exceeding MAX_CHAT_SEARCH_QUERY_CHARS returns empty without scanning.
+  const oversizedQuery = "a".repeat(MAX_CHAT_SEARCH_QUERY_CHARS + 1);
+  assert.equal(searchChatMessages(chat, oversizedQuery).totalMatches, 0);
+
+  // Small scan budget stops early and sets truncated=true.
+  const bounded = searchChatMessages(chat, "needle", 100, 10);
+  assert.equal(bounded.truncated, true);
+  assert.equal(bounded.totalMatches, 0);
 });

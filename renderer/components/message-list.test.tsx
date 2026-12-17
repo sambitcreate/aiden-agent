@@ -837,3 +837,394 @@ test("useChat invokes chats:getWindow and trims inactive chats across 10 long ch
     queryClient.clear();
   }
 });
+
+test("window reducers reject mismatched edge cursors, stale revisions, and unknown cursors, and preserve active paged windows on refresh", async () => {
+  const {
+    LOCAL_CHAT_MAX_WINDOW_MESSAGES,
+    LOCAL_CHAT_WINDOW_PAGE_SIZE,
+    mergeNewerLocalWindow,
+    mergeOlderLocalWindow,
+    mergeRefreshedLocalWindow,
+    mergeSettledLocalChatSnapshot,
+    replaceLocalWindow,
+  } = await import("../lib/chat-window");
+  const all1000 = longChat(1000);
+
+  // Active 150-message window connected to newest edge (850..999).
+  const active150 = {
+    id: "chat-guard",
+    title: "Guard",
+    createdAt: 1,
+    updatedAt: 1000,
+    messages: all1000.slice(850, 1000),
+    windowHasOlder: true,
+    windowHasNewer: false,
+    totalMessageCount: 1000,
+    windowStartIndex: 850,
+    windowRevision: "1000:1000",
+  };
+
+  // 1. Late `before` page after a Home jump replaced the window is rejected.
+  const jumpedOldest = replaceLocalWindow({
+    chat: { ...active150, messages: all1000.slice(0, 50) },
+    hasOlder: false,
+    hasNewer: true,
+    totalMessageCount: 1000,
+    windowStartIndex: 0,
+    revision: "1000:1000",
+  });
+  const afterStaleBefore = mergeOlderLocalWindow(
+    jumpedOldest,
+    {
+      chat: { ...active150, messages: all1000.slice(800, 850) },
+      hasOlder: true,
+      hasNewer: true,
+      totalMessageCount: 1000,
+      windowStartIndex: 800,
+      revision: "1000:1000",
+    },
+    { expectedBeforeId: "msg-850", expectedRevision: "1000:1000" },
+  );
+  assert.equal(
+    afterStaleBefore,
+    jumpedOldest,
+    "late before page must not splice into replaced window",
+  );
+
+  // 2. Stale revision page is rejected even if edge cursor matches.
+  const newerRevisionWindow = { ...active150, updatedAt: 2000, windowRevision: "2000:1002" };
+  const afterStaleRevision = mergeOlderLocalWindow(
+    newerRevisionWindow,
+    {
+      chat: { ...active150, messages: all1000.slice(800, 850) },
+      hasOlder: true,
+      hasNewer: true,
+      totalMessageCount: 1000,
+      windowStartIndex: 800,
+      revision: "1000:1000",
+    },
+    { expectedBeforeId: "msg-850", expectedRevision: "2000:1002" },
+  );
+  assert.equal(afterStaleRevision, newerRevisionWindow, "older revision page must be rejected");
+
+  // 3. Unknown cursor (cursorFound=false) never silently disables paging.
+  const afterUnknownCursor = mergeOlderLocalWindow(
+    active150,
+    {
+      chat: { ...active150, messages: [] },
+      hasOlder: false,
+      hasNewer: true,
+      totalMessageCount: 1000,
+      revision: "1000:1000",
+      cursorFound: false,
+    },
+    { expectedBeforeId: "msg-850", expectedRevision: "1000:1000" },
+  );
+  assert.equal(afterUnknownCursor, active150);
+  assert.equal(afterUnknownCursor.windowHasOlder, true);
+
+  // 4. Newer messages appearing on disk while paging older honestly sets windowHasNewer=true.
+  const window100 = {
+    ...active150,
+    messages: all1000.slice(900, 1000),
+    windowStartIndex: 900,
+  };
+  const afterDiskAppend = mergeOlderLocalWindow(
+    window100,
+    {
+      chat: { ...active150, updatedAt: 1005, messages: all1000.slice(850, 900) },
+      hasOlder: true,
+      hasNewer: true,
+      totalMessageCount: 1001,
+      windowStartIndex: 850,
+      revision: "1005:1001",
+    },
+    { expectedBeforeId: "msg-900", expectedRevision: "1000:1000" },
+  );
+  assert.equal(afterDiskAppend.messages.length, LOCAL_CHAT_MAX_WINDOW_MESSAGES);
+  assert.equal(afterDiskAppend.windowHasNewer, true);
+
+  // 5. Settlement refresh (newest 50) preserves an active 150-message paged window.
+  const newest50Incoming = {
+    ...active150,
+    updatedAt: 1010,
+    messages: [
+      ...all1000.slice(951, 1000),
+      { id: "msg-1000", role: "assistant" as const, content: "New settled reply", createdAt: 1010 },
+    ],
+    windowHasOlder: true,
+    windowHasNewer: false,
+    totalMessageCount: 1001,
+    windowStartIndex: 951,
+    windowRevision: "1010:1001",
+  };
+  const preservedActive = mergeRefreshedLocalWindow(active150, newest50Incoming, {
+    preserveActiveWindow: true,
+  })!;
+  assert.equal(preservedActive.messages.length, LOCAL_CHAT_MAX_WINDOW_MESSAGES);
+  assert.equal(preservedActive.messages[preservedActive.messages.length - 1]!.id, "msg-1000");
+  assert.equal(preservedActive.messages[0]!.id, "msg-851");
+
+  // 6. Settlement refresh while viewing history (windowHasNewer=true) preserves the history slice.
+  const preservedHistory = mergeRefreshedLocalWindow(jumpedOldest, newest50Incoming, {
+    preserveActiveWindow: true,
+  })!;
+  assert.equal(preservedHistory.messages.length, LOCAL_CHAT_WINDOW_PAGE_SIZE);
+  assert.equal(preservedHistory.messages[0]!.id, "msg-0");
+  assert.equal(preservedHistory.windowHasNewer, true);
+  assert.equal(preservedHistory.totalMessageCount, 1001);
+
+  // 7. Inactive chat refresh replaces with newest 50.
+  const refreshedInactive = mergeRefreshedLocalWindow(active150, newest50Incoming, {
+    preserveActiveWindow: false,
+  })!;
+  assert.equal(refreshedInactive.messages.length, LOCAL_CHAT_WINDOW_PAGE_SIZE);
+  assert.equal(refreshedInactive.messages[0]!.id, "msg-951");
+
+  // 8. Appending a sent prompt anchors the current 50-message top edge instead of jumping to 150.
+  const window50 = {
+    ...active150,
+    messages: all1000.slice(950, 1000),
+    windowStartIndex: 950,
+  };
+  const appendedFull = {
+    ...active150,
+    updatedAt: 1015,
+    messages: [
+      ...all1000,
+      { id: "msg-1000", role: "user" as const, content: "Just sent prompt", createdAt: 1015 },
+    ],
+  };
+  const afterSend = mergeSettledLocalChatSnapshot(window50, appendedFull, {
+    preserveHistoryWindow: false,
+  });
+  assert.equal(afterSend.messages.length, 51, "keeps 50 + 1 prompt instead of jumping to 150 cap");
+  assert.equal(afterSend.messages[0]!.id, "msg-950");
+  assert.equal(afterSend.messages[afterSend.messages.length - 1]!.id, "msg-1000");
+
+  // 9. mergeNewerLocalWindow rejects unknown cursor / mismatched trailing edge.
+  const rejectedNewer = mergeNewerLocalWindow(
+    jumpedOldest,
+    {
+      chat: { ...active150, messages: all1000.slice(50, 100) },
+      hasOlder: true,
+      hasNewer: true,
+      totalMessageCount: 1000,
+      revision: "1000:1000",
+    },
+    { expectedAfterId: "msg-wrong", expectedRevision: "1000:1000" },
+  );
+  assert.equal(rejectedNewer, jumpedOldest);
+});
+
+test("MessageList hides streaming reply when active prompt is evicted (hasNewer), anchors across bottom eviction, and moves viewport on End", async () => {
+  installBotTestIpc({
+    "settings:get": () => null,
+    "app:renderer-ready": () => null,
+    "shortcut:get": () => null,
+  });
+  const all200 = longChat(200);
+  const newestSlice = all200.slice(150, 200);
+  const olderEvictedSlice = all200.slice(100, 150);
+
+  let newestJumps = 0;
+  const view = render(
+    <ScrollArea focusRegion="chat">
+      <MessageList
+        chatId="chat-evict-stream"
+        messages={newestSlice}
+        hasOlder
+        hasNewer={false}
+        onJumpToNewest={() => {
+          newestJumps += 1;
+        }}
+        streamingText="Active streaming answer"
+        streamingReasoning={null}
+        timeline={null}
+        liveSubagents={[]}
+        subagentsEnabled={false}
+        onOpenSubagent={() => undefined}
+        agentActivity={{ phase: "thinking", label: "Thinking", mark: "compose" }}
+        error={null}
+      />
+    </ScrollArea>,
+  );
+
+  assert.ok(
+    screen.getByText("Active streaming answer"),
+    "streaming reply renders when newest edge is loaded",
+  );
+
+  // Page up past cap so newest messages (including the active prompt) are evicted -> hasNewer=true.
+  view.rerender(
+    <ScrollArea focusRegion="chat">
+      <MessageList
+        chatId="chat-evict-stream"
+        messages={olderEvictedSlice}
+        hasOlder
+        hasNewer
+        onJumpToNewest={() => {
+          newestJumps += 1;
+        }}
+        streamingText="Active streaming answer"
+        streamingReasoning={null}
+        timeline={null}
+        liveSubagents={[]}
+        subagentsEnabled={false}
+        onOpenSubagent={() => undefined}
+        agentActivity={{ phase: "thinking", label: "Thinking", mark: "compose" }}
+        error={null}
+      />
+    </ScrollArea>,
+  );
+
+  assert.equal(
+    screen.queryByText("Active streaming answer"),
+    null,
+    "streaming reply must not attach under an unrelated older turn when hasNewer=true",
+  );
+  assert.equal(
+    view.container.querySelector("[data-agent-activity-slot]"),
+    null,
+    "live activity slot hides while viewing evicted history",
+  );
+
+  // Pressing End triggers onJumpToNewest and scrolls viewport to bottom.
+  const scroller = view.container.querySelector<HTMLElement>("[data-scroll-top]")!;
+  let fakeScrollTop = 100;
+  let fakeScrollHeight = 2400;
+  Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 600 });
+  Object.defineProperty(scroller, "scrollHeight", {
+    configurable: true,
+    get: () => fakeScrollHeight,
+  });
+  Object.defineProperty(scroller, "scrollTop", {
+    configurable: true,
+    get: () => fakeScrollTop,
+    set: (value: number) => {
+      fakeScrollTop = value;
+    },
+  });
+
+  fireEvent.keyDown(scroller, { key: "End" });
+  assert.equal(newestJumps, 1);
+  assert.equal(fakeScrollTop, 2400, "End moves viewport to bottom immediately");
+
+  // When the replaced newest window arrives with taller content, pending End scroll pins to new bottom
+  // and the streaming reply reattaches cleanly to its original prompt.
+  fakeScrollHeight = 3200;
+  view.rerender(
+    <ScrollArea focusRegion="chat">
+      <MessageList
+        chatId="chat-evict-stream"
+        messages={newestSlice}
+        hasOlder
+        hasNewer={false}
+        onJumpToNewest={() => {
+          newestJumps += 1;
+        }}
+        streamingText="Active streaming answer"
+        streamingReasoning={null}
+        timeline={null}
+        liveSubagents={[]}
+        subagentsEnabled={false}
+        onOpenSubagent={() => undefined}
+        agentActivity={{ phase: "thinking", label: "Thinking", mark: "compose" }}
+        error={null}
+      />
+    </ScrollArea>,
+  );
+  assert.equal(fakeScrollTop, 3200, "End pins to the newly arrived newest window's scrollHeight");
+  assert.ok(screen.getByText("Active streaming answer"), "streaming reply reattaches on return");
+
+  // Verify PrependScrollAnchor preserves scrollTop via surviving element offset EVEN WHEN
+  // simultaneous bottom eviction keeps scrollHeight constant (delta === 0).
+  const initialWindow = all200.slice(120, 150);
+  const shiftedWindow = all200.slice(100, 130); // +20 prepended at top, -20 evicted from bottom!
+  view.rerender(
+    <ScrollArea focusRegion="chat">
+      <MessageList
+        chatId="chat-anchor-evict"
+        messages={initialWindow}
+        hasOlder
+        hasNewer
+        streamingText={null}
+        streamingReasoning={null}
+        timeline={null}
+        liveSubagents={[]}
+        subagentsEnabled={false}
+        onOpenSubagent={() => undefined}
+        agentActivity={null}
+        error={null}
+      />
+    </ScrollArea>,
+  );
+  fakeScrollTop = 100;
+  fakeScrollHeight = 2000; // Constant before and after!
+  const anchorEl = view.container.querySelector<HTMLElement>('[data-message-id="msg-120"]')!;
+  assert.ok(anchorEl, "msg-120 is mounted before prepend+evict");
+
+  // Simulate layout moving msg-120 downward by +800px when 20 older messages prepend,
+  // while 20 newer messages evict from the bottom so total scrollHeight stays 2000.
+  const origGetRect = HTMLElement.prototype.getBoundingClientRect;
+  HTMLElement.prototype.getBoundingClientRect = function () {
+    if (this === scroller) {
+      return {
+        top: 0,
+        bottom: 600,
+        height: 600,
+        left: 0,
+        right: 800,
+        width: 800,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      } as DOMRect;
+    }
+    if (this.dataset?.messageId === "msg-120") {
+      // Before commit (still 120..149) return 120; after commit (100..129) return 920.
+      const isAfter = Boolean(view.container.querySelector('[data-message-id="msg-100"]'));
+      const top = isAfter ? 920 : 120;
+      return {
+        top,
+        bottom: top + 40,
+        height: 40,
+        left: 0,
+        right: 800,
+        width: 800,
+        x: 0,
+        y: top,
+        toJSON: () => ({}),
+      } as DOMRect;
+    }
+    return origGetRect.call(this);
+  };
+  try {
+    view.rerender(
+      <ScrollArea focusRegion="chat">
+        <MessageList
+          chatId="chat-anchor-evict"
+          messages={shiftedWindow}
+          hasOlder
+          hasNewer
+          streamingText={null}
+          streamingReasoning={null}
+          timeline={null}
+          liveSubagents={[]}
+          subagentsEnabled={false}
+          onOpenSubagent={() => undefined}
+          agentActivity={null}
+          error={null}
+        />
+      </ScrollArea>,
+    );
+    assert.equal(
+      fakeScrollTop,
+      900,
+      "PrependScrollAnchor shifts scrollTop by +800px even when bottom eviction keeps scrollHeight constant",
+    );
+  } finally {
+    HTMLElement.prototype.getBoundingClientRect = origGetRect;
+    cleanup();
+  }
+});

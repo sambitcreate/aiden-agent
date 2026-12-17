@@ -381,7 +381,8 @@ export function parseChatWindowReadResponse(
     !Number.isSafeInteger(candidate.windowStartIndex) ||
     candidate.windowStartIndex < 0 ||
     typeof candidate.revision !== "string" ||
-    candidate.revision.length === 0
+    candidate.revision.length === 0 ||
+    (candidate.cursorFound !== undefined && typeof candidate.cursorFound !== "boolean")
   ) {
     return null;
   }
@@ -392,6 +393,7 @@ export function parseChatWindowReadResponse(
     totalMessageCount: candidate.totalMessageCount,
     windowStartIndex: candidate.windowStartIndex,
     revision: candidate.revision,
+    cursorFound: candidate.cursorFound ?? true,
   };
 }
 

@@ -19,6 +19,8 @@ import { returnFocus } from "../lib/focus-return";
 import type { ChatSearchMatch, ChatSearchResponse } from "../lib/types";
 
 const REFRESH_DELAY_MS = 120;
+const LOCAL_SEARCH_DEBOUNCE_MS = 120;
+const MAX_LOCAL_SEARCH_QUERY_CHARS = 512;
 export const CHAT_TRANSCRIPT_FLUSH_EVENT = "aiden:transcript-flush";
 
 export interface ChatFindLocalSearch {
@@ -77,6 +79,46 @@ function findMessageElement(transcript: HTMLElement, messageId: string): HTMLEle
   return null;
 }
 
+/**
+ * Reconciles main-process match entries for messages currently mounted in the
+ * DOM against actual DOM `Range` matches so the displayed match count always
+ * matches what can be highlighted and stepped through.
+ */
+function reconcileRemoteMatchesWithDom(
+  transcript: HTMLElement,
+  rawMatches: readonly ChatSearchMatch[],
+  activeQuery: string,
+): ChatSearchMatch[] {
+  if (rawMatches.length === 0 || !activeQuery.trim()) return [];
+  const domCountByMessageId = new Map<string, number>();
+  const reconciled: ChatSearchMatch[] = [];
+  const emittedMounted = new Set<string>();
+
+  for (let i = 0; i < rawMatches.length; i++) {
+    const entry = rawMatches[i]!;
+    if (emittedMounted.has(entry.messageId)) continue;
+    let domCount = domCountByMessageId.get(entry.messageId);
+    if (domCount === undefined) {
+      const el = findMessageElement(transcript, entry.messageId);
+      domCount = el ? findChatMatches(el, activeQuery).length : -1;
+      domCountByMessageId.set(entry.messageId, domCount);
+    }
+    if (domCount >= 0) {
+      emittedMounted.add(entry.messageId);
+      for (let matchIdx = 0; matchIdx < domCount; matchIdx++) {
+        reconciled.push({
+          messageId: entry.messageId,
+          messageIndex: entry.messageIndex,
+          matchIndexInMessage: matchIdx,
+        });
+      }
+    } else {
+      reconciled.push(entry);
+    }
+  }
+  return reconciled;
+}
+
 export function ChatFindBar({
   request,
   onClose,
@@ -93,9 +135,11 @@ export function ChatFindBar({
   const [query, setQuery] = React.useState("");
   const [matches, setMatches] = React.useState<Range[]>([]);
   const [remoteMatches, setRemoteMatches] = React.useState<ChatSearchMatch[]>([]);
+  const [remoteTruncated, setRemoteTruncated] = React.useState(false);
   const [current, setCurrent] = React.useState(0);
   const localSearchRef = React.useRef(localSearch);
   localSearchRef.current = localSearch;
+  const rawRemoteMatchesRef = React.useRef<ChatSearchMatch[]>([]);
   const pendingJumpRef = React.useRef<ChatSearchMatch | null>(null);
   const searchSeqRef = React.useRef(0);
   const hasLocalSearch = Boolean(localSearch);
@@ -189,42 +233,77 @@ export function ChatFindBar({
       const seq = ++searchSeqRef.current;
       if (!query.trim()) {
         pendingJumpRef.current = null;
+        rawRemoteMatchesRef.current = [];
         setRemoteMatches([]);
+        setRemoteTruncated(false);
         setMatches([]);
         setCurrent(0);
         clearChatMatches();
         return;
       }
+      const boundedQuery =
+        query.length > MAX_LOCAL_SEARCH_QUERY_CHARS
+          ? query.slice(0, MAX_LOCAL_SEARCH_QUERY_CHARS)
+          : query;
       let cancelled = false;
-      void Promise.resolve(localSearchRef.current?.search(query)).then((result) => {
-        if (cancelled || seq !== searchSeqRef.current || !result) return;
-        setRemoteMatches(result.matches);
-        setCurrent(0);
-        if (result.matches.length > 0) {
-          void navigateToRemoteMatch(result.matches[0], query);
-        } else {
-          pendingJumpRef.current = null;
-          setMatches([]);
-          clearChatMatches();
-        }
-      });
+      const debounceTimer = setTimeout(() => {
+        void Promise.resolve(localSearchRef.current?.search(boundedQuery))
+          .then((result) => {
+            if (cancelled || seq !== searchSeqRef.current || !result) return;
+            rawRemoteMatchesRef.current = result.matches;
+            const currentTranscript = transcriptOf(barRef.current);
+            const reconciled = currentTranscript
+              ? reconcileRemoteMatchesWithDom(currentTranscript, result.matches, boundedQuery)
+              : result.matches;
+            setRemoteMatches(reconciled);
+            setRemoteTruncated(Boolean(result.truncated));
+            setCurrent(0);
+            if (reconciled.length > 0) {
+              void navigateToRemoteMatch(reconciled[0], boundedQuery);
+            } else {
+              pendingJumpRef.current = null;
+              setMatches([]);
+              clearChatMatches();
+            }
+          })
+          .catch(() => {
+            if (cancelled || seq !== searchSeqRef.current) return;
+            pendingJumpRef.current = null;
+            rawRemoteMatchesRef.current = [];
+            setRemoteMatches([]);
+            setRemoteTruncated(false);
+            setMatches([]);
+            clearChatMatches();
+          });
+      }, LOCAL_SEARCH_DEBOUNCE_MS);
       let timer: ReturnType<typeof setTimeout> | undefined;
       const observer = new MutationObserver(() => {
         if (timer !== undefined) return;
         timer = setTimeout(() => {
           timer = undefined;
+          const currentTranscript = transcriptOf(barRef.current);
+          if (currentTranscript && rawRemoteMatchesRef.current.length > 0) {
+            const reconciled = reconcileRemoteMatchesWithDom(
+              currentTranscript,
+              rawRemoteMatchesRef.current,
+              boundedQuery,
+            );
+            setRemoteMatches(reconciled);
+            setCurrent((index) => Math.min(index, Math.max(reconciled.length - 1, 0)));
+          }
           const target = pendingJumpRef.current;
           if (target) {
-            const revealed = highlightLocalMatchInDom(target, query, true);
+            const revealed = highlightLocalMatchInDom(target, boundedQuery, true);
             if (revealed) pendingJumpRef.current = null;
           } else {
-            highlightLocalMatchInDom(null, query, false);
+            highlightLocalMatchInDom(null, boundedQuery, false);
           }
         }, REFRESH_DELAY_MS);
       });
       observer.observe(transcript, { childList: true, subtree: true, characterData: true });
       return () => {
         cancelled = true;
+        clearTimeout(debounceTimer);
         clearTimeout(timer);
         observer.disconnect();
       };
@@ -325,7 +404,9 @@ export function ChatFindBar({
         aria-live="polite"
         className="min-w-16 px-1 text-center text-small tabular-nums text-secondary"
       >
-        {query.trim() ? chatFindStatus(matchCount, current) : ""}
+        {query.trim()
+          ? chatFindStatus(matchCount, current, undefined, hasLocalSearch && remoteTruncated)
+          : ""}
       </span>
       <Button
         iconOnly

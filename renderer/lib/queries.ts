@@ -14,6 +14,8 @@ import {
   LOCAL_CHAT_INACTIVE_GC_TIME_MS,
   LOCAL_CHAT_MAX_WINDOW_MESSAGES,
   LOCAL_CHAT_WINDOW_PAGE_SIZE,
+  mergeRefreshedLocalWindow,
+  mergeSettledLocalChatSnapshot,
   trimChatToTailWindow,
 } from "./chat-window";
 import {
@@ -42,7 +44,7 @@ import type {
 
 export { pollWhileWindowActive, queryKeys };
 
-/** Keep a pre-append read from replacing the durable new user turn. */
+/** Keep a pre-append read from replacing the durable new user turn without jumping straight to the 150-message cap. */
 export async function installAppendedChatSnapshot(
   queryClient: QueryClient,
   chatId: string,
@@ -50,10 +52,39 @@ export async function installAppendedChatSnapshot(
 ): Promise<void> {
   const chatKey = queryKeys.chat(chatId);
   await queryClient.cancelQueries({ queryKey: chatKey, exact: true });
-  queryClient.setQueryData(
-    chatKey,
-    trimChatToTailWindow(updated, LOCAL_CHAT_MAX_WINDOW_MESSAGES) ?? updated,
+  queryClient.setQueryData<Chat | null>(chatKey, (current) =>
+    mergeSettledLocalChatSnapshot(current, updated, {
+      preserveHistoryWindow: false,
+      maxMessages: LOCAL_CHAT_MAX_WINDOW_MESSAGES,
+      pageSize: LOCAL_CHAT_WINDOW_PAGE_SIZE,
+    }),
   );
+}
+
+/**
+ * Refresh a local chat's newest window from main (e.g. on `chats:settled` or
+ * detached/observed run catch-up) while preserving any active paged window.
+ */
+export async function refreshLocalChatWindow(
+  queryClient: QueryClient,
+  chatId: string,
+): Promise<Chat | null> {
+  const chatKey = queryKeys.chat(chatId);
+  return queryClient.fetchQuery({
+    queryKey: chatKey,
+    queryFn: async () => {
+      const incoming = await chatsApi.getWindow(chatId, {
+        edge: "newest",
+        limit: LOCAL_CHAT_WINDOW_PAGE_SIZE,
+      });
+      const current = queryClient.getQueryData<Chat | null>(chatKey);
+      return mergeRefreshedLocalWindow(current, incoming, {
+        preserveActiveWindow: isLocalChatActive(chatId),
+        maxMessages: LOCAL_CHAT_MAX_WINDOW_MESSAGES,
+      });
+    },
+    staleTime: 0,
+  });
 }
 
 /**
@@ -550,6 +581,11 @@ export function useWorkspaceFileIndex(workspaceId: string | undefined, enabled: 
 const recentlyPromotedChats = new Map<string, number>();
 const promotedChatSubscribers = new Map<string, number>();
 const RECENTLY_PROMOTED_CHAT_TTL_MS = 5_000;
+
+/** True while at least one mounted `useChat(chatId)` observer is displaying this chat. */
+export function isLocalChatActive(chatId: string): boolean {
+  return (promotedChatSubscribers.get(chatId) ?? 0) > 0;
+}
 
 /**
  * Mark a draft chat whose first message just committed and seeded the query

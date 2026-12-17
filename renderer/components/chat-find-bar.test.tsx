@@ -302,3 +302,67 @@ test("ChatFindBar with localSearch queries main, jumps to unloaded older turns, 
     queryClient.clear();
   }
 });
+
+test("ChatFindBar debounces rapid keystrokes in localSearch and reconciles mounted DOM match counts", async () => {
+  installBotTestIpc({
+    "settings:get": () => null,
+    "app:renderer-ready": () => null,
+    "shortcut:get": () => null,
+  });
+  const queryClient = createTestQueryClient();
+  const searchQueries: string[] = [];
+
+  const localSearch = {
+    search: async (q: string) => {
+      searchQueries.push(q);
+      // Deliberately return 3 matches for mounted msg-1 even though DOM only renders 1 visible match.
+      return {
+        totalMatches: 3,
+        truncated: false,
+        matches: [
+          { messageId: "msg-1", messageIndex: 0, matchIndexInMessage: 0 },
+          { messageId: "msg-1", messageIndex: 0, matchIndexInMessage: 1 },
+          { messageId: "msg-1", messageIndex: 0, matchIndexInMessage: 2 },
+        ],
+      };
+    },
+    onJumpToMessage: async () => undefined,
+  };
+
+  try {
+    render(
+      <QueryClientProvider client={queryClient}>
+        <CommandSystemProvider>
+          <ScrollArea
+            overlay={
+              <ChatFindBar request={1} onClose={() => undefined} localSearch={localSearch} />
+            }
+          >
+            <div data-message-id="msg-1">
+              <p>Only one needle is visible in the DOM.</p>
+            </div>
+          </ScrollArea>
+        </CommandSystemProvider>
+      </QueryClientProvider>,
+    );
+
+    const searchbox = await screen.findByRole("searchbox", { name: "Find in chat" });
+    fireEvent.change(searchbox, { target: { value: "n" } });
+    fireEvent.change(searchbox, { target: { value: "ne" } });
+    fireEvent.change(searchbox, { target: { value: "nee" } });
+    fireEvent.change(searchbox, { target: { value: "need" } });
+    fireEvent.change(searchbox, { target: { value: "needle" } });
+
+    await waitFor(() => {
+      assert.equal(screen.getByRole("status").textContent, "1 of 1");
+    });
+    assert.deepEqual(
+      searchQueries,
+      ["needle"],
+      "rapid typing debounces to a single main-process search IPC",
+    );
+  } finally {
+    cleanup();
+    queryClient.clear();
+  }
+});

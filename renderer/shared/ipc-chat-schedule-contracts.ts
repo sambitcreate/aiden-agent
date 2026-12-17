@@ -219,8 +219,12 @@ export interface Chat extends ChatCore<ChatMessage> {
   windowHasNewer?: boolean;
   /** Total persisted message count for this chat when hydrated via a windowed read. */
   totalMessageCount?: number;
+  /** Zero-based index of `messages[0]` in the full persisted transcript when windowed. */
+  windowStartIndex?: number;
   /** Main-process revision token for the chat window read. */
   windowRevision?: string;
+  /** False when a cursor-based `chats:getWindow` request referenced an unknown message ID. */
+  windowCursorFound?: boolean;
 }
 
 /** Cursor request for `chats:getWindow`. */

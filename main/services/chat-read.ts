@@ -121,6 +121,7 @@ export async function readChatWindowForRenderer(
     totalMessageCount: windowed.totalMessageCount,
     windowStartIndex: windowed.windowStartIndex,
     revision: windowed.revision,
+    cursorFound: windowed.cursorFound,
     imageArtifactRecoveryPending,
     imageArtifactRecoveryUnavailable,
     reconciliation: reconciliationRequired

@@ -697,7 +697,7 @@ async function invokeChatMutation<T>(channel: string, ...args: unknown[]): Promi
   }
 }
 
-export function unwrapChatWindowReadResponse(raw: unknown, id: string) {
+export function unwrapChatWindowReadResponse(raw: unknown, id: string): Chat | null {
   const response = parseChatWindowReadResponse(raw, id);
   if (!response) throw new Error("The chat window response was invalid.");
   if (response.reconciliation) {
@@ -711,7 +711,9 @@ export function unwrapChatWindowReadResponse(raw: unknown, id: string) {
         windowHasOlder: response.hasOlder,
         windowHasNewer: response.hasNewer,
         totalMessageCount: response.totalMessageCount,
+        windowStartIndex: response.windowStartIndex,
         windowRevision: response.revision,
+        windowCursorFound: response.cursorFound ?? true,
       }
     : null;
 }

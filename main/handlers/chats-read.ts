@@ -12,7 +12,32 @@ import {
 } from "../services/chat-read-main.js";
 import { chatReadMarkers } from "../services/chat-read-markers-main.js";
 import { chatTriage } from "../services/chat-triage-main.js";
+import { MAX_CHAT_SEARCH_QUERY_CHARS } from "../services/visible-chat-projection.js";
 import { asString } from "../shared/guards.js";
+
+const CHAT_SEARCH_RATE_WINDOW_MS = 1_000;
+const CHAT_SEARCH_RATE_LIMIT_PER_WINDOW = 30;
+const searchTimestampsBySender = new Map<number, number[]>();
+
+function assertChatSearchRateLimit(senderId: number): void {
+  const now = Date.now();
+  const cutoff = now - CHAT_SEARCH_RATE_WINDOW_MS;
+  const existing = searchTimestampsBySender.get(senderId);
+  const recent = existing ? existing.filter((ts) => ts > cutoff) : [];
+  if (recent.length >= CHAT_SEARCH_RATE_LIMIT_PER_WINDOW) {
+    searchTimestampsBySender.set(senderId, recent);
+    throw new Error("Too many search requests. Please pause briefly and try again.");
+  }
+  recent.push(now);
+  searchTimestampsBySender.set(senderId, recent);
+  if (searchTimestampsBySender.size > 64) {
+    for (const [id, timestamps] of searchTimestampsBySender) {
+      if (timestamps.length === 0 || timestamps[timestamps.length - 1]! <= cutoff) {
+        searchTimestampsBySender.delete(id);
+      }
+    }
+  }
+}
 
 const assertQuickChatConversationAccess = (event: Electron.IpcMainInvokeEvent, chatId: string) => {
   peekLoadedSubsystem("quickChatWindow")?.assertQuickChatConversationAccess(event, chatId);
@@ -90,6 +115,10 @@ export function registerChatReadHandlers(): void {
       if (typeof rawQuery !== "string") {
         throw new Error("Invalid 'query' value.");
       }
+      if (rawQuery.length > MAX_CHAT_SEARCH_QUERY_CHARS) {
+        throw new Error("Search query is too long.");
+      }
+      assertChatSearchRateLimit(event.sender?.id ?? 0);
       let limit: number | undefined;
       if (rawOptions !== undefined && rawOptions !== null) {
         if (typeof rawOptions !== "object" || Array.isArray(rawOptions)) {
