@@ -42,12 +42,11 @@ const pullfrogWorkflowUrl = new URL("../.github/workflows/pullfrog.yml", import.
 
 const CI_CHECKED_TSCONFIGS = [
   "tsconfig.json",
-  "tsconfig.main.json",
-  "tsconfig.renderer.json",
   "scripts/tsconfig.json",
   "tests/e2e/tsconfig.json",
   "packages/cli/tsconfig.json",
 ];
+const LOCAL_SPLIT_TSCONFIGS = ["tsconfig.main.json", "tsconfig.renderer.json"];
 const TRACKED_TYPESCRIPT_PATH = /\.(?:tsx?|[cm]ts)$/u;
 const STANDALONE_FIXTURE_AND_TEMPLATE_TS_PREFIXES = [
   // Bundled Vite + React design-app starter copied into user workspaces (uses its own JSX runtime and Vite env).
@@ -3219,19 +3218,28 @@ test("verify:static, type-check heap limits, and contributor docs stay in parity
     assert.equal(checkoutStep.with?.filter, "blob:none", `${label} must use blobless clone`);
   }
 
+  const prefixedCiGateMap = new Map([["packages/cli:type-check", "type-check:cli"]]);
   const extractNpmRunScripts = (job) =>
-    job.steps
-      .flatMap((step) =>
-        [...String(step.run ?? "").matchAll(/npm(?: --prefix ([^\s]+))? run ([\w:-]+)/gu)].map(
-          (match) => {
-            const [, prefix, scriptName] = match;
-            if (!prefix) return scriptName;
-            const prefixName = path.posix.basename(prefix.replaceAll("\\", "/"));
-            return `${scriptName}:${prefixName}`;
-          },
-        ),
-      )
-      .filter((name) => name !== "ci");
+    job.steps.flatMap((step) => {
+      const gates = [];
+      for (const rawLine of String(step.run ?? "").split(/\r?\n/u)) {
+        const line = rawLine.trim();
+        if (!line || line.startsWith("#")) continue;
+        for (const segment of line.split("&&")) {
+          const match = segment.trim().match(/^npm(?:\s+--prefix\s+([^\s]+))?\s+run\s+([\w:-]+)$/u);
+          if (!match) continue;
+          const [, prefix, scriptName] = match;
+          if (!prefix) {
+            gates.push(scriptName);
+            continue;
+          }
+          const normalizedPrefix = prefix.replaceAll("\\", "/").replace(/^\.\//u, "");
+          const key = `${normalizedPrefix}:${scriptName}`;
+          gates.push(prefixedCiGateMap.get(key) ?? key);
+        }
+      }
+      return gates;
+    });
 
   const ciStaticAndPolicyGates = [
     ...extractNpmRunScripts(workflow.jobs.policy),
@@ -3289,6 +3297,14 @@ test("verify:static, type-check heap limits, and contributor docs stay in parity
     CLI_HEAP_FLAG,
     "--max-old-space-size=4096",
     "type-check:cli must set 4096 MB heap limit",
+  );
+  const cliManifest = JSON.parse(
+    await readFile(new URL("../packages/cli/package.json", import.meta.url), "utf8"),
+  );
+  assert.equal(
+    cliManifest.scripts?.["type-check"],
+    "tsc --noEmit",
+    "packages/cli type-check script must run tsc --noEmit",
   );
 
   const releaseTypeCheckStep = releaseWorkflow.jobs["macos-build"].steps.find(
@@ -3387,6 +3403,42 @@ test("every git-tracked TypeScript file belongs to a CI-checked tsconfig.json pr
   const trackedPaths = gitLs.stdout.split("\0").filter(Boolean);
   assert.ok(trackedPaths.length > 0, "git ls-files returned no tracked files");
   assertAllTrackedTypeScriptFilesCovered(repoRoot, trackedPaths);
+});
+
+test("local split tsconfig.main.json and tsconfig.renderer.json parse cleanly and cover root tsconfig.json", () => {
+  const rootCovered = [...collectCoveredTypeScriptFiles(repoRoot, ["tsconfig.json"])].sort();
+  const splitCovered = [...collectCoveredTypeScriptFiles(repoRoot, LOCAL_SPLIT_TSCONFIGS)].sort();
+  assert.deepEqual(
+    splitCovered,
+    rootCovered,
+    "tsconfig.main.json + tsconfig.renderer.json must cover the exact same files as root tsconfig.json",
+  );
+
+  const seenBuildInfo = new Set();
+  for (const relativeConfig of ["tsconfig.json", ...LOCAL_SPLIT_TSCONFIGS]) {
+    const configPath = path.resolve(repoRoot, relativeConfig);
+    const readResult = ts.readConfigFile(configPath, ts.sys.readFile);
+    assert.equal(readResult.error, undefined, `Failed to read ${relativeConfig}`);
+    const parsed = ts.parseJsonConfigFileContent(
+      readResult.config,
+      ts.sys,
+      path.dirname(configPath),
+      undefined,
+      configPath,
+    );
+    assert.equal(parsed.options.incremental, true, `${relativeConfig} must enable incremental`);
+    assert.ok(
+      typeof parsed.options.tsBuildInfoFile === "string" &&
+        parsed.options.tsBuildInfoFile.includes("build/tsbuildinfo/"),
+      `${relativeConfig} must write tsBuildInfoFile under build/tsbuildinfo/`,
+    );
+    assert.equal(
+      seenBuildInfo.has(parsed.options.tsBuildInfoFile),
+      false,
+      `${relativeConfig} must use a distinct tsBuildInfoFile`,
+    );
+    seenBuildInfo.add(parsed.options.tsBuildInfoFile);
+  }
 });
 
 test("orphan TypeScript policy rejects uncovered tracked .ts and .mts paths", async () => {

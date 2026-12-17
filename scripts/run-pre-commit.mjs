@@ -414,7 +414,7 @@ function runStagedRustfmt(topLevel, present, env, stderr) {
         cargoCommand,
         ["fmt", "--manifest-path", manifestPath, "--", "--check"],
         {
-          cwd: rustfmtDir,
+          cwd: path.dirname(manifestPath),
           env: sanitizeSnapshotEnv(env),
           encoding: "utf8",
           maxBuffer: 64 * 1024 * 1024,
