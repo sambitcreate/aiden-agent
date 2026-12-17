@@ -1073,7 +1073,7 @@ function SettingsCases({ worst }: { worst: boolean }) {
   const [section, setSection] = React.useState<SettingsSection | undefined>(tabbedPage?.tabs[0]);
   return (
     <div
-      data-sink="SettingsPage SettingsPageTabs FieldSet Field FieldRowButton SettingsDisclosure"
+      data-sink="SettingsPage SettingsPageHeading SettingsPageTabs FieldSet Field FieldRowButton SettingsDisclosure"
       className={cn("settings-responsive min-w-0", worst && "max-w-[360px]")}
     >
       <SettingsPage

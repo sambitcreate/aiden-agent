@@ -7,7 +7,7 @@ import {
   type SettingsSection,
 } from "../../lib/settings-section";
 import { cn } from "../../lib/ui-utils";
-import { Button } from "../ui";
+import { Button, Text } from "../ui";
 import { Tabs, tabIds } from "../ui-primitives";
 
 /** The spot on the page to scroll into view, such as `links` on Appearance or `botBubbles` on Bots. A new `request` scrolls again. */
@@ -221,6 +221,7 @@ export function useSettingsSubpage(): SettingsSubpageContextValue {
 export function SettingsPage({
   title,
   description,
+  descriptionId,
   heading = true,
   headingRef,
   section,
@@ -228,6 +229,7 @@ export function SettingsPage({
 }: React.PropsWithChildren<{
   title: string;
   description: string;
+  descriptionId?: string;
   heading?: boolean;
   headingRef?: React.Ref<HTMLHeadingElement>;
   section?: SettingsSection;
@@ -249,16 +251,98 @@ export function SettingsPage({
     <SettingsSubpageContext.Provider value={subpage}>
       <div className="settings-page">
         {heading && !subpage.active ? (
-          <header className="settings-page-heading">
-            <h1 ref={mergedHeadingRef} tabIndex={-1} className="outline-none">
-              {title}
-            </h1>
-            <p>{description}</p>
-          </header>
+          <SettingsPageHeading
+            title={title}
+            description={description}
+            descriptionId={descriptionId}
+            headingRef={mergedHeadingRef}
+          />
         ) : null}
         {children}
       </div>
     </SettingsSubpageContext.Provider>
+  );
+}
+
+/** Shared heading layout for settings destinations, with an optional hint, leading slot, details, or trailing actions. */
+export function SettingsPageHeading({
+  as: Wrapper = "div",
+  title,
+  description,
+  descriptionId,
+  descriptionAs = "p",
+  descriptionClassName,
+  hint,
+  hintContainerAs: HintContainer = "span",
+  hintGap = "gap-1.5",
+  actions,
+  leading,
+  titleClassName,
+  headingId,
+  headingRef,
+  children,
+}: {
+  as?: "header" | "div";
+  title: string;
+  titleClassName?: string;
+  /** Gives the heading an id and lets the page move focus to it, e.g. after its subpage closes. */
+  headingId?: string;
+  /** Ref for moving focus to the heading programmatically, e.g. on subpages. */
+  headingRef?: React.Ref<HTMLHeadingElement>;
+  description: React.ReactNode;
+  descriptionId?: string;
+  descriptionAs?: "p" | "span";
+  descriptionClassName?: string;
+  hint?: React.ReactNode;
+  hintContainerAs?: "span" | "div";
+  hintGap?: "gap-1" | "gap-1.5";
+  actions?: React.ReactNode;
+  leading?: React.ReactNode;
+  children?: React.ReactNode;
+}) {
+  const focusableHeading = Boolean(headingId || headingRef);
+  const heading = (
+    <Text
+      as="h1"
+      variant="heading1"
+      ref={headingRef as React.Ref<HTMLElement> | undefined}
+      {...(headingId ? { id: headingId } : {})}
+      {...(focusableHeading ? { tabIndex: -1 } : {})}
+      className={cn("block", focusableHeading && "outline-none", titleClassName)}
+    >
+      {title}
+    </Text>
+  );
+  return (
+    <Wrapper
+      className={cn(
+        "settings-page-heading flex items-start justify-between gap-4",
+        leading && "items-center",
+      )}
+    >
+      {leading}
+      <div className="min-w-0 flex-1">
+        {hint ? (
+          <HintContainer className={`flex items-center ${hintGap}`}>
+            {heading}
+            {hint}
+          </HintContainer>
+        ) : (
+          heading
+        )}
+        <Text
+          id={descriptionId}
+          as={descriptionAs}
+          variant="small"
+          color="secondary"
+          className={cn("mt-0.5 block", descriptionClassName)}
+        >
+          {description}
+        </Text>
+        {children}
+      </div>
+      {actions}
+    </Wrapper>
   );
 }
 
