@@ -29,6 +29,7 @@ import {
   DropdownMenuTrigger,
   Field,
   FieldSet,
+  SettingsDisclosure,
   Text,
   toast,
 } from "../ui";
@@ -135,6 +136,26 @@ export interface ApprovalRulesSettingsViewProps {
   onRefresh?(): void;
   /** Keep the unreadable file's bytes beside it and start with no rules. */
   onSetAside?(): void;
+  /** Render the neutral Lock callout at the bottom (default true). */
+  showLockedNote?: boolean;
+  /** Keeps the Add rule triggers addressable so the dialog can return focus after the list re-renders. */
+  registerAddTrigger?: (
+    key: "header" | ApprovalRuleDecision,
+    node: HTMLButtonElement | null,
+  ) => void;
+}
+
+/** Always-visible note on what always comes to the person regardless of rules. */
+export function ApprovalLockedCallout() {
+  return (
+    <Callout role="note" className="mb-7 flex-row items-start gap-3 p-4">
+      <Lock className="mt-0.5 size-4 shrink-0 text-secondary" aria-hidden />
+      <Text as="p" variant="small" color="secondary" className="text-pretty">
+        Passwords and two-factor codes always come to you, in every mode. Purchases and money do
+        too, except in Never ask. No rule can change that.
+      </Text>
+    </Callout>
+  );
 }
 
 function RuleRow({
@@ -277,8 +298,52 @@ export function ApprovalRulesSettingsView(props: ApprovalRulesSettingsViewProps)
     );
   };
   const macRows = rows?.filter((item) => item.group === "mac") ?? [];
+  const ruleGroups =
+    rows !== null && !props.unreadable
+      ? GROUPS.map((groupDef) => ({
+          ...groupDef,
+          items: rows.filter((item) => item.group === groupDef.group),
+        }))
+      : [];
+  const populatedGroups = ruleGroups.filter((groupDef) => groupDef.items.length > 0);
+  const emptyGroups = ruleGroups.filter((groupDef) => groupDef.items.length === 0);
+  const blockGroup = ruleGroups.find((groupDef) => groupDef.group === "block");
+  const inertGroups = ruleGroups.filter((groupDef) => groupDef.group !== "block");
   const capabilities = useAppCapabilities();
   const computer = localComputerNoun(capabilities.platform);
+  const showLockedNote = props.showLockedNote ?? true;
+  const registerTrigger =
+    (key: "header" | ApprovalRuleDecision) => (node: HTMLButtonElement | null) => {
+      props.registerAddTrigger?.(key, node);
+    };
+  const addRuleButton = (
+    decision: ApprovalRuleDecision,
+    triggerKey: "header" | ApprovalRuleDecision,
+    ariaLabel: string,
+  ) => (
+    <Button
+      ref={registerTrigger(triggerKey)}
+      size="small"
+      variant="transparent"
+      disabled={busy}
+      onClick={() => props.onAdd(decision)}
+      aria-label={ariaLabel}
+    >
+      Add rule
+    </Button>
+  );
+  const emptyGroupField = ({ group, title, empty, decision }: (typeof GROUPS)[number]) => (
+    <Field
+      key={group}
+      label={title}
+      description={empty}
+      className={never && group !== "block" ? "opacity-55" : undefined}
+    >
+      <div className="flex justify-end">
+        {addRuleButton(decision, decision, `Add a rule to ${title}`)}
+      </div>
+    </Field>
+  );
   return (
     <>
       {rows === null ? (
@@ -335,36 +400,84 @@ export function ApprovalRulesSettingsView(props: ApprovalRulesSettingsViewProps)
                 </div>
               </Field>
             </FieldSet>
-          ) : null}
-          {GROUPS.filter(() => !props.unreadable).map(({ group, title, empty, decision }) => {
-            const items = rows.filter((item) => item.group === group);
-            return (
-              <FieldSet
-                key={group}
-                title={title}
-                action={
-                  <Button
-                    size="small"
-                    variant="transparent"
-                    disabled={busy}
-                    onClick={() => props.onAdd(decision)}
-                    aria-label={`Add a rule to ${title}`}
-                  >
-                    Add rule
-                  </Button>
-                }
-              >
-                {items.length > 0 ? (
-                  items.map(row)
-                ) : (
-                  <Field
-                    description={empty}
-                    className={never && group !== "block" ? "opacity-55" : undefined}
-                  />
-                )}
-              </FieldSet>
-            );
-          })}
+          ) : never ? (
+            <>
+              {blockGroup ? (
+                <FieldSet
+                  title={blockGroup.title}
+                  action={addRuleButton(
+                    blockGroup.decision,
+                    blockGroup.decision,
+                    `Add a rule to ${blockGroup.title}`,
+                  )}
+                >
+                  {blockGroup.items.length > 0 ? (
+                    blockGroup.items.map(row)
+                  ) : (
+                    <Field orientation="vertical">
+                      <Text as="p" variant="small" color="secondary" className="text-pretty">
+                        {blockGroup.empty}
+                      </Text>
+                    </Field>
+                  )}
+                </FieldSet>
+              ) : null}
+              {inertGroups.map((groupDef) => (
+                <SettingsDisclosure
+                  key={groupDef.group}
+                  title={groupDef.title}
+                  summary={
+                    groupDef.items.length > 0
+                      ? `${groupDef.items.length} ${groupDef.items.length === 1 ? "rule" : "rules"} · Not applied in Never ask`
+                      : "No rules yet · Not applied in Never ask"
+                  }
+                  action={addRuleButton(
+                    groupDef.decision,
+                    groupDef.decision,
+                    `Add a rule to ${groupDef.title}`,
+                  )}
+                >
+                  {groupDef.items.length > 0 ? (
+                    groupDef.items.map(row)
+                  ) : (
+                    <Field orientation="vertical" className="opacity-55">
+                      <Text as="p" variant="small" color="secondary" className="text-pretty">
+                        {groupDef.empty}
+                      </Text>
+                    </Field>
+                  )}
+                </SettingsDisclosure>
+              ))}
+            </>
+          ) : populatedGroups.length === 0 ? (
+            <SettingsDisclosure
+              title="Rules"
+              summary="No standing rules yet · Add allow, ask, or block rules"
+              action={addRuleButton("ask", "header", "Add rule")}
+            >
+              {emptyGroups.map(emptyGroupField)}
+            </SettingsDisclosure>
+          ) : (
+            <>
+              {populatedGroups.map(({ group, title, decision, items }) => (
+                <FieldSet
+                  key={group}
+                  title={title}
+                  action={addRuleButton(decision, decision, `Add a rule to ${title}`)}
+                >
+                  {items.map(row)}
+                </FieldSet>
+              ))}
+              {emptyGroups.length > 0 ? (
+                <SettingsDisclosure
+                  title="Other rule groups"
+                  summary={`${emptyGroups.map((item) => item.title).join(", ")} · No rules yet`}
+                >
+                  {emptyGroups.map(emptyGroupField)}
+                </SettingsDisclosure>
+              ) : null}
+            </>
+          )}
           {macRows.length > 0 ? (
             <FieldSet
               title={`Allowed on this ${computer}`}
@@ -388,30 +501,38 @@ export function ApprovalRulesSettingsView(props: ApprovalRulesSettingsViewProps)
           ) : null}
         </>
       )}
-      <FieldSet title="Also decides what runs">
-        {TRUST_LINKS.filter((link) => link.section !== "bots" || capabilities.bots).map((link) => (
-          <Field key={link.label} label={link.label} description={link.description}>
-            <div className="flex justify-end">
-              <Button
-                size="small"
-                variant="transparent"
-                onClick={() => props.onOpenSection(link.section)}
-                aria-label={`Open ${link.label}`}
-              >
-                Open
-                <ChevronRight className="size-4" aria-hidden />
-              </Button>
-            </div>
-          </Field>
-        ))}
-      </FieldSet>
-      <Callout role="note" className="mb-7 flex-row items-start gap-3 p-4">
-        <Lock className="mt-0.5 size-4 shrink-0 text-secondary" aria-hidden />
-        <Text as="p" variant="small" color="secondary" className="text-pretty">
-          Passwords and two-factor codes always come to you, in every mode. Purchases and money do
-          too, except in Never ask. No rule can change that.
-        </Text>
-      </Callout>
+      {(() => {
+        const trustLinks = TRUST_LINKS.filter(
+          (link) => link.section !== "bots" || capabilities.bots,
+        );
+        const trustSummary =
+          trustLinks.length > 1
+            ? `${trustLinks
+                .slice(0, -1)
+                .map((link) => link.label)
+                .join(", ")}, and ${trustLinks[trustLinks.length - 1]!.label}`
+            : (trustLinks[0]?.label ?? "");
+        return (
+          <SettingsDisclosure title="Also decides what runs" summary={trustSummary}>
+            {trustLinks.map((link) => (
+              <Field key={link.label} label={link.label} description={link.description}>
+                <div className="flex justify-end">
+                  <Button
+                    size="small"
+                    variant="transparent"
+                    onClick={() => props.onOpenSection(link.section)}
+                    aria-label={`Open ${link.label}`}
+                  >
+                    Open
+                    <ChevronRight className="size-4" aria-hidden />
+                  </Button>
+                </div>
+              </Field>
+            ))}
+          </SettingsDisclosure>
+        );
+      })()}
+      {showLockedNote ? <ApprovalLockedCallout /> : null}
       <AlertDialog
         open={widening !== null}
         onOpenChange={(open) => {
@@ -474,6 +595,7 @@ export function AddApprovalRuleDialog({
   initialDecision,
   options,
   onAdd,
+  returnFocus,
 }: {
   open: boolean;
   onOpenChange(open: boolean): void;
@@ -481,6 +603,7 @@ export function AddApprovalRuleDialog({
   /** `null` while loading. */
   options: ApprovalRulePickerOption[] | null;
   onAdd(input: ApprovalRuleAddInput): Promise<void>;
+  returnFocus?: () => HTMLElement | null | false;
 }) {
   const [query, setQuery] = React.useState("");
   const [chosen, setChosen] = React.useState<ApprovalRulePickerOption | null>(null);
@@ -527,6 +650,7 @@ export function AddApprovalRuleDialog({
       confirmLabel="Add rule"
       confirmDisabled={!chosen}
       busy={busy}
+      returnFocus={returnFocus}
       onConfirm={confirm}
     >
       <div className="flex flex-col gap-4">
@@ -599,7 +723,9 @@ export function AddApprovalRuleDialog({
 // ---------------------------------------------------------------------------
 // Container
 
-export function ApprovalRulesSettings() {
+export function ApprovalRulesSettings({
+  showLockedNote = true,
+}: { showLockedNote?: boolean } = {}) {
   const navigate = useNavigate();
   const settings = useSettings();
   const providers = useProviders();
@@ -610,6 +736,16 @@ export function ApprovalRulesSettings() {
   const [unreadable, setUnreadable] = React.useState(false);
   const [adding, setAdding] = React.useState<ApprovalRuleDecision | null>(null);
   const [options, setOptions] = React.useState<ApprovalRulePickerOption[] | null>(null);
+  const addTriggers = React.useRef(new Map<ApprovalRuleDecision, HTMLButtonElement>());
+  const lastAddDecision = React.useRef<ApprovalRuleDecision | null>(null);
+  const registerAddTrigger = React.useCallback(
+    (key: "header" | ApprovalRuleDecision, node: HTMLButtonElement | null) => {
+      if (key === "header") return;
+      if (node) addTriggers.current.set(key, node);
+      else addTriggers.current.delete(key);
+    },
+    [],
+  );
 
   const load = React.useCallback(async () => {
     try {
@@ -660,6 +796,7 @@ export function ApprovalRulesSettings() {
         mode={mode}
         pending={pending}
         unreadable={unreadable}
+        showLockedNote={showLockedNote}
         onRefresh={() =>
           void run(
             { ref: { source: "rule", id: "unreadable" } } as ApprovalRuleRow,
@@ -697,20 +834,29 @@ export function ApprovalRulesSettings() {
           setRows((current) => current?.filter((item) => item !== row) ?? null);
           void run(row, () => approvalRulesApi.remove(row.ref), "Couldn’t remove that rule.");
         }}
-        onAdd={(decision) => setAdding(decision)}
+        onAdd={(decision) => {
+          lastAddDecision.current = null;
+          setAdding(decision);
+        }}
         onOpenSection={(section) => void navigate({ ...settingsLocation(section), replace: true })}
         onRetry={() => void load()}
+        registerAddTrigger={registerAddTrigger}
       />
       <AddApprovalRuleDialog
         open={adding !== null}
         onOpenChange={(open) => {
           if (!open) setAdding(null);
         }}
-        initialDecision={adding ?? "allow"}
+        initialDecision={adding ?? "ask"}
         options={options}
+        returnFocus={() => {
+          const decision = lastAddDecision.current;
+          return decision ? (addTriggers.current.get(decision) ?? null) : null;
+        }}
         onAdd={async (input) => {
           try {
             await approvalRulesApi.add(input);
+            lastAddDecision.current = input.decision;
             await load();
           } catch (addError) {
             toast.error(
