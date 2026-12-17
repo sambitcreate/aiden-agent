@@ -51,6 +51,8 @@ export interface PeerTestHost {
   /** Each request line as received, query included, with its headers. */
   received: { line: string; headers: IncomingHttpHeaders }[];
   setAccepting(value: boolean): void;
+  /** Make the listeners refuse new connections (destroy them) while false. */
+  setAvailable(value: boolean): void;
   /** Open a setup-code window for one route and return its code. */
   openSetupCode(route: "lan" | "tailscale"): string;
   /** Drop every open connection, as a network change or sleep does. */
@@ -110,6 +112,7 @@ export async function startPeerTestHost(
   const instanceId = stored.instanceId;
   const displayName = () => options.displayName ?? "Studio Mac";
   let accepting = true;
+  let available = true;
   let lanEndpoint = "";
   let tailscaleEndpoint = "";
   const requests = new AidenRemotePairingRequestService({
@@ -163,6 +166,10 @@ export async function startPeerTestHost(
     return (request: Parameters<typeof route>[0], response: Parameters<typeof route>[1]) => {
       seen.push(`${request.method} ${request.url?.split("?")[0]}`);
       received.push({ line: `${request.method} ${request.url}`, headers: { ...request.headers } });
+      if (!available) {
+        response.destroy();
+        return;
+      }
       void route(request, response);
     };
   };
@@ -207,6 +214,10 @@ export async function startPeerTestHost(
     received,
     setAccepting: (value) => {
       accepting = value;
+    },
+    setAvailable: (value) => {
+      available = value;
+      if (!value) for (const server of [lan, tailscale]) server.closeAllConnections();
     },
     openSetupCode: (route) => {
       const endpoint = route === "lan" ? lanEndpoint : tailscaleEndpoint;
