@@ -289,7 +289,7 @@ export function ModelManagerView({ onBack }: { onBack: () => void }) {
       </div>
 
       <div className="flex flex-col gap-1">
-        <Text as="h1" variant="heading1">
+        <Text as="h2" variant="heading2">
           Transcription models
         </Text>
         <Text variant="small" color="tertiary">

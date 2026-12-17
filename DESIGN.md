@@ -308,7 +308,7 @@ Every UI text step scales from the user's `--ui-font-size` (`12–18px`, default
 - **`text-regular-strong` does NOT exist** in `@theme inline` — always use `text-strong font-medium`.
 - **Never use `text-strong` as a color utility:** It sets `font-size`, not color (use `text-primary`).
 - **Use `tabular-nums`** on all changing counters, file sizes, diff totals (`+12 −4`), percentages, timers, and table numeric columns.
-- **Settings H1 scaling:** `.settings-page-heading h1` and `.appearance-heading h1` scale dynamically with `--ui-font-size` via `clamp(20px, calc(var(--ui-font-size) * 1.85), 32px)` at `line-height: 1.25` (`letter-spacing: -0.025em`, `renderer/styles.css:1229`).
+- **Settings H1 scaling:** `.settings-page-heading h1` scales dynamically with `--ui-font-size` via `clamp(20px, calc(var(--ui-font-size) * 1.85), 32px)` at `line-height: 1.25` (`letter-spacing: -0.025em`, `renderer/main/settings/settings.css:19`).
 
 ---
 
@@ -560,18 +560,18 @@ Authoring, reviewing, tuning, and subtracting motion are governed by four repo s
 
 ## 10. Settings Design System
 
-All Settings destinations (and Bot Advanced/settings surfaces) share the Appearance visual language (`docs/settings-design-system.md`, `renderer/styles.css:1211-1346`):
+All Settings destinations (and Bot Advanced/settings surfaces) share the Appearance visual language (`docs/settings-design-system.md`, `renderer/main/settings/settings.css`):
 
 - **Required container scope:** Wrap every Settings destination (and Bot settings tab/dialog using `FieldSet`) in **`.settings-responsive.settings-page`**. This activates:
   - `--settings-card-radius: 16px`, `--settings-card-fill: color-mix(in srgb, var(--surface-popover) 72%, transparent)`, `--settings-row-inset: 16px`, `--settings-row-gap: 18px`.
   - `.settings-group-card` / `.settings-card` borderless elevation (`shadow-control`) and `@container settings-content (max-width: 540px)` single-column stacking.
   - **Outside Settings:** Use `rounded-card bg-well` (as Onboarding does) rather than bare `.settings-card`, which is intentionally scoped to `.settings-page`.
 - **Composition primitives:**
-  - `SettingsPage`: owns the single page heading (`clamp(20px, calc(var(--ui-font-size) * 1.85), 32px)`) and description.
+  - `SettingsPage` / `SettingsPageHeading`: own the single `h1` page heading (`clamp(20px, calc(var(--ui-font-size) * 1.85), 32px)`) and description from the shared platform-noun-aware catalog (`renderer/shared/settings-descriptions.ts`); own-heading pages render `SettingsPageHeading` for actions or an `InfoHint`.
   - `FieldSet`: establishes `@container` with `overflow-visible`, owns `settings-group` (`mb-7`), optional `title`, `hint` (`InfoHint`), trailing group `action`, and `settings-group-card`. Never wrap sibling `FieldSet`s in `gap-6` (doubles vertical gaps) or nest `FieldSet` inside `<details className="settings-card">` (doubles card elevation).
   - `Field`: `min-h-16`, inset `after:bg-separator` (hidden on last child — never add redundant `border-t` or full-bleed `<Separator />`), `horizontal` (stacks via `@max-[540px]:`; `Switch` stays right-aligned even below `540px`) or `vertical` (editors/lists). Wires a single `Input`/`Textarea`/`SelectTrigger`/`Switch` via `FieldControlContext` to a generated `id` and native `<label htmlFor>` (when the label has no interactive/composite content and the control has no explicit `aria-label`/`aria-labelledby`), otherwise `aria-labelledby`; `aria-describedby` goes once on the control or once on the `role="group"` row, and explicit caller overrides win or merge. Interactive/composite labels stay outside `<label>`.
   - `RadioChoiceCard`, `FieldRowButton`, and `ListSearchField`: canonical Settings radio cards, full-width inset-focus rows, and filter search bars.
-  - `SettingsDisclosure`: `@container` + `overflow-visible` collapsible grouped card keeping children mounted; summary states current status; destructive actions stay outside folds.
+  - `SettingsDisclosure`: `@container` + `overflow-visible` collapsible grouped card keeping children mounted; summary states current status; optional controlled `open`/`onOpenChange`; header `action` slot before the chevron (in `[data-disclosure-action]`, so it does not toggle the fold); destructive actions stay outside folds.
   - `InfoHint`: max 2 short sentences, no links/buttons inside; `data-shape="circle"` trigger; privacy/cost/authority disclosures stay visible on the page.
 - **Control density in Settings:** Use `size="small"` for row `Button`s and `SelectTrigger`s; keep `Input` at default `h-8` (never `h-10`); never hardcode `cursor-pointer` (respect `data-pointer-cursors`).
 - **Theme tiles:** Every preset has both light and dark looks and previews the window's active scheme (`readAppliedAppearanceScheme()`).
