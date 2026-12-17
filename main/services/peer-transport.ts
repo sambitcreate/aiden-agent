@@ -80,6 +80,7 @@ export type PeerJsonResponse =
 const MAX_JSON_BYTES = 1_048_576;
 const MAX_FRAME_BYTES = 1_048_576;
 const MAX_ERROR_BYTES = 16_384;
+const GUNZIP_CHUNK_BYTES = 16_384;
 export const MAX_PEER_BINARY_BYTES = 8 * 1024 * 1024;
 /** The largest request body any host endpoint accepts: an attachment upload. */
 export const MAX_PEER_UPLOAD_BYTES = 12 * 1024 * 1024;
@@ -535,9 +536,14 @@ export class PeerTransport {
         },
         (response) => {
           const status = response.statusCode ?? 0;
+          const destroyGunzip = () => {
+            if (!activeGunzip) return;
+            response.unpipe(activeGunzip);
+            activeGunzip.destroy();
+          };
           const fail = (error: Error) => {
             finish(error);
-            activeGunzip?.destroy();
+            destroyGunzip();
             response.destroy();
             request.destroy();
           };
@@ -550,6 +556,10 @@ export class PeerTransport {
           }
           const etag = mode === "json" ? parseResponseEtag(response.headers.etag) : undefined;
           if (mode === "json" && status === 304) {
+            if (input.ifNoneMatch === undefined) {
+              fail(new PeerTransportError("invalid_response", 304));
+              return;
+            }
             response.resume();
             finish(undefined, {
               notModified: true,
@@ -563,8 +573,10 @@ export class PeerTransport {
               fail(peerStatusError(status, undefined));
               return;
             }
+            // Node's streaming createGunzip ignores maxOutputLength; enforce MAX_ERROR_BYTES
+            // per 16 KiB inflate chunk below and unpipe/destroy immediately on overflow.
             const errorSource = gzipped
-              ? createGunzip({ maxOutputLength: MAX_ERROR_BYTES })
+              ? createGunzip({ chunkSize: GUNZIP_CHUNK_BYTES })
               : response;
             if (gzipped) {
               activeGunzip = errorSource as Gunzip;
@@ -628,10 +640,10 @@ export class PeerTransport {
               // An observer must not break the stream.
             }
           }
+          // Node's streaming createGunzip ignores maxOutputLength; enforce MAX_JSON_BYTES
+          // per 16 KiB inflate chunk below and unpipe/destroy immediately on overflow.
           const bodySource =
-            gzipped && status !== 204
-              ? createGunzip({ maxOutputLength: MAX_JSON_BYTES })
-              : response;
+            gzipped && status !== 204 ? createGunzip({ chunkSize: GUNZIP_CHUNK_BYTES }) : response;
           if (gzipped && status !== 204) {
             activeGunzip = bodySource as Gunzip;
             response.pipe(bodySource as Gunzip);
@@ -687,12 +699,12 @@ export class PeerTransport {
             bodySource.on("error", () => fail(new PeerTransportError("invalid_response", status)));
           }
           response.on("error", () => {
-            activeGunzip?.destroy();
+            destroyGunzip();
             finish(new PeerTransportError("unavailable"));
           });
           response.once("close", () => {
             if (!response.complete) {
-              activeGunzip?.destroy();
+              destroyGunzip();
               finish(new PeerTransportError("unavailable"));
             }
           });
@@ -739,7 +751,8 @@ export class PeerTransport {
   }
   async json(input: PeerRequest): Promise<unknown> {
     const result = await this.jsonResponse(input);
-    return result.notModified ? result : result.value;
+    if (result.notModified) throw new PeerTransportError("invalid_response", 304);
+    return result.value;
   }
   binary(input: PeerRequest): Promise<PeerBinary> {
     return this.read(input, "binary") as Promise<PeerBinary>;

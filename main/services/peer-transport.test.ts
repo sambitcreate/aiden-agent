@@ -794,12 +794,9 @@ test("PeerTransport negotiates gzip on JSON, enforces decompressed byte caps, an
     "hex",
   );
   const bigValidPayload = JSON.stringify({ text: "x".repeat(4096) });
-  const zipBombJson = gzipSync(Buffer.from(JSON.stringify({ text: "z".repeat(1_100_000) })));
-  const zipBombError = gzipSync(
-    Buffer.from(
-      JSON.stringify({ error: { code: "invalid_request", message: "e".repeat(20_000) } }),
-    ),
-  );
+  // True high-ratio gzip bombs (~20 KiB compressed -> 20 MiB / 512 KiB expanded).
+  const zipBombJson = gzipSync(Buffer.alloc(20 * 1024 * 1024, 0x41));
+  const zipBombError = gzipSync(Buffer.alloc(512 * 1024, 0x42));
   const gzippedError = gzipSync(
     Buffer.from(
       JSON.stringify({
@@ -877,6 +874,11 @@ test("PeerTransport negotiates gzip on JSON, enforces decompressed byte caps, an
         response.end('{"fresh":true}');
         return;
       }
+      if (request.url?.endsWith("/unsolicited-304")) {
+        response.writeHead(304, { ETag: 'W/"etag-v1"' });
+        response.end();
+        return;
+      }
       if (request.url?.endsWith("/image")) {
         response.writeHead(200, { "Content-Type": "image/png" });
         response.end(png);
@@ -921,8 +923,8 @@ test("PeerTransport negotiates gzip on JSON, enforces decompressed byte caps, an
         error.status === 200,
     );
 
-    // Over-limit decompressed JSON is rejected with invalid_response (zip-bomb guard).
-    assert.ok(zipBombJson.length < 1_048_576, "compressed zip bomb is well under 1 MiB");
+    // Over-limit decompressed JSON is rejected promptly with invalid_response (per-chunk zip-bomb guard).
+    assert.ok(zipBombJson.length < 32_768, "20 MiB gzip bomb is tiny on the wire (< 32 KiB)");
     await assert.rejects(
       client.json({ path: "/zip-bomb" }),
       (error: unknown) =>
@@ -931,7 +933,7 @@ test("PeerTransport negotiates gzip on JSON, enforces decompressed byte caps, an
         error.status === 200,
     );
 
-    // Gzipped JSON error envelopes are decompressed; over-limit error envelopes drop remote detail safely.
+    // Gzipped JSON error envelopes are decompressed; over-limit error bombs drop remote detail safely.
     await assert.rejects(
       client.json({ path: "/gzip-error" }),
       (error: unknown) =>
@@ -941,6 +943,7 @@ test("PeerTransport negotiates gzip on JSON, enforces decompressed byte caps, an
         error.remote?.code === "capability_denied" &&
         error.remote.message === "Gzipped refusal.",
     );
+    assert.ok(zipBombError.length < 4_096, "512 KiB error bomb is tiny on the wire (< 4 KiB)");
     await assert.rejects(
       client.json({ path: "/zip-bomb-error" }),
       (error: unknown) =>
@@ -950,7 +953,7 @@ test("PeerTransport negotiates gzip on JSON, enforces decompressed byte caps, an
         error.remote === undefined,
     );
 
-    // Conditional GET sends If-None-Match and returns structured notModified on 304.
+    // Conditional GET sends If-None-Match and returns structured notModified on 304 via jsonResponse().
     const first = await client.jsonResponse({ path: "/conditional" });
     assert.equal(first.notModified, false);
     if (!first.notModified) assert.equal(first.etag, 'W/"etag-v1"');
@@ -960,6 +963,24 @@ test("PeerTransport negotiates gzip on JSON, enforces decompressed byte caps, an
     });
     assert.deepEqual(second, { notModified: true, etag: 'W/"etag-v1"' });
     assert.equal(seenHeaders[seenHeaders.length - 1]?.ifNoneMatch, 'W/"etag-v1"');
+
+    // json() never returns a { notModified: true } sentinel as a payload; it fails closed on 304.
+    await assert.rejects(
+      client.json({ path: "/conditional", ifNoneMatch: 'W/"etag-v1"' }),
+      (error: unknown) =>
+        error instanceof PeerTransportError &&
+        error.code === "invalid_response" &&
+        error.status === 304,
+    );
+
+    // Unsolicited 304 (without If-None-Match) is rejected even on jsonResponse().
+    await assert.rejects(
+      client.jsonResponse({ path: "/unsolicited-304" }),
+      (error: unknown) =>
+        error instanceof PeerTransportError &&
+        error.code === "invalid_response" &&
+        error.status === 304,
+    );
 
     // SSE and binary requests keep Accept-Encoding: identity.
     await client.binary({ path: "/image" });

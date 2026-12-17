@@ -97,6 +97,8 @@ function fakeTransport(
       handler?.({ kind: "event", hostId: "host_a", botId: "bot_1", event: body }),
     state: (state: "waiting" | "streaming" | "gone") =>
       handler?.({ kind: "state", hostId: "host_a", botId: "bot_1", state }),
+    fail: (message: string) =>
+      handler?.({ kind: "failed", hostId: "host_a", botId: "bot_1", message }),
     resync: () => handler?.({ kind: "resync", hostId: "host_a", botId: "bot_1" }),
     listening: () => handler !== null,
   };
@@ -1531,4 +1533,168 @@ test("a capped reconnect delivering a state or delta frame does not trigger rere
     ["m1", "m2", "m3", "m4", "m5"],
   );
   follower.stop();
+});
+
+test("non-state events arriving before subscribe() resolves do not mask initial streaming state", async () => {
+  // 1. A snapshot event arrives between onMessage registration and subscribe() resolving as streaming.
+  let resolveSub!: (value: { subscriptionId: string; state: "streaming" | "waiting" }) => void;
+  const fake = fakeTransport([session()]);
+  fake.transport.subscribe = () =>
+    new Promise((resolve) => {
+      resolveSub = resolve;
+    });
+  const follower = new RemoteBotSessionFollower(fake.transport, "host_a", "bot_1");
+  follower.start();
+  assert.equal(follower.getState().stream, "waiting");
+
+  fake.push(
+    event(4, {
+      type: "snapshot",
+      payload: { session: session({ seq: 4 }) },
+    }),
+  );
+  assert.equal(follower.getState().view?.snapshot.entries.length, 2);
+  assert.equal(follower.getState().stream, "waiting", "snapshot alone did not change stream state");
+
+  resolveSub({ subscriptionId: "sub_live", state: "streaming" });
+  await settle();
+  assert.equal(
+    follower.getState().stream,
+    "streaming",
+    "subscribe() streaming state is not masked by an earlier event frame",
+  );
+  assert.equal(fake.reads(), 0, "snapshot already hydrated the view so no duplicate read runs");
+  follower.stop();
+
+  // 2. A non-snapshot event arriving before subscribe() resolves as streaming still hydrates stream state.
+  let resolveSub2!: (value: { subscriptionId: string; state: "streaming" | "waiting" }) => void;
+  const fake2 = fakeTransport([session()]);
+  fake2.transport.subscribe = () =>
+    new Promise((resolve) => {
+      resolveSub2 = resolve;
+    });
+  const follower2 = new RemoteBotSessionFollower(fake2.transport, "host_a", "bot_1");
+  follower2.start();
+  fake2.push(event(5, { type: "partial", payload: { text: "in flight" } }));
+  resolveSub2({ subscriptionId: "sub_live_2", state: "streaming" });
+  await settle();
+  assert.equal(follower2.getState().stream, "streaming");
+  assert.equal(fake2.reads(), 1);
+  assert.equal(follower2.getState().view?.snapshot.entries.length, 2);
+  follower2.stop();
+
+  // 3. A real state message arriving before subscribe() resolves still wins over a stale subscribe() state.
+  let resolveSub3!: (value: { subscriptionId: string; state: "streaming" | "waiting" }) => void;
+  const fake3 = fakeTransport([session()]);
+  fake3.transport.subscribe = () =>
+    new Promise((resolve) => {
+      resolveSub3 = resolve;
+    });
+  const follower3 = new RemoteBotSessionFollower(fake3.transport, "host_a", "bot_1");
+  follower3.start();
+  fake3.state("streaming");
+  resolveSub3({ subscriptionId: "sub_stale", state: "waiting" });
+  await settle();
+  assert.equal(
+    follower3.getState().stream,
+    "streaming",
+    "an earlier state message is not overwritten by a stale waiting reply",
+  );
+  follower3.stop();
+});
+
+test("a non-snapshot event arriving while view is null triggers transport.read() and applies buffered deltas", async () => {
+  let release!: (outcome: PeerOperationOutcome) => void;
+  let readCount = 0;
+  const fake = fakeTransport([session()]);
+  fake.transport.subscribe = async () => ({ subscriptionId: "sub_wait", state: "waiting" });
+  fake.transport.read = () => {
+    readCount += 1;
+    return new Promise((resolve) => {
+      release = resolve;
+    });
+  };
+  const follower = new RemoteBotSessionFollower(fake.transport, "host_a", "bot_1");
+  follower.start();
+  await settle();
+  assert.equal(readCount, 0);
+  assert.equal(follower.getState().view, null);
+
+  // First non-snapshot event arrives before any snapshot: triggers read().
+  fake.push(event(5, { type: "state", payload: { state: "running", interrupted: false } }));
+  assert.equal(readCount, 1, "null-view non-snapshot event triggers a session read");
+
+  // A follow-up delta while read() is in flight is buffered instead of starting a second read.
+  fake.push(event(5, { type: "partial", payload: { text: "buffered delta" } }));
+  assert.equal(readCount, 1);
+
+  release({ ok: true, value: session({ seq: 4 }) });
+  await settle();
+  assert.equal(follower.getState().view?.snapshot.seq, 5);
+  assert.equal(follower.getState().view?.snapshot.partial, "buffered delta");
+  follower.stop();
+});
+
+test("auth rejection or retryable stream failure exits loading into failed state, and recovery or reload clears it", async () => {
+  // 1. Waiting stream fails with auth rejection (401/403 credential_revoked) via stream failed message.
+  const revoked = fakeTransport(() => ({
+    ok: false,
+    error: {
+      code: "authentication_required",
+      status: 403,
+      remoteCode: "credential_revoked",
+      message: "Pair this device again to reconnect.",
+    },
+  }));
+  revoked.transport.subscribe = async () => ({ subscriptionId: "sub_revoked", state: "waiting" });
+  const followerRevoked = new RemoteBotSessionFollower(revoked.transport, "host_a", "bot_1");
+  followerRevoked.start();
+  await settle();
+  assert.equal(followerRevoked.getState().failed, null);
+  assert.equal(followerRevoked.getState().gone, false);
+
+  revoked.fail("Pair this device again to reconnect.");
+  assert.equal(followerRevoked.getState().failed, "Pair this device again to reconnect.");
+  assert.equal(followerRevoked.getState().gone, false);
+
+  // Clicking Try again calls read(): 403 authentication_required stays failed (not gone).
+  followerRevoked.reload();
+  await settle();
+  assert.equal(revoked.reads(), 1);
+  assert.equal(followerRevoked.getState().failed, "Pair this device again to reconnect.");
+  assert.equal(followerRevoked.getState().gone, false);
+  followerRevoked.stop();
+
+  // 2. Joining an already-failing/blocked host surfaces subscription.failed immediately, and a snapshot clears it.
+  const blocked = fakeTransport([session()]);
+  blocked.transport.subscribe = async () => ({
+    subscriptionId: "sub_blocked",
+    state: "waiting",
+    failed: "The other device could not complete this request.",
+  });
+  const followerBlocked = new RemoteBotSessionFollower(blocked.transport, "host_a", "bot_1");
+  followerBlocked.start();
+  await settle();
+  assert.equal(
+    followerBlocked.getState().failed,
+    "The other device could not complete this request.",
+  );
+
+  // Once the background retry succeeds and delivers a snapshot, failed clears automatically.
+  blocked.state("streaming");
+  blocked.push(
+    event(4, {
+      type: "snapshot",
+      payload: { session: session({ seq: 4 }) },
+    }),
+  );
+  assert.equal(followerBlocked.getState().failed, null);
+  assert.equal(followerBlocked.getState().view?.snapshot.entries.length, 2);
+
+  // Later transient failures while a view is already shown do not clobber the view or set failed.
+  blocked.state("waiting");
+  blocked.fail("The other device could not complete this request.");
+  assert.equal(followerBlocked.getState().failed, null);
+  assert.equal(followerBlocked.getState().view?.snapshot.entries.length, 2);
+  followerBlocked.stop();
 });

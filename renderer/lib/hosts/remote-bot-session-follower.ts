@@ -76,7 +76,8 @@ export class RemoteBotSessionFollower {
   /** A read is in flight: events wait for it, then apply on top of its answer. */
   private inFlight = false;
   private subscribing = false;
-  private sawStreamMessage = false;
+  /** True only after a `kind === "state"` message arrived during the active subscribe. */
+  private sawStreamState = false;
   private resyncPending = false;
   private buffered: AidenRemoteBotSessionEvent[] = [];
   private loadingOlder: Promise<RemoteBotOlderOutcome> | null = null;
@@ -171,7 +172,7 @@ export class RemoteBotSessionFollower {
 
   private follow(readOnStreaming = false): void {
     this.subscribing = true;
-    this.sawStreamMessage = false;
+    this.sawStreamState = false;
     this.transport.subscribe(this.hostId, this.botId).then(
       (subscription) => {
         this.subscribing = false;
@@ -180,16 +181,26 @@ export class RemoteBotSessionFollower {
           return;
         }
         this.subscriptionId = subscription.subscriptionId;
-        if (!this.sawStreamMessage || subscription.state === "gone") {
-          this.publish({
-            stream: subscription.state,
-            ...(subscription.state === "gone" ? { gone: true } : {}),
-          });
+        const change: Partial<RemoteBotSessionState> = {};
+        if (!this.sawStreamState || subscription.state === "gone") {
+          change.stream = subscription.state;
+          if (subscription.state === "gone") change.gone = true;
         }
+        if (
+          subscription.failed !== undefined &&
+          this.state.view === null &&
+          this.state.failed === null &&
+          !this.state.gone &&
+          !change.gone
+        ) {
+          change.failed = subscription.failed;
+        }
+        if (Object.keys(change).length > 0) this.publish(change);
         if (
           readOnStreaming &&
           subscription.state === "streaming" &&
           this.state.view === null &&
+          !this.state.gone &&
           !this.inFlight
         ) {
           void this.read();
@@ -240,7 +251,8 @@ export class RemoteBotSessionFollower {
     this.buffered = [];
     if (!outcome.ok) {
       const status = outcome.error.status;
-      if (status === 404 || status === 403) this.publish({ gone: true });
+      if (outcome.error.code !== "authentication_required" && (status === 404 || status === 403))
+        this.publish({ gone: true });
       else this.publish({ failed: outcome.error.message });
       return;
     }
@@ -357,10 +369,16 @@ export class RemoteBotSessionFollower {
   private receive(message: PeerBotSessionMessage): void {
     if (this.stopped || message.hostId !== this.hostId || message.botId !== this.botId) return;
     if (message.kind === "state") {
-      this.sawStreamMessage = true;
+      this.sawStreamState = true;
       // A gone stream has ended on the main side; Try again must join a new one.
       if (message.state === "gone") this.subscriptionId = null;
       this.publish({ stream: message.state, ...(message.state === "gone" ? { gone: true } : {}) });
+      return;
+    }
+    if (message.kind === "failed") {
+      if (this.state.view === null && !this.state.gone) {
+        this.publish({ failed: message.message });
+      }
       return;
     }
     if (message.kind === "resync") {
@@ -369,7 +387,6 @@ export class RemoteBotSessionFollower {
       else void this.read();
       return;
     }
-    this.sawStreamMessage = true;
     const { event } = message;
     if (event.type === "snapshot") {
       // A connection's opening snapshot supersedes any read still in flight.

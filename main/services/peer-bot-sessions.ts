@@ -31,6 +31,8 @@ export interface PeerBotSessionConnection {
 export interface PeerBotSessionStreamsOptions {
   /** The host's connection while it is connected and shares Bot sessions; otherwise undefined. */
   connection(hostId: string): PeerBotSessionConnection | undefined;
+  /** Why `connection(hostId)` is unavailable (e.g. blocked or offline backoff), if already known. */
+  unavailableReason?(hostId: string): string | undefined;
   request(
     hostId: string,
     input: Omit<PeerRequest, "credential">,
@@ -53,6 +55,7 @@ interface Stream {
   state: PeerBotSessionStreamState;
   stopped: boolean;
   lastEventId?: string;
+  lastFailure?: string;
   controller?: AbortController;
   waiter?: () => void;
 }
@@ -78,6 +81,11 @@ function refused(error: unknown, status: number): boolean {
     error.code === "request_failed" &&
     error.status === status
   );
+}
+
+function streamFailureMessage(error: unknown): string {
+  if (error instanceof PeerTransportError) return error.message;
+  return "The other device could not complete this request.";
 }
 
 /**
@@ -119,7 +127,16 @@ export class PeerBotSessionStreams {
     stream.holders.add(subscriptionId);
     this.subscriptions.set(subscriptionId, { owner, key });
     if (created) void this.run(stream);
-    return { subscriptionId, state: stream.state };
+    const failed =
+      stream.lastFailure ??
+      (stream.state === "waiting" && !this.options.connection(host)
+        ? this.options.unavailableReason?.(host)
+        : undefined);
+    return {
+      subscriptionId,
+      state: stream.state,
+      ...(failed === undefined ? {} : { failed }),
+    };
   }
 
   unsubscribe(subscriptionId: unknown, owner: string): boolean {
@@ -144,6 +161,7 @@ export class PeerBotSessionStreams {
     for (const stream of this.streams.values()) {
       if (stream.hostId !== hostId) continue;
       stream.lastEventId = undefined;
+      stream.lastFailure = undefined;
       stream.waiter?.();
     }
   }
@@ -187,6 +205,16 @@ export class PeerBotSessionStreams {
     });
   }
 
+  private setFailed(stream: Stream, message: string): void {
+    stream.lastFailure = message;
+    this.options.broadcast(PEER_BOT_SESSION_CHANNEL, {
+      kind: "failed",
+      hostId: stream.hostId,
+      botId: stream.botId,
+      message,
+    });
+  }
+
   private wait(stream: Stream, ms?: number): Promise<void> {
     return new Promise((resolve) => {
       let timer: unknown;
@@ -211,6 +239,10 @@ export class PeerBotSessionStreams {
       if (!connection) {
         stream.lastEventId = undefined;
         this.setState(stream, "waiting");
+        const reason = this.options.unavailableReason?.(stream.hostId);
+        if (reason !== undefined && stream.lastFailure !== reason) {
+          this.setFailed(stream, reason);
+        }
         await this.wait(stream);
         continue;
       }
@@ -235,7 +267,10 @@ export class PeerBotSessionStreams {
             ...(stream.lastEventId === undefined ? {} : { lastEventId: stream.lastEventId }),
             onOpen: () => {
               liveness?.recordActivity();
-              if (alive() && connection.current()) this.setState(stream, "streaming");
+              if (alive() && connection.current()) {
+                stream.lastFailure = undefined;
+                this.setState(stream, "streaming");
+              }
             },
             onActivity: () => {
               liveness?.recordActivity();
@@ -291,6 +326,9 @@ export class PeerBotSessionStreams {
         // after a close, or resumes from its cursor after a transient drop.
         if (closed && reopened++ < 2) continue;
         this.setState(stream, "waiting");
+        if (!closed) {
+          this.setFailed(stream, "The other device could not complete this request.");
+        }
         failures += 1;
         await this.wait(stream, this.options.backoff(failures));
       } catch (error) {
@@ -307,12 +345,15 @@ export class PeerBotSessionStreams {
         }
         if (connection.fail(cause)) {
           stream.lastEventId = undefined;
+          this.setState(stream, "waiting");
+          this.setFailed(stream, streamFailureMessage(cause));
           continue;
         }
         if (refused(cause, 409)) {
           // The session was closing while this attached: try again shortly.
           stream.lastEventId = undefined;
           this.setState(stream, "waiting");
+          this.setFailed(stream, streamFailureMessage(cause));
           failures += 1;
           await this.wait(stream, this.options.backoff(failures));
           continue;
@@ -325,6 +366,7 @@ export class PeerBotSessionStreams {
           return;
         }
         this.setState(stream, "waiting");
+        this.setFailed(stream, streamFailureMessage(cause));
         failures += 1;
         await this.wait(stream, this.options.backoff(failures));
       } finally {
