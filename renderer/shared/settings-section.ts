@@ -55,6 +55,7 @@ export const SETTINGS_DESTINATIONS: ReadonlyArray<{
       "lm studio",
       "ollama",
       "custom provider",
+      "manage",
     ],
   },
   {
@@ -158,11 +159,21 @@ export const SETTINGS_DESTINATIONS: ReadonlyArray<{
       "digest",
     ],
   },
-  { id: "skills", title: "Skills", keywords: ["instructions", "tools"] },
+  { id: "skills", title: "Skills", keywords: ["instructions", "tools", "load", "chats"] },
   {
     id: "mcp",
     title: "Connectors",
-    keywords: ["mcp", "plugins", "apps", "integrations", "tools", "servers", "composio"],
+    keywords: [
+      "mcp",
+      "plugins",
+      "apps",
+      "integrations",
+      "tools",
+      "servers",
+      "composio",
+      "services",
+      "extend",
+    ],
   },
   {
     id: "hooks",
@@ -194,6 +205,8 @@ export const SETTINGS_DESTINATIONS: ReadonlyArray<{
       "fixed",
       "privacy",
       "exa",
+      "searches",
+      "reads",
     ],
   },
   {
