@@ -55,6 +55,7 @@ export const SETTINGS_DESTINATIONS: ReadonlyArray<{
       "lm studio",
       "ollama",
       "custom provider",
+      "manage",
     ],
   },
   {
@@ -158,11 +159,21 @@ export const SETTINGS_DESTINATIONS: ReadonlyArray<{
       "digest",
     ],
   },
-  { id: "skills", title: "Skills", keywords: ["instructions", "tools"] },
+  { id: "skills", title: "Skills", keywords: ["instructions", "tools", "load", "chats"] },
   {
     id: "mcp",
     title: "Connectors",
-    keywords: ["mcp", "plugins", "apps", "integrations", "tools", "servers", "composio"],
+    keywords: [
+      "mcp",
+      "plugins",
+      "apps",
+      "integrations",
+      "tools",
+      "servers",
+      "composio",
+      "services",
+      "extend",
+    ],
   },
   {
     id: "hooks",
@@ -194,6 +205,8 @@ export const SETTINGS_DESTINATIONS: ReadonlyArray<{
       "fixed",
       "privacy",
       "exa",
+      "searches",
+      "reads",
     ],
   },
   {
@@ -344,7 +357,7 @@ export const SETTINGS_DESTINATIONS: ReadonlyArray<{
   {
     id: "bots",
     title: "Bot messaging",
-    tabLabel: "General",
+    tabLabel: "Bots",
     paletteTitle: "Bot messaging",
     keywords: [
       "bot",
@@ -360,8 +373,6 @@ export const SETTINGS_DESTINATIONS: ReadonlyArray<{
   {
     id: "botComputers",
     title: "Bot computers",
-    tabLabel: "Computers",
-    paletteTitle: "Bot computers",
     keywords: [
       "virtual machine",
       "vm",
@@ -516,43 +527,27 @@ export const SETTINGS_DESTINATIONS: ReadonlyArray<{
   },
 ];
 
-export type SettingsGroup =
-  | "Models & Context"
-  | "Capabilities"
-  | "Autonomy & Devices"
-  | "Voice & Connections"
-  | "App";
+export type SettingsGroup = "Models & AI" | "Tools & Extensions" | "Automation & Devices" | "App";
 
 export const SETTINGS_GROUPS: readonly SettingsGroup[] = [
-  "Models & Context",
-  "Capabilities",
-  "Autonomy & Devices",
-  "Voice & Connections",
+  "Models & AI",
+  "Tools & Extensions",
+  "Automation & Devices",
   "App",
 ];
 
 export type SettingsPageId =
-  | "providers"
-  | "agentSlider"
-  | "limits"
+  | "models"
   | "subagents"
-  | "skills"
-  | "mcp"
-  | "hooks"
-  | "websearch"
-  | "imageGeneration"
   | "memory"
-  | "approvals"
-  | "scheduledTasks"
-  | "computers"
-  | "bots"
-  | "simulator"
+  | "skillsConnectors"
+  | "webMedia"
   | "voiceSpeech"
+  | "approvals"
+  | "devicesBots"
   | "connections"
-  | "appearance"
-  | "shortcut"
-  | "storage"
-  | "about";
+  | "preferences"
+  | "storageAbout";
 
 export type SettingsPageEntry = {
   id: SettingsPageId;
@@ -562,72 +557,76 @@ export type SettingsPageEntry = {
   tabs: readonly SettingsSection[];
   /** Sections that open a spot on the page instead of a tab. */
   anchors?: readonly SettingsSection[];
+  /** Which tab holds an anchor when it does not live on the page's first tab. */
+  anchorTab?: Partial<Record<SettingsSection, SettingsSection>>;
 };
 
 /** The sidebar. `section` stays the only URL state; these pages group sections into tabs. */
 export const SETTINGS_PAGES: readonly SettingsPageEntry[] = [
-  { id: "providers", title: "Providers", group: "Models & Context", tabs: ["providers"] },
-  { id: "agentSlider", title: "Agent Slider", group: "Models & Context", tabs: ["agentSlider"] },
-  { id: "limits", title: "Context & Limits", group: "Models & Context", tabs: ["limits"] },
+  {
+    id: "models",
+    title: "Models & Providers",
+    group: "Models & AI",
+    tabs: ["providers", "agentSlider", "limits"],
+  },
   {
     id: "subagents",
     title: "Subagents",
-    group: "Models & Context",
+    group: "Models & AI",
     tabs: ["subagentModels", "subagents", "subagentWatchdog"],
   },
-  { id: "skills", title: "Skills", group: "Capabilities", tabs: ["skills"] },
-  { id: "mcp", title: "Connectors", group: "Capabilities", tabs: ["mcp"] },
-  { id: "hooks", title: "Hooks", group: "Capabilities", tabs: ["hooks"] },
-  { id: "websearch", title: "Web Search", group: "Capabilities", tabs: ["websearch"] },
+  { id: "memory", title: "Memory", group: "Models & AI", tabs: ["memory"] },
   {
-    id: "imageGeneration",
-    title: "Image Generation",
-    group: "Capabilities",
-    tabs: ["imageGeneration"],
-  },
-  { id: "memory", title: "Memory", group: "Capabilities", tabs: ["memory"] },
-  {
-    id: "approvals",
-    title: "Approvals",
-    group: "Autonomy & Devices",
-    tabs: ["approvals", "appControls"],
+    id: "skillsConnectors",
+    title: "Skills & Connectors",
+    group: "Tools & Extensions",
+    tabs: ["skills", "mcp", "hooks"],
   },
   {
-    id: "scheduledTasks",
-    title: "Scheduled tasks",
-    group: "Autonomy & Devices",
-    tabs: ["scheduledTasks"],
+    id: "webMedia",
+    title: "Web & Media",
+    group: "Tools & Extensions",
+    tabs: ["websearch", "imageGeneration"],
   },
-  {
-    id: "computers",
-    title: "Computer Use",
-    group: "Autonomy & Devices",
-    tabs: ["computerUse"],
-  },
-  {
-    id: "bots",
-    title: "Bots",
-    group: "Autonomy & Devices",
-    tabs: ["bots", "botComputers"],
-    anchors: ["botBubbles"],
-  },
-  { id: "simulator", title: "Simulator", group: "Autonomy & Devices", tabs: ["simulator"] },
   {
     id: "voiceSpeech",
     title: "Voice & Speech",
-    group: "Voice & Connections",
+    group: "Tools & Extensions",
     tabs: ["voice", "tts", "geminiLive"],
+  },
+  {
+    id: "approvals",
+    title: "Approvals & Automation",
+    group: "Automation & Devices",
+    tabs: ["approvals", "appControls", "scheduledTasks"],
+  },
+  {
+    id: "devicesBots",
+    title: "Devices & Bots",
+    group: "Automation & Devices",
+    tabs: ["computerUse", "bots", "botComputers", "simulator"],
+    anchors: ["botBubbles"],
+    anchorTab: { botBubbles: "bots" },
   },
   {
     id: "connections",
     title: "Connections",
-    group: "Voice & Connections",
+    group: "Automation & Devices",
     tabs: ["remoteAccess", "peerHosts", "otherApps"],
   },
-  { id: "appearance", title: "Appearance", group: "App", tabs: ["appearance"], anchors: ["links"] },
-  { id: "shortcut", title: "Keyboard shortcuts", group: "App", tabs: ["shortcut"] },
-  { id: "storage", title: "Storage", group: "App", tabs: ["storage"] },
-  { id: "about", title: "About", group: "App", tabs: ["about"] },
+  {
+    id: "preferences",
+    title: "Preferences",
+    group: "App",
+    tabs: ["appearance", "shortcut"],
+    anchors: ["links"],
+  },
+  {
+    id: "storageAbout",
+    title: "Storage & About",
+    group: "App",
+    tabs: ["storage", "about"],
+  },
 ];
 
 /** The host features that hide sections. */
@@ -697,9 +696,12 @@ export function isSettingsAnchor(section: SettingsSection): boolean {
   return pageFor(section).anchors?.includes(section) === true;
 }
 
-/** The tab a section shows: itself, or for an anchor the page's first tab. */
+/** The tab a section shows: itself, its anchor tab, or the page's first tab. */
 export function settingsTabFor(page: SettingsPageEntry, section: SettingsSection): SettingsSection {
-  return page.tabs.includes(section) ? section : page.tabs[0]!;
+  if (page.tabs.includes(section)) return section;
+  const anchorTab = page.anchorTab?.[section];
+  if (anchorTab && page.tabs.includes(anchorTab)) return anchorTab;
+  return page.tabs[0]!;
 }
 
 /** What a section's tab says. */
@@ -710,8 +712,7 @@ export function settingsTabLabel(section: SettingsSection): string {
 
 /**
  * The sidebar for this host: unavailable tabs and anchors are removed, pages with none
- * left are dropped, and a merged page left with one tab takes that tab's title unless
- * the tab defines a `tabLabel`, in which case the page title stays.
+ * left are dropped, and a merged page left with one tab takes that tab's label.
  */
 export function availableSettingsPages(capabilities: SettingsCapabilities): SettingsPageEntry[] {
   return SETTINGS_PAGES.flatMap((page) => {
@@ -721,13 +722,12 @@ export function availableSettingsPages(capabilities: SettingsCapabilities): Sett
       isSettingsSectionAvailable(anchor, capabilities),
     );
     const merged = page.tabs.length > 1 && tabs.length === 1;
-    const sole = destinationFor(tabs[0]!);
     return [
       {
         ...page,
         tabs,
         ...(anchors ? { anchors } : {}),
-        title: merged && !sole.tabLabel ? sole.title : page.title,
+        title: merged ? settingsTabLabel(tabs[0]!) : page.title,
       },
     ];
   });
