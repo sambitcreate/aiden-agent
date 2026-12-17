@@ -11,7 +11,15 @@ import {
 } from "./mcp-tool-catalog-cache-core.js";
 import type { McpServer } from "./types.js";
 
-export const mcpToolCatalogCache = new McpToolCatalogCacheStore();
+export const mcpToolCatalogCache = new McpToolCatalogCacheStore({
+  onError: ({ operation, serverId, error }) => {
+    logger.warn(
+      "mcp",
+      `MCP tool catalog cache ${operation} failed${serverId ? ` for "${serverId}"` : ""}.`,
+      { error: error instanceof Error ? error.message : String(error) },
+    );
+  },
+});
 
 // Evict persisted entries immediately whenever a server's configuration lease
 // is invalidated, even if McpManager has not been loaded yet.

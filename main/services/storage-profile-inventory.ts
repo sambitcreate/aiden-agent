@@ -63,6 +63,9 @@ export const STORAGE_PROFILE_LAYOUT: Readonly<Record<string, StorageCategoryId>>
   "parakeet-models": "models",
   "form-fill-model": "models",
   "bot-computers": "bot-computers",
+
+  // Regenerable app caches kept under "Other app data".
+  "mcp-tool-catalog-cache.json": "other",
 };
 
 export function storageCategoryForEntry(name: string): StorageCategoryId {

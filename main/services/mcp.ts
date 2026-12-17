@@ -75,6 +75,7 @@ import {
   mcpToolsOfferedToModel,
 } from "../../renderer/shared/mcp-exposure.js";
 import { resolveMcpConnectionCredentials } from "./mcp-connection-credentials.js";
+import { hasPlaintextMcpFields } from "./mcp-field-secrets-core.js";
 import { mcpStdioApprovals, resolveStoredMcpFieldSecrets } from "./mcp-field-secrets.js";
 import { markMcpToolExposure, planMcpServerExposure } from "./mcp-exposure.js";
 import { executeMcpAgentTool, mcpAgentToolPresentation } from "./mcp-tool-result.js";
@@ -121,8 +122,10 @@ import {
 } from "./mcp-tool-catalog-cache.js";
 import {
   isMcpServerCatalogCacheable,
+  MCP_TOOL_CATALOG_REFRESH_MS,
   McpRetainedCatalogs,
   mcpToolCatalogFingerprint,
+  sameMcpToolCatalogContent,
   sanitizeMcpToolCatalogEntry,
   type McpToolCatalogEntry,
 } from "./mcp-tool-catalog-cache-core.js";
@@ -442,6 +445,17 @@ class McpManager {
   });
   private readonly built = new McpBuiltToolsMemo<BuiltMcpTools>();
   private readonly retainedCatalogs = new McpRetainedCatalogs();
+  private readonly recordedCatalogs = new Map<
+    string,
+    {
+      fingerprint: string;
+      rawTools: readonly McpToolInfo[];
+      resources: boolean;
+      instructions: string | undefined;
+      updatedAt: number;
+      uncacheable?: true;
+    }
+  >();
   private readonly failures = new McpRecentFailures();
   private readonly prewarmer = new McpPrewarmer(() => this.closed);
   private readonly activity = new McpConnectionActivity();
@@ -456,14 +470,16 @@ class McpManager {
   constructor() {
     mcpConfigurationLeases.onInvalidate((id) => {
       this.retainedCatalogs.evict(id);
+      this.recordedCatalogs.delete(id);
       this.built.delete(id);
     });
   }
 
-  private evictCatalog(id: string): void {
+  private evictCatalog(id: string): Promise<void> {
     this.retainedCatalogs.evict(id);
+    this.recordedCatalogs.delete(id);
     this.built.delete(id);
-    void mcpToolCatalogCache.evict(id);
+    return mcpToolCatalogCache.evict(id);
   }
 
   private recordLiveCatalog(
@@ -478,16 +494,69 @@ class McpManager {
     const publish = (fingerprint: string | undefined) => {
       if (!fingerprint) return;
       if (!leaseIsCurrent(lease) || this.connectionGeneration(server.id) !== generation) return;
+      const now = Date.now();
+      const last = this.recordedCatalogs.get(server.id);
+      if (
+        last &&
+        last.fingerprint === fingerprint &&
+        Object.is(last.rawTools, tools) &&
+        last.resources === resources &&
+        last.instructions === instructions &&
+        (last.uncacheable || now - last.updatedAt < MCP_TOOL_CATALOG_REFRESH_MS)
+      ) {
+        return;
+      }
       const entry = sanitizeMcpToolCatalogEntry({
         fingerprint,
-        updatedAt: Date.now(),
+        updatedAt: now,
         tools,
         resources,
         ...(instructions !== undefined ? { instructions } : {}),
       });
-      if (!entry) return;
-      this.retainedCatalogs.set(server.id, entry);
-      void mcpToolCatalogCache.set(server.id, entry);
+      if (!entry) {
+        void this.evictCatalog(server.id);
+        this.recordedCatalogs.set(server.id, {
+          fingerprint,
+          rawTools: tools,
+          resources,
+          instructions,
+          updatedAt: now,
+          uncacheable: true,
+        });
+        logger.warn(
+          "mcp",
+          `Skipped persisting MCP tool catalog for "${server.id}": inventory exceeded cache bounds.`,
+        );
+        return;
+      }
+      const existing = this.retainedCatalogs.peek(server.id);
+      if (
+        existing &&
+        sameMcpToolCatalogContent(existing, entry) &&
+        now - existing.updatedAt < MCP_TOOL_CATALOG_REFRESH_MS
+      ) {
+        this.recordedCatalogs.set(server.id, {
+          fingerprint,
+          rawTools: tools,
+          resources,
+          instructions,
+          updatedAt: existing.updatedAt,
+        });
+        return;
+      }
+      this.retainedCatalogs.setSanitized(server.id, entry);
+      this.recordedCatalogs.set(server.id, {
+        fingerprint,
+        rawTools: tools,
+        resources,
+        instructions,
+        updatedAt: entry.updatedAt,
+      });
+      void mcpToolCatalogCache.set(server.id, entry).then((written) => {
+        if (!written && this.recordedCatalogs.get(server.id)?.updatedAt === entry.updatedAt) {
+          this.recordedCatalogs.delete(server.id);
+        }
+      });
     };
     if (!server.oauth) {
       publish(mcpToolCatalogFingerprint(server));
@@ -495,18 +564,30 @@ class McpManager {
     }
     void resolveMcpToolCatalogFingerprint(server)
       .then(publish)
-      .catch(() => undefined);
+      .catch((error: unknown) => {
+        logger.warn("mcp", `Could not persist MCP tool catalog for "${server.id}".`, {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      });
   }
 
   async resolveCachedCatalog(server: McpServer): Promise<McpToolCatalogEntry | undefined> {
     if (!isMcpServerCatalogCacheable(server) || botConnectorInventoryServer()) return undefined;
+    if (server.transport === "stdio") {
+      if (hasPlaintextMcpFields(server) || !(await mcpStdioApprovals.isApproved(server))) {
+        this.retainedCatalogs.evict(server.id);
+        this.recordedCatalogs.delete(server.id);
+        this.built.delete(server.id);
+        return undefined;
+      }
+    }
     const oauthMarker = server.oauth ? await resolveMcpOAuthCatalogMarker(server) : undefined;
     if (server.oauth && !oauthMarker) return undefined;
     const retained = this.retainedCatalogs.get(server, oauthMarker);
     if (retained) return retained;
     const persisted = await mcpToolCatalogCache.get(server, oauthMarker);
     if (persisted) {
-      this.retainedCatalogs.set(server.id, persisted);
+      this.retainedCatalogs.setSanitized(server.id, persisted);
       return persisted;
     }
     return undefined;
@@ -882,8 +963,8 @@ class McpManager {
   disconnect(id: string): Promise<void> {
     // Save, sign-in, key changes and external edits all disconnect: retry at once.
     this.failures.clear(id);
-    this.evictCatalog(id);
     const closing = Promise.all([
+      this.evictCatalog(id),
       this.clients.disconnect(id),
       this.statusClients.disconnect(id),
     ]).then(() => undefined);
@@ -895,8 +976,11 @@ class McpManager {
   /** Disconnect a removed server and drop its per-id bookkeeping. */
   async forget(id: string): Promise<void> {
     this.failures.clear(id);
-    this.evictCatalog(id);
-    await Promise.all([this.clients.forget(id), this.statusClients.forget(id)]);
+    await Promise.all([
+      this.evictCatalog(id),
+      this.clients.forget(id),
+      this.statusClients.forget(id),
+    ]);
     this.activity.forget(id);
   }
 
@@ -911,6 +995,7 @@ class McpManager {
     this.failures.clearAll();
     this.built.clear();
     this.retainedCatalogs.clear();
+    this.recordedCatalogs.clear();
     if (options.final) {
       this.closed = true;
       // Write pending repeat counts and stop the coalescing timers.
@@ -921,7 +1006,9 @@ class McpManager {
       this.disconnecting.add(shutdown);
       void shutdown.finally(() => this.disconnecting.delete(shutdown)).catch(() => undefined);
     } else {
-      void mcpToolCatalogCache.evictAll();
+      const clearCache = mcpToolCatalogCache.evictAll();
+      this.disconnecting.add(clearCache);
+      void clearCache.finally(() => this.disconnecting.delete(clearCache)).catch(() => undefined);
       for (const id of new Set([...this.clients.ids(), ...this.statusClients.ids()])) {
         void this.disconnect(id);
       }
@@ -1157,7 +1244,6 @@ class McpManager {
             leaseIsCurrent(lease) &&
             this.connectionGeneration(server.id) === generation
           ) {
-            this.recordFailure(server.id, generation, error);
             liveClient = undefined;
             fromCache = true;
             metadata = metadataFromCachedEntry(cachedEntry);
@@ -1567,7 +1653,7 @@ async function discoverMcpServer(
     !options.forceLive &&
     isMcpServerCatalogCacheable(server) &&
     !botConnectorInventoryServer();
-  if (!options.strict) {
+  if (!options.strict && !options.forceLive) {
     const recent = mcpManager.recentFailure(server.id);
     if (recent) {
       const hasFallback = allowCachedCatalog

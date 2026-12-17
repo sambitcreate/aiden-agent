@@ -10,6 +10,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import test from "node:test";
 
+import { STORAGE_PROFILE_LAYOUT, storageCategoryForEntry } from "./storage-profile-inventory.js";
 import {
   createStorageScanBudget,
   diskBytes,
@@ -791,4 +792,9 @@ test("cleanup requests parse strictly and default their window", () => {
       JSON.stringify(bad),
     );
   }
+});
+
+test("STORAGE_PROFILE_LAYOUT explicitly classifies mcp-tool-catalog-cache.json under other app data", () => {
+  assert.equal(STORAGE_PROFILE_LAYOUT["mcp-tool-catalog-cache.json"], "other");
+  assert.equal(storageCategoryForEntry("mcp-tool-catalog-cache.json"), "other");
 });

@@ -4,6 +4,7 @@
 // fallback across unexpected closes and idle expiry.
 
 import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { copyBoundedJson, utf8Size } from "./bounded-json.js";
 import { DataStore } from "./data-store.js";
 import { mcpCredentialConnectionSnapshot } from "./mcp-credential-cleanup-core.js";
@@ -16,6 +17,7 @@ import { isRecord } from "../shared/guards.js";
 export const MCP_TOOL_CATALOG_CACHE_SCHEMA_VERSION = 1 as const;
 export const MCP_TOOL_CATALOG_CACHE_FILENAME = "mcp-tool-catalog-cache.json";
 export const MCP_TOOL_CATALOG_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+export const MCP_TOOL_CATALOG_REFRESH_MS = 24 * 60 * 60 * 1000;
 export const MCP_TOOL_CATALOG_MAX_ENTRIES = 128;
 export const MCP_TOOL_CATALOG_MAX_ENTRY_BYTES = 2 * 1024 * 1024;
 export const MCP_TOOL_CATALOG_MAX_FILE_BYTES = 16 * 1024 * 1024;
@@ -171,8 +173,9 @@ function sanitizeMcpCatalogTool(value: unknown): McpCatalogToolInfo | undefined 
 
 /**
  * Sanitize and bound a list of MCP tools for catalog retention or persistence.
- * Enforces `MCP_TOOL_INVENTORY_MAX_TOOLS`, rejects duplicate or invalid names,
- * and drops any tool whose `inputSchema` fails `mcpToolInputSchemaProblem`.
+ * Enforces `MCP_TOOL_INVENTORY_MAX_TOOLS` and fails closed (returns undefined)
+ * if any tool is malformed, duplicated, exceeds field bounds, or has an unusable
+ * `inputSchema` root, so a dropped subset is never presented as a complete catalog.
  */
 export function sanitizeMcpToolCatalogTools(
   tools: readonly unknown[],
@@ -182,7 +185,7 @@ export function sanitizeMcpToolCatalogTools(
   const seen = new Set<string>();
   for (const raw of tools) {
     const tool = sanitizeMcpCatalogTool(raw);
-    if (!tool || seen.has(tool.name)) continue;
+    if (!tool || seen.has(tool.name)) return undefined;
     seen.add(tool.name);
     result.push(tool);
   }
@@ -219,6 +222,7 @@ export function sanitizeMcpToolCatalogEntry(value: unknown): McpToolCatalogEntry
     return undefined;
   }
   if (typeof value.resources !== "boolean") return undefined;
+  if (value.instructions !== undefined && typeof value.instructions !== "string") return undefined;
   if (!Array.isArray(value.tools)) return undefined;
   const tools = sanitizeMcpToolCatalogTools(value.tools);
   if (!tools) return undefined;
@@ -236,6 +240,18 @@ export function sanitizeMcpToolCatalogEntry(value: unknown): McpToolCatalogEntry
   return entry;
 }
 
+export function sameMcpToolCatalogContent(
+  left: Pick<McpToolCatalogEntry, "fingerprint" | "tools" | "resources" | "instructions">,
+  right: Pick<McpToolCatalogEntry, "fingerprint" | "tools" | "resources" | "instructions">,
+): boolean {
+  return (
+    left.fingerprint === right.fingerprint &&
+    left.resources === right.resources &&
+    left.instructions === right.instructions &&
+    isDeepStrictEqual(left.tools, right.tools)
+  );
+}
+
 export function isMcpToolCatalogEntryExpired(
   entry: Pick<McpToolCatalogEntry, "updatedAt">,
   nowMs: number = Date.now(),
@@ -244,11 +260,17 @@ export function isMcpToolCatalogEntryExpired(
   return nowMs - entry.updatedAt > ttlMs;
 }
 
+function serializedDocumentBytes(document: McpToolCatalogCacheDocument): number {
+  return Buffer.byteLength(`${JSON.stringify(document)}\n`, "utf8");
+}
+
 export function pruneMcpToolCatalogDocument(
   document: McpToolCatalogCacheDocument,
   nowMs: number = Date.now(),
   ttlMs: number = MCP_TOOL_CATALOG_TTL_MS,
   maxEntries: number = MCP_TOOL_CATALOG_MAX_ENTRIES,
+  maxBytes: number = MCP_TOOL_CATALOG_MAX_FILE_BYTES,
+  preferServerId?: string,
 ): { document: McpToolCatalogCacheDocument; changed: boolean } {
   const fresh: Array<[string, McpToolCatalogEntry]> = [];
   let changed = false;
@@ -259,16 +281,58 @@ export function pruneMcpToolCatalogDocument(
     }
     fresh.push([serverId, entry]);
   }
+  const sortNewestFirst = () => {
+    fresh.sort(([leftId, left], [rightId, right]) => {
+      if (preferServerId !== undefined) {
+        if (leftId === preferServerId && rightId !== preferServerId) return -1;
+        if (rightId === preferServerId && leftId !== preferServerId) return 1;
+      }
+      return right.updatedAt - left.updatedAt;
+    });
+  };
+  let sorted = false;
   if (fresh.length > maxEntries) {
-    fresh.sort(([, left], [, right]) => right.updatedAt - left.updatedAt);
+    sortNewestFirst();
+    sorted = true;
     fresh.length = maxEntries;
     changed = true;
   }
-  return {
-    document: {
+  let result: McpToolCatalogCacheDocument = {
+    schemaVersion: MCP_TOOL_CATALOG_CACHE_SCHEMA_VERSION,
+    entries: Object.fromEntries(fresh),
+  };
+  if (serializedDocumentBytes(result) > maxBytes) {
+    if (!sorted) {
+      sortNewestFirst();
+    }
+    const baseBytes = serializedDocumentBytes(emptyMcpToolCatalogCacheDocument());
+    const entrySizes = fresh.map(
+      ([serverId, entry]) =>
+        Buffer.byteLength(JSON.stringify(serverId), "utf8") +
+        Buffer.byteLength(JSON.stringify(entry), "utf8") +
+        2,
+    );
+    let totalBytes = baseBytes + entrySizes.reduce((sum, size) => sum + size, 0);
+    while (fresh.length > 0 && totalBytes > maxBytes) {
+      fresh.pop();
+      totalBytes -= entrySizes.pop()!;
+      changed = true;
+    }
+    result = {
       schemaVersion: MCP_TOOL_CATALOG_CACHE_SCHEMA_VERSION,
       entries: Object.fromEntries(fresh),
-    },
+    };
+    while (fresh.length > 0 && serializedDocumentBytes(result) > maxBytes) {
+      fresh.pop();
+      changed = true;
+      result = {
+        schemaVersion: MCP_TOOL_CATALOG_CACHE_SCHEMA_VERSION,
+        entries: Object.fromEntries(fresh),
+      };
+    }
+  }
+  return {
+    document: result,
     changed,
   };
 }
@@ -299,13 +363,21 @@ export function parseMcpToolCatalogCacheDocument(value: unknown): McpToolCatalog
   };
 }
 
+export interface McpToolCatalogCacheErrorContext {
+  operation: "load" | "get" | "set" | "evict" | "evictAll";
+  serverId?: string;
+  error: unknown;
+}
+
 export interface McpToolCatalogCacheStoreOptions {
   rootResolver?: () => string;
   filename?: string;
   now?: () => number;
   ttlMs?: number;
+  refreshIntervalMs?: number;
   maxBytes?: number;
   maxEntries?: number;
+  onError?: (context: McpToolCatalogCacheErrorContext) => void;
 }
 
 /**
@@ -317,20 +389,26 @@ export class McpToolCatalogCacheStore {
   private readonly store: DataStore<McpToolCatalogCacheDocument>;
   private readonly now: () => number;
   private readonly ttlMs: number;
+  private readonly refreshIntervalMs: number;
+  private readonly maxBytes: number;
   private readonly maxEntries: number;
+  private readonly onError?: (context: McpToolCatalogCacheErrorContext) => void;
   private readonly serverEpochs = new Map<string, number>();
   private globalEpoch = 0;
 
   constructor(options: McpToolCatalogCacheStoreOptions = {}) {
     this.now = options.now ?? Date.now;
     this.ttlMs = options.ttlMs ?? MCP_TOOL_CATALOG_TTL_MS;
+    this.refreshIntervalMs = options.refreshIntervalMs ?? MCP_TOOL_CATALOG_REFRESH_MS;
+    this.maxBytes = options.maxBytes ?? MCP_TOOL_CATALOG_MAX_FILE_BYTES;
     this.maxEntries = options.maxEntries ?? MCP_TOOL_CATALOG_MAX_ENTRIES;
+    this.onError = options.onError;
     this.store = new DataStore<McpToolCatalogCacheDocument>(
       options.filename ?? MCP_TOOL_CATALOG_CACHE_FILENAME,
       emptyMcpToolCatalogCacheDocument(),
       options.rootResolver,
       {
-        maxBytes: options.maxBytes ?? MCP_TOOL_CATALOG_MAX_FILE_BYTES,
+        maxBytes: this.maxBytes,
         fileMode: 0o600,
         compact: true,
         normalize: parseMcpToolCatalogCacheDocument,
@@ -348,14 +426,25 @@ export class McpToolCatalogCacheStore {
     this.serverEpochs.set(serverId, this.epochFor(serverId) + 1);
   }
 
+  private reportError(
+    operation: McpToolCatalogCacheErrorContext["operation"],
+    error: unknown,
+    serverId?: string,
+  ): void {
+    try {
+      this.onError?.({ operation, error, ...(serverId !== undefined ? { serverId } : {}) });
+    } catch {
+      // Diagnostic listeners must never break cache operations.
+    }
+  }
+
   async path(): Promise<string> {
     return this.store.path();
   }
 
   /**
    * Load the persisted catalog on startup and prune entries older than the TTL.
-   * Silently falls back to an empty catalog if the file is missing, corrupt,
-   * or oversized.
+   * Falls back to an empty catalog if the file is missing, corrupt, or oversized.
    */
   async loadAndPrune(): Promise<McpToolCatalogCacheDocument> {
     try {
@@ -365,6 +454,7 @@ export class McpToolCatalogCacheStore {
         this.now(),
         this.ttlMs,
         this.maxEntries,
+        this.maxBytes,
       );
       if (changed) {
         await this.store
@@ -374,14 +464,18 @@ export class McpToolCatalogCacheStore {
               this.now(),
               this.ttlMs,
               this.maxEntries,
+              this.maxBytes,
             );
             draft.schemaVersion = pruned.document.schemaVersion;
             draft.entries = pruned.document.entries;
           })
-          .catch(() => undefined);
+          .catch((error: unknown) => {
+            this.reportError("load", error);
+          });
       }
       return document;
-    } catch {
+    } catch (error) {
+      this.reportError("load", error);
       return emptyMcpToolCatalogCacheDocument();
     }
   }
@@ -402,12 +496,17 @@ export class McpToolCatalogCacheStore {
       if (entry.fingerprint !== fingerprint) return undefined;
       if (isMcpToolCatalogEntryExpired(entry, this.now(), this.ttlMs)) return undefined;
       return structuredClone(entry);
-    } catch {
+    } catch (error) {
+      this.reportError("get", error, server.id);
       return undefined;
     }
   }
 
-  /** Sanitize, bound, prune expired entries, and persist one server's catalog. */
+  /**
+   * Sanitize, bound, prune expired or oldest entries to stay under `maxBytes`,
+   * and persist one server's catalog. Unchanged entries within `refreshIntervalMs`
+   * are skipped without rewriting disk.
+   */
   async set(
     serverId: string,
     input: {
@@ -426,23 +525,68 @@ export class McpToolCatalogCacheStore {
       resources: input.resources,
       ...(input.instructions !== undefined ? { instructions: input.instructions } : {}),
     });
-    if (!entry) return false;
+    if (!entry) {
+      this.reportError(
+        "set",
+        new Error("MCP tool catalog entry exceeded size or validation bounds."),
+        serverId,
+      );
+      return false;
+    }
+    const singleEntryDoc: McpToolCatalogCacheDocument = {
+      schemaVersion: MCP_TOOL_CATALOG_CACHE_SCHEMA_VERSION,
+      entries: { [serverId]: entry },
+    };
+    if (serializedDocumentBytes(singleEntryDoc) > this.maxBytes) {
+      this.reportError(
+        "set",
+        new Error("MCP tool catalog entry exceeds the cache file byte limit."),
+        serverId,
+      );
+      return false;
+    }
     const capturedGlobal = this.globalEpoch;
     const capturedServer = this.epochFor(serverId);
     try {
+      const current = await this.store.load();
+      if (this.globalEpoch !== capturedGlobal || this.epochFor(serverId) !== capturedServer) {
+        return false;
+      }
+      const existing = Object.prototype.hasOwnProperty.call(current.entries, serverId)
+        ? current.entries[serverId]
+        : undefined;
+      if (
+        existing &&
+        sameMcpToolCatalogContent(existing, entry) &&
+        !isMcpToolCatalogEntryExpired(existing, this.now(), this.ttlMs) &&
+        entry.updatedAt - existing.updatedAt < this.refreshIntervalMs
+      ) {
+        return true;
+      }
       let written = false;
       await this.store.update((draft) => {
         if (this.globalEpoch !== capturedGlobal || this.epochFor(serverId) !== capturedServer) {
           return;
         }
         draft.entries[serverId] = entry;
-        const pruned = pruneMcpToolCatalogDocument(draft, this.now(), this.ttlMs, this.maxEntries);
+        const pruned = pruneMcpToolCatalogDocument(
+          draft,
+          this.now(),
+          this.ttlMs,
+          this.maxEntries,
+          this.maxBytes,
+          serverId,
+        );
+        if (!Object.prototype.hasOwnProperty.call(pruned.document.entries, serverId)) {
+          throw new Error("MCP tool catalog entry exceeds the cache file byte limit.");
+        }
         draft.schemaVersion = pruned.document.schemaVersion;
         draft.entries = pruned.document.entries;
         written = true;
       });
       return written;
-    } catch {
+    } catch (error) {
+      this.reportError("set", error, serverId);
       return false;
     }
   }
@@ -452,14 +596,18 @@ export class McpToolCatalogCacheStore {
     if (!validServerId(serverId)) return;
     this.bumpEpoch(serverId);
     try {
+      const current = await this.store.load();
+      if (!Object.prototype.hasOwnProperty.call(current.entries, serverId)) {
+        return;
+      }
       await this.store.update((draft) => {
         if (!Object.prototype.hasOwnProperty.call(draft.entries, serverId)) {
           return;
         }
         delete draft.entries[serverId];
       });
-    } catch {
-      // Never block disconnect/invalidation on cache I/O failures.
+    } catch (error) {
+      this.reportError("evict", error, serverId);
     }
   }
 
@@ -468,8 +616,8 @@ export class McpToolCatalogCacheStore {
     this.globalEpoch += 1;
     try {
       await this.store.save(emptyMcpToolCatalogCacheDocument());
-    } catch {
-      // Never block reconnect on cache I/O failures.
+    } catch (error) {
+      this.reportError("evictAll", error);
     }
   }
 }
@@ -487,6 +635,16 @@ export class McpRetainedCatalogs {
     private readonly now: () => number = Date.now,
     private readonly ttlMs: number = MCP_TOOL_CATALOG_TTL_MS,
   ) {}
+
+  peek(serverId: string): McpToolCatalogEntry | undefined {
+    const entry = this.entries.get(serverId);
+    if (!entry) return undefined;
+    if (isMcpToolCatalogEntryExpired(entry, this.now(), this.ttlMs)) {
+      this.entries.delete(serverId);
+      return undefined;
+    }
+    return entry;
+  }
 
   get(server: McpServer, oauthSessionMarker?: string): McpToolCatalogEntry | undefined {
     const fingerprint = mcpToolCatalogFingerprint(server, oauthSessionMarker);
@@ -509,6 +667,12 @@ export class McpRetainedCatalogs {
     const sanitized = sanitizeMcpToolCatalogEntry(entry);
     if (!sanitized) return;
     this.entries.set(serverId, sanitized);
+  }
+
+  /** Store an entry that was already validated by `sanitizeMcpToolCatalogEntry`. */
+  setSanitized(serverId: string, entry: McpToolCatalogEntry): void {
+    if (!validServerId(serverId)) return;
+    this.entries.set(serverId, entry);
   }
 
   evict(serverId: string): void {

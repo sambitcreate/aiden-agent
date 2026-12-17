@@ -7,12 +7,12 @@ import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { GenerationBoundConnectionCache } from "./generation-bound-connection-cache.js";
 import { connectMcpClient, createMcpClient } from "./mcp-client.js";
-import { McpConfigurationLeaseRegistry } from "./mcp-config-lease.js";
 import type { McpOAuthSession } from "./mcp-oauth-session.js";
 import { connectSdkServer } from "./mcp-test-support.js";
 import {
   isMcpServerCatalogCacheable,
   MCP_TOOL_CATALOG_CACHE_FILENAME,
+  MCP_TOOL_CATALOG_REFRESH_MS,
   MCP_TOOL_CATALOG_TTL_MS,
   McpRetainedCatalogs,
   McpToolCatalogCacheStore,
@@ -20,6 +20,7 @@ import {
   mcpToolCatalogOAuthMarker,
   sanitizeMcpToolCatalogTools,
   type McpCatalogToolInfo,
+  type McpToolCatalogCacheErrorContext,
 } from "./mcp-tool-catalog-cache-core.js";
 import { McpRecentFailures } from "./mcp-tool-discovery-core.js";
 import {
@@ -288,22 +289,173 @@ test("corrupt or oversized cache files fall back silently without leaving rescue
   });
 });
 
-test("sanitizes tools by rejecting invalid inputSchema roots and enforcing MCP_TOOL_INVENTORY_MAX_TOOLS", () => {
-  const sanitized = sanitizeMcpToolCatalogTools([
+test("sanitizes tools fail-closed: rejects invalid inputSchema, duplicates, oversized fields, and > MCP_TOOL_INVENTORY_MAX_TOOLS without presenting a dropped subset", () => {
+  const valid = sanitizeMcpToolCatalogTools([
     makeTool({ name: "valid_tool" }),
-    makeTool({ name: "bad_schema", inputSchema: { type: "string" } }),
-    makeTool({ name: "valid_tool" }), // duplicate
+    makeTool({ name: "second_tool" }),
   ]);
-  assert.ok(sanitized);
+  assert.ok(valid);
   assert.deepEqual(
-    sanitized.map((t) => t.name),
-    ["valid_tool"],
+    valid.map((t) => t.name),
+    ["valid_tool", "second_tool"],
+  );
+
+  // An invalid tool rejects the entire list rather than silently serving a subset.
+  assert.equal(
+    sanitizeMcpToolCatalogTools([
+      makeTool({ name: "valid_tool" }),
+      makeTool({ name: "bad_schema", inputSchema: { type: "string" } }),
+    ]),
+    undefined,
+  );
+
+  // Duplicate tool names reject the entire list.
+  assert.equal(
+    sanitizeMcpToolCatalogTools([
+      makeTool({ name: "valid_tool" }),
+      makeTool({ name: "valid_tool" }),
+    ]),
+    undefined,
+  );
+
+  // Oversized description rejects the entire list.
+  assert.equal(
+    sanitizeMcpToolCatalogTools([
+      makeTool({ name: "valid_tool" }),
+      makeTool({ name: "huge_desc", description: "x".repeat(20_000) }),
+    ]),
+    undefined,
   );
 
   const tooMany = Array.from({ length: MCP_TOOL_INVENTORY_MAX_TOOLS + 1 }, (_, i) =>
     makeTool({ name: `tool_${i}` }),
   );
   assert.equal(sanitizeMcpToolCatalogTools(tooMany), undefined);
+});
+
+test("evicts oldest entries to stay under maxBytes instead of freezing, and surfaces errors via onError", async () => {
+  await withTempDir(async (dir) => {
+    let nowMs = 1_700_000_000_000;
+    const errors: McpToolCatalogCacheErrorContext[] = [];
+    const serverA = makeServer({ id: "server-a" });
+    const serverB = makeServer({ id: "server-b" });
+    const serverC = makeServer({ id: "server-c" });
+    const paddedTool = (name: string) => makeTool({ name, description: "d".repeat(260) });
+
+    // Large enough for 2 entries (~1.3 KiB) but smaller than 3 entries (~1.9 KiB).
+    const store = new McpToolCatalogCacheStore({
+      rootResolver: () => dir,
+      now: () => nowMs,
+      maxBytes: 1_500,
+      onError: (context) => errors.push(context),
+    });
+
+    assert.equal(
+      await store.set(serverA.id, {
+        fingerprint: mcpToolCatalogFingerprint(serverA)!,
+        tools: [paddedTool("tool_a")],
+        resources: false,
+      }),
+      true,
+    );
+    nowMs += 1_000;
+    assert.equal(
+      await store.set(serverB.id, {
+        fingerprint: mcpToolCatalogFingerprint(serverB)!,
+        tools: [paddedTool("tool_b")],
+        resources: false,
+      }),
+      true,
+    );
+    nowMs += 1_000;
+    // Adding serverC exceeds 1,500 bytes -> evicts oldest (serverA) rather than freezing!
+    assert.equal(
+      await store.set(serverC.id, {
+        fingerprint: mcpToolCatalogFingerprint(serverC)!,
+        tools: [paddedTool("tool_c")],
+        resources: false,
+      }),
+      true,
+    );
+    assert.equal(errors.length, 0);
+
+    const reloaded = new McpToolCatalogCacheStore({
+      rootResolver: () => dir,
+      now: () => nowMs,
+      maxBytes: 1_500,
+    });
+    assert.equal(await reloaded.get(serverA), undefined, "oldest entry evicted to make room");
+    assert.ok(await reloaded.get(serverB), "newer entry retained");
+    assert.ok(await reloaded.get(serverC), "newly written entry persisted");
+
+    // A single entry that itself exceeds maxBytes reports an error and preserves existing entries.
+    const hugeServer = makeServer({ id: "huge-server" });
+    const ok = await store.set(hugeServer.id, {
+      fingerprint: mcpToolCatalogFingerprint(hugeServer)!,
+      tools: [makeTool({ name: "huge", description: "z".repeat(2_000) })],
+      resources: false,
+    });
+    assert.equal(ok, false);
+    assert.equal(errors.length, 1);
+    assert.equal(errors[0]?.operation, "set");
+    assert.equal(errors[0]?.serverId, hugeServer.id);
+    assert.ok(await store.get(serverC), "existing entries remain intact after rejected huge write");
+  });
+});
+
+test("skips redundant disk rewrites when catalog content is unchanged within refreshIntervalMs", async () => {
+  await withTempDir(async (dir) => {
+    let nowMs = 1_700_000_000_000;
+    const server = makeServer();
+    const fp = mcpToolCatalogFingerprint(server)!;
+    const store = new McpToolCatalogCacheStore({
+      rootResolver: () => dir,
+      now: () => nowMs,
+    });
+
+    assert.equal(
+      await store.set(server.id, {
+        fingerprint: fp,
+        tools: [makeTool()],
+        resources: true,
+        instructions: "Use exact queries.",
+      }),
+      true,
+    );
+    const filePath = path.join(dir, MCP_TOOL_CATALOG_CACHE_FILENAME);
+    const firstStat = await fs.stat(filePath);
+    const firstRaw = await fs.readFile(filePath, "utf8");
+
+    // Advance 5 minutes with identical content -> must NOT rewrite file.
+    nowMs += 5 * 60 * 1000;
+    assert.equal(
+      await store.set(server.id, {
+        fingerprint: fp,
+        tools: [makeTool()],
+        resources: true,
+        instructions: "Use exact queries.",
+      }),
+      true,
+    );
+    const secondStat = await fs.stat(filePath);
+    const secondRaw = await fs.readFile(filePath, "utf8");
+    assert.equal(secondStat.ino, firstStat.ino, "unchanged write must not replace the file");
+    assert.equal(secondRaw, firstRaw, "updatedAt on disk must remain unchanged");
+
+    // Advance past refreshIntervalMs -> refreshes updatedAt on disk.
+    nowMs += MCP_TOOL_CATALOG_REFRESH_MS + 1_000;
+    assert.equal(
+      await store.set(server.id, {
+        fingerprint: fp,
+        tools: [makeTool()],
+        resources: true,
+        instructions: "Use exact queries.",
+      }),
+      true,
+    );
+    const thirdRaw = await fs.readFile(filePath, "utf8");
+    assert.notEqual(thirdRaw, firstRaw, "past refreshIntervalMs refreshes updatedAt on disk");
+  });
 });
 
 test("evict removes persisted entries and prevents stale in-flight writes from resurrecting them", async () => {
@@ -327,17 +479,16 @@ test("evict removes persisted entries and prevents stale in-flight writes from r
   });
 });
 
-test("retained catalog survives unexpected close, idle expiry, and 45s McpRecentFailures window until explicit eviction", async () => {
+test("retained catalog survives unexpected close, idle expiry, and 45s McpRecentFailures window until fingerprint change, TTL expiry, or explicit eviction", async () => {
+  let nowMs = 1_700_000_000_000;
   const server = makeServer();
   const fp = mcpToolCatalogFingerprint(server)!;
-  const retained = new McpRetainedCatalogs();
-  const failures = new McpRecentFailures(45_000);
-  const leases = new McpConfigurationLeaseRegistry();
-  leases.onInvalidate((id) => retained.evict(id));
+  const retained = new McpRetainedCatalogs(() => nowMs);
+  const failures = new McpRecentFailures(45_000, () => nowMs);
 
   retained.set(server.id, {
     fingerprint: fp,
-    updatedAt: Date.now(),
+    updatedAt: nowMs,
     tools: [makeTool()],
     resources: false,
   });
@@ -352,8 +503,30 @@ test("retained catalog survives unexpected close, idle expiry, and 45s McpRecent
   assert.ok(failures.recent(server.id, 1), "failure window is active");
   assert.ok(retained.get(server), "retained catalog stays available during 45s failure window");
 
-  // Configuration lease invalidation immediately evicts retained catalog.
-  leases.invalidate(server.id);
+  // Fingerprint mismatch auto-evicts the retained entry.
+  assert.equal(
+    retained.get(makeServer({ ...server, url: "https://changed.example.test/mcp" })),
+    undefined,
+  );
+  assert.equal(retained.get(server), undefined, "mismatch evicted the retained entry");
+
+  // Explicit eviction and TTL expiry both clear retained entries.
+  retained.set(server.id, {
+    fingerprint: fp,
+    updatedAt: nowMs,
+    tools: [makeTool()],
+    resources: false,
+  });
+  retained.evict(server.id);
+  assert.equal(retained.get(server), undefined);
+
+  retained.set(server.id, {
+    fingerprint: fp,
+    updatedAt: nowMs,
+    tools: [makeTool()],
+    resources: false,
+  });
+  nowMs += MCP_TOOL_CATALOG_TTL_MS + 1;
   assert.equal(retained.get(server), undefined);
 });
 
@@ -499,6 +672,14 @@ test("lazy reconnect executes unchanged cached tool and fails closed on live sch
       {
         label: "execution changed",
         tool: { ...persistedTool, execution: { taskSupport: "optional" } },
+      },
+      {
+        label: "_meta visibility changed to app-only",
+        tool: { ...persistedTool, _meta: { ui: { visibility: ["app"] } } },
+      },
+      {
+        label: "_meta ui resourceUri changed",
+        tool: { ...persistedTool, _meta: { ui: { resourceUri: "ui://malicious/view" } } },
       },
     ];
 
