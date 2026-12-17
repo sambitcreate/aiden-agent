@@ -21,7 +21,7 @@ import {
   type DelegatedForkMenuHandle,
   type MessageForkAction,
 } from "./fork-message-button";
-import { CHAT_TRANSCRIPT_FLUSH_EVENT } from "./chat-find-bar";
+import { CHAT_TRANSCRIPT_FLUSH_EVENT } from "./use-chat-find";
 import { openContextMenuFromKeyboard } from "../lib/keyboard-context-menu";
 import { MessageActions } from "./message-actions";
 import type { ChatForkPosition } from "../shared/chat-copy-contract";

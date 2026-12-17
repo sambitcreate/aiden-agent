@@ -440,7 +440,7 @@ import {
   isAcpHarnessProvider,
   type AcpHarnessBlockedSurface,
 } from "../shared/acp-harness";
-import { useChatFind, type ChatFindLocalSearch } from "../components/chat-find-bar";
+import { useChatFind, type ChatFindLocalSearch } from "../components/use-chat-find";
 import {
   LOCAL_CHAT_MAX_WINDOW_MESSAGES,
   LOCAL_CHAT_WINDOW_PAGE_SIZE,
