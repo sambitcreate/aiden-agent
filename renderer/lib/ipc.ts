@@ -93,7 +93,7 @@ import {
   type AskUserQuestionResponseV1,
 } from "../shared/ask-user-question";
 import type { GenerationTimeline } from "../shared/generation-timeline";
-import type { CommandOutputFrame, CommandOutputSnapshot } from "../shared/command-output";
+import type { CommandOutputSnapshot } from "../shared/command-output";
 import type { ChatRunInputAdmissionResult, ChatRunInputMode } from "../shared/chat-run-input";
 import type { ToolApprovalDetails } from "../shared/assistant";
 import type { ToolApprovalScope } from "../shared/tool-approval-scope";
@@ -1219,7 +1219,6 @@ export interface StreamCallbacks {
     reasoning?: string,
   ) => void;
   onTimeline?: (timeline: GenerationTimeline) => void;
-  onCommandOutput?: (frame: CommandOutputFrame) => void;
   onArtifactEvent?: (event: ChatArtifactEventV1) => void;
   onSubagents?: (snapshot: SubagentRunSnapshot) => void;
   /** One helper's conversation changed; fold with `foldLiveSubagentTranscript`. */
@@ -1363,21 +1362,27 @@ export function claimChatHandoff(
   return invoke<ClaimedDesktopHandoff | null>("chat:claimHandoff", input);
 }
 
-/** Subscribe this renderer document to live command output for one `run_command` step. */
+/** Subscribe one renderer panel to live command output for one `run_command` step. */
 export function subscribeCommandOutput(
   streamId: string,
   toolCallId: string,
-): Promise<CommandOutputSnapshot | null> {
-  return invoke<CommandOutputSnapshot | null>(
+  subscriptionId: string,
+): Promise<CommandOutputSnapshot> {
+  return invoke<CommandOutputSnapshot>(
     "chat:command-output:subscribe",
     streamId,
     toolCallId,
+    subscriptionId,
   );
 }
 
-/** Unsubscribe this renderer document from live command output for one `run_command` step. */
-export function unsubscribeCommandOutput(streamId: string, toolCallId: string): Promise<boolean> {
-  return invoke<boolean>("chat:command-output:unsubscribe", streamId, toolCallId);
+/** Unsubscribe one renderer panel from live command output for one `run_command` step. */
+export function unsubscribeCommandOutput(
+  streamId: string,
+  toolCallId: string,
+  subscriptionId: string,
+): Promise<boolean> {
+  return invoke<boolean>("chat:command-output:unsubscribe", streamId, toolCallId, subscriptionId);
 }
 
 export const quickChatApi = {

@@ -372,6 +372,7 @@
         "main/shared/plain-record.test.ts",
         "main/shared/path-containment.test.ts",
         "main/shared/redaction.test.ts",
+        "main/shared/command-output-redaction.test.ts",
         "main/shared/process-group.test.ts",
         "main/shared/strict-json.test.ts",
         "main/windows/pill-window-security.test.ts",

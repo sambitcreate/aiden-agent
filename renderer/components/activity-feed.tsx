@@ -16,7 +16,14 @@ import {
   type ActivityLine,
 } from "../lib/agent-steps";
 import { isToolStep, type AgentStep, type GenerationTimeline } from "../shared/generation-timeline";
-import { parseCommandOutputFrame } from "../shared/command-output";
+import {
+  applyCommandOutputFrame,
+  applyCommandOutputSnapshot,
+  initialCommandOutputViewState,
+  isValidCommandToolCallId,
+  parseCommandOutputFrame,
+  type CommandOutputViewState,
+} from "../shared/command-output";
 import { onNotification } from "../lib/ipc-bridge";
 import { subscribeCommandOutput, unsubscribeCommandOutput } from "../lib/ipc";
 import type { WorkDetailsMode } from "../shared/appearance";
@@ -110,6 +117,21 @@ const TickerRow = React.memo(function TickerRow({
   );
 });
 
+let nextCommandOutputSubscriptionSeq = 0;
+
+function createCommandOutputSubscriptionId(): string {
+  nextCommandOutputSubscriptionSeq += 1;
+  return `cmd-sub-${nextCommandOutputSubscriptionSeq}`;
+}
+
+function emptyCommandOutputLabel(output: CommandOutputViewState): string {
+  if (!output.loaded) return "Loading output…";
+  if (output.status === "evicted") return "Command output is no longer buffered.";
+  if (output.status === "unavailable") return "Output is no longer available.";
+  if (output.status === "finished") return "Command finished with no output.";
+  return "No output yet.";
+}
+
 const CommandOutputPanel = React.memo(function CommandOutputPanel({
   streamId,
   toolCallId,
@@ -117,71 +139,43 @@ const CommandOutputPanel = React.memo(function CommandOutputPanel({
   streamId: string;
   toolCallId: string;
 }) {
-  const [output, setOutput] = React.useState<{
-    text: string;
-    truncated: boolean;
-    finished: boolean;
-    loaded: boolean;
-  }>({ text: "", truncated: false, finished: false, loaded: false });
+  const [output, setOutput] = React.useState<CommandOutputViewState>(initialCommandOutputViewState);
 
   React.useEffect(() => {
     let active = true;
+    const subscriptionId = createCommandOutputSubscriptionId();
+    setOutput(initialCommandOutputViewState());
     const unsub = onNotification<unknown>("chat:command-output", (payload) => {
       if (!active) return;
       const frame = parseCommandOutputFrame(payload);
       if (!frame || frame.streamId !== streamId || frame.toolCallId !== toolCallId) return;
-      setOutput((prev) => {
-        if (frame.kind === "replace") {
-          return {
-            text: frame.text,
-            truncated: frame.truncated,
-            finished: frame.finished,
-            loaded: true,
-          };
-        }
-        if (frame.kind === "append") {
-          return {
-            text: prev.text + frame.text,
-            truncated: prev.truncated || frame.truncated,
-            finished: prev.finished || frame.finished,
-            loaded: true,
-          };
-        }
-        return {
-          text: frame.text ? prev.text + frame.text : prev.text,
-          truncated: prev.truncated || frame.truncated,
-          finished: true,
-          loaded: true,
-        };
-      });
+      if (frame.subscriptionId !== undefined && frame.subscriptionId !== subscriptionId) return;
+      setOutput((prev) => applyCommandOutputFrame(prev, frame));
     });
 
-    void subscribeCommandOutput(streamId, toolCallId)
+    void subscribeCommandOutput(streamId, toolCallId, subscriptionId)
       .then((snapshot) => {
         if (!active) return;
         if (snapshot) {
-          setOutput((prev) =>
-            prev.loaded
-              ? prev
-              : {
-                  text: snapshot.text,
-                  truncated: snapshot.truncated,
-                  finished: snapshot.finished,
-                  loaded: true,
-                },
-          );
+          setOutput((prev) => applyCommandOutputSnapshot(prev, snapshot));
         } else {
-          setOutput((prev) => (prev.loaded ? prev : { ...prev, loaded: true }));
+          setOutput((prev) =>
+            prev.loaded ? prev : { ...prev, status: "unavailable", finished: true, loaded: true },
+          );
         }
       })
       .catch(() => {
-        if (active) setOutput((prev) => ({ ...prev, loaded: true }));
+        if (active) {
+          setOutput((prev) =>
+            prev.loaded ? prev : { ...prev, status: "unavailable", finished: true, loaded: true },
+          );
+        }
       });
 
     return () => {
       active = false;
       unsub();
-      void unsubscribeCommandOutput(streamId, toolCallId).catch(() => undefined);
+      void unsubscribeCommandOutput(streamId, toolCallId, subscriptionId).catch(() => undefined);
     };
   }, [streamId, toolCallId]);
 
@@ -190,11 +184,16 @@ const CommandOutputPanel = React.memo(function CommandOutputPanel({
       {output.truncated ? (
         <div className="mb-1 text-mini text-tertiary">Showing latest output (truncated)</div>
       ) : null}
+      {output.status === "evicted" ? (
+        <div className="mb-1 text-mini text-tertiary">Live output buffer was evicted.</div>
+      ) : null}
       <pre
         data-testid="command-output-text"
+        data-command-output-status={output.status}
+        data-command-output-finished={output.finished ? "true" : "false"}
         className="max-h-48 overflow-auto whitespace-pre-wrap break-words font-mono text-mini text-secondary"
       >
-        {output.text || (output.loaded ? "No output yet." : "Loading output…")}
+        {output.text || emptyCommandOutputLabel(output)}
       </pre>
     </div>
   );
@@ -210,7 +209,12 @@ const TrailRow = React.memo(function TrailRow({
   streamId?: string;
 }) {
   const [expanded, setExpanded] = React.useState(false);
-  const canInspectOutput = Boolean(streamId && isToolStep(step) && step.toolName === "run_command");
+  const canInspectOutput = Boolean(
+    streamId &&
+    isToolStep(step) &&
+    step.toolName === "run_command" &&
+    isValidCommandToolCallId(step.toolCallId),
+  );
 
   return (
     <div

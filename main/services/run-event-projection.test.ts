@@ -340,36 +340,94 @@ test("chat:command-output is ignored and never enters durable run journals", () 
   );
 });
 
-test("chat:timeline-step projects a validated timeline_step event with monotonic revision", () => {
-  const step = {
+test("chat:timeline strips desktop-only revision and chat:timeline-step folds onto the wire timeline", () => {
+  const state = createRunProjectionState();
+  const baseStep = {
     id: "tool-1",
     order: 0,
     kind: "tool",
     toolCallId: "call-1",
     toolName: "run_command",
     label: "Run command",
+    status: "pending",
+    startedAt: 1_000,
+    updatedAt: 1_000,
+    contentOffset: 0,
+  };
+  const baseTimeline = {
+    version: 3,
+    generationId: "stream-1",
     status: "running",
     startedAt: 1_000,
-    updatedAt: 1_010,
-    rawOutput: "must be stripped",
+    steps: [baseStep],
   };
+
+  // A step delta before any base timeline is ignored safely.
+  assert.deepEqual(
+    projectRunContentNotification(
+      state,
+      "chat:timeline-step",
+      { revision: 2, step: { ...baseStep, status: "running", updatedAt: 1_010 } },
+      context(),
+    ),
+    { kind: "ignored" },
+  );
+
+  // Full timeline omits desktop revision so Remote wire payloads keep exact `["timeline"]` keys.
+  const first = projectRunContentNotification(
+    state,
+    "chat:timeline",
+    { revision: 1, timeline: baseTimeline },
+    context(),
+  );
+  assert.deepEqual(first, {
+    kind: "event",
+    type: "timeline",
+    payload: { timeline: baseTimeline },
+    terminal: false,
+    state: "running",
+  });
+  assert.deepEqual(Object.keys(first.payload), ["timeline"]);
+
+  // Step delta folds onto the projected timeline and strips unsafe extra fields.
   const projected = projectRunContentNotification(
-    createRunProjectionState(),
+    state,
     "chat:timeline-step",
-    { revision: 3, step },
+    {
+      revision: 2,
+      step: {
+        ...baseStep,
+        status: "running",
+        updatedAt: 1_010,
+        rawOutput: "must be stripped",
+      },
+    },
     context(),
   );
   assert.equal(projected.kind, "event");
   if (projected.kind === "event") {
-    assert.equal(projected.type, "timeline_step");
-    assert.equal(projected.payload.revision, 3);
-    assert.equal((projected.payload.step as Record<string, unknown>).rawOutput, undefined);
+    assert.equal(projected.type, "timeline");
+    assert.deepEqual(Object.keys(projected.payload), ["timeline"]);
+    const timeline = projected.payload.timeline as { steps: Array<Record<string, unknown>> };
+    assert.equal(timeline.steps[0]?.status, "running");
+    assert.equal(timeline.steps[0]?.updatedAt, 1_010);
+    assert.equal(timeline.steps[0]?.rawOutput, undefined);
   }
+
+  // Invalid step deltas (missing required v3 contentOffset or unknown step id) are ignored.
   assert.deepEqual(
     projectRunContentNotification(
-      createRunProjectionState(),
+      state,
       "chat:timeline-step",
-      { revision: -1, step },
+      {
+        revision: 3,
+        step: {
+          ...baseStep,
+          id: "tool-99",
+          status: "completed",
+          updatedAt: 1_020,
+        },
+      },
       context(),
     ),
     { kind: "ignored" },

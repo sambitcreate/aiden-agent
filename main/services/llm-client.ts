@@ -8217,7 +8217,7 @@ export const llmClient = {
             timeline.toolRunning(event.toolCallId);
             if (event.toolName === "run_command") {
               const details = event.partialResult?.details as
-                | { kind?: unknown; text?: unknown }
+                | { kind?: unknown; text?: unknown; replaceTailChars?: unknown }
                 | undefined;
               if (
                 details &&
@@ -8227,11 +8227,18 @@ export const llmClient = {
               ) {
                 const publicId = timeline.publicToolCallId(event.toolCallId);
                 if (publicId) {
+                  const replaceTailChars =
+                    typeof details.replaceTailChars === "number" &&
+                    Number.isSafeInteger(details.replaceTailChars) &&
+                    details.replaceTailChars > 0
+                      ? details.replaceTailChars
+                      : undefined;
                   commandOutputHub.append(
                     streamId,
                     publicId,
                     details.text,
                     currentOwnerDocumentId(),
+                    replaceTailChars !== undefined ? { replaceTailChars } : undefined,
                   );
                 }
               }
@@ -9364,8 +9371,18 @@ export const llmClient = {
     streamId: string,
     toolCallId: string,
     owner: ChatGenerationOwner,
-  ): CommandOutputSnapshot | null {
-    if (owner.isDestroyed()) return null;
+    subscriptionId: string,
+  ): CommandOutputSnapshot {
+    if (owner.isDestroyed()) {
+      return {
+        streamId,
+        toolCallId,
+        status: "unavailable",
+        text: "",
+        truncated: false,
+        finished: true,
+      };
+    }
     const entry = active.get(streamId) ?? initializing.get(streamId);
     if (entry && entry.owner.documentId !== owner.documentId) {
       throw new Error("This renderer document does not own that generation.");
@@ -9376,17 +9393,34 @@ export const llmClient = {
         throw new Error("This renderer document does not own that command output.");
       }
     }
-    return commandOutputHub.subscribe(streamId, toolCallId, {
-      id: owner.documentId,
-      send: (frame) => {
-        if (!owner.isDestroyed()) owner.send("chat:command-output", frame);
+    return commandOutputHub.subscribe(
+      streamId,
+      toolCallId,
+      {
+        id: `${owner.documentId}:${subscriptionId}`,
+        ownerDocumentId: owner.documentId,
+        subscriptionId,
+        send: (frame) => {
+          if (!owner.isDestroyed()) owner.send("chat:command-output", frame);
+        },
+        onInvalidated: (listener) => owner.onInvalidated(listener),
       },
-      onInvalidated: (listener) => owner.onInvalidated(listener),
-    });
+      { allowWait: Boolean(entry) },
+    );
   },
 
-  unsubscribeCommandOutput(streamId: string, toolCallId: string, ownerDocumentId: string): boolean {
-    return commandOutputHub.unsubscribe(streamId, toolCallId, ownerDocumentId);
+  unsubscribeCommandOutput(
+    streamId: string,
+    toolCallId: string,
+    ownerDocumentId: string,
+    subscriptionId: string,
+  ): boolean {
+    return commandOutputHub.unsubscribe(
+      streamId,
+      toolCallId,
+      `${ownerDocumentId}:${subscriptionId}`,
+      ownerDocumentId,
+    );
   },
 
   timelineSnapshot(

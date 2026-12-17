@@ -10,10 +10,8 @@ import {
   type AskUserQuestionPromptV1,
 } from "../../shared/ask-user-question";
 import {
-  applyGenerationTimelineStep,
   latestActiveAgentStep,
   parseGenerationTimeline,
-  parseGenerationTimelineStep,
   type GenerationTimeline,
 } from "../../shared/generation-timeline";
 import type { PeerRunEvent, PeerRunStreamState, PeerRunSubscription } from "../../shared/peer-host";
@@ -288,16 +286,6 @@ export function applyRemoteRunEvent(current: RemoteRunView, event: PeerRunEvent)
         view: timeline
           ? { ...view, timeline: replaceEqualDeep(view.timeline, withoutHostLocalRecaps(timeline)) }
           : view,
-        refetch: false,
-      };
-    }
-    case "timeline_step": {
-      if (!view.timeline) return { view, refetch: false };
-      const step = parseGenerationTimelineStep(payload.step);
-      if (!step) return { view, refetch: false };
-      const patched = applyGenerationTimelineStep(view.timeline, step);
-      return {
-        view: patched ? { ...view, timeline: withoutHostLocalRecaps(patched) } : view,
         refetch: false,
       };
     }

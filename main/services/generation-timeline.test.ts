@@ -11,6 +11,7 @@ import { mcpAgentToolPresentation } from "./mcp-tool-result.js";
 import { assistantPresentationRows } from "../../renderer/lib/assistant-message-presentation.js";
 import { activityLineText } from "../../renderer/lib/agent-steps.js";
 import {
+  applyGenerationTimelineStep,
   isToolStep,
   parseGenerationTimeline,
   type AgentStep,
@@ -1554,7 +1555,7 @@ test("toolDetail throttles rapid burst emissions while preserving latest detail 
   assert.equal(toolSteps(completed)[0]?.detail, "step-final");
 });
 
-test("updateTool on a 50-step timeline emits single-step deltas without cloning steps via map", () => {
+test("tool status transitions on a 50-step timeline emit single-step deltas that reconstruct the snapshot without rewriting untouched steps", () => {
   let now = 1_000;
   const snapshots: Array<{ revision: number; timeline: GenerationTimeline }> = [];
   const deltas: Array<{ revision: number; step: AgentStep }> = [];
@@ -1573,30 +1574,14 @@ test("updateTool on a 50-step timeline emits single-step deltas without cloning 
   }
   const snapshotCountBeforeUpdate = snapshots.length;
   const revisionBeforeUpdate = projector.currentRevision();
+  let reconstructed = snapshots[snapshots.length - 1]!.timeline;
+  const untouchedStepsBefore = reconstructed.steps.slice(0, 49);
 
-  // Spy on Array.prototype.map on the internal steps array to verify updateTool does not clone all steps.
-  const internalSteps = (projector as unknown as { timeline: { steps: AgentStep[] } }).timeline
-    .steps;
-  let mapCalls = 0;
-  const originalMap = internalSteps.map;
-  internalSteps.map = function <U>(
-    callbackfn: (value: AgentStep, index: number, array: AgentStep[]) => U,
-    thisArg?: unknown,
-  ): U[] {
-    mapCalls += 1;
-    return originalMap.call(this, callbackfn, thisArg) as U[];
-  };
+  now += 10;
+  projector.toolRunning("raw-50");
+  now += 10;
+  projector.toolFinished("raw-50", "completed");
 
-  try {
-    now += 10;
-    projector.toolRunning("raw-50");
-    now += 10;
-    projector.toolFinished("raw-50", "completed");
-  } finally {
-    internalSteps.map = originalMap;
-  }
-
-  assert.equal(mapCalls, 0, "updateTool must not call this.timeline.steps.map");
   assert.equal(snapshots.length, snapshotCountBeforeUpdate, "no full snapshot emitted");
   assert.equal(deltas.length, 2);
   assert.equal(deltas[0]!.revision, revisionBeforeUpdate + 1);
@@ -1604,6 +1589,20 @@ test("updateTool on a 50-step timeline emits single-step deltas without cloning 
   assert.equal((deltas[0]!.step as AgentToolStep).status, "running");
   assert.equal(deltas[1]!.revision, revisionBeforeUpdate + 2);
   assert.equal((deltas[1]!.step as AgentToolStep).status, "completed");
+
+  for (const delta of deltas) {
+    const next = applyGenerationTimelineStep(reconstructed, delta.step);
+    assert.ok(next, "step delta must apply onto the current timeline");
+    reconstructed = next;
+  }
+  assert.deepEqual(reconstructed, projector.snapshot());
+  for (let i = 0; i < 49; i += 1) {
+    assert.equal(
+      reconstructed.steps[i],
+      untouchedStepsBefore[i],
+      "untouched steps retain object identity across delta application",
+    );
+  }
 
   // Terminal finish still emits a full snapshot with the next monotonic revision.
   now += 10;

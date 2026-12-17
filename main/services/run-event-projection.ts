@@ -10,8 +10,10 @@ import {
 } from "../../renderer/shared/assistant.js";
 import { isComputerUseAccessApprovalDetails } from "../../renderer/shared/computer-use-access.js";
 import {
+  applyGenerationTimelineStep,
   parseGenerationTimeline,
   parseGenerationTimelineStep,
+  type GenerationTimeline,
 } from "../../renderer/shared/generation-timeline.js";
 import { isRecord } from "../shared/guards.js";
 import type { AidenRemoteStreamState } from "./aiden-remote-streams.js";
@@ -57,6 +59,8 @@ export function mergeDeltaPayload(
 export interface RunProjectionState {
   toolCounter: number;
   activeTools: Map<string, string[]>;
+  /** Latest full timeline projected onto the wire, used to fold desktop-only step deltas. */
+  timeline?: GenerationTimeline;
 }
 
 export function createRunProjectionState(): RunProjectionState {
@@ -304,29 +308,20 @@ export function projectRunContentNotification(
   if (channel === "chat:timeline") {
     const timeline = parseGenerationTimeline(payload.timeline);
     if (!timeline) return { kind: "ignored" };
-    const revision =
-      typeof payload.revision === "number" &&
-      Number.isSafeInteger(payload.revision) &&
-      payload.revision >= 0
-        ? payload.revision
-        : undefined;
-    return event(
-      "timeline",
-      revision !== undefined ? { timeline, revision } : { timeline },
-      false,
-      "running",
-    );
+    state.timeline = timeline;
+    return event("timeline", { timeline }, false, "running");
   }
   if (channel === "chat:timeline-step") {
+    // Incremental timeline deltas stay desktop-IPC-only so Remote journals,
+    // OpenAPI, iOS, and Android keep the closed `timeline: ["timeline"]` shape.
+    if (!state.timeline) return { kind: "ignored" };
     const step = parseGenerationTimelineStep(payload.step);
-    const revision =
-      typeof payload.revision === "number" &&
-      Number.isSafeInteger(payload.revision) &&
-      payload.revision >= 0
-        ? payload.revision
-        : undefined;
-    if (!step || revision === undefined) return { kind: "ignored" };
-    return event("timeline_step", { revision, step }, false, "running");
+    if (!step) return { kind: "ignored" };
+    const patched = applyGenerationTimelineStep(state.timeline, step);
+    const validated = patched ? parseGenerationTimeline(patched) : undefined;
+    if (!validated) return { kind: "ignored" };
+    state.timeline = validated;
+    return event("timeline", { timeline: validated }, false, "running");
   }
   if (channel === "chat:error") {
     return (

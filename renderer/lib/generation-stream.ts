@@ -22,7 +22,6 @@ import {
   type ChatTimelineStepNotification,
   type GenerationTimeline,
 } from "../shared/generation-timeline";
-import { parseCommandOutputFrame } from "../shared/command-output";
 import { parseSubagentRunSnapshot, type SubagentRunSnapshot } from "../shared/subagent-runs";
 import {
   foldLiveSubagentTranscript,
@@ -152,7 +151,6 @@ export type GenerationStreamChannel =
   | "chat:error"
   | "chat:timeline"
   | "chat:timeline-step"
-  | "chat:command-output"
   | "chat:artifact"
   | "chat:subagents"
   | "chat:subagent-transcript"
@@ -198,7 +196,6 @@ export function createGenerationStreamBuffer(): GenerationStreamBuffer {
     onNotification<unknown>("chat:error", capture("chat:error")),
     onNotification<unknown>("chat:timeline", capture("chat:timeline")),
     onNotification<unknown>("chat:timeline-step", capture("chat:timeline-step")),
-    onNotification<unknown>("chat:command-output", capture("chat:command-output")),
     onNotification<unknown>("chat:artifact", capture("chat:artifact")),
     onNotification<unknown>("chat:subagents", capture("chat:subagents")),
     onNotification<unknown>("chat:subagent-transcript", capture("chat:subagent-transcript")),
@@ -414,20 +411,6 @@ export function subscribeGenerationStream(
     onTimelineStep,
     onNotification<ChatTimelineStepNotification>("chat:timeline-step", onTimelineStep),
   );
-
-  if (callbacks.onCommandOutput) {
-    const onCommandOutput = (payload: unknown) => {
-      const frame = parseCommandOutputFrame(payload);
-      if (frame && frame.streamId === streamId) {
-        callbacks.onCommandOutput?.(frame);
-      }
-    };
-    register(
-      "chat:command-output",
-      onCommandOutput,
-      onNotification<unknown>("chat:command-output", onCommandOutput),
-    );
-  }
 
   if (callbacks.onArtifactEvent) {
     const onArtifact = (p: ChatArtifactNotification) => {

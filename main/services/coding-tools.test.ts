@@ -4832,3 +4832,33 @@ test("run_command streams stdout/stderr chunks via onUpdate before exit", async 
     await fs.rm(dir, { recursive: true, force: true });
   }
 });
+
+test("run_command redacts secrets and multiline PEM blocks from streaming onUpdate deltas", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-run-cmd-redact-"));
+  try {
+    const tools = buildCodingTools(dir);
+    const runCommand = tools.find((tool) => tool.name === "run_command")!;
+    const streamed: string[] = [];
+    await runCommand.execute(
+      "call-stream-redact",
+      {
+        command: `${JSON.stringify(process.execPath)} -e "process.stdout.write('OPENAI_API_KEY=sk-proj-SECRET1234567890\\n-----BEGIN OPENSSH PRIVATE KEY-----\\nsecretKeyBodyLine\\n-----END OPENSSH PRIVATE KEY-----\\nvisible-line\\n');"`,
+      },
+      undefined,
+      (partial) => {
+        const details = partial.details as { kind?: unknown; text?: unknown } | undefined;
+        if (details?.kind === "command_output_chunk" && typeof details.text === "string") {
+          streamed.push(details.text);
+        }
+      },
+    );
+    const combined = streamed.join("");
+    assert.match(combined, /OPENAI_API_KEY=\[REDACTED\]/u);
+    assert.match(combined, /\[REDACTED PRIVATE KEY\]/u);
+    assert.match(combined, /visible-line/u);
+    assert.equal(combined.includes("sk-proj-SECRET1234567890"), false);
+    assert.equal(combined.includes("secretKeyBodyLine"), false);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
