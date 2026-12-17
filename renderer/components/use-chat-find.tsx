@@ -1,5 +1,6 @@
 import * as React from "react";
 import { useCommandHandler } from "../lib/command-system";
+import { isDismissKey } from "../lib/dismiss-key";
 import type { ChatSearchResponse } from "../lib/types";
 
 export const CHAT_TRANSCRIPT_FLUSH_EVENT = "aiden:transcript-flush";
@@ -13,6 +14,19 @@ const LazyChatFindBar = React.lazy(() =>
   import("./chat-find-bar").then((module) => ({ default: module.ChatFindBar })),
 );
 
+function PendingChatFindEscape({ onClose }: { onClose: () => void }): null {
+  React.useLayoutEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!isDismissKey(event)) return;
+      event.preventDefault();
+      onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [onClose]);
+  return null;
+}
+
 /**
  * ⌘F for the conversation on screen. Returns the bar to pass as the
  * transcript ScrollArea's `overlay`; `scopeKey` (the chat) closes it on change.
@@ -23,6 +37,7 @@ export function useChatFind(
   localSearch?: ChatFindLocalSearch,
 ): React.ReactNode {
   const [state, setState] = React.useState<{ scope: string; request: number } | null>(null);
+  const handleClose = React.useCallback(() => setState(null), []);
   useCommandHandler(
     "chat.find",
     () => setState((open) => ({ scope: scopeKey, request: (open?.request ?? 0) + 1 })),
@@ -32,12 +47,8 @@ export function useChatFind(
   if (state && state.scope !== scopeKey) setState(null);
   if (!enabled || state?.scope !== scopeKey) return null;
   return (
-    <React.Suspense fallback={null}>
-      <LazyChatFindBar
-        request={state.request}
-        onClose={() => setState(null)}
-        localSearch={localSearch}
-      />
+    <React.Suspense fallback={<PendingChatFindEscape onClose={handleClose} />}>
+      <LazyChatFindBar request={state.request} onClose={handleClose} localSearch={localSearch} />
     </React.Suspense>
   );
 }
