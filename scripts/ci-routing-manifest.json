@@ -172,6 +172,7 @@
   "remoteStopNodes": [
     "main/loaded-subsystems.ts",
     "main/platform.ts",
+    "main/process-quit-fence.ts",
     "main/runtime-profile-core.ts",
     "main/runtime-profile.ts",
     "main/services/agent-surface-hooks.ts",
@@ -362,6 +363,7 @@
     "main/services/workspace-operation-registry.ts",
     "main/services/workspace-worktree-application-service-main.ts",
     "main/services/workspace-worktree-application-service.ts",
+    "main/teardown-registry.ts",
     "main/windows/auxiliary-windows.ts",
     "packages/cli/src/apps.ts",
     "packages/cli/src/background-subagents.ts",
