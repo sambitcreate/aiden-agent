@@ -5,7 +5,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { QueryClientProvider } from "@tanstack/react-query";
 import { installBotTestIpc } from "../../main/bots/test-dom";
 import { createBotTestQueryClient } from "../../main/bots/test-providers";
-import { LiveChatAccessSettings } from "./live-chat-access-settings";
+import { LiveChatAccessField } from "./live-chat-access-settings";
 import type { AppSettings } from "../../lib/types";
 
 afterEach(cleanup);
@@ -21,7 +21,7 @@ function mount(settings: Partial<AppSettings>) {
   });
   render(
     <QueryClientProvider client={createBotTestQueryClient()}>
-      <LiveChatAccessSettings />
+      <LiveChatAccessField />
     </QueryClientProvider>,
   );
   return { calls, current: () => current };

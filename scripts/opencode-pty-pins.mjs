@@ -1,4 +1,3 @@
-/* global process */
 /**
  * Pinned provenance and checksums for the MIT-licensed opencode-pty v0.6.1
  * process daemon binary bundled by Aiden Agent.

@@ -1333,14 +1333,14 @@ test("depth-1 child yields the real local inference lease while awaiting a depth
     });
     const registry = new SubagentRuntimeRegistry();
     const nested = child(registry, runtime);
-    let parent: SubagentRuntimeChild | undefined;
+    const parentRef: { current?: SubagentRuntimeChild } = {};
     const nestedTool: AgentTool = {
       name: "delegate_nested",
       label: "Delegate nested",
       description: "Wait for one nested local child without retaining inference capacity.",
       parameters: Type.Object({}),
       execute: async () => {
-        const yieldInference = parent?.withoutInferenceLease;
+        const yieldInference = parentRef.current?.withoutInferenceLease;
         assert.ok(yieldInference);
         await yieldInference(() => nested.prompt("Complete the nested local task."));
         return {
@@ -1349,7 +1349,8 @@ test("depth-1 child yields the real local inference lease while awaiting a depth
         };
       },
     };
-    parent = child(registry, runtime, [nestedTool]);
+    const parent = child(registry, runtime, [nestedTool]);
+    parentRef.current = parent;
 
     await parent.prompt("Delegate once, then conclude.");
 

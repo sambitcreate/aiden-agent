@@ -1,4 +1,3 @@
-/* global AbortController, clearTimeout, console, fetch, process, setTimeout */
 /**
  * Vendors the pinned MIT-licensed opencode-pty v0.6.1 binary into
  * build/native/opencode-pty for packaging and local development
