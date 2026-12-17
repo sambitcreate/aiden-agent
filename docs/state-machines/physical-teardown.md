@@ -157,7 +157,7 @@ All renderer invokes are held by `startup-ipc-admission.ts` until every recovery
 7. `migrateLegacyEmptyWorkspaceChats()` (throwing `EmptyChatMigrationSnapshotError` aborts startup rather than admitting writers after an uncertain snapshot), `reconcileChatScopedStores` (Pi effect & compaction stores against full unfiltered `chatStore.list()`), and `reconcilePendingManagedWorktreeDeletions()` (`P4` `git.ts`, blocking each pending workspace via `scheduleService.cancelWorkspace` + `backgroundJobs.stopWorkspace`).
 8. Credential reconciliation: `reconcilePendingProviderCredentialRotation()`, `reconcilePendingMcpCredentialCleanup()`, `cleanupRetiredMcpServerCredentials()`, `sealPlaintextMcpServerFields()`.
 9. Follow-through & goal restoration (`startFollowThrough()`, `startGoalLoop()` — active goals come back paused), `childChatCompletions.recoverOwed()`, `startKeepAwake()`, and `initializeAidenRemoteService()`.
-10. `openProcessStartupIpcAdmission()` — only now do renderer invokes, `scheduleService.start()` (with lock-screen catch-up deferral), `startScheduledTaskTriggers()`, and `appUpdateService.start()` activate, each guarded by `if (shutdownHasBegun()) return`.
+10. `openProcessStartupIpcAdmission()` — only now do renderer invokes, `scheduleService.start()` (with `powerMonitor` `suspend`/`resume`/`unlock-screen` wiring and lock-screen catch-up deferral), `startScheduledTaskTriggers()`, and `appUpdateService.start()` activate, each guarded by `if (shutdownHasBegun()) return`.
 
 ### Cross-lane gaps noted (none silently hidden)
 
