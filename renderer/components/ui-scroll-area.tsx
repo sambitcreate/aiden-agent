@@ -732,6 +732,7 @@ export function ScrollArea({
             // composer's input and actions at the bottom in view.
             <div
               ref={footerRef}
+              data-scroll-area-footer=""
               className="absolute inset-x-0 bottom-0 z-10 flex flex-col justify-end"
               style={{
                 maxHeight: `calc(100% - ${toolbarHeight}px)`,
@@ -766,5 +767,11 @@ export function ScrollAreaFooterStack({
   className,
   ...props
 }: React.HTMLAttributes<HTMLDivElement>) {
-  return <div className={cn("flex min-h-0 flex-col justify-end", className)} {...props} />;
+  return (
+    <div
+      data-scroll-area-footer-stack=""
+      className={cn("flex min-h-0 flex-col justify-end", className)}
+      {...props}
+    />
+  );
 }

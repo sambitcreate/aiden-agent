@@ -11,6 +11,13 @@ import {
   type ChatApprovalDecisionOptions,
 } from "../components/chat-approval-card";
 import { Composer, type ComposerSkillCatalog } from "../components/composer";
+import {
+  ComposerBanner,
+  ComposerBannerActions,
+  ComposerBannerContent,
+  ComposerBannerIcon,
+} from "../components/composer-banner";
+import { ComposerBannerSlot, ComposerBannerStack } from "../components/composer-banner-stack";
 import { ForkSummaryCard, ForkSummaryDialog } from "../components/fork-summary-card";
 import { MessageList, type ProviderFailureActions } from "../components/message-list";
 import { QueuedMessages } from "../components/queued-messages";
@@ -21,7 +28,6 @@ import { RemoteHostChip, RemoteHostStatusRow } from "../components/sidebar-remot
 import {
   AlertDialog,
   Button,
-  Callout,
   Dialog,
   DropdownMenu,
   DropdownMenuContent,
@@ -326,32 +332,26 @@ function ReadOnlyQuestionCard({
 /** A soft notice row above the composer: an icon, one message and its actions. */
 function ControlNotice({
   tone,
+  role,
   children,
   actions,
   ...rest
 }: {
   tone: "info" | "warning";
+  role?: "alert" | "status" | "group" | "region";
   children: React.ReactNode;
   actions?: React.ReactNode;
-} & React.HTMLAttributes<HTMLDivElement>) {
+} & Omit<React.HTMLAttributes<HTMLDivElement>, "role">) {
   const Icon = tone === "warning" ? TriangleAlert : Info;
+  const bannerTone = tone === "warning" ? "warning" : "neutral";
   return (
-    <Callout
-      {...rest}
-      color={tone === "warning" ? "warning" : "gray"}
-      className="flex-row items-start gap-2.5"
-    >
-      <Icon
-        className={
-          tone === "warning"
-            ? "mt-0.5 size-4 shrink-0 text-status-warning"
-            : "mt-0.5 size-4 shrink-0 text-secondary"
-        }
-        aria-hidden="true"
-      />
-      <div className="min-w-0 flex-1">{children}</div>
-      {actions ? <div className="flex shrink-0 items-center gap-1.5">{actions}</div> : null}
-    </Callout>
+    <ComposerBanner {...rest} tone={bannerTone} role={role}>
+      <ComposerBannerIcon tone={bannerTone}>
+        <Icon className="size-4" aria-hidden="true" />
+      </ComposerBannerIcon>
+      <ComposerBannerContent>{children}</ComposerBannerContent>
+      {actions ? <ComposerBannerActions>{actions}</ComposerBannerActions> : null}
+    </ComposerBanner>
   );
 }
 
@@ -892,181 +892,200 @@ export function RemoteChatPane({
             {/* Cards and notices sit on the transcript column. The composers
                 below carry that inset themselves, as in a local chat, so
                 wrapping them here would narrow them by a second gutter. */}
-            <div className="aiden-dock-inset chat-content-column flex flex-col gap-2 pb-2 empty:hidden">
-              {openApproval ? (
-                <ChatApprovalCard
-                  pending={openApproval}
-                  deciding={state?.decidingApprovalId === openApproval.approvalId}
-                  onDecide={(decision, options) => decide(openApproval, decision, options)}
-                  disabledReason={
-                    refusal("respondApproval") ??
-                    (runId ? undefined : "Waiting for the run on that computer.")
-                  }
-                  pendingCount={approvals.length}
-                  keyboardShortcuts
-                  computerUseHost="remote"
-                />
-              ) : null}
-              {approvals
-                .filter((prompt) => prompt !== openApproval)
-                .map((prompt) => (
-                  <ReadOnlyApprovalCard
-                    key={prompt.approvalId}
-                    prompt={prompt}
-                    reason={
-                      approvalAnswerable
-                        ? "Answer the approval above first."
-                        : `Approve or deny it on ${host.label}.`
-                    }
-                  />
-                ))}
-              {questions
-                .filter((prompt) => prompt !== openQuestion)
-                .map((prompt) => (
-                  <ReadOnlyQuestionCard
-                    key={prompt.promptId}
-                    prompt={prompt}
-                    reason={
-                      questionAnswerable
-                        ? (questionRefusal ?? "Answer the question above first.")
-                        : `Answer it on ${host.label}.`
-                    }
-                  />
-                ))}
-              {elsewhere ? (
-                <ControlNotice
-                  tone="info"
-                  role="status"
-                  data-remote-elsewhere={elsewhere.kind}
-                  actions={
-                    <Button
-                      variant="muted"
-                      size="small"
-                      onClick={() => control?.dismissElsewhere()}
-                    >
-                      Dismiss
-                    </Button>
-                  }
-                >
-                  <Text variant="small-strong" as="p">
-                    Already answered elsewhere
-                  </Text>
-                  <Text variant="small" color="secondary" as="p" className="mt-0.5">
-                    {elsewhere.kind === "approval"
-                      ? elsewhere.decision
-                        ? `Another device ${elsewhere.decision === "allow" ? "allowed" : "denied"} it first. Your decision was not applied.`
-                        : "Another device answered it first. Your decision was not applied."
-                      : "Another device answered this question first. Your answer was not applied."}
-                  </Text>
-                </ControlNotice>
-              ) : null}
-              {state?.unresolvedFork ? (
-                <ControlNotice
-                  tone="warning"
-                  role="alert"
-                  actions={
-                    <Button
-                      size="small"
-                      onClick={() => {
-                        void control
-                          ?.dismissFork()
-                          .catch(() => toast.error("Couldn’t dismiss this saved fork."));
-                      }}
-                    >{`I checked ${host.label}`}</Button>
-                  }
-                >
-                  <Text
-                    as="p"
-                    variant="small"
-                  >{`Couldn't confirm the earlier fork. Check the chat list on ${host.label} before creating another. Repeating the same fork can recover it within the safe retry window.`}</Text>
-                </ControlNotice>
-              ) : null}
-              {state?.recoveryError ? (
-                <ControlNotice
-                  tone="warning"
-                  role="alert"
-                  actions={
-                    <Button size="small" onClick={() => void control?.restore()}>
-                      Retry recovery
-                    </Button>
-                  }
-                >
-                  <Text as="p" variant="small">
-                    {state.recoveryError}
-                  </Text>
-                </ControlNotice>
-              ) : null}
-              {unresolved ? (
-                <ControlNotice
-                  tone="warning"
-                  role="alert"
-                  data-remote-unresolved={unresolved.kind}
-                  actions={
-                    <>
-                      <Button
-                        variant="muted"
-                        size="small"
-                        disabled={unresolved.retrying}
-                        onClick={() => {
-                          void control
-                            ?.dismissUnresolved()
-                            .catch(() =>
-                              toast.error("Couldn’t dismiss this saved request. Try again."),
-                            );
-                        }}
-                      >
-                        Dismiss
-                      </Button>
-                      <Button
-                        variant="accent"
-                        size="small"
-                        disabled={
-                          !unresolved.retryAllowed ||
-                          unresolved.retrying ||
-                          refusal(unresolved.kind === "submitInput" ? "steer" : unresolved.kind) !==
-                            null
-                        }
-                        onClick={retry}
-                      >
-                        Retry
-                      </Button>
-                    </>
-                  }
-                >
-                  <Text variant="small-strong" as="p">
-                    {unresolved.message}
-                  </Text>
-                  {unresolved.text ? (
+            <ComposerBannerStack>
+              {unavailable ? (
+                <ComposerBannerSlot key="remote-host-unavailable" group="environment">
+                  <div className="flex flex-col gap-1.5">
+                    <RemoteHostStatusRow
+                      host={host}
+                      onReconnect={onReconnect}
+                      onManage={onManage}
+                    />
                     <Text
                       variant="small"
                       color="secondary"
                       as="p"
-                      className="mt-0.5 line-clamp-3 break-words"
+                      className="px-1"
+                      data-remote-chat-stale="true"
                     >
-                      {unresolved.text}
+                      {`Showing the last-known transcript. It updates when ${host.label} is back.`}
                     </Text>
-                  ) : null}
-                  <Text variant="small" color="tertiary" as="p" className="mt-1">
-                    Retry uses the original request within its safe delivery window. Nothing is
-                    resent automatically.
-                  </Text>
-                </ControlNotice>
+                  </div>
+                </ComposerBannerSlot>
               ) : null}
-              {unavailable ? (
-                <>
-                  <RemoteHostStatusRow host={host} onReconnect={onReconnect} onManage={onManage} />
-                  <Text
-                    variant="small"
-                    color="secondary"
-                    as="p"
-                    className="px-1"
-                    data-remote-chat-stale="true"
+              {elsewhere ? (
+                <ComposerBannerSlot key="remote-elsewhere" group="status">
+                  <ControlNotice
+                    tone="info"
+                    role="status"
+                    data-remote-elsewhere={elsewhere.kind}
+                    actions={
+                      <Button
+                        variant="muted"
+                        size="small"
+                        onClick={() => control?.dismissElsewhere()}
+                      >
+                        Dismiss
+                      </Button>
+                    }
                   >
-                    {`Showing the last-known transcript. It updates when ${host.label} is back.`}
-                  </Text>
-                </>
+                    <Text variant="small-strong" as="p">
+                      Already answered elsewhere
+                    </Text>
+                    <Text variant="small" color="secondary" as="p" className="mt-0.5">
+                      {elsewhere.kind === "approval"
+                        ? elsewhere.decision
+                          ? `Another device ${elsewhere.decision === "allow" ? "allowed" : "denied"} it first. Your decision was not applied.`
+                          : "Another device answered it first. Your decision was not applied."
+                        : "Another device answered this question first. Your answer was not applied."}
+                    </Text>
+                  </ControlNotice>
+                </ComposerBannerSlot>
               ) : null}
-            </div>
+              {state?.unresolvedFork ? (
+                <ComposerBannerSlot key="remote-unresolved-fork" group="status">
+                  <ControlNotice
+                    tone="warning"
+                    role="alert"
+                    actions={
+                      <Button
+                        size="small"
+                        onClick={() => {
+                          void control
+                            ?.dismissFork()
+                            .catch(() => toast.error("Couldn’t dismiss this saved fork."));
+                        }}
+                      >{`I checked ${host.label}`}</Button>
+                    }
+                  >
+                    <Text
+                      as="p"
+                      variant="small"
+                    >{`Couldn't confirm the earlier fork. Check the chat list on ${host.label} before creating another. Repeating the same fork can recover it within the safe retry window.`}</Text>
+                  </ControlNotice>
+                </ComposerBannerSlot>
+              ) : null}
+              {state?.recoveryError ? (
+                <ComposerBannerSlot key="remote-recovery-error" group="status">
+                  <ControlNotice
+                    tone="warning"
+                    role="alert"
+                    actions={
+                      <Button size="small" onClick={() => void control?.restore()}>
+                        Retry recovery
+                      </Button>
+                    }
+                  >
+                    <Text as="p" variant="small">
+                      {state.recoveryError}
+                    </Text>
+                  </ControlNotice>
+                </ComposerBannerSlot>
+              ) : null}
+              {unresolved ? (
+                <ComposerBannerSlot key="remote-unresolved" group="status">
+                  <ControlNotice
+                    tone="warning"
+                    role="alert"
+                    data-remote-unresolved={unresolved.kind}
+                    actions={
+                      <>
+                        <Button
+                          variant="muted"
+                          size="small"
+                          disabled={unresolved.retrying}
+                          onClick={() => {
+                            void control
+                              ?.dismissUnresolved()
+                              .catch(() =>
+                                toast.error("Couldn’t dismiss this saved request. Try again."),
+                              );
+                          }}
+                        >
+                          Dismiss
+                        </Button>
+                        <Button
+                          variant="accent"
+                          size="small"
+                          disabled={
+                            !unresolved.retryAllowed ||
+                            unresolved.retrying ||
+                            refusal(
+                              unresolved.kind === "submitInput" ? "steer" : unresolved.kind,
+                            ) !== null
+                          }
+                          onClick={retry}
+                        >
+                          Retry
+                        </Button>
+                      </>
+                    }
+                  >
+                    <Text variant="small-strong" as="p">
+                      {unresolved.message}
+                    </Text>
+                    {unresolved.text ? (
+                      <Text
+                        variant="small"
+                        color="secondary"
+                        as="p"
+                        className="mt-0.5 line-clamp-3 break-words"
+                      >
+                        {unresolved.text}
+                      </Text>
+                    ) : null}
+                    <Text variant="small" color="tertiary" as="p" className="mt-1">
+                      Retry uses the original request within its safe delivery window. Nothing is
+                      resent automatically.
+                    </Text>
+                  </ControlNotice>
+                </ComposerBannerSlot>
+              ) : null}
+              {openApproval ? (
+                <ComposerBannerSlot key="remote-open-approval" group="attention">
+                  <ChatApprovalCard
+                    pending={openApproval}
+                    deciding={state?.decidingApprovalId === openApproval.approvalId}
+                    onDecide={(decision, options) => decide(openApproval, decision, options)}
+                    disabledReason={
+                      refusal("respondApproval") ??
+                      (runId ? undefined : "Waiting for the run on that computer.")
+                    }
+                    pendingCount={approvals.length}
+                    keyboardShortcuts
+                    computerUseHost="remote"
+                  />
+                </ComposerBannerSlot>
+              ) : null}
+              {approvals
+                .filter((prompt) => prompt !== openApproval)
+                .map((prompt) => (
+                  <ComposerBannerSlot key={prompt.approvalId} group="attention">
+                    <ReadOnlyApprovalCard
+                      prompt={prompt}
+                      reason={
+                        approvalAnswerable
+                          ? "Answer the approval above first."
+                          : `Approve or deny it on ${host.label}.`
+                      }
+                    />
+                  </ComposerBannerSlot>
+                ))}
+              {questions
+                .filter((prompt) => prompt !== openQuestion)
+                .map((prompt) => (
+                  <ComposerBannerSlot key={prompt.promptId} group="attention">
+                    <ReadOnlyQuestionCard
+                      prompt={prompt}
+                      reason={
+                        questionAnswerable
+                          ? (questionRefusal ?? "Answer the question above first.")
+                          : `Answer it on ${host.label}.`
+                      }
+                    />
+                  </ComposerBannerSlot>
+                ))}
+            </ComposerBannerStack>
             {openQuestion && control ? (
               <AskUserQuestionComposer
                 key={openQuestion.promptId}
