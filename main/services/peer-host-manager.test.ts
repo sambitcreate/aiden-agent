@@ -10,6 +10,7 @@ import { AidenRemoteHostRunService } from "./aiden-remote-host-runs.js";
 import { AidenRemoteServiceError } from "./aiden-remote-errors.js";
 import {
   AIDEN_REMOTE_HOST_FEED_SNAPSHOT_CHUNK_BYTES,
+  AIDEN_REMOTE_SSE_HEARTBEAT_MS,
   type AidenRemoteCapability,
 } from "./aiden-remote-protocol.js";
 import type { AidenRemoteChatSummaryProjection } from "./aiden-remote-chats.js";
@@ -18,16 +19,31 @@ import { PEER_FEED_MAX_CHATS } from "./peer-host-feed-cache.js";
 import { PeerHostRegistry, type PeerClient, type StoredPeerHost } from "./peer-host-registry.js";
 import {
   PEER_BACKOFF_STEPS_MS,
+  PEER_FEED_BACKOFF_STEPS_MS,
+  PEER_FEED_RETRY_LIMIT,
   PEER_HOST_FEED_CHANNEL,
   PEER_HOST_STATE_CHANNEL,
+  PEER_RECYCLE_RECONNECT_JITTER_MS,
   PEER_RUN_FRAME_CHANNEL,
   PEER_STABLE_MS,
   PEER_WAKE_COALESCE_MS,
   PeerHostManager,
   peerBackoffDelay,
+  peerFeedBackoffDelay,
   peerNetworkFingerprint,
   type PeerManagerRegistry,
 } from "./peer-host-manager.js";
+import { PEER_BOT_SESSION_CHANNEL } from "./peer-bot-sessions.js";
+import {
+  PEER_ROUTE_CHECK_INITIAL_MS,
+  PEER_ROUTE_CHECK_MAX_MS,
+  PEER_ROUTE_SWITCH_COOLDOWN_MS,
+  PeerRoutePolicy,
+} from "./peer-route-policy.js";
+import {
+  PEER_STREAM_LIVENESS_LAN_MS,
+  PEER_STREAM_LIVENESS_TAILSCALE_MS,
+} from "./peer-stream-liveness.js";
 import { PEER_RUN_EVICT_MS } from "./peer-run-subscriptions.js";
 import {
   PeerEventFrames,
@@ -245,7 +261,10 @@ class FakeHost {
         input.signal?.removeEventListener("abort", onAbort);
         settleWith();
       };
-      const deliver = (chunk: string) => reader.push(Buffer.from(chunk), onFrame, () => {});
+      const deliver = (chunk: string) =>
+        reader.push(Buffer.from(chunk), onFrame, () => {
+          input.onActivity?.();
+        });
       const wire = new Wire({
         write: (chunk) => {
           if (done) return;
@@ -585,18 +604,26 @@ test("reconnects back off 3, 4, 8, 16 and 30 seconds and reset after 30 seconds 
     assert.equal(harness.status("host_a").state.kind, "connected");
 
     // A drop inside the stable window keeps the long delay...
-    host.streams("/host/events")[0]!.drop();
-    await settle();
+    const okServer = host.server;
+    host.server = () => {
+      throw new PeerTransportError("unavailable");
+    };
+    harness.manager.wake();
+    await harness.advance(PEER_WAKE_COALESCE_MS);
     let state = harness.status("host_a").state as { kind: string; retryAt: number };
     assert.equal(state.kind, "backoff");
     assert.equal(state.retryAt - harness.timers.now, 30_000);
+    host.server = okServer;
     await harness.advance(30_000);
     assert.equal(harness.status("host_a").state.kind, "connected");
 
     // ...while one after 30 seconds connected starts the schedule again.
     await harness.advance(PEER_STABLE_MS);
-    host.streams("/host/events")[0]!.drop();
-    await settle();
+    host.server = () => {
+      throw new PeerTransportError("unavailable");
+    };
+    harness.manager.wake();
+    await harness.advance(PEER_WAKE_COALESCE_MS);
     state = harness.status("host_a").state as { kind: string; retryAt: number };
     assert.equal(state.retryAt - harness.timers.now, PEER_BACKOFF_STEPS_MS[0]);
   } finally {
@@ -688,8 +715,8 @@ test("Reconnect restarts a backing-off or outdated host at once and leaves a hos
     offline.server = () => {
       throw new PeerTransportError("unavailable");
     };
-    offline.streams("/host/events")[0]!.drop();
-    await settle();
+    harness.manager.wake();
+    await harness.advance(PEER_WAKE_COALESCE_MS);
     await harness.advance(PEER_STABLE_MS);
     state = harness.status("host_a").state as { kind: string; retryAt: number };
     assert.equal(state.kind, "backoff");
@@ -818,15 +845,21 @@ test("a chat's stream parks after its run, ignores the replay on reconnect and f
     assert.equal(last(harness.events("host_a"))?.type, "run.ended");
     assert.equal(streamState(harness.frames("host_a")), "idle");
 
-    // A dropped feed forces reconnection; the host replays the finished run.
-    host.streams("/host/events")[0]!.drop();
-    await settle();
+    // A host disconnect forces reconnection; the host replays the finished run.
+    const okServer = host.server;
+    host.server = () => {
+      throw new PeerTransportError("unavailable");
+    };
+    harness.manager.wake();
+    await harness.advance(PEER_WAKE_COALESCE_MS);
+    host.server = okServer;
     harness.manager.wake();
     await harness.advance(PEER_WAKE_COALESCE_MS);
     assert.equal(
       host.calls.filter((call) => call === "EVENTS /chats/chat-1/runs/current/events").length,
       2,
     );
+    const serverCallsAfterReconnect = host.calls.filter((call) => call === "GET /server").length;
     assert.equal(harness.events("host_a").length, ended, "nothing already shown is repeated");
 
     // The feed announces the chat's next run and the stream follows it.
@@ -864,7 +897,7 @@ test("a chat's stream parks after its run, ignores the replay on reconnect and f
     assert.equal(streamState(harness.frames("host_a")), "idle");
     assert.equal(
       host.calls.filter((call) => call === "GET /server").length,
-      2,
+      serverCallsAfterReconnect,
       "no reconnect was needed",
     );
   } finally {
@@ -1105,8 +1138,13 @@ test("a request admitted by a superseded connection cannot block the reconnected
     const held = harness.manager.call("host_a", { operation: "summaries" });
     await settle();
 
-    host.streams("/host/events")[0]!.drop();
-    await settle();
+    const okServer = host.server;
+    host.server = () => {
+      throw new PeerTransportError("unavailable");
+    };
+    harness.manager.wake();
+    await harness.advance(PEER_WAKE_COALESCE_MS);
+    host.server = okServer;
     harness.manager.wake();
     await harness.advance(PEER_WAKE_COALESCE_MS);
     const reconnected = harness.status("host_a");
@@ -1315,8 +1353,8 @@ for (const timing of ["early", "delayed", "slow"] as const) {
         "discovery never becomes idle polling",
       );
       lanDown = true;
-      stream.drop();
-      await settle();
+      harness.manager.wake();
+      await harness.advance(PEER_WAKE_COALESCE_MS);
       await harness.advance(3_000);
       assert.equal(harness.status(host.id).state.kind, "connected");
       assert.equal(harness.status(host.id).feed, "live");
@@ -1387,7 +1425,7 @@ test("unavailable alternate discovery stops after its two bounded collection rea
   }
 });
 
-test("a registry change during a preferred-route check keeps one 30-second check per tick", async () => {
+test("a registry change during a preferred-route check keeps one backed-off check chain per generation", async () => {
   const timers = new FakeTimers(1_000_000);
   const view: PeerHostView = {
     id: "host_route_check",
@@ -1405,11 +1443,13 @@ test("a registry change during a preferred-route check keeps one 30-second check
   };
   let notifyChanged = () => {};
   let checks = 0;
+  const routePolicy = new PeerRoutePolicy();
   const inFlight: Array<() => void> = [];
   const finishChecks = () => {
     for (const finish of inFlight.splice(0)) finish();
   };
   const registry: PeerManagerRegistry = {
+    routePolicy,
     list: async () => [view],
     connect: async () => view,
     request: async () => {
@@ -1425,7 +1465,10 @@ test("a registry change during a preferred-route check keeps one 30-second check
     preferReachableRoute: () => {
       checks += 1;
       return new Promise<boolean>((resolve) => {
-        inFlight.push(() => resolve(false));
+        inFlight.push(() => {
+          routePolicy.recordUnreachable("host_route_check");
+          resolve(false);
+        });
       });
     },
   };
@@ -1441,7 +1484,7 @@ test("a registry change during a preferred-route check keeps one 30-second check
     await settle();
     assert.equal(manager.statuses()[0]?.state.kind, "connected");
 
-    timers.advance(30_000);
+    timers.advance(60_000);
     await settle();
     assert.equal(checks, 1);
     // A grant refresh or learned route lands while the probe is still running.
@@ -1450,8 +1493,15 @@ test("a registry change during a preferred-route check keeps one 30-second check
     finishChecks();
     await settle();
 
-    for (const expected of [2, 3, 4]) {
-      timers.advance(30_000);
+    for (const [delay, expected] of [
+      [120_000, 2],
+      [240_000, 3],
+      [480_000, 4],
+    ] as const) {
+      timers.advance(delay - 1);
+      await settle();
+      assert.equal(checks, expected - 1);
+      timers.advance(1);
       await settle();
       assert.equal(checks, expected);
       finishChecks();
@@ -1462,7 +1512,7 @@ test("a registry change during a preferred-route check keeps one 30-second check
   }
 });
 
-test("a paired private-CA .local host retries TLS collisions via backoff, Reconnect and wake without concurrent loops, while /server instance mismatches stay terminal", async (t) => {
+test("a paired private-CA .local host retries TLS collisions via backoff, Reconnect, wake and local feed resume without concurrent loops, while /server instance mismatches stay terminal", async (t) => {
   const { X509Certificate } = await import("node:crypto");
   const { loadOrCreateAidenRemoteTlsIdentity } = await import("./aiden-remote-tls-identity.js");
 
@@ -1628,18 +1678,18 @@ test("a paired private-CA .local host retries TLS collisions via backoff, Reconn
       assert.equal(harness.status("host_ops").state.kind, "connected");
       assert.equal(harness.status("host_ops").feed, "live");
 
-      // A dropped feed hitting a .local TLS collision on reopen also enters backoff and resumes from its cursor.
+      // A dropped feed hitting a .local TLS collision on reopen retries locally without dropping the host supervisor and resumes from its cursor.
       await harness.advance(PEER_STABLE_MS);
       rejectStreamTls = true;
       host.streams("/host/events")[0]!.drop();
       await settle();
-      assert.equal(harness.status("host_ops").state.kind, "backoff");
-      await harness.advance(PEER_BACKOFF_STEPS_MS[0]);
-      assert.equal(harness.status("host_ops").state.kind, "backoff");
-      assert.equal(harness.status("host_ops").failure, "tls");
+      assert.equal(harness.status("host_ops").state.kind, "connected");
+      assert.equal(harness.status("host_ops").feed, "syncing");
+      await harness.advance(250);
+      assert.equal(harness.status("host_ops").state.kind, "connected");
+      assert.equal(harness.status("host_ops").feed, "syncing");
       rejectStreamTls = false;
-      await harness.manager.reconnect("host_ops");
-      await settle();
+      await harness.advance(500);
       assert.equal(harness.status("host_ops").state.kind, "connected");
       assert.equal(harness.status("host_ops").feed, "live");
     } finally {
@@ -1996,5 +2046,775 @@ test("malformed /server responses report invalid_response and deduplicate saniti
   } finally {
     manager.close();
     host.close();
+  }
+});
+
+test("transient host feed errors and non-capped EOF retry locally from cursor without aborting sibling run or bot streams", async () => {
+  const timers = new FakeTimers(1_000_000);
+  const view: PeerHostView = {
+    id: "host_a",
+    name: "Studio",
+    enabled: true,
+    state: "connected",
+    features: [...FEATURES, "bot-durable-session-v1"],
+    capabilities: [...CAPABILITIES, "bot:read", "bot:write"],
+    activeRouteKind: "lan",
+  };
+  interface ControlledStream {
+    path: string;
+    lastEventId?: string;
+    aborted: boolean;
+    onFrame?: (frame: string) => void;
+    onActivity?: () => void;
+    resolve(end: PeerStreamEnd): void;
+    reject(error: unknown): void;
+  }
+  const streams: ControlledStream[] = [];
+  const runStates: PeerRunFrameMessage[] = [];
+  const botMessages: Array<{ kind: string; state?: string }> = [];
+  const snapshot = (sequence: number) =>
+    `id: epoch_1:${sequence}\nevent: snapshot\ndata: ${JSON.stringify({
+      protocolVersion: 1,
+      streamId: "host",
+      sequence,
+      timestamp: new Date(1_000).toISOString(),
+      type: "snapshot",
+      terminal: false,
+      payload: {
+        epoch: "epoch_1",
+        sequence,
+        summaries: [],
+        runs: [],
+        workspaces: [],
+        bots: [],
+      },
+    })}`;
+
+  const registry: PeerManagerRegistry = {
+    list: async () => [view],
+    connect: async () => view,
+    probe: async () => undefined,
+    request: (
+      _id: string,
+      input: Omit<PeerRequest, "credential">,
+      onFrame?: (frame: string) => void,
+    ) =>
+      new Promise<unknown>((resolve, reject) => {
+        const entry: ControlledStream = {
+          path: input.path,
+          lastEventId: input.lastEventId,
+          aborted: false,
+          onFrame,
+          onActivity: input.onActivity,
+          resolve,
+          reject,
+        };
+        input.signal?.addEventListener("abort", () => {
+          entry.aborted = true;
+          reject(new PeerTransportError("unavailable"));
+        });
+        streams.push(entry);
+        input.onOpen?.();
+      }),
+    setEnabled: async () => undefined,
+    remove: async () => undefined,
+    onChanged: () => () => undefined,
+    attachConnectionState: () => undefined,
+  };
+
+  const manager = new PeerHostManager({
+    registry,
+    broadcast: (channel, payload) => {
+      if (channel === PEER_RUN_FRAME_CHANNEL) runStates.push(payload as PeerRunFrameMessage);
+      if (channel === PEER_BOT_SESSION_CHANNEL)
+        botMessages.push(payload as { kind: string; state?: string });
+    },
+    timers,
+    now: () => timers.now,
+    random: () => 0.5,
+  });
+
+  try {
+    await manager.whenReady();
+    await settle();
+    const feed0 = streams.find((s) => s.path === "/host/events")!;
+    assert.ok(feed0);
+    // Deliver a complete snapshot so cursor is established.
+    feed0.onFrame?.(snapshot(1));
+    await settle();
+    assert.equal(manager.statuses()[0]?.feed, "live");
+
+    // Open sibling run stream and bot session stream.
+    await manager.runSubscribe("host_a", { runId: "run-1" }, 0, "win-1");
+    await manager.botSessionSubscribe("host_a", "bot-1", "win-1");
+    await settle();
+    const runStream = streams.find((s) => s.path === "/runs/run-1/events")!;
+    const botStream = streams.find((s) => s.path === "/bots/bot-1/session/events")!;
+    assert.ok(runStream && botStream);
+    assert.equal(streamState(runStates), "streaming");
+    assert.equal(last(botMessages.filter((m) => m.kind === "state"))?.state, "streaming");
+
+    // 1. Simulated transient error on /host/events retries locally after 250 ms.
+    const genBefore = manager.statuses()[0]!.generation;
+    feed0.reject(new PeerTransportError("unavailable"));
+    await settle();
+    assert.equal(manager.statuses()[0]?.state.kind, "connected");
+    assert.equal(manager.statuses()[0]?.generation, genBefore);
+    assert.equal(manager.statuses()[0]?.feed, "syncing");
+    assert.equal(runStream.aborted, false, "sibling run stream survives transient feed error");
+    assert.equal(botStream.aborted, false, "sibling bot stream survives transient feed error");
+    assert.equal(streamState(runStates), "streaming");
+    assert.equal(last(botMessages.filter((m) => m.kind === "state"))?.state, "streaming");
+
+    timers.advance(PEER_FEED_BACKOFF_STEPS_MS[0] - 1);
+    await settle();
+    assert.equal(streams.filter((s) => s.path === "/host/events").length, 1);
+    timers.advance(1);
+    await settle();
+    const feed1 = streams.filter((s) => s.path === "/host/events")[1]!;
+    assert.ok(feed1);
+    assert.equal(feed1.lastEventId, "epoch_1:1", "resumes from cursor");
+    assert.equal(manager.statuses()[0]?.feed, "live");
+
+    // 2. An accept-then-close feed advances the backoff: opening without a frame
+    // does not reset the retry counter, so the next retry is 500 ms, not 250 ms.
+    feed1.resolve({ reason: "eof" });
+    await settle();
+    assert.equal(manager.statuses()[0]?.state.kind, "connected");
+    assert.equal(manager.statuses()[0]?.feed, "syncing");
+    assert.equal(runStream.aborted, false);
+    assert.equal(botStream.aborted, false);
+    timers.advance(PEER_FEED_BACKOFF_STEPS_MS[1] - 1);
+    await settle();
+    assert.equal(streams.filter((s) => s.path === "/host/events").length, 2);
+    timers.advance(1);
+    await settle();
+    const feed2 = streams.filter((s) => s.path === "/host/events")[2]!;
+    assert.ok(feed2);
+    assert.equal(feed2.lastEventId, "epoch_1:1");
+    assert.equal(manager.statuses()[0]?.feed, "live");
+
+    // 3. A real frame resets the counter; the following failure retries at 250 ms again.
+    feed2.onFrame?.(snapshot(2));
+    await settle();
+    feed2.reject(new PeerTransportError("unavailable"));
+    await settle();
+    assert.equal(manager.statuses()[0]?.state.kind, "connected");
+    timers.advance(PEER_FEED_BACKOFF_STEPS_MS[0] - 1);
+    await settle();
+    assert.equal(streams.filter((s) => s.path === "/host/events").length, 3);
+    timers.advance(1);
+    await settle();
+    const feed3 = streams.filter((s) => s.path === "/host/events")[3]!;
+    assert.ok(feed3);
+    assert.equal(feed3.lastEventId, "epoch_1:2");
+    assert.equal(manager.statuses()[0]?.feed, "live");
+  } finally {
+    manager.close();
+  }
+});
+
+test("a dead host feed goes offline, marks rows stale, reports diagnostics and retries on host backoff within the bounded window", async () => {
+  const timers = new FakeTimers(1_000_000);
+  const view: PeerHostView = {
+    id: "host_dead",
+    name: "Dead",
+    enabled: true,
+    state: "connected",
+    features: FEATURES,
+    capabilities: CAPABILITIES,
+    activeRouteKind: "lan",
+  };
+  interface ControlledStream {
+    path: string;
+    lastEventId?: string;
+    aborted: boolean;
+    onFrame?: (frame: string) => void;
+    resolve(end: PeerStreamEnd): void;
+    reject(error: unknown): void;
+  }
+  const streams: ControlledStream[] = [];
+  let connects = 0;
+  let failFeed = false;
+  const diagnostics: Array<{ phase: string; failure: string; blocked: boolean }> = [];
+  const snapshot = (sequence: number) =>
+    `id: epoch_1:${sequence}\nevent: snapshot\ndata: ${JSON.stringify({
+      protocolVersion: 1,
+      streamId: "host",
+      sequence,
+      timestamp: new Date(1_000).toISOString(),
+      type: "snapshot",
+      terminal: false,
+      payload: {
+        epoch: "epoch_1",
+        sequence,
+        summaries: [],
+        runs: [],
+        workspaces: [],
+        bots: [],
+      },
+    })}`;
+  const registry: PeerManagerRegistry = {
+    list: async () => [view],
+    connect: async () => {
+      connects += 1;
+      return view;
+    },
+    probe: async () => undefined,
+    request: (
+      _id: string,
+      input: Omit<PeerRequest, "credential">,
+      onFrame?: (frame: string) => void,
+    ) =>
+      new Promise<unknown>((resolve, reject) => {
+        if (failFeed) {
+          reject(new PeerTransportError("unavailable"));
+          return;
+        }
+        const entry: ControlledStream = {
+          path: input.path,
+          lastEventId: input.lastEventId,
+          aborted: false,
+          onFrame,
+          resolve,
+          reject,
+        };
+        input.signal?.addEventListener("abort", () => {
+          entry.aborted = true;
+          reject(new PeerTransportError("unavailable"));
+        });
+        streams.push(entry);
+        input.onOpen?.();
+      }),
+    setEnabled: async () => undefined,
+    remove: async () => undefined,
+    onChanged: () => () => undefined,
+    attachConnectionState: () => undefined,
+  };
+  const manager = new PeerHostManager({
+    registry,
+    broadcast: () => undefined,
+    timers,
+    now: () => timers.now,
+    random: () => 0.5,
+    onConnectionFailure: (info) => diagnostics.push(info),
+  });
+  try {
+    await manager.whenReady();
+    await settle();
+    const initial = streams.find((s) => s.path === "/host/events")!;
+    assert.ok(initial);
+    initial.onFrame?.(snapshot(1));
+    await settle();
+    assert.equal(manager.statuses()[0]?.feed, "live");
+    assert.equal(manager.feedSnapshot("host_dead")?.stale, false);
+
+    // The link is dead: the initial failure plus enough retries to reach the ceiling.
+    failFeed = true;
+    const started = timers.now;
+    initial.reject(new PeerTransportError("unavailable"));
+    await settle();
+    for (let step = 1; step < PEER_FEED_RETRY_LIMIT; step += 1) {
+      assert.equal(manager.statuses()[0]?.state.kind, "connected");
+      assert.equal(manager.statuses()[0]?.feed, "syncing");
+      assert.equal(manager.statuses()[0]?.stale, false);
+      const delay = peerFeedBackoffDelay(step, () => 0.5);
+      timers.advance(delay - 1);
+      await settle();
+      assert.equal(manager.statuses()[0]?.state.kind, "connected");
+      timers.advance(1);
+      await settle();
+    }
+    const bounded = PEER_FEED_BACKOFF_STEPS_MS.slice(0, PEER_FEED_RETRY_LIMIT - 1).reduce(
+      (sum, step) => sum + step,
+      0,
+    );
+    assert.ok(timers.now - started <= bounded, "dead feed is bounded by the retry ladder");
+    const failed = manager.statuses()[0]!;
+    assert.equal(failed.state.kind, "backoff");
+    assert.equal(failed.feed, "off");
+    assert.equal(failed.failure, "unreachable");
+    assert.equal(failed.stale, true);
+    assert.equal(manager.feedSnapshot("host_dead")?.stale, true);
+    assert.equal(
+      (failed.state as { retryAt: number }).retryAt - timers.now,
+      peerBackoffDelay(1, () => 0.5),
+    );
+    const lastDiagnostic = diagnostics[diagnostics.length - 1]!;
+    assert.equal(lastDiagnostic.phase, "peer-feed");
+    assert.equal(lastDiagnostic.failure, "unreachable");
+    assert.equal(lastDiagnostic.blocked, false);
+    assert.equal(connects, 1);
+
+    // Host-level backoff retries the connection; a fresh snapshot marks rows current again.
+    failFeed = false;
+    timers.advance((failed.state as { retryAt: number }).retryAt - timers.now);
+    await settle();
+    assert.equal(connects, 2);
+    assert.equal(manager.statuses()[0]?.state.kind, "connected");
+    const resumed = streams[streams.length - 1]!;
+    resumed.onFrame?.(snapshot(2));
+    await settle();
+    assert.equal(manager.statuses()[0]?.feed, "live");
+    assert.equal(manager.feedSnapshot("host_dead")?.stale, false);
+  } finally {
+    manager.close();
+  }
+});
+
+test("blocking errors on /host/events still transition the host supervisor to blocked", async () => {
+  for (const [error, expectedReason] of [
+    [new PeerTransportError("authentication_required", 401), "auth"],
+    [
+      new PeerTransportError("identity_changed", undefined, undefined, "tls", {
+        identitySource: "instance",
+        retryableIdentity: false,
+      }),
+      "identity_changed",
+    ],
+    [new PeerTransportError("unsupported_protocol"), "protocol"],
+  ] as const) {
+    const timers = new FakeTimers(1_000_000);
+    const view: PeerHostView = {
+      id: "host_block",
+      name: "Block",
+      enabled: true,
+      state: "connected",
+      features: FEATURES,
+      capabilities: CAPABILITIES,
+      activeRouteKind: "tailscale",
+    };
+    const registry: PeerManagerRegistry = {
+      list: async () => [view],
+      connect: async () => view,
+      request: async () => {
+        throw error;
+      },
+      setEnabled: async () => undefined,
+      remove: async () => undefined,
+      onChanged: () => () => undefined,
+      attachConnectionState: () => undefined,
+    };
+    const manager = new PeerHostManager({
+      registry,
+      broadcast: () => undefined,
+      timers,
+      now: () => timers.now,
+      random: () => 0.5,
+    });
+    try {
+      await manager.whenReady();
+      await settle();
+      assert.deepEqual(manager.statuses()[0]?.state, {
+        kind: "blocked",
+        reason: expectedReason,
+      });
+    } finally {
+      manager.close();
+    }
+  }
+});
+
+for (const [routeKind, graceMs] of [
+  ["lan", PEER_STREAM_LIVENESS_LAN_MS],
+  ["tailscale", PEER_STREAM_LIVENESS_TAILSCALE_MS],
+] as const) {
+  test(`wake recycles only silent SSE streams within ${graceMs} ms on ${routeKind} while active streams stay open`, async () => {
+    assert.ok(graceMs > AIDEN_REMOTE_SSE_HEARTBEAT_MS);
+    const timers = new FakeTimers(1_000_000);
+    const view: PeerHostView = {
+      id: "host_wake",
+      name: "Wake",
+      enabled: true,
+      state: "connected",
+      features: [...FEATURES, "bot-durable-session-v1"],
+      capabilities: [...CAPABILITIES, "bot:read", "bot:write"],
+      activeRouteKind: routeKind,
+    };
+    interface OpenReq {
+      path: string;
+      aborted: boolean;
+      onActivity?: () => void;
+    }
+    const requests: OpenReq[] = [];
+    let probes = 0;
+
+    const registry: PeerManagerRegistry = {
+      list: async () => [view],
+      connect: async () => view,
+      probe: async () => {
+        probes += 1;
+      },
+      request: (_id: string, input: Omit<PeerRequest, "credential">) =>
+        new Promise<unknown>((_resolve, reject) => {
+          const req: OpenReq = {
+            path: input.path,
+            aborted: false,
+            onActivity: input.onActivity,
+          };
+          input.signal?.addEventListener("abort", () => {
+            req.aborted = true;
+            reject(new PeerTransportError("unavailable"));
+          });
+          requests.push(req);
+          input.onOpen?.();
+        }),
+      setEnabled: async () => undefined,
+      remove: async () => undefined,
+      onChanged: () => () => undefined,
+      attachConnectionState: () => undefined,
+    };
+
+    const manager = new PeerHostManager({
+      registry,
+      broadcast: () => undefined,
+      timers,
+      now: () => timers.now,
+      random: () => 0.5,
+    });
+
+    try {
+      await manager.whenReady();
+      await settle();
+      await manager.runSubscribe("host_wake", { runId: "run-1" }, 0, "win-1");
+      await manager.botSessionSubscribe("host_wake", "bot-1", "win-1");
+      await settle();
+
+      const feedReq = requests.find((r) => r.path === "/host/events")!;
+      const runReq = requests.find((r) => r.path === "/runs/run-1/events")!;
+      const botReq = requests.find((r) => r.path === "/bots/bot-1/session/events")!;
+      assert.ok(feedReq && runReq && botReq);
+
+      const genBefore = manager.statuses()[0]!.generation;
+      manager.wake();
+      timers.advance(PEER_WAKE_COALESCE_MS);
+      await settle();
+      assert.equal(probes, 1);
+
+      // A live quiet stream gets its real 15 s heartbeat during the grace window;
+      // feed and bot stay silent throughout.
+      timers.advance(AIDEN_REMOTE_SSE_HEARTBEAT_MS - 1);
+      await settle();
+      assert.equal(feedReq.aborted, false, "nothing recycles before the heartbeat");
+      timers.advance(1);
+      runReq.onActivity?.();
+      await settle();
+      timers.advance(graceMs - AIDEN_REMOTE_SSE_HEARTBEAT_MS - 1);
+      await settle();
+      assert.equal(feedReq.aborted, false, "nothing recycles before grace window expires");
+      assert.equal(botReq.aborted, false);
+      assert.equal(runReq.aborted, false);
+
+      timers.advance(1);
+      await settle();
+      assert.equal(feedReq.aborted, true, "silent host feed recycled");
+      assert.equal(botReq.aborted, true, "silent bot session stream recycled");
+      assert.equal(runReq.aborted, false, "active run stream stayed open");
+      assert.equal(manager.statuses()[0]?.state.kind, "connected");
+      assert.equal(
+        manager.statuses()[0]?.generation,
+        genBefore,
+        "host supervisor stayed connected without teardown",
+      );
+      // Recycled streams reopen after the jittered delay, not in a thundering herd.
+      const recycleDelay = PEER_RECYCLE_RECONNECT_JITTER_MS / 2;
+      assert.equal(requests.filter((r) => r.path === "/host/events").length, 1);
+      assert.equal(requests.filter((r) => r.path === "/bots/bot-1/session/events").length, 1);
+      timers.advance(recycleDelay - 1);
+      await settle();
+      assert.equal(requests.filter((r) => r.path === "/host/events").length, 1);
+      timers.advance(1);
+      await settle();
+      assert.equal(requests.filter((r) => r.path === "/host/events").length, 2);
+      assert.equal(requests.filter((r) => r.path === "/bots/bot-1/session/events").length, 2);
+      assert.equal(requests.filter((r) => r.path === "/runs/run-1/events").length, 1);
+    } finally {
+      manager.close();
+    }
+  });
+}
+
+test("a stream opening during the wake grace window records activity on open and stays open", async () => {
+  const timers = new FakeTimers(1_000_000);
+  const view: PeerHostView = {
+    id: "host_open",
+    name: "Open",
+    enabled: true,
+    state: "connected",
+    features: FEATURES,
+    capabilities: CAPABILITIES,
+    activeRouteKind: "lan",
+  };
+  let feedAborted = false;
+  let openFeed: (() => void) | undefined;
+  const registry: PeerManagerRegistry = {
+    list: async () => [view],
+    connect: async () => view,
+    probe: async () => undefined,
+    request: (_id: string, input: Omit<PeerRequest, "credential">) =>
+      new Promise<unknown>((_resolve, reject) => {
+        input.signal?.addEventListener("abort", () => {
+          feedAborted = true;
+          reject(new PeerTransportError("unavailable"));
+        });
+        openFeed = () => input.onOpen?.();
+      }),
+    setEnabled: async () => undefined,
+    remove: async () => undefined,
+    onChanged: () => () => undefined,
+    attachConnectionState: () => undefined,
+  };
+  const manager = new PeerHostManager({
+    registry,
+    broadcast: () => undefined,
+    timers,
+    now: () => timers.now,
+    random: () => 0.5,
+  });
+  try {
+    await manager.whenReady();
+    await settle();
+    assert.ok(openFeed, "feed request is registered before opening");
+    manager.wake();
+    timers.advance(PEER_WAKE_COALESCE_MS);
+    await settle();
+    // The stream accepted its connection 5 s into the grace window, then stayed quiet.
+    timers.advance(5_000);
+    openFeed?.();
+    await settle();
+    timers.advance(PEER_STREAM_LIVENESS_LAN_MS - 5_000 - 1);
+    await settle();
+    assert.equal(feedAborted, false);
+    timers.advance(1);
+    await settle();
+    assert.equal(feedAborted, false, "activity recorded on open protects the new stream");
+  } finally {
+    manager.close();
+  }
+});
+
+test("preferred-route checks apply jitter to backoff without shortening cooldown", async () => {
+  const timers = new FakeTimers(1_000_000);
+  const view: PeerHostView = {
+    id: "host_route_jitter",
+    name: "Route jitter",
+    enabled: true,
+    state: "connected",
+    features: ["peer-routes-v1"],
+    capabilities: [],
+    routes: [
+      { id: "route_lan", kind: "lan", origin: "learned", active: false },
+      { id: "route_tailscale", kind: "tailscale", origin: "paired", active: true },
+    ],
+    activeRouteKind: "tailscale",
+    hasSuppressedRoutes: false,
+  };
+  const routePolicy = new PeerRoutePolicy();
+  let checks = 0;
+  const registry: PeerManagerRegistry = {
+    routePolicy,
+    list: async () => [view],
+    connect: async () => view,
+    request: async () => {
+      throw new Error("unused");
+    },
+    setEnabled: async () => undefined,
+    remove: async () => undefined,
+    onChanged: () => () => undefined,
+    attachConnectionState: () => undefined,
+    preferReachableRoute: async () => {
+      checks += 1;
+      routePolicy.recordUnreachable("host_route_jitter");
+      return false;
+    },
+  };
+  const manager = new PeerHostManager({
+    registry,
+    broadcast: () => undefined,
+    timers,
+    now: () => timers.now,
+    random: () => 1,
+  });
+  try {
+    await manager.whenReady();
+    await settle();
+    // 60 s backoff + 20% jitter.
+    timers.advance(72_000 - 1);
+    await settle();
+    assert.equal(checks, 0);
+    timers.advance(1);
+    await settle();
+    assert.equal(checks, 1);
+    // 120 s backoff + 20% jitter.
+    timers.advance(144_000 - 1);
+    await settle();
+    assert.equal(checks, 1);
+    timers.advance(1);
+    await settle();
+    assert.equal(checks, 2);
+  } finally {
+    manager.close();
+  }
+});
+
+test("real registry preferred-route checks back off once per failure from 60 s to 30 min, reset on wake, ignore wake failures, and enforce the 5-minute bounced-switch cooldown", async (t) => {
+  const { startPeerTestHost } = await import("./peer-pairing-test-host.js");
+  const { peerRoute } = await import("./peer-routes.js");
+  const fixture = await startPeerTestHost({ lanHostname: "route-backoff.local" });
+  t.after(() => fixture.close());
+  const timers = new FakeTimers(1_000_000);
+  const hostId = "host_route";
+  const lanTrust = {
+    endpoint: fixture.lanEndpoint,
+    serverSpkiSha256: fixture.serverSpkiSha256(),
+    caCertificateDerBase64: fixture.caDerBase64,
+  };
+  const tailnet = {
+    endpoint: "https://route-backoff.example.ts.net/api/aiden/v1",
+    serverSpkiSha256: `sha256/${Buffer.alloc(32, 7).toString("base64")}`,
+  };
+  let storedHosts: StoredPeerHost[] = [
+    {
+      ...stored(hostId),
+      ...tailnet,
+      features: [],
+      capabilities: ["chat:read"],
+      routes: [peerRoute(lanTrust, "learned")],
+    },
+  ];
+  let lanProbes = 0;
+  let lanConnects = 0;
+  let tailnetConnects = 0;
+  let lanProbeReachable = false;
+  const server = {
+    protocolVersion: 1,
+    instanceId: hostId,
+    capabilities: ["chat:read"],
+    features: ["peer-routes-v1"],
+  };
+  const registry = new PeerHostRegistry({
+    storage: {
+      load: async () => structuredClone(storedHosts),
+      save: async (next) => {
+        storedHosts = structuredClone(next);
+      },
+    },
+    localInstanceId: async () => "self",
+    deviceName: "Desktop",
+    clientVersion: "1",
+    platform: "mac",
+    now: () => timers.now,
+    client: (trust) => ({
+      json: async (request) => {
+        if (request.path === "/server") {
+          if (trust.endpoint === lanTrust.endpoint) {
+            if (request.timeoutMs === 3_000) {
+              lanProbes += 1;
+              if (lanProbeReachable) return server;
+            } else {
+              lanConnects += 1;
+            }
+            throw new PeerTransportError("unavailable");
+          }
+          tailnetConnects += 1;
+          return server;
+        }
+        if (request.path === "/device/capabilities") return { capabilities: ["chat:read"] };
+        throw new PeerTransportError("request_failed", 404, {
+          code: "not_found",
+          retryable: false,
+        });
+      },
+      events: async () => {
+        throw new PeerTransportError("request_failed", 404, {
+          code: "not_found",
+          retryable: false,
+        });
+      },
+    }),
+  });
+  const manager = new PeerHostManager({
+    registry,
+    broadcast: () => undefined,
+    timers,
+    now: () => timers.now,
+    random: () => 0.5,
+  });
+  try {
+    await manager.whenReady();
+    await settle();
+    assert.equal(manager.statuses()[0]?.state.kind, "connected");
+    assert.equal((await registry.list())[0]?.activeRouteKind, "tailscale");
+    assert.equal(lanConnects, 1);
+    assert.equal(tailnetConnects, 1);
+    assert.equal(lanProbes, 0);
+
+    // 1. Exponential backoff, counted once by the real registry: 60 s, 120 s,
+    // 240 s, 480 s, 960 s, 1,800 s (cap), 1,800 s. The old 30 s floor and
+    // double-counting would have skipped 120 s or reached the cap early.
+    const schedule = [
+      PEER_ROUTE_CHECK_INITIAL_MS,
+      120_000,
+      240_000,
+      480_000,
+      960_000,
+      PEER_ROUTE_CHECK_MAX_MS,
+      PEER_ROUTE_CHECK_MAX_MS,
+    ];
+    for (let i = 0; i < schedule.length; i += 1) {
+      timers.advance(schedule[i]! - 1);
+      await settle();
+      assert.equal(lanProbes, i, `no probe before step ${i} (${schedule[i]} ms)`);
+      timers.advance(1);
+      await settle();
+      assert.equal(lanProbes, i + 1);
+    }
+
+    // 2. wake() resets backoff to 60 s and its immediate probe failure does not re-inflate it.
+    // The 30 s probe floor has elapsed since the last scheduled check.
+    timers.advance(30_000);
+    await settle();
+    const beforeWake = lanProbes;
+    manager.wake();
+    timers.advance(PEER_WAKE_COALESCE_MS);
+    await settle();
+    assert.equal(lanProbes, beforeWake + 1, "wake runs an immediate preferred-route probe");
+    timers.advance(PEER_ROUTE_CHECK_INITIAL_MS - 1);
+    await settle();
+    assert.equal(lanProbes, beforeWake + 1, "next scheduled check after wake is 60 s");
+    timers.advance(1);
+    await settle();
+    assert.equal(lanProbes, beforeWake + 2);
+
+    // 3. A reachable LAN probe starts a switch; the reconnect falling back to
+    // Tailscale enforces the 5-minute cooldown.
+    const tailnetBeforeBounce = tailnetConnects;
+    lanProbeReachable = true;
+    timers.advance(120_000);
+    await settle();
+    assert.equal(lanProbes, beforeWake + 3);
+    lanProbeReachable = false;
+    assert.equal((await registry.list())[0]?.activeRouteKind, "tailscale");
+    assert.equal(tailnetConnects, tailnetBeforeBounce + 1, "reconnect fell back to Tailscale");
+    const probesAfterBounce = lanProbes;
+    const bounceAt = timers.now;
+
+    // Even a wake during the cooldown must not probe LAN.
+    timers.advance(60_000);
+    manager.wake();
+    timers.advance(PEER_WAKE_COALESCE_MS);
+    await settle();
+    assert.equal(lanProbes, probesAfterBounce, "LAN probes suppressed during 5-minute cooldown");
+
+    // No probe before the cooldown ends; one at 5 minutes.
+    timers.advance(bounceAt + PEER_ROUTE_SWITCH_COOLDOWN_MS - timers.now - 1);
+    await settle();
+    assert.equal(lanProbes, probesAfterBounce);
+    timers.advance(1);
+    await settle();
+    assert.equal(lanProbes, probesAfterBounce + 1, "LAN check resumes after 5-minute cooldown");
+  } finally {
+    manager.close();
+    registry.close();
   }
 });
