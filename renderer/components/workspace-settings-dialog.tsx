@@ -21,6 +21,8 @@ import {
   Field,
   FieldSet,
   Input,
+  RadioChoiceCard,
+  RadioGroup,
   Select,
   SelectContent,
   SelectItem,
@@ -63,12 +65,14 @@ import {
   MAC_GRANT_LABELS,
   applyWorkspaceApprovalChange,
   effectiveApprovalMode,
+  parseApprovalMode,
   workspaceApprovalPolicy,
   type ApprovalMode,
 } from "../shared/approval-mode";
 import { isEscapeKey } from "../lib/dismiss-key";
 import {
   openWorkspaceSettings,
+  setWorkspaceSettingsReturnContext,
   subscribeWorkspaceSettingsOpen,
   type OpenWorkspaceSettingsRequest,
 } from "../lib/workspace-settings-dialog-state";
@@ -334,35 +338,42 @@ export function WorkspaceApprovalFields({
     (mode) => mode !== "auto" || usableModel || policy.mode === "auto",
   );
   const grants = MAC_GRANT_CLASSES.filter((kind) => policy.macGrants.has(kind));
-  const help = approvalModeHelp(policy.mode, localComputerNoun(useAppCapabilities().platform));
+  const computer = localComputerNoun(useAppCapabilities().platform);
   return (
     <>
-      <Field
-        label="Approvals"
-        description={policy.customized ? help : `Follows Settings → Approvals. ${help}`}
-      >
-        <Select
+      <Field orientation="vertical" label="Approvals">
+        <RadioGroup
+          orientation="vertical"
+          aria-label="Approvals in this workspace"
           value={choice}
           onValueChange={(value) => {
             if (value === choice) return;
-            void onPatch(
-              { approvalMode: value === "global" ? null : (value as ApprovalMode) },
-              "Couldn't change approvals for this workspace.",
-            );
+            if (value === "global") {
+              void onPatch({ approvalMode: null }, "Couldn't change approvals for this workspace.");
+              return;
+            }
+            const mode = parseApprovalMode(value);
+            if (!mode) return;
+            void onPatch({ approvalMode: mode }, "Couldn't change approvals for this workspace.");
           }}
+          className="w-full gap-1"
         >
-          <SelectTrigger aria-label="Approvals in this workspace">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="global">{`Use Settings (${APPROVAL_MODE_LABELS[globalMode]})`}</SelectItem>
-            {modes.map((mode) => (
-              <SelectItem key={mode} value={mode}>
-                {APPROVAL_MODE_LABELS[mode]}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+          <RadioChoiceCard
+            value="global"
+            title={`Use Settings (${APPROVAL_MODE_LABELS[globalMode]})`}
+            description={`Follows Settings → Approvals. ${approvalModeHelp(globalMode, computer)}`}
+            radioProps={{ "aria-label": `Use Settings (${APPROVAL_MODE_LABELS[globalMode]})` }}
+          />
+          {modes.map((mode) => (
+            <RadioChoiceCard
+              key={mode}
+              value={mode}
+              title={APPROVAL_MODE_LABELS[mode]}
+              description={approvalModeHelp(mode, computer)}
+              radioProps={{ "aria-label": APPROVAL_MODE_LABELS[mode] }}
+            />
+          ))}
+        </RadioGroup>
       </Field>
       {grants.map((kind) => (
         <Field
@@ -393,6 +404,11 @@ function GeneralTab({ workspace, onClose }: { workspace: Workspace; onClose: () 
   // As in Settings → Memory: with memory off for every chat, this workspace's choice is kept but can't change.
   const memoryGloballyOff = settings.data?.memoryEnabled === false;
   const openMemorySettings = () => {
+    setWorkspaceSettingsReturnContext({
+      workspaceId: workspace.id,
+      workspaceName: workspace.name,
+      tab: "general",
+    });
     onClose();
     void navigate({ to: "/settings", search: { section: "memory" } });
   };
@@ -410,110 +426,118 @@ function GeneralTab({ workspace, onClose }: { workspace: Workspace; onClose: () 
   };
 
   return (
-    <FieldSet className="mb-0">
-      <Field label="Name">
-        <Input
-          aria-label="Workspace name"
-          data-escape-reverts={name !== workspace.name ? "true" : undefined}
-          value={name}
-          maxLength={120}
-          onChange={(event) => setName(event.target.value)}
-          onBlur={commitName}
-          onKeyDown={(event) => {
-            if (event.key === "Enter") {
-              event.preventDefault();
-              commitName();
-            } else if (isEscapeKey(event) && name !== workspace.name) {
-              // The dialog stays open for this Escape (see onEscapeKeyDown); the next one closes it.
-              setName(workspace.name);
+    <>
+      <FieldSet title="Workspace" className="mb-5">
+        <Field label="Name">
+          <Input
+            aria-label="Workspace name"
+            data-escape-reverts={name !== workspace.name ? "true" : undefined}
+            value={name}
+            maxLength={120}
+            onChange={(event) => setName(event.target.value)}
+            onBlur={commitName}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") {
+                event.preventDefault();
+                commitName();
+              } else if (isEscapeKey(event) && name !== workspace.name) {
+                // The dialog stays open for this Escape (see onEscapeKeyDown); the next one closes it.
+                setName(workspace.name);
+              }
+            }}
+          />
+        </Field>
+        {workspace.folderPath ? (
+          <Field
+            label="Folder"
+            description={
+              <span className="block truncate" title={workspace.folderPath}>
+                {workspace.folderPath}
+              </span>
             }
-          }}
-        />
-      </Field>
-      {workspace.folderPath ? (
+          >
+            <div className="flex justify-end">
+              <Button
+                variant="filled"
+                size="small"
+                onClick={() => {
+                  void workspacesApi.openFolder(workspace.id).catch((error: unknown) => {
+                    toast.error(
+                      error instanceof Error ? error.message : "Couldn't open this folder.",
+                    );
+                  });
+                }}
+              >
+                <Folder aria-hidden="true" className="size-4" />
+                {IS_MAC ? "Show in Finder" : "Open folder"}
+              </Button>
+            </div>
+          </Field>
+        ) : null}
+      </FieldSet>
+      <FieldSet title="Permissions" className="mb-5">
         <Field
-          label="Folder"
-          description={
-            <span className="block truncate" title={workspace.folderPath}>
-              {workspace.folderPath}
+          label="Access"
+          description={ACCESS_OPTIONS.find((option) => option.value === access)?.description}
+        >
+          <Select
+            value={access}
+            onValueChange={(value) => {
+              if (value === access) return;
+              const permission: WorkspacePermission = value === "none" ? "none" : "ask";
+              void patch({ permission }, "Couldn't change access.");
+            }}
+          >
+            <SelectTrigger aria-label="Folder access">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {ACCESS_OPTIONS.map((option) => (
+                <SelectItem key={option.value} value={option.value}>
+                  {option.label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </Field>
+        {access === "work" ? (
+          <WorkspaceApprovalFields workspace={workspace} onPatch={patch} />
+        ) : null}
+      </FieldSet>
+      <FieldSet title="Memory" className="mb-0">
+        <Field
+          label={
+            <span className="inline-flex items-center gap-1.5">
+              <MemoryCardIcon aria-hidden="true" className="size-4 text-secondary" />
+              Use memory in this workspace
             </span>
           }
-        >
-          <div className="flex justify-end">
-            <Button
-              variant="filled"
-              size="small"
-              onClick={() => {
-                void workspacesApi.openFolder(workspace.id).catch((error: unknown) => {
-                  toast.error(
-                    error instanceof Error ? error.message : "Couldn't open this folder.",
-                  );
-                });
-              }}
-            >
-              <Folder aria-hidden="true" className="size-4" />
-              {IS_MAC ? "Show in Finder" : "Open folder"}
-            </Button>
-          </div>
-        </Field>
-      ) : null}
-      <Field
-        label="Access"
-        description={ACCESS_OPTIONS.find((option) => option.value === access)?.description}
-      >
-        <Select
-          value={access}
-          onValueChange={(value) => {
-            if (value === access) return;
-            const permission: WorkspacePermission = value === "none" ? "none" : "ask";
-            void patch({ permission }, "Couldn't change access.");
-          }}
-        >
-          <SelectTrigger aria-label="Folder access">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            {ACCESS_OPTIONS.map((option) => (
-              <SelectItem key={option.value} value={option.value}>
-                {option.label}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-      </Field>
-      {access === "work" ? <WorkspaceApprovalFields workspace={workspace} onPatch={patch} /> : null}
-      <Field
-        label={
-          <span className="inline-flex items-center gap-1.5">
-            <MemoryCardIcon aria-hidden="true" className="size-4 text-secondary" />
-            Memory
-          </span>
-        }
-        description={
-          memoryGloballyOff ? (
-            <>
-              Memory is off in Settings. This choice applies when it's back on.
-              <span className="mt-2 block">
-                <Button variant="filled" size="small" onClick={openMemorySettings}>
-                  Open Memory settings
-                </Button>
-              </span>
-            </>
-          ) : (
-            "Remember useful facts from this workspace's chats."
-          )
-        }
-      >
-        <Switch
-          aria-label="Use memory in this workspace"
-          disabled={memoryGloballyOff}
-          checked={workspace.memoryEnabled !== false}
-          onCheckedChange={(enabled) =>
-            void patch({ memoryEnabled: enabled }, "Couldn't change memory for this workspace.")
+          description={
+            memoryGloballyOff ? (
+              <>
+                Memory is off in Settings. This choice applies when it's back on.
+                <span className="mt-2 block">
+                  <Button variant="filled" size="small" onClick={openMemorySettings}>
+                    Open Memory settings
+                  </Button>
+                </span>
+              </>
+            ) : (
+              "Remember useful facts from this workspace's chats."
+            )
           }
-        />
-      </Field>
-    </FieldSet>
+        >
+          <Switch
+            aria-label="Use memory in this workspace"
+            disabled={memoryGloballyOff}
+            checked={workspace.memoryEnabled !== false}
+            onCheckedChange={(enabled) =>
+              void patch({ memoryEnabled: enabled }, "Couldn't change memory for this workspace.")
+            }
+          />
+        </Field>
+      </FieldSet>
+    </>
   );
 }
 
@@ -596,6 +620,11 @@ function SkillsTab({ workspace, onClose }: { workspace: Workspace; onClose: () =
   };
 
   const openSkillsSettings = () => {
+    setWorkspaceSettingsReturnContext({
+      workspaceId: workspace.id,
+      workspaceName: workspace.name,
+      tab: "skills",
+    });
     onClose();
     void navigate({ to: "/settings", search: { section: "skills" } });
   };
@@ -739,6 +768,11 @@ function ConnectorsTab({ workspace, onClose }: { workspace: Workspace; onClose: 
   };
 
   const openConnectorSettings = () => {
+    setWorkspaceSettingsReturnContext({
+      workspaceId: workspace.id,
+      workspaceName: workspace.name,
+      tab: "connectors",
+    });
     onClose();
     void navigate({ to: "/settings", search: { section: "mcp" } });
   };
