@@ -1480,13 +1480,13 @@ test("repeated sign-in for the same server alternates to localhost after an unan
   assert.equal(aidenLoopbackPorts.has(sharedPort), false);
   assert.equal(mcpOAuthLoopbackHolder(sharedPort), undefined);
 
-  // Because Attempt 2 received a callback, the unanswered-redirect marker is cleared,
-  // so a subsequent sign-in starts with 127.0.0.1 again.
+  // Attempt 2 succeeded on localhost, so that working host is remembered and
+  // the next sign-in starts on localhost instead of the blocked 127.0.0.1.
   const third = authorizeMcpServerWithRuntime(runtime, server);
   await until(() => opened.length === 3);
   assert.equal(
     opened[2].searchParams.get("redirect_uri"),
-    `http://127.0.0.1:${sharedPort}/callback`,
+    `http://localhost:${sharedPort}/callback`,
   );
   const [, result3] = await Promise.all([completeTab(opened[2]), third]);
   assert.deepEqual(result3, { authorized: true });
@@ -1751,14 +1751,20 @@ test("a late sibling attempt racing at commit cannot overwrite a newer committed
   await firstPublishStarted;
 
   // Attempt 2 was aborted synchronously when attempt 1 claimed commit, so it cannot commit.
-  const tab2 = completeTab(opened[1]).catch(() => "");
   await assert.rejects(second, McpOAuthCancelledError);
   assert.equal(publishCount, 1, "aborted sibling must never enter publish/store.set");
+
+  // Attempt 2's browser tab completing late, while attempt 1 still keeps the
+  // shared listener open, gets the accurate outcome page.
+  const tab2 = completeTab(opened[1]).catch((error: unknown) =>
+    error instanceof Error ? error.message : String(error),
+  );
+  const page2 = await tab2;
+  assert.match(page2, /Sign-in completed in another window/u);
 
   // Release attempt 1's publish; its session is the one persisted.
   holdFirstPublish();
   const [page1, result1] = await Promise.all([tab1, first]);
-  await tab2;
   assert.deepEqual(result1, { authorized: true });
   assert.match(page1, /Connected/u);
   assert.ok((await store.get(server.id)).tokens);

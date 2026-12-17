@@ -7,12 +7,16 @@ export interface McpOAuthOperation extends McpOAuthGeneration {
   readonly signal: AbortSignal;
 }
 
-/** The user cancelled sign-in; callers report it quietly, not as a failure. */
+/** Sign-in stopped; callers report it quietly, not as a failure. */
 export class McpOAuthCancelledError extends Error {
   readonly code = "mcp-oauth-cancelled";
-  constructor() {
-    super("Sign-in was cancelled.");
+  /** True when another concurrent sign-in for the same server committed first. */
+  readonly completedElsewhere: boolean;
+  constructor(options: { completedElsewhere?: boolean } = {}) {
+    const completedElsewhere = options.completedElsewhere === true;
+    super(completedElsewhere ? "Sign-in completed in another window." : "Sign-in was cancelled.");
     this.name = "McpOAuthCancelledError";
+    this.completedElsewhere = completedElsewhere;
   }
 }
 
@@ -79,7 +83,8 @@ export class McpOAuthOperationGate {
   /**
    * Claim the commit slot for `operation` and abort all sibling interactive
    * attempts for the same server so a racing sibling cannot overwrite the
-   * committed session. Returns false when `operation` is no longer current.
+   * committed session. Siblings abort with a cancellation marked
+   * `completedElsewhere`. Returns false when `operation` is no longer current.
    */
   claimCommit(operation: McpOAuthOperation): boolean {
     if (!this.isCurrent(operation)) return false;
@@ -95,7 +100,7 @@ export class McpOAuthOperationGate {
       active.delete(sibling);
     }
     for (const sibling of siblings) {
-      sibling.controller.abort(new McpOAuthCancelledError());
+      sibling.controller.abort(new McpOAuthCancelledError({ completedElsewhere: true }));
     }
     return true;
   }

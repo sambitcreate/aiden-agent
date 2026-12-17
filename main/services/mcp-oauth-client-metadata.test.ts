@@ -37,7 +37,6 @@ test("the checked-in client metadata document describes the client Aiden registe
   const registered = mcpOAuthClientMetadata();
   for (const field of [
     "client_name",
-    "redirect_uris",
     "grant_types",
     "response_types",
     "token_endpoint_auth_method",
@@ -45,6 +44,10 @@ test("the checked-in client metadata document describes the client Aiden registe
   ] as const) {
     assert.deepEqual(document[field], registered[field], field);
   }
+  assert.deepEqual(document.redirect_uris, [
+    MCP_OAUTH_REDIRECT_URI,
+    MCP_OAUTH_LOCALHOST_REDIRECT_URI,
+  ]);
   const clientId = new URL(String(document.client_id));
   assert.equal(clientId.protocol, "https:", "a client ID metadata document URL must be HTTPS");
   assert.notEqual(clientId.pathname, "/", "and must have a path");

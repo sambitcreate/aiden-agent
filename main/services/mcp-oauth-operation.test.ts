@@ -27,6 +27,7 @@ test("concurrent interactive authorizations for the same server are tracked toge
   assert.equal(gate.isCurrent(second), true);
   assert.equal(first.signal.aborted, true);
   assert.ok(first.signal.reason instanceof McpOAuthCancelledError);
+  assert.equal(first.signal.reason.completedElsewhere, true);
   assert.equal(gate.isCurrent(first), false);
   assert.equal(gate.claimCommit(first), false);
   assert.throws(() => gate.assertMutationAllowed("linear", first), /in progress/u);
@@ -89,6 +90,8 @@ test("cancelling a waiting sign-in aborts every active attempt as cancelled and 
   assert.equal(second.signal.aborted, true);
   assert.ok(first.signal.reason instanceof McpOAuthCancelledError);
   assert.ok(second.signal.reason instanceof McpOAuthCancelledError);
+  assert.equal(first.signal.reason.completedElsewhere, false);
+  assert.equal(second.signal.reason.completedElsewhere, false);
   assert.equal(gate.isCurrent(first), false);
   assert.equal(gate.isCurrent(second), false);
   // Cancelled flows' cleanup must not end their replacement.

@@ -43,12 +43,17 @@ import {
   mcpOAuthClientIdentity,
   type McpOAuthClientIdentity,
 } from "./mcp-oauth-identity.js";
-import { startMcpOAuthLoopback, type McpOAuthLoopback } from "./mcp-oauth-loopback.js";
+import {
+  startMcpOAuthLoopback,
+  type McpOAuthCallbackPage,
+  type McpOAuthLoopback,
+} from "./mcp-oauth-loopback.js";
 import { loadMcpOAuthMetadataOverride } from "./mcp-oauth-metadata.js";
-import type {
-  McpOAuthGeneration,
-  McpOAuthOperation,
-  McpOAuthOperationGate,
+import {
+  McpOAuthCancelledError,
+  type McpOAuthGeneration,
+  type McpOAuthOperation,
+  type McpOAuthOperationGate,
 } from "./mcp-oauth-operation.js";
 import { McpOAuthCredentialStorageError } from "./mcp-oauth-session-cache.js";
 import {
@@ -118,11 +123,6 @@ export interface McpOAuthRuntime {
   loopback: { port: number; redirectUri: string; timeoutMs: number; host?: string };
   /** Aiden's Client ID Metadata Document URL, when one is hosted (see AIDEN_MCP_CLIENT_METADATA_URL). */
   clientMetadataUrl?: string;
-  /**
-   * Optional in-memory tracker of servers whose browser redirect went
-   * unanswered so the next dynamic-client attempt alternates loopback host.
-   */
-  unansweredRedirects?: Map<string, McpOAuthLoopbackHost>;
   /** Fence configuration leases around a credential publication. */
   publish<T>(serverId: string, operation: () => Promise<T>): Promise<T>;
   /**
@@ -822,17 +822,19 @@ async function oauthErrorOf(response: Response): Promise<OAuthError> {
 /** How long the check after sign-in may take before it is reported as a connection error. */
 const VERIFY_TIMEOUT_MS = 30_000;
 
-const unansweredRedirectsByGate = new WeakMap<
-  McpOAuthOperationGate,
-  Map<string, McpOAuthLoopbackHost>
->();
+const loopbackHostsByGate = new WeakMap<McpOAuthOperationGate, Map<string, McpOAuthLoopbackHost>>();
 
-function unansweredRedirectsFor(runtime: McpOAuthRuntime): Map<string, McpOAuthLoopbackHost> {
-  if (runtime.unansweredRedirects) return runtime.unansweredRedirects;
-  let map = unansweredRedirectsByGate.get(runtime.gate);
+/**
+ * The loopback host each server should try next for dynamic-client sign-ins.
+ * Starting an attempt records the alternate host so a concurrent retry (or
+ * one after an unanswered redirect) switches; receiving a callback records
+ * the host that actually reached Aiden so later sign-ins stay on it.
+ */
+function loopbackHostsFor(runtime: McpOAuthRuntime): Map<string, McpOAuthLoopbackHost> {
+  let map = loopbackHostsByGate.get(runtime.gate);
   if (!map) {
     map = new Map();
-    unansweredRedirectsByGate.set(runtime.gate, map);
+    loopbackHostsByGate.set(runtime.gate, map);
   }
   return map;
 }
@@ -936,16 +938,13 @@ export async function authorizeMcpServerWithRuntime(
       signal,
     });
     const baseRedirectUri = loopback.redirectUri;
-    const unansweredRedirects = unansweredRedirectsFor(runtime);
+    const loopbackHosts = loopbackHostsFor(runtime);
     const defaultHost = loopbackHostOf(baseRedirectUri);
     let activeRedirectUri = baseRedirectUri;
     if (identity.kind === "dynamic" && defaultHost) {
-      const unansweredHost = unansweredRedirects.get(server.id);
-      if (unansweredHost) {
-        activeRedirectUri = mcpOAuthRedirectUriWithHost(
-          baseRedirectUri,
-          alternateLoopbackHost(unansweredHost),
-        );
+      const preferredHost = loopbackHosts.get(server.id);
+      if (preferredHost) {
+        activeRedirectUri = mcpOAuthRedirectUriWithHost(baseRedirectUri, preferredHost);
       }
     }
     const providerFor = (mode: "interactive" | "verify", redirectUri: string) =>
@@ -1045,7 +1044,9 @@ export async function authorizeMcpServerWithRuntime(
     const { provider, oauthFetch, redirectUri } = startedFlow;
     const usedHost = loopbackHostOf(redirectUri);
     if (identity.kind === "dynamic" && usedHost) {
-      unansweredRedirects.set(server.id, usedHost);
+      // Until a callback arrives, a concurrent attempt (or the next one after
+      // an unanswered redirect) should try the other loopback host.
+      loopbackHosts.set(server.id, alternateLoopbackHost(usedHost));
     }
 
     // 2. The browser consent, then the code exchange (a new network phase,
@@ -1054,13 +1055,15 @@ export async function authorizeMcpServerWithRuntime(
     try {
       code = await raceMcpOAuthCancellation(loopback.waitForCode(), signals);
     } catch (error) {
-      if (identity.kind === "dynamic" && error instanceof McpOAuthCallbackError) {
-        unansweredRedirects.delete(server.id);
+      if (identity.kind === "dynamic" && usedHost && error instanceof McpOAuthCallbackError) {
+        // The browser reached this host, even though the provider refused.
+        loopbackHosts.set(server.id, usedHost);
       }
       throw error;
     }
-    if (identity.kind === "dynamic") {
-      unansweredRedirects.delete(server.id);
+    if (identity.kind === "dynamic" && usedHost) {
+      // The redirect works on this host; keep using it for later sign-ins.
+      loopbackHosts.set(server.id, usedHost);
     }
     // Pi retries a code exchange the token endpoint answered with
     // `invalid_client` and then fails for a missing client; keep the token
@@ -1174,7 +1177,11 @@ export async function authorizeMcpServerWithRuntime(
       }
     }
     const explained = explainMcpOAuthFailure(error);
-    loopback?.finish({ ok: false, message: explained.message });
+    const page: McpOAuthCallbackPage =
+      error instanceof McpOAuthCancelledError && error.completedElsewhere
+        ? { ok: "completed-elsewhere" }
+        : { ok: false, message: explained.message };
+    loopback?.finish(page);
     runtime.log.warn(
       `Authorization failed for "${server.name}": ${error instanceof Error ? error.message : String(error)}`,
     );

@@ -74,6 +74,50 @@ async function get(
   return (await page(port, path, headers)).status;
 }
 
+function ipv6Page(
+  port: number,
+  path: string,
+  headers?: http.OutgoingHttpHeaders,
+): Promise<{ status: number; body: string }> {
+  return new Promise((resolve, reject) => {
+    http
+      .get({ host: "::1", family: 6, port, path, headers, agent: false }, (res) => {
+        let body = "";
+        res.setEncoding("utf8");
+        res.on("data", (chunk: string) => {
+          body += chunk;
+        });
+        res.on("end", () => resolve({ status: res.statusCode ?? 0, body }));
+      })
+      .on("error", reject);
+  });
+}
+
+function rawHttp(port: number, payload: string): Promise<{ status: number; body: string }> {
+  return new Promise((resolve, reject) => {
+    const socket = net.connect(port, "127.0.0.1", () => socket.write(payload));
+    socket.setEncoding("utf8");
+    let response = "";
+    socket.on("data", (chunk: string) => {
+      response += chunk;
+    });
+    socket.on("error", reject);
+    socket.on("close", () => {
+      const status = Number(/^HTTP\/1\.1 (\d{3})/u.exec(response)?.[1] ?? 0);
+      const body = response.split("\r\n\r\n").slice(1).join("\r\n\r\n");
+      resolve({ status, body });
+    });
+  });
+}
+
+async function ipv6LoopbackAvailable(): Promise<boolean> {
+  return new Promise((resolve) => {
+    const server = net.createServer();
+    server.once("error", () => resolve(false));
+    server.listen(0, "::1", () => server.close(() => resolve(true)));
+  });
+}
+
 test("the browser callback delivers the code, waits for the outcome, and closing frees the port", async () => {
   const port = await freePort();
   const loopback = await startMcpOAuthLoopback(options(port));
@@ -173,6 +217,166 @@ test("timing out the last active attempt closes the shared listener and frees th
   await assert.rejects(loopback.waitForCode(), /timed out/u);
   assert.equal(aidenLoopbackPorts.has(port), false);
   assert.equal(mcpOAuthLoopbackHolder(port), undefined);
+});
+
+test("timing out one attempt keeps the shared listener for the remaining attempt and explains a late callback", async () => {
+  const port = await freePort();
+  const short = await startMcpOAuthLoopback(
+    options(port, { timeoutMs: 30, label: "Short" }, "state-short"),
+  );
+  const long = await startMcpOAuthLoopback(
+    options(port, { timeoutMs: 5_000, label: "Long" }, "state-long"),
+  );
+  try {
+    await assert.rejects(short.waitForCode(), /timed out/u);
+    assert.equal(aidenLoopbackPorts.has(port), true);
+    assert.equal(mcpOAuthLoopbackHolder(port), "Long");
+
+    // The provider reports the flow's final outcome after the timeout.
+    short.finish({ ok: false, message: "Sign-in timed out." });
+    const late = await page(port, "/callback?state=state-short&code=late");
+    assert.match(late.body, /Sign-in timed out\./u);
+
+    const tab = page(port, "/callback?state=state-long&code=still-waiting");
+    assert.equal(await long.waitForCode(), "still-waiting");
+    long.finish({ ok: true });
+    const shown = await tab;
+    assert.equal(shown.status, 200);
+    assert.match(shown.body, /Connected/u);
+  } finally {
+    long.close();
+  }
+  assert.equal(aidenLoopbackPorts.has(port), false);
+  assert.equal(mcpOAuthLoopbackHolder(port), undefined);
+});
+
+test("a replayed callback for a state that already delivered a code gets 400 without disturbing other attempts", async () => {
+  const port = await freePort();
+  const [loopback, other] = await Promise.all([
+    startMcpOAuthLoopback(options(port, {}, "state-replay")),
+    startMcpOAuthLoopback(options(port, { label: "Other" }, "state-other")),
+  ]);
+  try {
+    const tab = page(port, "/callback?state=state-replay&code=first");
+    assert.equal(await loopback.waitForCode(), "first");
+    const replay = await page(port, "/callback?state=state-replay&code=second");
+    assert.equal(replay.status, 400);
+    assert.match(replay.body, /Invalid OAuth callback/u);
+
+    loopback.finish({ ok: true });
+    assert.equal((await tab).status, 200);
+    loopback.close();
+    const replayAgain = await page(port, "/callback?state=state-replay&code=third");
+    assert.equal(replayAgain.status, 400);
+    assert.match(replayAgain.body, /Invalid OAuth callback/u);
+    assert.equal(mcpOAuthLoopbackHolder(port), "Other");
+  } finally {
+    loopback.close();
+    other.close();
+  }
+});
+
+test("a sibling cancelled by another sign-in gets an accurate page when its callback arrives late", async () => {
+  const port = await freePort();
+  const controller = new AbortController();
+  const cancelled = await startMcpOAuthLoopback(
+    options(port, { signal: controller.signal, label: "Sibling" }, "state-sibling"),
+  );
+  const active = await startMcpOAuthLoopback(options(port, { label: "Other" }, "state-active"));
+  try {
+    controller.abort(new Error("completed elsewhere"));
+    cancelled.finish({ ok: "completed-elsewhere" });
+    const late = await page(port, "/callback?state=state-sibling&code=late");
+    assert.equal(late.status, 200);
+    assert.match(late.body, /Sign-in completed in another window/u);
+
+    const tab = page(port, "/callback?state=state-active&code=ok");
+    assert.equal(await active.waitForCode(), "ok");
+    active.finish({ ok: true });
+    assert.equal((await tab).status, 200);
+  } finally {
+    active.close();
+  }
+});
+
+test("malformed or absolute-form request targets get 400 without crashing or reaching callback", async () => {
+  const port = await freePort();
+  const loopback = await startMcpOAuthLoopback(options(port, {}, "state-target"));
+  try {
+    const malformed = await rawHttp(
+      port,
+      `GET http://[ HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nConnection: close\r\n\r\n`,
+    );
+    assert.equal(malformed.status, 400);
+    const absolute = await rawHttp(
+      port,
+      `GET http://evil.example/callback?state=state-target&code=stolen HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nConnection: close\r\n\r\n`,
+    );
+    assert.equal(absolute.status, 400);
+    const protocolRelative = await rawHttp(
+      port,
+      `GET //evil.example/callback?state=state-target&code=stolen HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nConnection: close\r\n\r\n`,
+    );
+    assert.equal(protocolRelative.status, 400);
+
+    let received: string | undefined;
+    const pendingCode = loopback.waitForCode().then((value) => {
+      received = value;
+      return value;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(received, undefined);
+    const tab = page(port, "/callback?state=state-target&code=good");
+    assert.equal(await pendingCode, "good");
+    loopback.finish({ ok: true });
+    assert.equal((await tab).status, 200);
+  } finally {
+    loopback.close();
+  }
+});
+
+test("localhost callbacks work over the IPv6 loopback and the Host allowlist accepts [::1]", async (t) => {
+  if (!(await ipv6LoopbackAvailable())) {
+    t.skip("IPv6 loopback is not available");
+    return;
+  }
+  const port = await freePort();
+  const [first, second] = await Promise.all([
+    startMcpOAuthLoopback(options(port, {}, "state-v6-localhost")),
+    startMcpOAuthLoopback(options(port, {}, "state-v6-literal")),
+  ]);
+  try {
+    assert.equal(
+      await get(port, "/callback?state=state-v6-localhost&code=x", {
+        host: `evil.example:${port}`,
+      }),
+      403,
+    );
+    assert.equal(
+      await get(port, "/callback?state=state-v6-localhost&code=x", {
+        host: `[::1]:${port + 1}`,
+      }),
+      403,
+    );
+    const localhostTab = ipv6Page(port, "/callback?state=state-v6-localhost&code=via-localhost", {
+      host: `localhost:${port}`,
+    });
+    assert.equal(await first.waitForCode(), "via-localhost");
+    first.finish({ ok: true });
+    const shownLocalhost = await localhostTab;
+    assert.equal(shownLocalhost.status, 200);
+    assert.match(shownLocalhost.body, /Connected/u);
+
+    const literalTab = ipv6Page(port, "/callback?state=state-v6-literal&code=via-literal", {
+      host: `[::1]:${port}`,
+    });
+    assert.equal(await second.waitForCode(), "via-literal");
+    second.finish({ ok: true });
+    assert.equal((await literalTab).status, 200);
+  } finally {
+    first.close();
+    second.close();
+  }
 });
 
 test("a failed exchange answers the waiting tab with a failure page, escaped", async () => {
