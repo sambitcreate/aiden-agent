@@ -157,11 +157,11 @@ export async function openPeerRuntimeFixture(
     },
   });
   let runtime: BotSessionRuntime,
-    peers: BotPeerService,
     pair = "",
     holdB = false,
     enteredB = false,
     releaseB = () => {};
+  const peersRef: { current?: BotPeerService } = {};
   const calls: {
       bot: string;
       model: string;
@@ -254,7 +254,7 @@ export async function openPeerRuntimeFixture(
     resolve: async (bot, claim, signal) => {
       if (claim.connectorRestriction) await options.watchProbe?.(claim);
       const grant = await modelService.grant(bot, claim.id, claim.requestId),
-        lease = claim.peer ? await peers.executionLease(claim.peer) : undefined,
+        lease = claim.peer ? await peersRef.current!.executionLease(claim.peer) : undefined,
         selected = claim.primary.binding.sourceModelId,
         dispatch = (id: string) => ({
           dispatchId: id,
@@ -293,7 +293,7 @@ export async function openPeerRuntimeFixture(
         stop: async (...args) => runtime.stopLinkedWork(...args),
       },
     });
-  peers = createBotPeerService({
+  const peers: BotPeerService = createBotPeerService({
     persistence: {
       read: () => cap.getPeerMessagingState(),
       write: async (...args) => {
@@ -383,6 +383,7 @@ export async function openPeerRuntimeFixture(
     },
     available: () => true,
   });
+  peersRef.current = peers;
   const extension = recordingDeps();
   extension.currentTools = async (bot) => [
     botPeerCandidate(bot.id, { service: peers, source: resolveBotPeerSource, wake() {} }),

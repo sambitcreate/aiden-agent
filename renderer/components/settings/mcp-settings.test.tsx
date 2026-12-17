@@ -445,6 +445,25 @@ test("provider key consent identifies the exact endpoint and separates saving fr
   assert.match(approved, /Approved on this device/u);
 });
 
+test("provider key auth keeps its InfoHint out of a native Field label", () => {
+  render(
+    <McpProviderAuthFields
+      providerId=""
+      endpoint=""
+      approved={false}
+      busy={false}
+      disabled={false}
+      providers={[]}
+      onProviderChange={() => {}}
+      onConsent={() => {}}
+    />,
+  );
+  assert.equal(document.querySelectorAll("label label").length, 0);
+  assert.equal(document.querySelector("label"), null);
+  assert.ok(screen.getByRole("group", { name: /Provider API key/u }));
+  assert.ok(screen.getByRole("button", { name: "About sharing a provider API key" }));
+});
+
 test("the provider key picker offers only opted-in API keys, never sign-in or subscription credentials", () => {
   const provider = (id: string, patch: Partial<Provider>): Provider => ({
     id,
@@ -873,6 +892,16 @@ test("iMCP setup leads from download to Open, then saves a connection that runs 
   app = { supported: true, installed: true, open: false, command: IMCP_SERVER };
   fireEvent.click(within(dialog).getByRole("button", { name: "Check again" }));
   await within(dialog).findByText("Installed");
+  const detailsSummary = within(dialog).getByText("Connection details").closest("summary");
+  assert.ok(detailsSummary);
+  const details = detailsSummary.closest("details");
+  assert.ok(details);
+  assert.equal(details.open, false);
+  assert.equal(detailsSummary.querySelector("svg")?.getAttribute("aria-hidden"), "true");
+  fireEvent.click(detailsSummary);
+  assert.equal(details.open, true);
+  fireEvent.click(detailsSummary);
+  assert.equal(details.open, false);
   assert.ok(within(dialog).getByText(IMCP_SERVER), "Connection details show exactly what runs");
   fireEvent.click(within(dialog).getByRole("button", { name: "Open iMCP" }));
   await within(dialog).findByText("Open");
@@ -1364,7 +1393,7 @@ test("choosing Connectors again in the sidebar returns from a connector's page t
   mount();
   await openConnector("Files");
   act(() => reopenSettings());
-  assert.ok(await screen.findByRole("heading", { level: 1, name: "Connectors" }));
+  assert.ok(await screen.findByRole("heading", { level: 2, name: "Connectors" }));
   assert.ok(await findTile("Files"));
   assert.equal(screen.queryByRole("button", { name: "Back to Connectors" }), null);
 });
@@ -1387,7 +1416,7 @@ test("removing a connector from its page returns to the overview without its til
   await waitFor(() =>
     assert.equal(
       document.activeElement,
-      screen.getByRole("heading", { level: 1, name: "Connectors" }),
+      screen.getByRole("heading", { level: 2, name: "Connectors" }),
     ),
   );
 });
@@ -1404,7 +1433,7 @@ test("a connector removed while its page is open returns to the overview with fo
   });
   await openConnector("Files");
   fireEvent.click(screen.getByRole("switch", { name: "Enable Files" }));
-  const heading = await screen.findByRole("heading", { level: 1, name: "Connectors" });
+  const heading = await screen.findByRole("heading", { level: 2, name: "Connectors" });
   await waitFor(() => assert.equal(document.activeElement, heading));
 });
 
@@ -2093,6 +2122,8 @@ test("Umami Analytics sets up on Umami Cloud or Self-hosted and normalizes bare 
   });
 
   const dialog = await screen.findByRole("dialog", { name: /Set up Umami Analytics/u });
+  assert.equal(dialog.querySelectorAll("label label").length, 0);
+  assert.ok(within(dialog).getByRole("button", { name: "About what Umami Analytics receives" }));
   const cloudRadio = within(dialog).getByRole("radio", { name: "Umami Cloud" });
   const selfHostedRadio = within(dialog).getByRole("radio", { name: "Self-hosted" });
   assert.equal(cloudRadio.getAttribute("aria-checked"), "true");
@@ -2106,9 +2137,25 @@ test("Umami Analytics sets up on Umami Cloud or Self-hosted and normalizes bare 
   // Switch to Self-hosted: Server address appears directly and help links update.
   fireEvent.click(selfHostedRadio);
   await waitFor(() => assert.equal(selfHostedRadio.getAttribute("aria-checked"), "true"));
-  const urlInput = within(dialog).getByPlaceholderText(
-    "https://analytics.example.com/mcp",
-  ) as HTMLInputElement;
+  const urlInput = within(dialog).getByRole("textbox", {
+    name: "Server address",
+  }) as HTMLInputElement;
+  assert.equal(urlInput.placeholder, "https://analytics.example.com/mcp");
+  const urlDescribedBy = urlInput.getAttribute("aria-describedby") ?? "";
+  assert.ok(
+    urlDescribedBy
+      .split(/\s+/u)
+      .some((id) => Boolean(document.getElementById(id)?.textContent?.trim())),
+    "Server address input is described by its Field description",
+  );
+  const nameInput = within(dialog).getByRole("textbox", {
+    name: "Name",
+    hidden: true,
+  }) as HTMLInputElement;
+  assert.ok(
+    document.querySelector(`label[for="${nameInput.id}"]`)?.textContent === "Name",
+    "Name input is wired to its Field label",
+  );
   assert.equal(
     within(dialog)
       .getByRole("link", { name: /How to create a self-hosted API key/u })
@@ -2195,4 +2242,72 @@ test("managing a saved self-hosted Umami connector opens directly in Self-hosted
     (within(dialog).getByRole("button", { name: "Save" }) as HTMLButtonElement).disabled,
     false,
   );
+});
+
+test("preset setup dialogs never trap initial focus inside collapsed Connection details and keep edited Name mounted", async () => {
+  const presets = catalogPresetStates();
+  const httpPresets = presets.filter((entry) => !("macApp" in entry.preset));
+  const nonePreset = httpPresets.find(
+    (entry) => !("macApp" in entry.preset) && entry.preset.auth.kind === "none",
+  );
+  const apiKeyPreset = httpPresets.find(
+    (entry) =>
+      !("macApp" in entry.preset) &&
+      entry.preset.auth.kind === "apiKey" &&
+      !entry.preset.selfHosted,
+  );
+  const oauthPreset = httpPresets.find(
+    (entry) => !("macApp" in entry.preset) && entry.preset.auth.kind === "oauth",
+  );
+  const selfHostedPreset = httpPresets.find(
+    (entry) => !("macApp" in entry.preset) && Boolean(entry.preset.selfHosted),
+  );
+  assert.ok(nonePreset && apiKeyPreset && oauthPreset && selfHostedPreset);
+
+  for (const state of [nonePreset, apiKeyPreset, oauthPreset, selfHostedPreset]) {
+    const { calls } = renderPreset(state, undefined, {
+      "mcp:save": (server: unknown) => server,
+      "mcp:status": () => ({ connected: true, toolCount: 2 }),
+    });
+    const dialog = await screen.findByRole("dialog", {
+      name: new RegExp(`Set up ${state.preset.name}`, "u"),
+    });
+    const summary = within(dialog).getByText("Connection details").closest("summary");
+    assert.ok(summary, `${state.preset.id} renders Connection details summary`);
+    assert.equal(summary.querySelector("svg")?.getAttribute("aria-hidden"), "true");
+    const details = summary.closest("details");
+    assert.ok(details);
+    assert.equal(details.open, false);
+
+    const active = document.activeElement as HTMLElement | null;
+    assert.ok(active && dialog.contains(active), `${state.preset.id} focuses a dialog control`);
+    assert.equal(
+      active.closest("details:not([open])") !== null && active.tagName !== "SUMMARY",
+      false,
+      `${state.preset.id} does not trap focus inside collapsed Connection details`,
+    );
+    assert.equal(
+      (active as HTMLButtonElement | HTMLInputElement).disabled ?? false,
+      false,
+      `${state.preset.id} does not focus a disabled control`,
+    );
+    assert.doesNotMatch(
+      active.getAttribute("aria-label") ?? "",
+      /^About /u,
+      `${state.preset.id} does not focus an InfoHint button`,
+    );
+
+    if (state === nonePreset) {
+      fireEvent.click(summary);
+      assert.equal(details.open, true);
+      const nameInput = within(dialog).getByPlaceholderText(state.preset.name);
+      fireEvent.change(nameInput, { target: { value: "Custom Local Name" } });
+      fireEvent.click(summary);
+      assert.equal(details.open, false);
+      fireEvent.click(within(dialog).getByRole("button", { name: "Connect" }));
+      await waitFor(() => assert.equal(savedServers(calls).length, 1));
+      assert.equal(savedServers(calls)[0]?.name, "Custom Local Name");
+    }
+    cleanup();
+  }
 });

@@ -196,18 +196,27 @@ runs in Ask and keeps asking for every MCP call.
 ## The rules page
 
 Settings → Approvals lists every rule under the mode, in
-three groups: **Always allow**, **Always ask** and **Blocked**. Each row has an
-Allow / Ask / Block control and Remove; **Add rule** in a group opens a
-searchable picker of Aiden's tools, connected apps and their tools, a website,
-or words ("When a Bot wants to …", Ask or Block only, never Allow).
+three groups: **Always allow**, **Always ask** and **Blocked**. With no rules
+they consolidate into one collapsed **Rules** disclosure with a header **Add
+rule**; once rules exist, populated groups stay expanded and empty ones fold
+behind **Other rule groups**. In Never ask only **Blocked** stays expanded;
+the inert groups fold, marked not applied. Each row has an Allow / Ask / Block
+control and Remove. **Add rule** in a group opens a searchable picker of
+Aiden's tools, connected apps and their tools, a website, or words ("When a
+Bot wants to …", Ask or Block only, never Allow); the header **Add rule**
+starts on Ask (Block in Never ask) so adding a rule never creates a standing
+Allow without choosing it.
 
 - **Resolution.** Block wins anywhere. Otherwise the most specific rule
   decides: a site, then a tool, then a whole connector. A rule a workspace or
   a Bot owns answers only for that owner and beats the Mac's rule at the same
-  specificity; a Mac Block still wins.
-- **Modes.** In Never ask only Block rules apply, so the page dims the other
-  rows and says so; a row with **Do it myself** is not dimmed, since the
-  hand-off still comes to the person. In Ask and Auto an Ask rule shows the
+  specificity; a Mac Block still wins. A managed worktree also answers to its
+  root source workspace's Block and Ask rules; a source Allow rule stays
+  scoped to its workspace (never inherited into worktrees), and a worktree's
+  Allow rule never overrides a source Block or Ask.
+- **Modes.** In Never ask only Block rules apply, so the page keeps **Blocked**
+  expanded, folds the other groups, dims their rows and says so; a row with
+  **Do it myself** is not dimmed, since the hand-off still comes to the person. In Ask and Auto an Ask rule shows the
   card even for a read. An Allow rule runs a consequential action without a card but never
   reaches the person's Mac (shell, file changes, Computer Use).
 - **Locked.** Passwords, 2FA codes and account security always come to the
@@ -237,7 +246,9 @@ or words ("When a Bot wants to …", Ask or Block only, never Allow).
   Only a question Aiden asks you goes ahead. The page hides the rules, says so, and offers **Try
   again** or **Start over**, which renames the file to
   `approval-rules.json.unreadable-<time>` beside it and starts empty.
-- Deleting a Bot or removing a workspace removes the rules only it owned.
+- Deleting a Bot or removing a workspace or managed worktree removes the rules
+  only it owned, including a managed worktree's remembered tool approval rules;
+  a source workspace's rules stay after its worktree is deleted.
 
 ### Rows kept from before
 

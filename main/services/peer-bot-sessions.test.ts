@@ -6,7 +6,8 @@ import {
   PeerHostManager,
   type PeerManagerRegistry,
 } from "./peer-host-manager.js";
-import { PEER_BOT_SESSION_CHANNEL } from "./peer-bot-sessions.js";
+import { PEER_BOT_SESSION_CHANNEL, PeerBotSessionStreams } from "./peer-bot-sessions.js";
+import { PeerStreamLiveness } from "./peer-stream-liveness.js";
 import { PeerTransportError, type PeerRequest, type PeerStreamEnd } from "./peer-transport.js";
 import type { PeerHostView } from "../../renderer/shared/peer-host.js";
 import type { PeerBotSessionMessage } from "../../renderer/shared/peer-bot-session.js";
@@ -435,5 +436,55 @@ test("closed event and host disconnect clear the SSE cursor before reconnecting"
     assert.equal(streams[streams.length - 1]!.lastEventId, undefined);
   } finally {
     manager.close();
+  }
+});
+
+test("a concurrent recycle does not swallow a real frame-parse failure", async () => {
+  const timers = new FakeTimers(1_000_000);
+  const liveness = new PeerStreamLiveness(timers);
+  const opened: Array<{
+    frame?: (frame: string) => void;
+    reject(error: unknown): void;
+  }> = [];
+  const controller = new AbortController();
+  const streams = new PeerBotSessionStreams({
+    connection: () => ({
+      signal: controller.signal,
+      current: () => true,
+      fail: () => false,
+    }),
+    request: (_hostId, input, onFrame) =>
+      new Promise<unknown>((_resolve, reject) => {
+        input.signal?.addEventListener("abort", () =>
+          reject(new PeerTransportError("unavailable")),
+        );
+        const entry = { frame: onFrame, reject };
+        opened.push(entry);
+        input.onOpen?.();
+      }),
+    broadcast: () => undefined,
+    backoff: () => 1_000,
+    timers,
+    liveness,
+  });
+  try {
+    streams.subscribe("host_a", "bot_1", "window-a");
+    await settle();
+    assert.equal(opened.length, 1);
+    liveness.checkHost("host_a", 1_000);
+    timers.advance(1_000);
+    // A malformed frame lands in the same turn as the liveness recycle abort.
+    opened[0]!.frame?.("event: snapshot\ndata: {not json");
+    await settle();
+    assert.equal(opened.length, 1, "the parse failure is not treated as a free recycle");
+    timers.advance(999);
+    await settle();
+    assert.equal(opened.length, 1);
+    timers.advance(1);
+    await settle();
+    assert.equal(opened.length, 2, "the failed stream retries on backoff");
+  } finally {
+    streams.close();
+    liveness.close();
   }
 });
