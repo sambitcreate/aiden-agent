@@ -923,6 +923,7 @@ export function ChatPane({ chatId }: { chatId: string }) {
   // ChatPane stays mounted across chat navigation (see chat-transition tests),
   // so drop the previous chat's reading, compaction chrome and pending timers
   // before the new chat paints; the feed voids in-flight ambient responses.
+  // check-aiden-rules: allow no-unreasoned-state-sync resets external ContextPressureFeed and compaction timer before paint on chat switch
   React.useLayoutEffect(() => {
     contextFeed.showChat(draft ? null : chatId);
     setContextCompactPending(false);
@@ -1273,6 +1274,7 @@ export function ChatPane({ chatId }: { chatId: string }) {
   // Reset transient state when switching chats. This runs as a layout effect so
   // the incoming chatId never paints a frame carrying the outgoing chat's
   // stream, timeline, or approvals.
+  // check-aiden-rules: allow no-unreasoned-state-sync resets external LiveTurnStore and TodoSnapshotReadFence before paint on chat switch
   React.useLayoutEffect(() => {
     todoSnapshotReadFence.reset(chatId);
     liveTurnStore.resetForChat();

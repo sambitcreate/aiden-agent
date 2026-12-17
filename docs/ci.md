@@ -72,14 +72,19 @@ cancelling CI never cancels a release. Runner capacity can still cause queueing.
   covering `tests/e2e` and `tests/generative-ui`; and
   `npm --prefix packages/cli run type-check` after `npm --prefix packages/cli ci`
   when `cli` is selected), lint (enforcing `@typescript-eslint` `flat/recommended`
-  across `.ts`, `.tsx`, `.mts`, and `.cts`, React 19 ref checks, and the MCP client
+  across `.ts`, `.tsx`, `.mts`, and `.cts`, `eslint-plugin-react-hooks` on
+  `renderer/**/*.{ts,tsx}` with `react-hooks/rules-of-hooks` at `"error"` and
+  `react-hooks/exhaustive-deps` at `"warn"`—advisory in `npm run lint` while
+  pre-existing renderer warnings are retired—React 19 ref checks, and the MCP client
   and PostHog import bans; Node globals apply to Node `.js`/`.mjs`/`.cjs` scripts
   but not browser worklets or design-board Next shims; standalone
   `npm --prefix packages/cli run lint` lints `packages/cli` from the repository
   root with the root ESLint install and `eslint.config.js`, so the package import
   ban and `dist/**` ignore apply, and gates `test:cli`, `server-bundle.yml`, and
   `packages/cli/Dockerfile`), and
-  Aiden design rules run on Ubuntu in `static`. The always-run `policy` job also
+  Aiden design rules (`npm run check:aiden-rules`, including the renderer hooks/effect
+  gates `no-render-ref-write`, `no-unreasoned-state-sync`, and
+  `no-hookless-use-function` with upper-bound per-file `max` budgets) run on Ubuntu in `static`. The always-run `policy` job also
   verifies that every git-tracked TypeScript file belongs to a CI-checked
   `tsconfig.json`. One Ubuntu
   `linux-build` job (selected when `desktop` or `linux` is `true`) runs

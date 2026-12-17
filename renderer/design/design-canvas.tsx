@@ -738,6 +738,7 @@ function LoadedDesignCanvas({
   // page belongs to neither, so it is not kept.
   const pageAtMoveStart = React.useRef<string | null>(null);
   const pageViewport = view.viewport;
+  // check-aiden-rules: allow no-unreasoned-state-sync syncs React Flow viewport and clears selection when switching canvas page
   React.useEffect(() => {
     if (shownPage.current === pageId) return;
     shownPage.current = pageId;
@@ -1293,6 +1294,7 @@ function LoadedDesignCanvas({
     [chatId, receiveFocus],
   );
   const showPageOfView = view.showPage;
+  // check-aiden-rules: allow no-unreasoned-state-sync reads React Flow measured node bounds and runs fitView for pending focus requests
   React.useEffect(() => {
     if (!pendingFocus) return;
     if (
@@ -1372,6 +1374,7 @@ function LoadedDesignCanvas({
   }, []);
   useOptionalCommandHandler("designCanvas.find", openFind, findAvailable);
   // Radix portals sit outside the region's inert, so the popover closes with the canvas.
+  // check-aiden-rules: allow no-unreasoned-state-sync closes portaled Radix Find popover when canvas becomes inert/hidden
   React.useEffect(() => {
     if (!findAvailable) setFindOpen(false);
   }, [findAvailable]);

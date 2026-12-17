@@ -928,6 +928,12 @@
   },
   {
     "rule": "no-render-ref-write",
+    "file": "renderer/lib/use-chat-activity.ts",
+    "reason": "Caches last valid chat activity snapshot in lastValidRef.current inside React.useMemo; migrate to derived state or store selector.",
+    "max": 1
+  },
+  {
+    "rule": "no-render-ref-write",
     "file": "renderer/lib/use-device-screen-wheel.ts",
     "reason": "Legacy render-phase ref write; migrate to useStableCallback or commit-phase effect sync.",
     "max": 1
@@ -1230,7 +1236,7 @@
     "rule": "no-unreasoned-state-sync",
     "file": "renderer/components/composer.tsx",
     "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
-    "max": 6
+    "max": 5
   },
   {
     "rule": "no-unreasoned-state-sync",
@@ -1600,12 +1606,6 @@
   },
   {
     "rule": "no-unreasoned-state-sync",
-    "file": "renderer/components/workspace-terminal-provider.tsx",
-    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
-    "max": 1
-  },
-  {
-    "rule": "no-unreasoned-state-sync",
     "file": "renderer/design/app-adopt.ts",
     "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
     "max": 1
@@ -1657,12 +1657,6 @@
     "file": "renderer/design/design-board-client.ts",
     "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
     "max": 1
-  },
-  {
-    "rule": "no-unreasoned-state-sync",
-    "file": "renderer/design/design-canvas.tsx",
-    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
-    "max": 3
   },
   {
     "rule": "no-unreasoned-state-sync",
@@ -1980,7 +1974,7 @@
     "rule": "no-unreasoned-state-sync",
     "file": "renderer/main/chat-pane.tsx",
     "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
-    "max": 6
+    "max": 4
   },
   {
     "rule": "no-unreasoned-state-sync",

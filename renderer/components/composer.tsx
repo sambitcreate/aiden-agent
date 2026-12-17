@@ -1185,6 +1185,7 @@ export const Composer = React.memo(function Composer({
     },
     { model: settings.data?.voiceModel, resetKey: chatId },
   );
+  // check-aiden-rules: allow no-unreasoned-state-sync reads DOM textarea selectionStart/selectionEnd when voice dictation begins
   React.useLayoutEffect(() => {
     if (!voice.recording) return;
     const input = inputRef?.current;

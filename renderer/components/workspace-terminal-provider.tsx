@@ -73,6 +73,7 @@ export function WorkspaceTerminalProvider({ children }: { children: React.ReactN
 
   // A terminal belongs to its workspace. Switching folders never leaves an
   // invisible shell running in the previous folder.
+  // check-aiden-rules: allow no-unreasoned-state-sync closes PTY sessions and resets drawer when switching workspace
   React.useLayoutEffect(() => {
     if (workspaceRef.current !== active?.id) {
       workspaceRef.current = active?.id;
@@ -283,6 +284,7 @@ export function useWorkspaceTerminal(): TerminalContextValue {
 
 export function TerminalSideTarget({ presented }: { presented: boolean }) {
   const { setSideTarget, setSidePresented } = useWorkspaceTerminal();
+  // check-aiden-rules: allow no-unreasoned-state-sync syncs mounted DOM side-target portal presence with WorkspaceTerminalProvider
   React.useLayoutEffect(() => {
     setSidePresented(presented);
     return () => setSidePresented(false);

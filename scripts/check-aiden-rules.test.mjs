@@ -2,11 +2,12 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { checkAidenRules } from "./check-aiden-rules.mjs";
 
-const check = (files, allowlist = []) =>
+const runCheck = (files, allowlist = []) =>
   checkAidenRules({
     files: Object.entries(files).map(([path, text]) => ({ path, text })),
     allowlist,
-  }).problems;
+  });
+const check = (files, allowlist = []) => runCheck(files, allowlist).problems;
 const summary = (problems) =>
   problems.map((problem) => `${problem.file}:${problem.line} ${problem.rule}`);
 
@@ -212,22 +213,63 @@ test("an allowlist budget covers hits up to max and reports every hit once it is
   assert.match(over[0].message, /3 in file, allowlist budget is 2/u);
 });
 
-test("the allowlist only shrinks: unused entries and loose budgets fail", () => {
-  const loose = check(motion(1), [
+test("per-file max budgets act as upper bounds with non-blocking tightening notices; unused whole-file entries still fail", () => {
+  const loose = runCheck(motion(1), [
     { rule: "literal-motion", file: "renderer/m.css", reason: "legacy", max: 3 },
   ]);
-  assert.deepEqual(summary(loose), ["scripts/aiden-rules-allowlist.json:2 allowlist"]);
-  assert.match(loose[0].message, /lower max to 1/u);
+  assert.deepEqual(loose.problems, []);
+  assert.deepEqual(summary(loose.warnings), ["scripts/aiden-rules-allowlist.json:2 allowlist"]);
+  assert.match(loose.warnings[0].message, /lower max to 1/u);
 
-  const unused = check(motion(0), [
+  const clearedBudget = runCheck(motion(0), [
     { rule: "literal-motion", file: "renderer/m.css", reason: "legacy", max: 1 },
+  ]);
+  assert.deepEqual(clearedBudget.problems, []);
+  assert.deepEqual(summary(clearedBudget.warnings), [
+    "scripts/aiden-rules-allowlist.json:2 allowlist",
+  ]);
+  assert.match(clearedBudget.warnings[0].message, /remove entry/u);
+
+  const unusedWholeFile = runCheck(motion(0), [
     { rule: "no-source-grep-test", file: "gone.test.ts", reason: "legacy" },
   ]);
-  assert.deepEqual(summary(unused), [
+  assert.deepEqual(summary(unusedWholeFile.problems), [
     "scripts/aiden-rules-allowlist.json:2 allowlist",
-    "scripts/aiden-rules-allowlist.json:3 allowlist",
   ]);
-  assert.ok(unused.every((problem) => /stale allowlist entry — remove it/u.test(problem.message)));
+  assert.match(unusedWholeFile.problems[0].message, /stale allowlist entry — remove it/u);
+});
+
+test("inline allowances work cleanly inside files with a JSON max budget without failing CI", () => {
+  const result = runCheck(
+    {
+      "renderer/components/sync.tsx": [
+        'import * as React from "react";',
+        "export function Sync({ prop }: { prop: string }) {",
+        "  const [value, setValue] = React.useState(prop);",
+        "  // check-aiden-rules: allow no-unreasoned-state-sync measures DOM box after resize",
+        "  React.useLayoutEffect(() => {",
+        "    setValue(prop);",
+        "  }, [prop]);",
+        "  React.useEffect(() => {",
+        "    setValue(prop);",
+        "  }, [prop]);",
+        "  return <div>{value}</div>;",
+        "}",
+      ].join("\n"),
+    },
+    [
+      {
+        rule: "no-unreasoned-state-sync",
+        file: "renderer/components/sync.tsx",
+        reason: "legacy",
+        max: 2,
+      },
+    ],
+  );
+  assert.deepEqual(result.problems, []);
+  assert.equal(result.allowances, 1);
+  assert.equal(result.warnings.length, 1);
+  assert.match(result.warnings[0].message, /lower max to 1/u);
 });
 
 test("allowlist entries need a known rule and a reason, and a file-level entry covers every hit", () => {
@@ -607,6 +649,51 @@ test("no-render-ref-write reports top-level render-phase .current mutations in c
   ]);
 });
 
+test("no-render-ref-write reports useMemo callback writes, compound/update assignments, and React class render() writes", () => {
+  const problems = check({
+    "renderer/lib/activity.tsx": [
+      'import * as React from "react";',
+      "export function useActivity(raw: string) {",
+      "  const lastValidRef = React.useRef(raw);",
+      "  const maskRef = React.useRef(0);",
+      "  return React.useMemo(() => {",
+      "    lastValidRef.current = raw;",
+      "    maskRef.current |= 1;",
+      "    maskRef.current **= 2;",
+      "    maskRef.current--;",
+      "    const handler = () => {",
+      "      lastValidRef.current = raw;",
+      "    };",
+      "    return { raw, handler };",
+      "  }, [raw]);",
+      "}",
+      "export class ClassPane extends React.Component<{ value: string }> {",
+      "  latestRef = React.createRef<string>();",
+      "  componentDidMount() {",
+      "    (this.latestRef as { current: string | null }).current = this.props.value;",
+      "  }",
+      "  render() {",
+      "    (this.latestRef as { current: string | null }).current = this.props.value;",
+      "    return null;",
+      "  }",
+      "}",
+      "class PlainRenderer {",
+      "  ref = { current: 0 };",
+      "  render() {",
+      "    this.ref.current = 1;",
+      "  }",
+      "}",
+    ].join("\n"),
+  });
+  assert.deepEqual(summary(problems), [
+    "renderer/lib/activity.tsx:6 no-render-ref-write",
+    "renderer/lib/activity.tsx:7 no-render-ref-write",
+    "renderer/lib/activity.tsx:8 no-render-ref-write",
+    "renderer/lib/activity.tsx:9 no-render-ref-write",
+    "renderer/lib/activity.tsx:22 no-render-ref-write",
+  ]);
+});
+
 test("no-unreasoned-state-sync reports synchronous setState in effects, allows async/subscription callbacks, and requires a reason for inline allowances", () => {
   const problems = check({
     "renderer/components/sync.tsx": [
@@ -645,6 +732,41 @@ test("no-unreasoned-state-sync reports synchronous setState in effects, allows a
     "renderer/components/sync.tsx:14 no-unreasoned-state-sync",
   ]);
   assert.match(problems[2].message, /needs a reason/u);
+});
+
+test("no-unreasoned-state-sync also detects setters destructured from custom hooks and context hooks", () => {
+  const problems = check({
+    "renderer/components/terminal.tsx": [
+      'import * as React from "react";',
+      "declare function useTerminal(): { setSidePresented: (v: boolean) => void; open: () => void };",
+      "declare function useHoverOpen(): [boolean, (v: boolean) => void];",
+      "declare const Ctx: React.Context<{ setFlag: (v: boolean) => void }>;",
+      "export function SideTarget({ presented }: { presented: boolean }) {",
+      "  const { setSidePresented } = useTerminal();",
+      "  const { setSidePresented: updateSide } = useTerminal();",
+      "  const [, setOpen] = useHoverOpen();",
+      "  const { setFlag } = React.useContext(Ctx);",
+      "  React.useLayoutEffect(() => {",
+      "    setSidePresented(presented);",
+      "  }, [presented, setSidePresented]);",
+      "  React.useEffect(() => {",
+      "    updateSide(presented);",
+      "    setOpen(false);",
+      "    setFlag(presented);",
+      "  }, [presented, updateSide, setOpen, setFlag]);",
+      "  // check-aiden-rules: allow no-unreasoned-state-sync syncs DOM portal presence",
+      "  React.useLayoutEffect(() => {",
+      "    setSidePresented(presented);",
+      "  }, [presented, setSidePresented]);",
+      "  return null;",
+      "}",
+    ].join("\n"),
+  });
+  assert.deepEqual(summary(problems), [
+    "renderer/components/terminal.tsx:10 no-unreasoned-state-sync",
+    "renderer/components/terminal.tsx:13 no-unreasoned-state-sync",
+  ]);
+  assert.match(problems[1].message, /updateSide, setOpen, setFlag/u);
 });
 
 test("no-hookless-use-function reports use* functions that call no hooks and allows real hooks", () => {

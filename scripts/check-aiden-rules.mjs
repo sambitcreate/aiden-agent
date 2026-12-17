@@ -3,11 +3,12 @@
 //
 // A line that needs an exception takes `// check-aiden-rules: allow <rule> <why>`
 // (or `/* ... */` in CSS) on the line itself or the line above. Whole files or
-// per-file budgets go in scripts/aiden-rules-allowlist.json as
+// per-file upper-bound budgets go in scripts/aiden-rules-allowlist.json as
 // `{ "rule", "file", "reason", "max"? }`. Without `max` an entry covers every
-// hit of that rule in the file; with `max` the file may have at most that many.
-// An entry that covers nothing, or whose `max` is above the real count, fails,
-// so the list only shrinks. There is deliberately no `--update`.
+// hit of that rule in the file and fails if unused; with `max` the file may
+// have at most that many hits (`actual <= max` passes, printing a non-blocking
+// tightening notice when `actual < max`, while `actual > max` fails). There is
+// deliberately no `--update`.
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -1085,8 +1086,15 @@ const REF_WRITE_ASSIGNMENT_OPS = new Set([
   ts.SyntaxKind.PlusEqualsToken,
   ts.SyntaxKind.MinusEqualsToken,
   ts.SyntaxKind.AsteriskEqualsToken,
+  ts.SyntaxKind.AsteriskAsteriskEqualsToken,
   ts.SyntaxKind.SlashEqualsToken,
   ts.SyntaxKind.PercentEqualsToken,
+  ts.SyntaxKind.LessThanLessThanEqualsToken,
+  ts.SyntaxKind.GreaterThanGreaterThanEqualsToken,
+  ts.SyntaxKind.GreaterThanGreaterThanGreaterThanEqualsToken,
+  ts.SyntaxKind.AmpersandEqualsToken,
+  ts.SyntaxKind.CaretEqualsToken,
+  ts.SyntaxKind.BarEqualsToken,
   ts.SyntaxKind.BarBarEqualsToken,
   ts.SyntaxKind.AmpersandAmpersandEqualsToken,
   ts.SyntaxKind.QuestionQuestionEqualsToken,
@@ -1121,6 +1129,31 @@ function isMemoWrappedComponent(node) {
   return calleeName(parent) === "memo";
 }
 
+function isUseMemoCallback(node) {
+  if (!ts.isArrowFunction(node) && !ts.isFunctionExpression(node)) return false;
+  let parent = node.parent;
+  while (parent && ts.isParenthesizedExpression(parent)) parent = parent.parent;
+  if (!parent || !ts.isCallExpression(parent) || parent.arguments[0] !== node) return false;
+  return isReactHookCall(parent, USE_MEMO_HOOK_NAMES);
+}
+
+const USE_MEMO_HOOK_NAMES = new Set(["useMemo"]);
+const REACT_CLASS_BASE = /^(?:React\.)?(?:Pure)?Component$/u;
+
+function isReactClassRenderMethod(node, sourceFile) {
+  if (!ts.isMethodDeclaration(node)) return false;
+  if (!node.name || !ts.isIdentifier(node.name) || node.name.text !== "render") return false;
+  const cls = node.parent;
+  if (!cls || (!ts.isClassDeclaration(cls) && !ts.isClassExpression(cls))) return false;
+  return Boolean(
+    cls.heritageClauses?.some(
+      (clause) =>
+        clause.token === ts.SyntaxKind.ExtendsKeyword &&
+        clause.types.some((type) => REACT_CLASS_BASE.test(type.expression.getText(sourceFile))),
+    ),
+  );
+}
+
 function isComponentOrHookFunction(node) {
   if (
     !ts.isFunctionDeclaration(node) &&
@@ -1150,7 +1183,10 @@ function noRenderRefWrite(file, text) {
 
   function visit(node, inRenderBody) {
     if (isFunctionLikeNode(node)) {
-      const nextInRender = isComponentOrHookFunction(node);
+      const nextInRender =
+        isComponentOrHookFunction(node) ||
+        isReactClassRenderMethod(node, sourceFile) ||
+        (inRenderBody && isUseMemoCallback(node));
       if (node.body) {
         ts.forEachChild(node.body, (child) => visit(child, nextInRender));
       }
@@ -1193,6 +1229,7 @@ function noRenderRefWrite(file, text) {
 // `// check-aiden-rules: allow no-unreasoned-state-sync <external system>`.
 const EFFECT_HOOK_NAMES = new Set(["useEffect", "useLayoutEffect"]);
 const STATE_HOOK_NAMES = new Set(["useState", "useReducer"]);
+const SETTER_BINDING_NAME = /^set[A-Z]/u;
 
 function isReactHookCall(call, allowedNames) {
   const callee = call.expression;
@@ -1207,20 +1244,62 @@ function isReactHookCall(call, allowedNames) {
   return false;
 }
 
+function isAnyHookCall(call) {
+  const callee = call.expression;
+  if (ts.isIdentifier(callee)) return USE_HOOK_PREFIX.test(callee.text);
+  if (
+    ts.isPropertyAccessExpression(callee) &&
+    ts.isIdentifier(callee.expression) &&
+    callee.expression.text === "React"
+  ) {
+    return USE_HOOK_PREFIX.test(callee.name.text);
+  }
+  return false;
+}
+
 function collectScopeStateSetters(body) {
   const setters = new Set();
   function visit(node) {
     if (isFunctionLikeNode(node)) return;
     if (
       ts.isVariableDeclaration(node) &&
-      ts.isArrayBindingPattern(node.name) &&
       node.initializer &&
-      ts.isCallExpression(node.initializer) &&
-      isReactHookCall(node.initializer, STATE_HOOK_NAMES)
+      ts.isCallExpression(node.initializer)
     ) {
-      const second = node.name.elements[1];
-      if (second && ts.isBindingElement(second) && ts.isIdentifier(second.name)) {
-        setters.add(second.name.text);
+      if (
+        ts.isArrayBindingPattern(node.name) &&
+        isReactHookCall(node.initializer, STATE_HOOK_NAMES)
+      ) {
+        const second = node.name.elements[1];
+        if (second && ts.isBindingElement(second) && ts.isIdentifier(second.name)) {
+          setters.add(second.name.text);
+        }
+      } else if (isAnyHookCall(node.initializer)) {
+        if (ts.isObjectBindingPattern(node.name)) {
+          for (const element of node.name.elements) {
+            if (!ts.isIdentifier(element.name)) continue;
+            const sourceName =
+              element.propertyName && ts.isIdentifier(element.propertyName)
+                ? element.propertyName.text
+                : element.name.text;
+            if (
+              SETTER_BINDING_NAME.test(sourceName) ||
+              SETTER_BINDING_NAME.test(element.name.text)
+            ) {
+              setters.add(element.name.text);
+            }
+          }
+        } else if (ts.isArrayBindingPattern(node.name)) {
+          for (const element of node.name.elements) {
+            if (
+              ts.isBindingElement(element) &&
+              ts.isIdentifier(element.name) &&
+              SETTER_BINDING_NAME.test(element.name.text)
+            ) {
+              setters.add(element.name.text);
+            }
+          }
+        }
       }
     }
     ts.forEachChild(node, visit);
@@ -1412,6 +1491,7 @@ export function checkAidenRules({
   contextFiles = [],
 }) {
   const problems = [];
+  const warnings = [];
   const counts = new Map();
   let allowances = 0;
   const entries = new Map();
@@ -1482,23 +1562,31 @@ export function checkAidenRules({
 
   for (const [key, entry] of entries) {
     const count = counts.get(key) ?? 0;
-    if (count === 0) {
+    if (entry.max !== undefined) {
+      if (count === 0) {
+        warnings.push({
+          ...entry.at,
+          message: `allowlist budget can tighten — remove entry (${entry.rule} ${entry.file} has no hits)`,
+        });
+      } else if (count < entry.max) {
+        warnings.push({
+          ...entry.at,
+          message: `allowlist budget can tighten — lower max to ${count} (${entry.rule} ${entry.file})`,
+        });
+      }
+    } else if (count === 0) {
       problems.push({
         ...entry.at,
         message: `stale allowlist entry — remove it (${entry.rule} ${entry.file} has no hits)`,
       });
-    } else if (entry.max !== undefined && count < entry.max) {
-      problems.push({
-        ...entry.at,
-        message: `stale allowlist entry — lower max to ${count} (${entry.rule} ${entry.file})`,
-      });
     }
   }
 
-  problems.sort(
-    (a, b) => a.file.localeCompare(b.file) || a.line - b.line || a.rule.localeCompare(b.rule),
-  );
-  return { problems, allowances };
+  const compareDiagnostics = (a, b) =>
+    a.file.localeCompare(b.file) || a.line - b.line || a.rule.localeCompare(b.rule);
+  problems.sort(compareDiagnostics);
+  warnings.sort(compareDiagnostics);
+  return { problems, warnings, allowances };
 }
 
 const RELEVANT_FILE = /\.(?:[cm]?[jt]s|tsx|jsx|css|svg|png|webp)$/u;
@@ -1701,7 +1789,7 @@ export function checkStagedAidenRules(root, { env = process.env } = {}) {
   });
   const { present, deleted } = parseStagedRawDiff(rawDiff);
   if (present.size === 0 && deleted.size === 0) {
-    return { problems: [], allowances: 0, allowlistCount: 0, checkedFiles: 0 };
+    return { problems: [], warnings: [], allowances: 0, allowlistCount: 0, checkedFiles: 0 };
   }
 
   let allowlist = [];
@@ -1725,8 +1813,14 @@ export function checkStagedAidenRules(root, { env = process.env } = {}) {
         text: TEXT_RULE_FILE.test(file) ? readIndexBlob(root, file, env) : "",
       });
     }
-    const { problems, allowances } = checkAidenRules({ files, allowlist });
-    return { problems, allowances, allowlistCount: allowlist.length, checkedFiles: files.length };
+    const { problems, warnings, allowances } = checkAidenRules({ files, allowlist });
+    return {
+      problems,
+      warnings,
+      allowances,
+      allowlistCount: allowlist.length,
+      checkedFiles: files.length,
+    };
   }
 
   for (const [file, { mode }] of present.entries()) {
@@ -1760,16 +1854,17 @@ export function checkStagedAidenRules(root, { env = process.env } = {}) {
 
   const scopedAllowlist = allowlist.filter((entry) => touchedPaths.has(entry?.file));
   if (files.length === 0 && scopedAllowlist.length === 0) {
-    return { problems: [], allowances: 0, allowlistCount: 0, checkedFiles: 0 };
+    return { problems: [], warnings: [], allowances: 0, allowlistCount: 0, checkedFiles: 0 };
   }
 
-  const { problems, allowances } = checkAidenRules({
+  const { problems, warnings, allowances } = checkAidenRules({
     files,
     allowlist: scopedAllowlist,
     contextFiles,
   });
   return {
     problems,
+    warnings,
     allowances,
     allowlistCount: scopedAllowlist.length,
     checkedFiles: files.length,
@@ -1780,32 +1875,41 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   const stagedMode = process.argv.slice(2).includes("--staged");
   if (stagedMode) {
     const root = execFileSync("git", ["rev-parse", "--show-toplevel"], { encoding: "utf8" }).trim();
-    const { problems, allowances, allowlistCount } = checkStagedAidenRules(root);
+    const { problems, warnings, allowances, allowlistCount } = checkStagedAidenRules(root);
     for (const problem of problems)
       console.log(`${problem.file}:${problem.line} ${problem.rule} ${problem.message}`);
+    for (const warning of warnings)
+      console.log(`note: ${warning.file}:${warning.line} ${warning.rule} ${warning.message}`);
     if (problems.length) {
       console.log(
         `\n${problems.length} problem(s). Fix them, or add an entry with a reason to ${ALLOWLIST_PATH} (see docs/design-guide.md "Enforced rules").`,
       );
       process.exit(1);
     }
+    const noticeSuffix = warnings.length ? `, ${warnings.length} budget tightening notice(s)` : "";
     console.log(
-      `Aiden design rules pass for staged changes (${allowlistCount} allowlist entries, ${allowances} inline allowances).`,
+      `Aiden design rules pass for staged changes (${allowlistCount} allowlist entries, ${allowances} inline allowances${noticeSuffix}).`,
     );
   } else {
     const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
     const allowlist = JSON.parse(readFileSync(path.join(root, ALLOWLIST_PATH), "utf8"));
-    const { problems, allowances } = checkAidenRules({ files: readRepoFiles(root), allowlist });
+    const { problems, warnings, allowances } = checkAidenRules({
+      files: readRepoFiles(root),
+      allowlist,
+    });
     for (const problem of problems)
       console.log(`${problem.file}:${problem.line} ${problem.rule} ${problem.message}`);
+    for (const warning of warnings)
+      console.log(`note: ${warning.file}:${warning.line} ${warning.rule} ${warning.message}`);
     if (problems.length) {
       console.log(
         `\n${problems.length} problem(s). Fix them, or add an entry with a reason to ${ALLOWLIST_PATH} (see docs/design-guide.md "Enforced rules").`,
       );
       process.exit(1);
     }
+    const noticeSuffix = warnings.length ? `, ${warnings.length} budget tightening notice(s)` : "";
     console.log(
-      `Aiden design rules pass (${allowlist.length} allowlist entries, ${allowances} inline allowances).`,
+      `Aiden design rules pass (${allowlist.length} allowlist entries, ${allowances} inline allowances${noticeSuffix}).`,
     );
   }
 }

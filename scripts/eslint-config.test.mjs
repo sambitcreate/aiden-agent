@@ -266,8 +266,25 @@ test("renderer ESLint enforces react-hooks/rules-of-hooks and react-hooks/exhaus
     ].join("\n"),
   );
   assert.ok(
-    missingDep.some((message) => message.ruleId === "react-hooks/exhaustive-deps"),
-    `expected react-hooks/exhaustive-deps diagnostic, got ${JSON.stringify(missingDep)}`,
+    missingDep.some(
+      (message) => message.ruleId === "react-hooks/exhaustive-deps" && message.severity === 1,
+    ),
+    `expected react-hooks/exhaustive-deps warning (severity 1), got ${JSON.stringify(missingDep)}`,
+  );
+
+  const mainNonReactHook = await lintRenderer(
+    [
+      "export function maybeUse(flag: boolean, useState: (n: number) => number) {",
+      "  if (flag) return useState(0);",
+      "  return 1;",
+      "}",
+    ].join("\n"),
+    "main/services/fixture.ts",
+  );
+  assert.equal(
+    mainNonReactHook.some((message) => message.ruleId?.startsWith("react-hooks/")),
+    false,
+    `react-hooks rules must stay scoped to renderer/, got ${JSON.stringify(mainNonReactHook)}`,
   );
 
   const validHooks = await lintRenderer(
