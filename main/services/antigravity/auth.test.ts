@@ -145,11 +145,24 @@ test("sign-in shows Google's URL, finishes when the browser redirects, and store
     redirect.searchParams.set("code", "4/approved");
     void fetch(redirect).catch(() => undefined);
   });
+  const redactedStderr: string[] = [];
   await signInWithGoogle(flow.value, {
     cwd: stateDir,
-    launch: (onLine) => launcher.launch("auth", stateDir, { onStderrLine: onLine }),
+    launch: (onLine) =>
+      launcher.launch("auth", stateDir, {
+        onRawStderrLine: onLine,
+        onStderrLine: (line) => redactedStderr.push(line),
+      }),
   });
-  assert.ok(flow.events.some((event) => event.type === "auth_url" && event.url.startsWith(GOOGLE)));
+  const authEvent = flow.events.find((event) => event.type === "auth_url");
+  assert.ok(authEvent && authEvent.type === "auth_url" && authEvent.url.startsWith(GOOGLE));
+  const rawState = new URL(authEvent.url).searchParams.get("state")!;
+  assert.ok(rawState.length > 0);
+  assert.equal(
+    redactedStderr.some((line) => line.includes(rawState)),
+    false,
+    "general onStderrLine observers must not see raw OAuth state",
+  );
   assert.equal(await hasAntigravitySignIn(stateDir), true);
   assert.ok(existsSync(antigravityTokenPath(stateDir)));
 });
@@ -172,7 +185,7 @@ test("when the redirect page cannot load, a pasted address completes sign-in", a
   );
   await signInWithGoogle(flow.value, {
     cwd: stateDir,
-    launch: (onLine) => launcher.launch("auth", stateDir, { onStderrLine: onLine }),
+    launch: (onLine) => launcher.launch("auth", stateDir, { onRawStderrLine: onLine }),
   });
   assert.equal(flow.prompts[0]?.type, "manual_code");
   assert.equal(await hasAntigravitySignIn(stateDir), true);
@@ -191,7 +204,7 @@ test("a declined consent fails with a clear message and stores nothing", async (
   await assert.rejects(
     signInWithGoogle(flow.value, {
       cwd: stateDir,
-      launch: (onLine) => launcher.launch("auth", stateDir, { onStderrLine: onLine }),
+      launch: (onLine) => launcher.launch("auth", stateDir, { onRawStderrLine: onLine }),
     }),
     /not approved/u,
   );
@@ -210,7 +223,7 @@ test("sign-out removes local credentials even when the agent cannot be started",
   });
   await signInWithGoogle(flow.value, {
     cwd: stateDir,
-    launch: (onLine) => launcher.launch("auth", stateDir, { onStderrLine: onLine }),
+    launch: (onLine) => launcher.launch("auth", stateDir, { onRawStderrLine: onLine }),
   });
   await signOutOfGoogle(stateDir, async () => {
     throw new Error("runtime missing");
