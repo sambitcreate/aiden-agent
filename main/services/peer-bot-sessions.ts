@@ -10,6 +10,7 @@ import { parsePeerBotSessionEvent } from "./peer-bot-session-compat.js";
 import type { PeerRequestPartition } from "./peer-host-registry.js";
 import type { PeerRunTimers } from "./peer-run-subscriptions.js";
 import { parsePeerSseFrame } from "./peer-sse.js";
+import type { PeerStreamLiveness } from "./peer-stream-liveness.js";
 import { PeerTransportError, type PeerRequest, type PeerStreamEnd } from "./peer-transport.js";
 
 export const PEER_BOT_SESSION_CHANNEL = "remote:peer-bot-session";
@@ -38,7 +39,10 @@ export interface PeerBotSessionStreamsOptions {
   ): Promise<unknown>;
   broadcast(channel: string, payload: PeerBotSessionMessage): void;
   backoff(failures: number): number;
+  /** Jittered delay before reopening a stream recycled by wake liveness. */
+  recycleDelay?(): number;
   timers: PeerRunTimers;
+  liveness?: PeerStreamLiveness;
 }
 
 interface Stream {
@@ -198,6 +202,11 @@ export class PeerBotSessionStreams {
       stream.controller = controller;
       let failure: unknown;
       let closed = false;
+      let recycled = false;
+      const liveness = this.options.liveness?.register(stream.hostId, () => {
+        recycled = true;
+        controller.abort();
+      });
       try {
         const end = (await this.options.request(
           stream.hostId,
@@ -205,10 +214,15 @@ export class PeerBotSessionStreams {
             path: `/bots/${encodeURIComponent(stream.botId)}/session/events`,
             signal: controller.signal,
             onOpen: () => {
+              liveness?.recordActivity();
               if (alive() && connection.current()) this.setState(stream, "streaming");
+            },
+            onActivity: () => {
+              liveness?.recordActivity();
             },
           },
           (frame) => {
+            liveness?.recordActivity();
             if (failure !== undefined || !alive() || !connection.current()) return;
             try {
               const event = parsePeerBotSessionEvent(
@@ -257,6 +271,11 @@ export class PeerBotSessionStreams {
         const cause = failure ?? error;
         if (!alive()) return;
         if (!connection.current()) continue;
+        if (recycled && failure === undefined) {
+          failures = 0;
+          await this.wait(stream, this.options.recycleDelay?.() ?? 0);
+          continue;
+        }
         if (connection.fail(cause)) continue;
         if (refused(cause, 409)) {
           // The session was closing while this attached: try again shortly.
@@ -276,6 +295,7 @@ export class PeerBotSessionStreams {
         failures += 1;
         await this.wait(stream, this.options.backoff(failures));
       } finally {
+        liveness?.unregister();
         connection.signal.removeEventListener("abort", abort);
         if (stream.controller === controller) stream.controller = undefined;
       }
