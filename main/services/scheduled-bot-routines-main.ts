@@ -128,7 +128,7 @@ export async function botRoutinePorts(): Promise<BotRoutineExecutorPorts> {
     },
     fingerprint: async (botId) =>
       (await import("./bot-learning/learning-main.js")).botFingerprint(botId),
-    consumeStall: (botId) => botRunStalls.consume(botId),
+    consumeStall: (botId, submissionId) => botRunStalls.consume(botId, submissionId),
     checkClaims: async (botId) =>
       (await import("./bot-runtime/bot-session-main.js")).botTurnClaims(botId),
     spendingStop: (_botId, requestId) => botSpendingStop(requestId),
