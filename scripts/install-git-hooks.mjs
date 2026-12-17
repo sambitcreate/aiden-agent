@@ -11,6 +11,7 @@ export function installGitHooks({
   cwd = process.cwd(),
   env = process.env,
   spawnSync = defaultSpawnSync,
+  warn = (message) => console.warn(message),
 } = {}) {
   if (String(env.CI ?? "").trim().length > 0) {
     return { status: 0, action: "skipped-ci" };
@@ -31,6 +32,17 @@ export function installGitHooks({
   if (current.status === 0) {
     const existing = String(current.stdout ?? "").trim();
     if (existing.length > 0) {
+      if (existing === "/dev/null") {
+        const warning =
+          'Warning: effective Git core.hooksPath is "/dev/null", so repository hooks in .githooks are disabled. Run `git config --local core.hooksPath .githooks` to enable them for this clone.';
+        warn(warning);
+        return {
+          status: 0,
+          action: "preserved-custom",
+          hooksPath: existing,
+          warning,
+        };
+      }
       return {
         status: 0,
         action: existing === DEFAULT_HOOKS_PATH ? "already-configured" : "preserved-custom",
