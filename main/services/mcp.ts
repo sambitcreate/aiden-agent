@@ -57,7 +57,7 @@ import {
 } from "./mcp-resources.js";
 import type { McpClient, McpTransport } from "@earendil-works/pi-mcp";
 import { AIDEN_MCP_CLIENT_NAME, connectMcpClient, createMcpClient } from "./mcp-client.js";
-import { createMcpStdioTransport } from "./mcp-stdio-transport.js";
+import { attachMcpTransportStderr, createMcpStdioTransport } from "./mcp-stdio-transport.js";
 import { imcpLauncherPath } from "./imcp-launcher-path.js";
 import { desktopStdioLaunch, isMcpMacAppOpen } from "./mcp-mac-apps.js";
 import { Type } from "typebox";
@@ -108,6 +108,13 @@ import {
   createSubagentMcpOAuthTokenObserver,
   type SubagentMcpCredentialRedactor,
 } from "./subagents/subagent-mcp-credential-core.js";
+import {
+  clearMcpServerRegisteredSecrets,
+  openMcpServerSecretScope,
+  registerLiveMcpServerSecrets,
+  replaceMcpServerOAuthSecrets,
+  type McpServerSecretScope,
+} from "./mcp-secret-groups.js";
 import type {
   SubagentMcpClientPort,
   SubagentMcpReadHost,
@@ -183,14 +190,22 @@ function makeTransport(
     signal?: AbortSignal;
     onTerminalFailure?: () => void;
     registerCredentialRedactor?: (redactor: SubagentMcpCredentialRedactor) => void;
+    secretScope?: McpServerSecretScope;
+    registerLiveSecrets?: boolean;
   } = {},
 ): McpTransport {
+  if (options.secretScope) options.secretScope.replace(server);
+  else if (options.registerLiveSecrets) registerLiveMcpServerSecrets(server);
   if (server.transport === "stdio") {
     // Only the safe default environment plus the server's declared env:
     // Aiden's own environment (tokens, proxy secrets) never reaches the child.
     return createMcpStdioTransport({
       ...desktopStdioLaunch(server, imcpLauncherPath),
       maxBufferSize: MAX_MCP_RESPONSE_BYTES,
+      stderr: "pipe",
+      onStderrRecord: (record) => {
+        logger.debug(`mcp:${server.id}:stderr`, record);
+      },
     });
   }
   if (!server.url) throw new Error("This MCP server needs a URL.");
@@ -204,9 +219,11 @@ function makeTransport(
     ? createSubagentMcpOAuthTokenObserver(options.registerCredentialRedactor)
     : undefined;
   const authProvider = server.oauth
-    ? oauthProviderFor(server, isCurrent, (tokens) =>
-        observeOAuthTokens?.(tokens as unknown as Readonly<Record<string, unknown>>),
-      )
+    ? oauthProviderFor(server, isCurrent, (tokens) => {
+        const record = tokens as unknown as Readonly<Record<string, unknown>>;
+        observeOAuthTokens?.(record);
+        replaceMcpServerOAuthSecrets(server.id, record);
+      })
     : undefined;
   return createMcpRemoteTransport({
     signal: options.signal,
@@ -221,6 +238,18 @@ function makeTransport(
         : undefined,
     onTerminalFailure: options.onTerminalFailure,
   });
+}
+
+async function connectMcpWithStderrTail(
+  client: McpClient,
+  transport: McpTransport,
+  options?: Parameters<typeof connectMcpClient>[2],
+): Promise<void> {
+  try {
+    await connectMcpClient(client, transport, options);
+  } catch (error) {
+    throw attachMcpTransportStderr(error, transport);
+  }
 }
 
 interface McpToolInfo {
@@ -273,27 +302,33 @@ export async function withIsolatedSubagentMcpClient<T>(
   const configurationLease = mcpConfigurationLeases.acquire(server.id);
   configurationLease.assertCurrent();
   const operationSignal = AbortSignal.any([signal, configurationLease.signal]);
-  return withIsolatedSubagentMcpClientCore({
-    server,
-    signal: operationSignal,
-    configurationLease,
-    operation,
-    dependencies: {
-      createClient: () =>
-        isolatedSubagentMcpClient(createMcpClient(AIDEN_MCP_CLIENT_NAME), reportSkippedMcpTool),
-      resolveAuth,
-      resolveCredentialBoundary: resolveProductionSubagentMcpCredentialBoundary,
-      makeTransport,
-      withConfigured: (expected, configuredOperation, isCurrent) =>
-        withConfiguredMcp(
-          expected.id,
-          mcpRuntimeConnectionSnapshot(expected),
-          configuredOperation,
-          isCurrent,
-        ),
-      reportOutputSchemaDiagnostic: reportMcpOutputSchemaDiagnostic,
-    },
-  });
+  const secrets = openMcpServerSecretScope(server.id);
+  try {
+    return await withIsolatedSubagentMcpClientCore({
+      server,
+      signal: operationSignal,
+      configurationLease,
+      operation,
+      dependencies: {
+        createClient: () =>
+          isolatedSubagentMcpClient(createMcpClient(AIDEN_MCP_CLIENT_NAME), reportSkippedMcpTool),
+        resolveAuth,
+        resolveCredentialBoundary: resolveProductionSubagentMcpCredentialBoundary,
+        makeTransport: (resolved, isCurrent, options) =>
+          makeTransport(resolved, isCurrent, { ...options, secretScope: secrets }),
+        withConfigured: (expected, configuredOperation, isCurrent) =>
+          withConfiguredMcp(
+            expected.id,
+            mcpRuntimeConnectionSnapshot(expected),
+            configuredOperation,
+            isCurrent,
+          ),
+        reportOutputSchemaDiagnostic: reportMcpOutputSchemaDiagnostic,
+      },
+    });
+  } finally {
+    secrets.release();
+  }
 }
 
 /** Main-owned resolver plus isolated credential proxy for subagent MCP reads. */
@@ -355,14 +390,17 @@ export async function inspectConfiguredMcpToolsForBotCatalog(
       if (reused !== undefined) return reused;
       // Declares MCP Apps like the live connection, so the catalog lists the same tools.
       const client = createMcpClient(AIDEN_MCP_CLIENT_NAME, undefined, { apps: true });
+      const secrets = openMcpServerSecretScope(server.id);
       try {
         // Bound the whole attempt (credential resolution and transport start
         // included), not only initialize.
         await connectMcpWithinDeadline(
           (async () =>
-            connectMcpClient(
+            connectMcpWithStderrTail(
               client,
-              makeTransport(await resolveAuth(server, isCurrent), isCurrent),
+              makeTransport(await resolveAuth(server, isCurrent), isCurrent, {
+                secretScope: secrets,
+              }),
               botMcpRequestOptions(operationSignal),
             ))(),
           () => client.close(),
@@ -381,6 +419,7 @@ export async function inspectConfiguredMcpToolsForBotCatalog(
         return tools.map((tool) => mcpRemoteToolDescriptor(tool));
       } finally {
         await client.close().catch(() => undefined);
+        secrets.release();
       }
     },
     isCurrent,
@@ -471,10 +510,11 @@ class McpManager {
             // prevent a dead client from being published to the cache.
             client.onClose(closed);
             this.toolInventories.watch(client);
-            await connectMcpClient(
+            await connectMcpWithStderrTail(
               client,
               makeTransport(await resolveAuth(server, connectionIsCurrent), connectionIsCurrent, {
                 onTerminalFailure: closed,
+                registerLiveSecrets: true,
               }),
               mcpRequestDeadline(MCP_DISCOVERY_DEADLINES.connectMs),
             );
@@ -786,6 +826,7 @@ class McpManager {
 
   disconnect(id: string): Promise<void> {
     // Save, sign-in, key changes and external edits all disconnect: retry at once.
+    clearMcpServerRegisteredSecrets(id);
     this.failures.clear(id);
     this.built.delete(id);
     const closing = Promise.all([
@@ -799,6 +840,7 @@ class McpManager {
 
   /** Disconnect a removed server and drop its per-id bookkeeping. */
   async forget(id: string): Promise<void> {
+    clearMcpServerRegisteredSecrets(id);
     this.failures.clear(id);
     this.built.delete(id);
     await Promise.all([this.clients.forget(id), this.statusClients.forget(id)]);
@@ -870,35 +912,48 @@ class McpManager {
     signal: AbortSignal,
     operation: (port: ForegroundComposioSettingsClientPort) => Promise<T>,
   ): Promise<T> {
-    return withForegroundComposioSettingsClientCore({
-      server,
-      signal,
-      operation,
-      lease: mcpConfigurationLeases.acquire(server.id),
-      attempts: this.statusClients,
-      configured: async () =>
-        (await configStore.listMcpServers()).find((entry) => entry.id === server.id),
-      create: () => createMcpClient(AIDEN_MCP_CLIENT_NAME),
-      resolveAuth: (configured, isCurrent) =>
-        resolveMcpConnectionCredentials(configured, {
-          resolveFieldSecrets: resolveStoredMcpFieldSecrets,
-          presetKey: (saved, binding) => secrets.getProviderKey(presetSecretId(saved.id), binding),
-          isCurrent,
-          missingKey: () => "Composio needs its saved, bound API key before metadata inspection.",
-        }),
-      connect: async (client, resolved, operationSignal, isCurrent) => {
-        await connectMcpWithinDeadline(
-          connectMcpClient(
-            client,
-            makeTransport(resolved, isCurrent, { signal: operationSignal, forceNoRedirect: true }),
-            { signal: operationSignal, timeoutMs: 10_000 },
-          ),
-          () => client.close(),
-          { signal: operationSignal },
-        );
-      },
-      close: (client) => client.close(),
-    });
+    const secretScope = openMcpServerSecretScope(server.id);
+    let core: Promise<T>;
+    try {
+      core = withForegroundComposioSettingsClientCore({
+        server,
+        signal,
+        operation,
+        lease: mcpConfigurationLeases.acquire(server.id),
+        attempts: this.statusClients,
+        configured: async () =>
+          (await configStore.listMcpServers()).find((entry) => entry.id === server.id),
+        create: () => createMcpClient(AIDEN_MCP_CLIENT_NAME),
+        resolveAuth: (configured, isCurrent) =>
+          resolveMcpConnectionCredentials(configured, {
+            resolveFieldSecrets: resolveStoredMcpFieldSecrets,
+            presetKey: (saved, binding) =>
+              secrets.getProviderKey(presetSecretId(saved.id), binding),
+            isCurrent,
+            missingKey: () => "Composio needs its saved, bound API key before metadata inspection.",
+          }),
+        connect: async (client, resolved, operationSignal, isCurrent) => {
+          await connectMcpWithinDeadline(
+            connectMcpWithStderrTail(
+              client,
+              makeTransport(resolved, isCurrent, {
+                signal: operationSignal,
+                forceNoRedirect: true,
+                secretScope,
+              }),
+              { signal: operationSignal, timeoutMs: 10_000 },
+            ),
+            () => client.close(),
+            { signal: operationSignal },
+          );
+        },
+        close: (client) => client.close(),
+      });
+    } catch (error) {
+      secretScope.release();
+      throw error;
+    }
+    return core.finally(() => secretScope.release());
   }
 
   /** Connect and return status (used by the settings "test" action). */
@@ -909,6 +964,7 @@ class McpManager {
     /** Settings drafts resolve credentials without binding or persisting them. */
     resolve: (server: McpServer, isCurrent: () => boolean) => Promise<McpServer> = resolveAuth,
   ): Promise<McpStatus> {
+    const secretScope = openMcpServerSecretScope(server.id);
     try {
       return await this.statusClients.run(
         server.id,
@@ -916,9 +972,9 @@ class McpManager {
         () => createMcpClient(AIDEN_MCP_CLIENT_NAME),
         async (client, connectionIsCurrent) => {
           const active = () => isCurrent() && connectionIsCurrent();
-          await connectMcpClient(
+          await connectMcpWithStderrTail(
             client,
-            makeTransport(await resolve(server, active), active),
+            makeTransport(await resolve(server, active), active, { secretScope }),
             mcpRequestDeadline(MCP_DISCOVERY_DEADLINES.connectMs),
           );
         },
@@ -940,6 +996,8 @@ class McpManager {
         tools: [],
         error: error instanceof Error ? error.message : String(error),
       };
+    } finally {
+      secretScope.release();
     }
   }
 
@@ -955,44 +1013,53 @@ class McpManager {
     const lease = mcpConfigurationLeases.acquire(server.id);
     if (server.authProvider && !providerScope)
       throw new Error("Provider-authenticated MCP requires a live attended operation.");
-    const scoped = <R>(
+    const scoped = async <R>(
       use: (client: McpClient, signal: AbortSignal) => Promise<R>,
       callerSignal?: AbortSignal,
-    ): Promise<R> =>
-      withMcpProviderOperation({
-        scope: {
-          onInvalidated: providerScope!.onInvalidated,
-          signal: AbortSignal.any([
-            providerScope!.signal,
-            lease.signal,
-            ...(callerSignal ? [callerSignal] : []),
-          ]),
-          isCurrent: () => {
-            lease.assertCurrent();
-            return providerScope!.isCurrent();
+    ): Promise<R> => {
+      const secretScope = openMcpServerSecretScope(server.id);
+      try {
+        return await withMcpProviderOperation({
+          scope: {
+            onInvalidated: providerScope!.onInvalidated,
+            signal: AbortSignal.any([
+              providerScope!.signal,
+              lease.signal,
+              ...(callerSignal ? [callerSignal] : []),
+            ]),
+            isCurrent: () => {
+              lease.assertCurrent();
+              return providerScope!.isCurrent();
+            },
           },
-        },
-        create: () => {
-          const client = createMcpClient(AIDEN_MCP_CLIENT_NAME, undefined, { apps: true });
-          this.toolInventories.watch(client);
-          return client;
-        },
-        connect: async (client, signal, isCurrent) => {
-          // The operation's own 60 s bound is far past the discovery budget.
-          await connectMcpWithinDeadline(
-            (async () =>
-              connectMcpClient(
-                client,
-                makeTransport(await resolveAuth(server, isCurrent), isCurrent, { signal }),
-                { signal },
-              ))(),
-            () => client.close(),
-            { signal },
-          );
-        },
-        use,
-        close: async (client) => client.close(),
-      });
+          create: () => {
+            const client = createMcpClient(AIDEN_MCP_CLIENT_NAME, undefined, { apps: true });
+            this.toolInventories.watch(client);
+            return client;
+          },
+          connect: async (client, signal, isCurrent) => {
+            // The operation's own 60 s bound is far past the discovery budget.
+            await connectMcpWithinDeadline(
+              (async () =>
+                connectMcpWithStderrTail(
+                  client,
+                  makeTransport(await resolveAuth(server, isCurrent), isCurrent, {
+                    signal,
+                    secretScope,
+                  }),
+                  { signal },
+                ))(),
+              () => client.close(),
+              { signal },
+            );
+          },
+          use,
+          close: async (client) => client.close(),
+        });
+      } finally {
+        secretScope.release();
+      }
+    };
     const cachedClient = server.authProvider
       ? undefined
       : await this.ensureConnected(server, generation);

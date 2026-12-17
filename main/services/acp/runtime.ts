@@ -75,7 +75,10 @@ export interface AcpProcessLauncher {
   launch(
     purpose: AcpLaunchPurpose,
     cwd: string,
-    observers?: { onStderrLine?(line: string): void },
+    observers?: {
+      onStderrLine?(line: string): void;
+      onRawStderrLine?(line: string): void;
+    },
   ): Promise<AcpLaunchedProcess>;
 }
 
