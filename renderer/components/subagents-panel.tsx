@@ -348,18 +348,15 @@ function OwnedSubagentsPanel({
     return unsubscribe;
   }, [active, hasActiveRuns, hasUndelayedHandoff]);
 
-  const selectedRunRef = React.useRef(selectedRun);
-  selectedRunRef.current = selectedRun;
   const activeSelectedRunId = selectedRun?.runId;
 
   React.useLayoutEffect(() => {
     if (detailRequestVersion <= handledDetailRequestVersionRef.current) return;
-    const currentSelectedRun = selectedRunRef.current;
-    if (!active || !activeSelectedRunId || !currentSelectedRun) return;
+    if (!active || !selectedRun) return;
     handledDetailRequestVersionRef.current = detailRequestVersion;
-    restoreRunIdRef.current = subagentDetailRestoreRunId(currentSelectedRun);
+    restoreRunIdRef.current = subagentDetailRestoreRunId(selectedRun);
     if (compact) setCompactView("detail");
-  }, [active, activeSelectedRunId, compact, detailRequestVersion]);
+  }, [active, compact, detailRequestVersion, selectedRun]);
 
   React.useLayoutEffect(() => {
     if (!active || !compact || compactView !== "detail" || !activeSelectedRunId) return;
