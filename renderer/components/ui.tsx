@@ -87,6 +87,13 @@ export {
   RadioChoiceCard,
 } from "./ui-form";
 export {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+  Disclosure,
+  Tooltip,
+} from "./ui-primitives";
+export {
   Command,
   CommandInput,
   CommandList,

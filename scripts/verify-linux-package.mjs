@@ -1,5 +1,3 @@
-/* global console, process */
-
 import { readFileSync } from "node:fs";
 import { Buffer } from "node:buffer";
 import { execFile } from "node:child_process";

@@ -167,7 +167,7 @@ Workspace chats hosted by `aiden serve` use the desktop's file and search tools:
 
 `run_command` starts a bounded shell in the workspace with Aiden's filtered environment. It is not a filesystem sandbox: an approved shell command retains the server user's OS access, including paths outside the workspace. Use workspace and Bot permissions with that distinction in mind.
 
-Daemon chat and scheduled inference runs stop after five minutes without a model message update or tool execution event. Streaming text, thinking, tool arguments and tool start, update or completion events refresh this inactivity deadline. An absolute six-hour limit still stops a run that keeps producing events. A tool approval expires after five minutes; activity never extends that approval's own expiry, and the inactivity deadline is held while an approval card is pending so an unanswered card blocks the tool and resumes the turn instead of stopping the whole run. Existing scheduled turn, tool-call and response-size budgets also remain in force.
+Daemon chat and scheduled inference runs stop after five minutes of awake time without a model message update or tool execution event; time the computer spends asleep or suspended does not count against those five minutes. Streaming text, thinking, tool arguments and tool start, update or completion events refresh this inactivity deadline. Late timers under CPU load still consume awake time. An independent absolute six-hour wall-clock limit still stops a run that keeps producing events. A tool approval expires after five minutes; activity never extends that approval's own expiry, and the inactivity deadline is held while an approval card is pending so an unanswered card blocks the tool and resumes the turn instead of stopping the whole run. Existing scheduled turn, tool-call and response-size budgets also remain in force.
 
 ## Bots
 
@@ -312,7 +312,7 @@ packages/cli/
   dist/app/             # build output, a self-contained app root (gitignored)
 ```
 
-From this directory, after the root install: `npm install && npm run type-check && npm run build`. `npm test` builds nothing; run `npm run build` first, because the tests exercise the built bundle. From the repository root, `npm run test:cli` installs, type-checks, builds and tests in one step.
+From this directory, after the root install: `npm install && npm run lint && npm run type-check && npm run build`. Lint uses the repository root ESLint install and `eslint.config.js` (the CLI lockfile does not install ESLint), so it also requires the root install. `npm test` builds nothing; run `npm run build` first, because the tests exercise the built bundle. From the repository root, `npm run test:cli` installs, lints, type-checks, builds and tests in one step.
 
 History: the CLI started as a rebranded Pi terminal app and became serve-only on 2026-10-30 (git history retains the earlier plans).
 

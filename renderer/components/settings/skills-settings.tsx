@@ -18,7 +18,6 @@ import {
   toast,
 } from "../ui";
 import { InfoHint } from "../ui-info-hint";
-import { SettingsPageHeading } from "./settings-page";
 import { LIST_SEARCH_THRESHOLD, ListSearchField } from "../list-search-field";
 import { FolderGit2, Plus, Trash2 } from "lucide-react";
 import { skillsApi } from "../../lib/ipc-settings";
@@ -96,21 +95,20 @@ export function SkillsSettings() {
 
   return (
     <div>
-      <SettingsPageHeading
-        title="Skills"
-        description="Reusable instruction sets the assistant can invoke as tools when a task matches."
-        actions={
-          <Button
-            className="shrink-0"
-            variant="filled"
-            size="small"
-            onClick={() => setEditing(newSkill())}
-          >
-            <Plus className="size-4" />
-            New skill
-          </Button>
-        }
-      />
+      <div className="mb-5 flex items-center justify-between gap-4 px-1">
+        <Text as="h2" variant="heading2">
+          Skills
+        </Text>
+        <Button
+          className="shrink-0"
+          variant="filled"
+          size="small"
+          onClick={() => setEditing(newSkill())}
+        >
+          <Plus className="size-4" />
+          New skill
+        </Button>
+      </div>
 
       <FieldSet>
         <Field

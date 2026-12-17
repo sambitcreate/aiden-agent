@@ -169,7 +169,7 @@ test("computer control respects platform support and explains access before enab
   await page.getByRole("button", { name: "Settings", exact: true }).click();
   const computerUse = page
     .getByRole("navigation", { name: "Settings" })
-    .getByRole("button", { name: /^Computer(s & VMs| Use)$/u });
+    .getByRole("button", { name: "Devices & Bots", exact: true });
   if (process.platform !== "darwin") {
     await expect(computerUse).toHaveCount(0);
     await expect(page.getByRole("switch", { name: "Enable Computer Use beta" })).toHaveCount(0);
@@ -579,7 +579,7 @@ for (const [host, botComputers] of [
     const description = tile.locator("[data-onboarding-feature-description]");
     await expect(description).toBeVisible();
     await expect(description).toContainText(
-      "Set it up in Settings → Computers & VMs → Bot computers; nothing downloads until you choose Set up.",
+      "Set it up in Settings → Bots → Computers; nothing downloads until you choose Set up.",
     );
   });
 }
