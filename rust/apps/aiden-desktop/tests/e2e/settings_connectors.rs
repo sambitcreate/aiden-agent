@@ -7,7 +7,8 @@
 //! is the review (`EditorShownLaunch`), so "shown once with the fake server path" is the editor
 //! showing that path when Save is pressed, and nothing is left pending to hold up other saves.
 //! The Rust stdio fixture serves one tool (`echo`) where the TS fake serves two.
-//! Case 3 (`Composio metadata and Calendar read checks...`) is excluded (Plan §10: v0.3 capabilities ships Composio).
+//! Case 3 (`Composio metadata and Calendar read checks...`) drives the real Settings → Connectors
+//! Composio drawer (`SettingsHost::mcp_inspect_composio_watch` → `DesktopBotRuntime::inspect_composio_watch`).
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -147,4 +148,102 @@ fn an_open_launch_review_does_not_hold_up_changes_to_other_connectors() {
 
     app.wait_until("E2E Tools to connect", |a| text_within(a, "E2E Tools status").contains("Connected"));
     assert!(app.has_state("switch", "Enable Docs", "checked"));
+}
+
+/// ts: Composio metadata and Calendar read checks are separate explicit Settings actions with one allowance
+#[test]
+fn composio_metadata_and_calendar_read_checks_are_separate_explicit_settings_actions_with_one_allowance() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let mut app = AppHarness::launch(Options::default().with_workspace("Composio Watch E2E"));
+    app.resize((1280.0, 900.0));
+    app.finish_lm_studio_onboarding();
+
+    // Seed the real Composio preset server in portable config so Settings mounts it on relaunch.
+    let preset = aiden_mcp::presets::get_mcp_preset("composio").expect("composio preset");
+    let server = aiden_mcp::presets::server_from_preset(&preset, None, &aiden_mcp::presets::McpPresetHost::current())
+        .expect("composio server");
+    let server_val = Value::from(serde_json::json!({
+        "id": server.id,
+        "name": server.name,
+        "presetId": server.preset_id,
+        "transport": "http",
+        "url": server.url,
+        "enabled": true,
+    }));
+    app.state()
+        .services
+        .stores
+        .portable
+        .update(
+            |doc| {
+                if let Some(obj) = doc.as_object_mut() {
+                    obj.insert("mcpServers", Value::Array(vec![server_val.clone()]));
+                }
+                Ok(())
+            },
+            &|| true,
+            None,
+        )
+        .expect("seed composio server");
+
+    let mut app = app.relaunch();
+    app.resize((1280.0, 900.0));
+
+    let checks = Arc::new(AtomicUsize::new(0));
+    let reads = Arc::new(AtomicUsize::new(0));
+    let checks_cb = Arc::clone(&checks);
+    let reads_cb = Arc::clone(&reads);
+    app.state().services.bots.runtime.set_composio_watch_inspector(Some(Arc::new(move |calendar_read| {
+        if calendar_read {
+            reads_cb.fetch_add(1, Ordering::SeqCst);
+            Ok("Calendar's exact-account read check passed.".to_owned())
+        } else {
+            checks_cb.fetch_add(1, Ordering::SeqCst);
+            Ok("Composio’s watch schemas were inspected. This metadata check does not verify account routing."
+                .to_owned())
+        }
+    })));
+
+    open_connectors(&mut app);
+    app.wait_until("Composio Tools button", |a| a.button("Tools").is_some());
+    app.click_role("button", "Tools");
+
+    app.wait_until("Composio tools list", |a| a.role("list", "Composio tools").is_some());
+    let tools_list = app.role("list", "Composio tools").expect("Composio tools list");
+    let list_prefix = format!("{}/", tools_list.info.path);
+    let switch_count =
+        app.h.elements().into_iter().filter(|e| e.path.starts_with(&list_prefix) && e.role == "switch").count();
+    assert_eq!(switch_count, 1, "Composio tools exposes one service allowance switch");
+    assert_eq!(checks.load(Ordering::SeqCst), 0);
+    assert_eq!(reads.load(Ordering::SeqCst), 0);
+
+    app.click_role("button", "Check watch support");
+    app.wait_until("metadata check status", |a| {
+        a.has_text_containing("This metadata check does not verify account routing")
+    });
+    assert_eq!(checks.load(Ordering::SeqCst), 1);
+    assert_eq!(reads.load(Ordering::SeqCst), 0);
+    assert!(
+        app.has_text_containing("read your Calendar list and preview up to one day of events"),
+        "Calendar read disclosure is visible"
+    );
+
+    app.click_role("button", "Check Calendar reads");
+    app.wait_until("Calendar read check status", |a| {
+        a.has_text_containing("Calendar's exact-account read check passed.")
+    });
+    assert_eq!(reads.load(Ordering::SeqCst), 1);
+    assert_eq!(checks.load(Ordering::SeqCst), 1);
+
+    // Narrow viewport check (600x900): Check Calendar reads remains inside viewport width.
+    app.resize((600.0, 900.0));
+    app.pump();
+    let cal_btn = app.button("Check Calendar reads").expect("Check Calendar reads button at 600px");
+    assert!(
+        cal_btn.info.rect[0] + cal_btn.info.rect[2] <= 600.0 + 1.0,
+        "Check Calendar reads button fits horizontally at 600px: rect={:?}",
+        cal_btn.info.rect
+    );
 }

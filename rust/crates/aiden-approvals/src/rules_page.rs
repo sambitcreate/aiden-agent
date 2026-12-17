@@ -596,8 +596,8 @@ pub struct BotChatMacGrantView {
 pub trait BotAllowedPort: Send + Sync {
     /// Every entry.
     fn list(&self) -> Vec<BotAllowedEntry>;
-    /// Remove one entry; `true` when it existed.
-    fn remove(&self, bot_id: &str, entry_id: &str) -> bool;
+    /// Remove one entry; `true` when it existed. A failure is shown to the person.
+    fn remove(&self, bot_id: &str, entry_id: &str) -> Result<bool, String>;
     /// The targets an entry names.
     fn targets(&self, bot_id: &str) -> Vec<BotAllowedTarget>;
 }
@@ -1176,7 +1176,7 @@ impl ApprovalRulesPage {
                 // throws here and the allowance stays as it was.
                 self.ports.book.add(&block)?;
                 // `removed || target !== undefined`: the Block was saved, so the page changed.
-                port.remove(bot_id, entry_id);
+                port.remove(bot_id, entry_id).map_err(RuleBookError::Message)?;
                 Ok(RuleChange { changed: true })
             }
             ApprovalRuleRowRef::BotRule { bot_id, rule_id } => {
@@ -1251,7 +1251,7 @@ impl ApprovalRulesPage {
                 let Some(port) = &self.ports.bot_allowed else {
                     return Ok(RuleRemoval { removed: false });
                 };
-                Ok(RuleRemoval { removed: port.remove(bot_id, entry_id) })
+                Ok(RuleRemoval { removed: port.remove(bot_id, entry_id).map_err(RuleBookError::Message)? })
             }
             ApprovalRuleRowRef::BotRule { bot_id, rule_id } => {
                 let Some(port) = &self.ports.bot_rules else {

@@ -1,8 +1,8 @@
 //! port-of: renderer/lib/device-stream-mobile-fixture.test.ts
 
 use aiden_devices::device_stream::{
-    ios_button_packet, ios_display_rotation, ios_hardware_keyboard_packet, ios_raw_point, ios_touch_packet,
-    parse_ios_screen_config, tagged_json,
+    ios_button_packet, ios_display_rotation, ios_hardware_keyboard_packet, ios_orientation_packet, ios_raw_point,
+    ios_touch_packet, parse_ios_screen_config, tagged_json,
 };
 use serde_json::Value;
 
@@ -36,8 +36,15 @@ fn the_shared_phone_input_vectors_are_what_the_desktop_encoder_sends() {
                 let (x, y) = ios_raw_point((at("x"), at("y")), rotation);
                 ios_touch_packet(text("phase"), x, y)
             }
-            // Rotation goes through the device service's `setOrientation`, not the helper socket.
-            "rotate" => continue,
+            "rotate" => {
+                let config = parse_ios_screen_config(&tagged_json(0x82, screen));
+                assert_eq!(config.is_none(), screen.is_null(), "{vector}");
+                let orientations = ["portrait", "landscape_left", "portrait_upside_down", "landscape_right"];
+                let current = config.as_ref().map_or("portrait", |(_, _, orientation)| orientation.as_str());
+                let index = orientations.iter().position(|entry| *entry == current).unwrap_or(0);
+                let next = orientations[(index + 1) % orientations.len()];
+                ios_orientation_packet(next)
+            }
             other => panic!("unknown command {other}"),
         };
         assert_eq!(packet[0], tag(vector), "{vector}");

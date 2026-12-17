@@ -8,7 +8,7 @@ use std::process::Command;
 use aiden_core::Platform;
 use aiden_e2e::{AppHarness, Options};
 use aiden_feature_settings::remote_access::{
-    PEER_ADD_DEVICE_BTN_KEY, PEER_SETUP_ADDRESS_KEY, PEER_SETUP_CODE_KEY, RemotePairingTransport, view,
+    PEER_SETUP_ADDRESS_KEY, PEER_SETUP_CODE_KEY, RemotePairingTransport, view,
 };
 use aiden_json::Value;
 use aiden_peer::types::{PeerConnectionState, PeerHostView};
@@ -303,12 +303,11 @@ fn adding_another_computer_by_setup_code_reports_an_unreachable_address_and_retu
     app.click_button("Settings");
     app.wait_until("Settings navigation", |a| a.role("navigation", "Settings").is_some());
     app.click_button("Connections");
-    app.wait_until("Connections tabs", |a| a.role("tab", "Control this device").is_some());
+    app.wait_until("Connections tablist", |a| a.role("tablist", "Connections").is_some());
 
-    // R-peers: the segmented control is walked with the arrow keys as in TS. The Rust Connections
-    // page has no Telegram tab yet (not in any port milestone), so the walk stops at Apps using Aiden.
+    // Walk every Connections tab forward and back with the arrow keys, matching TS lines 214-235.
     assert!(app.has_state("tab", "Control this device", "selected"));
-    let this_device = app.role("tab", "Control this device").expect("tab").key().to_owned();
+    let this_device = app.role("tab", "Control this device").expect("Control this device tab").key().to_owned();
     app.h.focus(&this_device);
     app.press("ArrowRight");
     assert_eq!(focused_name(&app).as_deref(), Some("Control other devices"));
@@ -317,14 +316,20 @@ fn adding_another_computer_by_setup_code_reports_an_unreachable_address_and_retu
     app.press("ArrowRight");
     assert_eq!(focused_name(&app).as_deref(), Some("Apps using Aiden"));
     assert!(app.has_state("tab", "Apps using Aiden", "selected"));
+    app.press("ArrowRight");
+    assert_eq!(focused_name(&app).as_deref(), Some("Telegram"));
+    assert!(app.has_state("tab", "Telegram", "selected"));
+    app.press("ArrowLeft");
+    assert_eq!(focused_name(&app).as_deref(), Some("Apps using Aiden"));
     app.press("ArrowLeft");
     assert_eq!(focused_name(&app).as_deref(), Some("Control other devices"));
     app.wait_until("No computers yet again", |a| a.has_text("No computers yet"));
 
-    app.click_key(PEER_ADD_DEVICE_BTN_KEY);
+    app.click_button("Add device");
     app.wait_until("Add device dialog", |a| a.role("dialog", "Add device").is_some());
     app.click_button("Enter setup code");
     app.wait_until("Enter setup code dialog", |a| a.role("dialog", "Enter setup code").is_some());
+    assert!(app.role("textbox", "Computer address").is_some(), "Computer address textbox");
     assert_eq!(focused_name(&app).as_deref(), Some("Computer address"), "the address field takes focus");
     assert!(app.is_disabled("button", "Pair"), "Pair waits for an address and a code");
 
@@ -332,8 +337,12 @@ fn adding_another_computer_by_setup_code_reports_an_unreachable_address_and_retu
     app.fill(PEER_SETUP_ADDRESS_KEY, "127.0.0.1:1");
     app.fill(PEER_SETUP_CODE_KEY, "ABCD-EFGH-JKLM");
     app.click_button("Pair");
-    app.wait_until("the failure alert", |a| {
-        a.h.tree().as_array().into_iter().flatten().any(|n| n.get("role").and_then(|r| r.as_str()) == Some("alert"))
+    app.wait_until("the failure alert inside the dialog", |a| {
+        let tree = a.h.tree();
+        let nodes = tree.as_array().into_iter().flatten();
+        let has_dialog = nodes.clone().any(|n| n.get("role").and_then(|r| r.as_str()) == Some("dialog"));
+        let has_alert = nodes.clone().any(|n| n.get("role").and_then(|r| r.as_str()) == Some("alert"));
+        has_dialog && has_alert
     });
     app.click_button("Back");
     app.wait_until("back on the setup code form", |a| a.role("dialog", "Enter setup code").is_some());
@@ -353,54 +362,59 @@ fn paired_computer_load_and_removal_failures_preserve_context_and_offer_recovery
     );
     app.finish_lm_studio_onboarding();
 
-    // Inject a load failure first and verify recovery via Try again.
+    // Inject a load failure before opening Settings -> Connections -> Control other devices.
     {
         let mut faults = app.h.state().peers.faults.lock().unwrap();
         faults.list_error = Some("Saved connections are temporarily unavailable.".to_owned());
-        faults.override_hosts = Some(vec![PeerHostView {
-            id: "host-studio".into(),
-            name: "Studio Mac".into(),
-            enabled: true,
-            state: PeerConnectionState::Connected,
-            features: vec![],
-            capabilities: vec!["chat:read".into()],
-            active_route_kind: None,
-            routes: None,
-            has_suppressed_routes: None,
-        }]);
-        faults.remove_failures = (1, "Couldn't forget Studio Mac right now.".to_owned());
     }
     app.h.update(|s, _| s.peers.refresh_sync());
     open_control_other_devices(&mut app);
 
-    app.wait_until("load failure alert", |a| a.has_text_containing("Couldn't load paired computers"));
+    app.wait_until("load failure alert with both sentences", |a| {
+        a.has_text("Couldn't load paired computers. Your saved connections have not been removed.")
+    });
     assert!(!app.has_text("No computers yet"), "load failure must not masquerade as empty state");
+    assert!(app.button("Try again").is_some(), "Try again button visible");
+    assert!(!app.is_disabled("button", "Try again"), "Try again button must be enabled");
 
-    // Clear the load fault and click Try again -> Studio Mac appears.
-    app.h.state().peers.faults.lock().unwrap().list_error = None;
+    // Clear the load fault and seed the recovery host with a one-shot removal failure.
+    {
+        let mut faults = app.h.state().peers.faults.lock().unwrap();
+        faults.list_error = None;
+        faults.override_hosts = Some(vec![PeerHostView {
+            id: "recovery_host".into(),
+            name: "Recovery computer".into(),
+            enabled: false,
+            state: PeerConnectionState::Disabled,
+            features: vec![],
+            capabilities: vec![],
+            active_route_kind: None,
+            routes: None,
+            has_suppressed_routes: None,
+        }]);
+        faults.remove_failures = (1, "The saved connection could not be removed.".to_owned());
+    }
     app.click_button("Try again");
-    app.wait_until("Studio Mac listed", |a| a.has_text("Studio Mac"));
+    app.wait_until("Recovery computer listed", |a| a.has_text("Recovery computer"));
 
-    // Open More menu -> Forget… -> confirm Forget; first attempt fails, keeping Studio Mac visible.
-    app.click_key("peer-more-trigger-host-studio");
+    // Open More menu -> Forget… -> confirm Forget; first attempt fails with the exact error and
+    // leaves the alertdialog open with Forget re-enabled for retry.
+    app.click_button("More for Recovery computer");
     app.wait_until("Forget menu item", |a| a.role("menuitem", "Forget…").is_some());
     app.click_role("menuitem", "Forget…");
-    app.wait_until("Forget confirmation", |a| a.button("Forget").is_some());
+    app.wait_until("Forget alertdialog", |a| a.role("alertdialog", "Forget Recovery computer?").is_some());
     app.click_button("Forget");
-    app.wait_until("removal failure preserved", |a| {
-        a.role("alert", "Couldn't forget Studio Mac right now.").is_some()
-            || a.has_text_containing("Couldn't forget")
-            || a.state().live_toasts().iter().any(|t| t.contains("Couldn't forget"))
+    app.wait_until("exact removal failure visible", |a| {
+        a.has_text_containing("The saved connection could not be removed")
     });
-    assert!(app.has_text_containing("Forget Studio Mac?"));
+    assert!(
+        app.role("alertdialog", "Forget Recovery computer?").is_some(),
+        "Forget alertdialog must remain open after a failed removal"
+    );
+    assert!(!app.is_disabled("button", "Forget"), "Forget button must stay enabled to retry");
 
-    // Second attempt succeeds and removes Studio Mac cleanly.
-    if app.button("Forget").is_none() {
-        app.click_key("peer-more-trigger-host-studio");
-        app.wait_until("Forget menu item 2", |a| a.role("menuitem", "Forget…").is_some());
-        app.click_role("menuitem", "Forget…");
-        app.wait_until("Forget confirmation 2", |a| a.button("Forget").is_some());
-    }
+    // Second attempt succeeds, closes the alertdialog, and restores the empty state.
     app.click_button("Forget");
-    app.wait_until("Studio Mac removed", |a| !a.has_text("Studio Mac"));
+    app.wait_until("Forget alertdialog hidden", |a| a.role("alertdialog", "Forget Recovery computer?").is_none());
+    app.wait_until("No computers yet restored", |a| a.has_text("No computers yet"));
 }

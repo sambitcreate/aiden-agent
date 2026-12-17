@@ -13,6 +13,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
+use aiden_core::{IdSource as _, RandomIds};
 use aiden_json::{Object, Value};
 use aiden_remote_proto::progress::parse_task_progress;
 use aiden_remote_proto::{Capability, ErrorCode};
@@ -241,6 +242,10 @@ pub trait ProgressCursor: Send {
     fn close(&mut self);
     /// Whether the connection resumed a warm cursor.
     fn resumed(&self) -> bool;
+    /// Whether the stream has already been closed (revocation, replacement, cap or service close).
+    fn is_closed(&self) -> bool {
+        false
+    }
 }
 
 impl ProgressCursor for ProgressStream {
@@ -258,6 +263,10 @@ impl ProgressCursor for ProgressStream {
 
     fn resumed(&self) -> bool {
         ProgressStream::resumed(self)
+    }
+
+    fn is_closed(&self) -> bool {
+        ProgressStream::is_closed(self)
     }
 }
 
@@ -280,12 +289,19 @@ impl std::fmt::Debug for ChatProgressService {
 }
 
 impl ChatProgressService {
-    /// A service over `ports`; `epoch` names this process (`randomUUID()`).
-    pub fn new(ports: ChatProgressPorts, epoch: impl Into<String>) -> Self {
+    /// A service over `ports` that mints its own fresh random UUID v4 process epoch (`randomUUID()`).
+    pub fn from_ports(ports: ChatProgressPorts) -> Self {
+        Self::new(ports, None)
+    }
+
+    /// A service over `ports`; when `epoch` is `None` or empty, mints a fresh random UUID v4
+    /// process epoch (`randomUUID()`).
+    pub fn new(ports: ChatProgressPorts, epoch: impl Into<Option<String>>) -> Self {
+        let epoch = epoch.into().filter(|value| !value.trim().is_empty()).unwrap_or_else(|| RandomIds.uuid());
         Self {
             ports,
             agent_ports: AgentProgressPorts::default(),
-            epoch: epoch.into(),
+            epoch,
             revision: Mutex::new(0),
             versions: Mutex::new(IndexMap::new()),
             sequence: AtomicU64::new(0),

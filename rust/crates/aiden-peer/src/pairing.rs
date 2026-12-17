@@ -51,6 +51,10 @@ fn is_control_or_format(ch: char) -> bool {
         )
 }
 
+/// Most grants accepted from a peer (`peerStrings`' default). A paired computer with Bots holds
+/// more than 32.
+pub const PEER_MAX_CAPABILITIES: usize = 64;
+
 /// Validates an array of up to `max` unique non-empty strings (each <= 80 bytes).
 pub fn peer_strings(value: Option<&Value>, max: usize) -> Result<Vec<String>, String> {
     let arr = value.and_then(Value::as_array).ok_or_else(|| "Invalid peer capabilities.".to_owned())?;

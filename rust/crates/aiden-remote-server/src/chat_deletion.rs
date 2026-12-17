@@ -16,17 +16,27 @@ use crate::chats::ChatBackend;
 /// What a host drops once a chat's delete landed (its journal, tool effects, window state).
 pub type OnChatDeleted = Arc<dyn Fn(&str) + Send + Sync>;
 
+/// Refuses a delete the host cannot allow yet; its message is shown to the person.
+pub type ChatDeleteGuard = Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
+
 /// The chat store with the shared deletion gate around `remove`.
 pub struct GatedChats {
     store: Arc<ChatStore>,
     gate: Arc<ChatDeletionGate>,
     on_deleted: OnChatDeleted,
+    guard: Option<ChatDeleteGuard>,
 }
 
 impl GatedChats {
     /// `store` whose deletes hold `gate` and run `on_deleted` before releasing it.
     pub fn new(store: Arc<ChatStore>, gate: Arc<ChatDeletionGate>, on_deleted: OnChatDeleted) -> Self {
-        Self { store, gate, on_deleted }
+        Self { store, gate, on_deleted, guard: None }
+    }
+
+    /// Asks `guard` before any delete starts.
+    pub fn with_guard(mut self, guard: ChatDeleteGuard) -> Self {
+        self.guard = Some(guard);
+        self
     }
 }
 
@@ -75,6 +85,9 @@ impl ChatBackend for GatedChats {
     /// `deletion.begin(id)` before the first delete; released once the chat and its journals
     /// settled, so no turn is admitted in between.
     fn remove(&self, chat_id: &str, revision: &str) -> HostResult<()> {
+        if let Some(guard) = &self.guard {
+            guard(chat_id).map_err(|message| HostError::service(ErrorCode::OperationInProgress, message, 409))?;
+        }
         let deletion = self.gate.begin(chat_id).map_err(|_| deleting())?;
         let removed = ChatBackend::remove(&*self.store, chat_id, revision);
         if removed.is_ok() {

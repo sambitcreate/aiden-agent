@@ -237,11 +237,25 @@ pub trait PeerRunTimers: Send + Sync {
 pub struct TokioRunTimers {
     next_id: Mutex<u64>,
     handles: Mutex<HashMap<u64, tokio::task::AbortHandle>>,
+    runtime: Arc<Mutex<Option<tokio::runtime::Handle>>>,
 }
 
 impl Default for TokioRunTimers {
     fn default() -> Self {
-        Self { next_id: Mutex::new(1), handles: Mutex::new(HashMap::new()) }
+        Self::on_runtime(Arc::default())
+    }
+}
+
+impl TokioRunTimers {
+    /// Timers also set from a thread outside tokio (the app's window), which run on `runtime`.
+    pub fn on_runtime(runtime: Arc<Mutex<Option<tokio::runtime::Handle>>>) -> Self {
+        Self { next_id: Mutex::new(1), handles: Mutex::new(HashMap::new()), runtime }
+    }
+
+    fn handle(&self) -> Option<tokio::runtime::Handle> {
+        tokio::runtime::Handle::try_current()
+            .ok()
+            .or_else(|| self.runtime.lock().unwrap_or_else(PoisonError::into_inner).clone())
     }
 }
 
@@ -253,7 +267,7 @@ impl PeerRunTimers for TokioRunTimers {
             *next += 1;
             id
         };
-        if let Ok(rt) = tokio::runtime::Handle::try_current() {
+        if let Some(rt) = self.handle() {
             let handle = rt.spawn(async move {
                 tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
                 callback();

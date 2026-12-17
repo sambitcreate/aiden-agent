@@ -177,9 +177,19 @@ impl PeerSidebarStore {
 /// `peers::poll_background`). Returns whether the outline must redraw.
 pub fn tick(s: &mut App) -> bool {
     let shell_shown = !matches!(s.route(), aiden_shell_core::route::Route::Settings { .. });
+    let (views, statuses) = (s.peers.sidebar_store.data.views.clone(), s.peers.sidebar_store.data.statuses.clone());
     let changed = s.peers.sidebar_store.tick(shell_shown);
     if !shell_shown {
         return false;
+    }
+    if changed {
+        let now = &s.peers.sidebar_store.data;
+        if now.views != views || now.statuses != statuses {
+            // The window's own copy (the Bots list, New chat's computers) follows the same change:
+            // after a relaunch nothing else reads the saved computers until Settings opens.
+            s.peers.refresh_sync();
+        }
+        crate::bots::sidebar::refresh_remote(s);
     }
     let data = s.peers.sidebar_store.data.clone();
     s.peers.sidebar.apply(&data);

@@ -336,3 +336,152 @@ pub(super) fn snap_pair(app: &mut AppHarness, name: &str) {
         s.sync();
     });
 }
+
+/// rust-only: mounted desktop `/bots` sidebar renders paired Macs' Bots grouped by Mac, shows
+/// status/offline reasons without leaking Bot purpose text, and narrows groups on search.
+#[test]
+fn bots_sidebar_mounts_paired_macs_bots_grouped_by_mac_and_narrows_on_search() {
+    use aiden_feature_bots::bot_sidebar::{PeerFeedBotRow, PeerHostFeed, PeerHostStatus, PeerHostView, PeerStatusKind};
+    use aiden_shell_core::route::Route;
+
+    let mut app = launch("Laptop project");
+
+    // Populate paired Macs and their Bot feeds on the mounted desktop Bots sidebar, then open `/bots`.
+    app.h.update(|s, _| {
+        s.bots_ui.sidebar.bots_data = Some(Vec::new());
+        let bot_features = vec![aiden_peer::registry::AIDEN_REMOTE_BOT_DURABLE_SESSION_FEATURE.to_owned()];
+        let bot_capabilities =
+            vec!["chat:read".to_owned(), "chat:write".to_owned(), "bot:read".to_owned(), "bot:write".to_owned()];
+        s.bots_ui.sidebar.remote_hosts = vec![
+            PeerHostView {
+                id: "host-studio".to_owned(),
+                name: "Studio".to_owned(),
+                enabled: true,
+                features: bot_features.clone(),
+                capabilities: bot_capabilities.clone(),
+            },
+            PeerHostView {
+                id: "host-laptop".to_owned(),
+                name: "Laptop".to_owned(),
+                enabled: true,
+                features: bot_features,
+                capabilities: bot_capabilities,
+            },
+        ];
+        s.bots_ui.sidebar.remote_statuses = vec![
+            PeerHostStatus {
+                host_id: "host-studio".to_owned(),
+                generation: 1,
+                kind: PeerStatusKind::Connected,
+                feed: "live".to_owned(),
+                stale: false,
+            },
+            PeerHostStatus {
+                host_id: "host-laptop".to_owned(),
+                generation: 1,
+                kind: PeerStatusKind::Backoff,
+                feed: "stale".to_owned(),
+                stale: true,
+            },
+        ];
+        let mut reviewer = PeerFeedBotRow::new("bot-1", "Reviewer", Some("idle"));
+        reviewer.purpose = Some("Reviews pull requests".to_owned());
+        reviewer.preview = Some("Flights are cheaper on Tuesday".to_owned());
+        let mut scribe = PeerFeedBotRow::new("bot-2", "Scribe", Some("interrupted"));
+        scribe.purpose = Some("Takes notes".to_owned());
+        let mut drafter = PeerFeedBotRow::new("bot-3", "Drafter", Some("needs_model"));
+        drafter.purpose = Some("Drafts replies".to_owned());
+        let mut planner = PeerFeedBotRow::new("bot-4", "Planner", Some("paused"));
+        planner.purpose = Some("Plans the week".to_owned());
+
+        s.bots_ui
+            .sidebar
+            .remote_feeds
+            .insert("host-studio".to_owned(), PeerHostFeed::new("host-studio", vec![reviewer, scribe, drafter]));
+        s.bots_ui
+            .sidebar
+            .remote_feeds
+            .insert("host-laptop".to_owned(), PeerHostFeed::new("host-laptop", vec![planner]));
+        s.navigate(Route::NotFound { pathname: aiden_desktop::bots::ui::BOTS_PATH.to_owned() });
+    });
+    app.pump();
+
+    assert!(app.has_text("On Studio"), "paired Mac Studio heading visible");
+    assert!(app.has_text("On Laptop"), "paired Mac Laptop heading visible");
+    assert!(app.has_text("Reviewer"), "Studio's Reviewer Bot listed");
+    assert!(app.has_text("Scribe"), "Studio's Scribe Bot listed");
+    assert!(app.has_text("Drafter"), "Studio's Drafter Bot listed");
+    assert!(app.has_text("Planner"), "Laptop's Planner Bot listed");
+    assert!(app.has_text_containing("Interrupted"), "interrupted status shown");
+    assert!(app.has_text_containing("Needs an AI model"), "needs_model status shown");
+    assert!(app.has_text_containing("Laptop is offline."), "offline host explains why");
+    assert!(!app.has_text_containing("Reviews pull requests"), "Bot purpose is never shown as its line");
+
+    // Search narrows paired Macs' Bots and hides hosts with no matching Bot.
+    app.h.update(|s, _| s.bots_ui.sidebar.set_query("pull requests"));
+    app.pump();
+    assert!(app.has_text("Reviewer"), "Reviewer matches by purpose");
+    assert!(!app.has_text("Scribe"), "non-matching Bot is hidden");
+    assert!(!app.has_text("On Laptop"), "host with no match is hidden");
+
+    app.h.update(|s, _| s.bots_ui.sidebar.set_query("zebra"));
+    app.pump();
+    assert!(!app.has_text("On Studio"), "no hosts shown when search matches nothing");
+    assert!(!app.has_text("On Laptop"), "no hosts shown when search matches nothing");
+}
+
+/// rust-only: a paired Mac's own Bot is listed here, its chat opens and answers over the real
+/// connection, and after this Mac restarts it connects to the pair again by itself and the reply
+/// the person read is still read.
+#[test]
+fn a_paired_macs_bot_chats_from_here_and_is_still_connected_after_a_restart() {
+    use aiden_feature_bots::bot_sidebar::remote_row_key;
+    const BOT: &str = "bot-studio-planner";
+
+    let _remote_ports = aiden_e2e::hold_remote_port_range();
+    let mut mac_b = launch("Studio project");
+    let mut mac_a = launch("Laptop project");
+    mac_b.wait_until("Mac B's Bots are ready", |b| b.state().services.bots.access_notice().is_ok());
+    let bots = &mac_b.state().services.bots;
+    bots.acknowledge_notice("continue_full", false).expect("acknowledge the notice");
+    bots.runtime
+        .app_service
+        .create_bot(aiden_bots::application_service::CreateBotApplicationInput {
+            audience_id: aiden_desktop::bots::runtime::DESKTOP_AUDIENCE_ID.to_owned(),
+            bot_id: Some(BOT.to_owned()),
+            bot: aiden_bots::types::BotCreateInput::new("Planner", "Plan trips."),
+            preset_id: None,
+            source: None,
+            access: None,
+            grant_full_web_search: false,
+        })
+        .expect("create Planner");
+    mac_b.h.update(|s, _| s.sync());
+    let (host_id, _) = new_chat_on_mac_b(&mut mac_a, &mut mac_b);
+
+    mac_a.click_role("button", "Bots");
+    let row = remote_row_key(&host_id, BOT);
+    wait_both(&mut mac_a, &mut mac_b, "Mac B's Planner is listed on Mac A", |a, _| a.h.by_key(&row).is_some());
+    mac_a.click_key(&row);
+    wait_both(&mut mac_a, &mut mac_b, "Planner's chat opens", |a, _| a.h.by_key("rb-composer").is_some());
+    mac_a.fill("rb-composer", "Plan the trip from the laptop");
+    mac_a.click_key("rb-send");
+    wait_both(&mut mac_a, &mut mac_b, "Planner answers on Mac A", |a, _| a.has_text(E2E_ASSISTANT_RESPONSE));
+    assert!(mac_a.has_text("Plan the trip from the laptop"), "the message shows in the chat");
+
+    // The text streams in before the finished reply is saved on Mac B, and only that has a time.
+    let seen_key = format!("{host_id}/{BOT}");
+    let seen = |app: &AppHarness| app.state().bots_ui.sidebar.remote_seen.seen_reply_at.get(&seen_key).copied();
+    wait_both(&mut mac_a, &mut mac_b, "the open chat counts the reply as read", |a, _| seen(a).is_some());
+    let read_at = seen(&mac_a);
+
+    let mut mac_a = mac_a.relaunch();
+    wait_both(&mut mac_a, &mut mac_b, "Mac A connects to Mac B by itself", |a, _| {
+        a.state().peers.live_statuses().iter().any(|s| {
+            s.host_id == host_id && matches!(s.state, aiden_peer::types::PeerSupervisorState::Connected { .. })
+        })
+    });
+    mac_a.click_role("button", "Bots");
+    wait_both(&mut mac_a, &mut mac_b, "Planner is listed again", |a, _| a.h.by_key(&row).is_some());
+    assert_eq!(seen(&mac_a), read_at, "the reply read before the restart is still read");
+}

@@ -7,19 +7,24 @@
 
 use std::collections::{HashMap, HashSet};
 
+use aiden_approvals::card_model::ApprovalCardSource;
+use aiden_core::{IdSource, RandomIds};
 use rune::TextEdit;
 use serde::{Deserialize, Serialize};
 
 use crate::activity_steps::bot_phase_word;
 use crate::approvals::{
-    BotApprovalPrompt, BotApprovalSettled, BotApprovalsState, bot_approval_group_key, group_bot_approval_prompts,
+    BotApprovalCardSlotProps, BotApprovalPrompt, BotApprovalSettled, BotApprovalsState, bot_approval_group_key,
+    group_bot_approval_prompts,
 };
 use crate::chat_pause::BotSessionState;
 use crate::remote_bot_session::{BotPendingAccessRequest, BotPlanView, RemoteBotHandoff};
 use crate::transcript_rows::{BotChatActivityLevel, BotQueuedMessage, BotTranscriptRowOptions, bot_transcript_rows};
 use crate::turns::BotTranscriptEntry;
 
-pub use crate::chat_pane_view::{bot_chat_pane_view, bot_panel_handoff};
+pub use crate::chat_pane_view::{
+    BotChatPaneViewHooks, BotSharedImageRef, bot_chat_pane_view, bot_chat_pane_view_with_hooks, bot_panel_handoff,
+};
 
 /// The wording the status line uses (`BotChatActivityWording`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -109,8 +114,23 @@ pub fn settle_bot_pending_sends(
         .collect()
 }
 
+/// The draft after a send failed (`failedSendDraft`): its words, then whatever was typed since.
+pub(crate) fn failed_send_draft(submitted: &str, current: &str) -> String {
+    if current.is_empty() {
+        submitted.to_owned()
+    } else if submitted.is_empty() || current == submitted {
+        current.to_owned()
+    } else {
+        format!("{submitted}\n\n{current}")
+    }
+}
+
 /// How long an acknowledged send stays an echo when its entry never shows (`PENDING_SEND_SETTLE_MS`).
 pub const PENDING_SEND_SETTLE_MS: i64 = 4_000;
+/// How long an answered approval's line stays (`APPROVAL_STATUS_LINE_MS`).
+pub const APPROVAL_STATUS_LINE_MS: i64 = 4_000;
+/// How long the face's done or error moment lasts (`createBotAvatarSettler`'s `settleMs`).
+pub const AVATAR_SETTLE_MS: i64 = 1_500;
 /// Maximum characters in a hand-off note (`BOT_HANDOFF_NOTE_MAX_CHARS`).
 pub const BOT_HANDOFF_NOTE_MAX_CHARS: usize = 4_000;
 /// The interrupted-turn card's title (`BOT_INTERRUPTED_TEXT`).
@@ -127,6 +147,8 @@ pub const BOT_UNKNOWN_COST_CONFIRMATION: &str = "The cost of an earlier provider
 pub const READINESS_COMPOSER_PLACEHOLDER: &str = "Can’t send yet";
 /// How long a saved Resume can be retried (`recordBotResume`: 23 hours).
 pub const BOT_RESUME_MAX_AGE_MS: i64 = 23 * 60 * 60 * 1_000;
+/// Default time-to-live for info/success toasts before auto-dismissal (4 seconds, matching TS sonner).
+pub const TOAST_DEFAULT_TTL_MS: i64 = 4_000;
 /// The notice the Bot needs a model (`BOT_NEEDS_MODEL_LABEL`).
 pub const BOT_NEEDS_MODEL_LABEL: &str = "Needs an AI model";
 
@@ -170,6 +192,56 @@ pub struct BotActivityStep {
     pub label: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+}
+
+/// The status line's word for a phase (`botActivityDisplay`); an id this version does not know reads
+/// as working.
+pub fn activity_word(phase: &str, app: Option<&str>, wording: BotActivityWording) -> String {
+    use crate::activity_steps::BotToolPhase;
+    if wording == BotActivityWording::Thinking && !matches!(phase, "waiting" | "stopping" | "reconnecting") {
+        return "Thinking".to_owned();
+    }
+    let kind = match phase {
+        "preparing" => return "Getting ready".to_owned(),
+        "thinking" => return "Thinking".to_owned(),
+        "writing" => return "Writing".to_owned(),
+        "tidying" => return "Tidying up its notes".to_owned(),
+        "stopping" => return "Stopping".to_owned(),
+        "resuming" => return "Picking up where it left off".to_owned(),
+        "reconnecting" => return "Reconnecting to your computer".to_owned(),
+        "reading" => BotToolPhase::Reading,
+        "photo" => BotToolPhase::Photo,
+        "searching" => BotToolPhase::Searching,
+        "command" => BotToolPhase::Command,
+        "editing" => BotToolPhase::Editing,
+        "app" => BotToolPhase::App,
+        "helper" => BotToolPhase::Helper,
+        "computer" => BotToolPhase::Computer,
+        "remembering" => BotToolPhase::Remembering,
+        "routine" => BotToolPhase::Routine,
+        "waiting" => BotToolPhase::Waiting,
+        _ => BotToolPhase::Working,
+    };
+    bot_phase_word(kind, app)
+}
+
+/// How long the turn has run, once that is worth saying (`botElapsedLabel`).
+pub fn elapsed_label(started_at: i64, now_ms: i64) -> Option<String> {
+    let elapsed = u64::try_from(now_ms - started_at).ok().filter(|elapsed| *elapsed >= 20_000)?;
+    Some(crate::activity_steps::bot_duration_label(elapsed))
+}
+
+/// After 2 minutes the line says the Bot is still going; once nothing has moved for 10, that this is
+/// taking longer than usual. Waiting on the person, or already stopping, it says neither.
+pub fn still_going_text(phase: &str, started_at: i64, quiet_since: i64, now_ms: i64) -> Option<&'static str> {
+    if matches!(phase, "waiting" | "stopping") || now_ms - started_at < 120_000 {
+        return None;
+    }
+    Some(if now_ms - quiet_since.max(started_at) >= 600_000 {
+        "This is taking longer than usual. You can stop it from the message box."
+    } else {
+        "Still going. I'll message you when it's done."
+    })
 }
 
 /// What a Bot in a running turn is doing now (`BotLiveActivity`).
@@ -276,11 +348,8 @@ pub fn apply_bot_live_event(snapshot: &BotLiveSnapshot, event: &BotLiveEvent) ->
     match &event.kind {
         BotLiveEventKind::Snapshot(_) => unreachable!(),
         BotLiveEventKind::Entry(entry) => {
-            if let Some(pos) = out.entries.iter().position(|e| e.id() == entry.id()) {
-                out.entries[pos] = entry.clone();
-            } else {
-                out.entries.push(entry.clone());
-            }
+            out.entries.retain(|e| e.id() != entry.id());
+            out.entries.push(entry.clone());
         }
         BotLiveEventKind::Partial(text) => out.partial = text.clone(),
         BotLiveEventKind::State(state) => out.state = state.clone(),
@@ -325,15 +394,24 @@ impl BotAvatarPose {
     }
 }
 
-/// Priority item in the single Needs-you slot (kept for existing callers).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum NeedsYouSlotItem {
-    Handoff(RemoteBotHandoff),
-    AccessRequest(BotPendingAccessRequest),
-    Approval(Vec<BotApprovalPrompt>),
-    Issue { id: String, title: String, action_label: String },
-    Plan(BotPlanView),
-    Question { wait_id: String, prompt: String },
+/// `botIssueActionLabel(action)`: the button's words.
+pub fn bot_issue_action_label(action: &serde_json::Value) -> &'static str {
+    let text = |key: &str| action.get(key).and_then(|value| value.as_str()).unwrap_or_default();
+    match text("kind") {
+        "open_settings" => match text("section") {
+            "access" => "Review access",
+            "connections" => "Open connections",
+            "providers" => "Open Providers",
+            _ => "Choose a model",
+        },
+        "resume_routine" => "Resume routine",
+        "stop_run" => "Stop run",
+        "keep_waiting" => "Keep waiting",
+        "open_chat" => "Open chat",
+        "allow_folder" => "Allow this folder",
+        "dismiss_access" => "Not now",
+        _ => "Open",
+    }
 }
 
 /// Approval Auto-mode offer eligibility.
@@ -347,7 +425,8 @@ pub fn should_offer_auto_mode(
 }
 
 /// A saved Resume request awaiting confirmation or retry (`BotResumeAttempt`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct BotResumeAttempt {
     pub version: u32,
     pub bot_id: String,
@@ -359,10 +438,14 @@ pub struct BotResumeAttempt {
 }
 
 /// The Resume acknowledgement body (`BotResumeAcknowledgement`).
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct BotResumeAcknowledgement {
+    #[serde(default)]
     pub acknowledge_unknown_cost: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_submission_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_cost_receipt_id: Option<String>,
 }
 
@@ -380,15 +463,50 @@ impl BotResumeAcknowledgement {
     }
 }
 
+/// Host persistence hook for [`BotResumeJournal`] (`bot-resume-journal.ts`).
+///
+/// `aiden-desktop` implements this to persist pending Resume attempts in profile storage across
+/// restarts. Unit tests use the default in-memory behavior when no store is attached.
+pub trait BotResumeJournalStore: std::fmt::Debug {
+    /// Loads all saved Resume attempts for `bot_id` (or returns an error if storage is unreadable).
+    fn load(&self, bot_id: &str) -> Result<Vec<BotResumeAttempt>, String>;
+    /// Persists (inserts or updates) one Resume attempt.
+    fn save(&mut self, attempt: &BotResumeAttempt) -> Result<(), String>;
+    /// Removes a settled Resume attempt by `bot_id` and `request_id`.
+    fn remove(&mut self, bot_id: &str, request_id: &str) -> Result<(), String>;
+}
+
+/// Shared handle to a [`BotResumeJournalStore`] so [`BotResumeJournal`] stays `Clone`.
+pub type SharedResumeJournalStore = std::rc::Rc<std::cell::RefCell<dyn BotResumeJournalStore>>;
+
 /// The device-local saved Resume journal (`bot-resume-journal.ts`).
 #[derive(Debug, Clone, Default)]
 pub struct BotResumeJournal {
     pub rows: Vec<BotResumeAttempt>,
     /// Simulates a device whose storage refuses writes (full or off).
     pub storage_failed: bool,
+    /// Optional host-supplied persistent store; when `None`, rows live in memory only.
+    pub store: Option<SharedResumeJournalStore>,
 }
 
 impl BotResumeJournal {
+    /// Creates a journal backed by a host persistence store.
+    pub fn with_store(store: SharedResumeJournalStore) -> Self {
+        Self { rows: Vec::new(), storage_failed: false, store: Some(store) }
+    }
+
+    /// Loads saved attempts for `bot_id` from the attached persistence store (if any) into memory.
+    pub fn hydrate(&mut self, bot_id: &str) -> Result<Vec<BotResumeAttempt>, String> {
+        let Some(store) = &self.store else {
+            return Ok(self.pending(bot_id));
+        };
+        let mut loaded = store.borrow().load(bot_id)?;
+        loaded.sort_by_key(|row| row.created_at);
+        self.rows.retain(|row| row.bot_id != bot_id);
+        self.rows.extend(loaded.iter().cloned());
+        Ok(loaded)
+    }
+
     pub fn pending(&self, bot_id: &str) -> Vec<BotResumeAttempt> {
         let mut rows: Vec<BotResumeAttempt> = self.rows.iter().filter(|row| row.bot_id == bot_id).cloned().collect();
         rows.sort_by_key(|row| row.created_at);
@@ -403,6 +521,11 @@ impl BotResumeJournal {
     pub fn record(&mut self, input: BotResumeAttempt, retry: bool, now: i64) -> Result<BotResumeAttempt, &'static str> {
         if !self.can_save() {
             return Err("This device couldn’t retain the Resume request safely.");
+        }
+        // Read the saved rows again first: another pane may have saved one, and a journal that
+        // can't be read must not let a second Resume start beside an unknown first one.
+        if self.hydrate(&input.bot_id).is_err() {
+            return Err("Saved Resume requests need review on this device.");
         }
         let previous = self.rows.iter().find(|row| row.request_id == input.request_id).cloned();
         if retry {
@@ -431,6 +554,11 @@ impl BotResumeJournal {
             created_at: previous.as_ref().map_or(now, |p| p.created_at),
             attempts: previous.as_ref().map_or(0, |p| p.attempts) + 1,
         };
+        if let Some(store) = &self.store
+            && store.borrow_mut().save(&row).is_err()
+        {
+            return Err("This device couldn’t retain the Resume request safely.");
+        }
         self.rows.retain(|r| r.request_id != row.request_id);
         self.rows.push(row.clone());
         Ok(row)
@@ -438,9 +566,18 @@ impl BotResumeJournal {
 
     /// Removes a confirmed attempt (`settleBotResume`).
     pub fn settle(&mut self, request_id: &str) -> bool {
+        let bot_id = self.rows.iter().find(|row| row.request_id == request_id).map(|row| row.bot_id.clone());
         let before = self.rows.len();
         self.rows.retain(|row| row.request_id != request_id);
-        self.rows.len() < before
+        let removed = self.rows.len() < before;
+        if removed
+            && let Some(bot_id) = bot_id
+            && let Some(store) = &self.store
+            && store.borrow_mut().remove(&bot_id, request_id).is_err()
+        {
+            self.storage_failed = true;
+        }
+        removed
     }
 }
 
@@ -563,6 +700,16 @@ pub fn spending_notice(view: &BotSpendingStatus, name: Option<&str>) -> Option<B
     })
 }
 
+/// A reply waiting for a provider's usage limit (`UsageLimitWaitView`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BotUsageLimitWait {
+    pub provider_label: String,
+    pub next_try_at: i64,
+    pub trying: bool,
+    /// `formatUsageLimitTime(nextTryAt, now)`, in the person's timezone.
+    pub next_try: String,
+}
+
 /// The Bot chat's one status slot (`BotStatusKind` + `BOT_STATUS_PRIORITY`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum BotStatusKind {
@@ -604,8 +751,23 @@ pub enum BusySendMode {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BotQuestionAnswer {
     pub question_index: usize,
+    /// `option`, `custom` or `multi`.
     pub kind: String,
     pub answer: String,
+    /// The chosen labels of a `multi` answer.
+    pub selected: Vec<String>,
+}
+
+impl BotQuestionAnswer {
+    /// The answer as `bots:answerQuestion` and a paired host take it (`AskUserQuestionAnswerV1`).
+    pub fn to_wire(&self) -> serde_json::Value {
+        if self.kind == "multi" {
+            return serde_json::json!({
+                "questionIndex": self.question_index, "kind": "multi", "selected": self.selected,
+            });
+        }
+        serde_json::json!({ "questionIndex": self.question_index, "kind": self.kind, "answer": self.answer })
+    }
 }
 
 /// The question response sent by wait id (`AskUserQuestionResponseV1`).
@@ -623,6 +785,38 @@ pub struct BotPaneToast {
     pub kind: String,
     pub message: String,
     pub action_label: Option<String>,
+    /// Pane clock timestamp (`now_ms`) when this toast was created.
+    pub created_at_ms: i64,
+    /// Time-to-live in milliseconds before auto-dismissal via [`BotChatPaneState::tick_toasts`].
+    pub ttl_ms: i64,
+}
+
+impl BotPaneToast {
+    /// Returns `true` once `now_ms` has advanced at least `ttl_ms` past `created_at_ms`.
+    pub fn is_expired(&self, now_ms: i64) -> bool {
+        self.ttl_ms > 0 && now_ms.saturating_sub(self.created_at_ms) >= self.ttl_ms
+    }
+}
+
+/// One file or image attached to the Bot chat composer draft.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BotChatAttachment {
+    pub id: String,
+    pub name: String,
+    pub mime_type: String,
+    /// Optional local file path for host upload/send.
+    pub path: Option<String>,
+    /// Optional inline base64 payload for host upload/send or preview.
+    pub data: Option<String>,
+}
+
+/// Voice dictation state on the Bot chat composer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BotVoiceInputState {
+    #[default]
+    Idle,
+    Recording,
+    Transcribing,
 }
 
 /// Edit buffers backing the pane's text fields.
@@ -639,6 +833,27 @@ pub enum BotPaneText {
     QuestionCustom(String),
 }
 
+/// A card or receipt in the chat that one press answers.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum BotCard {
+    /// `add` or `dismiss` (`skillProposals.respond`).
+    Skill { proposal_id: String },
+    /// `keep` or `dismiss` (`learning.respondLesson`).
+    Lesson { lesson_id: String },
+    /// `undo` (`learning.undoInChat`, `{ kind: "lesson" }`).
+    Learned { lesson_id: String },
+    /// `undo` (`learning.undoInChat`, `{ kind: "change" }`).
+    MemoryTidy { change_id: String },
+    /// `undo`, `apply`, `edited` or `dismiss` (`settingsChanges.respond`).
+    Settings { change_id: String },
+    /// `cancel` (`routines.delete`).
+    WakeUp { wake_up_id: String },
+    /// `run_now` (`routines.runNow`).
+    SkippedRoutine { routine_id: String },
+    /// A "Needs you" issue; its action goes out as [`BotChatEffect::AnswerIssue`].
+    Issue { issue_id: String },
+}
+
 /// Actions emitted by the Rune view and handled by [`BotChatPaneState::handle_action`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BotChatPaneAction {
@@ -646,89 +861,322 @@ pub enum BotChatPaneAction {
     Queue,
     Steer,
     Stop,
-    Retry { failed_id: String },
-    RetrySavedResume { request_id: String },
+    Retry {
+        failed_id: String,
+    },
+    RetrySavedResume {
+        request_id: String,
+    },
     Resume,
     Dismiss,
     ConfirmCostConsent,
     CancelCostConsent,
-    AnswerApproval { wait_id: String, decision: String, scope: Option<String> },
-    ChooseAlways { wait_id: String },
-    ToggleApprovalMenu { wait_id: String },
+    AnswerApproval {
+        wait_id: String,
+        decision: String,
+        scope: Option<String>,
+    },
+    ChooseAlways {
+        wait_id: String,
+    },
+    ToggleApprovalMenu {
+        wait_id: String,
+    },
     ToggleAccessMenu,
     ToggleBusyMenu,
-    ChooseBusyMode { mode: BusySendMode },
+    ChooseBusyMode {
+        mode: BusySendMode,
+    },
     SwitchToAutoMode,
     OpenApprovalsSettings,
     OpenProviders,
-    AnswerAccess { wait_id: String, choice: String },
-    AnswerPlan { plan_id: String, decision: String },
-    SelectQuestionOption { label: String },
+    AnswerAccess {
+        wait_id: String,
+        choice: String,
+    },
+    AnswerPlan {
+        plan_id: String,
+        decision: String,
+    },
+    SelectQuestionOption {
+        label: String,
+    },
     ToggleQuestionCustom,
     SubmitQuestion,
     NeedsYouNext,
     NeedsYouPrevious,
-    Reply { text: String },
-    Copy { text: String },
-    ToggleMessageMenu { id: Option<String> },
-    RemoveQueued { submission_id: String },
-    DismissConnection { plugin_id: String },
-    Connect { plugin_id: String },
-    AddConnection { plugin_id: String },
-    RespondProposal { proposal_id: String, decision: String, reason: Option<String> },
-    ShowSuggestion { id: String },
-    WhyNot { proposal_id: String },
-    WhyNotReason { proposal_id: String, reason: String },
-    AnswerHandoff { wait_id: String, outcome: String },
-    OpenHandoff { wait_id: String },
-    TakeHandoff { wait_id: String },
+    Reply {
+        text: String,
+    },
+    Copy {
+        text: String,
+    },
+    ToggleMessageMenu {
+        id: Option<String>,
+    },
+    RemoveQueued {
+        submission_id: String,
+    },
+    DismissConnection {
+        plugin_id: String,
+    },
+    Connect {
+        plugin_id: String,
+    },
+    AddConnection {
+        plugin_id: String,
+    },
+    RespondProposal {
+        proposal_id: String,
+        decision: String,
+        reason: Option<String>,
+    },
+    ShowSuggestion {
+        id: String,
+    },
+    WhyNot {
+        proposal_id: String,
+    },
+    WhyNotReason {
+        proposal_id: String,
+        reason: String,
+    },
+    AnswerHandoff {
+        wait_id: String,
+        outcome: String,
+    },
+    OpenHandoff {
+        wait_id: String,
+    },
+    TakeHandoff {
+        wait_id: String,
+    },
     TogglePanel,
     OpenMemory,
     OpenBotSettings,
     UnpauseBot,
     AllowMore,
-    AnswerIssue { issue_id: String, action: serde_json::Value },
+    AnswerIssue {
+        issue_id: String,
+        action: serde_json::Value,
+    },
+    AnswerCard {
+        card: BotCard,
+        decision: String,
+    },
+    EditHeldInstructions {
+        change_id: String,
+        instructions: String,
+    },
+    ViewExchange {
+        exchange_id: String,
+    },
+    OpenLimits,
+    RetryUsageLimit,
     ScrollToBottom,
     Reload,
-    ToggleRecap { id: String, open: bool },
-    OpenFile { path: String },
+    ToggleRecap {
+        id: String,
+        open: bool,
+    },
+    OpenFile {
+        path: String,
+    },
     ApprovalShortcutAllow,
     ApprovalShortcutDeny,
+    /// Composer Attach button: asks the host to open the file/image picker.
+    OpenAttachmentPicker,
+    /// Removes one staged composer attachment by id.
+    RemoveAttachment {
+        id: String,
+    },
+    /// Composer Voice button: toggles voice dictation start/stop.
+    ToggleVoiceInput,
+    /// Inserts completed voice dictation text into the composer draft.
+    InsertVoiceTranscript {
+        text: String,
+    },
+    /// Click on a shared image in the transcript to open full-size preview.
+    PreviewImage {
+        id: String,
+        name: String,
+        mime_type: String,
+        data: String,
+    },
+    /// Expands or collapses the "Show details" disclosure on a Bot plan card.
+    TogglePlanDetails {
+        plan_id: String,
+    },
+    /// Dismisses a visible toast by index.
+    DismissToast {
+        index: usize,
+    },
 }
 
 /// An IPC call the host must make on the pane's behalf.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BotChatEffect {
-    Send { bot_id: String, text: String, request_id: String, when_busy: Option<BusySendMode>, photos: usize },
-    Stop { bot_id: String },
-    Resume { bot_id: String, submission_id: String, request_id: String, acknowledgement: BotResumeAcknowledgement },
-    ResumeStatus { bot_id: String, submission_id: String, token: u64, request_id: String },
-    Dismiss { bot_id: String, request_id: String },
-    Approve { bot_id: String, wait_id: String, decision: String, scope: Option<String> },
-    AnswerQuestion { bot_id: String, wait_id: String, response: BotQuestionResponse },
-    AnswerHandoff { bot_id: String, wait_id: String, outcome: String, note: Option<String> },
-    OpenHandoff { bot_id: String, wait_id: String },
-    AnswerAccess { bot_id: String, wait_id: String, choice: String },
-    RespondPlan { bot_id: String, plan_id: String, decision: String },
-    WithdrawQueued { bot_id: String, submission_id: String },
-    RespondProposal { bot_id: String, proposal_id: String, decision: String, reason: Option<String> },
-    DismissConnection { bot_id: String, plugin_id: String },
-    Connect { bot_id: String, plugin_id: String },
-    AddConnection { bot_id: String, plugin_id: String },
-    SetApprovalMode { mode: String },
-    AllowMoreSpending { bot_id: String },
-    UnpauseBot { bot_id: String },
-    OpenBotSettings { bot_id: String, section: String },
-    OpenBotPanel { tab: String, bot_id: String, path: Option<String> },
-    OpenSettings { section: String },
-    OpenHandoffPage { url: String },
-    CopyText { text: String },
-    AnswerIssue { bot_id: String, issue_id: String, action: serde_json::Value },
-    RunRoutine { bot_id: String, routine_id: String },
-    CancelWakeUp { bot_id: String, wake_up_id: String },
-    MarkViewed { bot_id: String, reply_at: Option<i64>, last_viewed: bool },
-    CopyToClipboard { text: String },
-    SubscribeLive { bot_id: String },
+    Send {
+        bot_id: String,
+        text: String,
+        request_id: String,
+        when_busy: Option<BusySendMode>,
+        photos: usize,
+    },
+    Stop {
+        bot_id: String,
+    },
+    Resume {
+        bot_id: String,
+        submission_id: String,
+        request_id: String,
+        acknowledgement: BotResumeAcknowledgement,
+    },
+    ResumeStatus {
+        bot_id: String,
+        submission_id: String,
+        token: u64,
+        request_id: String,
+    },
+    Dismiss {
+        bot_id: String,
+        request_id: String,
+    },
+    Approve {
+        bot_id: String,
+        wait_id: String,
+        decision: String,
+        scope: Option<String>,
+    },
+    AnswerQuestion {
+        bot_id: String,
+        wait_id: String,
+        response: BotQuestionResponse,
+    },
+    AnswerHandoff {
+        bot_id: String,
+        wait_id: String,
+        outcome: String,
+        note: Option<String>,
+    },
+    OpenHandoff {
+        bot_id: String,
+        wait_id: String,
+    },
+    AnswerAccess {
+        bot_id: String,
+        wait_id: String,
+        choice: String,
+    },
+    RespondPlan {
+        bot_id: String,
+        plan_id: String,
+        decision: String,
+    },
+    WithdrawQueued {
+        bot_id: String,
+        submission_id: String,
+    },
+    RespondProposal {
+        bot_id: String,
+        proposal_id: String,
+        decision: String,
+        reason: Option<String>,
+    },
+    DismissConnection {
+        bot_id: String,
+        plugin_id: String,
+    },
+    Connect {
+        bot_id: String,
+        plugin_id: String,
+    },
+    AddConnection {
+        bot_id: String,
+        plugin_id: String,
+    },
+    SetApprovalMode {
+        mode: String,
+    },
+    AllowMoreSpending {
+        bot_id: String,
+    },
+    UnpauseBot {
+        bot_id: String,
+    },
+    OpenBotSettings {
+        bot_id: String,
+        section: String,
+    },
+    OpenBotPanel {
+        tab: String,
+        bot_id: String,
+        path: Option<String>,
+    },
+    OpenSettings {
+        section: String,
+    },
+    OpenHandoffPage {
+        url: String,
+    },
+    CopyText {
+        text: String,
+    },
+    AnswerIssue {
+        bot_id: String,
+        issue_id: String,
+        action: serde_json::Value,
+    },
+    /// One answer to a card; report it with [`BotChatPaneState::on_card_result`].
+    AnswerCard {
+        bot_id: String,
+        card: BotCard,
+        decision: String,
+    },
+    /// Open the instructions editor with the proposed text; saving answers the change `edited`.
+    EditHeldInstructions {
+        bot_id: String,
+        change_id: String,
+        instructions: String,
+    },
+    RetryUsageLimit {
+        bot_id: String,
+    },
+    ViewExchange {
+        bot_id: String,
+        exchange_id: String,
+    },
+    MarkViewed {
+        bot_id: String,
+        reply_at: Option<i64>,
+        last_viewed: bool,
+    },
+    CopyToClipboard {
+        text: String,
+    },
+    SubscribeLive {
+        bot_id: String,
+    },
+    /// Asks the host to open the native file/image picker for the Bot composer.
+    PickAttachments {
+        bot_id: String,
+    },
+    /// Asks the host to start voice dictation into the Bot composer.
+    StartVoiceInput {
+        bot_id: String,
+    },
+    /// Asks the host to stop voice dictation and deliver the transcript.
+    StopVoiceInput {
+        bot_id: String,
+    },
+    /// Asks the host to open a full-size preview for a shared transcript image.
+    PreviewImage {
+        bot_id: String,
+        id: String,
+        name: String,
+        mime_type: String,
+        data: String,
+    },
 }
 
 pub fn json_str(value: &serde_json::Value, key: &str) -> Option<String> {
@@ -747,40 +1195,13 @@ pub fn url_host(url: &str) -> Option<String> {
     if host.is_empty() { None } else { Some(host.to_owned()) }
 }
 
-/// `toolLabel(toolName)`: known approval headings, otherwise sentence case.
-pub fn tool_label(tool_name: &str) -> String {
-    let known = match tool_name {
-        "edit_file" => Some("Edit file"),
-        "run_command" => Some("Run command"),
-        "write_file" => Some("Write file"),
-        "read_file" => Some("Read file"),
-        "delete_file" => Some("Delete file"),
-        "move_file" => Some("Move file"),
-        "web_fetch" => Some("Fetch web page"),
-        "agent_tool" => Some("Agent tool"),
-        "computer_use" => Some("Computer Use"),
-        "form_fill" => Some("Form fill"),
-        "workspace_artifact" => Some("Artifact"),
-        _ => None,
-    };
-    if let Some(label) = known {
-        return label.to_owned();
-    }
-    let words: Vec<&str> = tool_name.split(['_', '-']).filter(|s| !s.is_empty()).collect();
-    if words.is_empty() {
-        return "Tool".to_owned();
-    }
-    let joined = words.join(" ");
-    let mut chars = joined.chars();
-    match chars.next() {
-        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
-        None => joined,
-    }
-}
-
-/// The Bot approval card's headline (`approvalHeadline`, plain generic cards).
+/// The Bot approval card's headline (`approvalHeadline`).
 pub fn approval_headline(prompt: &BotApprovalPrompt) -> String {
-    format!("Review before {}", tool_label(&prompt.tool_name))
+    aiden_approvals::card_model::approval_headline(&ApprovalCardSource {
+        tool_name: prompt.tool_name.clone(),
+        summary: prompt.summary.clone(),
+        preview: None,
+    })
 }
 
 /// The approval card's accessible name (`Request from {requester}: {headline}`).
@@ -812,37 +1233,10 @@ pub fn proposal_when(proposal: &serde_json::Value) -> String {
     if proposal.get("trigger").is_some_and(|v| !v.is_null()) {
         return label;
     }
-    let Some(tz) = json_str(proposal, "timezone") else { return label };
-    if tz.is_empty() {
-        return label;
+    match json_str(proposal, "timezone").filter(|timezone| !timezone.is_empty()) {
+        Some(timezone) => format!("{label} · {}", aiden_bots::routine_label::bot_routine_timezone_name(&timezone)),
+        None => label,
     }
-    let name = match tz.as_str() {
-        "America/New_York" | "America/Toronto" | "America/Detroit" => "Eastern Time",
-        "America/Chicago" | "America/Mexico_City" => "Central Time",
-        "America/Denver" | "America/Phoenix" => "Mountain Time",
-        "America/Los_Angeles" | "America/Vancouver" => "Pacific Time",
-        "UTC" | "Etc/UTC" | "GMT" | "Zulu" | "Universal" => "UTC",
-        "Europe/London" => "United Kingdom Time",
-        "Europe/Paris" | "Europe/Berlin" | "Europe/Madrid" | "Europe/Rome" => "Central European Time",
-        "Asia/Tokyo" => "Japan Standard Time",
-        other => other,
-    };
-    format!("{label} · {name}")
-}
-
-pub fn mint_uuid(seq: u64, salt: u64) -> String {
-    let mut x = seq.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ salt.wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    x ^= x >> 30;
-    x = x.wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    x ^= x >> 27;
-    x = x.wrapping_mul(0x94D0_49BB_1331_11EB);
-    x ^= x >> 31;
-    let a = (x as u32) as u64;
-    let b = ((x >> 32) & 0xffff) as u16;
-    let c = (((x >> 16) & 0x0fff) as u16) | 0x4000;
-    let d = (((x >> 44) as u16) & 0x3fff) | 0x8000;
-    let e = (x >> 48) ^ (seq.wrapping_mul(0x9E37_79B9) & 0xffff_ffff_ffff);
-    format!("{a:08x}-{b:04x}-{c:04x}-{d:04x}-{:012x}", e & 0xffff_ffff_ffff)
 }
 
 /// The Bot chat pane state (`BotChatPane`'s hooks, cards and host interactions).
@@ -863,8 +1257,23 @@ pub struct BotChatPaneState {
     pub draft: String,
     pub attached_photos: usize,
     pub attachment_names: Vec<String>,
+    /// Structured composer attachments kept in sync with `attached_photos` / `attachment_names`.
+    pub attachments: Vec<BotChatAttachment>,
+    /// Current voice dictation state for the composer microphone button.
+    pub voice_state: BotVoiceInputState,
+    /// Host-decoded `rune::Image` previews keyed by transcript image row `id`.
+    pub shared_images: HashMap<String, rune::Image>,
     pub pending_sends: Vec<BotPendingSend>,
     pub unsettled_send: Option<(String, String, String)>,
+    /// What each send on its way carried, so a failure gives it all back.
+    pub sending_identity: HashMap<String, (String, usize, Vec<String>)>,
+    /// Structured attachments carried by an in-flight send, restored on send failure.
+    pub sending_attachments: HashMap<String, Vec<BotChatAttachment>>,
+    pub accepted_at: HashMap<String, i64>,
+    pub approval_status_at: Option<i64>,
+    pub avatar_moment_at: Option<i64>,
+    /// Each approval group's answer on its way, by its first wait.
+    pub approval_answers: HashMap<String, (String, Option<String>)>,
     pub morphing: HashSet<String>,
     pub retry_request_ids: HashMap<String, String>,
     pub hidden_failed_turns: HashSet<String>,
@@ -876,8 +1285,6 @@ pub struct BotChatPaneState {
     pub approval_errors: HashMap<String, String>,
     pub approval_menu_open: Option<String>,
     pub access_menu_open: bool,
-    pub pending_approval_decision: Option<String>,
-    pub pending_always_scope: Option<String>,
     pub approval_mode: String,
     pub has_judge_model: bool,
     pub busy_menu_open: bool,
@@ -897,7 +1304,14 @@ pub struct BotChatPaneState {
     pub handoff_answer_in_flight: bool,
     pub handoff_note_in_flight: bool,
     pub pending_handoff_answers: HashMap<String, (String, Option<String>)>,
+    /// The wait the answers below belong to.
+    pub question_wait_id: Option<String>,
+    /// The question on show, when the Bot asked several.
+    pub question_index: usize,
+    pub question_answers: Vec<BotQuestionAnswer>,
     pub question_choice: Option<String>,
+    /// Chosen labels while the question takes several.
+    pub question_selected: Vec<String>,
     pub question_custom_open: bool,
     pub question_custom: String,
     pub question_answering: bool,
@@ -909,9 +1323,15 @@ pub struct BotChatPaneState {
     pub proposal_why_not: HashMap<String, String>,
     pub proposal_receipts: HashMap<String, (String, Option<String>)>,
     pub proposal_busy: Option<String>,
+    pub cards_busy: HashMap<BotCard, String>,
+    pub card_receipts: HashMap<BotCard, String>,
+    /// The Bot's wake-ups that still wait to fire, from its routines: only those offer Cancel.
+    pub waiting_wake_ups: HashSet<String>,
     pub plan_errors: HashMap<String, String>,
     pub plan_busy: Option<String>,
     pub settled_plan: Option<String>,
+    /// Plan id whose "Show details" disclosure is currently expanded.
+    pub plan_details_open: Option<String>,
     pub access_busy: Option<String>,
     pub access_settled: Option<String>,
     pub connect_busy: Option<String>,
@@ -934,10 +1354,10 @@ pub struct BotChatPaneState {
     pub avatar_pose: BotAvatarPose,
     pub stopping_requested: bool,
     pub approval_mode_changed: Option<String>,
+    pub usage_limit: Option<BotUsageLimitWait>,
     pub spending: Option<BotSpendingStatus>,
     pub spending_refetch_after: Option<i64>,
     pub allow_more_in_flight: bool,
-    pub sequence_counter: u64,
     pub scroll_height: f32,
     pub scroll_viewport: f32,
     pub scroll_top: f32,
@@ -965,8 +1385,17 @@ impl Default for BotChatPaneState {
             draft: String::new(),
             attached_photos: 0,
             attachment_names: Vec::new(),
+            attachments: Vec::new(),
+            voice_state: BotVoiceInputState::Idle,
+            shared_images: HashMap::new(),
             pending_sends: Vec::new(),
             unsettled_send: None,
+            sending_identity: HashMap::new(),
+            sending_attachments: HashMap::new(),
+            accepted_at: HashMap::new(),
+            approval_status_at: None,
+            avatar_moment_at: None,
+            approval_answers: HashMap::new(),
             morphing: HashSet::new(),
             retry_request_ids: HashMap::new(),
             hidden_failed_turns: HashSet::new(),
@@ -978,8 +1407,6 @@ impl Default for BotChatPaneState {
             approval_errors: HashMap::new(),
             approval_menu_open: None,
             access_menu_open: false,
-            pending_approval_decision: None,
-            pending_always_scope: None,
             approval_mode: "ask".to_owned(),
             has_judge_model: false,
             busy_menu_open: false,
@@ -999,7 +1426,11 @@ impl Default for BotChatPaneState {
             handoff_answer_in_flight: false,
             handoff_note_in_flight: false,
             pending_handoff_answers: HashMap::new(),
+            question_wait_id: None,
+            question_index: 0,
+            question_answers: Vec::new(),
             question_choice: None,
+            question_selected: Vec::new(),
             question_custom_open: false,
             question_custom: String::new(),
             question_answering: false,
@@ -1011,9 +1442,13 @@ impl Default for BotChatPaneState {
             proposal_why_not: HashMap::new(),
             proposal_receipts: HashMap::new(),
             proposal_busy: None,
+            cards_busy: HashMap::new(),
+            card_receipts: HashMap::new(),
+            waiting_wake_ups: HashSet::new(),
             plan_errors: HashMap::new(),
             plan_busy: None,
             settled_plan: None,
+            plan_details_open: None,
             access_busy: None,
             access_settled: None,
             connect_busy: None,
@@ -1036,10 +1471,10 @@ impl Default for BotChatPaneState {
             avatar_pose: BotAvatarPose::Idle,
             stopping_requested: false,
             approval_mode_changed: None,
+            usage_limit: None,
             spending: None,
             spending_refetch_after: None,
             allow_more_in_flight: false,
-            sequence_counter: 0,
             scroll_height: 0.0,
             scroll_viewport: 0.0,
             scroll_top: 0.0,
@@ -1061,18 +1496,10 @@ fn resume_effect(attempt: &BotResumeAttempt) -> BotChatEffect {
 }
 
 impl BotChatPaneState {
-    pub fn next_request_id(&mut self, prefix: &str) -> String {
-        self.sequence_counter += 1;
-        if prefix == "uuid" {
-            mint_uuid(self.sequence_counter, 0x51A7)
-        } else {
-            format!("{prefix}-{}", self.sequence_counter)
-        }
-    }
-
-    pub fn mint_uuid(&mut self) -> String {
-        self.sequence_counter += 1;
-        mint_uuid(self.sequence_counter, 0xA11D)
+    /// A new request id (`crypto.randomUUID()`): the host deduplicates by it, so two panes or two
+    /// launches must never mint the same one.
+    pub fn mint_uuid(&self) -> String {
+        RandomIds.uuid()
     }
 
     pub fn snapshot(&self) -> Option<&BotLiveSnapshot> {
@@ -1126,11 +1553,17 @@ impl BotChatPaneState {
         self.live_failed = None;
         self.resubscribe_needed = false;
         self.has_messages = !snapshot.entries.is_empty();
+        self.live_stale = false;
         let buffered = std::mem::take(&mut self.pending_live_events);
         let mut current = snapshot;
         for event in buffered {
-            if let Some(next) = apply_bot_live_event(&current, &event) {
-                current = next;
+            match apply_bot_live_event(&current, &event) {
+                Some(next) => current = next,
+                // A gap between the snapshot and what arrived meanwhile: read it again.
+                None => {
+                    self.resubscribe_needed = true;
+                    break;
+                }
             }
         }
         self.snapshot = Some(current);
@@ -1140,12 +1573,9 @@ impl BotChatPaneState {
         self.sync_interrupted_visibility();
         self.sync_saved_resumes();
         let reply_at = self.bot_last_reply_at();
-        if let Some(s) = &self.snapshot {
-            if s.seq != self.last_activity_seq {
-                self.last_progress_at = self.now_ms;
-                self.last_activity_seq = s.seq;
-            }
-            self.last_activity_phase = s.activity.as_ref().map(|a| a.phase.clone());
+        if let Some(seq) = self.snapshot.as_ref().map(|s| s.seq).filter(|seq| *seq != self.last_activity_seq) {
+            self.last_progress_at = self.now_ms;
+            self.last_activity_seq = seq;
         }
         if self.bot_found {
             if let Some(at) = reply_at
@@ -1158,11 +1588,8 @@ impl BotChatPaneState {
     }
 
     pub fn on_live_failed(&mut self, error: impl Into<String>) {
-        let msg = error.into();
-        if msg.contains("no longer exists") || msg.contains("not found") {
-            self.bot_found = false;
-        }
-        self.live_failed = Some(msg);
+        self.live_failed = Some(error.into());
+        self.live_stale = self.snapshot.is_some();
     }
 
     pub fn on_live_gone(&mut self) {
@@ -1170,10 +1597,17 @@ impl BotChatPaneState {
     }
 
     pub fn on_live_event(&mut self, event: &BotLiveEvent) -> BotLiveApply {
-        let Some(snapshot) = self.snapshot.clone() else {
-            if event.bot_id == self.bot_id {
-                self.pending_live_events.push(event.clone());
-            }
+        if event.bot_id != self.bot_id {
+            return BotLiveApply::Ignored;
+        }
+        if let BotLiveEventKind::Snapshot(next) = &event.kind {
+            self.pending_live_events.clear();
+            self.on_snapshot((**next).clone());
+            return BotLiveApply::Applied;
+        }
+        // Until the first (or a fresh) snapshot arrives, events wait for it.
+        let Some(snapshot) = self.snapshot.clone().filter(|_| !self.resubscribe_needed && !self.live_stale) else {
+            self.pending_live_events.push(event.clone());
             return BotLiveApply::Ignored;
         };
         match apply_bot_live_event(&snapshot, event) {
@@ -1189,12 +1623,6 @@ impl BotChatPaneState {
                 if matches!(event.kind, BotLiveEventKind::State(_)) {
                     self.sync_saved_resumes();
                 }
-                if matches!(event.kind, BotLiveEventKind::Question(None)) {
-                    self.question_settled = false;
-                    self.question_choice = None;
-                    self.question_custom_open = false;
-                    self.question_custom.clear();
-                }
                 if let BotLiveEventKind::Entry(entry) = &event.kind
                     && let BotTranscriptEntry::RoutineProposal { proposal, status, routine_id, .. } = entry
                     && let Some(pid) = json_str(proposal, "proposalId")
@@ -1205,8 +1633,12 @@ impl BotChatPaneState {
                 if matches!(event.kind, BotLiveEventKind::AccessRequest(_)) {
                     self.access_settled = None;
                 }
-                if matches!(event.kind, BotLiveEventKind::Plan(_)) {
+                if let BotLiveEventKind::Plan(next_plan) = &event.kind {
                     self.settled_plan = None;
+                    let next_id = next_plan.as_ref().map(|p| p.plan_id.as_str());
+                    if self.plan_details_open.as_deref() != next_id {
+                        self.plan_details_open = None;
+                    }
                 }
                 self.resolve_needs_you();
                 let reply_at = self.bot_last_reply_at();
@@ -1274,7 +1706,7 @@ impl BotChatPaneState {
 
     fn sync_avatar_pose(&mut self) {
         let state = self.session_state();
-        let phase = self.snapshot.as_ref().and_then(|s| s.activity.as_ref()).map(|a| a.phase.as_str());
+        let phase = self.snapshot.as_ref().and_then(|s| s.activity.as_ref()).map(|a| a.phase.clone());
         let awaiting = !self.approvals.prompts().is_empty()
             || self.snapshot().is_some_and(|s| {
                 s.question.is_some()
@@ -1282,10 +1714,10 @@ impl BotChatPaneState {
                     || s.access_request.is_some()
                     || s.plan.as_ref().is_some_and(|p| p.status == "pending")
             });
-        let pose = if awaiting || phase == Some("waiting") {
+        let pose = if awaiting || phase.as_deref() == Some("waiting") {
             BotAvatarPose::Waiting
         } else if state.is_running() {
-            match phase {
+            match phase.as_deref() {
                 Some("reading") => BotAvatarPose::Reading,
                 Some("searching") => BotAvatarPose::Searching,
                 Some("editing") => BotAvatarPose::Editing,
@@ -1295,16 +1727,34 @@ impl BotChatPaneState {
         } else {
             let end = self.last_turn_end();
             let previous = self.avatar_pose;
-            if end == Some("failed") {
-                BotAvatarPose::Error
-            } else if end == Some("stopped")
-                || matches!(previous, BotAvatarPose::Idle | BotAvatarPose::Done | BotAvatarPose::Error)
-            {
+            let was_working = !matches!(
+                previous,
+                BotAvatarPose::Idle | BotAvatarPose::Done | BotAvatarPose::Error | BotAvatarPose::Waiting
+            );
+            let quiet = end == Some("stopped")
+                || self.last_activity_phase.as_deref() == Some("stopping")
+                || matches!(state, BotSessionState::Paused { .. });
+            if quiet {
                 BotAvatarPose::Idle
+            } else if was_working {
+                // One moment when the turn ends; `tick` settles it to idle.
+                self.avatar_moment_at = Some(self.now_ms);
+                if end == Some("failed") { BotAvatarPose::Error } else { BotAvatarPose::Done }
+            } else if self.avatar_moment_at.is_some() {
+                // The failure can arrive just after the turn's end.
+                if end == Some("failed") { BotAvatarPose::Error } else { previous }
             } else {
-                BotAvatarPose::Done
+                BotAvatarPose::Idle
             }
         };
+        if !matches!(pose, BotAvatarPose::Done | BotAvatarPose::Error) {
+            self.avatar_moment_at = None;
+        }
+        if !state.is_running() {
+            self.last_activity_phase = None;
+        } else if phase.is_some() {
+            self.last_activity_phase = phase;
+        }
         self.avatar_pose = pose;
     }
 
@@ -1382,52 +1832,8 @@ impl BotChatPaneState {
         })
     }
 
-    pub fn status_word(&self, phase: &str) -> String {
-        let keeps = matches!(phase, "waiting" | "stopping" | "reconnecting");
-        let shown = if self.wording == BotActivityWording::Thinking && !keeps { "thinking" } else { phase };
-        match shown {
-            "preparing" => "Getting ready".to_owned(),
-            "thinking" => "Thinking".to_owned(),
-            "writing" => "Writing".to_owned(),
-            "tidying" => "Tidying up its notes".to_owned(),
-            "stopping" => "Stopping".to_owned(),
-            "resuming" => "Picking up where it left off".to_owned(),
-            "reconnecting" => "Reconnecting to your computer".to_owned(),
-            "reading" => "Reading".to_owned(),
-            "photo" => "Looking at your photo".to_owned(),
-            "searching" => "Searching the web".to_owned(),
-            "command" => "Running a command".to_owned(),
-            "editing" => "Editing files".to_owned(),
-            "app" => "Using an app".to_owned(),
-            "helper" => "Asking a helper".to_owned(),
-            "computer" => "Using your Mac".to_owned(),
-            "remembering" => "Remembering".to_owned(),
-            "routine" => "Setting up a routine".to_owned(),
-            "working" => "Working".to_owned(),
-            "waiting" => "Waiting for you".to_owned(),
-            other => {
-                use crate::activity_steps::BotToolPhase;
-                let kind = match other {
-                    "reading" => BotToolPhase::Reading,
-                    "photo" => BotToolPhase::Photo,
-                    "searching" => BotToolPhase::Searching,
-                    "command" => BotToolPhase::Command,
-                    "editing" => BotToolPhase::Editing,
-                    "app" => BotToolPhase::App,
-                    "helper" => BotToolPhase::Helper,
-                    "computer" => BotToolPhase::Computer,
-                    "remembering" => BotToolPhase::Remembering,
-                    "routine" => BotToolPhase::Routine,
-                    "waiting" => BotToolPhase::Waiting,
-                    _ => BotToolPhase::Working,
-                };
-                bot_phase_word(kind, None)
-            }
-        }
-    }
-
     pub fn status_speech(&self, activity: &BotLiveActivity) -> String {
-        let word = self.status_word(&activity.phase);
+        let word = activity_word(&activity.phase, activity.app.as_deref(), self.wording);
         let detail = if self.wording == BotActivityWording::Follows && word != "Thinking" {
             activity.step.as_ref().and_then(|s| s.detail.clone())
         } else {
@@ -1437,14 +1843,6 @@ impl BotChatPaneState {
             Some(detail) => format!("{word}, {detail}"),
             None => word,
         }
-    }
-
-    pub fn elapsed_label(&self, started_at: i64) -> Option<String> {
-        let elapsed = self.now_ms - started_at;
-        if elapsed < 20_000 {
-            return None;
-        }
-        Some(crate::activity_steps::bot_duration_label(elapsed.max(0) as u64))
     }
 
     pub fn pending_plan(&self) -> Option<&BotPlanView> {
@@ -1535,6 +1933,7 @@ impl BotChatPaneState {
     }
 
     pub fn resolve_needs_you(&mut self) {
+        self.sync_question();
         let ordered = self.slot_keys();
         let found = self.needs_you_choice.as_ref().and_then(|chosen| ordered.iter().position(|(key, _)| key == chosen));
         let index = found.unwrap_or(0);
@@ -1581,83 +1980,30 @@ impl BotChatPaneState {
         ordered.get(index).map(|(key, _)| key.clone())
     }
 
-    pub fn active_needs_you(&self) -> Option<NeedsYouSlotItem> {
-        if let Some((wait_id, prompt)) = self.question_pair()
-            && !self.question_custom.is_empty()
-        {
-            return Some(NeedsYouSlotItem::Question { wait_id, prompt });
-        }
-        if let Some(h) = self.handoff() {
-            return Some(NeedsYouSlotItem::Handoff(h.clone()));
-        }
-        if let Some(acc) = self.access_request() {
-            return Some(NeedsYouSlotItem::AccessRequest(acc.clone()));
-        }
-        if let Some(first) = group_bot_approval_prompts(self.approvals.prompts()).into_iter().next() {
-            return Some(NeedsYouSlotItem::Approval(first));
-        }
-        if let Some((id, title, action_label)) = self.open_issue() {
-            return Some(NeedsYouSlotItem::Issue { id, title, action_label });
-        }
-        if let Some(plan) = self.plan()
-            && plan.status == "pending"
-        {
-            return Some(NeedsYouSlotItem::Plan(plan.clone()));
-        }
-        self.question_pair().map(|(wait_id, prompt)| NeedsYouSlotItem::Question { wait_id, prompt })
-    }
-
-    fn question_pair(&self) -> Option<(String, String)> {
-        let q = self.question()?;
-        let prompt = q.questions.first().map(|qq| qq.question.clone()).unwrap_or_default();
-        Some((q.wait_id.clone(), prompt))
-    }
-
-    pub fn open_issue(&self) -> Option<(String, String, String)> {
-        for entry in self.entries() {
-            if let BotTranscriptEntry::Issue { id, issue, status, .. } = entry
-                && status == "open"
+    /// The open issue with this id.
+    pub fn open_issue(&self, issue_id: &str) -> Option<&serde_json::Value> {
+        self.entries().iter().find_map(|entry| match entry {
+            BotTranscriptEntry::Issue { id, issue, status, .. }
+                if status == "open" && json_str(issue, "id").as_ref().unwrap_or(id) == issue_id =>
             {
-                let issue_id = json_str(issue, "id").unwrap_or_else(|| id.clone());
-                let title = json_str(issue, "title").unwrap_or_default();
-                let action_label = issue
-                    .get("actions")
-                    .and_then(|a| a.as_array())
-                    .and_then(|a| a.first())
-                    .map(|a| {
-                        let kind = json_str(a, "kind").unwrap_or_default();
-                        match kind.as_str() {
-                            "resume_routine" => "Resume routine".to_owned(),
-                            "sign_in" => "Sign in".to_owned(),
-                            "open_chat" => "Open chat".to_owned(),
-                            other => {
-                                let mut chars = other.replace('_', " ").chars().collect::<Vec<_>>();
-                                if let Some(c) = chars.first_mut() {
-                                    *c = c.to_ascii_uppercase();
-                                }
-                                chars.into_iter().collect()
-                            }
-                        }
-                    })
-                    .unwrap_or_else(|| "Open".to_owned());
-                return Some((issue_id, title, action_label));
+                Some(issue)
             }
-        }
-        None
+            _ => None,
+        })
     }
 
-    pub fn issue_action(&self, issue_id: &str) -> Option<serde_json::Value> {
-        for entry in self.entries() {
-            if let BotTranscriptEntry::Issue { id, issue, status, .. } = entry
-                && status == "open"
+    /// The held settings change with this id that still waits.
+    pub fn held_change(&self, change_id: &str) -> Option<&serde_json::Value> {
+        self.entries().iter().find_map(|entry| match entry {
+            BotTranscriptEntry::SettingsChange { id, change, status, .. }
+                if status == "pending"
+                    && json_str(change, "mode").as_deref() == Some("held")
+                    && json_str(change, "changeId").as_ref().unwrap_or(id) == change_id =>
             {
-                let this_id = json_str(issue, "id").unwrap_or_else(|| id.clone());
-                if this_id == issue_id {
-                    return issue.get("actions").and_then(|a| a.as_array()).and_then(|a| a.first()).cloned();
-                }
+                Some(change)
             }
-        }
-        None
+            _ => None,
+        })
     }
 
     pub fn composer_gated(&self) -> bool {
@@ -1741,13 +2087,83 @@ impl BotChatPaneState {
     }
 
     pub fn attach_photo(&mut self, name: &str) {
+        let id = format!("attachment-{}", self.mint_uuid());
+        self.add_attachment(BotChatAttachment {
+            id,
+            name: name.to_owned(),
+            mime_type: "image/png".to_owned(),
+            path: None,
+            data: None,
+        });
+    }
+
+    /// Adds a staged file or image attachment to the composer draft.
+    pub fn add_attachment(&mut self, attachment: BotChatAttachment) {
         self.attached_photos += 1;
-        self.attachment_names.push(name.to_owned());
+        self.attachment_names.push(attachment.name.clone());
+        self.attachments.push(attachment);
+    }
+
+    /// Removes a staged composer attachment by id, returning `true` if found.
+    pub fn remove_attachment(&mut self, id: &str) -> bool {
+        let Some(pos) = self.attachments.iter().position(|a| a.id == id) else {
+            return false;
+        };
+        let removed = self.attachments.remove(pos);
+        self.attached_photos = self.attached_photos.saturating_sub(1);
+        if let Some(name_pos) = self.attachment_names.iter().position(|n| n == &removed.name) {
+            self.attachment_names.remove(name_pos);
+        }
+        true
     }
 
     pub fn clear_attachments(&mut self) {
         self.attached_photos = 0;
         self.attachment_names.clear();
+        self.attachments.clear();
+    }
+
+    /// Stores a host-decoded [`rune::Image`] preview for a shared transcript image row `id`.
+    pub fn set_shared_image(&mut self, id: impl Into<String>, image: rune::Image) {
+        self.shared_images.insert(id.into(), image);
+    }
+
+    /// Marks voice dictation as actively recording.
+    pub fn on_voice_started(&mut self) {
+        self.voice_state = BotVoiceInputState::Recording;
+    }
+
+    /// Marks voice dictation as transcribing captured audio.
+    pub fn on_voice_transcribing(&mut self) {
+        self.voice_state = BotVoiceInputState::Transcribing;
+    }
+
+    /// Inserts completed voice dictation text into the composer draft and returns to idle.
+    pub fn on_voice_transcript(&mut self, transcript: &str) {
+        self.voice_state = BotVoiceInputState::Idle;
+        let trimmed = transcript.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        if self.draft.is_empty() {
+            self.draft = trimmed.to_owned();
+        } else if self.draft.ends_with(char::is_whitespace) {
+            self.draft.push_str(trimmed);
+        } else {
+            self.draft.push(' ');
+            self.draft.push_str(trimmed);
+        }
+    }
+
+    /// Stops voice dictation without inserting text.
+    pub fn on_voice_stopped(&mut self) {
+        self.voice_state = BotVoiceInputState::Idle;
+    }
+
+    /// Stops voice dictation and shows an error toast.
+    pub fn on_voice_failed(&mut self, message: impl Into<String>) {
+        self.voice_state = BotVoiceInputState::Idle;
+        self.toast_error(message);
     }
 
     // ---- Scrolling (the transcript follow rule) --------------------------------------------
@@ -1802,9 +2218,12 @@ impl BotChatPaneState {
             Some((prev_text, prev_identity, prev_id)) if *prev_text == text && *prev_identity == identity => {
                 prev_id.clone()
             }
-            _ => self.next_request_id("uuid"),
+            _ => self.mint_uuid(),
         };
         self.unsettled_send = None;
+        self.sending_identity
+            .insert(request_id.clone(), (identity, self.attached_photos, self.attachment_names.clone()));
+        self.sending_attachments.insert(request_id.clone(), self.attachments.clone());
         let queued = self.is_running() && when_busy != Some(BusySendMode::Steer);
         let seen = self.snapshot.as_ref().map(bot_visible_send_ids).unwrap_or_default();
         let echo = BotPendingSend {
@@ -1832,9 +2251,13 @@ impl BotChatPaneState {
         Ok((request_id, Some(effect)))
     }
 
+    /// Main took the send: its echo settles into its entry, or leaves with [`Self::tick`].
     pub fn on_send_ack(&mut self, request_id: &str) {
+        self.sending_identity.remove(request_id);
+        self.sending_attachments.remove(request_id);
         if let Some(send) = self.pending_sends.iter_mut().find(|s| s.request_id == request_id) {
             send.accepted = true;
+            self.accepted_at.insert(request_id.to_owned(), self.now_ms);
         }
     }
 
@@ -1842,20 +2265,78 @@ impl BotChatPaneState {
         if let Some(send) = self.pending_sends.iter().find(|s| s.request_id == request_id).cloned() {
             self.pending_sends.retain(|s| s.request_id != request_id);
             self.morphing.remove(request_id);
-            self.draft = send.text.clone();
-            self.unsettled_send = Some((send.text, "photos:0:".to_owned(), request_id.to_owned()));
+            self.accepted_at.remove(request_id);
+            // The words and photos come back, before anything typed or attached since.
+            let (identity, photos, mut names) =
+                self.sending_identity.remove(request_id).unwrap_or_else(|| ("photos:0:".to_owned(), 0, Vec::new()));
+            let mut restored_attachments = self.sending_attachments.remove(request_id).unwrap_or_default();
+            self.draft = failed_send_draft(&send.text, &self.draft);
+            self.attached_photos += photos;
+            names.append(&mut self.attachment_names);
+            self.attachment_names = names;
+            restored_attachments.append(&mut self.attachments);
+            self.attachments = restored_attachments;
+            self.unsettled_send = Some((send.text, identity, request_id.to_owned()));
         }
         self.error = Some(message.to_owned());
-        self.toasts.push(BotPaneToast { kind: "error".to_owned(), message: message.to_owned(), action_label: None });
+        self.toast_error(message);
     }
 
-    pub fn settle_echo_later(&mut self, request_id: &str) {
-        if let Some(send) = self.pending_sends.iter_mut().find(|s| s.request_id == request_id) {
-            send.accepted = true;
+    /// Moves the pane's clock on: an accepted send whose entry never showed leaves after
+    /// [`PENDING_SEND_SETTLE_MS`], an answered approval's line after [`APPROVAL_STATUS_LINE_MS`],
+    /// the face's done (or error) moment after [`AVATAR_SETTLE_MS`], and expired toasts after their TTL.
+    pub fn tick(&mut self, now_ms: i64) {
+        self.now_ms = now_ms;
+        let expired: Vec<String> = self
+            .accepted_at
+            .iter()
+            .filter(|(_, at)| now_ms - **at >= PENDING_SEND_SETTLE_MS)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for request_id in expired {
+            self.drop_echo(&request_id);
         }
+        if self.approval_status_at.is_some_and(|at| now_ms - at >= APPROVAL_STATUS_LINE_MS) {
+            self.approval_status = None;
+            self.approval_status_at = None;
+        }
+        if self.avatar_moment_at.is_some_and(|at| now_ms - at >= AVATAR_SETTLE_MS) {
+            self.avatar_pose = BotAvatarPose::Idle;
+            self.avatar_moment_at = None;
+        }
+        self.tick_toasts(now_ms);
+    }
+
+    /// Removes toasts whose TTL has elapsed at `now_ms`, returning how many were dismissed.
+    pub fn tick_toasts(&mut self, now_ms: i64) -> usize {
+        self.now_ms = now_ms;
+        let before = self.toasts.len();
+        self.toasts.retain(|toast| !toast.is_expired(now_ms));
+        before - self.toasts.len()
+    }
+
+    /// Appends a timestamped toast; every kind lives for [`TOAST_DEFAULT_TTL_MS`], as Sonner's do.
+    pub fn push_toast(&mut self, kind: &str, message: impl Into<String>, action_label: Option<String>) {
+        self.toasts.push(BotPaneToast {
+            kind: kind.to_owned(),
+            message: message.into(),
+            action_label,
+            created_at_ms: self.now_ms,
+            ttl_ms: TOAST_DEFAULT_TTL_MS,
+        });
+    }
+
+    fn show_approval_status(&mut self, status: BotApprovalStatus) {
+        self.approval_status = Some(status);
+        self.approval_status_at = Some(self.now_ms);
+    }
+
+    fn toast_error(&mut self, message: impl Into<String>) {
+        self.push_toast("error", message, None);
     }
 
     pub fn drop_echo(&mut self, request_id: &str) {
+        self.accepted_at.remove(request_id);
         self.pending_sends.retain(|s| s.request_id != request_id);
     }
 
@@ -1883,11 +2364,14 @@ impl BotChatPaneState {
             ));
         }
         if self.attached_photos > 0 {
-            return Err("Send photos after you answer the card.".to_owned());
+            let files_only =
+                !self.attachments.is_empty() && self.attachments.iter().all(|a| !a.mime_type.starts_with("image/"));
+            let kind = if files_only { "files" } else { "photos" };
+            return Err(format!("Send {kind} after you answer the card."));
         }
         let note = text.trim();
         if note.chars().count() > BOT_HANDOFF_NOTE_MAX_CHARS {
-            return Err(format!("Keep the note under {} characters.", BOT_HANDOFF_NOTE_MAX_CHARS));
+            return Err("Keep the note under 4,000 characters.".to_owned());
         }
         if self.handoff_note_in_flight || self.handoff_answer_in_flight {
             return Err("Your answer to this card is still on its way.".to_owned());
@@ -1916,7 +2400,7 @@ impl BotChatPaneState {
         self.handoff_note_in_flight = false;
         self.pending_handoff_answers.remove(wait_id);
         if let Some(err) = error {
-            self.toasts.push(BotPaneToast { kind: "error".to_owned(), message: err.to_owned(), action_label: None });
+            self.toast_error(err);
             return;
         }
         if answered {
@@ -1924,29 +2408,21 @@ impl BotChatPaneState {
                 self.draft.clear();
             }
         } else {
-            self.toasts.push(BotPaneToast {
-                kind: "error".to_owned(),
-                message: "That card was already answered or closed.".to_owned(),
-                action_label: None,
-            });
+            self.toast_error("That card was already answered or closed.");
         }
     }
 
     pub fn on_handoff_open(&mut self, wait_id: &str, opened: &str, error: Option<&str>) {
         self.handoff_open_in_flight = false;
         if let Some(err) = error {
-            self.toasts.push(BotPaneToast { kind: "error".to_owned(), message: err.to_owned(), action_label: None });
+            self.toast_error(err);
             return;
         }
         if opened == "none" {
             let sign_in = self.handoff().is_some_and(|h| h.kind == "sign_in");
             let message =
                 if sign_in { "Aiden couldn’t open the sign-in page." } else { "Aiden couldn’t open that page." };
-            self.toasts.push(BotPaneToast {
-                kind: "error".to_owned(),
-                message: message.to_owned(),
-                action_label: None,
-            });
+            self.toast_error(message);
             return;
         }
         if let Some(handoff) = self.handoff() {
@@ -1985,13 +2461,13 @@ impl BotChatPaneState {
         let request_id = if let Some(existing) = self.retry_request_ids.get(failed_id) {
             existing.clone()
         } else {
-            let id = self.next_request_id("uuid");
+            let id = self.mint_uuid();
             self.retry_request_ids.insert(failed_id.to_owned(), id.clone());
             id
         };
         self.retrying = true;
         self.hidden_failed_turns.insert(failed_id.to_owned());
-        self.echo_send(&request_id, &text, false);
+        self.echo_send(&request_id, &text, self.is_running());
         Ok(Some(BotChatEffect::Send { bot_id: self.bot_id.clone(), text, request_id, when_busy: None, photos: 0 }))
     }
 
@@ -2018,7 +2494,7 @@ impl BotChatPaneState {
         self.drop_echo(request_id);
         self.hidden_failed_turns.remove(failed_id);
         self.error = Some(message.to_owned());
-        self.toasts.push(BotPaneToast { kind: "error".to_owned(), message: message.to_owned(), action_label: None });
+        self.toast_error(message);
     }
 
     // ---- Queue withdraw -------------------------------------------------------------------
@@ -2027,11 +2503,7 @@ impl BotChatPaneState {
         self.removing.remove(submission_id);
         match result {
             Ok(outcome) if outcome == "started" => {
-                self.toasts.push(BotPaneToast {
-                    kind: "info".to_owned(),
-                    message: "That message already started, so it stays.".to_owned(),
-                    action_label: None,
-                });
+                self.push_toast("info", "That message already started, so it stays.", None);
             }
             Ok(_) => {
                 if let Some(snapshot) = &mut self.snapshot {
@@ -2039,7 +2511,7 @@ impl BotChatPaneState {
                 }
             }
             Err(err) => {
-                self.toasts.push(BotPaneToast { kind: "error".to_owned(), message: err, action_label: None });
+                self.toast_error(err);
             }
         }
     }
@@ -2080,9 +2552,33 @@ impl BotChatPaneState {
     }
 
     pub fn refresh_saved_resumes(&mut self) {
+        if self.journal.store.is_some() {
+            match self.journal.hydrate(&self.bot_id) {
+                Ok(rows) => {
+                    self.saved_resumes = rows;
+                    self.resume_journal_error = if self.journal.can_save() {
+                        None
+                    } else {
+                        Some("Saved Resume requests need review.".to_owned())
+                    };
+                }
+                Err(err) => {
+                    self.saved_resumes.clear();
+                    self.resume_journal_error = Some(err);
+                }
+            }
+            return;
+        }
         self.saved_resumes = self.journal.pending(&self.bot_id);
         self.resume_journal_error =
             if self.journal.can_save() { None } else { Some("Saved Resume requests need review.".to_owned()) };
+    }
+
+    /// Attaches a host persistence store to the resume journal and immediately hydrates any
+    /// previously saved Resume attempts for this Bot.
+    pub fn attach_resume_journal_store(&mut self, store: SharedResumeJournalStore) {
+        self.journal.store = Some(store);
+        self.refresh_saved_resumes();
     }
 
     fn sync_saved_resumes(&mut self) {
@@ -2129,7 +2625,7 @@ impl BotChatPaneState {
             return Ok(BotResumeStep::None);
         }
         let submission_id = self.session_state().interrupted_submission_id().unwrap_or_default().to_owned();
-        if let Some(pending) = self.journal.pending(&self.bot_id).into_iter().next() {
+        if let Some(pending) = self.journal.hydrate(&self.bot_id)?.into_iter().next() {
             return self.perform_resume_pending(&pending, true);
         }
         self.resume_sending = true;
@@ -2153,22 +2649,27 @@ impl BotChatPaneState {
     }
 
     pub fn retry_saved_resume(&mut self, request_id: &str) -> Result<BotResumeStep, String> {
-        if self.resume_sending {
+        if self.resume_sending || !self.visit_active {
             return Ok(BotResumeStep::None);
         }
         let Some(pending) = self.journal.pending(&self.bot_id).into_iter().find(|r| r.request_id == request_id) else {
             return Ok(BotResumeStep::None);
         };
-        match self.perform_resume_pending(&pending, true) {
-            Ok(step) => Ok(step),
-            Err(err) => {
-                self.error = Some(err);
-                Ok(BotResumeStep::None)
-            }
-        }
+        self.perform_resume_pending(&pending, true)
     }
 
+    /// The preflight's answer. An `Err` was already shown to the person as a toast.
     pub fn on_resume_status(
+        &mut self,
+        submission_id: &str,
+        token: u64,
+        request_id: &str,
+        status: Result<BotResumeStatus, String>,
+    ) -> Result<BotResumeStep, String> {
+        self.resume_status_step(submission_id, token, request_id, status).inspect_err(|err| self.toast_error(err))
+    }
+
+    fn resume_status_step(
         &mut self,
         submission_id: &str,
         token: u64,
@@ -2290,47 +2791,26 @@ impl BotChatPaneState {
         outcome: Result<BotSessionState, String>,
         snapshot_state_changed: bool,
     ) {
+        self.resume_sending = false;
         match outcome {
+            Ok(BotSessionState::Running { submission_id } | BotSessionState::Interrupted { submission_id, .. })
+                if submission_id.is_empty() =>
+            {
+                self.hidden_interrupted_submission = None;
+                self.toast_error("The computer did not confirm the Resume request.");
+            }
             Ok(state) => {
-                let valid = matches!(
-                    state,
-                    BotSessionState::Idle
-                        | BotSessionState::Running { .. }
-                        | BotSessionState::Interrupted { .. }
-                        | BotSessionState::NeedsModel
-                        | BotSessionState::ModelError { .. }
-                        | BotSessionState::Unavailable
-                        | BotSessionState::Paused { .. }
-                );
-                if !valid {
-                    self.resume_sending = false;
-                    self.hidden_interrupted_submission = None;
-                    self.toasts.push(BotPaneToast {
-                        kind: "error".to_owned(),
-                        message: "The computer did not confirm the Resume request.".to_owned(),
-                        action_label: None,
-                    });
-                    return;
-                }
                 self.journal.settle(request_id);
-                self.saved_resumes = self.journal.pending(&self.bot_id);
-                self.resume_sending = false;
-                let latest_state = self.session_state();
-                let show_card = matches!(state, BotSessionState::Interrupted { .. })
-                    || snapshot_state_changed && latest_state.is_interrupted();
-                if show_card {
-                    self.hidden_interrupted_submission = None;
-                } else {
-                    if let Some(snapshot) = &mut self.snapshot {
-                        snapshot.state = state;
-                    }
+                self.sync_saved_resumes();
+                // The live feed owns the state: the card stays away until it moves on, or comes back
+                // when the turn is still (or again) interrupted.
+                if state.is_interrupted() || snapshot_state_changed && self.session_state().is_interrupted() {
                     self.hidden_interrupted_submission = None;
                 }
             }
             Err(err) => {
-                self.resume_sending = false;
                 self.hidden_interrupted_submission = None;
-                self.toasts.push(BotPaneToast { kind: "error".to_owned(), message: err, action_label: None });
+                self.toast_error(err);
             }
         }
     }
@@ -2354,20 +2834,17 @@ impl BotChatPaneState {
         outcome: Result<BotSessionState, String>,
         snapshot_state_changed: bool,
     ) {
-        let keys: Vec<String> =
-            self.interrupted_request_ids.iter().filter(|(_, v)| *v == request_id).map(|(k, _)| k.clone()).collect();
-        for key in keys {
-            self.interrupted_request_ids.remove(&key);
-        }
         match outcome {
             Ok(state) => {
-                if matches!(state, BotSessionState::Interrupted { .. }) || snapshot_state_changed {
+                // Confirmed, so a later Dismiss is a new request; a failed one replays its id.
+                self.interrupted_request_ids.retain(|_, id| id != request_id);
+                if state.is_interrupted() || snapshot_state_changed && self.session_state().is_interrupted() {
                     self.hidden_interrupted_submission = None;
                 }
             }
             Err(err) => {
                 self.hidden_interrupted_submission = None;
-                self.toasts.push(BotPaneToast { kind: "error".to_owned(), message: err, action_label: None });
+                self.toast_error(err);
             }
         }
     }
@@ -2388,7 +2865,7 @@ impl BotChatPaneState {
         let settled = BotApprovalSettled { bot_id: self.bot_id.clone(), wait_id: wait_id.to_owned() };
         let was_shown = self.approvals.on_settled(&settled);
         if was_shown && !self.answering_approval_waits.contains(wait_id) {
-            self.approval_status = Some(BotApprovalStatus::Stale);
+            self.show_approval_status(BotApprovalStatus::Stale);
         }
         self.sync_avatar_pose();
         self.resolve_needs_you();
@@ -2399,14 +2876,18 @@ impl BotChatPaneState {
             self.answering_approval_waits.insert(id.clone());
             self.approval_errors.remove(id);
         }
-        self.pending_approval_decision = Some(decision.to_owned());
-        self.pending_always_scope = scope;
+        if let Some(first) = wait_ids.first() {
+            self.approval_answers.insert(first.clone(), (decision.to_owned(), scope));
+        }
     }
 
     pub fn on_approve_results(&mut self, wait_ids: &[String], results: Vec<Result<bool, String>>) {
         for id in wait_ids {
             self.answering_approval_waits.remove(id);
         }
+        let Some((decision, scope)) = wait_ids.first().and_then(|first| self.approval_answers.remove(first)) else {
+            return;
+        };
         let decided_at = |i: usize| results.get(i).is_some_and(|r| matches!(r, Ok(true)));
         if !(0..wait_ids.len()).any(decided_at) {
             let failed = results.iter().find_map(|r| r.as_ref().err().cloned());
@@ -2414,12 +2895,8 @@ impl BotChatPaneState {
             if let Some(first) = wait_ids.first() {
                 self.approval_errors.insert(first.clone(), message);
             }
-            self.pending_approval_decision = None;
-            self.pending_always_scope = None;
             return;
         }
-        let decision = self.pending_approval_decision.take().unwrap_or_else(|| "allow".to_owned());
-        let scope = self.pending_always_scope.take();
         for (i, wait_id) in wait_ids.iter().enumerate() {
             if decided_at(i) {
                 self.approvals.remove(wait_id);
@@ -2427,20 +2904,61 @@ impl BotChatPaneState {
         }
         let always = scope.as_deref() == Some("always") && decided_at(0);
         if decision == "deny" {
-            self.approval_status = Some(BotApprovalStatus::Deny);
+            self.show_approval_status(BotApprovalStatus::Deny);
         } else {
-            self.approval_status =
-                Some(BotApprovalStatus::Allow { scope: if always { Some("always".to_owned()) } else { None } });
+            self.show_approval_status(BotApprovalStatus::Allow { scope: always.then(|| "always".to_owned()) });
             if always {
-                self.toasts.push(BotPaneToast {
-                    kind: "success".to_owned(),
-                    message: "Always allow requested.".to_owned(),
-                    action_label: Some("Manage".to_owned()),
-                });
+                self.push_toast("success", "Always allow requested.", Some("Manage".to_owned()));
             }
         }
         self.sync_avatar_pose();
         self.resolve_needs_you();
+    }
+
+    /// Builds structured [`BotApprovalCardSlotProps`] for a grouped Bot approval card, using
+    /// `aiden-approvals` card metadata so a host-supplied `ChatApprovalCard` names the Bot,
+    /// keeps its own Always option, and notes how often it was allowed.
+    pub fn approval_card_slot_props(&self, group: &[BotApprovalPrompt]) -> BotApprovalCardSlotProps {
+        let first = &group[0];
+        let wait_ids: Vec<String> = group.iter().map(|p| p.wait_id.clone()).collect();
+        let headline = approval_headline(first);
+        let card_label = approval_card_label(&self.bot_name, first);
+        let tool = aiden_approvals::card_model::tool_label(&first.tool_name);
+        let live_status = format!("{} needs approval for {tool}", self.bot_name);
+        let always_option = first.always.as_ref().map(|_| {
+            (
+                bot_always_allow_label(&self.bot_name),
+                format!("{} won’t ask again for this. Undo in Settings → Approvals.", self.bot_name),
+            )
+        });
+        let notes = match &first.always {
+            Some(always) if always.count >= 3 => {
+                vec![format!("You’ve allowed this {} times in the last 2 weeks.", always.count)]
+            }
+            _ => Vec::new(),
+        };
+        let repeat_count = first.always.as_ref().map_or(0, |a| a.count);
+        let offer_auto =
+            should_offer_auto_mode(&self.approval_mode, repeat_count, first.auto_would_judge, self.has_judge_model);
+        let busy = wait_ids.iter().any(|id| self.answering_approval_waits.contains(id));
+        let error = wait_ids.iter().find_map(|id| self.approval_errors.get(id)).cloned();
+        let pending_count = self.needs_you_position().map_or(1, |(_, total)| total);
+        BotApprovalCardSlotProps {
+            bot_id: self.bot_id.clone(),
+            requester: self.bot_name.clone(),
+            wait_ids,
+            prompt: first.clone(),
+            headline,
+            card_label,
+            live_status,
+            always_option,
+            notes,
+            offer_auto,
+            busy,
+            error,
+            keyboard_shortcuts: self.approval_shortcut_offered(),
+            pending_count,
+        }
     }
 
     // ---- Cards: access / plan / question / proposals / connections -------------------------
@@ -2450,14 +2968,10 @@ impl BotChatPaneState {
         match result {
             Ok(true) => {}
             Ok(false) => {
-                self.toasts.push(BotPaneToast {
-                    kind: "error".to_owned(),
-                    message: "That card was already answered or closed.".to_owned(),
-                    action_label: None,
-                });
+                self.toast_error("That card was already answered or closed.");
             }
             Err(err) => {
-                self.toasts.push(BotPaneToast { kind: "error".to_owned(), message: err, action_label: None });
+                self.toast_error(err);
             }
         }
     }
@@ -2465,7 +2979,7 @@ impl BotChatPaneState {
     pub fn on_plan_answer(&mut self, plan_id: &str, decision: &str, result: Result<String, String>) {
         self.plan_busy = None;
         match result {
-            Ok(status) if status == "done" || status == "accepted" => {
+            Ok(status) if status != "not_waiting" => {
                 self.plan_errors.remove(plan_id);
                 if decision != "stop" {
                     self.settled_plan = Some(format!("{plan_id}:{decision}"));
@@ -2483,27 +2997,72 @@ impl BotChatPaneState {
     pub fn on_question_answer(&mut self, answered: bool, error: Option<String>) {
         self.question_answering = false;
         if let Some(err) = error {
-            self.toasts.push(BotPaneToast { kind: "error".to_owned(), message: err, action_label: None });
+            self.toast_error(err);
             return;
         }
         if !answered {
-            self.toasts.push(BotPaneToast {
-                kind: "error".to_owned(),
-                message: "That question was already answered or closed.".to_owned(),
-                action_label: None,
-            });
+            self.toast_error("That question was already answered or closed.");
         } else {
+            self.reset_question();
             self.question_settled = true;
-            self.question_choice = None;
-            self.question_custom_open = false;
-            self.question_custom.clear();
         }
+    }
+
+    fn reset_question(&mut self) {
+        self.question_settled = false;
+        self.question_index = 0;
+        self.question_answers.clear();
+        self.clear_question_choice();
+    }
+
+    fn clear_question_choice(&mut self) {
+        self.question_choice = None;
+        self.question_selected.clear();
+        self.question_custom_open = false;
+        self.question_custom.clear();
+    }
+
+    /// Answers belong to one wait: another question never starts with this one's choice or words.
+    fn sync_question(&mut self) {
+        let wait_id = self.question().map(|question| question.wait_id.clone());
+        if wait_id != self.question_wait_id {
+            if self.question_wait_id.is_some() {
+                self.reset_question();
+            }
+            self.question_wait_id = wait_id;
+        }
+    }
+
+    /// The question on show.
+    pub fn current_question(&self) -> Option<&BotAskQuestion> {
+        self.question().and_then(|question| question.questions.get(self.question_index))
+    }
+
+    /// The answer Submit would give the question on show.
+    pub fn question_answer(&self) -> Option<BotQuestionAnswer> {
+        let question = self.current_question()?;
+        let answer = |kind: &str, answer: String, selected: Vec<String>| BotQuestionAnswer {
+            question_index: self.question_index,
+            kind: kind.to_owned(),
+            answer,
+            selected,
+        };
+        if self.question_custom_open {
+            let text = self.question_custom.trim();
+            return (!text.is_empty()).then(|| answer("custom", text.to_owned(), Vec::new()));
+        }
+        if question.multi_select {
+            let labels = question.options.iter().map(|option| option.label.clone());
+            let selected: Vec<String> = labels.filter(|label| self.question_selected.contains(label)).collect();
+            return (!selected.is_empty()).then(|| answer("multi", String::new(), selected));
+        }
+        self.question_choice.clone().map(|choice| answer("option", choice, Vec::new()))
     }
 
     pub fn on_connection_result(&mut self, result: Result<(), String>) {
         self.connect_busy = None;
         if let Err(err) = result {
-            self.toasts.push(BotPaneToast { kind: "error".to_owned(), message: err, action_label: None });
+            self.toast_error(err);
         }
     }
 
@@ -2518,7 +3077,7 @@ impl BotChatPaneState {
     ) {
         self.proposal_busy = None;
         if let Some(err) = error {
-            self.toasts.push(BotPaneToast { kind: "error".to_owned(), message: err, action_label: None });
+            self.toast_error(err);
             return;
         }
         if let Some(status) = status {
@@ -2533,6 +3092,28 @@ impl BotChatPaneState {
         }
     }
 
+    /// The host's answer to a card: its settled status, or what to tell the person. A refused card
+    /// stays answerable.
+    pub fn on_card_result(&mut self, card: &BotCard, result: Result<String, String>) {
+        self.cards_busy.remove(card);
+        match result {
+            Ok(status) => {
+                self.card_receipts.insert(card.clone(), status);
+            }
+            Err(err) => self.toast_error(err),
+        }
+    }
+
+    /// The decision a card is sending, if any.
+    pub fn card_busy(&self, card: &BotCard) -> Option<&str> {
+        self.cards_busy.get(card).map(String::as_str)
+    }
+
+    /// The status a card settled to here, before the live view says so too.
+    pub fn card_receipt(&self, card: &BotCard) -> Option<&str> {
+        self.card_receipts.get(card).map(String::as_str)
+    }
+
     pub fn on_proposal_why_not(&mut self, proposal_id: &str, result: Result<String, String>) {
         self.proposal_busy = None;
         match result {
@@ -2541,7 +3122,7 @@ impl BotChatPaneState {
             }
             Err(err) => {
                 self.proposal_why_not.insert(proposal_id.to_owned(), "asking".to_owned());
-                self.toasts.push(BotPaneToast { kind: "error".to_owned(), message: err, action_label: None });
+                self.toast_error(err);
             }
         }
     }
@@ -2563,6 +3144,9 @@ impl BotChatPaneState {
         let hidden = self.hidden_interrupted_submission.as_deref() == state.interrupted_submission_id();
         if matches!(state, BotSessionState::Interrupted { .. }) && !hidden && self.starting_turn_at().is_none() {
             applies.insert(BotStatusKind::Interrupted);
+        }
+        if state.is_running() && self.usage_limit.is_some() {
+            applies.insert(BotStatusKind::UsageLimit);
         }
         if !self.saved_resumes.is_empty() {
             applies.insert(BotStatusKind::SavedResume);
@@ -2626,25 +3210,19 @@ impl BotChatPaneState {
                 Ok((_id, Some(effect))) => effects.push(effect),
                 Ok(_) => {}
                 Err(err) if err == "Empty message." => self.error = Some(err),
-                Err(err) => {
-                    self.toasts.push(BotPaneToast { kind: "error".to_owned(), message: err, action_label: None })
-                }
+                Err(err) => self.toast_error(err),
             },
             BotChatPaneAction::Queue => match self.send(Some(BusySendMode::Queue)) {
                 Ok((_id, Some(effect))) => effects.push(effect),
                 Ok(_) => {}
                 Err(err) if err == "Empty message." => self.error = Some(err),
-                Err(err) => {
-                    self.toasts.push(BotPaneToast { kind: "error".to_owned(), message: err, action_label: None })
-                }
+                Err(err) => self.toast_error(err),
             },
             BotChatPaneAction::Steer => match self.send(Some(BusySendMode::Steer)) {
                 Ok((_id, Some(effect))) => effects.push(effect),
                 Ok(_) => {}
                 Err(err) if err == "Empty message." => self.error = Some(err),
-                Err(err) => {
-                    self.toasts.push(BotPaneToast { kind: "error".to_owned(), message: err, action_label: None })
-                }
+                Err(err) => self.toast_error(err),
             },
             BotChatPaneAction::Stop => {
                 self.stopping_requested = true;
@@ -2658,7 +3236,7 @@ impl BotChatPaneState {
             BotChatPaneAction::RetrySavedResume { request_id } => match self.retry_saved_resume(&request_id) {
                 Ok(BotResumeStep::Resume(attempt)) => effects.push(resume_effect(&attempt)),
                 Ok(_) => {}
-                Err(err) => self.error = Some(err),
+                Err(err) => self.toast_error(err),
             },
             BotChatPaneAction::Resume => match self.resume_clicked() {
                 Ok(BotResumeStep::Resume(attempt)) => effects.push(resume_effect(&attempt)),
@@ -2672,7 +3250,7 @@ impl BotChatPaneState {
                 }
                 Ok(BotResumeStep::None) => {}
                 Err(err) => {
-                    self.error = Some(err.clone());
+                    self.toast_error(err);
                     self.hidden_interrupted_submission = None;
                     self.resume_sending = false;
                 }
@@ -2685,10 +3263,7 @@ impl BotChatPaneState {
             BotChatPaneAction::ConfirmCostConsent => match self.confirm_cost_consent() {
                 Ok(BotResumeStep::Resume(attempt)) => effects.push(resume_effect(&attempt)),
                 Ok(_) => {}
-                Err(err) => {
-                    self.error = Some(err.clone());
-                    self.toasts.push(BotPaneToast { kind: "error".to_owned(), message: err, action_label: None });
-                }
+                Err(err) => self.toast_error(err),
             },
             BotChatPaneAction::CancelCostConsent => self.cancel_cost_consent(),
             BotChatPaneAction::AnswerApproval { wait_id, decision, scope } => {
@@ -2763,33 +3338,36 @@ impl BotChatPaneState {
                 effects.push(BotChatEffect::RespondPlan { bot_id: self.bot_id.clone(), plan_id, decision });
             }
             BotChatPaneAction::SelectQuestionOption { label } => {
-                self.question_choice = Some(label);
+                if self.current_question().is_some_and(|question| question.multi_select) {
+                    if self.question_selected.contains(&label) {
+                        self.question_selected.retain(|chosen| *chosen != label);
+                    } else {
+                        self.question_selected.push(label);
+                    }
+                } else {
+                    self.question_choice = Some(label);
+                }
             }
             BotChatPaneAction::ToggleQuestionCustom => {
                 self.question_custom_open = !self.question_custom_open;
             }
             BotChatPaneAction::SubmitQuestion => {
                 let Some(question) = self.question().cloned() else { return effects };
-                let answer = if self.question_custom_open {
-                    let text = self.question_custom.trim();
-                    if text.is_empty() {
-                        return effects;
-                    }
-                    Some(("custom", text.to_owned()))
-                } else {
-                    self.question_choice.as_ref().map(|choice| ("option", choice.clone()))
-                };
-                let Some((kind, answer)) = answer else { return effects };
                 if self.question_answering {
                     return effects;
                 }
+                let Some(answer) = self.question_answer() else { return effects };
+                let mut answers = self.question_answers.clone();
+                answers.push(answer);
+                if self.question_index + 1 < question.questions.len() {
+                    self.question_answers = answers;
+                    self.question_index += 1;
+                    self.clear_question_choice();
+                    return effects;
+                }
                 self.question_answering = true;
-                let response = BotQuestionResponse {
-                    version: 1,
-                    prompt_id: question.wait_id.clone(),
-                    cancelled: false,
-                    answers: vec![BotQuestionAnswer { question_index: 0, kind: kind.to_owned(), answer }],
-                };
+                let response =
+                    BotQuestionResponse { version: 1, prompt_id: question.wait_id.clone(), cancelled: false, answers };
                 effects.push(BotChatEffect::AnswerQuestion {
                     bot_id: self.bot_id.clone(),
                     wait_id: question.wait_id,
@@ -2943,7 +3521,30 @@ impl BotChatPaneState {
                 effects.push(BotChatEffect::AllowMoreSpending { bot_id: self.bot_id.clone() });
             }
             BotChatPaneAction::AnswerIssue { issue_id, action } => {
+                if self.cards_busy.insert(BotCard::Issue { issue_id: issue_id.clone() }, String::new()).is_some() {
+                    return effects;
+                }
                 effects.push(BotChatEffect::AnswerIssue { bot_id: self.bot_id.clone(), issue_id, action });
+            }
+            BotChatPaneAction::AnswerCard { card, decision } => {
+                if self.cards_busy.contains_key(&card) {
+                    return effects;
+                }
+                self.cards_busy.insert(card.clone(), decision.clone());
+                effects.push(BotChatEffect::AnswerCard { bot_id: self.bot_id.clone(), card, decision });
+            }
+            BotChatPaneAction::EditHeldInstructions { change_id, instructions } => {
+                let bot_id = self.bot_id.clone();
+                effects.push(BotChatEffect::EditHeldInstructions { bot_id, change_id, instructions });
+            }
+            BotChatPaneAction::ViewExchange { exchange_id } => {
+                effects.push(BotChatEffect::ViewExchange { bot_id: self.bot_id.clone(), exchange_id });
+            }
+            BotChatPaneAction::RetryUsageLimit => {
+                effects.push(BotChatEffect::RetryUsageLimit { bot_id: self.bot_id.clone() });
+            }
+            BotChatPaneAction::OpenLimits => {
+                effects.push(BotChatEffect::OpenSettings { section: "limits".to_owned() });
             }
             BotChatPaneAction::ScrollToBottom => {
                 self.scroll_to_bottom();
@@ -2956,7 +3557,8 @@ impl BotChatPaneState {
             }
             BotChatPaneAction::Reload => {
                 self.live_failed = None;
-                self.live_stale = false;
+                // The view on screen stays, marked stale, until the fresh snapshot lands.
+                self.live_stale = self.snapshot.is_some();
                 self.snapshot_loads += 1;
                 effects.push(BotChatEffect::SubscribeLive { bot_id: self.bot_id.clone() });
             }
@@ -2970,31 +3572,92 @@ impl BotChatPaneState {
                     path: Some(path),
                 });
             }
+            BotChatPaneAction::OpenAttachmentPicker => {
+                if !self.composer_blocked() {
+                    effects.push(BotChatEffect::PickAttachments { bot_id: self.bot_id.clone() });
+                }
+            }
+            BotChatPaneAction::RemoveAttachment { id } => {
+                self.remove_attachment(&id);
+            }
+            BotChatPaneAction::ToggleVoiceInput => {
+                if self.composer_blocked() {
+                    return effects;
+                }
+                match self.voice_state {
+                    BotVoiceInputState::Idle => {
+                        self.voice_state = BotVoiceInputState::Recording;
+                        effects.push(BotChatEffect::StartVoiceInput { bot_id: self.bot_id.clone() });
+                    }
+                    BotVoiceInputState::Recording => {
+                        self.voice_state = BotVoiceInputState::Transcribing;
+                        effects.push(BotChatEffect::StopVoiceInput { bot_id: self.bot_id.clone() });
+                    }
+                    BotVoiceInputState::Transcribing => {}
+                }
+            }
+            BotChatPaneAction::InsertVoiceTranscript { text } => {
+                self.on_voice_transcript(&text);
+            }
+            BotChatPaneAction::PreviewImage { id, name, mime_type, data } => {
+                effects.push(BotChatEffect::PreviewImage { bot_id: self.bot_id.clone(), id, name, mime_type, data });
+            }
+            BotChatPaneAction::TogglePlanDetails { plan_id } => {
+                if self.plan_details_open.as_deref() == Some(plan_id.as_str()) {
+                    self.plan_details_open = None;
+                } else {
+                    self.plan_details_open = Some(plan_id);
+                }
+            }
+            BotChatPaneAction::DismissToast { index } => {
+                if index < self.toasts.len() {
+                    self.toasts.remove(index);
+                }
+            }
         }
         effects
     }
 
     /// Applies an action and keeps the composer's edit buffer in step with programmatic draft edits.
     pub fn dispatch(&mut self, action: BotChatPaneAction, edits: &mut BotChatPaneEdits) -> Vec<BotChatEffect> {
-        let draft_before = self.draft.clone();
         let effects = self.handle_action(action);
-        if self.draft != draft_before && self.draft != edits.composer.text {
+        self.sync_edits(edits);
+        effects
+    }
+
+    /// Puts the pane's texts back in its fields; the host also calls it after applying an answer
+    /// (a failed send gives its words back, an answered question clears its field).
+    pub fn sync_edits(&self, edits: &mut BotChatPaneEdits) {
+        if edits.composer.text != self.draft {
             edits.composer = TextEdit::new(self.draft.clone());
         }
-        effects
+        if edits.question_custom.text != self.question_custom {
+            edits.question_custom = TextEdit::new(self.question_custom.clone());
+        }
+    }
+
+    /// Whether ⌘↩ and ⌘⌫ answer a card now; otherwise the message box keeps both keys.
+    pub fn approval_shortcut_offered(&self) -> bool {
+        self.draft.is_empty() && self.current_needs_you_key().is_some_and(|key| key.starts_with("approval:"))
     }
 
     /// The keyboard approval shortcut (⌘↩ allow once, ⌘⌫ deny) on the offered card.
     pub fn approval_shortcut(&mut self, allow: bool) -> Vec<BotChatEffect> {
-        if self.composer_blocked() || !self.draft.is_empty() || self.attached_photos > 0 {
+        if !self.approval_shortcut_offered() {
             return Vec::new();
         }
         let Some(current) = self.current_needs_you_key() else { return Vec::new() };
         if !current.starts_with("approval:") {
             return Vec::new();
         }
-        let Some(group) = self.approval_groups().into_iter().next() else { return Vec::new() };
-        let Some(first) = group.first() else { return Vec::new() };
+        // The card on show, never another one waiting behind it.
+        let on_show = |group: &Vec<BotApprovalPrompt>| {
+            group.first().is_some_and(|first| format!("approval:{}", bot_approval_group_key(first)) == current)
+        };
+        let Some(first) = self.approval_groups().into_iter().find(on_show).and_then(|group| group.into_iter().next())
+        else {
+            return Vec::new();
+        };
         if self.answering_approval_waits.contains(&first.wait_id) {
             return Vec::new();
         }

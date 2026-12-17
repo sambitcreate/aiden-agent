@@ -63,9 +63,9 @@ impl aiden_approvals::rules_page::BotAllowedPort for Allowance {
             created_at: "2026-11-03T00:00:00.000Z".into(),
         }]
     }
-    fn remove(&self, _bot_id: &str, _entry_id: &str) -> bool {
+    fn remove(&self, _bot_id: &str, _entry_id: &str) -> Result<bool, String> {
         self.removed.fetch_add(1, Ordering::SeqCst);
-        true
+        Ok(true)
     }
     fn targets(&self, _bot_id: &str) -> Vec<aiden_approvals::rules_page::BotAllowedTarget> {
         Vec::new()
@@ -273,8 +273,8 @@ mod bot_rules_host {
                 .collect()
         }
 
-        fn remove(&self, bot_id: &str, entry_id: &str) -> bool {
-            block_on(self.allowed.remove(bot_id, entry_id)).unwrap()
+        fn remove(&self, bot_id: &str, entry_id: &str) -> Result<bool, String> {
+            block_on(self.allowed.remove(bot_id, entry_id)).map_err(|error| error.to_string())
         }
 
         fn targets(&self, bot_id: &str) -> Vec<BotAllowedTarget> {

@@ -33,6 +33,8 @@ fn saves_a_screenshot_overlays_element_frames_pinches_shows_event_log_and_erases
     // Save screenshot… goes through the save dialog; cancelling writes nothing.
     click_in_view(&mut app, "viewer-screenshot-options");
     app.wait_until("the screenshot options", |a| a.role("menuitem", "Save screenshot…").is_some());
+    // The framed capture is offered only while the 3D view shows; this stream is flat.
+    assert!(app.role("menuitem", "Save framed screenshot…").is_none());
     app.click_role("menuitem", "Save screenshot…");
     app.answer_file_dialog(None);
     let saved = app.h.state().paths.user_data.join("phone.png");
@@ -74,6 +76,22 @@ fn saves_a_screenshot_overlays_element_frames_pinches_shows_event_log_and_erases
         backend.hub_inputs().into_iter().find(|i| i.tag == 0x05 && i.body["type"] == "begin").expect("begin packet");
     let sum = begin.body["x1"].as_f64().unwrap_or(0.0) + begin.body["x2"].as_f64().unwrap_or(0.0);
     assert!((sum - 1.0).abs() < 0.02, "mirrored touches sum to 1: {sum} ({:?})", begin.body);
+
+    // A trackpad pinch over the flat screen sends two fingers, and lifting off ends the touch.
+    let pinches = |kind: &str| backend.hub_inputs().iter().filter(|i| i.tag == 0x05 && i.body["type"] == kind).count();
+    let before = (pinches("begin"), pinches("end"));
+    let at = (sx + sw * 0.5, sy + sh * 0.5);
+    app.h.rt.magnify_event(rune::MagnifyEvent::new(0.0).at(at.0, at.1).phase(rune::GesturePhase::Began));
+    app.h.rt.magnify_event(rune::MagnifyEvent::new(0.2).at(at.0, at.1).phase(rune::GesturePhase::Moved));
+    app.pump();
+    app.wait_until("the pinch to begin", |_| pinches("begin") == before.0 + 1);
+    assert_eq!(pinches("end"), before.1, "both fingers stay down until the gesture ends");
+    app.h.rt.magnify_event(rune::MagnifyEvent::new(0.0).at(at.0, at.1).phase(rune::GesturePhase::Ended));
+    app.pump();
+    app.wait_until("the pinch to end", |_| pinches("end") == before.1 + 1);
+
+    // Recording control is mounted on the viewer rail for local devices.
+    assert!(app.h.by_key("viewer-record").is_some(), "recording UI button is present");
 
     // Open the tools drawer: the feature sections live there.
     click_in_view(&mut app, "viewer-tools-toggle");
@@ -119,10 +137,24 @@ fn saves_a_screenshot_overlays_element_frames_pinches_shows_event_log_and_erases
         a.has_text_containing("Button home") && !a.has_text_containing("Touch begin 0.50,0.50")
     });
 
-    // The rail buttons go through the real service input port; Paste/Copy use the clipboard.
+    // visibilitychange closes the open SSE feed while hidden and resubscribes when visible again.
+    let sse_before_hide = backend.hub_requests().iter().filter(|r| r.path.contains(event_log_path)).count();
+    // `run` passes the window's own visibility here (`App::on_visibility`), which a mounted test
+    // window has no handler for.
+    app.h.update(|s, _| s.devices.set_document_visible(false));
+    app.pump();
+    assert!(app.h.state().devices.ui.log.feed.is_none(), "hidden document closes event-log SSE");
+    app.h.update(|s, _| s.devices.set_document_visible(true));
+    app.pump();
+    app.wait_until("visibilitychange resubscribes SSE", |_| {
+        backend.hub_requests().iter().filter(|r| r.path.contains(event_log_path)).count() > sse_before_hide
+    });
+
+    // The rail's Home presses the simulator's own button over the live socket; Paste and Copy use the clipboard.
+    let home = |i: &crate::environment_devices_support::FakeHubInput| i.tag == 0x04 && i.body["button"] == "home";
+    assert!(!backend.hub_inputs().iter().any(home));
     click_in_view(&mut app, "viewer-rail-home");
-    app.wait_until("the rail action", |a| a.h.state().devices.sent_inputs.iter().any(|i| i == "home"));
-    assert!(backend.inputs().iter().any(|i| i == "home"));
+    app.wait_until("the home button", |_| backend.hub_inputs().iter().any(home));
     let clipboard = rune::clipboard::memory();
     clipboard.set_text("hello from host");
     app.h.rt.use_clipboard(&clipboard);

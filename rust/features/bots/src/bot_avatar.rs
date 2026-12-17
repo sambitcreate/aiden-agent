@@ -295,64 +295,68 @@ pub struct AvatarPhotoMarker;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AvatarGlanceMarker;
 
-/// `AvatarFace`: the sprite element for `avatar` at `small`/`state`.
+/// `AvatarFace`: the sprite element for `avatar` at `small`/`state`, at its medium size.
 pub fn avatar_face(avatar: BotAvatar, small: bool, state: BotAvatarState) -> El {
+    avatar_face_at(avatar, small, state, bot_avatar_face_px(BotAvatarSize::Medium))
+}
+
+/// The smallest rect holding all of `rects`.
+fn around(rects: &[BotSpriteRect]) -> BotSpriteRect {
+    let low = |value: fn(&BotSpriteRect) -> f64| rects.iter().map(value).fold(f64::INFINITY, f64::min);
+    let high = |value: fn(&BotSpriteRect) -> f64| rects.iter().map(value).fold(f64::NEG_INFINITY, f64::max);
+    let (x, y) = (low(|rect| rect.x), low(|rect| rect.y));
+    BotSpriteRect { x, y, width: high(|rect| rect.x + rect.width) - x, height: high(|rect| rect.y + rect.height) - y }
+}
+
+/// [`avatar_face`] drawn `px` wide. The vector shape paints it; the named cells, eyes and props
+/// only say what was drawn, so they take no room and paint nothing.
+fn avatar_face_at(avatar: BotAvatar, small: bool, state: BotAvatarState, px: f32) -> El {
     let model = AvatarFaceModel::new(avatar, small, state);
-    let tone = model.tones;
+    let scale = px / BOT_SPRITE_VIEWBOX;
+    let placed = |el: El, rect: BotSpriteRect| {
+        el.absolute(rect.x as f32 * scale, rect.y as f32 * scale)
+            .size(rect.width as f32 * scale, rect.height as f32 * scale)
+    };
     let mut prop_el: Option<El> = None;
     if let Some(prop) = state.sprite_prop() {
-        prop_el = Some(
-            el().key(format!("sprite-prop-{prop}")).data(SpritePropMarker(prop)).absolute(0.0, 0.0).size(24.0, 24.0),
-        );
+        let drawn: Vec<BotSpriteRect> = match state {
+            BotAvatarState::Thinking => model.props.think_dots.to_vec(),
+            BotAvatarState::Tool => vec![model.props.plug.arm, model.props.plug.head],
+            _ => vec![model.props.cursor],
+        };
+        let bounds = around(&drawn);
+        prop_el = Some(placed(el().key(format!("sprite-prop-{prop}")).data(SpritePropMarker(prop)), bounds));
     }
     // Cell markers (one per drawable run) give the sprite pixels a real, queryable element tree.
-    let mut cells = el().key("sprite-cells");
+    let mut cells = el().key("sprite-cells").absolute(0.0, 0.0).size(px, px);
     for row in &model.rows {
         for run in &row.runs {
-            let Some(fill_hex) = (match run.cell {
-                BotSpriteCell::Outline => Some(tone.shade),
-                BotSpriteCell::Body => Some(tone.tint),
-                BotSpriteCell::Highlight => Some(tone.light),
-                BotSpriteCell::Empty => None,
-            }) else {
+            if run.cell == BotSpriteCell::Empty {
                 continue;
-            };
-            cells = cells.child(
-                el().key(format!("cell-{}-{}", row.y, run.rect.x as i64))
-                    .data(SpriteCellMarker(run.cell))
-                    .fill(hex(fill_hex))
-                    .size(run.rect.width as f32, run.rect.height as f32),
-            );
+            }
+            let cell = el().key(format!("cell-{}-{}", row.y, run.rect.x as i64)).data(SpriteCellMarker(run.cell));
+            cells = cells.child(placed(cell, run.rect));
         }
     }
-    let mut face = el().key("sprite-face");
+    let mut face = el().key("sprite-face").absolute(0.0, 0.0).size(px, px);
     if model.has_open_eyes() {
-        let mut lid = el().key("sprite-lid");
+        let mut lid = el().key("sprite-lid").absolute(0.0, 0.0).size(px, px);
         for (i, eye) in model.eyes().into_iter().enumerate() {
-            lid = lid.child(
-                el().key(format!("sprite-eye-{i}"))
-                    .data(SpriteEyeMarker { fill: eye.eye_fill })
-                    .fill(hex(eye.eye_fill))
-                    .size(eye.eye.width as f32, eye.eye.height as f32),
-            );
-            lid = lid.child(
-                el().key(format!("sprite-glint-{i}"))
-                    .data(SpriteEyeMarker { fill: eye.glint_fill })
-                    .fill(hex(eye.glint_fill))
-                    .size(eye.glint.width as f32, eye.glint.height as f32),
-            );
+            let lens = el().key(format!("sprite-eye-{i}")).data(SpriteEyeMarker { fill: eye.eye_fill });
+            let glint = el().key(format!("sprite-glint-{i}")).data(SpriteEyeMarker { fill: eye.glint_fill });
+            lid = lid.child(placed(lens, eye.eye)).child(placed(glint, eye.glint));
         }
         face = face.child(lid);
     } else if state == BotAvatarState::Done {
-        face = face.child(el().key("sprite-happy").size(24.0, 24.0));
+        face = face.child(el().key("sprite-happy").size(px, px));
     } else if state == BotAvatarState::Error {
-        face = face.child(el().key("sprite-wince").size(24.0, 24.0));
+        face = face.child(el().key("sprite-wince").size(px, px));
     }
     let mut root = el()
         .key("bot-sprite")
         .data(SpriteMarker { state, small: model.small })
         .a11y_hidden()
-        .size(24.0, 24.0)
+        .size(px, px)
         .shape(model.shape())
         .fill(Color::TRANSPARENT)
         .child(cells)
@@ -469,7 +473,8 @@ pub fn bot_avatar(props: &BotAvatarProps, p: &Pal) -> El {
         }
         root = root.child(img);
     } else {
-        root = root.child(avatar_face(props.avatar.clone(), face_small, shown_state));
+        let px = bot_avatar_face_px(props.size);
+        root = root.child(avatar_face_at(props.avatar.clone(), face_small, shown_state, px));
     }
     if show_photo && busy {
         let badge_size = if matches!(props.size, BotAvatarSize::Large | BotAvatarSize::Hero | BotAvatarSize::Preview) {

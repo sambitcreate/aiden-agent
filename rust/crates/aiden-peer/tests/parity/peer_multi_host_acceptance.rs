@@ -644,10 +644,11 @@ async fn a_mac_paired_by_setup_code_finds_follows_and_controls_another_macs_work
     assert!(studio.state.lock().unwrap().chats.contains_key(&bot_chat_1));
 
     // The link drops: this Mac shows B offline, then resumes the feed from its cursor.
-    let sequence_before = feed().unwrap().sequence;
     let received_before = host.received.lock().unwrap().len();
     host.drop_connections();
     until(|| !matches!(status(), Some(PeerSupervisorState::Connected { .. })), None, "the dropped link").await;
+    // Read once nothing more can arrive: the new chats' rows may still have been on their way.
+    let sequence_before = feed().unwrap().sequence;
     assert_ne!(sidebar().await.0.availability, HostAvailability::Online);
     // The host is connected once its identity checks out; the feed request follows.
     let feed_resume = || {

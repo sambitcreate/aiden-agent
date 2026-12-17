@@ -68,7 +68,7 @@ fn held_key(bot_id: &str, wait_id: &str) -> String {
     format!("{bot_id}\u{0}{wait_id}")
 }
 
-async fn release(deps: &BotComputerHandoffDeps, held: &HeldSet, bot_id: &str, wait_id: &str) {
+fn release(deps: &BotComputerHandoffDeps, held: &HeldSet, bot_id: &str, wait_id: &str) {
     let removed = {
         let mut set = held.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         set.remove(&held_key(bot_id, wait_id))
@@ -110,13 +110,16 @@ pub fn create_bot_computer_handoff_opener(deps: BotComputerHandoffDeps) -> BotCo
         let held = Arc::clone(&listener_held);
         let bot_id = prompt.bot_id.clone();
         let wait_id = prompt.wait_id.clone();
-        let spawn = async move {
+        let settle = move || {
             if deps.handoffs.get(&bot_id, &wait_id).is_none() {
-                release(&deps, &held, &bot_id, &wait_id).await;
+                release(&deps, &held, &bot_id, &wait_id);
             }
         };
-        if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            handle.spawn(spawn);
+        // A card can also settle outside a runtime (its Bot stopped or was deleted from the window):
+        // the Bot's screen must be given back then too.
+        match tokio::runtime::Handle::try_current() {
+            Ok(handle) => drop(handle.spawn(async move { settle() })),
+            Err(_) => drop(std::thread::spawn(settle)),
         }
     });
     Arc::new(move |bot_id, wait_id, url| {
@@ -155,7 +158,7 @@ pub fn create_bot_computer_handoff_opener(deps: BotComputerHandoffDeps) -> BotCo
             };
             for (command, what) in commands {
                 if let Err(error) = run_guest(&deps, &bot_id, &command, what).await {
-                    release(&deps, &held, &bot_id, &wait_id).await;
+                    release(&deps, &held, &bot_id, &wait_id);
                     if let Some(report) = &deps.on_error {
                         report(error.message().to_owned());
                     }
@@ -163,7 +166,7 @@ pub fn create_bot_computer_handoff_opener(deps: BotComputerHandoffDeps) -> BotCo
                 }
             }
             if deps.handoffs.get(&bot_id, &wait_id).is_none() {
-                release(&deps, &held, &bot_id, &wait_id).await;
+                release(&deps, &held, &bot_id, &wait_id);
             }
             Ok(true)
         })

@@ -30,6 +30,24 @@ impl SystemNotifications {
     }
 }
 
+/// Shows nothing: tests never put a banner on the host's screen.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct NoNotifications;
+
+impl PairingRequestNotifierSystem for NoNotifications {
+    fn is_supported(&self) -> bool {
+        false
+    }
+
+    fn notify(
+        &self,
+        _content: &PairingRequestNotificationContent,
+        _click: Arc<dyn Fn() + Send + Sync>,
+    ) -> Result<(), ()> {
+        Err(())
+    }
+}
+
 impl PairingRequestNotifierSystem for SystemNotifications {
     fn is_supported(&self) -> bool {
         Self::supported_on(std::env::consts::OS, find_in_path("notify-send").as_deref())

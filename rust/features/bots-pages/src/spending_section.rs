@@ -43,6 +43,10 @@ pub struct SpendingDefaults {
 pub struct BotSpendingSectionInput {
     pub bot_name: String,
     pub providers: Vec<SpendingProviderInfo>,
+    /// The app already found a provider that bills per request among all its providers.
+    pub metered_connected: bool,
+    /// Any default limit is set, for chats, Bots or routine runs (`anySpendingLimitSet`).
+    pub any_limit_set: bool,
     pub providers_error: bool,
     pub settings_error: bool,
     pub limit_unread: bool,
@@ -74,12 +78,14 @@ pub fn metered_provider_connected(providers: &[SpendingProviderInfo]) -> bool {
 
 /// Whether the Spending section should be shown (`bot-spending-section.tsx:69-77`).
 pub fn should_show_bot_spending_section(input: &BotSpendingSectionInput) -> bool {
-    let any_default_limit = input.defaults.bot_month_usd.is_some() || input.defaults.mac_month_usd.is_some();
+    let any_default_limit =
+        input.any_limit_set || input.defaults.bot_month_usd.is_some() || input.defaults.mac_month_usd.is_some();
     let bot_override =
         matches!(input.choice, Some(BotSpendingLimitChoice::None | BotSpendingLimitChoice::Amount { .. }));
     input.providers_error
         || input.settings_error
         || input.limit_unread
+        || input.metered_connected
         || metered_provider_connected(&input.providers)
         || any_default_limit
         || bot_override

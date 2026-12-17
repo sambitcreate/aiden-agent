@@ -3,7 +3,7 @@
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::pal::Tone;
 use aiden_ui::{Pal, Type};
-use rune::{El, col, el, row, text};
+use rune::{El, TextEdit, col, el, row, text, text_input};
 use serde::{Deserialize, Serialize};
 
 /// Target memory bucket (`"user" | "memory"`).
@@ -161,9 +161,47 @@ fn format_thousands(n: usize) -> String {
     out.chars().rev().collect()
 }
 
+/// Rune edit buffers for the memory edit dialog, kept beside the page state.
+#[derive(Default)]
+pub struct MemoryPageEdits {
+    pub draft: TextEdit,
+}
+
+impl MemoryPageEdits {
+    /// Loads the dialog's draft into the edit buffer.
+    pub fn sync(&mut self, dialog: Option<&MemoryEditDialog>) {
+        self.draft = TextEdit::new(dialog.map(|d| d.draft.as_str()).unwrap_or(""));
+    }
+}
+
 /// Renders `BotMemoryPage` (`bot-memory-page.tsx`).
 pub fn bot_memory_page<S: 'static>(
     state: &BotMemoryPageState,
+    on_action: crate::ActionCallback<S, BotMemoryAction>,
+    p: &Pal,
+    t: &Type,
+) -> El {
+    bot_memory_page_impl::<S>(state, None, None, on_action, p, t)
+}
+
+/// Renders `BotMemoryPage` with a real Rune text input for the edit dialog.
+#[allow(clippy::too_many_arguments, reason = "view function mirrors component props")]
+pub fn bot_memory_page_with_edits<S: 'static>(
+    state: &BotMemoryPageState,
+    edits: &MemoryPageEdits,
+    access: fn(&mut S) -> &mut MemoryPageEdits,
+    on_action: crate::ActionCallback<S, BotMemoryAction>,
+    p: &Pal,
+    t: &Type,
+) -> El {
+    bot_memory_page_impl::<S>(state, Some(edits), Some(access), on_action, p, t)
+}
+
+#[allow(clippy::too_many_arguments, reason = "shared view body for both entry points")]
+fn bot_memory_page_impl<S: 'static>(
+    state: &BotMemoryPageState,
+    edits: Option<&MemoryPageEdits>,
+    access: Option<fn(&mut S) -> &mut MemoryPageEdits>,
     on_action: crate::ActionCallback<S, BotMemoryAction>,
     p: &Pal,
     t: &Type,
@@ -262,17 +300,33 @@ pub fn bot_memory_page<S: 'static>(
     if let Some(dialog) = &state.edit_dialog {
         let cb_save = on_action.clone();
         let cb_close = on_action.clone();
+        let input = match (edits, access) {
+            (Some(buffer), Some(access)) => {
+                let cb_change = on_action.clone();
+                text_input(&buffer.draft, t.regular)
+                    .key("bot-memory-edit-input")
+                    .role("textbox")
+                    .label("Memory")
+                    .placeholder("Memory".to_owned(), p.text2)
+                    .color(p.text)
+                    .on_edit(move |s: &mut S| &mut access(s).draft)
+                    .on_input_change(move |s: &mut S, _tx| {
+                        let text = access(s).draft.text.clone();
+                        cb_change(s, BotMemoryAction::ChangeDraft(text));
+                    })
+            }
+            _ => el()
+                .key("bot-memory-edit-input")
+                .role("textbox")
+                .label("Memory")
+                .child(text(dialog.draft.clone()).font(t.regular).color(p.text)),
+        };
         let mut dlg = col()
             .key("bot-memory-edit-dialog")
             .role("dialog")
             .label("Edit memory")
             .gap(8.0)
-            .child(
-                el().key("bot-memory-edit-input")
-                    .role("textbox")
-                    .label("Memory")
-                    .child(text(dialog.draft.clone()).font(t.regular).color(p.text)),
-            )
+            .child(input)
             .child(text(format!("{} / 500", dialog.draft.chars().count())).font(t.small).color(p.text3));
         if let Some(err) = &dialog.error {
             dlg = dlg.child(

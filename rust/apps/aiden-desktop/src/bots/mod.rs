@@ -1,0 +1,619 @@
+//! Desktop Bots subsystem mount (`aiden-bots`, `aiden-bot-runtime`, `aiden-bot-routine-events`,
+//! `aiden-bot-handlers`, `aiden-telegram`, `aiden-bot-computers`, `aiden-feature-bots`,
+//! `aiden-feature-bots-pages`, `aiden-feature-bot-bubbles`, and Remote Access Bot routes).
+
+pub mod agent_tools;
+pub mod approved_folders;
+pub mod authority;
+pub mod bubble_feed;
+pub mod bubbles;
+pub(crate) mod chat_sync;
+pub mod connect_cards;
+pub mod execution_port;
+pub mod file_access;
+pub mod files;
+pub mod handlers;
+mod health;
+pub mod issues;
+mod learning;
+pub mod live;
+pub mod panel;
+pub mod peers;
+pub mod pending_changes;
+pub mod remote;
+pub mod remote_lists;
+pub mod routine_events;
+pub mod runtime;
+pub mod sidebar;
+mod spending;
+mod started_chats;
+pub mod starter;
+pub mod telegram;
+pub mod tools;
+pub mod ui;
+
+use std::future::Future;
+use std::path::Path;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use aiden_bot_handlers::bot_lazy_groups::BotPlatformCapabilities;
+use aiden_bot_runtime::bot_resume_operations::BotResumeOperationOptions;
+use aiden_bot_runtime::bot_session_service::{BotInputAttachment, BotSendInput, BotWithdrawResult};
+use aiden_bot_runtime::bot_starter::{BotStartOptions, BotStarter};
+use aiden_bot_runtime::live_projection::stop_with_intents;
+use aiden_bots::application_service::AppBotAccessUpdate;
+use aiden_bots::capability::shared::{BOT_FULL_ACCESS_NOTICE_VERSION, BotNoticeStatus};
+use aiden_bots::types::BotDefinition;
+use aiden_browser::engine::BrowserService;
+use aiden_chats::ChatStore;
+use aiden_config::PortableConfigStores;
+use aiden_core::{Clock, EnvSnapshot, Platform};
+use aiden_schedule::store::ScheduleStore as RealScheduleStore;
+use aiden_secrets::pi_store::EncryptedPiCredentialStore;
+use aiden_secrets::provider_keys::ProviderKeyStore;
+use aiden_subagents::child_runtime::SubagentRuntimeRegistry;
+
+use self::bubbles::DesktopBotBubbles;
+use self::handlers::{DesktopBotHandlers, desktop_bot_platform_capabilities};
+use self::live::{BotLiveFeed, BotUiOutcome};
+use self::runtime::{DESKTOP_AUDIENCE_ID, DesktopBotRuntime};
+use self::starter::BotCreationKeyStore;
+use self::telegram::DesktopTelegram;
+use crate::app::UiSender;
+use crate::bot_computers::DesktopBotComputers;
+use crate::turns::generation::{PiRuntime, ProviderBook};
+
+fn locked<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Top-level Bots service mounted on [`crate::app::Services`].
+///
+/// On platforms where `!capabilities.bots`, Bot services stay completely inert and ordinary chat
+/// paths never activate them; `handlers.invoke(...)` refuses all Bot channels.
+pub struct DesktopBots {
+    pub capabilities: BotPlatformCapabilities,
+    pub runtime: Arc<DesktopBotRuntime>,
+    pub bubbles: Arc<DesktopBotBubbles>,
+    pub telegram: Arc<DesktopTelegram>,
+    pub handlers: Arc<DesktopBotHandlers>,
+    pub live: BotLiveFeed,
+    creation_keys: Arc<BotCreationKeyStore>,
+    starter: BotStarter,
+    tokio_handle: Mutex<Option<tokio::runtime::Handle>>,
+    /// Bots that started or stopped needing the person.
+    attention: Arc<Mutex<Vec<String>>>,
+    ui: UiSender,
+}
+
+impl DesktopBots {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        profile_dir: &Path,
+        config_dir: &Path,
+        platform: Platform,
+        stores: Arc<PortableConfigStores>,
+        keys: Arc<ProviderKeyStore>,
+        pi_credentials: EncryptedPiCredentialStore,
+        chats: Arc<ChatStore>,
+        providers: ProviderBook,
+        pi_runtime: Arc<Mutex<Option<PiRuntime>>>,
+        browser: Arc<BrowserService>,
+        subagents: Arc<SubagentRuntimeRegistry>,
+        approval_rules: Arc<aiden_approvals::rules::ToolApprovalRuleBook>,
+        bot_computers: Arc<DesktopBotComputers>,
+        real_schedule_store: Arc<RealScheduleStore>,
+        clock: Arc<dyn Clock>,
+        env: &EnvSnapshot,
+        ui: UiSender,
+    ) -> Arc<Self> {
+        let capabilities = desktop_bot_platform_capabilities(platform);
+        let runtime = DesktopBotRuntime::new(
+            profile_dir,
+            config_dir,
+            Arc::clone(&chats),
+            providers.clone(),
+            pi_runtime,
+            Arc::clone(&stores),
+            Arc::clone(&keys),
+            pi_credentials,
+            browser,
+            subagents,
+            approval_rules,
+            bot_computers,
+            real_schedule_store,
+            Arc::clone(&clock),
+            env,
+        );
+        let bubbles = DesktopBotBubbles::new(
+            profile_dir,
+            platform,
+            Arc::clone(&stores),
+            Arc::clone(&runtime.bot_store),
+            ui.clone(),
+        );
+        bubbles.set_headless(bubbles::is_e2e_headless_env(env));
+        if capabilities.bots {
+            // The heads left open come back with Aiden.
+            bubbles.service.ready();
+        }
+        let waiting = Arc::downgrade(&runtime.approvals);
+        bubbles.set_approval_lookup(Arc::new(move |wait_id| {
+            let prompts = waiting.upgrade()?.pending(None);
+            prompts.into_iter().find(|prompt| prompt.wait_id == wait_id).map(|prompt| prompt.bot_id)
+        }));
+        let navigation_ui = ui.clone();
+        runtime.services.set_navigation_wake(Arc::new(move || navigation_ui.wake()));
+        // The open chat shows its Bot's waiting approvals as they come and go.
+        let approvals_ui = ui.clone();
+        let _ = runtime.approvals.on_change(move |_| approvals_ui.wake());
+        let attention: Arc<Mutex<Vec<String>>> = Arc::default();
+        let (needing, attention_ui) = (Arc::clone(&attention), ui.clone());
+        drop(runtime.services.subscribe_attention(move |_, payload| {
+            locked(&needing).push(payload.bot_id);
+            attention_ui.wake();
+        }));
+        let telegram = DesktopTelegram::new(
+            profile_dir,
+            clock,
+            stores,
+            keys,
+            providers,
+            chats,
+            &runtime,
+            capabilities.bots,
+            ui.clone(),
+        );
+        let handlers = DesktopBotHandlers::new(platform, &runtime, &bubbles, ui.clone());
+
+        let live = BotLiveFeed::new(runtime.live_projection.clone(), ui.clone());
+        let starter::SharedBotStarter { keys: creation_keys, starter } = starter::shared_starter(&runtime);
+
+        Arc::new(Self {
+            capabilities,
+            runtime,
+            bubbles,
+            telegram,
+            handlers,
+            live,
+            creation_keys,
+            starter,
+            tokio_handle: Mutex::new(None),
+            attention,
+            ui,
+        })
+    }
+
+    /// Attach the desktop's tokio runtime and start the Bot application service
+    /// (`start_bot_application_then_reconcile`) when the platform supports Bots.
+    pub fn start(self: &Arc<Self>, handle: tokio::runtime::Handle) {
+        *locked(&self.tokio_handle) = Some(handle.clone());
+        self.telegram.attach_runtime(handle.clone());
+        if !self.capabilities.bots {
+            return;
+        }
+        self.runtime.services.start_background_timers(&handle);
+        let handlers = Arc::clone(&self.handlers);
+        let runtime = Arc::clone(&self.runtime);
+        let ui = self.ui.clone();
+        handle.spawn(async move {
+            let (_, started) = handlers.start_and_reconcile(&runtime).await;
+            // Finish deletes a quit cut short, and find the turns it interrupted.
+            let recovered = match started {
+                Ok(()) => runtime.sessions.initialize().await.map(|_| ()),
+                Err(error) => Err(error),
+            };
+            if let Err(error) = recovered {
+                eprintln!("[bots] Bots could not finish starting: {error}");
+            }
+            ui.wake();
+        });
+    }
+
+    /// How a Bot's file is shown in its folder.
+    pub fn set_opener(&self, opener: Arc<dyn aiden_core::Opener>) {
+        drop(self.handlers.opener.set(opener));
+    }
+
+    /// Attach desktop's live `PiRuntime` once `App::start` initializes it.
+    pub fn set_pi_runtime(&self, pi: PiRuntime) {
+        self.runtime.set_pi_runtime(pi);
+    }
+
+    /// Clean shutdown on app quit: stop & settle Telegram, tear down live projection disposer and
+    /// extension handles.
+    pub fn shutdown(&self) {
+        self.live.unwatch();
+        self.bubbles.close_all_overlays();
+        self.telegram.stop_and_settle();
+        self.runtime.shutdown();
+    }
+
+    fn take_attention(&self) -> Vec<String> {
+        std::mem::take(&mut *locked(&self.attention))
+    }
+
+    pub fn list_bots(&self) -> Result<Vec<BotDefinition>, String> {
+        if !self.capabilities.bots {
+            return Ok(Vec::new());
+        }
+        self.runtime.bot_store.list().map_err(|e| e.to_string())
+    }
+
+    pub fn get_bot(&self, bot_id: &str) -> Result<Option<BotDefinition>, String> {
+        if !self.capabilities.bots {
+            return Ok(None);
+        }
+        self.runtime.bot_store.get(bot_id).map_err(|e| e.to_string())
+    }
+
+    /// Run session work to its end for a caller on the UI thread. A thread of its own keeps this
+    /// safe when that caller is already inside a runtime.
+    fn wait<T: Send>(&self, work: impl Future<Output = Result<T, String>> + Send) -> Result<T, String> {
+        let handle = locked(&self.tokio_handle).clone();
+        std::thread::scope(|scope| {
+            scope
+                .spawn(move || match handle {
+                    Some(handle) => handle.block_on(work),
+                    None => tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                        .map_err(|error| error.to_string())?
+                        .block_on(work),
+                })
+                .join()
+                .unwrap_or_else(|_| Err("The Bot runtime stopped unexpectedly.".to_owned()))
+        })
+    }
+
+    /// Every tool, site and folder the Bots are always allowed.
+    pub fn allowances(&self) -> Result<Vec<aiden_bot_runtime::bot_allow_list::BotAllowedEntry>, String> {
+        self.require_bots()?;
+        self.wait(async { self.runtime.allow_list.list(None).await.map_err(|error| error.to_string()) })
+    }
+
+    /// Takes one allowance away. Returns whether it was there.
+    pub fn remove_allowance(&self, bot_id: &str, entry_id: &str) -> Result<bool, String> {
+        self.require_bots()?;
+        self.wait(async { self.runtime.allow_list.remove(bot_id, entry_id).await.map_err(|error| error.to_string()) })
+    }
+
+    fn require_bots(&self) -> Result<(), String> {
+        if self.capabilities.bots {
+            return Ok(());
+        }
+        Err("Bot chats are not available on this platform.".to_owned())
+    }
+
+    /// The silent first Bot. Asking again opens the one it already made.
+    pub fn create_first_bot(&self) -> Result<BotDefinition, String> {
+        self.require_bots()?;
+        if let Some(existing) = self.list_bots()?.into_iter().next() {
+            return Ok(existing);
+        }
+        let options = BotStartOptions { introduce: false, ..BotStartOptions::default() };
+        let started = self.wait(self.starter.start_first(options))?;
+        self.get_bot(&started.bot.id)?.ok_or_else(|| "This Bot no longer exists.".to_owned())
+    }
+
+    /// Create (or find) the Bot of a template. Returns whether this call made it.
+    pub fn create_from_preset(
+        &self,
+        preset_id: &str,
+        version: Option<u32>,
+        access: Option<AppBotAccessUpdate>,
+    ) -> Result<(BotDefinition, bool), String> {
+        self.require_bots()?;
+        let options = BotStartOptions { access, version, introduce: false, create_bot: None };
+        let started = self.wait(self.starter.start_from_preset(preset_id, options))?;
+        if started.created {
+            self.introduce_async(&started.bot.id);
+        }
+        let bot = self.get_bot(&started.bot.id)?.ok_or_else(|| "This Bot no longer exists.".to_owned())?;
+        Ok((bot, started.created))
+    }
+
+    /// The Bots made from templates, by preset id.
+    pub fn preset_bots(&self) -> std::collections::BTreeMap<String, String> {
+        if !self.capabilities.bots {
+            return Default::default();
+        }
+        starter::preset_bots(&self.creation_keys, &self.runtime.bot_store)
+    }
+
+    /// What this computer answered to the full access notice.
+    pub fn access_notice(&self) -> Result<BotNoticeStatus, String> {
+        self.runtime.capability_store.notice_status(DESKTOP_AUDIENCE_ID).map_err(|e| e.to_string())
+    }
+
+    /// Save the answer to the full access notice. With `keep_review_first`, an earlier choice to
+    /// review access first stands.
+    pub fn acknowledge_notice(&self, decision: &str, keep_review_first: bool) -> Result<BotNoticeStatus, String> {
+        self.require_bots()?;
+        let answer = serde_json::json!({
+            "version": BOT_FULL_ACCESS_NOTICE_VERSION,
+            "decision": decision,
+            "confirmedForeground": true,
+        });
+        self.runtime
+            .capability_store
+            .acknowledge_notice(DESKTOP_AUDIENCE_ID, &answer, None, keep_review_first)
+            .map_err(|e| e.to_string())
+    }
+
+    /// Stops the Bot's work, then removes it and everything it owns. A quit part way through is
+    /// finished at the next start.
+    pub fn delete_bot(&self, bot_id: &str) -> Result<(), String> {
+        self.require_bots()?;
+        self.wait(self.runtime.sessions.delete_bot(bot_id))
+    }
+
+    /// Follow `bot_id`'s conversation for the open chat.
+    pub fn watch_bot(&self, bot_id: &str) {
+        if !self.capabilities.bots {
+            return;
+        }
+        if let Some(handle) = locked(&self.tokio_handle).clone() {
+            self.live.watch(&handle, bot_id);
+        }
+    }
+
+    /// Gives background work a runtime, without the timers and watchers `start` brings.
+    #[cfg(test)]
+    pub(crate) fn run_on_test_runtime(&self) {
+        static RUNTIME: std::sync::LazyLock<tokio::runtime::Runtime> =
+            std::sync::LazyLock::new(|| tokio::runtime::Runtime::new().expect("test runtime"));
+        *locked(&self.tokio_handle) = Some(RUNTIME.handle().clone());
+    }
+
+    /// Whether background work can start yet.
+    fn can_run(&self) -> bool {
+        locked(&self.tokio_handle).is_some()
+    }
+
+    fn run<F: Future<Output = ()> + Send + 'static>(self: &Arc<Self>, work: impl FnOnce(Arc<Self>) -> F) {
+        match locked(&self.tokio_handle).clone() {
+            Some(handle) => drop(handle.spawn(work(Arc::clone(self)))),
+            None => {
+                self.live.report(BotUiOutcome::Stop { result: Err("Bots are still starting. Try again.".to_owned()) })
+            }
+        }
+    }
+
+    pub(super) fn spawn(self: &Arc<Self>, work: impl Future<Output = BotUiOutcome> + Send + 'static) {
+        let Some(handle) = locked(&self.tokio_handle).clone() else { return };
+        let bots = Arc::clone(self);
+        handle.spawn(async move { bots.live.report(work.await) });
+    }
+
+    /// The one-time self-intro: only the Bot's reply shows, and it never asks twice.
+    pub fn introduce_async(&self, bot_id: &str) {
+        if !self.capabilities.bots {
+            return;
+        }
+        let Some(handle) = locked(&self.tokio_handle).clone() else { return };
+        let starter = self.starter.clone();
+        let bot_id = bot_id.to_owned();
+        handle.spawn(async move { starter.introduce(&bot_id).await });
+    }
+
+    pub fn send_message_async(self: &Arc<Self>, bot_id: &str, message: BotChatMessage) {
+        let BotChatMessage { text, attachments, request_id, when_busy } = message;
+        if let Err(error) = self.require_bots() {
+            self.live.report(BotUiOutcome::Send { bot_id: bot_id.to_owned(), request_id, result: Err(error) });
+            return;
+        }
+        let sessions = self.runtime.sessions.clone();
+        let bot_id = bot_id.to_owned();
+        self.spawn(async move {
+            let mut input = BotSendInput::new(text);
+            input.attachments = attachments;
+            input.request_id = request_id.clone();
+            input.when_busy = when_busy;
+            let result = sessions.send(&bot_id, input).await.map(|_| ());
+            BotUiOutcome::Send { bot_id, request_id, result }
+        });
+    }
+
+    /// Sends what the person typed in a head's chat. The answer goes back to the heads.
+    fn send_from_head_async(self: &Arc<Self>, bot_id: &str, text: String, request_id: String, follow_up: bool) {
+        let bot_id = bot_id.to_owned();
+        if locked(&self.tokio_handle).is_none() {
+            let error = "Bots are still starting. Try again.".to_owned();
+            self.bubbles.report(bubbles::HeadResult::Sent { bot_id, result: Err(error) });
+            return;
+        }
+        self.run(|bots| async move {
+            let mut input = BotSendInput::new(text);
+            input.request_id = Some(request_id);
+            input.when_busy = follow_up.then(|| "followUp".to_owned());
+            let result = bots.runtime.sessions.send(&bot_id, input).await.map(|_| ());
+            bots.bubbles.report(bubbles::HeadResult::Sent { bot_id, result });
+        });
+    }
+
+    pub fn stop_bot_async(self: &Arc<Self>, bot_id: &str) {
+        let sessions = self.runtime.sessions.clone();
+        let intents = Arc::clone(&self.runtime.live_turn_intents);
+        let bot_id = bot_id.to_owned();
+        self.spawn(async move {
+            let result = stop_with_intents(&intents, &bot_id, || sessions.stop(&bot_id)).await;
+            BotUiOutcome::Stop { result }
+        });
+    }
+
+    /// What resuming the interrupted turn needs confirmed first.
+    pub fn resume_status_async(self: &Arc<Self>, bot_id: &str, submission_id: String, token: u64, request_id: String) {
+        let sessions = self.runtime.sessions.clone();
+        let bot_id = bot_id.to_owned();
+        self.spawn(async move {
+            let result = sessions.execution_resume_status(&bot_id).await.map(|status| {
+                aiden_feature_bots_pages::chat_pane::BotResumeStatus {
+                    requires_unknown_cost_acknowledgement: status.requires_unknown_cost_acknowledgement,
+                    interrupted_submission_id: status.interrupted_submission_id,
+                    cost_receipt_id: status.cost_receipt_id,
+                }
+            });
+            BotUiOutcome::ResumeStatus { bot_id, submission_id, token, request_id, result }
+        });
+    }
+
+    pub fn resume_bot_async(self: &Arc<Self>, bot_id: &str, request_id: String, options: BotResumeOperationOptions) {
+        let sessions = self.runtime.sessions.clone();
+        let bot_id = bot_id.to_owned();
+        self.spawn(async move {
+            let result = async {
+                let resumed = sessions.resume_with_options(&bot_id, Some(&request_id), Some(&options)).await?;
+                if resumed.blocked.is_some() {
+                    return Err(aiden_feature_bots_pages::chat_pane::BOT_ACCESS_CHANGED_TEXT.to_owned());
+                }
+                live::pane_state(&sessions.state(&bot_id).await?.into())
+            }
+            .await;
+            BotUiOutcome::Resume { bot_id, request_id, result }
+        });
+    }
+
+    pub fn dismiss_bot_async(self: &Arc<Self>, bot_id: &str, request_id: String) {
+        let sessions = self.runtime.sessions.clone();
+        let bot_id = bot_id.to_owned();
+        self.spawn(async move {
+            let result = match sessions.dismiss_request(&bot_id, &request_id).await {
+                Ok(state) => live::pane_state(&state.into()),
+                Err(error) => Err(error),
+            };
+            BotUiOutcome::Dismiss { bot_id, request_id, result }
+        });
+    }
+
+    /// Reads a Bot's open chats again (`botLiveProjection().refresh`).
+    pub fn refresh_live_async(self: &Arc<Self>, bot_id: &str) {
+        let live = self.runtime.live_projection.clone();
+        let bot_id = bot_id.to_owned();
+        self.run(|_| async move { live.refresh(&bot_id).await });
+    }
+
+    pub fn unpause_bot_async(self: &Arc<Self>, bot_id: &str) {
+        let sessions = self.runtime.sessions.clone();
+        let bot_id = bot_id.to_owned();
+        // A refusal shows like a refused Stop: a toast with the reason.
+        self.run(|bots| async move {
+            let result = sessions.unpause(&bot_id).await.map(|_| ());
+            bots.live.report(BotUiOutcome::Stop { result });
+            bots.read_summary_async(&bot_id);
+        });
+    }
+
+    pub fn withdraw_async(self: &Arc<Self>, bot_id: &str, submission_id: String) {
+        let sessions = self.runtime.sessions.clone();
+        let bot_id = bot_id.to_owned();
+        self.spawn(async move {
+            let result = sessions.withdraw(&bot_id, &submission_id, true).await.map(|outcome| {
+                match outcome {
+                    BotWithdrawResult::Withdrawn => "withdrawn",
+                    BotWithdrawResult::Started => "started",
+                    BotWithdrawResult::Gone => "gone",
+                }
+                .to_owned()
+            });
+            BotUiOutcome::Withdraw { bot_id, submission_id, result }
+        });
+    }
+}
+
+/// One message from the person to a Bot.
+#[derive(Debug, Clone, Default)]
+pub struct BotChatMessage {
+    pub text: String,
+    pub attachments: Vec<BotInputAttachment>,
+    /// Repeating an id never sends twice.
+    pub request_id: Option<String>,
+    /// `steer` or `queue` while the Bot is working.
+    pub when_busy: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::{App, AppPaths, LaunchEnv};
+    use aiden_bot_handlers::bot_lazy_groups::BotPlatformCapabilities;
+    use aiden_bot_handlers::ipc::RendererDocumentOwner;
+    use aiden_bot_runtime::bot_session_service::bot_protected_roots_installed;
+    use aiden_bot_runtime::harness_host::BotModelSpec;
+    use aiden_json::json;
+    use aiden_shell_core::route::Route;
+    use std::collections::HashMap;
+
+    #[test]
+    fn desktop_app_mounts_bots_subsystem_and_protected_roots() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let paths = AppPaths {
+            user_data: tmp.path().join("user-data"),
+            config_dir: tmp.path().join("config"),
+            home: tmp.path().to_path_buf(),
+        };
+        let env = LaunchEnv {
+            platform: Platform::MacOs,
+            env_snapshot: aiden_core::EnvSnapshot::empty(),
+            clock: Arc::new(aiden_core::SystemClock::new()),
+            ids: Arc::new(aiden_core::SequentialIds::new(1, 1)),
+            child_env: Vec::new(),
+            dark: false,
+            viewport: (1280.0, 800.0),
+            version: "0.5.0-test".to_owned(),
+            opener: Arc::new(aiden_core::RecordingOpener::default()),
+            redirect: None,
+            transcript_image_allow_address: None,
+        };
+        let mut app = App::new(paths, env);
+
+        assert!(bot_protected_roots_installed(), "protected roots must be installed on App::new");
+
+        // Open Bots home route and a Bot chat route cleanly without panicking.
+        app.navigate(Route::NotFound { pathname: ui::BOTS_PATH.to_owned() });
+        assert_eq!(ui::parse_bots_route(&app.route().path()), Some(ui::DesktopBotsRoute::Home));
+
+        app.open_bot_route("bot-smoke-1");
+        assert_eq!(app.bots_ui.active_bot_id.as_deref(), Some("bot-smoke-1"));
+        assert_eq!(
+            ui::parse_bots_route(&app.route().path()),
+            Some(ui::DesktopBotsRoute::Bot { bot_id: "bot-smoke-1".to_owned() })
+        );
+
+        // OpenRouter attribution headers are stripped by BotModelSpec::new.
+        let mut headers = HashMap::new();
+        headers.insert("HTTP-Referer".to_owned(), "https://aiden.dev".to_owned());
+        headers.insert("X-Title".to_owned(), "Aiden".to_owned());
+        headers.insert("X-Custom".to_owned(), "keep".to_owned());
+        let spec = BotModelSpec::new("openrouter", "openai/gpt-4o", headers);
+        assert!(!spec.headers.contains_key("HTTP-Referer"));
+        assert!(!spec.headers.contains_key("X-Title"));
+        assert_eq!(spec.headers.get("X-Custom").map(String::as_str), Some("keep"));
+
+        // Remote Bot extensions mount every port this app has a service for. Bot messaging and task
+        // links have none yet, so phones are not offered them.
+        let ext = remote::build_remote_bots_extensions(&app.services.bots.runtime, None);
+        assert!(ext.bots.is_some());
+        assert!(ext.sessions.is_some());
+        assert!(ext.allowed.is_some());
+        assert!(ext.open_work.is_some());
+        assert!(ext.peers.is_some());
+        assert!(ext.watches.is_some());
+        assert!(ext.routine_models.is_some());
+        assert!(ext.files.is_some());
+        assert!(ext.needs_you.is_some());
+        assert!(ext.recency.is_some());
+        assert!(ext.routine_webhook.is_some());
+        assert!(ext.task_webhook.is_some());
+
+        // Unsupported platforms refuse all Bot IPC channels.
+        let unsupported =
+            aiden_bot_handlers::BotHandlers::builder(BotPlatformCapabilities { bots: false, bot_computers: false })
+                .build();
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("rt");
+        let err = rt
+            .block_on(unsupported.invoke("bots:getCanonicalPhoto", RendererDocumentOwner::always_live(), json!({})))
+            .expect_err("unsupported platform must refuse Bot channels");
+        assert!(err.contains("not available"), "unexpected error: {err}");
+    }
+}

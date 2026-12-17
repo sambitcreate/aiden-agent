@@ -2,10 +2,12 @@
 //! (`renderer/lib/hosts/remote-bot-session.ts` + `remote-bot-session-follower.ts`).
 
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::chat_pane::BotPendingQuestion;
 use crate::chat_pause::BotSessionState;
 use crate::transcript_rows::{BotQueuedMessage, BotQueuedMode};
 use crate::turns::{BotNoticeKind, BotPeerDirection, BotPeerMessageKind, BotTranscriptEntry};
@@ -81,6 +83,32 @@ pub struct RemoteBotHandoff {
     pub target: Option<String>,
     #[serde(default = "default_true")]
     pub takes_note: bool,
+    /// An action whose step is on the Bot's own screen on its other Mac (revision 43).
+    #[serde(default)]
+    pub on_mac: bool,
+}
+
+impl RemoteBotHandoff {
+    /// The card as a paired host sends it (`AidenRemoteBotHandoff`: the page is `open.url`).
+    pub fn from_wire(value: &Value) -> Option<Self> {
+        let text = |key: &str| value.get(key).and_then(Value::as_str).map(str::to_owned);
+        Some(Self {
+            wait_id: text("waitId")?,
+            kind: text("kind")?,
+            action: text("action")?,
+            why: text("why"),
+            open_url: value.pointer("/open/url").and_then(Value::as_str).map(str::to_owned),
+            origin: None,
+            target: None,
+            takes_note: value.get("takesNote") != Some(&Value::Bool(false)),
+            on_mac: value.get("onMac") == Some(&Value::Bool(true)),
+        })
+    }
+
+    /// An action on the Bot's own browser or computer, here or on its other Mac (`onBotScreen`).
+    pub fn on_bot_screen(&self) -> bool {
+        self.kind == "action" && (self.target.is_some() || self.on_mac)
+    }
 }
 
 fn default_true() -> bool {
@@ -166,6 +194,8 @@ pub struct BotPlanView {
     pub steps: Vec<RemoteBotPlanStep>,
     pub items: Vec<(String, RemoteBotPlanItem)>,
     pub revision: u32,
+    /// When an approved plan ends, in epoch milliseconds.
+    pub expires_at: Option<i64>,
     pub from: Option<String>,
 }
 
@@ -196,6 +226,7 @@ pub fn remote_bot_plan_view(bot_id: &str, plan: &RemoteBotPlan) -> BotPlanView {
         steps: plan.steps.clone(),
         items: plan.items.iter().enumerate().map(|(i, item)| (format!("item-{i}"), item.clone())).collect(),
         revision: hash,
+        expires_at: parse_created_at(plan.expires_at.as_deref()),
         from: plan.from.clone(),
     }
 }
@@ -444,6 +475,8 @@ pub struct RemoteBotSessionWire {
     pub epoch: String,
     pub seq: u64,
     pub state: String,
+    /// Only while interrupted: why Resume is refused.
+    pub blocked: Option<String>,
     pub entries: Vec<RemoteBotSessionEntry>,
     pub partial: Option<String>,
     pub has_older: bool,
@@ -454,6 +487,61 @@ pub struct RemoteBotSessionWire {
     pub activity: Option<RemoteBotActivity>,
     pub queued: Vec<RemoteBotQueuedMessage>,
     pub question: Option<Value>,
+}
+
+fn wire_text(value: &Value, key: &str) -> Option<String> {
+    value.get(key).and_then(Value::as_str).map(str::to_owned)
+}
+
+/// One optional part of a frame: absent and null both read as none, anything unreadable as an error.
+fn wire_part<T: serde::de::DeserializeOwned>(value: &Value, key: &str) -> Option<Option<T>> {
+    match value.get(key) {
+        None | Some(Value::Null) => Some(None),
+        Some(part) => serde_json::from_value(part.clone()).ok().map(Some),
+    }
+}
+
+fn wire_handoff(value: &Value) -> Option<Option<RemoteBotHandoff>> {
+    match value.get("handoff") {
+        None | Some(Value::Null) => Some(None),
+        Some(handoff) => RemoteBotHandoff::from_wire(handoff).map(Some),
+    }
+}
+
+fn wire_entry(value: &Value) -> Option<RemoteBotSessionEntry> {
+    let kind = value.get("type").and_then(Value::as_str)?;
+    if matches!(kind, "settings_change" | "skill_proposal" | "lesson" | "memory_tidy") {
+        return Some(RemoteBotSessionEntry::Unshown { id: wire_text(value, "id")? });
+    }
+    serde_json::from_value(value.clone()).ok()
+}
+
+fn wire_entries(value: &Value) -> Option<Vec<RemoteBotSessionEntry>> {
+    value.get("entries")?.as_array()?.iter().map(wire_entry).collect()
+}
+
+impl RemoteBotSessionWire {
+    /// A session as `aiden_remote_proto::bot::session::parse_bot_session` hands it over, or `None`
+    /// for one this Mac cannot read.
+    pub fn from_wire(value: &Value) -> Option<Self> {
+        Some(Self {
+            bot_id: wire_text(value, "botId")?,
+            epoch: wire_text(value, "epoch")?,
+            seq: value.get("seq")?.as_u64()?,
+            state: wire_text(value, "state")?,
+            blocked: wire_text(value, "blocked"),
+            entries: wire_entries(value)?,
+            partial: wire_text(value, "partial"),
+            has_older: value.get("hasOlder")?.as_bool()?,
+            approval: wire_part(value, "approval")?,
+            handoff: wire_handoff(value)?,
+            access_request: wire_part(value, "accessRequest")?,
+            plan: wire_part(value, "plan")?,
+            activity: wire_part(value, "activity")?,
+            queued: wire_part(value, "queued")?.unwrap_or_default(),
+            question: value.get("question").filter(|question| !question.is_null()).cloned(),
+        })
+    }
 }
 
 /// Page of older entries (`RemoteBotSessionEntriesPage`).
@@ -467,6 +555,20 @@ pub struct RemoteBotSessionEntriesPage {
     pub host_count: Option<usize>,
 }
 
+impl RemoteBotSessionEntriesPage {
+    /// A page as the host supervisor hands it over, or `None` for one this Mac cannot read.
+    pub fn from_wire(value: &Value) -> Option<Self> {
+        Some(Self {
+            bot_id: wire_text(value, "botId")?,
+            epoch: wire_text(value, "epoch")?,
+            entries: wire_entries(value)?,
+            has_older: value.get("hasOlder")?.as_bool()?,
+            older_cursor: wire_text(value, "olderCursor"),
+            host_count: value.get("hostCount").and_then(Value::as_u64).and_then(|count| usize::try_from(count).ok()),
+        })
+    }
+}
+
 /// Mapped snapshot inside `RemoteBotSessionView`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemoteBotLiveSnapshot {
@@ -478,17 +580,20 @@ pub struct RemoteBotLiveSnapshot {
     pub state: BotSessionState,
     pub activity: Option<RemoteBotActivity>,
     pub queued: Vec<BotQueuedMessage>,
-    pub access_request: Option<BotPendingAccessRequest>,
-    pub plan: Option<BotPlanView>,
-    pub question: Option<Value>,
+    pub access_request: Option<Arc<BotPendingAccessRequest>>,
+    pub plan: Option<Arc<BotPlanView>>,
+    pub question: Option<Arc<BotPendingQuestion>>,
 }
 
 /// Complete remote Bot session view (`RemoteBotSessionView`).
+///
+/// Each prompt is shared, so a prompt the host sends again is told apart from the one already
+/// answered even when both read the same (`Arc::ptr_eq`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemoteBotSessionView {
     pub snapshot: RemoteBotLiveSnapshot,
-    pub approval: Option<RemoteBotApproval>,
-    pub handoff: Option<RemoteBotHandoff>,
+    pub approval: Option<Arc<RemoteBotApproval>>,
+    pub handoff: Option<Arc<RemoteBotHandoff>>,
     pub paused: bool,
     pub has_older: bool,
     pub older_cursor: Option<String>,
@@ -496,10 +601,18 @@ pub struct RemoteBotSessionView {
     pub older_host_span: usize,
 }
 
-fn map_state(wire_state: &str) -> BotSessionState {
+fn map_question(bot_id: &str, question: Option<&Value>) -> Option<Arc<BotPendingQuestion>> {
+    let mut question: BotPendingQuestion = serde_json::from_value(question?.clone()).ok()?;
+    question.bot_id = bot_id.to_owned();
+    Some(Arc::new(question))
+}
+
+fn map_state(wire_state: &str, blocked: Option<&str>) -> BotSessionState {
     match wire_state {
         "running" => BotSessionState::Running { submission_id: "remote".to_owned() },
-        "interrupted" => BotSessionState::Interrupted { submission_id: "remote".to_owned(), blocked: None },
+        "interrupted" => {
+            BotSessionState::Interrupted { submission_id: "remote".to_owned(), blocked: blocked.map(str::to_owned) }
+        }
         "needs_model" => BotSessionState::NeedsModel,
         "model_error" => BotSessionState::ModelError { message: String::new() },
         "unavailable" => BotSessionState::Unavailable,
@@ -536,15 +649,15 @@ pub fn remote_bot_session_view(wire: &RemoteBotSessionWire) -> RemoteBotSessionV
             seq: wire.seq,
             entries: mapped_entries,
             partial: wire.partial.as_ref().filter(|s| !s.is_empty()).cloned(),
-            state: map_state(&wire.state),
+            state: map_state(&wire.state, wire.blocked.as_deref()),
             activity: map_activity(wire.activity.as_ref()),
             queued: map_queued(&wire.queued),
-            access_request: wire.access_request.as_ref().map(|r| remote_bot_access_request(&wire.bot_id, r)),
-            plan: wire.plan.as_ref().map(|p| remote_bot_plan_view(&wire.bot_id, p)),
-            question: wire.question.clone(),
+            access_request: wire.access_request.as_ref().map(|r| Arc::new(remote_bot_access_request(&wire.bot_id, r))),
+            plan: wire.plan.as_ref().map(|p| Arc::new(remote_bot_plan_view(&wire.bot_id, p))),
+            question: map_question(&wire.bot_id, wire.question.as_ref()),
         },
-        approval: wire.approval.clone(),
-        handoff: wire.handoff.clone(),
+        approval: wire.approval.clone().map(Arc::new),
+        handoff: wire.handoff.clone().map(Arc::new),
         paused: wire.state == "paused",
         has_older: wire.has_older,
         older_cursor,
@@ -654,12 +767,11 @@ pub fn with_reread_older_remote_bot_entries(
 
 /// Stream event payload (`AidenRemoteBotSessionEvent`).
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[allow(clippy::large_enum_variant, reason = "wire event enum carries full snapshot frames inline")]
 pub enum RemoteBotEventKind {
-    Snapshot(RemoteBotSessionWire),
+    Snapshot(Box<RemoteBotSessionWire>),
     Partial(String),
     Entry(RemoteBotSessionEntry),
-    State(String),
+    State { state: String, blocked: Option<String> },
     Approval(Option<RemoteBotApproval>),
     Question(Option<Value>),
     Handoff(Option<RemoteBotHandoff>),
@@ -668,6 +780,14 @@ pub enum RemoteBotEventKind {
     Activity(Option<RemoteBotActivity>),
     Queued(Vec<RemoteBotQueuedMessage>),
     Closed,
+    Unshown,
+}
+
+impl RemoteBotEventKind {
+    /// A `state` frame that blocks nothing.
+    pub fn state(state: &str) -> Self {
+        Self::State { state: state.to_owned(), blocked: None }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -676,6 +796,44 @@ pub struct RemoteBotSessionEvent {
     pub epoch: String,
     pub seq: u64,
     pub kind: RemoteBotEventKind,
+}
+
+impl RemoteBotSessionEvent {
+    /// A stream event as `aiden_remote_proto::bot::session::parse_bot_session_event` hands it over.
+    /// `None` is one this Mac cannot read: the follower reads the session again
+    /// ([`RemoteBotSessionFollower::on_resync`](crate::remote_bot_session_follower::RemoteBotSessionFollower::on_resync)).
+    pub fn from_wire(value: &Value) -> Option<Self> {
+        let payload = value.get("payload")?;
+        let kind = match value.get("type")?.as_str()? {
+            "snapshot" => {
+                RemoteBotEventKind::Snapshot(Box::new(RemoteBotSessionWire::from_wire(payload.get("session")?)?))
+            }
+            "partial" => RemoteBotEventKind::Partial(wire_text(payload, "text")?),
+            "entry" => RemoteBotEventKind::Entry(wire_entry(payload.get("entry")?)?),
+            "state" => RemoteBotEventKind::State {
+                state: wire_text(payload, "state")?,
+                blocked: wire_text(payload, "blocked"),
+            },
+            "question" => {
+                RemoteBotEventKind::Question(payload.get("question").filter(|question| !question.is_null()).cloned())
+            }
+            "approval" => RemoteBotEventKind::Approval(wire_part(payload, "approval")?),
+            "handoff" => RemoteBotEventKind::Handoff(wire_handoff(payload)?),
+            "access_request" => RemoteBotEventKind::AccessRequest(wire_part(payload, "accessRequest")?),
+            "plan" => RemoteBotEventKind::Plan(wire_part(payload, "plan")?),
+            "activity" => RemoteBotEventKind::Activity(wire_part(payload, "activity")?),
+            "queued" => RemoteBotEventKind::Queued(wire_part(payload, "queued")?.unwrap_or_default()),
+            "closed" => RemoteBotEventKind::Closed,
+            "issues" => RemoteBotEventKind::Unshown,
+            _ => return None,
+        };
+        Some(Self {
+            bot_id: wire_text(value, "botId")?,
+            epoch: wire_text(value, "epoch")?,
+            seq: value.get("seq")?.as_u64()?,
+            kind,
+        })
+    }
 }
 
 /// Applies one stream event; returns `None` on epoch mismatch or sequence gap (`applyRemoteBotSessionEvent`).
@@ -714,22 +872,27 @@ pub fn apply_remote_bot_session_event(
                 }
             }
         }
-        RemoteBotEventKind::State(state) => {
-            out.snapshot.state = map_state(state);
+        RemoteBotEventKind::State { state, blocked } => {
+            out.snapshot.state = map_state(state, blocked.as_deref());
             out.paused = state == "paused";
         }
-        RemoteBotEventKind::Approval(a) => out.approval = a.clone(),
-        RemoteBotEventKind::Question(q) => out.snapshot.question = q.clone(),
-        RemoteBotEventKind::Handoff(h) => out.handoff = h.clone(),
+        RemoteBotEventKind::Approval(a) => out.approval = a.clone().map(Arc::new),
+        RemoteBotEventKind::Question(q) => {
+            out.snapshot.question = map_question(&out.snapshot.bot_id, q.as_ref());
+        }
+        RemoteBotEventKind::Handoff(h) => out.handoff = h.clone().map(Arc::new),
         RemoteBotEventKind::AccessRequest(r) => {
-            out.snapshot.access_request = r.as_ref().map(|req| remote_bot_access_request(&out.snapshot.bot_id, req));
+            out.snapshot.access_request =
+                r.as_ref().map(|req| Arc::new(remote_bot_access_request(&out.snapshot.bot_id, req)));
         }
         RemoteBotEventKind::Plan(p) => {
-            out.snapshot.plan = p.as_ref().map(|plan| remote_bot_plan_view(&out.snapshot.bot_id, plan));
+            out.snapshot.plan = p.as_ref().map(|plan| Arc::new(remote_bot_plan_view(&out.snapshot.bot_id, plan)));
         }
         RemoteBotEventKind::Activity(a) => out.snapshot.activity = map_activity(a.as_ref()),
         RemoteBotEventKind::Queued(q) => out.snapshot.queued = map_queued(q),
-        RemoteBotEventKind::Closed => {}
+        // The host reopens a closed stream with a fresh snapshot; what this Mac does not draw (Bot
+        // issue cards are a phone surface) still counts in the sequence.
+        RemoteBotEventKind::Closed | RemoteBotEventKind::Unshown => {}
     }
     Some(out)
 }
@@ -774,125 +937,5 @@ pub fn remote_bot_session_gap_description(features: &[&str], host_name: &str) ->
             )
         }
         RemoteBotSessionGap::Update => format!("Update Aiden on {host_name} to chat with its Bots here."),
-    }
-}
-
-/// Synchronous follower state machine mirroring `RemoteBotSessionFollower`
-/// (buffers in-flight events, coalesces bursts of resyncs into one follow-up read, tracks gone/failed/reloads).
-#[derive(Debug, Clone, Default)]
-pub struct RemoteBotSessionFollowerState {
-    pub view: Option<RemoteBotSessionView>,
-    pub gone: bool,
-    pub failed: Option<String>,
-    pub stream: String,
-    pub reading: bool,
-    pub resync_pending: bool,
-    pub buffered_events: Vec<RemoteBotSessionEvent>,
-    pub read_count: usize,
-    pub subscription_joins: usize,
-    pub active_subscription: Option<String>,
-}
-
-impl RemoteBotSessionFollowerState {
-    pub fn begin_start(&mut self, sub_id: Result<String, String>) {
-        self.subscription_joins += 1;
-        match sub_id {
-            Ok(id) => {
-                self.active_subscription = Some(id);
-                self.stream = "streaming".to_owned();
-                self.gone = false;
-            }
-            Err(err) => {
-                self.active_subscription = None;
-                self.failed = Some(err);
-            }
-        }
-        self.begin_read();
-    }
-
-    pub fn begin_read(&mut self) {
-        if self.reading {
-            self.resync_pending = true;
-            return;
-        }
-        self.reading = true;
-        self.read_count += 1;
-    }
-
-    /// Finishes an in-flight read, drains buffered events on top, and starts one coalesced follow-up read if needed.
-    pub fn finish_read(&mut self, outcome: Result<RemoteBotSessionWire, (Option<u16>, String)>) -> bool {
-        self.reading = false;
-        match outcome {
-            Ok(wire) => {
-                self.failed = None;
-                self.gone = false;
-                let mut next_view = remote_bot_session_view(&wire);
-                let buffered = std::mem::take(&mut self.buffered_events);
-                for ev in buffered {
-                    if let Some(updated) = apply_remote_bot_session_event(&next_view, &ev) {
-                        next_view = updated;
-                    }
-                }
-                self.view = Some(next_view);
-            }
-            Err((Some(404), _)) => {
-                self.gone = true;
-            }
-            Err((_, msg)) => {
-                self.failed = Some(msg);
-            }
-        }
-        if self.resync_pending {
-            self.resync_pending = false;
-            self.begin_read();
-            return true;
-        }
-        false
-    }
-
-    /// Receives a live stream event; returns `true` if a resync read is triggered.
-    pub fn on_event(&mut self, event: RemoteBotSessionEvent) -> bool {
-        if self.reading {
-            self.buffered_events.push(event);
-            return false;
-        }
-        let Some(current) = &self.view else {
-            self.buffered_events.push(event);
-            return false;
-        };
-        if let Some(next) = apply_remote_bot_session_event(current, &event) {
-            self.view = Some(next);
-            false
-        } else {
-            self.begin_read();
-            true
-        }
-    }
-
-    pub fn on_stream_state(&mut self, state: &str) {
-        self.stream = state.to_owned();
-        if state == "gone" {
-            self.gone = true;
-            self.active_subscription = None;
-        }
-    }
-
-    pub fn on_resync(&mut self) {
-        self.begin_read();
-    }
-
-    pub fn reload(&mut self, sub_id: Result<String, String>) {
-        self.failed = None;
-        self.gone = false;
-        if self.active_subscription.is_none() {
-            self.begin_start(sub_id);
-        } else {
-            self.begin_read();
-        }
-    }
-
-    pub fn stop(&mut self) -> Option<String> {
-        self.buffered_events.clear();
-        self.active_subscription.take()
     }
 }

@@ -506,7 +506,7 @@ hand-editable and merge-friendly; one entry per line block, sorted by `ts`.
 | --- | --- | --- |
 | `parity check` | Structural validation (below). Default mode in CI. | 1 on any error |
 | `parity check --strict` | Also fails on stale ports (TS changed since `portedAgainst`) and on unregistered TS files | 1 |
-| `parity check --milestone <m>` | Fails unless every `<m>` entry is `ported` or `not-applicable` and none of its `excludedCases` names `<m>`. Cumulative: an entry of an earlier milestone also fails when one of its `excludedCases` is deferred to a milestone after its own and at or before `<m>` (a v0.1 row with a case excluded to v0.2 fails `--milestone v0.2`). `cargo xtask ci` runs it with `GATE_MILESTONE` (`v0.4` since 2026-12-14) | 1 |
+| `parity check --milestone <m>` | Fails unless every `<m>` entry is `ported` or `not-applicable` and none of its `excludedCases` names `<m>`. Cumulative: an entry of an earlier milestone also fails when one of its `excludedCases` is deferred to a milestone after its own and at or before `<m>` (a v0.1 row with a case excluded to v0.2 fails `--milestone v0.2`). `cargo xtask ci` runs it with `GATE_MILESTONE` (currently `v0.5`) | 1 |
 | `parity verify --junit <path>` | Reads nextest's JUnit report and fails if any `/// ts:` test of a `ported` entry did not run and pass (catches `#[ignore]`, cfg-ed out, or filtered tests) | 1 |
 | `parity report [--json\|--markdown]` | Progress per area × milestone (files and cases), stale list; prints to stdout only | 0 |
 | `parity seed` / `parity sync` | Seed once; `sync` adds new TS files as `pending`/`unassigned` and marks deleted ones `ts-removed` (writes the ledger; never in CI) | 0 |
@@ -706,14 +706,70 @@ files today: git, worktrees, workspace files, coding tools, devices, dictation p
 `platforms: ["macos"]` in the ledger and runs in the macOS Rust job; everything else runs on
 Ubuntu.
 
+#### 3.7.2 v0.5 parity and e2e coverage (Bots and media, 2026-12-16)
+
+- **Crate parity suites (`cargo xtask test --profile ci`):**
+  - **Bot crates (9 crates — 6 headless + 3 Rune feature):** `aiden-bots` (Bot identity, pause,
+    avatars, capabilities, messages, memory, plans, open work, rules, peers, issues, learning,
+    skills, wake-ups, health, delivery, settings changes, workspace chats, scheduled routines,
+    shared `BotMutationGate`), `aiden-bot-computers` (Linux VM provisioning on Apple silicon Macs,
+    control, RFB/VNC screen frames, SSH guest driver, bounded process/resource probes),
+    `aiden-bot-runtime` (durable harness, Electron session SQLite migration via
+    `open_file_migrating`, streaming partials, tool assembly & effect-time revalidation,
+    crash-recovery SIGKILL memo tests, live projection, `LegacyChatWorkHost`),
+    `aiden-bot-routine-events` (event sources, Composio calendar/watch inspection, iMCP mail host),
+    `aiden-bot-handlers` (desktop Bot command/IPC handlers), `aiden-telegram` (Bot API, bindings,
+    inbound/outbound, markdown, queue, thread store), plus Rune feature crates
+    `aiden-feature-bots`, `aiden-feature-bots-pages`, and `aiden-feature-bot-bubbles`, alongside
+    `aiden-remote-server` Bot routes/sessions and `aiden-browser` Bot credential boundary tests.
+  - **Speech, Live, Devices, and Webhooks crates:** `aiden-voice` (including `local_speech::live` /
+    `local_speech_live_core`, 21 parity cases) and `aiden-voice-native`, `aiden-tts` (Read Aloud &
+    voice resolution), `aiden-live` + `aiden-feature-live`, `aiden-devices` +
+    `aiden-feature-devices` (including `ViewerRuntime` 3D Phone/Duo scene math and Android/iOS
+    stream/feature parity), and `aiden-schedule` webhooks.
+- **Desktop e2e suites (`rust/apps/aiden-desktop/tests/e2e/`, `cargo xtask test --profile e2e`):**
+  - **Bots (18 suites):** `bot_access_requests`, `bot_browser`, `bot_computer_tab`, `bot_computers`,
+    `bot_connect_card`, `bot_connector_watches`, `bot_handoff_own_screen`, `bot_live_chat`,
+    `bot_messaging`, `bot_open_work`, `bot_peers`, `bot_plans`, `bot_routine_models`, `bot_sign_in`,
+    `bots_persistence`, `bots_platform_contract`, `bots_sidebar_panel`, `bots_starter`.
+  - **Devices & Simulators (8 suites):** `environment_devices_agent`, `environment_devices_android`,
+    `environment_devices_features`, `environment_devices_stream`, `environment_devices_support`,
+    `environment_devices_tab`, `settings_simulator_ssh_hosts`, `simulator_settings`.
+  - **Speech, Read Aloud, Live & Webhooks (8 suites):** `composer_dictation`, `voice_dictation`,
+    `voice_settings_gemini_setup`, `read_aloud`, `remote_speech`, `live_app_control`, `live_voice`,
+    `scheduled_webhooks`.
+- **Electron/WebAudio-only `not-applicable` rows (v0.5):** six Live & MediaRecorder rows
+  (`renderer/lib/live-pcm-capture.test.ts`, `renderer/lib/pcm-recorder.test.ts` with `coveredBy` on
+  `tts/voice_recorder.rs`, `renderer/lib/media-recorder-stop.test.ts`,
+  `main/services/gemini-live/app-control/debugger-port.test.ts`,
+  `main/services/gemini-live/display-capture-acceptance-core.test.ts`, and
+  `main/services/gemini-live/display-media-contract.test.ts`) plus two Node `.mjs` Live
+  spike/acceptance scripts (`scripts/gemini-live-electron-spike-core.test.mjs`,
+  `scripts/gemini-live-google-acceptance.test.mjs`) are marked `not-applicable` with exact rationale
+  in master plan §8.7.
+- **Headless and no-Keychain test safety:** every unit and e2e suite runs without opening a host OS
+  window or touching real OS key stores, microphones, cameras, screens, or VMs:
+  - `ProviderKeyStore` injects `MemoryKeyring`, and Bot capability anchors read `EnvSnapshot`
+    (`AIDEN_E2E_KEEP_AWAKE_LOG` / test profile) so e2e runs never write to the real macOS login
+    Keychain or Linux Secret Service (`Review-Batch-8`).
+  - `DesktopBotBubbles` checks `is_e2e_headless()` (`cfg!(test)`, `AIDEN_E2E_KEEP_AWAKE_LOG` in
+    process env or `EnvSnapshot`, `AIDEN_HEADLESS`, or empty `rune::displays()`) so per-display
+    overlay window controllers execute full access/state/view logic without spawning host windows.
+  - Live voice replaces audio/screen/provider I/O with silent `LiveSeams` fakes, Devices injects
+    fake host ports (`set_test_ports_factory`), and Bot computers never download restore images or
+    start Lume VMs during tests.
+- **Report-only pixel goldens:** `rust-goldens-linux` and `rust-macos` remain report-only and do
+  not gate `CI required`; known settings (0/8 baseline from `S-sweep`) and onboarding (0/5 pixel)
+  diffs remain unblessed until visual golden reconciliation.
+
 ### 3.8 CI for the Rust workspace
 
 Landed in v0.2 (wave D). The jobs as they run are in [`docs/ci.md`](../../ci.md): required
-`rust-parity` (`parity check --strict --milestone v0.4` since 2026-12-14, also on TS test-file changes),
-`rust-static` and `rust-test` (Linux, `ci` and `e2e` profiles, then `parity verify`);
-report-only `rust-goldens-linux` (the 3.6.2 container) and `rust-macos` (golden profile on PRs,
-whole `cargo xtask ci` on `main`). The original proposal follows; where it differs, `docs/ci.md`
-and `.github/workflows/ci.yml` win.
+`rust-parity` (`parity check --strict --milestone v0.5` since 2026-12-17, matching `GATE_MILESTONE`; also runs
+on TS test-file changes), `rust-static` and `rust-test` (Linux, `ci` and `e2e` profiles, then
+`parity verify`); report-only `rust-goldens-linux` (the 3.6.2 container) and `rust-macos` (golden
+profile on PRs, whole `cargo xtask ci` on `main`). The original proposal follows; where it differs,
+`docs/ci.md` and `.github/workflows/ci.yml` win.
 
 1. **Area**: add `rust` to `ci-changes.mjs`: `rust/**` selects `rust` only (plus `desktop` when
    `rust/tools/**` changes, since those run Node against `renderer/`); `protocol/**` adds `rust`

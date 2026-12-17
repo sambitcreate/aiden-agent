@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::pal::Tone;
 use aiden_ui::{Pal, Type};
-use rune::{El, col, el, row, text};
+use rune::{El, TextEdit, col, el, row, text, text_input};
 use serde::{Deserialize, Serialize};
 
 /// UTF-8 and scalar bounds for open-work title and notes (`bot-open-work-page.test.tsx:288-298`).
@@ -164,6 +164,21 @@ pub enum BotOpenWorkMutation {
 }
 
 impl BotOpenWorkMutation {
+    /// The change as the handler reads it: an edit's new values sit in `patch`.
+    pub fn request(&self) -> serde_json::Value {
+        let mut request = serde_json::json!(self);
+        if matches!(self, Self::Edit { .. })
+            && let Some(fields) = request.as_object_mut()
+        {
+            let patch: serde_json::Map<String, serde_json::Value> = ["title", "note", "state", "waitingReason"]
+                .into_iter()
+                .filter_map(|key| fields.remove(key).map(|value| (key.to_owned(), value)))
+                .collect();
+            fields.insert("patch".to_owned(), patch.into());
+        }
+        request
+    }
+
     pub fn mutation_id(&self) -> &str {
         match self {
             Self::Add { mutation_id, .. }
@@ -293,10 +308,61 @@ pub struct BotOpenWorkPageState {
     pub notice: Option<String>,
 }
 
+/// Which editor field changed in [`bot_open_work_content_with_edits`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpenWorkEditField {
+    Title,
+    Note,
+}
+
+/// Rune edit buffers for the open-work editor, kept beside the page state.
+#[derive(Default)]
+pub struct OpenWorkEdits {
+    pub title: TextEdit,
+    pub note: TextEdit,
+}
+
+impl OpenWorkEdits {
+    /// Loads an editor draft into the text buffers.
+    pub fn sync(&mut self, editor: Option<&OpenWorkEditor>) {
+        self.title = TextEdit::new(editor.map(|e| e.title.as_str()).unwrap_or(""));
+        self.note = TextEdit::new(editor.map(|e| e.note.as_str()).unwrap_or(""));
+    }
+}
+
 /// Renders `BotOpenWorkContent` (`bot-open-work-page.tsx`).
 pub fn bot_open_work_content<S: 'static>(
     state: &BotOpenWorkPageState,
     pending: &[PendingOpenWorkEntry],
+    on_action: crate::ActionCallback<S, BotOpenWorkAction>,
+    p: &Pal,
+    t: &Type,
+) -> El {
+    bot_open_work_content_impl::<S>(state, pending, None, None, None, on_action, p, t)
+}
+
+/// Renders `BotOpenWorkContent` with real Rune text inputs for the title and notes editor.
+#[allow(clippy::too_many_arguments, reason = "view function mirrors component props")]
+pub fn bot_open_work_content_with_edits<S: 'static>(
+    state: &BotOpenWorkPageState,
+    pending: &[PendingOpenWorkEntry],
+    edits: &OpenWorkEdits,
+    access: fn(&mut S) -> &mut OpenWorkEdits,
+    on_field: crate::ActionCallback<S, (OpenWorkEditField, String)>,
+    on_action: crate::ActionCallback<S, BotOpenWorkAction>,
+    p: &Pal,
+    t: &Type,
+) -> El {
+    bot_open_work_content_impl::<S>(state, pending, Some(edits), Some(access), Some(on_field), on_action, p, t)
+}
+
+#[allow(clippy::too_many_arguments, reason = "shared view body for both entry points")]
+fn bot_open_work_content_impl<S: 'static>(
+    state: &BotOpenWorkPageState,
+    pending: &[PendingOpenWorkEntry],
+    edits: Option<&OpenWorkEdits>,
+    access: Option<fn(&mut S) -> &mut OpenWorkEdits>,
+    on_field: Option<crate::ActionCallback<S, (OpenWorkEditField, String)>>,
     on_action: crate::ActionCallback<S, BotOpenWorkAction>,
     p: &Pal,
     t: &Type,
@@ -369,23 +435,50 @@ pub fn bot_open_work_content<S: 'static>(
         let can_save = editor.can_save(host_stop_pending, frozen);
         let is_edit = editor.editing_id.is_some();
 
-        let mut ed = col()
-            .key("ow-editor")
-            .gap(6.0)
-            .child(
+        let field_inputs = match (edits, access, on_field) {
+            (Some(buffer), Some(access), Some(on_field)) => {
+                let cb_title = on_field.clone();
+                let title = text_input(&buffer.title, t.regular)
+                    .key("ow-title-input")
+                    .role("textbox")
+                    .label("Work title")
+                    .placeholder("Work title".to_owned(), p.text2)
+                    .color(p.text)
+                    .disabled(frozen)
+                    .on_edit(move |s: &mut S| &mut access(s).title)
+                    .on_input_change(move |s: &mut S, _tx| {
+                        let value = access(s).title.text.clone();
+                        cb_title(s, (OpenWorkEditField::Title, value));
+                    });
+                let cb_note = on_field;
+                let note = text_input(&buffer.note, t.regular)
+                    .key("ow-note-input")
+                    .role("textbox")
+                    .label("Work notes")
+                    .placeholder("Work notes".to_owned(), p.text2)
+                    .color(p.text)
+                    .disabled(frozen)
+                    .on_edit(move |s: &mut S| &mut access(s).note)
+                    .on_input_change(move |s: &mut S, _tx| {
+                        let value = access(s).note.text.clone();
+                        cb_note(s, (OpenWorkEditField::Note, value));
+                    });
+                (title, note)
+            }
+            _ => (
                 el().key("ow-title-input")
                     .role("textbox")
                     .label("Work title")
                     .disabled(frozen)
                     .child(text(editor.title.clone()).font(t.regular).color(p.text)),
-            )
-            .child(
                 el().key("ow-note-input")
                     .role("textbox")
                     .label("Work notes")
                     .disabled(frozen)
                     .child(text(editor.note.clone()).font(t.regular).color(p.text)),
-            );
+            ),
+        };
+        let mut ed = col().key("ow-editor").gap(6.0).child(field_inputs.0).child(field_inputs.1);
         if editor.conflict_item.is_some() {
             let cb_keep = on_action.clone();
             ed = ed.child(

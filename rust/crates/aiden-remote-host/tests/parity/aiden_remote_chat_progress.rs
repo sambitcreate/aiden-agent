@@ -66,28 +66,25 @@ struct Fixture {
 
 fn fixture(overrides: Options) -> Fixture {
     let events = overrides.events.unwrap_or_default();
-    let service = Arc::new(ChatProgressService::new(
-        ChatProgressPorts {
-            instance_id: overrides.instance_id,
-            authorize: overrides.authorize.unwrap_or_else(|| {
-                Arc::new(|device_id, chat_id, _capability| {
-                    assert_eq!(device_id, "device-1");
-                    assert_eq!(chat_id, "chat-1");
-                    Box::pin(async move { Ok(authorized("chat-1")) })
-                })
-            }),
-            app_controls_enabled: overrides.app_controls_enabled,
-            read_todo: overrides.read_todo.unwrap_or_else(|| {
-                Arc::new(|_chat_id| {
-                    let todo = todo();
-                    Box::pin(async move { Ok(todo) })
-                })
-            }),
-            events: Arc::clone(&events),
-            now: Arc::new(|| 1000.0),
-        },
-        "epoch-1",
-    ));
+    let service = Arc::new(ChatProgressService::from_ports(ChatProgressPorts {
+        instance_id: overrides.instance_id,
+        authorize: overrides.authorize.unwrap_or_else(|| {
+            Arc::new(|device_id, chat_id, _capability| {
+                assert_eq!(device_id, "device-1");
+                assert_eq!(chat_id, "chat-1");
+                Box::pin(async move { Ok(authorized("chat-1")) })
+            })
+        }),
+        app_controls_enabled: overrides.app_controls_enabled,
+        read_todo: overrides.read_todo.unwrap_or_else(|| {
+            Arc::new(|_chat_id| {
+                let todo = todo();
+                Box::pin(async move { Ok(todo) })
+            })
+        }),
+        events: Arc::clone(&events),
+        now: Arc::new(|| 1000.0),
+    }));
     Fixture { service, events }
 }
 

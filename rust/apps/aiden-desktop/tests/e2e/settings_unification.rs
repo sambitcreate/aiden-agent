@@ -1065,13 +1065,11 @@ fn a_merged_settings_page_switches_tabs_in_place_and_back_to_app_leaves_in_one_s
     app.wait_until("Settings closed in one step", |a| a.role("navigation", "Settings").is_none());
 }
 
-/// Rust-only e2e: settings search opens the Text to Speech tab for "read aloud" and scrolls
-/// Bot messaging into view on Approvals for "message each other". (Appearance's `Links` anchor
-/// scroll lives in `features/settings/src/appearance.rs`, outside this wave's owned scope.)
+/// ts: settings search opens the tab that matched, the Links row on Appearance and Bot messaging on Approvals
 #[test]
-fn settings_search_opens_tts_tab_and_bot_messaging_on_approvals() {
+fn settings_search_opens_the_tab_that_matched_the_links_row_on_appearance_and_bot_messaging_on_approvals() {
     let mut app = launched();
-    app.resize((1100.0, 620.0));
+    app.resize((1100.0, 560.0));
     app.click_button("Settings");
     app.wait_until("Settings navigation", |a| a.role("navigation", "Settings").is_some());
     let search_key =
@@ -1081,6 +1079,20 @@ fn settings_search_opens_tts_tab_and_bot_messaging_on_approvals() {
     app.click_button("Voice & Speech");
     app.wait_until("Text to Speech tab selected", |a| a.has_state("tab", "Text to Speech", "selected"));
 
+    app.fill(&search_key, "open links");
+    app.click_button("Appearance");
+    app.wait_until("Links combobox in viewport", |a| in_viewport(a, "combobox", "Open chat links in"));
+    let appearance_headings = app.all("heading").into_iter().filter(|n| n.name() == Some("Appearance")).count();
+    assert_eq!(appearance_headings, 1, "one Appearance heading");
+
+    // Asking again brings the row back after the page was scrolled away from it.
+    app.h.wheel(CONTENT_KEY, 2000.0);
+    app.pump();
+    assert!(!in_viewport(&app, "combobox", "Open chat links in"), "Links row scrolled out of viewport");
+    app.click_button("Appearance");
+    app.wait_until("Links combobox back in viewport", |a| in_viewport(a, "combobox", "Open chat links in"));
+
+    // Bot messaging is a spot on Approvals: its tab shows and the switch scrolls into view.
     app.fill(&search_key, "message each other");
     app.click_button("Approvals");
     app.wait_until("Approvals tab selected", |a| a.has_state("tab", "Approvals", "selected"));

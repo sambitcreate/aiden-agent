@@ -26,8 +26,8 @@ pub use features::{
 };
 pub use host::{
     DeviceLogUi, DeviceToolsUi, DevicesCommand, DevicesHost, DevicesUiState, DuoHoldUi, HostMaintenanceUi,
-    MiniPlayerDrag, RailMenu, SettingsConfirm, SshHostEditorUi, ToolUpdateNotice, ToolsField, ToolsSelect, ViewerMode,
-    ViewerStreamStatus, finish_device_action, read_device_settings,
+    MiniPlayerDrag, RailMenu, SettingsConfirm, SshHostEditorUi, ToolUpdateNotice, ToolsField, ToolsSelect,
+    Viewer3dInput, ViewerMode, ViewerStreamStatus, finish_device_action, read_device_settings,
 };
 pub use host_diagnostics::{
     DEVICE_TOOL_LABEL_AGENT, DEVICE_TOOL_LABEL_HUB, device_host_diagnostics, device_host_diagnostics_view,

@@ -141,15 +141,14 @@
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "unit",
     "milestone": "v0.5",
-    "status": "partial",
+    "status": "ported",
     "portedAgainst": {
       "commit": "7aaa783406825fe07b99e3c30040a02416e9faeb",
       "sha256": "e02bff3e5185b4b4d5ae07316a2ea1f8dd4f843e529b44033a212d7aeb059a0f"
     },
     "rust": [
       "rust/crates/aiden-remote-server/tests/parity/aiden_remote_bot_allowed.rs"
-    ],
-    "reason": "Every TS case is ported and passes on the real allow-list and approval rule book. Neither aiden-desktop nor aiden-server mounts this surface (RouterExtensions.bots) yet: Wave H2B."
+    ]
   },
   {
     "ts": "main/services/aiden-remote-bot-files.test.ts",
@@ -157,15 +156,14 @@
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "source-contract",
     "milestone": "v0.5",
-    "status": "partial",
+    "status": "ported",
     "portedAgainst": {
       "commit": "7aaa783406825fe07b99e3c30040a02416e9faeb",
       "sha256": "69d36978a7a11f5691a2e5a04154a5a180a04e1ad7e7b6af40b580ee21acd393"
     },
     "rust": [
       "rust/crates/aiden-remote-server/tests/parity/aiden_remote_bot_files.rs"
-    ],
-    "reason": "Every TS case is ported and passes on the real Bot Files service, router and disk. Neither aiden-desktop nor aiden-server mounts this surface (RouterExtensions.bots) yet: Wave H2B."
+    ]
   },
   {
     "ts": "main/services/aiden-remote-bot-handoffs.test.ts",
@@ -173,15 +171,14 @@
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "contract",
     "milestone": "v0.5",
-    "status": "partial",
+    "status": "ported",
     "portedAgainst": {
       "commit": "7aaa783406825fe07b99e3c30040a02416e9faeb",
       "sha256": "eff41a55784ba86b90d3aaef4c53fbdb746ecb674e137b6d59787608add9a4a8"
     },
     "rust": [
       "rust/crates/aiden-remote-server/tests/parity/aiden_remote_bot_handoffs.rs"
-    ],
-    "reason": "Every TS case is ported and passes on the real hand-off service and router. Neither aiden-desktop nor aiden-server mounts this surface (RouterExtensions.bots) yet: Wave H2B."
+    ]
   },
   {
     "ts": "main/services/aiden-remote-bot-open-work.test.ts",
@@ -189,15 +186,14 @@
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "contract",
     "milestone": "v0.5",
-    "status": "partial",
+    "status": "ported",
     "portedAgainst": {
       "commit": "7aaa783406825fe07b99e3c30040a02416e9faeb",
       "sha256": "178d36372297d4ae0aca0933089e19225c5ff73b57a969c96a719f90aac4256b"
     },
     "rust": [
       "rust/crates/aiden-remote-server/tests/parity/aiden_remote_bot_open_work.rs"
-    ],
-    "reason": "Every TS case is ported and passes on the real Open Work adapter and router. Neither aiden-desktop nor aiden-server mounts this surface (RouterExtensions.bots) yet: Wave H2B."
+    ]
   },
   {
     "ts": "main/services/aiden-remote-bot-peers.test.ts",
@@ -205,15 +201,14 @@
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "contract",
     "milestone": "v0.5",
-    "status": "partial",
+    "status": "ported",
     "portedAgainst": {
       "commit": "7aaa783406825fe07b99e3c30040a02416e9faeb",
       "sha256": "1a43cb044c9659d3d5e207a06c9e98a525803db664228b88160e58744690e594"
     },
     "rust": [
       "rust/crates/aiden-remote-server/tests/parity/aiden_remote_bot_peers.rs"
-    ],
-    "reason": "Every TS case is ported and passes on the real router and peer wire checks. Neither aiden-desktop nor aiden-server mounts this surface (RouterExtensions.bots) yet: Wave H2B."
+    ]
   },
   {
     "ts": "main/services/aiden-remote-bot-routine-models.test.ts",
@@ -221,15 +216,14 @@
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "contract",
     "milestone": "v0.5",
-    "status": "partial",
+    "status": "ported",
     "portedAgainst": {
       "commit": "7aaa783406825fe07b99e3c30040a02416e9faeb",
       "sha256": "5895ef4dac1a3e8033a91ac579f5217f71e37ec52522169343b917914d77f414"
     },
     "rust": [
       "rust/crates/aiden-remote-server/tests/parity/aiden_remote_bot_routine_models.rs"
-    ],
-    "reason": "Every TS case is ported and passes on the real router. Neither aiden-desktop nor aiden-server mounts this surface (RouterExtensions.bots) yet: Wave H2B."
+    ]
   },
   {
     "ts": "main/services/aiden-remote-bot-session.test.ts",
@@ -263,15 +257,14 @@
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "contract",
     "milestone": "v0.5",
-    "status": "partial",
+    "status": "ported",
     "portedAgainst": {
       "commit": "7aaa783406825fe07b99e3c30040a02416e9faeb",
       "sha256": "a5cb2a7e9ab51053f8313d6eb3fc5974e107c5362eefd15e290b3d0d14662dfe"
     },
     "rust": [
       "rust/crates/aiden-remote-server/tests/parity/aiden_remote_bot_ux.rs"
-    ],
-    "reason": "Every TS case is ported and passes on the real template, saved-approval and suggestion code. Neither aiden-desktop nor aiden-server mounts this surface (RouterExtensions.bots) yet: Wave H2B."
+    ]
   },
   {
     "ts": "main/services/aiden-remote-bot-watches.test.ts",
@@ -279,15 +272,14 @@
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "contract",
     "milestone": "v0.5",
-    "status": "partial",
+    "status": "ported",
     "portedAgainst": {
       "commit": "7aaa783406825fe07b99e3c30040a02416e9faeb",
       "sha256": "42349d721bb22d35310a93b4394c74791931d35728acd58871de842cc9e2a302"
     },
     "rust": [
       "rust/crates/aiden-remote-server/tests/parity/aiden_remote_bot_watches.rs"
-    ],
-    "reason": "Every TS case is ported and passes on the real connector-watch service and router. Neither aiden-desktop nor aiden-server mounts this surface (RouterExtensions.bots) yet: Wave H2B."
+    ]
   },
   {
     "ts": "main/services/aiden-remote-bots.test.ts",
@@ -295,15 +287,14 @@
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "unit",
     "milestone": "v0.5",
-    "status": "partial",
+    "status": "ported",
     "portedAgainst": {
       "commit": "7aaa783406825fe07b99e3c30040a02416e9faeb",
       "sha256": "9ac0bfebae4af3fbbc6db485303363b6cdac0defb4b165aa3be67ab90a7d7b93"
     },
     "rust": [
       "rust/crates/aiden-remote-server/tests/parity/aiden_remote_bots.rs"
-    ],
-    "reason": "Every TS case is ported and passes on the real Remote Bot service. Neither aiden-desktop nor aiden-server mounts this surface (RouterExtensions.bots) yet: Wave H2B."
+    ]
   },
   {
     "ts": "main/services/aiden-remote-chat-progress-authorize.test.ts",
@@ -327,12 +318,12 @@
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "integration",
     "milestone": "v0.3",
-    "status": "partial",
+    "status": "ported",
     "rust": [
       "rust/crates/aiden-remote-host/tests/parity/aiden_remote_chat_progress.rs",
-      "rust/crates/aiden-remote-host/tests/parity/aiden_remote_chat_progress_agents.rs"
+      "rust/crates/aiden-remote-host/tests/parity/aiden_remote_chat_progress_agents.rs",
+      "rust/crates/aiden-remote-server/tests/parity/aiden_remote_chat_progress.rs"
     ],
-    "reason": "R-peers review: fixed the surrogate-pair case (production agent_roster bounded_text now refuses lone surrogates with the TS 'characters' message and bounded_unicode_prefix counts UTF-16 units like boundedUnicodePrefix; test uses the TS slice inputs). Still weakened: 'a blocked subscriber stays open and receives only the newest snapshot once the socket drains' checks only the pending map (no blocked socket/drain, production progress_events_sse pump not exercised); 'restart preserves terminal failures…' asserts two test-supplied epochs differ instead of each service minting a fresh epoch.",
     "portedAgainst": {
       "commit": "c72afd766",
       "sha256": "1de5a041b98ae29f866000cf79cd9baf979cd2e3f498175f6c37d44870198ada"
@@ -769,15 +760,14 @@
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "unit",
     "milestone": "v0.5",
-    "status": "partial",
+    "status": "ported",
     "portedAgainst": {
       "commit": "7aaa783406825fe07b99e3c30040a02416e9faeb",
       "sha256": "5029c8bc582ee961db88c01b93d5469b73b1bc185288d6c5e0ae09d92f35435e"
     },
     "rust": [
       "rust/crates/aiden-peer/tests/parity/peer_bot_sessions.rs"
-    ],
-    "reason": "All 8 TS cases are ported and pass on the real PeerHostManager, which the desktop runs, but no app code calls bot_session_subscribe yet: Wave H2B."
+    ]
   },
   {
     "ts": "main/services/peer-discovery.test.ts",
@@ -1305,8 +1295,7 @@
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "unit",
     "milestone": "v0.5",
-    "status": "partial",
-    "reason": "All 15 cases pass 1:1 on the real PhoneViewer controller and scenes with the injectable ViewerRuntime; the actual Rune/GPU ViewerRuntime adapter and desktop mounting are still awaited (Wave H2B).",
+    "status": "ported",
     "rust": [
       "rust/crates/aiden-devices/tests/parity/d3_phone_viewer.rs"
     ],
@@ -1321,15 +1310,14 @@
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "contract",
     "milestone": "v0.5",
-    "status": "partial",
+    "status": "ported",
     "rust": [
       "rust/crates/aiden-devices/tests/parity/lib_device_stream_mobile_fixture.rs"
     ],
     "portedAgainst": {
       "commit": "1fb9dd7cd",
       "sha256": "8ba0766ff7f4bff0975376a5e7615a42caf0984040574eb028b1b9fa3299806a"
-    },
-    "reason": "Both cases run the shared contract's vectors through the encoder and screen-config decoder the app uses, but the rotate vectors are skipped: Rust rotates through DeviceService, not the input socket. Wave H2B: send rotation on the socket and drop the skip."
+    }
   },
   {
     "ts": "renderer/lib/hosts/chat-session-control.test.ts",
@@ -1755,15 +1743,14 @@
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "view",
     "milestone": "v0.5",
-    "status": "partial",
+    "status": "ported",
     "portedAgainst": {
       "commit": "7aaa78340",
       "sha256": "e1bdd65990531ffe1512261403c7c8bc2e738e570a6283142cf08ffd85dfda1c"
     },
     "rust": [
       "rust/features/bots-pages/tests/parity/bot_peers.rs"
-    ],
-    "reason": "All cases pass in aiden-feature-bots-pages; awaiting aiden-desktop BotPagesHost mount"
+    ]
   },
   {
     "ts": "renderer/main/peer-project-clone-dialog.test.tsx",
@@ -1787,15 +1774,14 @@
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "view",
     "milestone": "v0.5",
-    "status": "partial",
+    "status": "ported",
     "portedAgainst": {
       "commit": "7aaa78340",
       "sha256": "efbf249bc1a9c5263d40c9356408dff306790b2e59cbb8a2b1900fd18855b551"
     },
     "rust": [
       "rust/features/bots-pages/tests/parity/remote_bot_chat_view.rs"
-    ],
-    "reason": "All cases pass in aiden-feature-bots-pages; awaiting aiden-desktop BotPagesHost mount"
+    ]
   },
   {
     "ts": "renderer/main/remote-chat-images.test.tsx",
@@ -1846,34 +1832,7 @@
       "commit": "bc5766395",
       "sha256": "7a2ca944a7e4270c39751895bbaf0502ca8f91730a7dbceea69c5e73b666df81"
     },
-    "reason": "O-peers8: the pickers now sit in the composer as React's remoteContext/modelPicker slots (features/peers remote_new_chat_pickers.rs, port of remote-new-chat-pickers.tsx): RemoteMachinePicker ('Runs on {host}. Choose where this chat runs') and RemoteProjectPicker ('Project on {host}: {project}', cmdk search, Current project check, 'No matching projects.', Choose a folder on {host}…, Don't work in a project) in the composer's context bar via the defaulted ComposerHost::remote_context; the host's RemoteModelPicker replaces this Mac's model chip and the ThinkingControl slot is empty, so no Reasoning/effort controls show. Send readiness follows remoteNewChatSendBlockedReason (recomputed every frame as the host's projects/models arrive). Browse folders… opens RemoteFolderBrowserDialog: the host's shared roots, then a folder's subfolders with breadcrumbs and paging, read through RemoteHostAdapter roots/children, and Use this folder creates the project on the host (create_folder_workspace, outcome_unknown keeps the folder choice). Two-Mac e2e peers_remote_new_chat proves the pickers' place in the composer (rects inside composer-context-bar / the composer, no workspace picker, no thinking/reasoning/model-popover triggers), the model menu and a pick + pasted PNG reaching Mac B, and the project picker search + folder browser creating Mac B's project. O-peers7 model picker, attachments, unresolved banner. v0.5: the 5 paired-Mac Bot sidebar cases run on the real aiden-feature-peers production code (remote_bots_section.rs port of renderer/components/remote-bots-section.tsx: remoteBotLine, remoteBotGroupsMatching, RemoteBotsSection and the shared aiden_shared::bots::remote_bot_seen unread state). Review-Batch-3 2026-12-15: aiden-desktop does not mount the section yet, so those 5 cases stay excluded to v0.5.",
-    "excludedCases": [
-      {
-        "title": "Bots on paired Macs are grouped by Mac, and a Mac that cannot open them says why",
-        "milestone": "v0.5",
-        "reason": "The case passes on the real section in features/peers, but aiden-desktop does not mount that section yet. Drop this exclusion when H2E-desktop-bots-mount mounts it."
-      },
-      {
-        "title": "a paired Mac's paused, interrupted or model-less Bot says so, never its purpose",
-        "milestone": "v0.5",
-        "reason": "The case passes on the real section in features/peers, but aiden-desktop does not mount that section yet. Drop this exclusion when H2E-desktop-bots-mount mounts it."
-      },
-      {
-        "title": "search in the Bots sidebar narrows paired Macs' Bots too, and hides a Mac with no match",
-        "milestone": "v0.5",
-        "reason": "The case passes on the real section in features/peers, but aiden-desktop does not mount that section yet. Drop this exclusion when H2E-desktop-bots-mount mounts it."
-      },
-      {
-        "title": "a paired Mac's Bot's last message is its line only when nothing more pressing is",
-        "milestone": "v0.5",
-        "reason": "The case passes on the real section in features/peers, but aiden-desktop does not mount that section yet. Drop this exclusion when H2E-desktop-bots-mount mounts it."
-      },
-      {
-        "title": "a paired Mac that lists no Bots for a reason says it under its name, until the person searches",
-        "milestone": "v0.5",
-        "reason": "The case passes on the real section in features/peers, but aiden-desktop does not mount that section yet. Drop this exclusion when H2E-desktop-bots-mount mounts it."
-      }
-    ]
+    "reason": "O-peers8 + v0.5: composer remote pickers and folder browser pass in features/peers and two-Mac e2e peers_remote_new_chat; all 5 paired-Mac Bot sidebar cases pass on aiden-feature-peers (remote_bots_section.rs) and mounted desktop /bots sidebar coverage passes in peers_remote_new_chat.rs."
   },
   {
     "ts": "renderer/shared/aiden-mcp-token-env.test.ts",
@@ -1930,8 +1889,15 @@
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "e2e",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/bot_peers.rs"
+    ],
+    "portedAgainst": {
+      "commit": "ca3c74642",
+      "sha256": "b55b0b8ac0e8f8a9e751a6a9f1d495605ec6be3fed755a7b110dd0f49e07ca27"
+    }
   },
   {
     "ts": "tests/e2e/peer-project-clone.spec.ts",
@@ -1955,11 +1921,10 @@
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "e2e",
     "milestone": "v0.2",
-    "status": "partial",
+    "status": "ported",
     "rust": [
       "rust/apps/aiden-desktop/tests/e2e/remote_access_lifecycle.rs"
     ],
-    "reason": "R-peers review: 'adding another computer by setup code…' skips the tablist keyboard walk, dialog name, focus/Pair-disabled and Escape steps, fills a full URL instead of the bare 127.0.0.1:1 and accepts any of 4 error texts / Back-or-Try-again; 'paired-computer load and removal failures…' drops the second sentence, Try again enabled, the alertdialog name, the exact removal error and the dialog-stays-open check.",
     "portedAgainst": {
       "commit": "fef272760",
       "sha256": "2f06a4c419e24023278d21a974f566d42695a8e0a7de9ce19565f5a9d76d4ab9"

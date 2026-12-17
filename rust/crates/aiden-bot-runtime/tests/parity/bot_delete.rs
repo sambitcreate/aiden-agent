@@ -818,12 +818,19 @@ mod full_delete_cases {
     }
 
     fn assert_erased(profile: &Path, opened: &OpenedProfile, bot_id: &str, home_path: &Path, chat_id: &str) {
-        assert!(!profile.join("bots").join(bot_directory_name(bot_id).unwrap()).exists());
-        assert!(!home_path.exists());
-        assert!(!opened.partitions_root.join(bot_id).exists());
-        assert!(opened.bot_store.get(bot_id).unwrap().is_none());
-        assert!(opened.chat_store.get(chat_id).unwrap().is_none());
-        assert!(opened.avatars.metadata(OWNER, bot_id).unwrap().is_none());
+        assert!(!opened.partitions_root.join(bot_id).exists(), "browser sign-ins");
+        // Read back from disk, as a later start would.
+        let fresh = open_profile(profile, ProfileOpts { wipe: false, ..Default::default() });
+        fresh.app.initialize().unwrap();
+        assert!(fresh.bot_store.get(bot_id).unwrap().is_none(), "record");
+        assert!(!fresh.bot_store.stored_ids().unwrap().iter().any(|id| id == bot_id), "record on disk");
+        assert!(!home_path.exists(), "managed home directory");
+        assert!(!fresh.managed.list_bindings().unwrap().iter().any(|home| home.bot_id == bot_id), "home binding");
+        assert!(fresh.capability_store.get_bot_policy(bot_id).is_err(), "access policy");
+        assert!(fresh.capability_store.get_chat_policy(chat_id).is_err(), "chat access policy");
+        assert!(fresh.chat_store.get(chat_id).unwrap().is_none(), "chat row");
+        assert!(fresh.avatars.metadata(OWNER, bot_id).unwrap().is_none(), "photo");
+        assert!(!profile.join("bots").join(bot_directory_name(bot_id).unwrap()).exists(), "session directory");
     }
 
     /// ts: deleting a Bot mid-turn stops the provider and erases its session, photo, home, access, routines, chats and record
@@ -1042,6 +1049,12 @@ mod full_delete_cases {
         let profile = tempfile::tempdir().unwrap();
         let legacy = open_profile(profile.path(), ProfileOpts { wipe: false, ..Default::default() });
         legacy.app.initialize().unwrap();
+        let acknowledgement = serde_json::json!({
+            "version": aiden_bots::capability::shared::BOT_FULL_ACCESS_NOTICE_VERSION,
+            "decision": "continue_full",
+            "confirmedForeground": true,
+        });
+        legacy.capability_store.acknowledge_notice(AUDIENCE, &acknowledgement, None, false).unwrap();
         let created = create_bot_with_data(&legacy, "Chatty");
         let snap = StaticCatalog.snapshot(AUDIENCE, Some(&created.bot_id), &[], &[]).unwrap();
         let bot_policy = legacy.capability_store.get_bot_policy(&created.bot_id).unwrap();
@@ -1091,8 +1104,12 @@ mod full_delete_cases {
         let upgraded = open_profile(profile.path(), ProfileOpts::default());
         upgraded.app.initialize().unwrap();
         let canonical = upgraded.chat_store.get(&created.chat_id).unwrap().unwrap();
-        assert!(canonical.get("messages").and_then(|v| v.as_array()).is_none_or(|a| a.is_empty()));
+        assert!(canonical.get("messages").and_then(|v| v.as_array()).is_some_and(|a| a.is_empty()));
         assert!(upgraded.chat_store.get("historical-chat").unwrap().is_none());
+        assert!(upgraded.capability_store.get_chat_policy("historical-chat").is_err());
+        // The Bot still works: its authority admits against the same chat, and a turn runs.
+        assert_eq!(upgraded.app.get_canonical_chat(&created.bot_id).unwrap().unwrap().id, created.chat_id);
+        assert!(upgraded.app.authorize_retained_chat(AUDIENCE, &created.bot_id, &created.chat_id, "write"));
         assert_eq!(*upgraded.cleared_journals.lock().unwrap(), vec![created.chat_id.clone()]);
 
         let session = session_for(

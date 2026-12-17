@@ -2,14 +2,49 @@
 
 Written 2026-12-05 against main `bdb4b26c6` (`v0.72.0`, Pi `1.6.0`, Remote API revision 73).
 
-**Status:** **v0.4 peers and delegation row complete** (wave G, 2026-12-14, macOS): every item in
-the section 10 v0.4 row ships in the real desktop app, with an e2e through the app path.
-`cargo xtask parity check --strict --milestone v0.4` reports `0 errors, 0 warnings`; `cargo xtask
-ci` and the CI `rust-parity` job now gate on `--milestone v0.4` (`GATE_MILESTONE` in
-`rust/xtask/src/main.rs`). Known v0.4 deviations are in section 8.6.
+**Status:** **v0.5 Bots and media row done** (wave H, 2026-12-15 to 2026-12-17, macOS): every v0.5
+row is ported or not-applicable, `Review-Batch-4` to `Review-Batch-10` are done, and `GATE_MILESTONE`
+in `rust/xtask/src/main.rs` and the CI `rust-parity` job are gated on `--milestone v0.5` at
+`0 errors, 0 warnings`. Known v0.5 deviations are in section 8.7 (earlier: 8.4–8.6).
 
-- Ledger (2,025 entries): `990` ported, `8` partial (`v0.5`/`later`), `989` pending, `38` not-applicable;
-  `0` pending or partial at v0.1–v0.4. TS cases ported: `11268/23777` (2026-12-14).
+- Ledger (2026-12-17; 2,025 entries in 36 shards): `1,464` ported, `2` partial (`later`), `513` pending
+  (`later`), `46` not-applicable (`8` at v0.5: 6 Electron/WebAudio-only Live & MediaRecorder rows plus 2
+  Node `.mjs` Live spike/acceptance scripts).
+- v0.5 (wave H, 2026-12-15 to 2026-12-16):
+  - **Webhooks:** scheduled-task inbound webhooks and trigger-book persistence/routing
+    (`aiden-schedule`, `apps/aiden-desktop/src/scheduled_handlers.rs`, `scheduled_webhooks` e2e).
+  - **Speech and Read Aloud:** `aiden-tts` (TTS service, audio store, voice provider resolution,
+    Read Aloud chat footer and Settings voice preview), `aiden-voice::local_speech::live`
+    (`LivePreviewSession`/`LivePreviewManager`, speech detection, streaming driver callbacks),
+    Remote speech routes (`tts/remote_speech.rs`), and the half-hour on-device recording limit
+    (`tts/voice_recorder.rs`).
+  - **Live voice:** `aiden-live` + `aiden-feature-live` + `apps/aiden-desktop/src/live`
+    (`AssistantLiveController`, native `rune::Recorder` mic capture and `DisplayMediaStream`
+    screen share, composer Live button, floating ribbon, screen source picker, voice approvals,
+    window app-control over the Rune element tree, Settings → Aiden Live, and Remote `live:voice`
+    relay).
+  - **Simulators and Devices:** `aiden-devices` + `aiden-feature-devices` +
+    `apps/aiden-desktop/src/devices{,_3d,_h264}.rs` (consent, host lifecycle, simctl/adb/hub, peer
+    devices, SSH hosts, Environment → Devices tab, Device tools drawer, Android logcat with
+    frontmost-app filter, float session, software-rasterized 3D `PhoneViewer`/`DuoViewer` over
+    `ViewerRuntime`, and macOS VideoToolbox H.264 decoding with MJPEG fallback off macOS).
+  - **Bot computers and isolated Bot browsers:** `aiden-bot-computers` +
+    `apps/aiden-desktop/src/bot_computers.rs` (Linux VMs run by Lume on Apple silicon Macs, per
+    `main/services/host-platform-capabilities.ts`, manual-only restore/start rules, bounded process
+    and `vm_stat`/disk probes, RFB/VNC live screen frames, SSH guest driver, Settings → Bot
+    computers); isolated per-Bot browser workspaces (`AidenBrowserBotService::with_live_browser`)
+    behind the credential boundary (`hold_and_watch` re-reading held secret fields across
+    navigations, masked snapshots, refusal of ordinary agents on Bot browsers, cleanup on delete).
+  - **Bots runtime, handlers, routine events, Telegram, UI, bubbles & Remote Bots:** `aiden-bots`,
+    `aiden-bot-runtime`, `aiden-bot-routine-events`, `aiden-bot-handlers`, `aiden-telegram`,
+    `aiden-feature-bots`, `aiden-feature-bots-pages`, `aiden-feature-bot-bubbles`, and
+    `aiden-remote-server` Bot routes/sessions (durable harness with `open_file_migrating` for
+    Electron SQLite session migration, streaming partials via `generate_streaming`, OpenRouter
+    attribution stripping, shared `BotMutationGate` and `LegacyChatWorkHost`, Keychain/Secret
+    Service capability anchor isolated from e2e profiles, tool assembly with effect-time
+    revalidation, routine event watches and Composio probe, Telegram Bot bindings and ordinary-chat
+    generation, Bot Inbox rows, panel tabs, per-display Bot Bubbles Rune overlay windows with
+    display-scoped access enforcement, Settings, and Onboarding first-Bot flow).
 - v0.4 (wave G, 2026-12-10 to 2026-12-14):
   - **Peers:** `aiden-peer` transport/discovery/pairing/bootstrap, Paired computers in Settings →
     Remote Access, Electron-compatible encrypted `paired-hosts.json` and `peer-pending-requests.json`
@@ -122,24 +157,20 @@ ci` and the CI `rust-parity` job now gate on `--milestone v0.4` (`GATE_MILESTONE
 - Goldens: the macOS and Linux golden profiles are not green (most stories differ in pixels; see
   tests.md 3.6.2), so both golden CI jobs are report-only. Settings goldens pass tree and rects for
   all 8 stories (`R-S-sweep`); transcript `long-chat`/`long-markdown` still fail on tree.
-- Known gaps: see sections 8.4 (v0.2), 8.5 (v0.3) and 8.6 (v0.4).
+- Known gaps: see sections 8.4 (v0.2), 8.5 (v0.3), 8.6 (v0.4) and 8.7 (v0.5).
 
-**Resume here (next: v0.5).** Start the section 10 v0.5 row ("Bots and Bot computers (Linux VMs
-only), Remote Bots routes, speech, Read Aloud, Live voice, simulators, webhooks"). Bump
-`GATE_MILESTONE` and the `rust-parity` job to `v0.5` only when `parity check --strict --milestone
-v0.5` reports 0 errors. Carried in from v0.4 (section 8.6 has the full list, `.orch/wave-g-open.md`
-and `.orch/reports/Gate-final.md` / `Review-V4-final.md` have detail):
-- v0.5 owns the 4 rows already tagged `v0.5` (`browser/credential-boundary`, `credential-fields`,
-  `sign-in-origin` Bot halves; `aiden-live-thread-store`), the 238 cases excluded to `v0.5` across
-  earlier shards (Remote Bots/speech/live/simulators routes, scheduled-task webhooks, Bot approval/
-  prompt/composer/settings cases), and the `later-bots`, `later-live`, `later-devices`, speech/TTS,
-  and Remote Bots rows.
+**Resume here (v0.6 next).** `GATE_MILESTONE` in `rust/xtask/src/main.rs`, `.github/workflows/ci.yml`
+(`rust-parity`), and `scripts/check-ci-policy.test.mjs` are gated on `v0.5` (`0 errors, 0 warnings`).
+Start the section 10 **v0.6** row ("Design mode and Studios, `aiden serve` parity with
+`packages/cli`"). Open carry-overs (sections 8.6–8.7; `.orch/reports/Review-Batch-{4..10}.md` have detail):
+- Gaps against Electron in the Bot pages, listed in section 8.7.
 - App-level quit while a provider SSE stream stalls still waits on the blocking stream read (e2e
   closes open streams via `FakeProvider::close_open_streams`; app quit cancellation follow-up).
 - Linux: package the global-shortcuts portal helper and move its bind off the UI thread; run the
   Linux voice paste and sounds, the `script(1)` terminal and the pkexec helper tests on Linux;
   wire the Linux updater (`linux_package_eligible`) with v1.0 packaging.
-- Goldens stay report-only: settings, composer, providers and transcript pixel diffs (tests.md 3.6.2).
+- Goldens stay report-only: settings (0/8 baseline), onboarding (0/5 pixel), composer, providers
+  and transcript pixel diffs (tests.md 3.6.2).
 - Older items from v0.2 that later waves did not touch still stand: fork-summary branch ids, MCP idle
   sweep, the phone path's `decideOwedTurnApproval`, Find in chat fingerprint cost, Linux golden
   twins, the model picker's modal popover.
@@ -301,12 +332,23 @@ Owner = the build package (section 9) that writes the crate in v0.1.
 | `aiden-sink` | apps/aiden-sink | app | w1-design | Component story binary for primitive goldens |
 | `aiden-xtask` | xtask | tool | scaffold | `parity`, `arch-check`, `goldens`, `ci` |
 
-Later crates (declared when their milestone starts, not in v0.1): `aiden-storage-usage`,
-`aiden-durable-jobs`, `aiden-genui-core`, `aiden-genui-view`, `aiden-mcp-client`,
-`aiden-mcp-oauth`, `aiden-mcp-host`, `aiden-terminal`, `aiden-schedule`, `aiden-voice`,
-`aiden-browser`, `aiden-browser-pane`, `aiden-artifacts`, `aiden-computer-use`, `aiden-acp`,
-`aiden-worktrees`, `aiden-github`, `aiden-bots`, `aiden-bot-computers`, `aiden-design`,
-`aiden-peer`, `aiden-remote-bots`, `aiden-serve`, and their `aiden-feature-*` crates.
+Later crates added in v0.2–v0.5 (all now workspace members in `rust/Cargo.toml`; see `rust/README.md`
+for the full crate map):
+- v0.2–v0.3: `aiden-mcp`, `aiden-mcp-oauth`, `aiden-skills`, `aiden-extensions`, `aiden-terminal`,
+  `aiden-worktrees`, `aiden-github`, `aiden-composio`, `aiden-hooks`, `aiden-goals`,
+  `aiden-genui-core`, `aiden-storage-usage`, `aiden-schedule`, `aiden-keep-awake`,
+  `aiden-mcp-server`, `aiden-voice`, `aiden-voice-native`, `aiden-feature-terminal`,
+  `aiden-feature-voice`, `aiden-feature-scheduled`.
+- v0.4: `aiden-peer`, `aiden-subagents`, `aiden-subagent-tools`, `aiden-acp`,
+  `aiden-acp-fake-agent`, `aiden-browser`, `apps/aiden-browser-engine` (opt-in CEF sidecar),
+  `aiden-computer-use`, `aiden-artifacts`, `aiden-feature-browser`, `aiden-feature-peers`,
+  `aiden-feature-subagents`.
+- v0.5: `aiden-tts`, `aiden-live`, `aiden-devices`, `aiden-bots`, `aiden-bot-computers`,
+  `aiden-bot-runtime`, `aiden-bot-routine-events`, `aiden-telegram`, `aiden-bot-handlers`,
+  `aiden-feature-live`, `aiden-feature-devices`, `aiden-feature-bots`, `aiden-feature-bots-pages`,
+  `aiden-feature-bot-bubbles`.
+- Remaining for v0.6+: Design mode / Studios (`aiden-design` and its feature crates) and `aiden serve`
+  parity with `packages/cli`.
 
 ### 2.3 Runtime model
 
@@ -642,7 +684,7 @@ and no `ts` path appears twice. Rust discovery walks `rust/crates/**`, `rust/fea
 xtask arch-check` enforces section 2.1. `cargo xtask ci` runs fmt check, clippy `-D warnings`,
 arch-check, `parity check`, `xtask test --profile ci` and `--profile e2e`, and `parity verify`
 over both JUnit reports (plus the `golden` profile on macOS), then enforces the
-`GATE_MILESTONE` gate (`--milestone v0.4` since 2026-12-14) as its final step (no bypass flag; v0.1, v0.2, v0.3 and v0.4 are all met). The `check` summary
+`GATE_MILESTONE` gate (`--milestone v0.5` since 2026-12-17) as its final step (no bypass flag; v0.1, v0.2, v0.3, v0.4 and v0.5 are all met). The `check` summary
 line also prints TS cases ported out of all tracked TS cases, because an entry is `ported` once
 its milestone's cases are, with later cases still excluded. The checker has its own tests on fixture trees in `rust/xtask/tests/`,
 including a port-of file under `features/`.
@@ -1012,6 +1054,88 @@ Known differences from Electron that v0.4 ships with (wave G report named in bra
   stream is hung still waits on the blocking stream read (e2e closes open streams via
   `FakeProvider::close_open_streams`; app-level teardown cancellation remains open). (`Gate-final`)
 
+### 8.7 v0.5 deviations
+
+Known differences from Electron and remaining caveats from Reviews 4–10 (`.orch/reports/Review-Batch-{4..10}.md`):
+
+- **Bot computers platform policy (`host-platform-capabilities.ts`):** Bot computers are Linux VMs, run by
+  Lume (Virtualization.framework) on Apple silicon Macs only (`botComputers: darwin && arch === "arm64"`,
+  mirrored in `rust/crates/aiden-profile/src/capabilities.rs`). macOS guest VMs were removed and are never
+  created. `AGENTS.md` manual-only provisioning/start rules apply unchanged; Settings "Try again" caps
+  waits at 2 s so the window cannot block indefinitely. (`Review-Batch-5`, `Review-Batch-7`)
+- **Devices 3D viewer and H.264 stream decoding:** `PhoneViewer` and `DuoViewer` run over
+  `apps/aiden-desktop/src/devices_3d.rs`'s CPU software perspective rasterizer implementing
+  `aiden_devices::device_3d::ViewerRuntime` (longest side capped at 640 px, perspective-correct UVs,
+  z-buffer; ~0.5 s/frame in debug builds, release unmeasured) rather than WebGL/Three.js. Live
+  H.264 decoding uses macOS VideoToolbox (`apps/aiden-desktop/src/devices_h264.rs`); non-macOS hosts
+  report `supports_codec = false` and fall back to the MJPEG stream for simulators (or an explicit
+  unsupported-codec error for Android emulators). The viewer's error overlay currently shows the
+  generic "stream stopped" line rather than the stream's own detail text. (`Review-Batch-5`)
+- **Six Electron/WebAudio-only Live and MediaRecorder test rows (`not-applicable`):** marked
+  `not-applicable` (`naCategory: "electron-only"`) per §7.2 (alongside two Node `.mjs` Live
+  spike/acceptance scripts in `later-live.json`):
+  1. `renderer/lib/live-pcm-capture.test.ts` — Chromium `AudioContext`/`AudioWorklet`/`MediaStream`
+     capture and renderer-to-main IPC queue shim; Rune records natively with `rune::Recorder` in
+     `apps/aiden-desktop/src/live/media.rs` and sends through `live/transcription.rs`.
+  2. `renderer/lib/pcm-recorder.test.ts` — Chromium `AudioContext`/`AudioWorkletNode`/`MediaStream`
+     capture shim replaced by native `rune::Recorder`; its one product rule (the half-hour on-device
+     recording limit) is covered by `apps/aiden-desktop/src/tts/voice_recorder.rs` (`coveredBy`).
+  3. `renderer/lib/media-recorder-stop.test.ts` — Browser `MediaRecorder` timeslice/`requestData`/
+     flush stop shim; Rune stops `rune::Recorder` by cancelling and deleting the capture file.
+  4. `main/services/gemini-live/app-control/debugger-port.test.ts` — Electron `webContents.debugger`
+     CDP contract; Rune has no CDP surface and controls Live app state over the real Rune element
+     tree in `apps/aiden-desktop/src/live/app_control.rs`.
+  5. `main/services/gemini-live/display-capture-acceptance-core.test.ts` — Electron `BrowserWindow`
+     and macOS system-picker acceptance harness; Rune captures the main display natively via
+     `DisplayMediaStream` in `live/media.rs`.
+  6. `main/services/gemini-live/display-media-contract.test.ts` — Electron
+     `session.setDisplayMediaRequestHandler` / permission-handler contract; Rune has no Electron
+     session seam (`display_media_contract.rs` keeps only the constant asserted by
+     `sdk_contract.rs`). (`H2F-live-speech-cleanup`, `Review-Batch-5`)
+- **Bot runtime, migration, and recovery caveats:** `migrate_electron_session_sqlite` does not carry
+  over `aiden.execution-binding`; a killed run's partial becomes an aborted entry on reopen (TS
+  keeps `snapshot.partial` until Resume); `before_request` does not yet trim old screenshots
+  (`trimScreenshots`) or run on-demand `load_tools`; the `harness_host` SIGKILL/cross-process
+  parity cases use in-process hosts (crash-recovery memo tests in `bot_tool_assembly` SIGKILL a
+  real child process); the startup pending-delete skip in `harness_host` has no dedicated unit test
+  yet. (`Review-Batch-4`, `Review-Batch-6`, `Review-Batch-7`, `Review-Batch-8`)
+- **Bot browser, tools, Telegram, and desktop UI caveats:** `AidenBrowserBotService` runs
+  `before_effect` before dispatch rather than inside the tab queue, and `hold` on a missing tab
+  cannot report an error; `bots-pages`' browser toolbar omits the address field (the full Bot
+  browser panel lives in `features/browser`); Telegram agent tools are offered on Telegram turns
+  only (TS `llm-client.ts` offers them to every non-Bot chat); `BotChatEffect::Send` passes photo
+  count while the host reads `sending_attachments[request_id]`; onboarding omits TS's "Add a Google
+  API key in Providers before updating Gemini access." guard; test-only hooks
+  (`fail_next_create_error`, `set_composio_watch_inspector`) still sit on desktop host structs.
+  (`Review-Batch-4`, `Review-Batch-5`, `Review-Batch-7`, `Review-Batch-8`)
+- **Bot pages against Electron:**
+  - The Bots list sits beside the main sidebar; Electron replaces the sidebar and opens the latest Bot.
+  - The Bot panel uses Electron's width limits and floats over the chat in a narrow window, but it can't be
+    resized and its width isn't saved.
+  - The bubble's shrink animation has no caller.
+  - A paired computer's Bot chat has no avatar or photo, Markdown bubbles, find bar, attach control, tool
+    activity setting or "Update Aiden" photo notice. Its attachments use a store of their own.
+  - Watch rows have no Test or Model button, source line or "Load saved version".
+  - A connection request opens the Bot's chat; Electron opens connection setup.
+  - Bot spending months are UTC, not local time (`turns/limits.rs`).
+  - Paired computers are tried again at launch and when the network returns, not on wake or unlock.
+  - The onboarding Bots tile draws a placeholder instead of the Electron art. (`Review-Batch-9`,
+    `Review-Batch-10`)
+- **Changes sent from the Bot panel:** watches, Open work, routine models and Bot messaging save each request
+  to `bot-pending-changes.json` in the profile before sending it, so one left unanswered by a quit is
+  offered again as the same change (`bots/pending_changes.rs`). Electron keeps these in renderer storage.
+- **Speech, Live, and Remote caveats:** streaming local dictation re-decodes accumulated audio on
+  each feed because the native host exposes a batch call; Live window hide/show is driven in e2e
+  via `set_document_visible` rather than `App::on_visibility`; Remote SSE snapshot frames still
+  fall back to unvalidated data if parsing fails. (`Review-Batch-4`, `Review-Batch-5`, `Review-Batch-7`)
+- **Headless and Keychain test isolation:** `Review-Batch-8` fixed an e2e guard gap where
+  `EnvSnapshot` bypassed the process-env Keychain guard; e2e profiles now keep Bot capability
+  anchors off the login Keychain and run Bot Bubble overlay windows headlessly
+  (`is_e2e_headless()`), so automated tests never touch the login Keychain or open host OS windows.
+  About 512 test entries from runs before that fix are still in the development Mac's Keychain; removing
+  them is the owner's decision.
+  (`Review-Batch-8`, `H2L-bots-bubbles-overlay-window`)
+
 ## 9. Build plan for v0.1
 
 ### 9.0 Preflight (orchestrator, before the scaffold)
@@ -1128,9 +1252,13 @@ verify --junit` on both platforms; these are not package criteria.
 | v0.2 daily driver (**done** 2026-12-07) | Chat delete/clear/fork/copy/export, triage writes, Inbox and Dock badge, command palette and ⌘/ dialog, Quick Chat, keybinding editor, approval rules page and Auto judge, `ask_user_question`, todo, btw, advisor, display image, on-demand tools, tool output store, skills, full web search registry and key pools, MCP client (stdio, HTTP, OAuth; direct and auto exposure), terminal drawer, memory writes and migrations (with the frozen chat head state that keeps a memory write from rewriting the prompt head), legacy migrations, diagnostics journal, desktop-hosted Remote (LAN + Bonjour, Remote Access settings, pairing dialog), limits editing, Linux pixel and rect goldens (Linux Chromium references, pinned test font), Aiden-drawn Linux title bar and `linux-window-controls` e2e, `aiden-remote-platform-contract` (Bonjour part), `check-aiden-rules` port, `parity check --strict` on PRs, CI wiring. |
 | v0.3 capabilities (**done** 2026-12-09) | Settings → Storage, scheduled tasks, git mutations, managed worktrees, GitHub, hooks, goals, check-backs, generative UI, voice and dictation, Composio, updater engines, PostHog in distribution builds, full desktop Remote host parity (Tailscale, pairing requests, workspaces, files, git, schedules, progress, host feed), Apps using Aiden. |
 | v0.4 peers and delegation (**done** 2026-12-14) | Peers (`aiden-peer`, Paired computers, host chips), subagents, child chats, codemode, MCP in the loop, browser (CEF sidecar on explicit use), artifacts, Computer Use, form fill, ACP harnesses. |
-| v0.5 Bots and media | Bots and Bot computers (Linux VMs only), Remote Bots routes, speech, Read Aloud, Live voice, simulators, webhooks. |
+| v0.5 Bots and media (**done** 2026-12-17) | Bots and Bot computers (Linux VMs only, on Apple silicon Macs per `host-platform-capabilities.ts`), isolated Bot browser workspaces/credentials, Remote Bots routes, speech, Read Aloud, Live voice, simulators (3D software viewer & macOS VideoToolbox H.264), webhooks, Bot Bubbles overlay windows, Settings & Onboarding wiring. |
 | v0.6 design and serve | Design mode and Studios, `aiden serve` parity with `packages/cli` (control socket, admin commands, service install). |
 | v1.0 | Signed packaging and updates for macOS and Linux, Windows decision, full ledger (no `pending` entries), performance budgets, cutover plan for retiring the Electron app. |
+
+The v0.5 row is done (2026-12-17, wave H): every item ships in the desktop app with e2es through
+the app path, `GATE_MILESTONE` and `rust-parity` enforce `--milestone v0.5` at `0 errors, 0 warnings`,
+and the deviations are in section 8.7.
 
 The v0.4 row is done (2026-12-14, wave G): every item ships in the desktop app with an e2e through
 the app path, `parity check --strict --milestone v0.4` reports 0 errors and 0 warnings, and the

@@ -12,7 +12,17 @@ use serde_json::Value;
 use crate::error::BotResult;
 
 tokio::task_local! {
-    static EXECUTION_SCOPE: BotExecutionScope;
+    static EXECUTION_SCOPE: Option<BotExecutionScope>;
+    static CONNECTOR_TASK_SCOPE: Option<BotConnectorTaskScope>;
+}
+
+/// Active connector boundary carried on a Bot execution task scope.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BotConnectorTaskScope {
+    /// Connector inventory server id, when scoped.
+    pub server_id: Option<String>,
+    /// Connector execution restriction JSON, when scoped.
+    pub restriction: Option<Value>,
 }
 
 /// The minimal execution claim slice the tool policy reads.
@@ -82,7 +92,11 @@ where
         }
     }
     let _release = ReleaseGuard(Some(release));
-    EXECUTION_SCOPE.scope(scope, operation).await
+    let connector = BotConnectorTaskScope {
+        server_id: claim.connector_server_id.clone(),
+        restriction: claim.connector_restriction.clone(),
+    };
+    CONNECTOR_TASK_SCOPE.scope(Some(connector), EXECUTION_SCOPE.scope(Some(scope), operation)).await
 }
 
 /// Run a non-Result future under a scope.
@@ -90,13 +104,52 @@ pub async fn with_bot_execution_scope<T, F>(scope: BotExecutionScope, future: F)
 where
     F: Future<Output = T> + Send,
 {
-    EXECUTION_SCOPE.scope(scope, future).await
+    EXECUTION_SCOPE.scope(Some(scope), future).await
+}
+
+/// `withoutBotExecutionScope`: run `future` detached from any active Bot execution scope.
+pub async fn without_bot_execution_scope<T, F>(future: F) -> T
+where
+    F: Future<Output = T> + Send,
+{
+    EXECUTION_SCOPE.scope(None, future).await
 }
 
 /// `botExecutionScope(botId?)`: the active scope, or `None` outside one.
 pub fn bot_execution_scope(bot_id: Option<&str>) -> Option<BotExecutionScope> {
     EXECUTION_SCOPE
-        .try_with(|scope| if bot_id.is_none_or(|id| scope.bot_id == id) { Some(scope.clone()) } else { None })
+        .try_with(|opt| opt.as_ref().filter(|scope| bot_id.is_none_or(|id| scope.bot_id == id)).cloned())
         .ok()
         .flatten()
+}
+
+/// Run `future` inside a connector task scope (`withBotConnectorTaskScope`).
+pub async fn with_bot_connector_task_scope<T, F>(restriction: Option<Value>, server_id: Option<String>, future: F) -> T
+where
+    F: Future<Output = T> + Send,
+{
+    let scope = if restriction.is_none() && server_id.is_none() {
+        None
+    } else {
+        Some(BotConnectorTaskScope { server_id, restriction })
+    };
+    CONNECTOR_TASK_SCOPE.scope(scope, future).await
+}
+
+/// Drop any ambient connector task scope while running `future`.
+pub async fn without_bot_connector_task_scope<T, F>(future: F) -> T
+where
+    F: Future<Output = T> + Send,
+{
+    CONNECTOR_TASK_SCOPE.scope(None, future).await
+}
+
+/// Active connector inventory server id (`botConnectorInventoryServer`).
+pub fn bot_connector_inventory_server() -> Option<String> {
+    CONNECTOR_TASK_SCOPE.try_with(|opt| opt.as_ref().and_then(|s| s.server_id.clone())).ok().flatten()
+}
+
+/// Active connector execution restriction (`botConnectorExecutionRestriction`).
+pub fn bot_connector_execution_restriction() -> Option<Value> {
+    CONNECTOR_TASK_SCOPE.try_with(|opt| opt.as_ref().and_then(|s| s.restriction.clone())).ok().flatten()
 }

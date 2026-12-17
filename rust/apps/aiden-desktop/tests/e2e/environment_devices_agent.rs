@@ -135,6 +135,15 @@ fn agent_access_admits_device_tools_pins_agent_device_on_path_asks_before_closin
         a.h.state().devices.ui.frame.is_some()
             && a.h.state().devices.ui.stream_status == aiden_feature_devices::ViewerStreamStatus::Live
     });
+    // The docked device is selected under its device-named tab.
+    let active_chat_id = app.h.state().devices.ui.active_chat_id.clone().expect("active chat id");
+    let expected_tab_key = aiden_devices::client::device_tab_key("local", IOS_UDID);
+    assert_eq!(
+        app.h.state().devices.ui.workspace.tabs(&active_chat_id).active.as_deref(),
+        Some(expected_tab_key.as_str())
+    );
+    assert!(app.has_state("tab", IOS_NAME, "selected"));
+    assert!(app.has_text(IOS_NAME));
 
     // The agent daemon was started, the pinned shim ran the CLI, and the launcher kept its token out
     // of the CLI's env.
@@ -177,6 +186,18 @@ fn agent_access_admits_device_tools_pins_agent_device_on_path_asks_before_closin
     app.wait_until("the session to close", |a| {
         a.h.state().devices.service_state.as_ref().is_some_and(|st| st.sessions.is_empty())
     });
+    // The closed device's tab disappears.
+    assert!(
+        app.h
+            .state()
+            .devices
+            .ui
+            .workspace
+            .tabs(&active_chat_id)
+            .visible(&[], |_, _| Some(IOS_NAME.to_owned()))
+            .is_empty()
+    );
+    assert!(app.role("tab", IOS_NAME).is_none());
 
     // Revoking agent access removes the tools from the next generation.
     if app.h.by_key("environment-devices-panel").is_none() {

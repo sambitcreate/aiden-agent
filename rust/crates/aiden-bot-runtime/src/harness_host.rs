@@ -4,18 +4,23 @@
 //! Recovery is explicit: opening and inspecting a harness NEVER starts scheduled work.
 
 use std::collections::{HashMap, HashSet};
+use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use aiden_pi_ai::types::AssistantMessage;
 use tokio::sync::{Mutex as AsyncMutex, RwLock as AsyncRwLock};
 use tokio::task::JoinHandle;
 
 use crate::durable_harness::{
-    DurableAgentConfig, DurableConversation, DurableError, DurableHarness, DurableHarnessOptions, DurableModelProvider,
-    DurableRegistry, HarnessInspection, SqliteDurableStorage,
+    ASSISTANT_ENTRY_KIND, DurableAgentConfig, DurableConversation, DurableError, DurableHarness, DurableHarnessOptions,
+    DurableModelProvider, DurableModelRef, DurableModelRequest, DurablePartialSink, DurableRegistry, HarnessInspection,
+    SqliteDurableStorage,
 };
+use crate::error::BotSignal;
 use crate::profile_lock::{
     BOT_PROFILE_GUARD_FILE, BOT_PROFILE_LOCK_FILE, BotProfileLock, ProfileLockResult, acquire_bot_profile_lock,
 };
@@ -27,6 +32,213 @@ pub const OPENROUTER_ATTRIBUTION_HEADERS: [&str; 4] =
 /// Remove all pi attribution headers from an outgoing OpenRouter request header map (case-insensitive).
 pub fn strip_openrouter_attribution_headers(headers: &mut HashMap<String, String>) {
     headers.retain(|key, _| !OPENROUTER_ATTRIBUTION_HEADERS.iter().any(|h| h.eq_ignore_ascii_case(key)));
+}
+
+/// One Bot's resolved model and per-Bot headers (`BotModelRuntime.model` in `bot-models.ts`).
+///
+/// Every Bot header map passes through [`strip_openrouter_attribution_headers`] on construction, so a
+/// Bot request to OpenRouter never carries Pi's attribution headers whatever the host's base model did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BotModelSpec {
+    pub provider: String,
+    pub model_id: String,
+    pub headers: HashMap<String, String>,
+}
+
+impl BotModelSpec {
+    /// A Bot model reference with its own headers, stripped of OpenRouter attribution.
+    pub fn new(provider: impl Into<String>, model_id: impl Into<String>, mut headers: HashMap<String, String>) -> Self {
+        strip_openrouter_attribution_headers(&mut headers);
+        Self { provider: provider.into(), model_id: model_id.into(), headers }
+    }
+}
+
+/// One Bot's model stream (`BotModelRuntime.streams`).
+pub trait BotModelStream: Send + Sync {
+    /// Answer one model request using the Bot's resolved model (its headers included).
+    fn generate(
+        &self,
+        model: &BotModelSpec,
+        request: DurableModelRequest,
+        signal: BotSignal,
+    ) -> Pin<Box<dyn Future<Output = Result<AssistantMessage, String>> + Send>>;
+
+    /// [`Self::generate`], publishing the message so far to `partial` while it streams. Without it the
+    /// Bot's chat shows no text until the whole reply is done.
+    fn generate_streaming(
+        &self,
+        model: &BotModelSpec,
+        request: DurableModelRequest,
+        signal: BotSignal,
+        partial: DurablePartialSink,
+    ) -> Pin<Box<dyn Future<Output = Result<AssistantMessage, String>> + Send>> {
+        let _ = partial;
+        self.generate(model, request, signal)
+    }
+}
+
+/// A Bot's own runtime for one provider/model (`BotModelRuntime` in `bot-models.ts`).
+#[derive(Clone)]
+pub struct BotModelRuntime {
+    pub model: BotModelSpec,
+    pub stream: Arc<dyn BotModelStream>,
+}
+
+/// Per-Bot model runtimes (`createBotRuntimeModels` in `bot-models.ts`): two Bots on the same
+/// provider/model never see each other's runtime or headers.
+#[derive(Clone, Default)]
+pub struct BotRuntimeModels {
+    per_bot: Arc<Mutex<HashMap<String, HashMap<(String, String), Arc<BotModelRuntime>>>>>,
+}
+
+/// Construct an empty [`BotRuntimeModels`].
+pub fn create_bot_runtime_models() -> BotRuntimeModels {
+    BotRuntimeModels::default()
+}
+
+impl BotRuntimeModels {
+    /// Make `runtime` the one `bot_id` uses for its provider/model.
+    pub fn register(&self, bot_id: &str, mut runtime: BotModelRuntime) {
+        // Defence in depth: a runtime built apart from [`BotModelSpec::new`] still never sends Pi's
+        // OpenRouter attribution headers for a Bot request.
+        strip_openrouter_attribution_headers(&mut runtime.model.headers);
+        let key = (runtime.model.provider.clone(), runtime.model.model_id.clone());
+        self.per_bot
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(bot_id.to_owned())
+            .or_default()
+            .insert(key, Arc::new(runtime));
+    }
+
+    /// The model provider view of one Bot: generation looks up the model reference in that Bot's
+    /// own runtime map, so another Bot registering the same model never replaces this Bot's headers.
+    pub fn models_for(&self, bot_id: &str) -> Arc<dyn DurableModelProvider> {
+        Arc::new(BotRuntimeModelsProvider { models: self.clone(), bot_id: bot_id.to_owned() })
+    }
+
+    /// The same view for background chores (memory review, compaction).
+    pub fn background_models_for(&self, bot_id: &str) -> Arc<dyn DurableModelProvider> {
+        self.models_for(bot_id)
+    }
+
+    /// Drop everything a deleted Bot resolved.
+    pub fn forget(&self, bot_id: &str) {
+        self.per_bot.lock().unwrap_or_else(|e| e.into_inner()).remove(bot_id);
+    }
+
+    fn runtime_for(&self, bot_id: &str, model: &DurableModelRef) -> Option<Arc<BotModelRuntime>> {
+        let map = self.per_bot.lock().unwrap_or_else(|e| e.into_inner());
+        map.get(bot_id)?.get(&(model.provider.clone(), model.model_id.clone())).cloned()
+    }
+}
+
+struct BotRuntimeModelsProvider {
+    models: BotRuntimeModels,
+    bot_id: String,
+}
+
+impl DurableModelProvider for BotRuntimeModelsProvider {
+    fn generate(
+        &self,
+        request: DurableModelRequest,
+        signal: BotSignal,
+    ) -> Pin<Box<dyn Future<Output = Result<AssistantMessage, String>> + Send>> {
+        self.generate_streaming(request, signal, Arc::new(|_| {}))
+    }
+
+    fn generate_streaming(
+        &self,
+        request: DurableModelRequest,
+        signal: BotSignal,
+        partial: DurablePartialSink,
+    ) -> Pin<Box<dyn Future<Output = Result<AssistantMessage, String>> + Send>> {
+        let models = self.models.clone();
+        let bot_id = self.bot_id.clone();
+        Box::pin(async move {
+            let Some(model_ref) = request.model.as_ref() else {
+                return Err("This Bot's AI model is not ready yet.".to_owned());
+            };
+            let Some(runtime) = models.runtime_for(&bot_id, model_ref) else {
+                return Err("This Bot's AI model is not ready yet.".to_owned());
+            };
+            runtime.stream.generate_streaming(&runtime.model, request, signal, partial).await
+        })
+    }
+}
+
+/// Durable document key holding a streamed partial answer for crash recovery.
+pub const BOT_PARTIAL_ANSWER_DOC_KEY: &str = "aiden.bot-partial-answer";
+const ROOT_CONVERSATION_ID: &str = "root";
+
+fn partial_answer_location(profile_dir: &Path, bot_id: &str) -> Result<PathBuf, String> {
+    let dir = bot_directory_name(bot_id).map_err(|error| error.to_string())?;
+    Ok(profile_dir.join("bots").join(dir).join(BOT_SESSION_FILE))
+}
+
+fn open_partial_connection(path: &Path) -> Result<rusqlite::Connection, String> {
+    let conn = rusqlite::Connection::open(path).map_err(|error| error.to_string())?;
+    conn.busy_timeout(Duration::from_millis(5_000)).map_err(|error| error.to_string())?;
+    Ok(conn)
+}
+
+/// Persist the partial assistant message a Bot is streaming right now, so a crash keeps what was
+/// already written (the storage counterpart of Pi Durable's `pi.live.generation` progress commits).
+pub fn record_bot_partial_answer(profile_dir: &Path, bot_id: &str, message: &serde_json::Value) -> Result<(), String> {
+    let path = partial_answer_location(profile_dir, bot_id)?;
+    record_bot_partial_answer_at(&path, message)
+}
+
+/// [`record_bot_partial_answer`] for an explicit `session.sqlite` path.
+pub fn record_bot_partial_answer_at(session_path: &Path, message: &serde_json::Value) -> Result<(), String> {
+    let conn = open_partial_connection(session_path)?;
+    let raw = serde_json::to_string(message).map_err(|error| error.to_string())?;
+    conn.execute(
+        "INSERT INTO docs (conversation_id, key, value_json) VALUES (?1, ?2, ?3)
+         ON CONFLICT(conversation_id, key) DO UPDATE SET value_json = excluded.value_json",
+        rusqlite::params![ROOT_CONVERSATION_ID, BOT_PARTIAL_ANSWER_DOC_KEY, raw],
+    )
+    .map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+/// Clear the saved partial answer once a reply settled (or was recovered).
+pub fn clear_bot_partial_answer(profile_dir: &Path, bot_id: &str) -> Result<(), String> {
+    let path = partial_answer_location(profile_dir, bot_id)?;
+    clear_bot_partial_answer_at(&path)
+}
+
+/// [`clear_bot_partial_answer`] for an explicit `session.sqlite` path.
+pub fn clear_bot_partial_answer_at(session_path: &Path) -> Result<(), String> {
+    let conn = open_partial_connection(session_path)?;
+    conn.execute(
+        "DELETE FROM docs WHERE conversation_id = ?1 AND key = ?2",
+        rusqlite::params![ROOT_CONVERSATION_ID, BOT_PARTIAL_ANSWER_DOC_KEY],
+    )
+    .map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+/// Turn a partial answer a dead process left in `docs` into an aborted `pi.assistant` entry
+/// (`convertPartial` in Pi Durable) while an input is still waiting, then clear the document.
+fn recover_partial_answer(
+    storage: &SqliteDurableStorage,
+    conversation: &DurableConversation,
+) -> Result<(), DurableError> {
+    let docs = storage.docs(ROOT_CONVERSATION_ID)?;
+    let Some(message) = docs.get(BOT_PARTIAL_ANSWER_DOC_KEY).cloned() else { return Ok(()) };
+    let waiting = !storage.submissions_with_status(ROOT_CONVERSATION_ID, "placed")?.is_empty();
+    if waiting && let Some(mut message) = message.as_object().cloned() {
+        message.insert("stopReason".to_owned(), serde_json::Value::String("aborted".to_owned()));
+        conversation.append_entry(ASSISTANT_ENTRY_KIND, None, vec![serde_json::Value::Object(message)])?;
+    }
+    let conn = crate::durable_harness::lock(&storage.conn);
+    conn.execute(
+        "DELETE FROM docs WHERE conversation_id = ?1 AND key = ?2",
+        rusqlite::params![ROOT_CONVERSATION_ID, BOT_PARTIAL_ANSWER_DOC_KEY],
+    )
+    .map_err(crate::durable_harness::map_sqlite_err)?;
+    Ok(())
 }
 
 /// SQLite session database filename inside each Bot directory.
@@ -88,6 +300,9 @@ pub enum BotHarnessHostError {
     Deleted(String),
     #[error("The Bot runtime is shut down")]
     Closed,
+    /// Another process owns this profile's Bots.
+    #[error("Bots are open in another Aiden window.")]
+    HeldElsewhere,
     #[error("{0}")]
     Durable(#[from] DurableError),
     #[error("{0}")]
@@ -194,31 +409,58 @@ pub struct BotHarnessHost {
 /// Acquire the profile lock and create a [`BotHarnessHost`].
 pub fn create_bot_harness_host(opts: BotHarnessHostOptions) -> Result<BotHarnessHostCreateResult, BotHarnessHostError> {
     let bots_dir = opts.profile_dir.join("bots");
-    let lock = match acquire_bot_profile_lock(&bots_dir).map_err(|e| BotHarnessHostError::Io(e.to_string()))? {
-        ProfileLockResult::Ok(lock) => lock,
-        ProfileLockResult::Refused { pid } => {
-            return Ok(BotHarnessHostCreateResult::Unavailable { reason: "held_by_live_process", pid });
+    match acquire_bot_profile_lock(&bots_dir).map_err(|e| BotHarnessHostError::Io(e.to_string()))? {
+        ProfileLockResult::Ok(lock) => {
+            Ok(BotHarnessHostCreateResult::Host(BotHarnessHost::with_lock(opts, Some(lock))))
         }
-    };
-    let idle_close_ms = opts.idle_close_ms.unwrap_or(DEFAULT_BOT_IDLE_CLOSE_MS);
-    Ok(BotHarnessHostCreateResult::Host(BotHarnessHost {
-        inner: Arc::new(HostInner {
-            bots_dir,
-            opts,
-            idle_close_ms,
-            lock: Mutex::new(Some(lock)),
-            open: Mutex::new(HashMap::new()),
-            deleted: Mutex::new(HashSet::new()),
-            bot_locks: Mutex::new(HashMap::new()),
-            active_inspections: AsyncRwLock::new(()),
-            on_open: Mutex::new(None),
-            shut_down: AtomicBool::new(false),
-            shutdown_done: AsyncMutex::new(false),
-        }),
-    }))
+        ProfileLockResult::Refused { pid } => {
+            Ok(BotHarnessHostCreateResult::Unavailable { reason: "held_by_live_process", pid })
+        }
+    }
+}
+
+/// A [`BotHarnessHost`] that takes the profile lock when a Bot is first used (the TS host is built
+/// on first use), so starting the app neither writes Bot files nor fails while another process
+/// holds them. Until the lock is free, each use reports [`BotHarnessHostError::HeldElsewhere`].
+pub fn create_deferred_bot_harness_host(opts: BotHarnessHostOptions) -> BotHarnessHost {
+    BotHarnessHost::with_lock(opts, None)
 }
 
 impl BotHarnessHost {
+    fn with_lock(opts: BotHarnessHostOptions, lock: Option<BotProfileLock>) -> Self {
+        Self {
+            inner: Arc::new(HostInner {
+                bots_dir: opts.profile_dir.join("bots"),
+                idle_close_ms: opts.idle_close_ms.unwrap_or(DEFAULT_BOT_IDLE_CLOSE_MS),
+                opts,
+                lock: Mutex::new(lock),
+                open: Mutex::new(HashMap::new()),
+                deleted: Mutex::new(HashSet::new()),
+                bot_locks: Mutex::new(HashMap::new()),
+                active_inspections: AsyncRwLock::new(()),
+                on_open: Mutex::new(None),
+                shut_down: AtomicBool::new(false),
+                shutdown_done: AsyncMutex::new(false),
+            }),
+        }
+    }
+
+    /// Own the profile before touching any Bot session in it.
+    fn hold_profile(&self) -> Result<(), BotHarnessHostError> {
+        let mut held = self.inner.lock.lock().unwrap_or_else(|e| e.into_inner());
+        // Checked under the same mutex that shutdown releases the lock with.
+        if self.inner.shut_down.load(Ordering::SeqCst) {
+            return Err(BotHarnessHostError::Closed);
+        }
+        if held.is_none() {
+            match acquire_bot_profile_lock(&self.inner.bots_dir).map_err(|e| BotHarnessHostError::Io(e.to_string()))? {
+                ProfileLockResult::Ok(lock) => *held = Some(lock),
+                ProfileLockResult::Refused { .. } => return Err(BotHarnessHostError::HeldElsewhere),
+            }
+        }
+        Ok(())
+    }
+
     /// Register a hook run whenever a Bot's harness is opened from disk.
     pub fn set_on_open(&self, hook: Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>) {
         *self.inner.on_open.lock().unwrap_or_else(|e| e.into_inner()) = Some(hook);
@@ -249,7 +491,8 @@ impl BotHarnessHost {
             hook(bot_id).map_err(DurableError::Other)?;
         }
         let session = self.session_file(bot_id).map_err(|e| DurableError::Other(e.to_string()))?;
-        let storage = SqliteDurableStorage::open_file(&session)?;
+        // An Electron session.sqlite is migrated (with a backup) before the harness writes to it.
+        let storage = SqliteDurableStorage::open_file_migrating(&session)?;
         let _ = storage.reclaim_pages();
         let host_for_err = self.clone();
         let bot_id_for_err = bot_id.to_owned();
@@ -265,10 +508,11 @@ impl BotHarnessHost {
         let registry = (self.inner.opts.build_registry)(bot_id);
         let models = (self.inner.opts.models)(bot_id);
         let harness = DurableHarness::open(
-            storage,
+            Arc::clone(&storage),
             DurableHarnessOptions { models, registry, max_retries: self.inner.opts.max_retries },
         );
         let conversation = harness.root(DurableAgentConfig::default())?;
+        recover_partial_answer(&storage, &conversation)?;
         Ok((harness, conversation))
     }
 
@@ -358,6 +602,7 @@ impl BotHarnessHost {
         if self.inner.deleted.lock().unwrap_or_else(|e| e.into_inner()).contains(bot_id) {
             return Err(BotHarnessHostError::Deleted(bot_id.to_owned()));
         }
+        self.hold_profile()?;
         let needs_teardown = {
             let mut open = self.inner.open.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(entry) = open.get_mut(bot_id) {
@@ -485,6 +730,11 @@ impl BotHarnessHost {
         if self.inner.shut_down.load(Ordering::SeqCst) {
             return Err(BotHarnessHostError::Closed);
         }
+        // No Bot has ever run here: nothing to resume, and nothing to lock.
+        if !self.inner.bots_dir.exists() {
+            return Ok(Vec::new());
+        }
+        self.hold_profile()?;
         let mut result = Vec::new();
         for name in self.list_bot_directories()? {
             let Some(bot_id) = bot_id_from_directory_name(&name) else {
@@ -559,6 +809,7 @@ impl BotHarnessHost {
             return Err(BotHarnessHostError::Closed);
         }
         assert_bot_id(bot_id)?;
+        self.hold_profile()?;
         self.inner.deleted.lock().unwrap_or_else(|e| e.into_inner()).insert(bot_id.to_owned());
         let lock = self.bot_lock(bot_id);
         let _guard = lock.lock().await;
@@ -583,6 +834,10 @@ impl BotHarnessHost {
         if self.inner.shut_down.load(Ordering::SeqCst) {
             return Err(BotHarnessHostError::Closed);
         }
+        if !self.inner.bots_dir.exists() {
+            return Ok(Vec::new());
+        }
+        self.hold_profile()?;
         let mut removed = Vec::new();
         for name in self.list_bot_directories()? {
             let bot_id = bot_id_from_directory_name(&name);

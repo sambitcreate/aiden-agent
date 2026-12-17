@@ -10,6 +10,8 @@ pub mod app_controls;
 pub mod artifacts_ui;
 // NOTE H1-bot-computers: desktop Bot computers host/control/sessions/viewer wiring (Plan §10).
 pub mod bot_computers;
+// NOTE H2H-desktop-bots-mount: desktop Bots runtime, handlers, Telegram, bubbles, UI & remote mount.
+pub mod bots;
 pub mod browser;
 pub mod browser_annotate;
 pub mod browser_favicons;
@@ -148,6 +150,7 @@ pub fn on_modifiers(s: &mut App, mods: rune::Mods, tx: &mut rune::Tx) {
 pub fn on_focus(s: &mut App, focused: bool, _tx: &mut rune::Tx) {
     if !focused {
         aiden_shell::sidebar::cancel_shortcut_reveal(s);
+        s.devices.cancel_3d_input();
     }
 }
 
@@ -214,11 +217,17 @@ pub fn rune_app(init: impl FnOnce() -> App + 'static, state: &MainWindowState) -
     // NOTE R-voice: the dictation pill's secondary window shares this bridge with the app.
     let pill_bridge = std::sync::Arc::new(dictation::PillBridge::default());
     let pill_for_init = std::sync::Arc::clone(&pill_bridge);
+    // The Bot heads' overlays open from the running app.
+    let overlay_host = std::sync::Arc::new(std::sync::OnceLock::<rune::AppHandle<App>>::new());
+    let overlay_host_for_init = std::sync::Arc::clone(&overlay_host);
     let mut app = rune::App::new(spec_sized(initial_window_size(state)))
         .init(move || {
             let mut app = init();
             app.attach_quick_chat_bridge(bridge_for_init);
             app.dictation.pill = pill_for_init;
+            if let Some(handle) = overlay_host_for_init.get() {
+                app.services.bots.bubbles.attach_app(handle.clone());
+            }
             app
         })
         .tab_visits_controls(true)
@@ -240,10 +249,12 @@ pub fn rune_app(init: impl FnOnce() -> App + 'static, state: &MainWindowState) -
         .modifier_keys()
         .on_modifiers(on_modifiers)
         .on_focus(on_focus)
+        .on_visibility(|s, visible, _| s.devices.set_document_visible(visible))
         .on_window(dock_badge::bind_main_window)
         // NOTE Review-H2B: Live reads Aiden's window from the frame just drawn.
         .on_frame_drawn(live::app_control::observe);
     let main_handle = app.handle();
+    drop(overlay_host.set(main_handle.clone()));
     let (qc_app_handle, qc_window_handle) =
         app.window(quick_chat::window::window_spec(std::sync::Arc::clone(&quick_chat_bridge)));
     quick_chat_bridge.attach_handles(main_handle.clone(), qc_app_handle, qc_window_handle);

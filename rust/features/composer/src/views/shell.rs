@@ -398,6 +398,53 @@ pub fn deliver_composer_images<H: ComposerHost>(
     accept_attachments(h, images, include_images) > 0
 }
 
+/// An in-flight send detached from a composer that unmounted before the host answered.
+///
+/// Mirrors the mounted `Composer`'s async `submitPayload` continuation (`composer.tsx:1877, 1882-1889,
+/// 1928-1930`): once the in-flight `onSend` resolves or rejects, calling [`Self::settle`] settles
+/// the chat's `DraftStore` record so a reopened composer loads the right draft.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DetachedSubmission {
+    pub chat_id: String,
+    pub submitted_text: String,
+    pub current_text: String,
+}
+
+impl DetachedSubmission {
+    /// Settles this detached submission in `drafts` using the `onSend` outcome.
+    ///
+    /// - `Ok(())`: accepted by the host (or consumed by `RemoteComposerActions` on `outcome_unknown`
+    ///   because the reconciliation banner holds it) — clears `unresolved_text` and keeps any newer
+    ///   draft typed while in flight.
+    /// - `Err(_)`: definitely refused — restores `failed_send_draft(submitted_text, current_text)`
+    ///   into the draft store without clearing `unresolved_text`.
+    pub fn settle<S: aiden_composer_core::draft_store::DraftStorage>(
+        &self,
+        drafts: &mut aiden_composer_core::draft_store::DraftStore<S>,
+        outcome: &Result<(), String>,
+    ) {
+        match outcome {
+            Ok(()) => {
+                drafts.settle_submission(&self.chat_id, true, &self.current_text);
+            }
+            Err(_) => {
+                let restored = aiden_slash::core::failed_send_draft(&self.submitted_text, &self.current_text);
+                drafts.save_text(&self.chat_id, &restored, 0.0);
+                drafts.flush(&self.chat_id);
+            }
+        }
+    }
+}
+
+/// Captures an in-flight submission when the composer unmounts before the host answers, so the
+/// pending send continuation can still settle `DraftStore` once it finishes.
+pub fn detach_pending_send<H: ComposerHost>(h: &mut H) -> Option<DetachedSubmission> {
+    let current_text = h.composer().edit.text.clone();
+    let pending = h.composer_mut().pending_send.take()?;
+    h.composer_mut().sending = false;
+    Some(DetachedSubmission { chat_id: pending.chat_id, submitted_text: pending.raw_text, current_text })
+}
+
 /// Settles an in-flight send started by [`submit`]. On `Err`, restores the draft text,
 /// `@` mention chips, and attachments within the composer's count and inline-byte budgets.
 pub fn settle_send<H: ComposerHost>(h: &mut H, result: Result<(), String>, tx: &mut Tx) {
@@ -405,6 +452,8 @@ pub fn settle_send<H: ComposerHost>(h: &mut H, result: Result<(), String>, tx: &
     h.composer_mut().sending = false;
     match result {
         Ok(()) => {
+            let current_text = h.composer().edit.text.clone();
+            let settled_chat_id = pending.as_ref().map(|p| p.chat_id.clone());
             let state = h.composer_mut();
             state.send_error = None;
             state.client_send_blocked_reason = None;
@@ -419,8 +468,12 @@ pub fn settle_send<H: ComposerHost>(h: &mut H, result: Result<(), String>, tx: &
                     },
                 );
             }
+            if let Some(chat_id) = settled_chat_id {
+                h.settle_draft_submission(&chat_id, true, &current_text);
+            }
         }
         Err(reason) => {
+            let mut restored_for_persist: Option<String> = None;
             let state = h.composer_mut();
             state.send_error = Some(reason);
             if let Some(pending) = pending {
@@ -428,6 +481,7 @@ pub fn settle_send<H: ComposerHost>(h: &mut H, result: Result<(), String>, tx: &
                 let caret = restored_text.len();
                 state.edit = rune::TextEdit::new(&restored_text);
                 state.edit.set_caret(caret);
+                restored_for_persist = Some(restored_text);
                 for mention in pending.mentions {
                     if !state.mentions.iter().any(|m| m.path == mention.path && m.kind == mention.kind) {
                         state.mentions.push(mention);
@@ -449,6 +503,9 @@ pub fn settle_send<H: ComposerHost>(h: &mut H, result: Result<(), String>, tx: &
                         submitted: pending.draft.skill,
                     },
                 );
+            }
+            if let Some(restored_text) = restored_for_persist {
+                h.persist_draft(&restored_text);
             }
         }
     }
@@ -726,6 +783,14 @@ fn submit_with_alternate<H: ComposerHost>(h: &mut H, tx: &mut Tx, alternate_busy
     } else {
         return;
     };
+    let chat_id = h.snapshot().chat_id.clone();
+    let submission_text =
+        if mentions.is_empty() { text.clone() } else { message_with_mentions(text.trim(), &mentions) };
+    if let Err(err) = h.mark_draft_submission(&chat_id, &submission_text) {
+        h.composer_mut().send_error = Some(err.clone());
+        h.toast_error(&err, None);
+        return;
+    }
     let submitted = SubmittedDraft { text: final_text, attachments, skill: selected_skill, grabbed_elements };
     {
         let state = h.composer_mut();
@@ -736,6 +801,7 @@ fn submit_with_alternate<H: ComposerHost>(h: &mut H, tx: &mut Tx, alternate_busy
         let optimistic_skill_revision = state.skill_selection.revision;
         state.sending = true;
         state.pending_send = Some(crate::state::PendingSend {
+            chat_id,
             draft: submitted.clone(),
             raw_text: text,
             mentions,
@@ -751,6 +817,7 @@ fn submit_with_alternate<H: ComposerHost>(h: &mut H, tx: &mut Tx, alternate_busy
         state.client_send_blocked_reason = None;
         state.send_error = None;
     }
+    h.persist_draft("");
     if visualize {
         let res = h.send_with_options(submitted, mode, true);
         settle_send(h, res, tx);

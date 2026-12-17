@@ -106,7 +106,7 @@ impl BotApprovalPromptData {
     }
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct BotHeadData {
     pub name: Option<String>,
     pub loading: bool,
@@ -1350,8 +1350,9 @@ pub fn bot_bubble_heads_view<S: 'static>(
 /// The Bot bubble heads layer: heads, × target, hover peek, head menu, and the open or leaving
 /// mini chat. Mount it at the window's origin: drags are read in window points.
 ///
-/// The layer itself takes no pointer, so what lies under it keeps working; the host routes
-/// pointer moves and presses beside the heads with [`BotBubbleHeadsState::surface_at`].
+/// The layer itself takes no pointer, so what lies under it keeps working: in a native overlay
+/// only the heads, the menu and the chat are hit regions. The host routes presses beside the heads
+/// with [`BotBubbleHeadsState::surface_at`].
 pub fn bot_bubble_heads_view_with<S: 'static>(
     state: &BotBubbleHeadsState,
     host: &BubbleHeadsHost<'_, S>,
@@ -1469,6 +1470,7 @@ fn head_button<S: 'static>(
             .absolute(pos.x as f32, pos.y as f32)
             .size(size, size)
             .circle()
+            .hit()
             .fill(pal.popover)
             .opacity(if arriving { 0.0 } else { 1.0 })
             .opacity_motion(motion.small())
@@ -1632,6 +1634,7 @@ fn head_menu<S: 'static>(
     };
     let anchor = format!("bot-bubble-head-{bot_id}");
     menu(&format!("bot-bubble-menu-{bot_id}"), &anchor, &entries, highlighted, handlers, motion, pal, typo)
+        .hit()
         .on_key_preview(move |s: &mut S, event: &rune::KeyEvent, _: &mut Tx| {
             let last = 2;
             let action = match event.key {
@@ -1700,7 +1703,7 @@ fn mini_chat<S: 'static>(
         // offered as a chat.
         return chat.opacity(0.0).opacity_motion(motion.popup_exit()).scale(motion.popup_scale()).inert().a11y_hidden();
     }
-    chat.role("region").label(format!("{} chat", status.name)).on_key(
+    chat.hit().role("region").label(format!("{} chat", status.name)).on_key(
         move |s: &mut S, event: &rune::KeyEvent, _: &mut Tx| {
             let escape = event.key == Key::Escape;
             if escape {

@@ -5,6 +5,7 @@ use std::rc::Rc;
 use aiden_feature_bots_pages::chat_places::{
     BotAvailableWorkspace, BotChatPlace, BotChatPlaceApproval, BotChatPlaceEntry, BotChatPlacesAction,
     BotChatPlacesDialogState, BotChatPlacesView, StartedChatView, bot_chat_places_dialog, bot_chat_places_summary,
+    started_chat_status, started_chat_working,
 };
 use rune::{Cx, El};
 
@@ -277,6 +278,7 @@ fn the_chats_a_bot_started_are_listed_with_their_state_a_working_one_can_be_stop
                         chat_id: "c-1".to_owned(),
                         title: "Fix the footer".to_owned(),
                         state: "running".to_owned(),
+                        reason: None,
                         outcome: None,
                         branch: Some("bot/footer".to_owned()),
                         took_over: false,
@@ -285,6 +287,7 @@ fn the_chats_a_bot_started_are_listed_with_their_state_a_working_one_can_be_stop
                         chat_id: "c-2".to_owned(),
                         title: "Update docs".to_owned(),
                         state: "done".to_owned(),
+                        reason: None,
                         outcome: Some("completed".to_owned()),
                         branch: None,
                         took_over: false,
@@ -331,6 +334,7 @@ fn when_the_chats_it_started_cant_be_read_the_dialog_says_so_and_can_try_again()
                 chat_id: "chat-1".to_owned(),
                 title: "Fix the footer".to_owned(),
                 state: "done".to_owned(),
+                reason: None,
                 outcome: Some("completed".to_owned()),
                 branch: None,
                 took_over: false,
@@ -341,4 +345,32 @@ fn when_the_chats_it_started_cant_be_read_the_dialog_says_so_and_can_try_again()
     h.click("bot-started-chats-retry");
     h.settle();
     assert!(all_text(&h).contains("Fix the footer"));
+}
+
+/// Every state reads as `startedChatStatus` words it, and only live chats count as working.
+#[test]
+fn each_started_chat_state_reads_as_the_chat_chip_words_it() {
+    let chat = |state: &str, outcome: Option<&str>, reason: Option<&str>, took_over: bool| StartedChatView {
+        chat_id: "c-1".to_owned(),
+        title: "Fix the footer".to_owned(),
+        state: state.to_owned(),
+        outcome: outcome.map(str::to_owned),
+        reason: reason.map(str::to_owned),
+        branch: None,
+        took_over,
+    };
+    for (view, status, working) in [
+        (chat("running", None, None, false), "Working", true),
+        (chat("waiting_for_approval", None, None, false), "Needs your approval", true),
+        (chat("waiting_for_input", None, None, false), "Needs your answer", true),
+        (chat("done", Some("stopped"), None, false), "Stopped", false),
+        (chat("done", Some("completed"), None, false), "Done", false),
+        (chat("failed", None, Some("interrupted"), false), "Interrupted", false),
+        (chat("failed", None, None, false), "Stopped with an error", false),
+        (chat("idle", None, None, false), "Idle", false),
+        (chat("running", None, None, true), "Yours now", true),
+    ] {
+        assert_eq!(started_chat_status(&view), status);
+        assert_eq!(started_chat_working(&view), working, "{status}");
+    }
 }

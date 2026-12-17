@@ -584,7 +584,9 @@ pub struct BotRuntimeAuthorityDependencies {
     pub notice_required_message: Option<String>,
 }
 
-/// Admitted runtime authority handle (`BotRuntimeAuthorityAdmission`).
+/// Admitted runtime authority handle (`BotRuntimeAuthorityAdmission`). A clone is the same
+/// admission: releasing either releases both.
+#[derive(Clone)]
 pub struct BotRuntimeAuthorityAdmission {
     /// Immutable effective authority.
     pub authority: BotRuntimeEffectiveAuthority,

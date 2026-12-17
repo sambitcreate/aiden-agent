@@ -5,10 +5,16 @@
 //! binaries only on explicit user or agent action; tests inject fakes through
 //! [`set_test_ports_factory`].
 
-use std::cell::RefCell;
+#[path = "devices_3d.rs"]
+mod devices_3d;
+#[path = "devices_h264.rs"]
+mod devices_h264;
+
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
@@ -17,11 +23,18 @@ use std::time::Duration;
 use aiden_core::{Clock, EnvSnapshot, Platform, SystemClock};
 use aiden_devices::client::ax::AxNode;
 use aiden_devices::client::{
-    AndroidFoldController, AndroidFoldSnapshot, AndroidFoldState, DeviceControlsState, DeviceEventFeed,
-    DeviceGrantCache, DeviceRevealAction, DeviceWorkspaceStore, DuoCommand, FoldPosture, FoldState,
-    IOS_MSG_DUO_CONTROL, IOS_TAG_CONTROL_REPLY, MiniPlayerGeometry, WorkspaceStorage, android_fold_url,
-    device_event_feed_url, device_reveal_action, device_tab_key, displayed_ax_screen, foreground_feed_url,
-    hid_usage_for_code, paste_host_clipboard_to_device, read_android_fold_response,
+    AbortSignal, AndroidFoldController, AndroidFoldSnapshot, AndroidFoldState, CanvasImage, DecoderRef,
+    DeviceControlsState, DeviceEventFeed, DeviceFrameSink, DeviceGrantCache, DeviceKeyDetail, DeviceRevealAction,
+    DeviceScreen, DeviceStreamClient, DeviceStreamEvents, DeviceStreamStatus, DeviceStreamTarget, DeviceTab,
+    DeviceWorkspaceStore, DuoCommand, DuoControlState, DuoPanelSinks, DuoScreen, EncodedChunk, EncodedChunkType,
+    FoldPosture, FoldState, LoopbackStreamRuntime, MiniPlayerGeometry, StreamResponse, StreamRuntime, StreamSocket,
+    VideoDecoderConfig, VideoDecoderLike, WorkspaceStorage, android_fold_url, device_event_feed_url,
+    device_reveal_action, device_tab_key, displayed_ax_screen, foreground_feed_url, hid_usage_for_code,
+    parse_device_tab_key, paste_host_clipboard_to_device, read_android_fold_response,
+};
+use aiden_devices::device_3d::{
+    DUO_PANEL_COVER, DUO_PANEL_INNER, DeviceFramePreference, FrameBlocker, FrameBlockerInput, Point, StorageLike,
+    frame_blocker, is_duo_device, read_frame_preference, write_frame_preference,
 };
 use aiden_devices::device_feature_ipc::{DeviceFeatureIpcPort, dispatch_device_feature_ipc};
 use aiden_devices::device_features::{
@@ -39,9 +52,7 @@ use aiden_devices::device_runtime::{
     unregister_shared_device_service,
 };
 use aiden_devices::device_stream::{
-    MjpegFrameParser, StreamHttpConnection, WsClient, WsMessage, decode_jpeg_frame, device_hub_url,
-    ios_display_rotation, ios_hardware_keyboard_packet, ios_key_packet, ios_multi_touch_packet, ios_raw_point,
-    ios_screen_size, ios_touch_packet, parse_ios_screen_config, tagged_json,
+    MjpegFrameParser, StreamHttpConnection, decode_jpeg_frame, ios_display_rotation, ios_screen_size,
 };
 use aiden_devices::feature_flag::{DEVICES_FEATURE_FLAG, is_devices_enabled};
 use aiden_devices::peer_devices::{
@@ -53,20 +64,20 @@ use aiden_devices::shared::device_ssh_hosts::{
 };
 use aiden_devices::shared::devices::{
     DeviceActionInput, DeviceConsentKind, DeviceHostKind, DeviceHostStatus, DeviceOrientationValue, DevicePlatform,
-    DeviceServiceState, DeviceSession, DeviceSessionOpenedBy, DeviceSettings, LOCAL_DEVICE_HOST_ID,
+    DeviceServiceState, DeviceSession, DeviceSessionOpenedBy, DeviceSettings, DeviceSummary, LOCAL_DEVICE_HOST_ID,
 };
 use aiden_devices::shared::{
     DeviceFeatureTarget, DeviceRecordingInfo, DeviceRecordingStatus, DeviceRecordingStopReason, DeviceSaveResult,
     LocalTimestamp, device_capture_file_name,
 };
-use aiden_devices::trackpad_scroll_end::{TrackpadInputSink, handle_trackpad_input_event};
+use aiden_devices::trackpad_scroll_end::{TRACKPAD_SCROLL_END_CHANNEL, TrackpadInputSink, handle_trackpad_input_event};
 use aiden_feature_devices::features::{AxOverlayStatus, DeviceLiveGuard};
 use aiden_feature_devices::{
-    DEVICE_MINI_PLAYER_CHROME_HEIGHT, DeviceMiniPlayerRect, DevicesCommand, DevicesHost, DevicesUiState,
-    HostMaintenanceUi, SshHostRowState, ToolUpdateNotice, ViewerStreamStatus, acquire_viewer_grant,
-    apply_event_feed_updates, device_mini_player, device_mini_player_source, devices_panel, finish_device_action,
-    floating_device_kind, ingest_foreground_chunk, read_device_settings, simulator_settings,
-    simulator_ssh_hosts_section_with_host, ssh_host_editor_form,
+    DeviceMiniPlayerRect, DevicesCommand, DevicesHost, DevicesUiState, HostMaintenanceUi, SshHostRowState,
+    ToolUpdateNotice, Viewer3dInput, ViewerMode, ViewerStreamStatus, acquire_viewer_grant, apply_event_feed_updates,
+    device_mini_player, device_mini_player_source, devices_panel, finish_device_action, floating_device_kind,
+    ingest_foreground_chunk, read_device_settings, simulator_settings, simulator_ssh_hosts_section_with_host,
+    ssh_host_editor_form,
 };
 use aiden_ui::components::overlay::{
     AlertFrame, DialogActions, DialogFrame, DialogLayer, DialogSize, DialogState, alert_dialog, dialog, dialog_footer,
@@ -122,17 +133,86 @@ struct LiveFrame {
     width: u32,
     height: u32,
     rgba: Arc<[u8]>,
+    /// The clockwise turn, in degrees, the flat screen still has to make. The 3D view samples the
+    /// frame as it was decoded.
+    turn: i32,
+}
+
+impl LiveFrame {
+    fn upright(width: u32, height: u32, rgba: Arc<[u8]>) -> Self {
+        Self { width, height, rgba, turn: 0 }
+    }
+
+    /// The size the flat screen shows it at.
+    fn shown_size(&self) -> (u32, u32) {
+        if self.turn.rem_euclid(180) == 0 { (self.width, self.height) } else { (self.height, self.width) }
+    }
+
+    /// The frame as the flat screen draws it.
+    fn turned(&self) -> Self {
+        if self.turn == 0 {
+            return self.clone();
+        }
+        let decoded = aiden_devices::device_stream::DecodedFrame {
+            width: self.width,
+            height: self.height,
+            rgba: self.rgba.to_vec(),
+        }
+        .rotated(self.turn);
+        Self::upright(decoded.width, decoded.height, decoded.rgba.into())
+    }
+
+    fn texture(&self) -> devices_3d::RenderedRgba {
+        devices_3d::RenderedRgba { width: self.width, height: self.height, rgba: Arc::clone(&self.rgba) }
+    }
 }
 
 /// One live-viewer change from a stream worker to the UI thread.
 enum StreamUpdate {
-    Status { key: SessionKey, status: ViewerStreamStatus },
-    InputConnected { key: SessionKey, connected: bool },
-    Orientation { key: SessionKey, orientation: DeviceOrientationValue },
-    Duo { key: SessionKey, state: aiden_devices::client::DuoControlState },
+    Status {
+        key: SessionKey,
+        status: ViewerStreamStatus,
+    },
+    InputConnected {
+        key: SessionKey,
+        connected: bool,
+    },
+    Orientation {
+        key: SessionKey,
+        orientation: DeviceOrientationValue,
+    },
+    Screen {
+        key: SessionKey,
+        screen: DeviceScreen,
+    },
+    Duo {
+        key: SessionKey,
+        state: DuoControlState,
+    },
+    /// The stream fell back to MJPEG (or a new client has not yet).
+    Mjpeg {
+        key: SessionKey,
+        fallback: bool,
+    },
+    /// A Duo display feed could not be opened or decoded.
+    DuoUnavailable {
+        key: SessionKey,
+    },
 }
 
-/// One input message for a session's WebSocket input worker.
+/// One entry of the Environment strip's device kind (`DeviceStripEntry`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeviceStripEntry {
+    /// The device tab's key; `None` for the picker.
+    pub key: Option<String>,
+    pub label: String,
+    pub selected: bool,
+}
+
+/// The inline rename field in the Environment strip.
+pub const DEVICE_TAB_RENAME_KEY: &str = "device-tab-rename";
+
+/// One input message for a session's `DeviceStreamClient` worker.
 enum StreamInput {
     Pointer {
         phase: String,
@@ -148,10 +228,26 @@ enum StreamInput {
         code: String,
         phase: String,
     },
-    /// A Duo hinge request awaiting a `0x90` control reply.
+    /// A hardware button press (`home`, `lock`, `back`, `recents`, `power`).
+    Button {
+        button: String,
+    },
+    /// Rotate the iOS simulator via the input socket (`0x07` `IOS_MSG_ORIENTATION`).
+    Rotate,
+    Orientation(DeviceOrientationValue),
+    /// A contact on a Duo display, in that panel's own coordinates.
+    RawTouch {
+        phase: &'static str,
+        x: f64,
+        y: f64,
+    },
+    /// A Duo hinge/posture request routed through `DeviceStreamClient::control_duo`.
     Duo {
-        request_id: u64,
         command: DuoCommand,
+    },
+    /// Attaches or detaches Duo 3D cover/inner display panel feeds (`DuoPanelFeeds`).
+    SetDuo3d {
+        enabled: bool,
     },
 }
 
@@ -209,6 +305,8 @@ struct Updates {
     stream: Vec<StreamUpdate>,
     /// The newest frame per session: frames that arrive faster than they are shown replace it.
     frames: HashMap<SessionKey, LiveFrame>,
+    /// The newest frame per Duo display, while the 3D view has its feeds attached.
+    panel_frames: HashMap<(SessionKey, u32), LiveFrame>,
     /// A frame finished decoding, so the next may start.
     decoded: bool,
     /// Foreground-app SSE chunks from a simulator's feed worker.
@@ -699,6 +797,30 @@ pub struct DesktopDevicesState {
     /// The Android fold controller for the shown emulator, and the session it watches.
     fold_controller: AndroidFoldController,
     fold_watching: Option<SessionKey>,
+    /// Last reported screen config per session (used for Duo controls and 3D framing).
+    screens: HashMap<SessionKey, DeviceScreen>,
+    /// Mounted 3D viewer (`PhoneViewer` or `DuoViewer`) for the selected session when in 3D mode.
+    viewer_3d: Option<(SessionKey, devices_3d::Desktop3dViewer)>,
+    /// Whether the window/document is visible (toggling false closes SSE feeds; true resubscribes).
+    document_visible: bool,
+    /// Sessions whose stream is the MJPEG fallback, which the 3D view cannot draw.
+    mjpeg: HashSet<SessionKey>,
+    /// Sessions whose 3D view failed; they stay flat until the simulator is opened again.
+    frame_failed: HashSet<SessionKey>,
+    /// A 3D view just failed, so the person is told once.
+    frame_failed_notice: bool,
+    /// Duo display frames the 3D view has not drawn yet.
+    panel_frames: HashMap<u32, LiveFrame>,
+    /// Whether the iPad Pro's Magic Keyboard is attached to its 3D body.
+    magic_keyboard: bool,
+    reduced_motion: bool,
+    /// Where the 3D/flat choice is kept.
+    frame_preference: FileWorkspaceStorage,
+    /// The device tab whose name is being edited in the Environment strip, and the draft.
+    pub tab_rename: Option<String>,
+    pub tab_rename_input: rune::TextEdit,
+    /// The device tab whose context menu is open, and its highlighted row.
+    pub tab_menu: Option<(String, Option<usize>)>,
 }
 
 /// Everything the feature thread owns. [`DeviceFeatures`] waits on `simctl`, `adb` and the device
@@ -719,6 +841,17 @@ impl FeatureHost {
         arg: Option<&serde_json::Value>,
         chosen: Option<String>,
     ) -> Result<serde_json::Value, String> {
+        self.ipc_with(channel, arg, None, chosen)
+    }
+
+    /// [`Self::ipc`] with the framed picture a 3D screenshot sends along.
+    fn ipc_with(
+        &mut self,
+        channel: &str,
+        arg: Option<&serde_json::Value>,
+        framed_png: Option<&[u8]>,
+        chosen: Option<String>,
+    ) -> Result<serde_json::Value, String> {
         let now_ms = (self.now_ms)();
         let mut port = DesktopFeaturePort {
             features: &mut self.features,
@@ -727,7 +860,7 @@ impl FeatureHost {
             now_clock: Arc::clone(&self.now_ms),
             now_ms,
         };
-        dispatch_device_feature_ipc(true, true, true, &mut port, channel, arg, None, chosen)
+        dispatch_device_feature_ipc(true, true, true, &mut port, channel, arg, framed_png, chosen)
     }
 }
 
@@ -1069,7 +1202,17 @@ impl DesktopDevicesState {
             register_shared_device_service(Arc::clone(&service));
         }
         let workspace = DeviceWorkspaceStore::new(Some(Arc::new(FileWorkspaceStorage::new(paths.user_data.clone()))));
-        let ui = DevicesUiState { auto_show_floating: workspace.auto_float(), workspace, ..DevicesUiState::default() };
+        let mut frame_preference = FileWorkspaceStorage::new(paths.user_data.clone());
+        let viewer_mode = match read_frame_preference(Some(&mut frame_preference)) {
+            DeviceFramePreference::ThreeD => ViewerMode::Model3D,
+            DeviceFramePreference::Flat => ViewerMode::Flat2D,
+        };
+        let ui = DevicesUiState {
+            auto_show_floating: workspace.auto_float(),
+            workspace,
+            viewer_mode,
+            ..DevicesUiState::default()
+        };
         let mut state = Self {
             enabled_by_flag,
             host_platform,
@@ -1113,6 +1256,19 @@ impl DesktopDevicesState {
             handled_recordings: HashSet::new(),
             fold_controller: AndroidFoldController::default(),
             fold_watching: None,
+            screens: HashMap::new(),
+            viewer_3d: None,
+            document_visible: true,
+            mjpeg: HashSet::new(),
+            frame_failed: HashSet::new(),
+            frame_failed_notice: false,
+            panel_frames: HashMap::new(),
+            magic_keyboard: false,
+            reduced_motion: false,
+            frame_preference,
+            tab_rename: None,
+            tab_rename_input: rune::TextEdit::default(),
+            tab_menu: None,
         };
         state.with_service(|_| ());
         state
@@ -1329,6 +1485,11 @@ impl DesktopDevicesState {
 
     /// Puts `key`'s session on screen, or the picker for `None`.
     fn show_session(&mut self, key: Option<SessionKey>) {
+        self.put_on_screen(key);
+        self.sync_streams();
+    }
+
+    fn put_on_screen(&mut self, key: Option<SessionKey>) {
         let link = key.as_ref().and_then(|key| self.links.get(key)).copied();
         self.ui.stream_status = match (&key, link) {
             (None, _) => ViewerStreamStatus::Offline,
@@ -1339,12 +1500,15 @@ impl DesktopDevicesState {
         self.ui.selected_session = key;
         self.ui.touch_dots.clear();
         self.ui.ax_hover = None;
-        self.sync_streams();
     }
 
     /// Runs a live stream for each session on screen (the tab's and the floating player's) and
     /// stops the others, and drops a selection whose session closed.
     fn sync_streams(&mut self) {
+        let wanted = self.tab_session();
+        if self.ui.selected_session != wanted {
+            self.put_on_screen(wanted);
+        }
         let state = self.service_state.as_ref().filter(|s| self.enabled_by_flag && s.consent.streaming);
         let chat_id = self.ui.active_chat_id.as_deref();
         let session_live = |key: &SessionKey| {
@@ -1357,48 +1521,34 @@ impl DesktopDevicesState {
         };
         let selection_gone = self.ui.selected_session.as_ref().is_some_and(|key| !session_live(key));
         let floating_gone = self.ui.floating_session.as_ref().is_some_and(|key| !session_live(key));
-        // The live screen uses the hub's MJPEG compatibility stream (iOS Simulators). The H.264
-        // Android stream needs a platform decoder the Rune app does not have yet.
-        let streams = |key: &SessionKey| {
-            state.is_some_and(|state| {
-                state.devices.iter().any(|d| d.host_id == key.0 && d.id == key.1 && d.platform == DevicePlatform::Ios)
+        let platform_for = |key: &SessionKey| {
+            state.and_then(|state| {
+                state.devices.iter().find(|d| d.host_id == key.0 && d.id == key.1).map(|d| d.platform)
             })
         };
         let in_tab = self.ui.selected_session.as_ref().filter(|_| self.tab_visible && !selection_gone);
         let floating = self.ui.floating_session.as_ref().filter(|_| !floating_gone);
         let shown: HashSet<SessionKey> = in_tab.into_iter().chain(floating).cloned().collect();
-        let desired: HashSet<SessionKey> = shown.iter().filter(|key| streams(key)).cloned().collect();
+        let desired: Vec<(SessionKey, DevicePlatform)> =
+            shown.iter().filter_map(|key| platform_for(key).map(|p| (key.clone(), p))).collect();
+        let desired_keys: HashSet<SessionKey> = desired.iter().map(|(k, _)| k.clone()).collect();
 
         self.streams.retain(|key, stream| {
-            let keep = desired.contains(key);
+            let keep = desired_keys.contains(key);
             stream.stop.fetch_or(!keep, Ordering::SeqCst);
             keep
         });
-        self.last_frames.retain(|key, _| desired.contains(key));
+        self.last_frames.retain(|key, _| desired_keys.contains(key));
+        self.screens.retain(|key, _| desired_keys.contains(key));
         self.links.retain(|key, _| shown.contains(key));
-        // Android input and controls go through the device service, so the viewer is ready
-        // without an input WebSocket; the video stream is a separate platform decoder.
-        let android_shown: Vec<SessionKey> = shown
-            .iter()
-            .filter(|key| {
-                state.is_some_and(|state| {
-                    state
-                        .devices
-                        .iter()
-                        .any(|d| d.host_id == key.0 && d.id == key.1 && d.platform == DevicePlatform::Android)
-                })
-            })
-            .cloned()
-            .collect();
-        for key in &android_shown {
-            self.links.insert(key.clone(), StreamLink { status: ViewerStreamStatus::Live, input_connected: true });
-        }
-        for key in desired {
+        self.mjpeg.retain(|key| desired_keys.contains(key));
+        self.frame_failed.retain(|key| desired_keys.contains(key));
+        for (key, platform) in desired {
             let (service, mailbox, grants) =
                 (Arc::clone(&self.service), Arc::clone(&self.mailbox), self.ui.grant_cache.clone());
             self.streams
                 .entry(key)
-                .or_insert_with_key(|key| spawn_stream_session(service, mailbox, grants, &key.0, &key.1));
+                .or_insert_with_key(|key| spawn_stream_session(service, mailbox, grants, &key.0, &key.1, platform));
         }
         if let Some(link) = self.ui.selected_session.as_ref().and_then(|key| self.links.get(key)).copied() {
             self.ui.stream_status = link.status;
@@ -1408,13 +1558,99 @@ impl DesktopDevicesState {
             self.ui.floating_session = None;
         }
         if selection_gone {
-            self.show_session(None);
-            return;
+            self.put_on_screen(None);
         }
         self.present_frame();
     }
 
-    /// Draws the selected session's newest frame. Returns whether the picture changed.
+    fn device(&self, key: &SessionKey) -> Option<&DeviceSummary> {
+        self.service_state.as_ref()?.devices.iter().find(|d| d.host_id == key.0 && d.id == key.1)
+    }
+
+    /// Why the 3D view cannot show `key`'s stream, if it cannot.
+    fn frame_blocker(&self, key: &SessionKey) -> Option<FrameBlocker> {
+        let screen = self.screens.get(key);
+        let duo = self.device(key).is_some_and(|device| {
+            is_duo_device(platform_name(device.platform), &device.name, screen.and_then(|s| s.supports_hinge_angle))
+        });
+        frame_blocker(FrameBlockerInput {
+            mjpeg: self.mjpeg.contains(key),
+            // A Duo whose hub reports no hinge fields cannot drive the articulated body.
+            duo_without_hinge: duo && screen.is_some_and(|screen| !screen.supports_hinge_angle()),
+            frame_failed: self.frame_failed.contains(key),
+        })
+    }
+
+    fn fail_3d(&mut self, key: &SessionKey) {
+        self.frame_failed_notice |= self.frame_failed.insert(key.clone());
+    }
+
+    /// Mounts a 3D [`devices_3d::Desktop3dViewer`] for `key`, unless it is there already.
+    fn ensure_3d_viewer(&mut self, key: &SessionKey) -> bool {
+        let screen = self.screens.get(key).copied();
+        let Some(device) = self.device(key).cloned() else { return false };
+        let duo =
+            is_duo_device(platform_name(device.platform), &device.name, screen.and_then(|s| s.supports_hinge_angle));
+        if self.viewer_3d.as_ref().is_some_and(|(current, viewer)| current == key && viewer.is_duo() == duo) {
+            return true;
+        }
+        self.unmount_3d_viewer();
+        let fold_angle = self.ui.android_fold.fold.as_ref().and_then(|fold| fold.hinge_angle);
+        let model = devices_3d::DeviceModel { platform: device.platform, kind: device.kind, name: device.name };
+        match devices_3d::Desktop3dViewer::new(model, screen, fold_angle, viewer_now_ms(), self.reduced_motion) {
+            Ok(mut viewer) => {
+                viewer.set_keyboard(self.magic_keyboard);
+                self.viewer_3d = Some((key.clone(), viewer));
+                self.sync_duo_control();
+                self.send_input(key, StreamInput::SetDuo3d { enabled: duo });
+                true
+            }
+            Err(error) => {
+                eprintln!("The 3D device view could not start: {error}");
+                self.fail_3d(key);
+                false
+            }
+        }
+    }
+
+    fn unmount_3d_viewer(&mut self) {
+        let Some((key, viewer)) = self.viewer_3d.take() else { return };
+        self.panel_frames.clear();
+        if viewer.is_duo() {
+            self.send_input(&key, StreamInput::SetDuo3d { enabled: false });
+        }
+    }
+
+    /// A pending Duo command moves the 3D hinge ahead of the device; a refused one puts it back.
+    fn sync_duo_control(&mut self) {
+        let preview = match self.ui.duo.requested {
+            Some(DuoCommand::Angle(angle)) => Some(angle),
+            _ => None,
+        };
+        if let Some((_, viewer)) = self.viewer_3d.as_mut() {
+            viewer.set_duo_control(preview, self.ui.duo.error.is_some());
+        }
+    }
+
+    fn send_input(&self, key: &SessionKey, input: StreamInput) -> bool {
+        self.streams.get(key).is_some_and(|stream| stream.input.send(input).is_ok())
+    }
+
+    /// Whether the 3D view is what the Devices tab shows for `key` (`frame3d`).
+    fn shows_3d(&mut self, key: &SessionKey) -> bool {
+        self.tab_visible
+            && self.ui.floating_session.as_ref() != Some(key)
+            && self.ui.viewer_mode == ViewerMode::Model3D
+            && self.ui.frame_blocker.is_none()
+            && self.screens.contains_key(key)
+            && self.last_frames.contains_key(key)
+            // Element frames draw over the flat screen, so the 3D view steps aside while they show.
+            && !self.ui.ax_overlay_enabled
+            && self.ensure_3d_viewer(key)
+    }
+
+    /// Draws the selected session's newest frame, flat or in its 3D body. Returns whether the
+    /// picture changed.
     fn present_frame(&mut self) -> bool {
         let selected = self.ui.selected_session.clone().filter(|key| self.streams.contains_key(key));
         if self.canvas.as_ref().map(|(key, _)| key) != selected.as_ref() {
@@ -1423,20 +1659,213 @@ impl DesktopDevicesState {
             self.ui.frame_size = None;
             self.frame_due = true;
         }
-        let Some(key) = selected else { return false };
-        let Some(frame) = self.last_frames.get(&key).filter(|_| self.frame_due) else { return false };
+        self.ui.frame_blocker = selected.as_ref().and_then(|key| self.frame_blocker(key));
+        let in_3d = selected.as_ref().is_some_and(|key| self.shows_3d(key));
+        let mut changed = false;
+        if self.ui.frame_3d_ready != in_3d {
+            self.ui.frame_3d_ready = in_3d;
+            self.ui.screen_rect = None;
+            self.ui.touch_dots.clear();
+            self.frame_due = true;
+            changed = true;
+        }
+        if !in_3d {
+            self.unmount_3d_viewer();
+        }
+        let Some(key) = selected else { return changed };
+        self.ui.magic_keyboard =
+            self.viewer_3d.as_ref().filter(|(_, viewer)| viewer.takes_keyboard()).map(|_| self.magic_keyboard);
+        let Some(source) = self.last_frames.get(&key).cloned() else { return changed };
+        if in_3d { self.present_3d(key, &source) || changed } else { self.present_flat(key, &source) || changed }
+    }
+
+    /// The framed device as the 3D view draws it now, as a PNG.
+    pub fn framed_picture(&mut self) -> Option<Vec<u8>> {
+        self.viewer_3d.as_mut()?.1.capture_png()
+    }
+
+    fn present_flat(&mut self, key: SessionKey, source: &LiveFrame) -> bool {
+        if !self.frame_due {
+            return false;
+        }
+        self.present_on_canvas(key, &source.turned(), source.shown_size())
+    }
+
+    fn present_3d(&mut self, key: SessionKey, source: &LiveFrame) -> bool {
+        let panel = self.screens.get(&key).and_then(|screen| screen.screen_id).map(|id| id as u32);
+        let fold_angle = self.ui.android_fold.fold.as_ref().and_then(|fold| fold.hinge_angle);
+        let Some((_, viewer)) = self.viewer_3d.as_mut() else { return false };
+        viewer.advance_to(viewer_now_ms());
+        if let Some([_, _, width, height]) = self.ui.screen_rect.or(self.ui.stage_rect)
+            && width > 16.0
+            && height > 16.0
+        {
+            viewer.resize(f64::from(width), f64::from(height), PIXEL_RATIO_3D);
+        }
+        if self.frame_due {
+            viewer.update_frame(source.texture(), panel, true);
+            self.frame_due = false;
+        }
+        for (panel, frame) in self.panel_frames.drain() {
+            viewer.update_frame(frame.texture(), Some(panel), false);
+        }
+        viewer.set_fold_angle(fold_angle);
+        viewer.pump();
+        let drawn = viewer.undrawn_frame();
+        let failed = viewer.is_unavailable();
+        if failed {
+            self.fail_3d(&key);
+            return self.present_frame();
+        }
+        let Some(drawn) = drawn else { return false };
+        let picture = LiveFrame::upright(drawn.width, drawn.height, drawn.rgba);
+        if !self.present_on_canvas(key, &picture, source.shown_size()) {
+            return false;
+        }
+        if let Some((_, viewer)) = self.viewer_3d.as_mut() {
+            viewer.mark_drawn();
+        }
+        true
+    }
+
+    /// Puts `picture` on screen; `false` while the one before it is still being decoded.
+    fn present_on_canvas(&mut self, key: SessionKey, picture: &LiveFrame, size: (u32, u32)) -> bool {
         let (_, canvas) = self.canvas.get_or_insert_with(|| (key, Canvas::new(&self.mailbox)));
-        if !canvas.present(frame) {
+        if !canvas.present(picture) {
             return false;
         }
         self.frame_due = false;
         self.ui.frame = Some(canvas.image.clone());
-        self.ui.frame_size = Some((frame.width, frame.height));
+        self.ui.frame_size = Some(size);
         true
     }
 
+    /// How long until the 3D view has an animation frame or a timer to run.
+    fn next_3d_frame(&self) -> Option<Duration> {
+        let (_, viewer) = self.viewer_3d.as_ref()?;
+        let due = viewer.next_wake_ms()? - viewer_now_ms();
+        Some(Duration::from_millis(due.clamp(1.0, 1_000.0) as u64))
+    }
+
+    /// Sends what the 3D view asked of the device, in order. Returns its Duo commands.
+    fn send_3d_requests(&mut self) -> Vec<DuoCommand> {
+        let Some((key, viewer)) = self.viewer_3d.as_mut() else { return Vec::new() };
+        let (key, requests) = (key.clone(), viewer.take_requests());
+        let mut duo = Vec::new();
+        for request in requests {
+            match request {
+                devices_3d::ViewerRequest::Touch { phase, point } => {
+                    self.sent_inputs.push(format!("touch:{phase}:{:.3},{:.3}", point.x, point.y));
+                    let phase = phase.to_owned();
+                    self.send_input(&key, StreamInput::Pointer { phase, x: point.x, y: point.y, second: None });
+                }
+                devices_3d::ViewerRequest::RawTouch { phase, point } => {
+                    self.sent_inputs.push(format!("raw-touch:{phase}:{:.3},{:.3}", point.x, point.y));
+                    self.send_input(&key, StreamInput::RawTouch { phase, x: point.x, y: point.y });
+                }
+                devices_3d::ViewerRequest::Duo(command) => duo.push(command),
+            }
+        }
+        duo
+    }
+
+    /// The window lost focus: a touch or pinch held over the 3D view ends where it is.
+    pub fn cancel_3d_input(&mut self) {
+        if let Some((_, viewer)) = self.viewer_3d.as_mut() {
+            viewer.cancel_input();
+        }
+        // Ending a captured touch never asks a Duo to move.
+        let _no_commands = self.send_3d_requests();
+    }
+
+    /// The device tabs the open chat's strip shows.
+    fn visible_tabs(&self, chat_id: &str) -> Vec<DeviceTab> {
+        let sessions: Vec<SessionKey> = self
+            .service_state
+            .iter()
+            .flat_map(|state| &state.sessions)
+            .filter(|session| session.chat_id == chat_id)
+            .map(|session| (session.host_id.clone(), session.device_id.clone()))
+            .collect();
+        let name = |host: &str, device: &str| {
+            self.device(&(host.to_owned(), device.to_owned())).map(|device| device.name.clone())
+        };
+        self.ui.workspace.tabs(chat_id).visible(&sessions, name)
+    }
+
+    /// The Environment strip's device entries: the open devices, then the picker (`key` `None`)
+    /// when it shows.
+    pub fn strip_entries(&self) -> Vec<DeviceStripEntry> {
+        let chat_id = self.ui.active_chat_id.as_deref().unwrap_or_default();
+        let (tabs, visible) = (self.ui.workspace.tabs(chat_id), self.visible_tabs(chat_id));
+        let selected = tabs.selected(&visible);
+        let mut entries: Vec<DeviceStripEntry> = visible
+            .iter()
+            .map(|tab| DeviceStripEntry {
+                selected: selected.as_ref() == Some(&tab.key),
+                key: Some(tab.key.clone()),
+                label: tab.title.clone(),
+            })
+            .collect();
+        if tabs.shows_picker(&visible) {
+            entries.push(DeviceStripEntry { key: None, label: "Device".to_owned(), selected: selected.is_none() });
+        }
+        entries
+    }
+
+    /// The device whose tab is selected in the open chat, or `None` for the picker.
+    fn tab_session(&self) -> Option<SessionKey> {
+        let chat_id = self.ui.active_chat_id.as_deref()?;
+        let selected = self.ui.workspace.tabs(chat_id).selected(&self.visible_tabs(chat_id))?;
+        parse_device_tab_key(&selected)
+    }
+
+    /// Starts editing a device tab's name, with the whole name selected.
+    pub fn begin_tab_rename(&mut self, key: &str, tx: &mut Tx) {
+        let Some(entry) = self.strip_entries().into_iter().find(|entry| entry.key.as_deref() == Some(key)) else {
+            return;
+        };
+        self.tab_rename_input = rune::TextEdit::new(&entry.label);
+        self.tab_rename_input.set_selection(0, entry.label.len());
+        self.tab_rename = Some(key.to_owned());
+        tx.focus(DEVICE_TAB_RENAME_KEY, true);
+    }
+
+    /// Enter or blur saves the name; a blank one restores the device's own.
+    pub fn commit_tab_rename(&mut self) {
+        let Some(key) = self.tab_rename.take() else { return };
+        let Some(chat_id) = self.ui.active_chat_id.clone() else { return };
+        let title = std::mem::take(&mut self.tab_rename_input).text.clone();
+        self.ui.workspace.update_tabs(&chat_id, |tabs| tabs.rename(&key, &title));
+    }
+
+    /// Hides a device's tab, and its floating player, in `chat_id`.
+    fn dismiss_tab(&mut self, chat_id: &str, key: &str) {
+        let visible = self.visible_tabs(chat_id);
+        self.ui.workspace.update_tabs(chat_id, |tabs| tabs.close(key, &visible));
+        if self.ui.workspace.floating(chat_id) == Some(key) {
+            self.ui.workspace.set_floating(chat_id, None);
+            self.ui.floating_session = None;
+        }
+    }
+
+    /// Updates window/document visibility (`visibilitychange`): hides close SSE feeds and
+    /// becoming visible resubscribes them.
+    pub fn set_document_visible(&mut self, visible: bool) {
+        if self.document_visible == visible {
+            return;
+        }
+        self.document_visible = visible;
+        self.sync_feeds();
+    }
+
     /// Takes in what the stream workers posted. Returns whether anything on screen changed.
-    fn apply_stream_updates(&mut self, frames: HashMap<SessionKey, LiveFrame>, stream: Vec<StreamUpdate>) -> bool {
+    fn apply_stream_updates(
+        &mut self,
+        frames: HashMap<SessionKey, LiveFrame>,
+        panels: HashMap<(SessionKey, u32), LiveFrame>,
+        stream: Vec<StreamUpdate>,
+    ) -> bool {
         // A stopped worker's last messages can arrive after its session closed.
         let blank = StreamLink { status: ViewerStreamStatus::Connecting, input_connected: false };
         let mut changed = false;
@@ -1448,12 +1877,21 @@ impl DesktopDevicesState {
                 changed = true;
             }
         }
+        for ((key, panel), frame) in panels {
+            if self.viewer_3d.as_ref().is_some_and(|(shown, viewer)| *shown == key && viewer.is_duo()) {
+                self.panel_frames.insert(panel, frame);
+                changed = true;
+            }
+        }
         for update in stream {
             let key = match &update {
                 StreamUpdate::Status { key, .. }
                 | StreamUpdate::InputConnected { key, .. }
                 | StreamUpdate::Orientation { key, .. }
-                | StreamUpdate::Duo { key, .. } => key.clone(),
+                | StreamUpdate::Screen { key, .. }
+                | StreamUpdate::Duo { key, .. }
+                | StreamUpdate::Mjpeg { key, .. }
+                | StreamUpdate::DuoUnavailable { key } => key.clone(),
             };
             if !self.streams.contains_key(&key) {
                 continue;
@@ -1472,10 +1910,45 @@ impl DesktopDevicesState {
                     }
                     changed = true;
                 }
+                StreamUpdate::Screen { key: screen_key, screen } => {
+                    self.screens.insert(screen_key.clone(), screen);
+                    if selected {
+                        self.ui.screen_orientation = Some(screen.orientation);
+                        if screen.supports_hinge_angle() {
+                            self.ui.set_duo_screen(Some(DuoScreen {
+                                screen_id: screen.screen_id.map(|id| id as u32),
+                                orientation: screen.orientation,
+                                hinge_angle: screen.hinge_angle,
+                                hinge_pose: screen.hinge_pose,
+                            }));
+                        } else {
+                            self.ui.set_duo_screen(None);
+                        }
+                        if let Some((v_key, viewer)) = self.viewer_3d.as_mut()
+                            && *v_key == screen_key
+                        {
+                            viewer.set_screen(Some(screen));
+                            self.frame_due = true;
+                            // A client a reconnect replaced has no display feeds yet.
+                            if viewer.is_duo() {
+                                self.send_input(&screen_key, StreamInput::SetDuo3d { enabled: true });
+                            }
+                        }
+                    }
+                    changed = true;
+                }
                 StreamUpdate::Duo { state, .. } => {
                     if selected {
                         self.ui.duo = state;
+                        self.sync_duo_control();
                     }
+                    changed = true;
+                }
+                StreamUpdate::Mjpeg { key, fallback } => {
+                    changed |= if fallback { self.mjpeg.insert(key) } else { self.mjpeg.remove(&key) };
+                }
+                StreamUpdate::DuoUnavailable { key } => {
+                    self.fail_3d(&key);
                     changed = true;
                 }
             }
@@ -1486,6 +1959,22 @@ impl DesktopDevicesState {
         let before = (self.ui.stream_status, self.ui.input_connected);
         (self.ui.stream_status, self.ui.input_connected) = (link.status, link.input_connected);
         before != (link.status, link.input_connected) || changed
+    }
+}
+
+/// The 3D view draws at twice its size in points, as a Retina display would, up to the drawing
+/// buffer's own limit.
+const PIXEL_RATIO_3D: f64 = 2.0;
+
+/// The clock the 3D view animates by.
+fn viewer_now_ms() -> f64 {
+    SystemClock::new().now_ms() as f64
+}
+
+fn platform_name(platform: DevicePlatform) -> &'static str {
+    match platform {
+        DevicePlatform::Ios => "ios",
+        DevicePlatform::Android => "android",
     }
 }
 
@@ -1542,7 +2031,9 @@ fn key_for_char(ch: char) -> Option<(String, bool)> {
 
 /// The HID packets for one key press: `text:<typed>` for characters, else a `KeyboardEvent.code`.
 /// Characters a US keyboard has no key for are skipped, as `hidUsageForCode` does.
+#[cfg(test)]
 fn key_packets(code: &str) -> Vec<Vec<u8>> {
+    use aiden_devices::device_stream::ios_key_packet;
     let keys = match code.strip_prefix("text:") {
         Some(typed) => typed.chars().filter_map(key_for_char).collect(),
         None => vec![(code.to_owned(), false)],
@@ -1559,229 +2050,471 @@ fn key_packets(code: &str) -> Vec<Vec<u8>> {
     packets
 }
 
-/// What a session's two workers share.
-struct StreamWorker {
-    service: Arc<Mutex<DeviceService>>,
+/// Shared decoded frame table bridging [`DesktopStreamRuntime`] (JPEG seeds + H.264 video decoder)
+/// to [`DesktopFrameSink`].
+type DecodedFrameStore = Rc<RefCell<HashMap<u64, LiveFrame>>>;
+
+/// How many decoded frames may wait to be shown. The client shows each one as it arrives, so more
+/// than this means they were dropped.
+const DECODED_FRAMES: usize = 8;
+
+fn keep_decoded(frames: &DecodedFrameStore, picture: LiveFrame) -> CanvasImage {
+    let image = CanvasImage::new(picture.width, picture.height);
+    let mut frames = frames.borrow_mut();
+    while frames.len() >= DECODED_FRAMES {
+        let Some(oldest) = frames.keys().min().copied() else { break };
+        frames.remove(&oldest);
+    }
+    frames.insert(image.id, picture);
+    image
+}
+
+/// [`devices_h264::H264Decoder`] as the `VideoDecoder` the stream client drives.
+struct DesktopVideoDecoder {
+    state: &'static str,
+    decoder: devices_h264::H264Decoder,
+    frames: DecodedFrameStore,
+    output: Box<dyn FnMut(CanvasImage)>,
+}
+
+impl VideoDecoderLike for DesktopVideoDecoder {
+    fn state(&self) -> String {
+        self.state.to_owned()
+    }
+
+    fn decode_queue_size(&self) -> usize {
+        0
+    }
+
+    fn configure(&mut self, config: &VideoDecoderConfig) -> Result<(), String> {
+        self.state = "closed";
+        self.decoder.configure(&config.codec, config.description.as_deref())?;
+        self.state = "configured";
+        Ok(())
+    }
+
+    fn decode(&mut self, chunk: EncodedChunk) -> Result<(), String> {
+        if self.state != "configured" {
+            return Err("Video decoder is not configured".to_owned());
+        }
+        let picture = self.decoder.decode(&chunk.data).inspect_err(|_| self.state = "closed")?;
+        if let Some(picture) = picture {
+            let frame = LiveFrame::upright(picture.width, picture.height, picture.rgba);
+            let image = keep_decoded(&self.frames, frame);
+            (self.output)(image);
+        }
+        Ok(())
+    }
+
+    fn close(&mut self) {
+        self.state = "closed";
+        self.decoder = devices_h264::H264Decoder::default();
+    }
+}
+
+/// Decoding [`StreamRuntime`] adapter wrapping [`LoopbackStreamRuntime`] with JPEG seed decoding
+/// (`decode_jpeg_frame`) and H.264 video decoding (`DesktopVideoDecoder`).
+struct DesktopStreamRuntime {
+    inner: LoopbackStreamRuntime,
+    frames: DecodedFrameStore,
+}
+
+impl DesktopStreamRuntime {
+    fn new(inner: LoopbackStreamRuntime, frames: DecodedFrameStore) -> Self {
+        Self { inner, frames }
+    }
+}
+
+impl StreamRuntime for DesktopStreamRuntime {
+    fn fetch(&mut self, url: &str, signal: AbortSignal, callback: Box<dyn FnOnce(Result<StreamResponse, String>)>) {
+        self.inner.fetch(url, signal, callback);
+    }
+
+    fn create_socket(&mut self, url: &str) -> Rc<RefCell<dyn StreamSocket>> {
+        self.inner.create_socket(url)
+    }
+
+    fn has_webcodecs(&self) -> bool {
+        true
+    }
+
+    fn has_image_bitmap(&self) -> bool {
+        true
+    }
+
+    fn is_config_supported(&mut self, config: &VideoDecoderConfig, callback: Box<dyn FnOnce(bool)>) {
+        callback(devices_h264::supports_codec(&config.codec));
+    }
+
+    /// Decoding is synchronous, so a failure is `decode`'s own answer and the error callback never runs.
+    fn create_video_decoder(&mut self, output: Box<dyn FnMut(CanvasImage)>, _error: Box<dyn FnMut()>) -> DecoderRef {
+        Rc::new(RefCell::new(DesktopVideoDecoder {
+            state: "unconfigured",
+            decoder: devices_h264::H264Decoder::default(),
+            frames: Rc::clone(&self.frames),
+            output,
+        }))
+    }
+
+    fn create_chunk(&mut self, kind: EncodedChunkType, timestamp: u64, data: Vec<u8>) -> EncodedChunk {
+        EncodedChunk { kind, timestamp, data }
+    }
+
+    fn create_image_bitmap(&mut self, bytes: Vec<u8>, callback: Box<dyn FnOnce(Result<CanvasImage, String>)>) {
+        match decode_jpeg_frame(&bytes) {
+            Ok(decoded) => {
+                let frame = LiveFrame::upright(decoded.width, decoded.height, decoded.rgba.into());
+                callback(Ok(keep_decoded(&self.frames, frame)));
+            }
+            Err(error) => callback(Err(error)),
+        }
+    }
+
+    fn set_timeout(&mut self, callback: Box<dyn FnOnce()>, ms: u64) -> u64 {
+        self.inner.set_timeout(callback, ms)
+    }
+
+    fn clear_timeout(&mut self, timer: u64) {
+        self.inner.clear_timeout(timer);
+    }
+
+    fn now_ms(&self) -> i64 {
+        self.inner.now_ms()
+    }
+}
+
+/// Frame sink bridging [`DeviceStreamClient`] / [`DuoPanelSinks`] decoded frames to the UI mailbox.
+struct DesktopFrameSink {
     mailbox: Arc<Mailbox>,
     key: SessionKey,
     stop: Arc<AtomicBool>,
-    /// Cached stream grants, shared with the UI and the feed workers.
+    rotation: Arc<std::sync::atomic::AtomicI32>,
+    frames: DecodedFrameStore,
+    /// The Duo display this sink belongs to; `None` for the device's own stream.
+    panel: Option<u32>,
+}
+
+impl DeviceFrameSink for DesktopFrameSink {
+    fn present(&self, source: &CanvasImage, _width: u32, _height: u32) -> bool {
+        if self.stop.load(Ordering::SeqCst) || self.mailbox.closing.load(Ordering::SeqCst) {
+            return false;
+        }
+        let Some(frame) = self.frames.borrow_mut().remove(&source.id) else {
+            return false;
+        };
+        if let Some(panel) = self.panel {
+            self.mailbox.post(|updates| {
+                updates.panel_frames.insert((self.key.clone(), panel), frame);
+            });
+            return true;
+        }
+        let frame = LiveFrame { turn: self.rotation.load(Ordering::SeqCst), ..frame };
+        self.mailbox.post(|updates| {
+            let key = self.key.clone();
+            updates.stream.retain(|u| !matches!(u, StreamUpdate::Status { key: of, .. } if *of == key));
+            updates.frames.insert(key, frame);
+        });
+        true
+    }
+}
+
+/// Event observer for [`DeviceStreamClient`], forwarding status, screen configs (including Duo),
+/// input connection state, Duo control replies, and MJPEG fallback to the UI mailbox.
+struct DesktopStreamEvents {
+    mailbox: Arc<Mailbox>,
+    key: SessionKey,
+    stop: Arc<AtomicBool>,
     grants: DeviceGrantCache,
-    /// Clockwise quarter turns that show the raw framebuffer the way the simulator is held.
-    rotation: std::sync::atomic::AtomicI32,
+    rotation: Arc<std::sync::atomic::AtomicI32>,
+    mjpeg_stop: RefCell<Option<Arc<AtomicBool>>>,
+    had_frame: Cell<bool>,
+    /// The hub refused this client's grant, so the worker needs a new one.
+    refused: Arc<AtomicBool>,
 }
 
-/// Why a stream connection ended.
-enum StreamEnd {
-    /// The connection dropped or could not be opened: it is tried again.
-    Lost,
-    /// The grant was refused; the next try asks for a new one.
-    Refused,
-}
-
-impl StreamWorker {
+impl DesktopStreamEvents {
     fn stopped(&self) -> bool {
         self.stop.load(Ordering::SeqCst) || self.mailbox.closing.load(Ordering::SeqCst)
     }
 
-    fn post(&self, change: impl FnOnce(&mut Updates, SessionKey)) {
-        if !self.stopped() {
-            self.mailbox.post(|updates| change(updates, self.key.clone()));
+    fn stop_mjpeg(&self) {
+        if let Some(flag) = self.mjpeg_stop.borrow_mut().take() {
+            flag.store(true, Ordering::SeqCst);
         }
     }
+}
 
-    fn post_status(&self, status: ViewerStreamStatus) {
-        self.post(|updates, key| updates.stream.push(StreamUpdate::Status { key, status }));
+impl Drop for DesktopStreamEvents {
+    fn drop(&mut self) {
+        self.stop_mjpeg();
     }
+}
 
-    fn post_input(&self, connected: bool) {
-        self.post(|updates, key| updates.stream.push(StreamUpdate::InputConnected { key, connected }));
-    }
-
-    /// Waits before the next connection, looking at `stop` often enough to end promptly.
-    fn pause(&self) {
-        let step = Duration::from_millis(100);
-        let mut left = STREAM_RETRY_DELAY;
-        while !left.is_zero() && !self.stopped() {
-            std::thread::park_timeout(step);
-            left = left.saturating_sub(step);
+impl DeviceStreamEvents for DesktopStreamEvents {
+    fn on_status(&self, status: DeviceStreamStatus, _detail: Option<&str>) {
+        if self.stopped() {
+            return;
         }
-    }
-
-    /// A URL on the loopback proxy with a cached or fresh grant; `None` while streaming is off.
-    fn url(&self, path: &str, websocket: bool) -> Option<String> {
-        let now = SystemClock::new().now_ms();
-        let service = Arc::clone(&self.service);
-        let grant = self
-            .grants
-            .get_or_mint(now, || service.lock().unwrap_or_else(PoisonError::into_inner).stream_grant())
-            .ok()?;
-        Some(device_hub_url(&grant.origin, &grant.token, &self.key.0, path, websocket))
-    }
-
-    /// Shows the MJPEG compatibility stream until the session closes.
-    fn run_video(&self) {
-        let mut shown = false;
-        while !self.stopped() {
-            let status = match self.read_video(&mut shown) {
-                StreamEnd::Refused => ViewerStreamStatus::Offline,
-                StreamEnd::Lost if shown => ViewerStreamStatus::Reconnecting,
-                StreamEnd::Lost => ViewerStreamStatus::Connecting,
-            };
-            self.post_status(status);
-            self.pause();
-        }
-    }
-
-    fn read_video(&self, shown: &mut bool) -> StreamEnd {
-        let path = format!("/vendor/serve-sim/helper/{}/stream.mjpeg", self.key.1);
-        let Some(url) = self.url(&path, false) else { return StreamEnd::Lost };
-        let Ok(mut conn) = StreamHttpConnection::open(&url, Duration::from_secs(5)) else { return StreamEnd::Lost };
-        if conn.status != 200 {
-            let refused = conn.status == 401 || conn.status == 403;
-            conn.close();
-            if refused {
-                self.grants.invalidate();
-                return StreamEnd::Refused;
+        let mapped = match status {
+            DeviceStreamStatus::Streaming => {
+                self.had_frame.set(true);
+                ViewerStreamStatus::Live
             }
-            return StreamEnd::Lost;
+            DeviceStreamStatus::Connecting if self.had_frame.get() => ViewerStreamStatus::Reconnecting,
+            DeviceStreamStatus::Connecting => ViewerStreamStatus::Connecting,
+            DeviceStreamStatus::Error => ViewerStreamStatus::Offline,
+        };
+        self.mailbox.post(|updates| {
+            updates.stream.push(StreamUpdate::Status { key: self.key.clone(), status: mapped });
+        });
+    }
+
+    fn on_screen(&self, screen: DeviceScreen) {
+        if self.stopped() {
+            return;
         }
-        let mut parser = MjpegFrameParser::new(conn.content_type());
-        let mut buf = [0u8; 64 * 1024];
-        while !self.stopped() {
-            // `Some(0)`: nothing arrived yet, as on a still screen.
-            let Ok(Some(read)) = conn.read_body(&mut buf) else { break };
-            // Only the newest whole frame matters: decoding the ones before it would fall behind.
-            let Some(jpeg) = parser.push(&buf[..read]).pop() else { continue };
-            let Ok(frame) = decode_jpeg_frame(&jpeg) else { continue };
-            let frame = match self.rotation.load(Ordering::SeqCst) {
-                0 => frame,
-                turned => frame.rotated(turned),
-            };
-            *shown = true;
-            let frame = LiveFrame { width: frame.width, height: frame.height, rgba: frame.rgba.into() };
-            self.post(|updates, key| {
-                // A frame means the stream is live, whatever was said before it.
-                updates.stream.retain(|u| !matches!(u, StreamUpdate::Status { key: of, .. } if *of == key));
-                updates.frames.insert(key, frame);
+        let config = (screen.width as u32, screen.height as u32, orientation_label(screen.orientation).to_owned());
+        let rotation = ios_display_rotation(&config);
+        self.rotation.store(rotation, Ordering::SeqCst);
+        let orientation = displayed_ax_screen(ios_screen_size(&config), rotation)
+            .map(|displayed| displayed.orientation)
+            .unwrap_or(screen.orientation);
+        self.mailbox.post(|updates| {
+            updates.stream.push(StreamUpdate::Orientation { key: self.key.clone(), orientation });
+            updates.stream.push(StreamUpdate::Screen { key: self.key.clone(), screen });
+        });
+    }
+
+    fn on_unauthorized(&self) {
+        self.grants.invalidate();
+        self.refused.store(true, Ordering::SeqCst);
+    }
+
+    fn on_duo_unavailable(&self, _detail: Option<&str>) {
+        if !self.stopped() {
+            self.mailbox.post(|updates| {
+                updates.stream.push(StreamUpdate::DuoUnavailable { key: self.key.clone() });
             });
         }
-        conn.close();
-        StreamEnd::Lost
     }
 
-    /// Sends touches and keys over the proxy's WebSocket until the session closes.
-    fn run_input(&self, input: &Receiver<StreamInput>) {
-        while !self.stopped() {
-            self.send_input(input);
-            self.post_input(false);
-            self.pause();
+    fn on_mjpeg_fallback(&self, url: &str) {
+        if self.stopped() {
+            return;
         }
-    }
-
-    fn send_input(&self, input: &Receiver<StreamInput>) {
-        let path = format!("/vendor/serve-sim/helper/ws?device={}", self.key.1);
-        let Some(url) = self.url(&path, true) else { return };
-        let Ok(mut client) = WsClient::connect(&url, Duration::from_secs(5)) else { return };
-        // Touches made while there was no connection are dropped, not replayed later.
-        while input.try_recv().is_ok() {}
-        if client.send_binary(&ios_hardware_keyboard_packet(false)).is_ok() {
-            self.post_input(true);
-            while !self.stopped() {
-                let sent =
-                    input.try_iter().flat_map(|command| self.packets(command)).all(|p| client.send_binary(&p).is_ok());
-                if !sent || !self.read_input_socket(&mut client) {
-                    break;
-                }
-            }
-            let _ignored = client.send_close();
-        }
-        client.close();
-    }
-
-    /// Reads one message from the input socket. `false` when the connection ended.
-    fn read_input_socket(&self, client: &mut WsClient) -> bool {
-        match client.read_message(Duration::from_millis(20)) {
-            Ok(Some(WsMessage::Binary(bytes))) => {
-                if let Some(config) = parse_ios_screen_config(&bytes) {
-                    let rotation = ios_display_rotation(&config);
-                    self.rotation.store(rotation, Ordering::SeqCst);
-                    let orientation = displayed_ax_screen(ios_screen_size(&config), rotation)
-                        .map(|screen| screen.orientation)
-                        .or_else(|| DeviceOrientationValue::parse(&config.2));
-                    if let Some(orientation) = orientation {
-                        self.post(|updates, key| updates.stream.push(StreamUpdate::Orientation { key, orientation }));
+        self.stop_mjpeg();
+        self.mailbox.post(|updates| {
+            updates.stream.push(StreamUpdate::Mjpeg { key: self.key.clone(), fallback: true });
+        });
+        let mjpeg_stop = Arc::new(AtomicBool::new(false));
+        *self.mjpeg_stop.borrow_mut() = Some(Arc::clone(&mjpeg_stop));
+        let url = url.to_owned();
+        let mailbox = Arc::clone(&self.mailbox);
+        let key = self.key.clone();
+        let session_stop = Arc::clone(&self.stop);
+        let grants = self.grants.clone();
+        let rotation = Arc::clone(&self.rotation);
+        let grant_refused = Arc::clone(&self.refused);
+        std::thread::spawn(move || {
+            let mut shown = false;
+            while !mjpeg_stop.load(Ordering::SeqCst)
+                && !session_stop.load(Ordering::SeqCst)
+                && !mailbox.closing.load(Ordering::SeqCst)
+            {
+                let Ok(mut conn) = StreamHttpConnection::open(&url, Duration::from_secs(5)) else {
+                    std::thread::park_timeout(STREAM_RETRY_DELAY);
+                    continue;
+                };
+                if conn.status != 200 {
+                    let refused = conn.status == 401 || conn.status == 403;
+                    conn.close();
+                    if refused {
+                        grants.invalidate();
+                        grant_refused.store(true, Ordering::SeqCst);
+                        return;
                     }
-                } else if bytes.first() == Some(&IOS_TAG_CONTROL_REPLY)
-                    && let Ok(payload) = serde_json::from_slice::<serde_json::Value>(&bytes[1..])
-                {
-                    let ok = payload.get("ok").and_then(serde_json::Value::as_bool).unwrap_or(false);
-                    let error = payload
-                        .get("error")
-                        .and_then(serde_json::Value::as_str)
-                        .map(str::to_owned)
-                        .or_else(|| (!ok).then(|| "Device control failed. Its position is unknown.".to_owned()));
-                    let state = aiden_devices::client::DuoControlState { pending: false, requested: None, error };
-                    self.post(|updates, key| updates.stream.push(StreamUpdate::Duo { key, state }));
+                    std::thread::park_timeout(STREAM_RETRY_DELAY);
+                    continue;
                 }
-                true
+                let mut parser = MjpegFrameParser::new(conn.content_type());
+                let mut buf = [0u8; 64 * 1024];
+                while !mjpeg_stop.load(Ordering::SeqCst)
+                    && !session_stop.load(Ordering::SeqCst)
+                    && !mailbox.closing.load(Ordering::SeqCst)
+                {
+                    let Ok(Some(read)) = conn.read_body(&mut buf) else { break };
+                    let Some(jpeg) = parser.push(&buf[..read]).pop() else { continue };
+                    let Ok(frame) = decode_jpeg_frame(&jpeg) else { continue };
+                    let frame = match rotation.load(Ordering::SeqCst) {
+                        0 => frame,
+                        turned => frame.rotated(turned),
+                    };
+                    shown = true;
+                    let live = LiveFrame::upright(frame.width, frame.height, frame.rgba.into());
+                    mailbox.post(|updates| {
+                        updates.stream.retain(|u| !matches!(u, StreamUpdate::Status { key: of, .. } if *of == key));
+                        updates.frames.insert(key.clone(), live);
+                    });
+                }
+                conn.close();
+                if !mjpeg_stop.load(Ordering::SeqCst) && !session_stop.load(Ordering::SeqCst) {
+                    let status = if shown { ViewerStreamStatus::Reconnecting } else { ViewerStreamStatus::Connecting };
+                    mailbox.post(|updates| updates.stream.push(StreamUpdate::Status { key: key.clone(), status }));
+                    std::thread::park_timeout(STREAM_RETRY_DELAY);
+                }
             }
-            Ok(Some(WsMessage::Ping(payload))) => client.send_pong(&payload).is_ok(),
-            Ok(Some(WsMessage::Close { .. })) | Err(_) => false,
-            Ok(_) => true,
+        });
+    }
+
+    fn on_input_connected(&self, connected: bool, _detail: Option<&str>) {
+        if !self.stopped() {
+            self.mailbox.post(|updates| {
+                updates.stream.push(StreamUpdate::InputConnected { key: self.key.clone(), connected });
+            });
         }
     }
 
-    fn packets(&self, command: StreamInput) -> Vec<Vec<u8>> {
-        match command {
-            StreamInput::Pointer { phase, x, y, second } => {
-                // serve-sim takes touches in the raw portrait framebuffer's space.
-                let rotation = self.rotation.load(Ordering::SeqCst);
-                let (x, y) = ios_raw_point((x, y), rotation);
-                vec![match second {
-                    Some(second) => ios_multi_touch_packet(&phase, (x, y), ios_raw_point(second, rotation)),
-                    None => ios_touch_packet(&phase, x, y),
-                }]
-            }
-            StreamInput::Key { code } => key_packets(&code),
-            StreamInput::KeyEvent { code, phase } => hid_usage_for_code(&code)
-                .map(|usage| vec![ios_key_packet(&phase, u32::from(usage))])
-                .unwrap_or_default(),
-            StreamInput::Duo { request_id, command } => vec![tagged_json(
-                IOS_MSG_DUO_CONTROL,
-                &serde_json::json!({ "requestId": request_id, "command": duo_command_json(command) }),
-            )],
+    fn on_duo_control(&self, state: &DuoControlState) {
+        if !self.stopped() {
+            self.mailbox.post(|updates| {
+                updates.stream.push(StreamUpdate::Duo { key: self.key.clone(), state: state.clone() });
+            });
         }
     }
 }
 
-fn duo_pose_str(pose: aiden_devices::client::DuoPose) -> &'static str {
-    use aiden_devices::client::DuoPose;
-    match pose {
-        DuoPose::Closed => "closed",
-        DuoPose::Book => "book",
-        DuoPose::Open => "open",
-        DuoPose::Laptop => "laptop",
-        DuoPose::Tent => "tent",
-    }
-}
-
-fn duo_command_json(command: DuoCommand) -> serde_json::Value {
-    use serde_json::json;
-    let orientation = |value: DeviceOrientationValue| match value {
+fn orientation_label(orientation: DeviceOrientationValue) -> &'static str {
+    match orientation {
         DeviceOrientationValue::Portrait => "portrait",
         DeviceOrientationValue::LandscapeLeft => "landscape_left",
         DeviceOrientationValue::PortraitUpsideDown => "portrait_upside_down",
         DeviceOrientationValue::LandscapeRight => "landscape_right",
-    };
-    match command {
-        DuoCommand::Angle(value) => json!({ "control": "angle", "value": value }),
-        DuoCommand::Pose(pose) => json!({ "control": "pose", "value": duo_pose_str(pose) }),
-        DuoCommand::Table(value) => json!({ "control": "table", "value": value }),
-        DuoCommand::Physical(face_up) => {
-            json!({ "control": "physical", "value": if face_up { "faceup" } else { "facedown" } })
+    }
+}
+
+fn send_key_to_client(client: &DeviceStreamClient, platform: DevicePlatform, code: &str) {
+    if platform == DevicePlatform::Android {
+        if let Some(typed) = code.strip_prefix("text:") {
+            for ch in typed.chars() {
+                client.send_key("", "down", Some(DeviceKeyDetail::new(&ch.to_string())));
+            }
+        } else {
+            client.send_key(code, "down", Some(DeviceKeyDetail::new(code)));
         }
-        DuoCommand::Orientation(value) => json!({ "control": "orientation", "value": orientation(value) }),
+        return;
+    }
+    let keys = match code.strip_prefix("text:") {
+        Some(typed) => typed.chars().filter_map(key_for_char).collect(),
+        None => vec![(code.to_owned(), false)],
+    };
+    for (key_code, shifted) in keys {
+        if hid_usage_for_code(&key_code).is_none() {
+            continue;
+        }
+        if shifted {
+            client.send_key("ShiftLeft", "down", None);
+        }
+        client.send_key(&key_code, "down", None);
+        client.send_key(&key_code, "up", None);
+        if shifted {
+            client.send_key("ShiftLeft", "up", None);
+        }
+    }
+}
+
+/// `MAX_GRANT_RENEWALS_PER_MINUTE`.
+const MAX_GRANT_RENEWALS_PER_MINUTE: usize = 3;
+const GRANT_RENEWAL_WINDOW: Duration = Duration::from_secs(60);
+
+/// Runs one [`DeviceStreamClient`] until its session stops or the hub refuses its grant.
+fn run_stream_client(
+    mailbox: &Arc<Mailbox>,
+    stop: &Arc<AtomicBool>,
+    commands: &Receiver<StreamInput>,
+    grants: &DeviceGrantCache,
+    key: &SessionKey,
+    platform: DevicePlatform,
+    grant: aiden_devices::shared::DeviceStreamGrant,
+) {
+    let loopback = LoopbackStreamRuntime::new();
+    let pump = loopback.handle();
+    let decoded_frames: DecodedFrameStore = Rc::new(RefCell::new(HashMap::new()));
+    let runtime: Rc<RefCell<dyn StreamRuntime>> =
+        Rc::new(RefCell::new(DesktopStreamRuntime::new(loopback, Rc::clone(&decoded_frames))));
+    let rotation = Arc::new(std::sync::atomic::AtomicI32::new(0));
+    let sink = |panel: Option<u32>| -> Rc<dyn DeviceFrameSink> {
+        Rc::new(DesktopFrameSink {
+            mailbox: Arc::clone(mailbox),
+            key: key.clone(),
+            stop: Arc::clone(stop),
+            rotation: Arc::clone(&rotation),
+            frames: Rc::clone(&decoded_frames),
+            panel,
+        })
+    };
+    let refused = Arc::new(AtomicBool::new(false));
+    let events = Rc::new(DesktopStreamEvents {
+        mailbox: Arc::clone(mailbox),
+        key: key.clone(),
+        stop: Arc::clone(stop),
+        grants: grants.clone(),
+        rotation: Arc::clone(&rotation),
+        mjpeg_stop: RefCell::new(None),
+        had_frame: Cell::new(false),
+        refused: Arc::clone(&refused),
+    });
+    let target = DeviceStreamTarget {
+        host_id: key.0.clone(),
+        device_id: key.1.clone(),
+        grant,
+        platform: Some(platform),
+        prefer_mjpeg: false,
+        panel_id: None,
+        video_only: false,
+        grants: None,
+    };
+    mailbox.post(|updates| updates.stream.push(StreamUpdate::Mjpeg { key: key.clone(), fallback: false }));
+    // The screen each display feed reports already reaches the window through `on_screen`.
+    let panels = Rc::new(DuoPanelSinks {
+        cover: sink(Some(DUO_PANEL_COVER)),
+        inner: sink(Some(DUO_PANEL_INNER)),
+        on_screen: None,
+    });
+    let client = DeviceStreamClient::new(target, sink(None), events.clone(), runtime);
+    client.start();
+    while !stop.load(Ordering::SeqCst) && !mailbox.closing.load(Ordering::SeqCst) && !refused.load(Ordering::SeqCst) {
+        pump.pump();
+        while let Ok(command) = commands.try_recv() {
+            send_to_client(&client, platform, command, &panels);
+        }
+        pump.pump();
+        std::thread::park_timeout(Duration::from_millis(10));
+    }
+    events.stop_mjpeg();
+    client.stop();
+    pump.pump();
+}
+
+fn send_to_client(
+    client: &DeviceStreamClient,
+    platform: DevicePlatform,
+    command: StreamInput,
+    panels: &Rc<DuoPanelSinks>,
+) {
+    match command {
+        StreamInput::Pointer { phase, x, y, second: Some(second) } => client.send_multi_touch(&phase, (x, y), second),
+        StreamInput::Pointer { phase, x, y, second: None } => client.send_touch(&phase, x, y),
+        StreamInput::RawTouch { phase, x, y } => client.send_raw_touch(phase, x, y),
+        StreamInput::Key { code } => send_key_to_client(client, platform, &code),
+        StreamInput::KeyEvent { code, phase } => {
+            let detail = (platform == DevicePlatform::Android).then(|| DeviceKeyDetail::new(&code));
+            client.send_key(&code, &phase, detail);
+        }
+        StreamInput::Button { button } => client.press_button(&button),
+        StreamInput::Rotate => client.rotate(),
+        StreamInput::Orientation(value) => client.set_orientation(value),
+        StreamInput::Duo { command } => client.control_duo(command),
+        StreamInput::SetDuo3d { enabled } => client.set_duo_panels(enabled.then(|| Rc::clone(panels))),
     }
 }
 
@@ -1791,20 +2524,49 @@ fn spawn_stream_session(
     grants: DeviceGrantCache,
     host_id: &str,
     device_id: &str,
+    platform: DevicePlatform,
 ) -> StreamSession {
     let stop = Arc::new(AtomicBool::new(false));
     let (input, commands) = std::sync::mpsc::channel::<StreamInput>();
-    let worker = Arc::new(StreamWorker {
-        service,
-        mailbox,
-        key: (host_id.to_owned(), device_id.to_owned()),
-        stop: Arc::clone(&stop),
-        grants,
-        rotation: std::sync::atomic::AtomicI32::new(0),
+    let key = (host_id.to_owned(), device_id.to_owned());
+    let stop_worker = Arc::clone(&stop);
+    std::thread::spawn(move || {
+        let mint_grant = || {
+            let now = SystemClock::new().now_ms();
+            let svc = Arc::clone(&service);
+            grants.get_or_mint(now, || svc.lock().unwrap_or_else(PoisonError::into_inner).stream_grant()).ok()
+        };
+        let stopped = || stop_worker.load(Ordering::SeqCst) || mailbox.closing.load(Ordering::SeqCst);
+        let clock = SystemClock::new();
+        let mut renewals: Vec<Duration> = Vec::new();
+        // One client per grant: a refused one is renewed, a few times a minute at most.
+        loop {
+            let grant = loop {
+                if stopped() {
+                    return;
+                }
+                if let Some(grant) = mint_grant() {
+                    break grant;
+                }
+                std::thread::park_timeout(Duration::from_millis(100));
+            };
+            run_stream_client(&mailbox, &stop_worker, &commands, &grants, &key, platform, grant);
+            if stopped() {
+                return;
+            }
+            let now = clock.monotonic();
+            renewals.retain(|at| now.saturating_sub(*at) < GRANT_RENEWAL_WINDOW);
+            if renewals.len() >= MAX_GRANT_RENEWALS_PER_MINUTE {
+                // Reconnect starts a new worker, with no renewals counted.
+                mailbox.post(|updates| {
+                    updates.stream.push(StreamUpdate::InputConnected { key: key.clone(), connected: false });
+                    updates.stream.push(StreamUpdate::Status { key: key.clone(), status: ViewerStreamStatus::Offline });
+                });
+                return;
+            }
+            renewals.push(now);
+        }
     });
-    let video = Arc::clone(&worker);
-    std::thread::spawn(move || video.run_video());
-    std::thread::spawn(move || worker.run_input(&commands));
     StreamSession { stop, input }
 }
 
@@ -1871,14 +2633,15 @@ impl Drop for DesktopDevicesState {
     }
 }
 
-/// Tracks whether the native scroll-end notification reached the trackpad pinch owner.
-struct DesktopTrackpadSink {
-    channels: Vec<String>,
+/// Notes the native scroll end on its way to the 3D view's trackpad.
+#[derive(Default)]
+struct ScrollEndSink {
+    ended: bool,
 }
 
-impl TrackpadInputSink for DesktopTrackpadSink {
+impl TrackpadInputSink for ScrollEndSink {
     fn send(&mut self, channel: &str) {
-        self.channels.push(channel.to_owned());
+        self.ended |= channel == TRACKPAD_SCROLL_END_CHANNEL;
     }
 
     fn is_destroyed(&self) -> bool {
@@ -1980,7 +2743,7 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
     for completion in updates.done {
         completion(app, tx);
     }
-    changed |= app.devices.apply_stream_updates(updates.frames, updates.stream);
+    changed |= app.devices.apply_stream_updates(updates.frames, updates.panel_frames, updates.stream);
     let deleted = Arc::clone(&app.services.deleted_chats);
     app.devices.close_deleted_chats(|chat_id| deleted.is_deleted(chat_id));
     app.devices.tab_visible = app.environment_ui.tools_open
@@ -2124,7 +2887,23 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
     if app.devices.enabled_by_flag {
         seed_grant_cache(app);
     }
+    if app.devices.tab_visible {
+        let (_, _, motion) = kit(app);
+        app.devices.reduced_motion = motion.reduced;
+    }
     changed |= app.devices.present_frame();
+    if std::mem::take(&mut app.devices.frame_failed_notice) {
+        app.toast_now(
+            aiden_ui::toast::ToastKind::Normal,
+            "The 3D view is unavailable, so the flat screen is shown.",
+            None,
+        );
+    }
+    let duo = app.devices.send_3d_requests();
+    app.send_duo_commands(&duo);
+    if let Some(wait) = app.devices.next_3d_frame() {
+        tx.wake_after(wait);
+    }
     changed
 }
 
@@ -2151,7 +2930,7 @@ impl DesktopDevicesState {
 
     /// Opens or closes the foreground and event-log feeds for what is on screen.
     fn sync_feeds(&mut self) {
-        let visible = self.tab_visible;
+        let visible = self.tab_visible && self.document_visible;
         let platform_of = |state: Option<&DeviceServiceState>, key: &SessionKey| {
             state
                 .and_then(|state| state.devices.iter().find(|d| d.host_id == key.0 && d.id == key.1))
@@ -2193,11 +2972,8 @@ impl DesktopDevicesState {
         }
 
         // Event log / logcat: only while the log section is open on screen.
-        let package = if selected_platform == Some(DevicePlatform::Android) {
-            self.ui.log.only_app.clone().or_else(|| self.ui.foreground_app.clone())
-        } else {
-            None
-        };
+        let package =
+            if selected_platform == Some(DevicePlatform::Android) { self.ui.log.only_app.clone() } else { None };
         let event_desired = if visible && self.ui.log_open { selected.clone().zip(selected_platform) } else { None };
         let same_event = match (&self.event_feed, &event_desired) {
             (Some((key, platform, saved_package, _)), Some((desired, wanted_platform))) => {
@@ -2350,7 +3126,7 @@ impl DesktopDevicesState {
     }
 }
 
-/// The trackpad pinch's idle deadline ends it, announcing the native scroll end first.
+/// Ends a trackpad pinch over the flat screen once it goes quiet.
 fn poll_pinch(app: &mut App, tx: &mut Tx) -> bool {
     if !app.devices.ui.pinch.active() {
         return false;
@@ -2362,11 +3138,6 @@ fn poll_pinch(app: &mut App, tx: &mut Tx) -> bool {
         ui.pinch.poll(now, &mut |phase, pair| sent.push((phase, pair)))
     };
     if !ended {
-        return false;
-    }
-    let mut sink = DesktopTrackpadSink { channels: Vec::new() };
-    handle_trackpad_input_event(&mut sink, "gestureScrollEnd");
-    if sink.channels.is_empty() {
         return false;
     }
     app.devices.ui.touch_dots.clear();
@@ -2627,31 +3398,10 @@ impl DevicesHost for App {
         let _ = tx;
     }
 
-    fn on_duo_commands(&mut self, commands: &[DuoCommand], tx: &mut Tx) {
-        static NEXT_REQUEST: AtomicU64 = AtomicU64::new(1);
-        let Some(key) = self.devices.ui.selected_session.clone() else {
-            self.devices.ui.duo = aiden_devices::client::DuoControlState {
-                pending: false,
-                requested: None,
-                error: Some("Device is disconnected.".to_owned()),
-            };
-            return;
-        };
-        let Some(stream) = self.devices.streams.get(&key) else {
-            self.devices.ui.duo = aiden_devices::client::DuoControlState {
-                pending: false,
-                requested: None,
-                error: Some("Device is disconnected.".to_owned()),
-            };
-            return;
-        };
-        for command in commands {
-            let request_id = NEXT_REQUEST.fetch_add(1, Ordering::Relaxed);
-            let _ignored = stream.input.send(StreamInput::Duo { request_id, command: *command });
-        }
-        self.devices.ui.duo =
-            aiden_devices::client::DuoControlState { pending: true, requested: commands.last().copied(), error: None };
-        let _ = tx;
+    fn on_duo_commands(&mut self, commands: &[DuoCommand], _tx: &mut Tx) {
+        // A touch held on the 3D view would land somewhere else once the device moves.
+        self.devices.cancel_3d_input();
+        self.send_duo_commands(commands);
     }
 
     fn on_device_log_app_change(&mut self, tx: &mut Tx) {
@@ -2670,8 +3420,99 @@ impl DevicesHost for App {
         tx.wake_after(Duration::from_millis(1));
     }
 
-    fn on_viewer_mode_change(&mut self, mode: aiden_feature_devices::ViewerMode, _tx: &mut Tx) {
+    fn on_viewer_mode_change(&mut self, mode: ViewerMode, tx: &mut Tx) {
         self.devices.ui.viewer_mode = mode;
+        let preference = match mode {
+            ViewerMode::Model3D => DeviceFramePreference::ThreeD,
+            ViewerMode::Flat2D => DeviceFramePreference::Flat,
+        };
+        write_frame_preference(preference, Some(&mut self.devices.frame_preference));
+        self.devices.present_frame();
+        tx.wake_after(Duration::from_millis(1));
+    }
+
+    fn on_viewer_3d_input(&mut self, input: Viewer3dInput, tx: &mut Tx) {
+        let Some((_, viewer)) = self.devices.viewer_3d.as_mut() else { return };
+        viewer.advance_to(viewer_now_ms());
+        match input {
+            Viewer3dInput::Pointer { phase, point: (x, y), orbit } => {
+                let phase = match phase {
+                    rune::Phase::Down => devices_3d::PointerPhase::Begin,
+                    rune::Phase::Move => devices_3d::PointerPhase::Move,
+                    rune::Phase::Up => devices_3d::PointerPhase::End,
+                };
+                viewer.pointer(phase, Point { x, y }, orbit);
+            }
+            Viewer3dInput::Wheel { delta, at, momentum } => viewer.scroll(delta, at, momentum),
+            Viewer3dInput::Pinch { log_scale, at } => viewer.pinch(log_scale, at),
+            Viewer3dInput::PinchEnd => viewer.end_pinch(),
+            Viewer3dInput::ScrollEnd => {
+                let mut sink = ScrollEndSink::default();
+                handle_trackpad_input_event(&mut sink, "gestureScrollEnd");
+                if sink.ended {
+                    viewer.end_orbit();
+                }
+            }
+        }
+        let duo = self.devices.send_3d_requests();
+        self.send_duo_commands(&duo);
+        self.devices.present_frame();
+        tx.wake_after(self.devices.next_3d_frame().unwrap_or(Duration::from_millis(16)));
+    }
+
+    fn on_viewer_3d_reset(&mut self, tx: &mut Tx) {
+        let Some((key, viewer)) = self.devices.viewer_3d.as_mut() else { return };
+        let (key, duo) = (key.clone(), viewer.is_duo());
+        viewer.advance_to(viewer_now_ms());
+        viewer.reset_pose();
+        // A slab device rests upright (an iPad on its keyboard, landscape); the Duo's own reset
+        // asks for its orientation.
+        let rest = if self.devices.magic_keyboard {
+            DeviceOrientationValue::LandscapeRight
+        } else {
+            DeviceOrientationValue::Portrait
+        };
+        let orientation = self.devices.screens.get(&key).map(|screen| screen.orientation);
+        if !duo && orientation.is_some_and(|orientation| orientation != rest) {
+            self.devices.send_input(&key, StreamInput::Orientation(rest));
+        }
+        let duo = self.devices.send_3d_requests();
+        self.send_duo_commands(&duo);
+        tx.wake_after(Duration::from_millis(1));
+    }
+
+    fn on_magic_keyboard_toggle(&mut self, tx: &mut Tx) {
+        let attached = !self.devices.magic_keyboard;
+        let Some((key, viewer)) = self.devices.viewer_3d.as_mut() else { return };
+        let key = key.clone();
+        viewer.advance_to(viewer_now_ms());
+        viewer.set_keyboard(attached);
+        self.devices.magic_keyboard = attached;
+        // The keyboard holds the iPad in landscape, with its camera edge up.
+        let landscape = DeviceOrientationValue::LandscapeRight;
+        if attached && self.devices.screens.get(&key).is_none_or(|screen| screen.orientation != landscape) {
+            self.devices.send_input(&key, StreamInput::Orientation(landscape));
+        }
+        tx.wake_after(Duration::from_millis(1));
+    }
+
+    fn on_save_framed_screenshot(&mut self, tx: &mut Tx) {
+        let Some(((host_id, device_id), _)) = self.devices.viewer_3d.as_ref() else { return };
+        let (host_id, device_id) = (host_id.clone(), device_id.clone());
+        let Some(png) = self.devices.framed_picture() else {
+            self.toast_error_now("The 3D view could not be captured.", None);
+            return;
+        };
+        let name = format!("{} framed", self.devices.device_name(&host_id, &device_id));
+        let name = device_capture_file_name(&name, local_timestamp_at(self.now()), "png");
+        let arg = serde_json::json!({ "hostId": host_id, "deviceId": device_id });
+        save_capture(name, "png", tx, move |app, path| {
+            let Some(chosen) = path.map(|path| path.to_string_lossy().into_owned()) else { return };
+            app.devices.feature_job(move |host| {
+                let saved = host.ipc_with("devices:framed-screenshot-save", Some(&arg), Some(&png), Some(chosen));
+                Some(Box::new(move |app, _tx| app.device_capture_settled(saved)))
+            });
+        });
     }
 
     fn on_mini_player_layout_change(&mut self, geometry: MiniPlayerGeometry, _tx: &mut Tx) {
@@ -2773,6 +3614,8 @@ impl DevicesHost for App {
                 self.devices.ui.workspace.set_floating(&chat, Some(tab_key.clone()));
                 self.devices.ui.workspace.update_tabs(&chat, |tabs| tabs.select(&tab_key));
                 self.devices.show_session(Some(key));
+                // The tools step aside so the chat has room for the player.
+                self.close_environment_panel(tx);
             }
             DevicesCommand::HideFloating { .. } => {
                 self.devices.ui.floating_session = None;
@@ -2793,6 +3636,18 @@ impl DevicesHost for App {
                 }
             }
             DevicesCommand::ViewerAction { host_id, device_id, action } => {
+                let key = (host_id.clone(), device_id.clone());
+                let live = self.devices.links.get(&key).is_some_and(|link| link.status == ViewerStreamStatus::Live);
+                let input = if action == "rotate" {
+                    StreamInput::Rotate
+                } else {
+                    StreamInput::Button { button: action.clone() }
+                };
+                if live && self.devices.send_input(&key, input) {
+                    self.devices.sent_inputs.push(action);
+                    return;
+                }
+                // An emulator also takes its keys through `adb`, so they work before there is a picture.
                 let sent = action.clone();
                 self.devices.run(
                     move |s| s.send_input_event(&host_id, &device_id, &action),
@@ -3213,6 +4068,16 @@ fn size_label(bytes: usize) -> String {
     if bytes < 1024 { format!("{bytes} bytes") } else { format!("{:.1} KB", bytes as f64 / 1024.0) }
 }
 
+impl StorageLike for FileWorkspaceStorage {
+    fn get_item(&mut self, key: &str) -> Result<Option<String>, String> {
+        WorkspaceStorage::get_item(self, key)
+    }
+
+    fn set_item(&mut self, key: &str, value: &str) -> Result<(), String> {
+        WorkspaceStorage::set_item(self, key, value)
+    }
+}
+
 /// Asks where a screenshot or a recording goes; `None` when the person cancelled.
 fn save_capture(name: String, extension: &str, tx: &mut Tx, chosen: impl FnOnce(&mut App, Option<PathBuf>) + 'static) {
     let filter = if extension == "png" { "PNG image" } else { "MPEG-4 video" };
@@ -3237,6 +4102,23 @@ impl App {
         self.devices.ui.active_chat_id.clone().unwrap_or_else(|| self.composer_chat_id())
     }
 
+    /// Sends Duo hinge commands over the shown simulator's input socket.
+    fn send_duo_commands(&mut self, commands: &[DuoCommand]) {
+        if commands.is_empty() {
+            return;
+        }
+        let key = self.devices.ui.selected_session.clone();
+        let sent = key.is_some_and(|key| {
+            commands.iter().all(|command| self.devices.send_input(&key, StreamInput::Duo { command: *command }))
+        });
+        self.devices.ui.duo = if sent {
+            DuoControlState { pending: true, requested: commands.last().copied(), error: None }
+        } else {
+            DuoControlState { pending: false, requested: None, error: Some("Device is disconnected.".to_owned()) }
+        };
+        self.devices.sync_duo_control();
+    }
+
     fn device_platform(&self, host_id: &str, device_id: &str) -> Option<DevicePlatform> {
         self.devices
             .service_state
@@ -3245,6 +4127,47 @@ impl App {
             .iter()
             .find(|device| device.host_id == host_id && device.id == device_id)
             .map(|device| device.platform)
+    }
+
+    /// Selects a device tab of the Environment strip, or the picker for `None`.
+    pub fn select_device_tab(&mut self, key: Option<&str>, tx: &mut Tx) {
+        let chat_id = self.device_chat_id();
+        match key {
+            Some(key) => {
+                self.devices.ui.workspace.update_tabs(&chat_id, |tabs| tabs.select(key));
+                self.devices.sync_streams();
+            }
+            None => self.devices.open_picker(),
+        }
+        self.open_environment_tab(crate::environment_ui::EnvironmentTab::Devices, tx);
+    }
+
+    /// Closes a device tab and its viewer session (never the simulator), or the picker.
+    pub fn close_device_tab(&mut self, key: Option<&str>, tx: &mut Tx) {
+        let chat_id = self.device_chat_id();
+        match key {
+            Some(key) => {
+                if let Some((host_id, device_id)) = parse_device_tab_key(key) {
+                    self.close_device_session(host_id, device_id, false);
+                }
+            }
+            None => {
+                self.devices.ui.workspace.update_tabs(&chat_id, |tabs| tabs.close_picker());
+            }
+        }
+        self.devices.sync_streams();
+        let picker = self.devices.ui.workspace.tabs(&chat_id).picker;
+        if self.devices.visible_tabs(&chat_id).is_empty() && !picker {
+            self.close_environment_tab(crate::environment_ui::EnvironmentTab::Devices);
+        }
+        let next = crate::environment_ui::selected_strip_key(self);
+        tx.focus(next, false);
+    }
+
+    /// Floats a device tab over the chat and makes room for it.
+    pub fn float_device_tab(&mut self, key: &str, tx: &mut Tx) {
+        let Some((host_id, device_id)) = parse_device_tab_key(key) else { return };
+        self.on_device_command(DevicesCommand::FloatSession { host_id, device_id }, tx);
     }
 
     /// `DeviceService.reveal`: an agent opened or closed a device for `chat_id`.
@@ -3394,6 +4317,7 @@ impl App {
         if let Some(state) = &mut self.devices.service_state {
             state.sessions.retain(|s| !(s.chat_id == chat_id && s.host_id == host_id && s.device_id == device_id));
         }
+        self.devices.dismiss_tab(&chat_id, &device_tab_key(&host_id, &device_id));
         let closed = (host_id.clone(), device_id.clone());
         let closed_chat = chat_id.clone();
         self.devices.run(
@@ -3681,14 +4605,10 @@ fn ssh_host_editor_dialog(s: &App) -> El {
 
 /// Renders the Environment → Devices tab body.
 pub fn devices_tab_view(s: &App) -> El {
-    let mut root = col()
-        .key("environment-devices-panel")
-        .role("tabpanel")
-        .label("Devices")
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .child(devices_panel(s));
+    let mut root =
+        col().key("environment-devices-panel").role("tabpanel").label("Devices").w_full().grow(1.0).min_h(0.0);
+
+    root = root.child(devices_panel(s));
 
     if let Some(notice) = &s.devices.ui.notice {
         let (p, t, _) = kit(s);
@@ -3716,9 +4636,9 @@ pub fn devices_tab_view(s: &App) -> El {
 }
 
 /// The floating device mini-player over the chat area: top right, under the chat's top bar and
-/// beside a docked Environment panel (`deviceMiniPlayerFrame` for a fresh player).
+/// beside a docked Environment panel, honoring remembered drag-snap corner and width.
 pub fn mini_player_overlay(s: &App) -> Option<El> {
-    use aiden_browser::ui_state::{BrowserFloatingSize, browser_floating_frame};
+    use aiden_devices::client::{MiniPlayerSize, device_mini_player_frame};
 
     use crate::environment_ui::{PANEL_EDGE_GUTTER, resolve_panel_layout};
     if !matches!(s.route(), aiden_shell_core::route::Route::Home | aiden_shell_core::route::Route::Chat { .. }) {
@@ -3735,15 +4655,13 @@ pub fn mini_player_overlay(s: &App) -> Option<El> {
     };
     let chat_w = (s.environment_container_width() - panel_w).max(0.0);
     let chat_x = window_w - s.environment_container_width();
-    let frame = browser_floating_frame(
-        BrowserFloatingSize { width, height },
-        BrowserFloatingSize {
+    let frame = device_mini_player_frame(
+        MiniPlayerSize { width, height },
+        MiniPlayerSize {
             width: f64::from(chat_w),
             height: f64::from((window_h - aiden_shell::look::HEADER_BAND).max(0.0)),
         },
-        f64::from(DEVICE_MINI_PLAYER_CHROME_HEIGHT),
-        None,
-        None,
+        s.devices.ui.workspace.geometry(),
     );
     device_mini_player(
         s,
@@ -3956,6 +4874,7 @@ mod tests {
 
     #[test]
     fn typed_characters_become_us_keyboard_presses() {
+        use aiden_devices::device_stream::ios_key_packet;
         let (down, up) = (|usage| ios_key_packet("down", usage), |usage| ios_key_packet("up", usage));
         assert_eq!(key_packets("text:a"), vec![down(0x04), up(0x04)]);
         // A capital and a shifted symbol hold Shift around their key.
@@ -3968,11 +4887,35 @@ mod tests {
     }
 
     #[test]
+    fn paired_proxy_target_resolves_pinned_tls_from_peer_registry() {
+        let target = aiden_peer::PeerRelayTarget {
+            credential: "peer-token-123".to_owned(),
+            trust: aiden_peer::PeerTrust {
+                endpoint: "https://mac-studio.local:8443/api/aiden/v1/".to_owned(),
+                ca_certificate_der_base64: Some("Q0EtQ0VSVA==".to_owned()),
+                server_spki_sha256: "sha256/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".to_owned(),
+            },
+        };
+        let resolved = paired_proxy_target(target).expect("paired Mac resolves to pinned TLS target");
+        assert_eq!(resolved.origin, "https://mac-studio.local:8443");
+        assert_eq!(resolved.base_path, "/api/aiden/v1/simulators/hub");
+        assert_eq!(resolved.headers.get("authorization").map(String::as_str), Some("Bearer peer-token-123"));
+        assert_eq!(resolved.headers.get("aiden-protocol-version").map(String::as_str), Some("1"));
+        assert_eq!(
+            resolved.tls,
+            Some(PinnedTls {
+                ca_certificate_der_base64: Some("Q0EtQ0VSVA==".to_owned()),
+                server_spki_sha256: "sha256/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".to_owned(),
+            })
+        );
+    }
+
+    #[test]
     fn the_next_frame_waits_for_the_one_being_decoded() {
         let mailbox = Arc::new(Mailbox::default());
         let canvas = Canvas::new(&mailbox);
         drop(mailbox.take());
-        let frame = |shade| LiveFrame { width: 200, height: 400, rgba: vec![shade; 200 * 400 * 4].into() };
+        let frame = |shade| LiveFrame::upright(200, 400, vec![shade; 200 * 400 * 4].into());
         assert!(canvas.present(&frame(10)));
         // A second frame would cancel the first one's decode, so it is refused until that ends.
         canvas.idle.store(false, Ordering::SeqCst);

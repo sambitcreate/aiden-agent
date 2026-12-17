@@ -3314,17 +3314,10 @@
     "kind": "e2e",
     "milestone": "v0.2",
     "status": "ported",
-    "excludedCases": [
-      {
-        "title": "a round on screen stops, pausing the goal as closed, when its window opens a Bot's conversation",
-        "milestone": "v0.5",
-        "reason": "Opening a Bot conversation needs Bots (plan section 10: Bots are v0.5)."
-      }
-    ],
     "rust": [
       "rust/apps/aiden-desktop/tests/e2e/keep_going_goals.rs"
     ],
-    "reason": "/goal, /until, propose_goal and the goal bar reach the aiden-goals engine (apps/aiden-desktop/src/turns/goal_engine.rs: GoalLoop, GoalRoundStarter, window rounds, proposals, GoalHandlers) and goal_footer_view draws the GoalBar/GoalProposalCard above the composer; the Bot-conversation case is excluded (Bots v0.5).",
+    "reason": "/goal, /until, propose_goal, the goal bar, and pausing on opening a Bot conversation all run through the mounted desktop app (apps/aiden-desktop/src/turns/goal_engine.rs and App::open_bot_route).",
     "portedAgainst": {
       "commit": "fef272760",
       "sha256": "850ef27d884bb8e128f4c39bc17a26a0bd0700d014ea01592461163b8eab0eb2"

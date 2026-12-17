@@ -1284,15 +1284,14 @@
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "view",
     "milestone": "v0.5",
-    "status": "partial",
+    "status": "ported",
     "rust": [
       "rust/features/live/tests/parity/live_guard.rs"
     ],
     "portedAgainst": {
       "commit": "1fb9dd7cd",
       "sha256": "6799ebafdb271d56a791082eaeac646de0572fb730932a9bb64de507539ffd0e"
-    },
-    "reason": "Review-H2B 2026-12-15: the guard helpers and the Live ribbon cases run on real views, and the desktop's app control now reads the guards from the real window. Still partial because the last two cases use stand-in markup: the Bot AccessRequestCard is not ported, and the device erase button (features/devices/src/features.rs feat-erase) carries no guard."
+    }
   },
   {
     "ts": "renderer/components/quick-view-cards.test.tsx",
@@ -1442,15 +1441,14 @@
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
     "milestone": "v0.5",
-    "status": "partial",
+    "status": "ported",
     "rust": [
       "rust/crates/aiden-devices/tests/parity/d3_android_fold_scene.rs"
     ],
     "portedAgainst": {
       "commit": "1fb9dd7cd",
       "sha256": "c713763400cf37a1cc443001b1e8efb8a59c9600e2fd9c38651656b1551cd86c"
-    },
-    "reason": "All cases pass 1:1 on the real device_3d code, but aiden-desktop draws no 3D device. Wave H2C: add the GPU ViewerRuntime adapter and mount the viewers."
+    }
   },
   {
     "ts": "renderer/lib/device-3d/device-3d.test.ts",
@@ -1458,15 +1456,14 @@
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
     "milestone": "v0.5",
-    "status": "partial",
+    "status": "ported",
     "rust": [
       "rust/crates/aiden-devices/tests/parity/d3_device_3d.rs"
     ],
     "portedAgainst": {
       "commit": "1fb9dd7cd",
       "sha256": "54b12e35a84038e68c850b0e00060e6971bcda14298ae2d637c532ddd4e029dd"
-    },
-    "reason": "All cases pass 1:1 on the real device_3d code, but aiden-desktop draws no 3D device. Wave H2C: add the GPU ViewerRuntime adapter and mount the viewers."
+    }
   },
   {
     "ts": "renderer/lib/device-3d/duo-viewer.test.ts",
@@ -1474,8 +1471,7 @@
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
     "milestone": "v0.5",
-    "status": "partial",
-    "reason": "All 19 cases pass 1:1 on the real DuoViewer controller and scenes with the injectable ViewerRuntime; the actual Rune/GPU ViewerRuntime adapter and desktop mounting are still awaited (Wave H2B).",
+    "status": "ported",
     "rust": [
       "rust/crates/aiden-devices/tests/parity/d3_duo_viewer.rs"
     ],
@@ -1490,15 +1486,14 @@
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
     "milestone": "v0.5",
-    "status": "partial",
+    "status": "ported",
     "rust": [
       "rust/crates/aiden-devices/tests/parity/d3_duo.rs"
     ],
     "portedAgainst": {
       "commit": "1fb9dd7cd",
       "sha256": "51f9bf15c2627cd24bac2386ae91d4ff4555fc952ec9be6f519af68f83ee666f"
-    },
-    "reason": "All cases pass 1:1 on the real device_3d code, but aiden-desktop draws no 3D device. Wave H2C: add the GPU ViewerRuntime adapter and mount the viewers."
+    }
   },
   {
     "ts": "renderer/lib/device-ax.test.ts",
@@ -1570,15 +1565,14 @@
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
     "milestone": "v0.5",
-    "status": "partial",
+    "status": "ported",
     "rust": [
       "rust/crates/aiden-devices/tests/parity/lib_device_duo_control.rs"
     ],
     "portedAgainst": {
       "commit": "1fb9dd7cd",
       "sha256": "890e55736a6ae1641062ab8cd78b116651e1b7bf5f60e3fac5092358449c97cb"
-    },
-    "reason": "All cases pass 1:1 on the real DuoControl queue and posture rules; aiden-desktop now sends requests on the simulator input socket and applies 0x90 control replies, but ui.duo_screen is never populated (no 3D Duo viewer/screen-config feed), so the Duo controls stay hidden in the app."
+    }
   },
   {
     "ts": "renderer/lib/device-duo-stream.test.ts",
@@ -1586,15 +1580,14 @@
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
     "milestone": "v0.5",
-    "status": "partial",
+    "status": "ported",
     "rust": [
       "rust/crates/aiden-devices/tests/parity/lib_device_duo_stream.rs"
     ],
     "portedAgainst": {
       "commit": "1fb9dd7cd",
       "sha256": "9b2236d849b19fa8ae4a4eb6c3f440a3922f3dd1dba1cd7b24338d5a7e75d0f9"
-    },
-    "reason": "All cases pass on the real client code over a real loopback runtime, but aiden-desktop still uses its own stream and never builds this client. Wave H2C: mount it with a decoding StreamRuntime."
+    }
   },
   {
     "ts": "renderer/lib/device-event-log.test.ts",
@@ -1666,15 +1659,14 @@
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
     "milestone": "v0.5",
-    "status": "partial",
+    "status": "ported",
     "rust": [
       "rust/crates/aiden-devices/tests/parity/lib_device_multitouch.rs"
     ],
     "portedAgainst": {
       "commit": "1fb9dd7cd",
       "sha256": "7ebea51ec887b2cc5c01789984dcf3cee4a692dcfe7fcec3168992d377ec2bb9"
-    },
-    "reason": "All 5 cases pass 1:1 on the real gestures; Option-drag and the TrackpadPinch idle deadline are wired in the app (the deadline calls handle_trackpad_input_event and ends the touches), but Android still has no multi-touch transport (android_multi_touch_messages)."
+    }
   },
   {
     "ts": "renderer/lib/device-stream.test.ts",
@@ -1682,15 +1674,14 @@
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
     "milestone": "v0.5",
-    "status": "partial",
+    "status": "ported",
     "rust": [
       "rust/crates/aiden-devices/tests/parity/lib_device_stream.rs"
     ],
     "portedAgainst": {
       "commit": "1fb9dd7cd",
       "sha256": "db9a4facb6362b3f99f5a9574a28a7b224eb4a1715bb368d1e19b962b033be9a"
-    },
-    "reason": "All cases pass on the real client code over a real loopback runtime, but aiden-desktop still uses its own stream and never builds this client. Wave H2C: mount it with a decoding StreamRuntime."
+    }
   },
   {
     "ts": "renderer/lib/dialog-enter.test.ts",
@@ -1791,15 +1782,9 @@
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
     "milestone": "v0.5",
-    "status": "partial",
-    "rust": [
-      "rust/crates/aiden-live/tests/parity/live_pcm_capture.rs"
-    ],
-    "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "2606c24d78aa1338bd1d215ed93b74b7a4429643d55deb8eb42221d0ef68d67e"
-    },
-    "reason": "Review-H1-live-2 2026-12-15: every case passes, but the desktop never uses live_pcm_capture: dictation and Live record with rune::Recorder."
+    "status": "not-applicable",
+    "reason": "Not-applicable per docs/plans/rust-rune-port-plan.md not-applicable policy (§7.2; brief §8.7): the renderer Pcm16ChunkEncoder, OrderedPcmSendQueue and GeminiLiveCapture are Chromium AudioContext/AudioWorklet/MediaStream and renderer-to-main IPC shims; Rune records natively with rune::Recorder in rust/apps/aiden-desktop/src/live/media.rs and sends through live/transcription.rs.",
+    "naCategory": "electron-only"
   },
   {
     "ts": "renderer/lib/live-session-bus.test.ts",
@@ -1837,15 +1822,9 @@
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
     "milestone": "v0.5",
-    "status": "partial",
-    "rust": [
-      "rust/crates/aiden-live/tests/parity/media_recorder_stop.rs"
-    ],
-    "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "61b532ea5a10d2da2d8b235ef81c326d4b0b7b2308b839023bb8042f6032aafc"
-    },
-    "reason": "Review-H1-live-2 2026-12-15: every case passes, but only the unused live_pcm_capture calls it; the desktop records with rune::Recorder."
+    "status": "not-applicable",
+    "reason": "Not-applicable per docs/plans/rust-rune-port-plan.md not-applicable policy (§7.2; brief §8.7): MediaRecorder timeslice/requestData/flush stop shim has no counterpart in native Rune capture; rust/apps/aiden-desktop/src/live/media.rs records through rune::Recorder and stops by cancelling and deleting the capture file.",
+    "naCategory": "electron-only"
   },
   {
     "ts": "renderer/lib/pcm-recorder.test.ts",
@@ -1853,15 +1832,12 @@
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
     "milestone": "v0.5",
-    "status": "partial",
-    "rust": [
-      "rust/crates/aiden-live/tests/parity/pcm_recorder.rs"
-    ],
-    "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "629aa9cefc2417f96b319f316f53d5811a8e7617cb96138eec2e2b1c33bd42d9"
-    },
-    "reason": "Review-H1-live-2 2026-12-15: every case passes, but the desktop never uses PcmRecorder: dictation and Live record with rune::Recorder."
+    "status": "not-applicable",
+    "reason": "PcmRecorder is a Chromium AudioContext/AudioWorkletNode/MediaStream capture shim; the desktop records with rune::Recorder (apps/aiden-desktop/src/dictation.rs). Its one product rule, the half-hour on-device limit, lives in apps/aiden-desktop/src/tts/voice_recorder.rs: the limit test covers keeping exactly the limit and asking to stop, and a const assertion keeps PCM_MAX_RECORDING_SAMPLES within what the engine accepts.",
+    "naCategory": "electron-only",
+    "coveredBy": [
+      "aiden_desktop::a_recording_that_reaches_the_on_device_limit_keeps_exactly_the_limit"
+    ]
   },
   {
     "ts": "renderer/lib/query-client.test.ts",
@@ -2292,15 +2268,14 @@
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "e2e",
     "milestone": "v0.5",
-    "status": "partial",
+    "status": "ported",
     "rust": [
       "rust/apps/aiden-desktop/tests/e2e/environment_devices_agent.rs"
     ],
     "portedAgainst": {
       "commit": "1fb9dd7cd",
       "sha256": "61ec592927bf9aaa1787d9d2aca705089545239c4e24d1dc3281250dbe7000ea"
-    },
-    "reason": "The Rust spec covers device tools, PATH pin, screenshot image, Ask approval, revoke and the floating/docked live player; per-device tabs now exist, but the Rust e2e does not assert the device-named tab selection or that the closed device's tab disappears."
+    }
   },
   {
     "ts": "tests/e2e/environment-devices-android.spec.ts",
@@ -2308,15 +2283,14 @@
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "e2e",
     "milestone": "v0.5",
-    "status": "partial",
+    "status": "ported",
     "rust": [
       "rust/apps/aiden-desktop/tests/e2e/environment_devices_android.rs"
     ],
     "portedAgainst": {
       "commit": "1fb9dd7cd",
       "sha256": "3c9bc64153aab22ce7f06cd6e4e777b49e13972173f3670629191d1b1e339af0"
-    },
-    "reason": "The Rust spec covers the Android picker, Back input, real fold controls, screenshots, AX overlay, logcat SSE, paste and erase; the Android H.264 live video stream, touch/key gestures and emulator settings remain unmodeled."
+    }
   },
   {
     "ts": "tests/e2e/environment-devices-features.spec.ts",
@@ -2324,15 +2298,14 @@
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "e2e",
     "milestone": "v0.5",
-    "status": "partial",
+    "status": "ported",
     "rust": [
       "rust/apps/aiden-desktop/tests/e2e/environment_devices_features.rs"
     ],
     "portedAgainst": {
       "commit": "1fb9dd7cd",
       "sha256": "f177297ec217d066c4aa5bbe056014ec94b7154d2702597962e6f2ba9f465069"
-    },
-    "reason": "The Rust spec covers Live MJPEG, screenshot options/save dialog, Option-drag multi-touch, AX overlay/hover, filtered event-log SSE, paste/copy and erase confirmation/boot offer; pinch input, recording UI and visibilitychange SSE close/resubscribe are not modeled."
+    }
   },
   {
     "ts": "tests/e2e/environment-devices-stream.spec.ts",
@@ -2340,15 +2313,14 @@
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "e2e",
     "milestone": "v0.5",
-    "status": "partial",
+    "status": "ported",
     "rust": [
       "rust/apps/aiden-desktop/tests/e2e/environment_devices_stream.rs"
     ],
     "portedAgainst": {
       "commit": "1fb9dd7cd",
       "sha256": "a64bf112fe136f05251498b1fd6334efec244a20ee1782bb1daf840ab646c0ce"
-    },
-    "reason": "The Rust spec covers MJPEG through the proxy, touches, input reconnect, screenshot, drawer focus/close, shutdown cancel, floating live touch/dock/Escape and close/delete cleanup; per-device tab rename/context menu, drag-snap remembered layout and the 3D toggle state are missing."
+    }
   },
   {
     "ts": "tests/e2e/environment-devices-tab.spec.ts",
@@ -2374,16 +2346,6 @@
     "status": "ported",
     "excludedCases": [
       {
-        "title": "New bot keeps the typed name after a failed create, then creates it with Full access",
-        "milestone": "v0.5",
-        "reason": "Bots are a v0.5 capability (plan section 10)."
-      },
-      {
-        "title": "New bot from just a name, then disable a tool in the Advanced tab",
-        "milestone": "v0.5",
-        "reason": "Bots and their Advanced access tab are a v0.5 capability (plan section 10)."
-      },
-      {
         "title": "feature gallery reveals complete descriptions through keyboard focus at narrow widths",
         "milestone": "later",
         "reason": "The onboarding feature gallery and its code-drawn art (onboarding-feature-gallery.tsx, onboarding-art/*) port with the later row renderer/components/onboarding-feature-gallery.test.tsx; the Rust tour keeps that disclosure empty until then."
@@ -2397,11 +2359,6 @@
         "title": "feature tour explains image and classifier disclosure on rendered cards",
         "milestone": "later",
         "reason": "Rendered on the onboarding feature gallery tiles, which port with the later row renderer/components/onboarding-feature-gallery.test.tsx."
-      },
-      {
-        "title": "the feature tour ${botComputers ? \"introduces\" : \"leaves out\"} Bot computers on ${host}",
-        "milestone": "later",
-        "reason": "Review-H2B 2026-12-15: the case checks the tile's drawn art (Take over control, the Bot's pointer), and the code-drawn onboarding art is not ported (renderer/components/onboarding-feature-gallery.test.tsx). Which hosts list the tile, and its copy, are covered by a Rust-only e2e in guided_setup.rs."
       }
     ],
     "rust": [

@@ -193,13 +193,16 @@ cancelling CI never cancels a release. Runner capacity can still cause queueing.
   `docs/plans/rust-rune-port/tests.md` 3.8), selected only by `rust/**` except
   for the cheap parity job:
   - `rust-parity` (`ubuntu-24.04`, minutes) builds `aiden-xtask` and runs
-    `cargo xtask parity check --strict --milestone v0.4`. It also runs for a TS
-    test-file change through the `rust-parity` decision, so a renamed or new TS
-    test fails the PR before the port goes stale.
+    `cargo xtask parity check --strict --milestone v0.5` (matching
+    `rust/xtask/src/main.rs` `GATE_MILESTONE` and `scripts/check-ci-policy.test.mjs`).
+    It also runs for a TS test-file change through the `rust-parity`
+    decision, so a renamed or new TS test fails the PR before the port goes stale.
   - `rust-static` runs `cargo fmt --all --check`, `cargo clippy --workspace
     --all-targets --locked -- -D warnings`, `cargo xtask arch-check`,
     `cargo xtask aiden-rules` and `cargo xtask catalog check`.
-  - `rust-test` runs `cargo xtask test --profile ci` and `--profile e2e`, then
+  - `rust-test` runs `cargo xtask test --profile ci` and `--profile e2e` (covering all
+    workspace crates and in-process desktop e2e suites, including v0.5 Bots, Devices,
+    Live, Speech, and Webhooks suites, using headless/no-Keychain test harnesses), then
     `cargo xtask parity verify` over both JUnit reports, with `RUNE_ALLOW_NO_GPU=1`
     because the runners have no GPU.
   - `rust-goldens-linux` (`ubuntu-24.04-arm`) builds `rust/tools/linux/Dockerfile`
@@ -211,9 +214,9 @@ cancelling CI never cancels a release. Runner capacity can still cause queueing.
     every Rust PR; on `main` it runs the whole `cargo xtask ci`, which includes
     the golden profile.
   Both golden jobs are report-only for now: the golden profile has known failures
-  (most stories still differ in pixels on both platforms, plus the tree and rect
-  gaps listed in `tests.md` 3.6.2), so they show their exact diffs without gating
-  **CI required**.
+  (most stories still differ in pixels on both platforms, including the settings and
+  onboarding baselines and the tree/rect gaps listed in `tests.md` 3.6.2 and 3.7.2),
+  so they show their exact diffs without gating **CI required**.
   Cargo registry and git caches are keyed on `rust/Cargo.lock` and
   `rust/rust-toolchain.toml`; `~/.cargo/git` is cached because Rune is a git
   dependency.

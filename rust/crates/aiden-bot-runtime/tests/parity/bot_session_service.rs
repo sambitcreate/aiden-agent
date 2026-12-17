@@ -8,12 +8,21 @@ use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
+use aiden_approvals::rules::{ToolApprovalRuleBook, empty_tool_approval_rules_document, rules_data_store_options};
+use aiden_bot_runtime::bot_allow_list::{BotAllowListDeps, BotAllowedEntry, create_bot_allow_list};
+use aiden_bot_runtime::bot_approval_tallies::{
+    BOT_APPROVAL_TALLIES_FILE, BotApprovalAnswer, BotApprovalDecision, BotApprovalDecisionEntry, BotApprovalSource,
+    BotApprovalTallyKey, create_bot_approval_tallies,
+};
+use aiden_bot_runtime::bot_approvals::{BotApprovalsOptions, create_bot_approvals};
 use aiden_bot_runtime::bot_input_entry::{
     BOT_MESSAGE_INPUT_KIND, BOT_ROUTINE_INPUT_KIND, BotMessageInputMetadata, BotRoutineInputOrigin,
     IssuedBotRoutineInputOrigin, issue_bot_routine_input_origin,
 };
 use aiden_bot_runtime::bot_message_sessions::{BotSessionServiceCourierAdapter, tokio_bot_message_timer};
 use aiden_bot_runtime::bot_pause_steps::BotPauseStep;
+use aiden_bot_runtime::bot_question_tool::bot_question_candidate;
+use aiden_bot_runtime::bot_questions::{BotQuestions, create_bot_questions};
 use aiden_bot_runtime::bot_routine_sessions::{BotRoutineSessionHooks, BotSessionServiceRoutinePorts};
 use aiden_bot_runtime::bot_run_access::{BotRunAccess, BotRunAccessGrant, RunAccessIdentity, RunAccessOwner};
 use aiden_bot_runtime::bot_session_service::{
@@ -21,13 +30,22 @@ use aiden_bot_runtime::bot_session_service::{
     BotSendInput, BotSessionErrorReason, BotSessionService, BotSessionServiceHooks, BotSessionServiceOptions,
     BotSessionState, bot_session_deletion_pending, create_bot_session_service_with_hooks,
 };
+use aiden_bot_runtime::bot_tool_assembly::effective_tool_replay;
 use aiden_bot_runtime::contracts::BotAccessTarget;
 use aiden_bot_runtime::durable_harness::{
     ASSISTANT_ENTRY_KIND, DurableExtension, DurableModelProvider, DurableModelRef, DurableModelRequest,
-    DurableRegistry, DurableTool, TOOL_RESULT_ENTRY_KIND, ToolExecutionResult, ToolReplay,
+    DurableRegistry, DurableSection, DurableTool, TOOL_RESULT_ENTRY_KIND, ToolExecutionResult, ToolReplay,
 };
 use aiden_bot_runtime::error::BotSignal;
-use aiden_bot_runtime::harness_host::{BOT_SESSION_FILE, bot_directory_name};
+use aiden_bot_runtime::harness_host::{
+    BOT_SESSION_FILE, BotModelRuntime, BotModelSpec, BotModelStream, bot_directory_name, create_bot_runtime_models,
+    record_bot_partial_answer,
+};
+use aiden_bot_runtime::live_projection::{
+    BotLiveSessionState, LiveBoxFuture, LiveConversationPort, SessionBotLiveEvent, SessionBotLiveEventBody,
+    SessionBotLiveProjection, SessionLiveProjectionDeps, create_session_live_projection,
+};
+use aiden_bot_runtime::tool_adapter::adapt_bot_tool_candidate;
 use aiden_bots::capability::abort::BotAbortSignal;
 use aiden_bots::file_tool_router::BotFileToolAccess;
 use aiden_bots::health::BotRoutineFailureKind;
@@ -40,24 +58,31 @@ use aiden_bots::memory::prompt::render_bot_memory_section;
 use aiden_bots::memory::service::create_bot_memory_service;
 use aiden_bots::memory::{BotMemoryApplyOptions, BotMemoryOperation, BotMemoryTarget, FileBotMemoryStore};
 use aiden_bots::messages::approvals::BotApprovalRegistry;
-use aiden_bots::messages::courier::{BotMessageCourier, BotMessageCourierDeps, BotMessagePost, BotMessagePostResult};
+use aiden_bots::messages::courier::{
+    BotMessageCourier, BotMessageCourierDeps, BotMessagePost, BotMessagePostResult, BotMessageStateListener,
+};
 use aiden_bots::messages::ledger::{
     BotMessageDelivery, BotMessageDeliveryStatus, BotMessageEffect, BotMessageEffectKind, BotMessageLedger,
     BotMessageLedgerOptions, FileBotMessageLedger,
 };
 use aiden_bots::messages::roster::BotRosterEntry;
 use aiden_bots::messages::shared::BOT_MESSAGE_STATUS_ENTRY_KIND;
+use aiden_bots::messages::tool::{MessageBotTool, MessageBotToolCall, MessageBotToolDeps};
 use aiden_bots::pause_store::BotPauseOrigin;
+use aiden_bots::plans::model::BotPlanView;
 use aiden_bots::plans::{
     BotPlanAuthorization, BotPlanDecision, BotPlanEndReason, BotPlanItem, BotPlanLifecycle, BotPlanLifecycleDeps,
-    BotPlanProposal, BotPlanRequest, BotPlanRespondOutcome, BotPlanRunEndPort, BotPlanStatus, BotPlans,
-    BotPlansOptions, PlanError, bot_plan_proposal_fingerprint, create_bot_plan_lifecycle, create_bot_plans,
+    BotPlanProposal, BotPlanRequest, BotPlanRespondOutcome, BotPlanRunEndPort, BotPlanStatus, BotPlanStepMark,
+    BotPlans, BotPlansOptions, BotSessionKind, BotSessionState as PlanSessionState, PlanError,
+    bot_plan_proposal_fingerprint, create_bot_plan_lifecycle, create_bot_plans,
 };
 use aiden_bots::scheduled_routines::{
     BotRoutineExecutor, BotRoutineExecutorDeps, BotRoutineExecutorPorts, BotRoutineRunOptions, BotRoutineSchedule,
     ScheduleStore, ScheduledRun, ScheduledRunTrigger, ScheduledTask, ScheduledTaskSaveInput,
 };
+use aiden_fs::DataStore;
 use aiden_pi_ai::types::AssistantMessage;
+use aiden_shared::tool_approval_scope::BotApprovalRuleTarget;
 use pretty_assertions::assert_eq;
 use serde_json::{Value, json};
 use tokio::sync::Semaphore;
@@ -195,10 +220,14 @@ fn registry_of(tools: Vec<DurableTool>) -> BuildRegistry {
 
 pub(crate) struct Setup {
     models: Arc<Script>,
+    pub(crate) models_for: Option<Arc<dyn Fn(&str) -> Arc<dyn DurableModelProvider> + Send + Sync>>,
     pub(crate) build_registry: Option<BuildRegistry>,
     pub(crate) delete_effects: Vec<BotDeleteEffect>,
     known: HashSet<String>,
-    hooks: BotSessionServiceHooks,
+    pub(crate) known_fn: Option<Arc<dyn Fn() -> BoxFuture<Result<HashSet<String>, String>> + Send + Sync>>,
+    pub(crate) hooks: BotSessionServiceHooks,
+    pub(crate) resolve_model:
+        Option<Arc<dyn Fn(String) -> BoxFuture<Result<Option<DurableModelRef>, String>> + Send + Sync>>,
     pub(crate) after_paused: Vec<BotPauseStep>,
     pub(crate) now: Option<Arc<dyn Fn() -> i64 + Send + Sync>>,
 }
@@ -207,13 +236,21 @@ impl Setup {
     pub(crate) fn new(models: &Arc<Script>) -> Self {
         Self {
             models: Arc::clone(models),
+            models_for: None,
             build_registry: None,
             delete_effects: Vec::new(),
             known: ["bot:a", "bot:b", "bot:killed"].map(str::to_owned).into(),
+            known_fn: None,
             hooks: BotSessionServiceHooks::default(),
+            resolve_model: None,
             after_paused: Vec::new(),
             now: None,
         }
+    }
+
+    pub(crate) fn known(mut self, ids: impl IntoIterator<Item = &'static str>) -> Self {
+        self.known = ids.into_iter().map(str::to_owned).collect();
+        self
     }
 
     pub(crate) fn tools(mut self, tools: Vec<DurableTool>) -> Self {
@@ -228,17 +265,28 @@ impl Setup {
 
     fn try_open(self, profile: &Path) -> Result<BotSessionService, String> {
         let (models, known) = (self.models, self.known);
+        let models_fn: Arc<dyn Fn(&str) -> Arc<dyn DurableModelProvider> + Send + Sync> = match self.models_for {
+            Some(models_for) => models_for,
+            None => Arc::new(move |_| Arc::clone(&models) as Arc<dyn DurableModelProvider>),
+        };
+        let resolve_model =
+            self.resolve_model.unwrap_or_else(|| Arc::new(|_| Box::pin(async { Ok(Some(faux_ref())) })));
+        let known_bot_ids: Arc<dyn Fn() -> BoxFuture<Result<HashSet<String>, String>> + Send + Sync> =
+            match self.known_fn {
+                Some(known_fn) => known_fn,
+                None => Arc::new(move || {
+                    let known = known.clone();
+                    Box::pin(async move { Ok(known) }) as BoxFuture<Result<HashSet<String>, String>>
+                }),
+            };
         let options = BotSessionServiceOptions {
             profile_dir: profile.to_path_buf(),
             config_dir: None,
             service_dir: None,
-            models: Arc::new(move |_| Arc::clone(&models) as Arc<dyn DurableModelProvider>),
+            models: models_fn,
             build_registry: self.build_registry,
-            resolve_model: Arc::new(|_| Box::pin(async { Ok(Some(faux_ref())) })),
-            known_bot_ids: Some(Arc::new(move || {
-                let known = known.clone();
-                Box::pin(async move { Ok(known) })
-            })),
+            resolve_model,
+            known_bot_ids: Some(known_bot_ids),
             after_paused: self.after_paused,
             delete_effects: self.delete_effects,
             on_pause_error: None,
@@ -277,7 +325,7 @@ async fn notices(service: &BotSessionService, bot_id: &str) -> Vec<Value> {
 
 async fn entry_kinds(service: &BotSessionService, bot_id: &str) -> Vec<String> {
     let entries = service.conversation(bot_id).await.unwrap().all_entries().unwrap();
-    entries.into_iter().map(|entry| entry.kind).collect()
+    entries.into_iter().map(|entry| entry.kind).filter(|kind| kind != "pi.system").collect()
 }
 
 pub(crate) async fn wait_for(what: &str, mut check: impl AsyncFnMut() -> bool) {
@@ -334,18 +382,30 @@ const STREAM_CHILD: &str = "bot-session-stream-child";
 #[tokio::test]
 async fn stream_child_process() {
     let Some(arguments) = child_arguments(STREAM_CHILD) else { return };
-    let service = Setup::new(&Script::new(vec![slow()])).open(Path::new(&arguments[0]));
+    let profile = PathBuf::from(&arguments[0]);
+    let stored = Arc::new(AtomicBool::new(false));
+    let stored_c = Arc::clone(&stored);
+    let record_profile = profile.clone();
+    let streaming: Reply = Box::new(move |_, _| {
+        let message = json!({
+            "role": "assistant",
+            "stopReason": "pending",
+            "content": [{ "type": "text", "text": "word ".repeat(2_000) }],
+            "timestamp": now_ms(),
+        });
+        record_bot_partial_answer(&record_profile, "bot:killed", &message).unwrap();
+        stored_c.store(true, Ordering::SeqCst);
+        Box::pin(async { std::future::pending::<Result<AssistantMessage, String>>().await })
+    });
+    let service = Setup::new(&Script::new(vec![streaming])).open(&profile);
     let sent = service.send("bot:killed", input("write a lot", "req-killed")).await.unwrap();
-    wait_for("the turn to run", async || {
-        matches!(service.state("bot:killed").await.unwrap(), BotSessionState::Running { .. })
-    })
-    .await;
+    wait_for("the partial answer to be stored", async || stored.load(Ordering::SeqCst)).await;
     print_tag("STREAMING", &sent.submission_id);
     std::future::pending::<()>().await;
 }
 
 /// Leave `bot:killed` with a turn that was being answered when its process died.
-async fn kill_mid_stream(profile: &Path) -> String {
+pub(crate) async fn kill_mid_stream(profile: &Path) -> String {
     let profile = profile.to_string_lossy().into_owned();
     tokio::task::spawn_blocking(move || {
         let mut child = spawn_child("bot_session_service::stream_child_process", STREAM_CHILD, &[profile]);
@@ -507,7 +567,7 @@ async fn the_same_request_id_twice_admits_one_user_message_and_reports_the_repea
     assert!(!first.deduped);
     assert_eq!((second.submission_id.as_str(), second.deduped), (first.submission_id.as_str(), true));
     assert!(matches!(reply(&service, "bot:a", &first.submission_id).await, BotReplyOutcome::Completed { .. }));
-    assert_eq!(entry_kinds(&service, "bot:a").await, vec!["aiden.person-input", ASSISTANT_ENTRY_KIND]);
+    assert_eq!(entry_kinds(&service, "bot:a").await, vec!["pi.user", ASSISTANT_ENTRY_KIND]);
     assert_eq!(faux.calls(), 1);
     service.shutdown().await.unwrap();
 }
@@ -808,6 +868,331 @@ async fn a_reply_whose_session_fails_on_a_storage_error_and_cannot_reopen_is_fai
     service.shutdown().await.unwrap();
 }
 
+#[allow(clippy::too_many_arguments)]
+async fn assert_quarantined_erased(
+    profile: &Path,
+    bots: &Arc<Mutex<HashSet<String>>>,
+    computer: &Path,
+    home: &Path,
+    journal: &Path,
+    file: &Path,
+    evidence: &str,
+    rules: &Arc<ToolApprovalRuleBook>,
+    reopen_rules: &dyn Fn() -> Arc<ToolApprovalRuleBook>,
+) {
+    assert!(!bots.lock().unwrap().contains("bot:a"));
+    assert!(bots.lock().unwrap().contains("bot:b"));
+    assert!(!computer.exists());
+    assert!(!home.exists());
+    assert!(!profile.join("bots").join(bot_directory_name("bot:a").unwrap()).exists());
+    assert!(profile.join("bots").join(bot_directory_name("bot:b").unwrap()).join(BOT_APPROVAL_TALLIES_FILE).exists());
+    let journal_value: Value = serde_json::from_str(&std::fs::read_to_string(journal).unwrap()).unwrap();
+    assert_eq!(journal_value, json!({ "version": 1, "botIds": [] }));
+    assert_eq!(std::fs::read_to_string(file).unwrap(), evidence);
+    let mut names: Vec<String> = std::fs::read_dir(profile)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with("tool-approval-rules"))
+        .collect();
+    names.sort();
+    assert_eq!(names, vec!["tool-approval-rules.json"]);
+    let target = BotApprovalRuleTarget::Connection { server_id: "gcal".to_owned(), tool: "create_event".to_owned() };
+    for book in [Arc::clone(rules), reopen_rules()] {
+        for bot_id in ["bot:a", "bot:b"] {
+            assert!(book.match_bot(bot_id, &target).unwrap_err().to_string().contains("receipt"));
+        }
+        assert!(
+            book.grant_bot("bot:a", &target, "Calendar A", "own-decision", None)
+                .unwrap_err()
+                .to_string()
+                .contains("receipt")
+        );
+        assert!(
+            book.grant_bot("bot:a", &target, "Calendar A", "new-decision", None)
+                .unwrap_err()
+                .to_string()
+                .contains("receipt")
+        );
+    }
+}
+
+/// ts: quarantined approval evidence permits deletion and startup roll-forward through every cleanup effect
+#[tokio::test]
+async fn quarantined_approval_evidence_permits_deletion_and_startup_roll_forward_through_every_cleanup_effect() {
+    for damage in ["malformed JSON", "unrelated Bot receipt"] {
+        for pending_at_startup in [false, true] {
+            let profile = tempfile::tempdir().unwrap();
+            let file = profile.path().join("tool-approval-rules.json");
+            let journal = profile.path().join("bots").join("pending-deletes.json");
+            let target =
+                BotApprovalRuleTarget::Connection { server_id: "gcal".to_owned(), tool: "create_event".to_owned() };
+            let bots: Arc<Mutex<HashSet<String>>> =
+                Arc::new(Mutex::new(["bot:a", "bot:b"].into_iter().map(str::to_owned).collect()));
+            let open_rules = {
+                let bots = Arc::clone(&bots);
+                let journal = journal.clone();
+                let profile_dir = profile.path().to_path_buf();
+                move || {
+                    let bots_for_known = Arc::clone(&bots);
+                    let journal_for_known = journal.clone();
+                    let store = Arc::new(DataStore::at(
+                        "tool-approval-rules.json",
+                        empty_tool_approval_rules_document(),
+                        &profile_dir,
+                        rules_data_store_options(),
+                    ));
+                    Arc::new(ToolApprovalRuleBook::new(
+                        store,
+                        None,
+                        None,
+                        Some(Arc::new(move |bot_id: &str| {
+                            if !bots_for_known.lock().unwrap().contains(bot_id) {
+                                return false;
+                            }
+                            match std::fs::read_to_string(&journal_for_known) {
+                                Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+                                Err(_) => false,
+                                Ok(raw) => serde_json::from_str::<Value>(&raw)
+                                    .ok()
+                                    .and_then(|doc| doc.get("botIds").and_then(Value::as_array).cloned())
+                                    .is_some_and(|ids| !ids.iter().any(|value| value.as_str() == Some(bot_id))),
+                            }
+                        })),
+                    ))
+                }
+            };
+            let rules = open_rules();
+            rules.grant_bot("bot:a", &target, "Calendar A", "own-decision", None).unwrap();
+            rules.grant_bot("bot:b", &target, "Calendar B", "peer-decision", None).unwrap();
+            let healthy: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+            let evidence = if damage == "malformed JSON" {
+                "{\"version\":1,\"botGrantOperations\":[".to_owned()
+            } else {
+                let mut damaged = healthy;
+                damaged["botGrantOperations"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!({ "botId": "bot:b", "operationId": "damaged-peer" }));
+                format!("{}\n", serde_json::to_string_pretty(&damaged).unwrap())
+            };
+            std::fs::write(&file, &evidence).unwrap();
+            let tallies = create_bot_approval_tallies(
+                {
+                    let profile = profile.path().to_path_buf();
+                    move || profile.clone()
+                },
+                None,
+            );
+            for bot_id in ["bot:a", "bot:b"] {
+                tallies
+                    .record(
+                        bot_id,
+                        BotApprovalTallyKey::Target(target.clone()),
+                        BotApprovalDecisionEntry {
+                            decision: BotApprovalDecision {
+                                id: format!("decision-{bot_id}"),
+                                authorization_fingerprint: format!("fingerprint-{bot_id}"),
+                                answer: BotApprovalAnswer::Allow,
+                                source: BotApprovalSource::Person,
+                            },
+                            offered: false,
+                            decided_at: None,
+                            publication_context: None,
+                        },
+                        None,
+                    )
+                    .await
+                    .unwrap();
+            }
+            let allowed = create_bot_allow_list(BotAllowListDeps {
+                rules: Arc::clone(&rules),
+                folder_entries: Arc::new(|_| Box::pin(async { Ok(Vec::<BotAllowedEntry>::new()) })),
+                revoke_folder: Arc::new(|_, _| Box::pin(async { Ok(false) })),
+                tallies: tallies.clone(),
+                approvals: Arc::new(create_bot_approvals(BotApprovalsOptions::new(|_| Ok(())))),
+                bot_name: Arc::new(|_| Box::pin(async { Ok(Some("Ada".to_owned())) })),
+                connection_name: Arc::new(|_| Box::pin(async { Ok(Some("Calendar".to_owned())) })),
+                log: None,
+            });
+            let computer = profile.path().join("computers").join("bot-a");
+            let home = profile.path().join("homes").join("bot-a");
+            for directory in [&computer, &home] {
+                std::fs::create_dir_all(directory).unwrap();
+                std::fs::write(directory.join("owned-data"), "private Bot data").unwrap();
+            }
+            if pending_at_startup {
+                std::fs::create_dir_all(journal.parent().unwrap()).unwrap();
+                std::fs::write(&journal, r#"{"version":1,"botIds":["bot:a"]}"#).unwrap();
+            }
+            let order: Arc<Mutex<Vec<String>>> = Arc::default();
+            let reports: Arc<Mutex<Vec<String>>> = Arc::default();
+            let faux = Script::new(Vec::new());
+            let build_setup = || {
+                let mut setup = Setup::new(&faux);
+                let allowed_effect: BotDeleteEffect = {
+                    let (rules, journal, allowed, order, target) =
+                        (Arc::clone(&rules), journal.clone(), allowed.clone(), Arc::clone(&order), target.clone());
+                    Arc::new(move |id: String| {
+                        let (rules, journal, allowed, order, target) =
+                            (Arc::clone(&rules), journal.clone(), allowed.clone(), Arc::clone(&order), target.clone());
+                        Box::pin(async move {
+                            assert!(
+                                rules.match_bot(&id, &target).ok().flatten().is_none(),
+                                "no remembered approval survives the deletion intent"
+                            );
+                            let raw = std::fs::read_to_string(&journal).map_err(|error| error.to_string())?;
+                            let document: Value = serde_json::from_str(&raw).map_err(|error| error.to_string())?;
+                            assert!(
+                                document
+                                    .get("botIds")
+                                    .and_then(Value::as_array)
+                                    .is_some_and(|ids| ids.iter().any(|value| value.as_str() == Some(id.as_str()))),
+                                "intent is durable before cleanup"
+                            );
+                            allowed.forget_bot(&id).await.map_err(|error| error.message().to_owned())?;
+                            order.lock().unwrap().push("allowed".to_owned());
+                            Ok(())
+                        })
+                    })
+                };
+                let computer_effect: BotDeleteEffect = {
+                    let (computer, order) = (computer.clone(), Arc::clone(&order));
+                    Arc::new(move |_id: String| {
+                        let (computer, order) = (computer.clone(), Arc::clone(&order));
+                        Box::pin(async move {
+                            match std::fs::remove_dir_all(&computer) {
+                                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                                    return Err(error.to_string());
+                                }
+                                _ => {}
+                            }
+                            order.lock().unwrap().push("computer".to_owned());
+                            Ok(())
+                        })
+                    })
+                };
+                let data_effect: BotDeleteEffect = {
+                    let (home, order, bots) = (home.clone(), Arc::clone(&order), Arc::clone(&bots));
+                    Arc::new(move |id: String| {
+                        let (home, order, bots) = (home.clone(), Arc::clone(&order), Arc::clone(&bots));
+                        Box::pin(async move {
+                            match std::fs::remove_dir_all(&home) {
+                                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                                    return Err(error.to_string());
+                                }
+                                _ => {}
+                            }
+                            bots.lock().unwrap().remove(&id);
+                            order.lock().unwrap().push("data".to_owned());
+                            Ok(())
+                        })
+                    })
+                };
+                setup.delete_effects = vec![
+                    allowed_effect,
+                    record_effect(&order, "rules"),
+                    computer_effect,
+                    record_effect(&order, "dismissals"),
+                    record_effect(&order, "telegram"),
+                    data_effect,
+                ];
+                let known_bots = Arc::clone(&bots);
+                setup.known_fn = Some(Arc::new(move || {
+                    let known_bots = Arc::clone(&known_bots);
+                    Box::pin(async move { Ok(known_bots.lock().unwrap().clone()) })
+                }));
+                let report_sink = Arc::clone(&reports);
+                setup.hooks = BotSessionServiceHooks {
+                    on_report: Some(Arc::new(move |_bot_id, error| report_sink.lock().unwrap().push(error.to_owned()))),
+                    ..BotSessionServiceHooks::default()
+                };
+                setup
+            };
+            let service = build_setup().open(profile.path());
+            if pending_at_startup {
+                let refused = service.try_send("bot:a", input("cannot reopen", "pending")).await.unwrap_err();
+                assert!(refused.reason.is_some(), "a pending delete refuses as a BotSessionError");
+                service.initialize().await.unwrap();
+            } else {
+                service.delete_bot("bot:a").await.unwrap();
+            }
+            assert_eq!(*reports.lock().unwrap(), Vec::<String>::new());
+            assert_eq!(*order.lock().unwrap(), vec!["allowed", "rules", "computer", "dismissals", "telegram", "data"]);
+            assert_quarantined_erased(
+                profile.path(),
+                &bots,
+                &computer,
+                &home,
+                &journal,
+                &file,
+                &evidence,
+                &rules,
+                &open_rules,
+            )
+            .await;
+            service.delete_bot("bot:a").await.unwrap();
+            assert_quarantined_erased(
+                profile.path(),
+                &bots,
+                &computer,
+                &home,
+                &journal,
+                &file,
+                &evidence,
+                &rules,
+                &open_rules,
+            )
+            .await;
+            service.shutdown().await.unwrap();
+            let restarted = build_setup().open(profile.path());
+            restarted.initialize().await.unwrap();
+            restarted.delete_bot("bot:a").await.unwrap();
+            assert_quarantined_erased(
+                profile.path(),
+                &bots,
+                &computer,
+                &home,
+                &journal,
+                &file,
+                &evidence,
+                &rules,
+                &open_rules,
+            )
+            .await;
+            let refused = restarted.try_send("bot:a", input("cannot reopen", "deleted")).await.unwrap_err();
+            assert!(refused.reason.is_some(), "a deleted Bot refuses as a BotSessionError");
+            assert_eq!(*reports.lock().unwrap(), Vec::<String>::new());
+            assert_eq!(faux.calls(), 0);
+            restarted.shutdown().await.unwrap();
+        }
+    }
+}
+
+/// ts: a reply whose answer committed just before a storage failure is delivered, not reported lost
+#[tokio::test]
+async fn a_reply_whose_answer_committed_just_before_a_storage_failure_is_delivered_not_reported_lost() {
+    let profile = tempfile::tempdir().unwrap();
+    let faux = Script::new(vec![say("Dinner is pasta.")]);
+    let service = Setup::new(&faux).open(profile.path());
+    let database = profile.path().join("bots").join(bot_directory_name("bot:a").unwrap()).join(BOT_SESSION_FILE);
+    service.conversation("bot:a").await.unwrap();
+    // The assistant answer commits first; the settlement write then fails with a real SQLite error.
+    let fault = rusqlite::Connection::open(&database).unwrap();
+    fault
+        .execute_batch(
+            "CREATE TRIGGER fault_done_settlement BEFORE UPDATE OF status ON submissions
+             WHEN NEW.status = 'done'
+             BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END;",
+        )
+        .unwrap();
+    let sent = service.send("bot:a", input("plan dinner", "desk-commit-landed")).await.unwrap();
+    let outcome = reply(&service, "bot:a", &sent.submission_id).await;
+    assert_eq!(outcome, completed("Dinner is pasta."));
+    assert_eq!(faux.calls(), 1, "the answer is read back, not regenerated");
+    drop(fault);
+    service.shutdown().await.unwrap();
+}
+
 /// ts: without a model the Bot needs one and sends are refused
 #[tokio::test]
 async fn without_a_model_the_bot_needs_one_and_sends_are_refused() {
@@ -929,6 +1314,64 @@ fn retry_of(run: &ScheduledRun) -> (String, ScheduledRunTrigger) {
         routine_timing: None,
     };
     (request_id, trigger)
+}
+
+struct RecordingOpenCodeStream {
+    sessions: Arc<Mutex<Vec<String>>>,
+}
+
+impl BotModelStream for RecordingOpenCodeStream {
+    fn generate(
+        &self,
+        model: &BotModelSpec,
+        _request: DurableModelRequest,
+        _signal: BotSignal,
+    ) -> BoxFuture<Result<AssistantMessage, String>> {
+        self.sessions
+            .lock()
+            .unwrap()
+            .push(model.headers.get("x-opencode-session").cloned().unwrap_or_else(|| "none".to_owned()));
+        let message = faux_text("ok");
+        Box::pin(async move { Ok(message) })
+    }
+}
+
+/// ts: two Bots on the same OpenCode model keep their own session header
+#[tokio::test]
+async fn two_bots_on_the_same_opencode_model_keep_their_own_session_header() {
+    let profile = tempfile::tempdir().unwrap();
+    let sessions: Arc<Mutex<Vec<String>>> = Arc::default();
+    let runtime_models = create_bot_runtime_models();
+    let models = runtime_models.clone();
+    let stream: Arc<dyn BotModelStream> = Arc::new(RecordingOpenCodeStream { sessions: Arc::clone(&sessions) });
+    let resolve_model: Arc<dyn Fn(String) -> BoxFuture<Result<Option<DurableModelRef>, String>> + Send + Sync> = {
+        let register = runtime_models.clone();
+        let stream = Arc::clone(&stream);
+        Arc::new(move |bot_id: String| {
+            let mut headers = std::collections::HashMap::new();
+            headers.insert("x-opencode-session".to_owned(), bot_id.clone());
+            register.register(
+                &bot_id,
+                BotModelRuntime { model: BotModelSpec::new("faux", "faux-1", headers), stream: Arc::clone(&stream) },
+            );
+            Box::pin(async { Ok(Some(faux_ref())) })
+        })
+    };
+    let resolve_for_test = Arc::clone(&resolve_model);
+    let mut setup = Setup::new(&Script::new(Vec::new())).known(["bot:a", "bot:b"]);
+    setup.models_for = Some(Arc::new(move |bot_id| models.models_for(bot_id)));
+    setup.resolve_model = Some(resolve_model);
+    let service = setup.open(profile.path());
+    let a = service.send("bot:a", input("hi", "a-1")).await.unwrap();
+    resolve_for_test("bot:b".to_owned()).await.unwrap();
+    assert_eq!(reply(&service, "bot:a", &a.submission_id).await, completed("ok"));
+    let b = service.send("bot:b", input("hi", "b-1")).await.unwrap();
+    assert_eq!(reply(&service, "bot:b", &b.submission_id).await, completed("ok"));
+    resolve_for_test("bot:b".to_owned()).await.unwrap();
+    let again = service.send("bot:a", input("again", "a-2")).await.unwrap();
+    assert_eq!(reply(&service, "bot:a", &again.submission_id).await, completed("ok"));
+    assert_eq!(*sessions.lock().unwrap(), vec!["bot:a", "bot:b", "bot:a"]);
+    service.shutdown().await.unwrap();
 }
 
 /// ts: a tool-free failed routine can retry between unrelated chat turns that use tools
@@ -1310,6 +1753,43 @@ async fn bot_message_inputs_persist_host_provenance_and_are_quiet() {
     service.shutdown().await.unwrap();
 }
 
+/// rust-only: waiting inputs are told apart by submission id, and an unknown id gets no answer
+#[tokio::test]
+async fn quiet_submissions_answers_by_submission_id_and_leaves_out_unknown_ones() {
+    let profile = tempfile::tempdir().unwrap();
+    let gate = Arc::new(Semaphore::new(0));
+    let hold = CountingTool::new("hold", ToolReplay::Unsafe, ToolRun::Held(Arc::clone(&gate)));
+    let faux = Script::new(vec![call_tool("hold", "x"), say("one"), say("two"), say("three")]);
+    let service = Setup::new(&faux).tools(vec![hold.tool]).open(profile.path());
+    service.send("bot:a", input("start", "desk-1")).await.unwrap();
+    let person = service.send("bot:a", input("and this", "desk-2")).await.unwrap().submission_id;
+    let routine = BotSendInput { routine_label: Some("Inbox".to_owned()), ..input("Check mail", "routine:t1:1") };
+    let routine = service.send("bot:a", routine).await.unwrap().submission_id;
+    let asked = [person.clone(), routine.clone(), "999999".to_owned(), "desk-2".to_owned()];
+    let answers = service.quiet_submissions("bot:a", &asked).await.unwrap();
+    assert_eq!(answers, [(person, false), (routine, true)].into());
+    gate.add_permits(1);
+    service.shutdown().await.unwrap();
+}
+
+/// rust-only: refusals keep their reason past the string API
+#[tokio::test]
+async fn refused_session_commands_keep_their_reason() {
+    let profile = tempfile::tempdir().unwrap();
+    let service = Setup::new(&Script::new(Vec::new())).open(profile.path());
+    let unusable = service.try_resume_with_options("bot:a", Some("not an id!"), None).await.unwrap_err();
+    assert_eq!(unusable.reason, Some(BotSessionErrorReason::ModelError));
+    service.pause("bot:a", BotPauseOrigin::Mac).await.unwrap();
+    let paused = service.try_resume_with_options("bot:a", Some("resume-1"), None).await.unwrap_err();
+    assert_eq!(paused.reason, Some(BotSessionErrorReason::PausedByPerson));
+    let paused = service.try_dismiss_request("bot:a", "dismiss-1").await.unwrap_err();
+    assert_eq!(paused.reason, Some(BotSessionErrorReason::PausedByPerson));
+    service.delete_bot("bot:a").await.unwrap();
+    let deleted = service.try_conversation("bot:a").await.map(|_| ()).unwrap_err();
+    assert_eq!(deleted.reason, Some(BotSessionErrorReason::BotDeleted));
+    service.shutdown().await.unwrap();
+}
+
 /// ts: idle-only Bot delivery cannot queue behind person work
 #[tokio::test]
 async fn idle_only_bot_delivery_cannot_queue_behind_person_work() {
@@ -1422,6 +1902,201 @@ async fn courier_expiry_leaves_a_busy_real_harness_and_queued_human_follow_ups_i
     assert_eq!(reply(&service, "bot:b", &queued.submission_id).await, completed("queued human answer"));
     tokio::task::spawn_blocking(move || courier.dispose()).await.unwrap();
     service.shutdown().await.unwrap();
+}
+
+type SharedCourier = Arc<OnceLock<Arc<BotMessageCourier>>>;
+
+fn free_message_bot_tool(
+    bot_id: &str,
+    courier: SharedCourier,
+    count: Arc<AtomicUsize>,
+    gate: Arc<Semaphore>,
+) -> DurableTool {
+    let bot_id = bot_id.to_owned();
+    DurableTool {
+        name: "message_bot".to_owned(),
+        description: "Message another Bot.".to_owned(),
+        parameters: json!({
+            "type": "object",
+            "properties": { "bot": { "type": "string" }, "message": { "type": "string" } },
+            "required": ["bot", "message"],
+        }),
+        replay: ToolReplay::Safe,
+        execution_mode: None,
+        prepare_arguments: None,
+        execute: Arc::new(move |args, api, signal| {
+            let courier = Arc::clone(courier.get().unwrap());
+            let deps = MessageBotToolDeps::new(
+                Arc::new(move |input| courier.post(input)),
+                Arc::new(|| Ok(Vec::<BotRosterEntry>::new())),
+            );
+            let memo_api = api.clone();
+            let runs = api.run_request_ids();
+            let call = MessageBotToolCall {
+                memo: Arc::new(move |key, candidate: &aiden_json::Value| {
+                    let candidate = serde_json::from_str(&aiden_json::to_string(candidate)).unwrap();
+                    let saved = memo_api.memo(key, candidate).map_err(|error| error.to_string())?;
+                    aiden_json::parse(&saved.to_string()).map_err(|error| error.to_string())
+                }),
+                run_request_ids: Arc::new(move || Ok(runs.clone())),
+                signal: None,
+                task_id: Some(api.task_id.to_string()),
+            };
+            let tool = MessageBotTool::new(&bot_id, deps, Some(call));
+            let (count, gate) = (Arc::clone(&count), Arc::clone(&gate));
+            Box::pin(async move {
+                let args = aiden_json::parse(&serde_json::to_string(&args).unwrap()).unwrap();
+                let result = tool.execute(&args).map_err(|error| error.to_string())?;
+                assert_eq!(result.details.get("status").and_then(aiden_json::Value::as_str), Some("sent"));
+                count.fetch_add(1, Ordering::SeqCst);
+                tokio::select! {
+                    permit = gate.acquire() => {
+                        permit.unwrap().forget();
+                    }
+                    () = signal.cancelled() => return Err("aborted".to_owned()),
+                }
+                Ok(ToolExecutionResult {
+                    output: vec![json!({ "type": "text", "text": "sent" })],
+                    ..ToolExecutionResult::default()
+                })
+            })
+        }),
+    }
+}
+
+/// ts: simultaneous cross-message tools remain host-free through pause, delete and shutdown
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn simultaneous_cross_message_tools_remain_host_free_through_pause_delete_and_shutdown() {
+    let profile = tempfile::tempdir().unwrap();
+    let file = profile.path().join("bots").join("bot-messages.json");
+    let ledger: Arc<dyn BotMessageLedger> =
+        Arc::new(FileBotMessageLedger::new(BotMessageLedgerOptions::new(move || file.clone(), now_ms)));
+    let count = Arc::new(AtomicUsize::new(0));
+    let gate = Arc::new(Semaphore::new(0));
+    let courier_slot: SharedCourier = Arc::new(OnceLock::new());
+    let listeners: Arc<Mutex<Vec<(usize, BotMessageStateListener)>>> = Arc::default();
+    let next_listener = Arc::new(AtomicUsize::new(0));
+    let step = || -> Reply {
+        Box::new(|request, _signal| {
+            let tool_result = request.messages.last().and_then(|message| message.get("role")).and_then(Value::as_str)
+                == Some("toolResult");
+            let message = if tool_result {
+                faux_text("Done")
+            } else {
+                let target =
+                    if request.system_prompt.as_deref().unwrap_or("").contains("bot:a") { "bot:b" } else { "bot:a" };
+                faux_tool_use(vec![faux_call(
+                    "call-message",
+                    "message_bot",
+                    json!({ "bot": target, "message": "Help" }),
+                )])
+            };
+            Box::pin(async move { Ok(message) })
+        })
+    };
+    let faux = Script::new((0..8).map(|_| step()).collect());
+    let build_registry = {
+        let (courier_slot, count, gate) = (Arc::clone(&courier_slot), Arc::clone(&count), Arc::clone(&gate));
+        Arc::new(move |bot_id: &str| {
+            let registry = DurableRegistry::new();
+            let prompt_bot = bot_id.to_owned();
+            registry.register_section(DurableSection {
+                key: "aiden-base".to_owned(),
+                resolve: Arc::new(move || {
+                    let prompt_bot = prompt_bot.clone();
+                    Box::pin(async move { Ok(Some(prompt_bot)) })
+                }),
+            });
+            registry.install(DurableExtension {
+                name: "test-tools".to_owned(),
+                tools: vec![free_message_bot_tool(
+                    bot_id,
+                    Arc::clone(&courier_slot),
+                    Arc::clone(&count),
+                    Arc::clone(&gate),
+                )],
+            });
+            registry
+        })
+    };
+    let listeners_for_hook = Arc::clone(&listeners);
+    let mut setup = Setup::new(&faux).known(["bot:a", "bot:b"]);
+    setup.build_registry = Some(build_registry);
+    setup.hooks = BotSessionServiceHooks {
+        on_state_change: Some(Arc::new(move |bot_id, _state| {
+            let callbacks: Vec<BotMessageStateListener> =
+                listeners_for_hook.lock().unwrap().iter().map(|(_, listener)| Arc::clone(listener)).collect();
+            for listener in callbacks {
+                listener(bot_id);
+            }
+        })),
+        ..BotSessionServiceHooks::default()
+    };
+    let forget_slot = Arc::clone(&courier_slot);
+    setup.delete_effects = vec![Arc::new(move |bot_id: String| {
+        let slot = Arc::clone(&forget_slot);
+        Box::pin(async move {
+            if let Some(courier) = slot.get() {
+                courier.forget_bot(&bot_id)?;
+            }
+            Ok(())
+        })
+    })];
+    let service = setup.open(profile.path());
+    let handle = tokio::runtime::Handle::current();
+    let now = Arc::new(now_ms);
+    let courier = Arc::new(BotMessageCourier::new(BotMessageCourierDeps::new(
+        Arc::clone(&ledger),
+        Arc::new(BotSessionServiceCourierAdapter::new(service.clone(), handle.clone())),
+        Arc::new(|| Ok(cross_message_roster())),
+        Arc::new(|| true),
+        Arc::new(BotApprovalRegistry::new()),
+        Arc::new({
+            let listeners = Arc::clone(&listeners);
+            move |listener: BotMessageStateListener| {
+                let id = next_listener.fetch_add(1, Ordering::SeqCst) + 1;
+                listeners.lock().unwrap().push((id, listener));
+                let listeners = Arc::clone(&listeners);
+                Box::new(move || {
+                    listeners.lock().unwrap().retain(|(key, _)| *key != id);
+                })
+            }
+        }),
+        Arc::new(move || now()),
+        tokio_bot_message_timer(handle),
+    )));
+    courier_slot.set(Arc::clone(&courier)).ok().unwrap();
+    courier.start().unwrap();
+    let first = service.send("bot:a", input("ask the peer", "person-bot:a")).await.unwrap();
+    let second = service.send("bot:b", input("ask the peer", "person-bot:b")).await.unwrap();
+    let outcome = async {
+        wait_for("both host-free tool acceptances", async || count.load(Ordering::SeqCst) == 2).await;
+        let pause = {
+            let service = service.clone();
+            tokio::spawn(async move { service.pause("bot:a", BotPauseOrigin::Mac).await })
+        };
+        let deletion = {
+            let service = service.clone();
+            tokio::spawn(async move { service.delete_bot("bot:b").await })
+        };
+        gate.add_permits(1);
+        pause.await.unwrap().unwrap();
+        deletion.await.unwrap().unwrap();
+        courier.dispose();
+        service.shutdown().await.unwrap();
+        assert_eq!(
+            ledger.open().unwrap().iter().filter(|row| row.from_bot_id == "bot:b" || row.to_bot_id == "bot:b").count(),
+            0
+        );
+        Ok::<(), String>(())
+    }
+    .await;
+    if outcome.is_err() {
+        gate.add_permits(1);
+        courier.dispose();
+    }
+    let _ = (first, second);
+    outcome.unwrap();
 }
 
 struct QuietFunnel;
@@ -1690,9 +2365,9 @@ async fn dismiss_calls_on_stopped_once_after_the_interrupted_turn_settles_before
     service.shutdown().await.unwrap();
 }
 
-/// rust-only: Dismiss after a restart makes no provider request and marks the turn interrupted once
+/// ts: Dismiss after a restart makes no provider request and keeps the partial as interrupted
 #[tokio::test]
-async fn dismiss_after_a_restart_makes_no_provider_request() {
+async fn dismiss_after_a_restart_makes_no_provider_request_and_keeps_the_partial_as_interrupted() {
     let profile = tempfile::tempdir().unwrap();
     let submission_id = kill_mid_stream(profile.path()).await;
     let faux = Script::new(vec![say("must not run")]);
@@ -1700,18 +2375,19 @@ async fn dismiss_after_a_restart_makes_no_provider_request() {
     service.initialize().await.unwrap();
     assert_eq!(service.dismiss_request("bot:killed", "desk-3").await.unwrap(), BotSessionState::Idle);
     assert_eq!(service.dismiss_request("bot:killed", "phone-3").await.unwrap(), BotSessionState::Idle);
-    settle().await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(faux.calls(), 0);
     assert_eq!(
         notices(&service, "bot:killed").await,
         vec![json!({ "notice": "interrupted", "submissionId": submission_id })]
     );
+    assert_eq!(entry_kinds(&service, "bot:killed").await, vec!["pi.user", ASSISTANT_ENTRY_KIND, BOT_NOTICE_ENTRY_KIND]);
     service.shutdown().await.unwrap();
 }
 
-/// rust-only: sending while interrupted marks the old turn interrupted and runs only the new one
+/// ts: sending while interrupted keeps the partial, marks it interrupted, and runs the new turn
 #[tokio::test]
-async fn sending_while_interrupted_runs_only_the_new_turn() {
+async fn sending_while_interrupted_keeps_the_partial_marks_it_interrupted_and_runs_the_new_turn() {
     let profile = tempfile::tempdir().unwrap();
     let killed = kill_mid_stream(profile.path()).await;
     let faux = Script::new(vec![say("fresh reply")]);
@@ -1720,8 +2396,285 @@ async fn sending_while_interrupted_runs_only_the_new_turn() {
     let sent = service.send("bot:killed", input("new question", "desk-2")).await.unwrap();
     assert_eq!(reply(&service, "bot:killed", &sent.submission_id).await, completed("fresh reply"));
     assert_eq!(faux.calls(), 1, "only the new turn reaches the provider");
+    let view = service.conversation("bot:killed").await.unwrap().context(None).unwrap();
+    let partial =
+        view.entries.iter().find(|entry| entry.kind == ASSISTANT_ENTRY_KIND).expect("the interrupted partial answer");
+    let model = serde_json::to_string(partial.model.first().unwrap()).unwrap();
+    assert!(model.contains("word word"), "the interrupted partial answer is kept: {model}");
     assert_eq!(notices(&service, "bot:killed").await, vec![json!({ "notice": "interrupted", "submissionId": killed })]);
     assert_eq!(service.state("bot:killed").await.unwrap(), BotSessionState::Idle);
+    service.shutdown().await.unwrap();
+}
+
+fn question_args() -> Value {
+    json!({
+        "questions": [{
+            "question": "Which colour should the banner use?",
+            "header": "Colour",
+            "options": [
+                { "label": "Blue", "description": "Calm and cool." },
+                { "label": "Green", "description": "Fresh." },
+            ],
+        }],
+    })
+}
+
+fn question_call_reply() -> Reply {
+    let message = faux_tool_use(vec![faux_call("call-question", "ask_user_question", question_args())]);
+    Box::new(move |_, _| {
+        let message = message.clone();
+        Box::pin(async move { Ok(message) })
+    })
+}
+
+fn question_tool(bot_id: &str, questions: &BotQuestions) -> DurableTool {
+    let candidate = bot_question_candidate(bot_id, questions);
+    let replay = effective_tool_replay(&candidate);
+    adapt_bot_tool_candidate(&candidate, replay)
+}
+
+fn recording_offered(offered: &Arc<Mutex<Vec<Vec<String>>>>, inner: Reply) -> Reply {
+    let offered = Arc::clone(offered);
+    let inner = Mutex::new(Some(inner));
+    Box::new(move |request, signal| {
+        offered.lock().unwrap().push(request.tool_names.clone());
+        let inner = inner.lock().unwrap().take().expect("one model call");
+        inner(request, signal)
+    })
+}
+
+fn question_tool_results(entries: &[aiden_bot_runtime::durable_harness::EntryRecord]) -> Vec<Value> {
+    entries
+        .iter()
+        .filter(|entry| entry.kind == TOOL_RESULT_ENTRY_KIND)
+        .filter_map(|entry| entry.model.first().cloned())
+        .filter(|message| message.get("toolName").and_then(Value::as_str) == Some("ask_user_question"))
+        .collect()
+}
+
+fn registry_from_tools(tools: Vec<DurableTool>) -> BuildRegistry {
+    Arc::new(move |_| {
+        let registry = DurableRegistry::new();
+        registry.install(DurableExtension { name: "test-tools".to_owned(), tools: tools.clone() });
+        registry
+    })
+}
+
+/// ts: each queued input runs with the tool policy of its own ingress
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn each_queued_input_runs_with_the_tool_policy_of_its_own_ingress() {
+    let profile = tempfile::tempdir().unwrap();
+    let questions = create_bot_questions();
+    let asked = Arc::new(AtomicUsize::new(0));
+    {
+        let questions_for_change = questions.clone();
+        let asked_for_change = Arc::clone(&asked);
+        let _unsubscribe = questions.on_change(move |bot_id| {
+            let pending = questions_for_change.pending(Some(bot_id)).len();
+            asked_for_change.fetch_max(pending, Ordering::SeqCst);
+        });
+    }
+    let gate = Arc::new(Semaphore::new(0));
+    let slow = CountingTool::new("run_command", ToolReplay::Unsafe, ToolRun::Held(Arc::clone(&gate)));
+    let offered: Arc<Mutex<Vec<Vec<String>>>> = Arc::default();
+    let faux = Script::new(vec![
+        recording_offered(&offered, call_tool("run_command", "x")),
+        recording_offered(&offered, say("first done")),
+        recording_offered(&offered, question_call_reply()),
+        recording_offered(&offered, say("routine done")),
+        recording_offered(&offered, say("second done")),
+    ]);
+    let service =
+        Setup::new(&faux).tools(vec![slow.tool.clone(), question_tool("bot:a", &questions)]).open(profile.path());
+    let first = service.send("bot:a", input("run it", "desk-1")).await.unwrap();
+    wait_for("the first turn's tool", async || slow.executions().len() == 1).await;
+    let routine = service
+        .send(
+            "bot:a",
+            BotSendInput {
+                if_not_interrupted: true,
+                routine_label: Some("Daily digest".to_owned()),
+                ..input("daily digest", "routine:task-1:2026-10-07T09:00:00.000Z")
+            },
+        )
+        .await
+        .unwrap();
+    let second = service.send("bot:a", input("and then?", "desk-2")).await.unwrap();
+    gate.add_permits(1);
+    assert!(matches!(reply(&service, "bot:a", &first.submission_id).await, BotReplyOutcome::Completed { .. }));
+    wait_for("the queued turns to finish", async || {
+        asked.load(Ordering::SeqCst) > 0 || service.state("bot:a").await.unwrap() == BotSessionState::Idle
+    })
+    .await;
+    assert_eq!(asked.load(Ordering::SeqCst), 0, "the routine never shows a question card");
+    assert_eq!(reply(&service, "bot:a", &routine.submission_id).await, completed("routine done"));
+    assert_eq!(reply(&service, "bot:a", &second.submission_id).await, completed("second done"));
+
+    let offered = offered.lock().unwrap().clone();
+    assert!(offered[0].contains(&"ask_user_question".to_owned()), "the desktop turn offers questions");
+    assert_eq!(offered[2], offered[0], "the routine's request declares the same tools");
+    assert_eq!(offered[4], offered[0], "the desktop follow-up declares the same tools");
+
+    let entries = service.conversation("bot:a").await.unwrap().context(None).unwrap().entries;
+    let results = question_tool_results(&entries);
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0].get("isError"), Some(&json!(true)), "the routine's question call is refused");
+    assert!(
+        serde_json::to_string(&results[0]).unwrap().contains("not available on this turn"),
+        "the refusal names why the tool cannot run"
+    );
+    service.shutdown().await.unwrap();
+}
+
+/// ts: a routine queued before a quit keeps its own tool policy after Resume
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_routine_queued_before_a_quit_keeps_its_own_tool_policy_after_resume() {
+    let profile = tempfile::tempdir().unwrap();
+    let before_questions = create_bot_questions();
+    let before_run = CountingTool::new("run_command", ToolReplay::Unsafe, ToolRun::UntilAborted);
+    let mut before_setup = Setup::new(&Script::new(vec![call_tool("run_command", "x")]));
+    before_setup.build_registry =
+        Some(registry_from_tools(vec![before_run.tool.clone(), question_tool("bot:a", &before_questions)]));
+    let before = before_setup.open(profile.path());
+    before.send("bot:a", input("run it", "desk-1")).await.unwrap();
+    wait_for("the first turn", async || {
+        matches!(before.state("bot:a").await.unwrap(), BotSessionState::Running { .. })
+    })
+    .await;
+    let routine = before
+        .send(
+            "bot:a",
+            BotSendInput {
+                if_not_interrupted: true,
+                ..input("daily digest", "routine:task-1:2026-10-07T09:00:00.000Z")
+            },
+        )
+        .await
+        .unwrap();
+    before.shutdown().await.unwrap();
+
+    let questions = create_bot_questions();
+    let asked = Arc::new(AtomicUsize::new(0));
+    {
+        let questions_for_change = questions.clone();
+        let asked_for_change = Arc::clone(&asked);
+        let _unsubscribe = questions.on_change(move |bot_id| {
+            let pending = questions_for_change.pending(Some(bot_id)).len();
+            asked_for_change.fetch_max(pending, Ordering::SeqCst);
+        });
+    }
+    let offered: Arc<Mutex<Vec<Vec<String>>>> = Arc::default();
+    let text_reply = |text: &'static str| -> Reply {
+        Box::new(move |_, _| {
+            let message = faux_text(text);
+            Box::pin(async move { Ok(message) })
+        })
+    };
+    let faux = Script::new(vec![
+        recording_offered(&offered, text_reply("first done")),
+        recording_offered(&offered, question_call_reply()),
+        recording_offered(&offered, text_reply("routine done")),
+    ]);
+    let run_command = CountingTool::new("run_command", ToolReplay::Unsafe, ToolRun::Done);
+    let mut setup = Setup::new(&faux);
+    setup.build_registry =
+        Some(registry_from_tools(vec![run_command.tool.clone(), question_tool("bot:a", &questions)]));
+    let service = setup.open(profile.path());
+    service.initialize().await.unwrap();
+    assert!(matches!(service.state("bot:a").await.unwrap(), BotSessionState::Interrupted { .. }));
+    service.resume_with_options("bot:a", Some("resume-1"), None).await.unwrap();
+    assert_eq!(reply(&service, "bot:a", &routine.submission_id).await, completed("routine done"));
+
+    let offered = offered.lock().unwrap().clone();
+    assert!(offered[0].contains(&"ask_user_question".to_owned()), "the resumed desktop turn offers questions");
+    assert_eq!(offered[1], offered[0], "the queued routine declares the same tools");
+    assert_eq!(asked.load(Ordering::SeqCst), 0, "the resumed routine never shows a question card");
+    let entries = service.conversation("bot:a").await.unwrap().context(None).unwrap().entries;
+    let results = question_tool_results(&entries);
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0].get("isError"), Some(&json!(true)), "the routine keeps its policy after Resume");
+    service.shutdown().await.unwrap();
+}
+
+/// ts: ordinary sends keep the attended preparation for their tools
+#[tokio::test]
+async fn ordinary_sends_keep_the_attended_preparation_for_their_tools() {
+    let profile = tempfile::tempdir().unwrap();
+    let tool = CountingTool::new("person_tool", ToolReplay::Unsafe, ToolRun::Done);
+    let registry = DurableRegistry::new();
+    let prepare_registry = registry.clone();
+    let prepare_tool = tool.tool.clone();
+    let faux = Script::new(vec![call_tool("person_tool", "person action"), say("person complete")]);
+    let mut setup = Setup::new(&faux);
+    let shared = registry.clone();
+    setup.build_registry = Some(Arc::new(move |_| shared.clone()));
+    setup.hooks.prepare_tools = Some(Arc::new(move |_bot_id: String, turn: Option<String>| {
+        let registry = prepare_registry.clone();
+        let tool = prepare_tool.clone();
+        Box::pin(async move {
+            let tools = if turn.is_none() { vec![tool] } else { Vec::new() };
+            registry.replace_extension(DurableExtension { name: "test-tools".to_owned(), tools });
+            Ok(())
+        })
+    }));
+    let service = setup.open(profile.path());
+    let person = service.send("bot:a", input("An ordinary action", "person")).await.unwrap();
+    assert_eq!(reply(&service, "bot:a", &person.submission_id).await, completed("person complete"));
+    assert_eq!(tool.executions(), vec!["person action".to_owned()]);
+    service.shutdown().await.unwrap();
+}
+
+/// ts: queued Bot replies preserve the active person's tool inventory
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn queued_bot_replies_preserve_the_active_persons_tool_inventory() {
+    let profile = tempfile::tempdir().unwrap();
+    let entered = Arc::new(Semaphore::new(0));
+    let held = Arc::new(Semaphore::new(0));
+    let entered_reply = Arc::clone(&entered);
+    let held_reply = Arc::clone(&held);
+    let call_first = faux_tool_use(vec![faux_call("call-person_tool", "person_tool", json!({ "text": "first" }))]);
+    let first: Reply = Box::new(move |_, _| {
+        let entered = Arc::clone(&entered_reply);
+        let held = Arc::clone(&held_reply);
+        let message = call_first.clone();
+        Box::pin(async move {
+            entered.add_permits(1);
+            held.acquire().await.unwrap().forget();
+            Ok(message)
+        })
+    });
+    let tool = CountingTool::new("person_tool", ToolReplay::Unsafe, ToolRun::Done);
+    let registry = DurableRegistry::new();
+    let prepare_registry = registry.clone();
+    let prepare_tool = tool.tool.clone();
+    let faux =
+        Script::new(vec![first, call_tool("person_tool", "second"), say("person complete"), say("reply complete")]);
+    let mut setup = Setup::new(&faux);
+    let shared = registry.clone();
+    setup.build_registry = Some(Arc::new(move |_| shared.clone()));
+    setup.hooks.prepare_tools = Some(Arc::new(move |_bot_id: String, turn: Option<String>| {
+        let registry = prepare_registry.clone();
+        let tool = prepare_tool.clone();
+        Box::pin(async move {
+            let tools =
+                if turn.as_deref().is_some_and(|id| id.starts_with("botreply:")) { Vec::new() } else { vec![tool] };
+            registry.replace_extension(DurableExtension { name: "test-tools".to_owned(), tools });
+            Ok(())
+        })
+    }));
+    let service = setup.open(profile.path());
+    let person = service.send("bot:a", input("Two actions", "person")).await.unwrap();
+    entered.acquire().await.unwrap().forget();
+    let delivery_id = DELIVERY;
+    let reply_input = BotSendInput {
+        bot_message: Some(bot_message("reply", "J", "Jester", "Pong")),
+        ..input("A later reply", &format!("botreply:{delivery_id}"))
+    };
+    let response = service.send("bot:a", reply_input).await.unwrap();
+    held.add_permits(1);
+    assert_eq!(reply(&service, "bot:a", &person.submission_id).await, completed("person complete"));
+    assert_eq!(tool.executions(), vec!["first".to_owned(), "second".to_owned()]);
+    assert_eq!(reply(&service, "bot:a", &response.submission_id).await, completed("reply complete"));
     service.shutdown().await.unwrap();
 }
 
@@ -1858,6 +2811,163 @@ async fn real_stop_ends_a_live_plan_and_revokes_only_its_grant_before_subsequent
     assert_eq!(store.status("bot:a"), Some(BotPlanStatus::Stopped));
     assert_eq!(store.root("bot:a", "desk-plan-run"), None);
     assert_eq!(store.root("bot:a", "other-task"), Some(PathBuf::from("/Other")));
+    service.shutdown().await.unwrap();
+}
+
+fn plan_state_of_session(state: &BotSessionState) -> PlanSessionState {
+    let kind = match state {
+        BotSessionState::Idle => BotSessionKind::Idle,
+        BotSessionState::NeedsModel => BotSessionKind::NeedsModel,
+        BotSessionState::ModelError { .. } => BotSessionKind::ModelError,
+        BotSessionState::Running { .. } => BotSessionKind::Running,
+        BotSessionState::Interrupted { .. } => BotSessionKind::Interrupted,
+        BotSessionState::Paused { .. } => BotSessionKind::Paused,
+    };
+    PlanSessionState::new(kind)
+}
+
+fn plan_state_of_live(state: &BotLiveSessionState) -> PlanSessionState {
+    let kind = match state {
+        BotLiveSessionState::Idle => BotSessionKind::Idle,
+        BotLiveSessionState::NeedsModel => BotSessionKind::NeedsModel,
+        BotLiveSessionState::ModelError { .. } => BotSessionKind::ModelError,
+        BotLiveSessionState::Running { .. } => BotSessionKind::Running,
+        BotLiveSessionState::Interrupted { .. } => BotSessionKind::Interrupted,
+        BotLiveSessionState::Paused { .. } => BotSessionKind::Paused,
+        BotLiveSessionState::Unavailable { .. } => BotSessionKind::Idle,
+    };
+    PlanSessionState::new(kind)
+}
+
+/// ts: natural completion ends a real plan after a running observation and revokes its grant
+#[tokio::test]
+async fn natural_completion_ends_a_real_plan_after_a_running_observation_and_revokes_its_grant() {
+    let profile = tempfile::tempdir().unwrap();
+    let store = PlanStore::new(profile.path());
+    let lifecycle = store.lifecycle();
+    let gate = Arc::new(Semaphore::new(0));
+    let hold = CountingTool::new("hold", ToolReplay::Unsafe, ToolRun::Held(Arc::clone(&gate)));
+    let models = Script::new(vec![call_tool("hold", "wait"), say("Done")]);
+    let projection_slot: Arc<Mutex<Option<SessionBotLiveProjection>>> = Arc::default();
+    let service = {
+        let (stopped, changed, slot) = (Arc::clone(&lifecycle), Arc::clone(&lifecycle), Arc::clone(&projection_slot));
+        Setup::new(&models)
+            .tools(vec![hold.tool.clone()])
+            .hooks(move |hooks| {
+                hooks.on_stopped = Some(Arc::new(move |bot_id| stopped.stopped(bot_id)));
+                hooks.on_state_change = Some(Arc::new(move |bot_id, state| {
+                    changed.state_changed(bot_id, plan_state_of_session(state));
+                    if let Some(projection) = slot.lock().unwrap().as_ref() {
+                        projection.notify_state(bot_id, BotLiveSessionState::from(state.clone()));
+                    }
+                }));
+            })
+            .open(profile.path())
+    };
+    let service = Arc::new(service);
+    let plans = Arc::clone(&store.plans);
+    let plan_dep = Arc::new(move |bot_id: String| {
+        let plans = Arc::clone(&plans);
+        Box::pin(async move { plans.current(&bot_id, None).wait().ok().flatten() })
+            as LiveBoxFuture<Option<BotPlanView>>
+    });
+    let settled_lifecycle = Arc::clone(&lifecycle);
+    let svc_conv = Arc::clone(&service);
+    let svc_state = Arc::clone(&service);
+    let svc_quiet = Arc::clone(&service);
+    let deps = SessionLiveProjectionDeps {
+        conversation: Arc::new(move |bot_id| {
+            let svc = Arc::clone(&svc_conv);
+            Box::pin(async move {
+                let conv = svc.conversation(&bot_id).await?;
+                Ok(Arc::new(conv) as Arc<dyn LiveConversationPort>)
+            })
+        }),
+        state: Arc::new(move |bot_id| {
+            let svc = Arc::clone(&svc_state);
+            Box::pin(async move { svc.state(&bot_id).await.map(BotLiveSessionState::from) })
+        }),
+        question: None,
+        handoff: None,
+        access_request: None,
+        plan: Some(plan_dep),
+        quiet_inputs: Arc::new(move |bot_id, ids| {
+            let svc = Arc::clone(&svc_quiet);
+            Box::pin(async move { svc.quiet_submissions(&bot_id, &ids).await.map_err(|error| error.message) })
+        }),
+        approval_pending: None,
+        issue_pending: None,
+        now: None,
+        run_starts: None,
+        connect_card_status: None,
+        schedule: None,
+        max_pending: None,
+        classify_retry_ms: None,
+        new_epoch: None,
+        on_run_settled: Some(Arc::new(move |bot_id, state| {
+            settled_lifecycle.settled(&bot_id, plan_state_of_live(&state));
+        })),
+        on_error: None,
+    };
+    let projection = create_session_live_projection(deps);
+    *projection_slot.lock().unwrap() = Some(projection.clone());
+    let sent = service.send("bot:a", input("Work", "desk-plan-complete")).await.unwrap();
+    wait_for("the running tool", async || hold.executions().len() == 1).await;
+    store.approve("bot:a", "desk-plan-complete");
+    let events: Arc<Mutex<Vec<SessionBotLiveEvent>>> = Arc::default();
+    let sink = {
+        let events = Arc::clone(&events);
+        Arc::new(move |event: SessionBotLiveEvent| {
+            events.lock().unwrap().push(event);
+            Ok(())
+        })
+    };
+    let subscription = projection.subscribe("bot:a", sink).await.unwrap();
+    let plan = subscription.snapshot.plan.as_ref().expect("the live plan");
+    assert_eq!(plan.status, BotPlanStatus::Active);
+    let plan_json = serde_json::to_value(plan).unwrap();
+    for private_key in [
+        "authorization",
+        "requestIds",
+        "proposal",
+        "toolCallId",
+        "policyRevision",
+        "bindingRevision",
+        "proposalFingerprint",
+    ] {
+        assert!(!plan_json.as_object().unwrap().contains_key(private_key), "{private_key} stays main-only");
+    }
+    projection.refresh_plan("bot:a").await;
+    store.plans.mark_step("bot:a", &[Some("desk-plan-complete".to_owned())], 1, BotPlanStepMark::Done).wait().unwrap();
+    projection.refresh_plan("bot:a").await;
+    wait_for("a real public plan event", async || {
+        events.lock().unwrap().iter().any(|event| matches!(event.body, SessionBotLiveEventBody::Plan { .. }))
+    })
+    .await;
+    let plan_event = {
+        let events = events.lock().unwrap();
+        events
+            .iter()
+            .find_map(|event| match &event.body {
+                SessionBotLiveEventBody::Plan { plan } => plan.clone(),
+                _ => None,
+            })
+            .expect("the plan event")
+    };
+    assert!(
+        !serde_json::to_string(&plan_event).unwrap().contains("desk-plan-complete"),
+        "raw request identity never enters the plan event"
+    );
+    gate.add_permits(1);
+    assert_eq!(reply(&service, "bot:a", &sent.submission_id).await, completed("Done"));
+    wait_for("the projection to observe natural completion and end the plan", async || {
+        store.status("bot:a") == Some(BotPlanStatus::Finished)
+    })
+    .await;
+    assert_eq!(store.status("bot:a"), Some(BotPlanStatus::Finished));
+    assert_eq!(store.root("bot:a", "desk-plan-complete"), None);
+    assert_eq!(store.root("bot:a", "other-task"), Some(PathBuf::from("/Other")));
+    projection.close(None).await;
     service.shutdown().await.unwrap();
 }
 

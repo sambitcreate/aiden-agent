@@ -10,6 +10,11 @@
 use serde_json::{Value, json};
 
 use crate::core_helpers::{BrowserActionCheck, browser_bounded_number};
+use crate::credential_boundary::{
+    BROWSER_BOUNDARY_ACTION_REFUSED, BROWSER_COVERED_OR_MOVED_TARGET, BROWSER_COVERED_TARGET,
+    BROWSER_SENSITIVE_FIELD_SOURCE, BROWSER_SENSITIVE_TYPING_REFUSED, boundary_refusal_of,
+    browser_boundary_locator_expression, browser_key_inserts_text, browser_typing_guard_source,
+};
 use crate::engine::BrowserEngine;
 use crate::playwright_source::PLAYWRIGHT_INJECTED_SOURCE;
 
@@ -60,6 +65,17 @@ fn text_field<'a>(command: &'a Value, key: &str, label: &str, max: usize) -> Res
 
 /// `target(tab, command)`: the page expression for the command's element.
 pub fn target_expression(command: &Value) -> Result<String, String> {
+    target_expression_with_boundary(command, false)
+}
+
+/// The page expression for a Bot's locator: Playwright resolves it in Aiden's isolated world
+/// through `browserBoundaryLocatorExpression`, so a locator cannot read a secret field's value
+/// or state.
+pub fn boundary_target_expression(command: &Value) -> Result<String, String> {
+    target_expression_with_boundary(command, true)
+}
+
+fn target_expression_with_boundary(command: &Value, boundary: bool) -> Result<String, String> {
     let given =
         ["ref", "selector", "locator"].iter().filter(|k| command.get(**k).is_some_and(|v| !v.is_null())).count();
     if given > 1 {
@@ -74,6 +90,7 @@ pub fn target_expression(command: &Value) -> Result<String, String> {
         None => text_field(command, "selector", "selector", 4_000)?,
     };
     Ok(match locator {
+        Some(locator) if boundary => browser_boundary_locator_expression(locator),
         Some(locator) => format!(
             "globalThis.__aidenPlaywright.querySelector(globalThis.__aidenPlaywright.parseSelector({}),document,true)",
             serde_json::to_string(locator).unwrap_or_default()
@@ -107,15 +124,34 @@ pub fn element_point(
     check: &BrowserActionCheck,
     pin_click_target: bool,
 ) -> Result<(f64, f64), String> {
-    let target = target_expression(command)?;
+    element_point_with_boundary(engine, tab_id, command, check, pin_click_target, false)
+}
+
+/// [`element_point`] with a Bot's locator boundary: the locator runs through
+/// `boundary_target_expression`, a covered target uses the Bot's refusal sentence, and boundary
+/// refusals reach the caller as their clean sentence.
+pub fn element_point_with_boundary(
+    engine: &dyn BrowserEngine,
+    tab_id: &str,
+    command: &Value,
+    check: &BrowserActionCheck,
+    pin_click_target: bool,
+    boundary: bool,
+) -> Result<(f64, f64), String> {
+    let target = target_expression_with_boundary(command, boundary)?;
     let timeout = browser_bounded_number(
         Some(command.get("timeoutMs").and_then(Value::as_f64).unwrap_or(15_000.0)),
         1.0,
         60_000.0,
         "Action timeout",
     )?;
+    let covered = if boundary {
+        format!("throw new Error({})", serde_json::to_string(BROWSER_COVERED_TARGET).unwrap_or_default())
+    } else {
+        "throw new Error('Another element covers the target: '+(hit.hitTargetDescription||''))".to_owned()
+    };
     let expression = format!(
-        "(() => {{ const e={target}; if(!e||!e.isConnected) throw new Error('Element no longer exists; take a new snapshot.'); const injected=globalThis.__aidenPlaywright; if(!injected.elementState(e,'visible').matches||!injected.elementState(e,'enabled').matches) throw new Error('Element is hidden or disabled.'); e.scrollIntoView({{block:'center',inline:'center'}}); const r=e.getBoundingClientRect(); const x=r.x+r.width/2,y=r.y+r.height/2; const hit=injected.expectHitTarget({{x,y}},e); if(hit!=='done') throw new Error('Another element covers the target: '+(hit.hitTargetDescription||'')); {} return {{x,y}}; }})()",
+        "(() => {{ const e={target}; if(!e||!e.isConnected) throw new Error('Element no longer exists; take a new snapshot.'); const injected=globalThis.__aidenPlaywright; if(!injected.elementState(e,'visible').matches||!injected.elementState(e,'enabled').matches) throw new Error('Element is hidden or disabled.'); e.scrollIntoView({{block:'center',inline:'center'}}); const r=e.getBoundingClientRect(); const x=r.x+r.width/2,y=r.y+r.height/2; const hit=injected.expectHitTarget({{x,y}},e); if(hit!=='done') {{ {covered} }} {} return {{x,y}}; }})()",
         if pin_click_target { "globalThis.__aidenClickTarget=e;" } else { "" }
     );
     let end = monotonic() + std::time::Duration::from_millis(timeout as u64);
@@ -133,6 +169,10 @@ pub fn element_point(
             }
             Err(error) => {
                 check()?;
+                let refused = boundary_refusal_of(&error);
+                if refused != error {
+                    return Err(refused);
+                }
                 let lower = error.to_lowercase();
                 if ["strict mode violation", "parsing selector", "unknown engine", "invalid selector"]
                     .iter()
@@ -233,12 +273,24 @@ pub fn click(
     check: &BrowserActionCheck,
     agent: bool,
 ) -> Result<(), String> {
+    click_with_boundary(engine, tab_id, command, check, agent, false)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn click_with_boundary(
+    engine: &std::sync::Arc<dyn BrowserEngine>,
+    tab_id: &str,
+    command: &Value,
+    check: &BrowserActionCheck,
+    agent: bool,
+    boundary: bool,
+) -> Result<(), String> {
     let targeted = has_target(command);
     if targeted && (command.get("x").is_some() || command.get("y").is_some()) {
         return Err("Provide one click target.".to_owned());
     }
     let (x, y) = if targeted {
-        element_point(engine.as_ref(), tab_id, command, check, true)?
+        element_point_with_boundary(engine.as_ref(), tab_id, command, check, true, boundary)?
     } else {
         (
             browser_bounded_number(command.get("x").and_then(Value::as_f64), 0.0, 8192.0, "Click X")?,
@@ -267,13 +319,25 @@ pub fn click(
         if targeted {
             // Hover can move the target or open an overlay. Recheck the pinned element after the
             // move, then guard the actual trusted input events.
-            isolated_evaluate(
+            let covered = if boundary {
+                format!(
+                    "throw new Error({})",
+                    serde_json::to_string(BROWSER_COVERED_OR_MOVED_TARGET).unwrap_or_default()
+                )
+            } else {
+                "throw new Error('Another element covers the target or it moved: '+guard)".to_owned()
+            };
+            let moved = isolated_evaluate(
                 engine.as_ref(),
                 tab_id,
                 &format!(
-                    "(() => {{ const node=globalThis.__aidenClickTarget; globalThis.__aidenClickGuard?.stop(); const guard=globalThis.__aidenPlaywright.setupHitTargetInterceptor(node,'mouse',{point},false); if(typeof guard==='string')throw new Error('Another element covers the target or it moved: '+guard); globalThis.__aidenClickGuard=guard; }})()"
+                    "(() => {{ const node=globalThis.__aidenClickTarget; globalThis.__aidenClickGuard?.stop(); const guard=globalThis.__aidenPlaywright.setupHitTargetInterceptor(node,'mouse',{point},false); if(typeof guard==='string'){{ {covered} }} globalThis.__aidenClickGuard=guard; }})()"
                 ),
-            )?;
+            );
+            if let Err(error) = moved {
+                let refused = boundary_refusal_of(&error);
+                return Err(if refused != error { refused } else { error });
+            }
             check()?;
         }
         let (down_tab, down_button) = (tab_id.to_owned(), button.clone());
@@ -316,6 +380,34 @@ pub fn press(
     command: &Value,
     check: &BrowserActionCheck,
 ) -> Result<(), String> {
+    press_with_boundary(engine, tab_id, command, check, false)
+}
+
+fn press_with_boundary(
+    engine: &std::sync::Arc<dyn BrowserEngine>,
+    tab_id: &str,
+    command: &Value,
+    check: &BrowserActionCheck,
+    boundary: bool,
+) -> Result<(), String> {
+    if boundary {
+        let key_input = command.get("key").and_then(Value::as_str).unwrap_or_default();
+        let listed: Vec<String> = command
+            .get("modifiers")
+            .and_then(Value::as_array)
+            .map(|names| names.iter().map(|n| n.as_str().unwrap_or_default().to_owned()).collect())
+            .unwrap_or_default();
+        let names: Vec<&str> = listed.iter().map(String::as_str).collect();
+        if browser_key_inserts_text(key_input, &names) {
+            let guard = format!(
+                "(()=>{{{BROWSER_SENSITIVE_FIELD_SOURCE}{}return true;}})()",
+                browser_typing_guard_source("null")
+            );
+            if let Err(error) = isolated_evaluate(engine.as_ref(), tab_id, &guard) {
+                return Err(boundary_refusal_of(&error));
+            }
+        }
+    }
     let input = match command.get("key") {
         Some(Value::String(s)) if !s.is_empty() && s.chars().count() <= 100 => s.clone(),
         _ => return Err("Invalid keyboard key.".to_owned()),
@@ -387,12 +479,34 @@ pub fn run_page_action(
     check: &BrowserActionCheck,
     agent: bool,
 ) -> Result<Value, String> {
+    run_page_action_with_boundary(engine, tab_id, action, params, check, agent, false)
+}
+
+/// [`run_page_action`] with the Bot credential boundary active: locators run through
+/// `boundary_target_expression`, typing and text-inserting key presses are refused in password,
+/// one-time code and card fields, and covered-target refusals keep the Bot's sentence.
+pub fn run_page_action_with_boundary(
+    engine: &std::sync::Arc<dyn BrowserEngine>,
+    tab_id: &str,
+    action: &str,
+    params: Value,
+    check: &BrowserActionCheck,
+    agent: bool,
+    boundary: bool,
+) -> Result<Value, String> {
+    if boundary && matches!(action, "evaluate" | "grab" | "annotate" | "record_start" | "record_stop") {
+        return Err(BROWSER_BOUNDARY_ACTION_REFUSED.to_owned());
+    }
     let result = match action {
-        "click" => click(engine, tab_id, &params, check, agent).map(|()| Value::Null),
-        "type" => type_text(engine.as_ref(), tab_id, &params, check, agent).map(|()| Value::Null),
-        "press" => press(engine, tab_id, &params, check).map(|()| Value::Null),
-        "wait" => wait(engine.as_ref(), tab_id, &params, check).map(|()| Value::Null),
-        "scroll" => scroll(engine.as_ref(), tab_id, &params, check, agent).map(|()| Value::Null),
+        "click" => click_with_boundary(engine, tab_id, &params, check, agent, boundary).map(|()| Value::Null),
+        "type" => {
+            type_text_with_boundary(engine.as_ref(), tab_id, &params, check, agent, boundary).map(|()| Value::Null)
+        }
+        "press" => press_with_boundary(engine, tab_id, &params, check, boundary).map(|()| Value::Null),
+        "wait" => wait_with_boundary(engine.as_ref(), tab_id, &params, check, boundary).map(|()| Value::Null),
+        "scroll" => {
+            scroll_with_boundary(engine.as_ref(), tab_id, &params, check, agent, boundary).map(|()| Value::Null)
+        }
         other => engine.interact(tab_id, other, params).map_err(engine_err),
     };
     if agent {
@@ -410,31 +524,51 @@ pub fn type_text(
     check: &BrowserActionCheck,
     agent: bool,
 ) -> Result<(), String> {
+    type_text_with_boundary(engine, tab_id, command, check, agent, false)
+}
+
+fn type_text_with_boundary(
+    engine: &dyn BrowserEngine,
+    tab_id: &str,
+    command: &Value,
+    check: &BrowserActionCheck,
+    agent: bool,
+    boundary: bool,
+) -> Result<(), String> {
     let text = match command.get("text") {
         Some(Value::String(s)) => s.clone(),
         _ => return Err("Invalid browser input.".to_owned()),
     };
     if has_target(command) {
-        let point = element_point(engine, tab_id, command, check, false)?;
+        let point = element_point_with_boundary(engine, tab_id, command, check, false, boundary)?;
         if agent {
             show_agent_cursor(engine, tab_id, point, check)?;
         }
     }
     check()?;
-    let target = target_expression(command)?;
+    let target = target_expression_with_boundary(command, boundary)?;
     let clear = command.get("clear").and_then(Value::as_bool) == Some(true);
-    isolated_evaluate(
-        engine,
-        tab_id,
-        &format!(
-            "(()=>{{const e={target};if(!e)throw new Error('Input not found');if(!globalThis.__aidenPlaywright.elementState(e,'editable').matches)throw new Error('Target is not editable or is read-only');e.focus();{}}})()",
-            if clear {
-                "if('select' in e)e.select();else {const range=document.createRange();range.selectNodeContents(e);const selection=getSelection();selection.removeAllRanges();selection.addRange(range);}"
-            } else {
-                ""
-            }
-        ),
-    )?;
+    let guard = if boundary {
+        format!(
+            "{}if(__aidenSensitive(e))throw new Error({});",
+            BROWSER_SENSITIVE_FIELD_SOURCE,
+            serde_json::to_string(BROWSER_SENSITIVE_TYPING_REFUSED).unwrap_or_default()
+        )
+    } else {
+        String::new()
+    };
+    let focused_guard = if boundary { browser_typing_guard_source("e") } else { String::new() };
+    let expression = format!(
+        "(()=>{{const e={target};if(!e)throw new Error('Input not found');{guard}if(!globalThis.__aidenPlaywright.elementState(e,'editable').matches)throw new Error('Target is not editable or is read-only');e.focus();{focused_guard}{}}})()",
+        if clear {
+            "if('select' in e)e.select();else {const range=document.createRange();range.selectNodeContents(e);const selection=getSelection();selection.removeAllRanges();selection.addRange(range);}"
+        } else {
+            ""
+        }
+    );
+    if let Err(error) = isolated_evaluate(engine, tab_id, &expression) {
+        return Err(if boundary { boundary_refusal_of(&error) } else { error });
+    }
     check()?;
     if clear && text.is_empty() {
         engine.interact(tab_id, "press", json!({ "key": "Backspace" })).map_err(engine_err)?;
@@ -451,6 +585,16 @@ pub fn type_text(
 
 /// `wait(tab, input)`: poll every 100 ms until every given condition holds.
 pub fn wait(engine: &dyn BrowserEngine, tab_id: &str, input: &Value, check: &BrowserActionCheck) -> Result<(), String> {
+    wait_with_boundary(engine, tab_id, input, check, false)
+}
+
+fn wait_with_boundary(
+    engine: &dyn BrowserEngine,
+    tab_id: &str,
+    input: &Value,
+    check: &BrowserActionCheck,
+    boundary: bool,
+) -> Result<(), String> {
     let timeout = browser_bounded_number(
         Some(input.get("timeoutMs").and_then(Value::as_f64).unwrap_or(15_000.0)),
         1.0,
@@ -466,7 +610,11 @@ pub fn wait(engine: &dyn BrowserEngine, tab_id: &str, input: &Value, check: &Bro
     {
         return Err("Provide at least one browser wait condition.".to_owned());
     }
-    let target = if present("selector") || present("locator") { Some(target_expression(input)?) } else { None };
+    let target = if present("selector") || present("locator") {
+        Some(target_expression_with_boundary(input, boundary)?)
+    } else {
+        None
+    };
     let text = text_field(input, "text", "wait text", 4_000)?;
     let url = text_field(input, "urlIncludes", "wait URL", 4_000)?;
     let expression = format!(
@@ -490,6 +638,12 @@ pub fn wait(engine: &dyn BrowserEngine, tab_id: &str, input: &Value, check: &Bro
             Ok(_) => {}
             Err(error) => {
                 check()?;
+                if boundary {
+                    let refused = boundary_refusal_of(&error);
+                    if refused != error {
+                        return Err(refused);
+                    }
+                }
                 if error.to_lowercase().contains("selector") {
                     return Err(error);
                 }
@@ -508,8 +662,19 @@ pub fn scroll(
     check: &BrowserActionCheck,
     agent: bool,
 ) -> Result<(), String> {
+    scroll_with_boundary(engine, tab_id, command, check, agent, false)
+}
+
+fn scroll_with_boundary(
+    engine: &dyn BrowserEngine,
+    tab_id: &str,
+    command: &Value,
+    check: &BrowserActionCheck,
+    agent: bool,
+    boundary: bool,
+) -> Result<(), String> {
     let (x, y) = if command.get("selector").is_some() || command.get("locator").is_some() {
-        element_point(engine, tab_id, command, check, false)?
+        element_point_with_boundary(engine, tab_id, command, check, false, boundary)?
     } else {
         (
             command.get("x").and_then(Value::as_f64).unwrap_or(200.0),

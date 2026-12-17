@@ -52,6 +52,9 @@ pub struct BotOpenWorkToolArgs {
     pub waiting_reason: Option<String>,
 }
 
+/// Reads or stores one named memo of the calling durable task.
+pub type BotOpenWorkMemoFn = Arc<dyn Fn(&str, Value) -> Result<Value, String> + Send + Sync>;
+
 /// Call-scoped context bound to one `open_work` tool invocation (with durable memo).
 pub struct BotOpenWorkCallContext {
     /// Abort signal.
@@ -64,6 +67,8 @@ pub struct BotOpenWorkCallContext {
     pub entries: Vec<BotToolCallEntry>,
     /// Whether this call is running inside a terminal peer return turn.
     pub is_peer_return: bool,
+    /// The durable task memo. Without one, memos live only as long as this context.
+    pub durable_memo: Option<BotOpenWorkMemoFn>,
     memos: Mutex<HashMap<String, Value>>,
 }
 
@@ -80,13 +85,17 @@ impl BotOpenWorkCallContext {
             submissions,
             entries,
             is_peer_return: false,
+            durable_memo: None,
             memos: Mutex::new(HashMap::new()),
         }
     }
 
-    fn memo(&self, name: &str, candidate: Value) -> Value {
+    fn memo(&self, name: &str, candidate: Value) -> Result<Value, String> {
+        if let Some(durable) = &self.durable_memo {
+            return durable(name, candidate);
+        }
         let mut map = self.memos.lock().unwrap_or_else(|e| e.into_inner());
-        map.entry(name.to_owned()).or_insert(candidate).clone()
+        Ok(map.entry(name.to_owned()).or_insert(candidate).clone())
     }
 }
 
@@ -187,7 +196,7 @@ impl<'a> BotOpenWorkTool<'a> {
         };
 
         let command = parse_bot_open_work_mutation(&json!(command))?;
-        let memo = call.memo("aiden.open-work.mutation.v1", json!({ "signature": &signature, "command": &command }));
+        let memo = call.memo("aiden.open-work.mutation.v1", json!({ "signature": &signature, "command": &command }))?;
         if memo.get("signature").and_then(Value::as_str) != Some(signature.as_str()) {
             return Err("This replay changed its Open work arguments or source.".to_owned());
         }

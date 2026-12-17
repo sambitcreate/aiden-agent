@@ -30,13 +30,23 @@ pub(crate) struct DesktopScheduledState {
     pub(crate) runtime_handle: Option<tokio::runtime::Handle>,
     /// NOTE R-sched-A1: the running scheduler (timer, runs, notifications).
     pub(crate) runtime: crate::schedule_runtime::ScheduleRuntime,
+    /// NOTE H2K-bots-routine-events: real Bot routine events, watches, notes, recovery and
+    /// wake-ups host started with the desktop scheduler (`bots::routine_events`).
+    pub(crate) bot_routines: Option<Arc<crate::bots::routine_events::DesktopBotEventRoutinesHost>>,
+}
+
+impl Drop for DesktopScheduledState {
+    fn drop(&mut self) {
+        if let Some(host) = self.bot_routines.take() {
+            host.shutdown();
+        }
+    }
 }
 
 impl DesktopScheduledState {
-    pub(crate) fn new(paths: &AppPaths, platform: Platform, clock: Arc<dyn aiden_core::Clock>) -> Self {
-        let store_now = clock.clone();
-        let schedule_store =
-            Arc::new(ScheduleStore::open_with_now(&paths.user_data, Arc::new(move || store_now.now_ms())));
+    /// `schedule_store` is the app's one store: it keeps the file in memory, so a second one opened
+    /// over the same file would overwrite the other's changes.
+    pub(crate) fn new(paths: &AppPaths, platform: Platform, schedule_store: Arc<ScheduleStore>) -> Self {
         let supported = matches!(platform, Platform::MacOs | Platform::Linux);
 
         // NOTE R-sched-C: no startup scan; Settings → Storage measures off the UI thread when it
@@ -56,6 +66,7 @@ impl DesktopScheduledState {
             mcp: super::apps_mcp::DesktopMcpApps::new(&paths.user_data, platform),
             runtime_handle: None,
             runtime: crate::schedule_runtime::ScheduleRuntime::default(),
+            bot_routines: None,
         }
     }
 
@@ -277,6 +288,15 @@ pub(crate) fn load_scheduled_settings(app: &mut App) {
     let keep_awake = state.keep_awake_while_working;
     app.scheduled.settings_state.timezone_draft = tz;
     app.scheduled.settings_state.keep_awake.enabled = keep_awake;
+    // Wire the real Bot routine events, connector watches and Bot routines at launch, and keep
+    // the remote task-link webhook port pointed at the running scheduler's trigger book.
+    let _ = crate::bots::routine_events::ensure_desktop_bot_routines(app);
+    if let Some(scheduler) = app.scheduled.runtime.scheduler.as_ref() {
+        crate::bots::routine_events::register_task_webhook_triggers(
+            &app.paths.user_data,
+            Arc::clone(&scheduler.triggers),
+        );
+    }
 }
 
 /// `configStore.setSettings(scheduledSettingsPatch(input))`: `Some` sets the key, `None` clears it.

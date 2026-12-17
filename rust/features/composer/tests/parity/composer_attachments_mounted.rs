@@ -436,20 +436,24 @@ fn mounted_composer_reads_this_macs_skills_only_for_a_local_chat_and_a_remote_ch
 /// ts: a reopened remote chat's composer gets a message back only when the host refused it
 #[test]
 fn a_reopened_remote_chats_composer_gets_a_message_back_only_when_the_host_refused_it() {
+    use std::cell::RefCell;
     use std::collections::BTreeSet;
+    use std::rc::Rc;
     use std::sync::{Arc, Mutex};
 
     use aiden_composer_core::draft_store::{DraftStore, MemoryDraftStorage};
     use aiden_feature_composer::composer_surfaces_for;
     use aiden_peer::hosts::chat_intent_ledger::{ChatIntentLedger, ChatIntentRef};
-    use aiden_peer::hosts::chat_session_control::{ChatSendExtras, ChatSessionControl};
+    use aiden_peer::hosts::chat_session_control::ChatSessionControl;
     use aiden_peer::hosts::host_chat_adapter::{
         ChatRunInputAdmissionResult, HostAvailability, HostChatAdapter, HostChatApprovalInput, HostChatApprovalResult,
         HostChatCancelInput, HostChatCapability, HostChatControlError, HostChatInput, HostChatObserver,
         HostChatQuestionInput, HostChatQuestionResult, HostChatRenameInput, HostChatResult, HostChatSendInput,
-        HostChatStatus, HostChatTurnReceipt, HostChatWindowRequest, Unsubscribe, is_outcome_unknown,
+        HostChatStatus, HostChatTurnReceipt, HostChatWindowRequest, Unsubscribe,
     };
     use aiden_peer::hosts::remote_chat_mapper::RemoteMessagesWindow;
+    use aiden_peer::hosts::remote_composer::remote_composer_send_turn;
+    use aiden_peer::hosts::remote_turn_selection::RemoteTurnExtras;
     use aiden_peer::types::{HostResource, host_resource_key};
     use tokio::sync::oneshot;
 
@@ -571,7 +575,7 @@ fn a_reopened_remote_chats_composer_gets_a_message_back_only_when_the_host_refus
         ("lost", Outcome::Lost, ""),
         ("refused", Outcome::Refused, "Tag the build"),
     ] {
-        let mut drafts = DraftStore::new(MemoryDraftStorage::default());
+        let drafts = Rc::new(RefCell::new(DraftStore::new(MemoryDraftStorage::default())));
         let chat_id = format!("chat-{label}");
         let r = ChatIntentRef::new("host-b", &chat_id);
         let draft_key = host_resource_key(&HostResource { host_id: r.host_id.clone(), resource_id: r.chat_id.clone() })
@@ -580,44 +584,50 @@ fn a_reopened_remote_chats_composer_gets_a_message_back_only_when_the_host_refus
         let host = AnsweringHost::new();
         let adapter: Arc<dyn HostChatAdapter> = host.clone();
 
-        // Mount earlier pane, send via deferred composer submit, and mark submission in DraftStore.
+        // The earlier pane sends through the same function the app's remote chat does.
+        type PendingSendSlot = Rc<RefCell<Option<tokio::task::JoinHandle<Result<(), String>>>>>;
         let earlier = ChatSessionControl::new(adapter.clone(), r.clone(), ledger.clone()).expect("earlier");
         let detach = earlier.attach();
+        let pending_send: PendingSendSlot = Rc::new(RefCell::new(None));
         let mut fake = FakeComposerHost::new();
         fake.snap.chat_id = draft_key.clone();
         fake.snap.has_messages = true;
         fake.surfaces = Some(surfaces);
-        fake.defer_next_send = true;
-        fake.state.edit = rune::TextEdit::new("Tag the build");
+        fake = fake.with_draft_store(Rc::clone(&drafts), Some("Tag the build"));
+        let rt_handle = rt.handle().clone();
+        let pending_slot = Rc::clone(&pending_send);
+        fake.on_send_deferred = Some(Box::new(move |draft, _mode| {
+            let control = Arc::clone(&earlier);
+            let (text, skill) = (draft.text.clone(), draft.skill.as_ref().map(|s| s.invocation.clone()));
+            *pending_slot.borrow_mut() = Some(rt_handle.spawn(async move {
+                remote_composer_send_turn(
+                    Some(&control),
+                    "Studio",
+                    &text,
+                    Vec::new(),
+                    skill,
+                    RemoteTurnExtras::default(),
+                )
+                .await
+                .map(drop)
+            }));
+        }));
         let mut h = mount(fake);
-        drafts.mount(&draft_key);
-        drafts.mark_submission(&draft_key, "Tag the build").expect("mark submission");
 
         let send_btn = h.by_role("button", "Send message").expect("send");
         h.click_node(&send_btn);
         h.settle();
-        assert_eq!(h.state().sent.len(), 1);
-        let submitted_text = h.state().sent[0].0.text.clone();
-
-        // Start the in-flight send on `earlier`.
-        let send_task = rt.spawn({
-            let earlier = earlier.clone();
-            async move { earlier.send(submitted_text, ChatSendExtras::default()).await }
-        });
         rt.block_on(tokio::task::yield_now());
 
         if outcome == Outcome::Applied {
             h.focus(COMPOSER_INPUT_KEY);
             h.type_text("Also bump the version");
             h.settle();
-            drafts.save_text(&draft_key, h.state().draft(), 100.0);
-            drafts.flush(&draft_key);
         }
 
         // Navigating away unmounts the earlier pane before the host answers.
-        let latest_typed = h.state().draft().to_owned();
+        let detached = h.rt.state.unmount_draft_store().expect("in-flight submission detached on unmount");
         drop(h);
-        drafts.unmount(&draft_key);
         detach();
 
         // Reopened pane sees the in-flight submission in the shared ledger and waits for it.
@@ -626,30 +636,22 @@ fn a_reopened_remote_chats_composer_gets_a_message_back_only_when_the_host_refus
         let settled = reopened.submissions_settled();
         assert!(settled.is_some(), "{label}: the reopened composer waits for the host's answer");
 
-        // Host answers, `remoteComposerActions` treats `outcome_unknown` as consumed (banner holds it)
-        // and definite refusal as rejected (restores the unsent draft).
+        // An applied or lost send clears the draft (the banner holds a lost one); only a definite
+        // refusal gives the text back.
         host.give(outcome);
-        let send_res = rt.block_on(async {
+        let send_task = pending_send.borrow_mut().take().expect("spawned remote send");
+        let send_outcome = rt.block_on(async {
             settled.unwrap().await;
             send_task.await.expect("join")
         });
-        let accepted_or_banner = match &send_res {
-            Ok(_) => true,
-            Err(err) => is_outcome_unknown(err),
-        };
-        if accepted_or_banner {
-            drafts.settle_submission(&draft_key, true, &latest_typed);
-        } else {
-            drafts.settle_submission(&draft_key, false, "Tag the build");
-        }
+        detached.settle(&mut drafts.borrow_mut(), &send_outcome);
 
         // Reopen Composer from the settled DraftStore.
-        let loaded_draft = drafts.load(&draft_key).text;
         let mut reopened_fake = FakeComposerHost::new();
         reopened_fake.snap.chat_id = draft_key.clone();
         reopened_fake.snap.has_messages = true;
         reopened_fake.surfaces = Some(surfaces);
-        reopened_fake.state.edit = rune::TextEdit::new(&loaded_draft);
+        reopened_fake = reopened_fake.with_draft_store(Rc::clone(&drafts), None);
         let reopened_h = mount(reopened_fake);
         assert_eq!(reopened_h.state().draft(), expected_draft, "{label}: the reopened draft");
 

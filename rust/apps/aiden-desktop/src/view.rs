@@ -762,6 +762,10 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
                 col().child(crate::peers::route_view(s, cx, pathname).grow(1.0).min_h(0.0))
             })
         }
+        // NOTE H2H-desktop-bots-mount: `/bots`, `/bots/new`, and `/bots/<botId>` inside the chat shell.
+        Route::NotFound { pathname } if crate::bots::ui::parse_bots_route(pathname).is_some() => {
+            chat_shell(s, cx, crate::bots::ui::route_view(s, cx, pathname))
+        }
         Route::NotFound { .. } | Route::Retired | Route::Studio { .. } => not_found(s),
     };
     let cw = s.environment_container_width();
@@ -796,6 +800,8 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         .on_window_focus(|s: &mut App, focused, _tx| {
             s.terminal.window_active = focused;
             s.services.subagents.notifications.set_window_focused(focused);
+            s.services.bots.runtime.services.set_window_focused(focused);
+            crate::bots::chat_sync::window_focus(s, focused);
             // `InboxView` `blur`/`focus`: an inactive window never holds the Inbox in place.
             s.shell.inbox_state.window_active = focused;
             // NOTE DS-git: `onWindowActivated` restarts the Git safety-net reads and refetches
@@ -928,6 +934,10 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         root = root.child(layer(d));
     }
     for overlay in crate::remote_chat::overlays(s) {
+        root = root.child(layer(overlay));
+    }
+    // NOTE H2H-desktop-bots-mount: Bot create dialog, window-level delete confirmation, and floating bubble heads.
+    for overlay in crate::bots::ui::overlays(s, cx) {
         root = root.child(layer(overlay));
     }
     // NOTE Fix-H1-live: floating Live ribbon, setup dialog and Linux screen source picker.

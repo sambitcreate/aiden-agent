@@ -185,15 +185,14 @@
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
     "milestone": "v0.5",
-    "status": "partial",
+    "status": "ported",
     "rust": [
       "rust/crates/aiden-browser/tests/parity/browser_credential_boundary.rs"
     ],
     "portedAgainst": {
       "commit": "bc5766395",
       "sha256": "3ccf5c6b899b45826fd84367935a403994161c75ba4cfdce3b9629fd9eb779a4"
-    },
-    "reason": "Partial: all 12 cases ported and passing. The app uses only the image areas (the element-grab thumbnail). Masked capture, snapshot scrubbing, the key check and the Bot selector rules guard the Bot's browser tools, which don't exist in the app yet (Wave H2, H2-bot-runtime); DesktopBotComputers' bot_credential_boundary_script has no app caller."
+    }
   },
   {
     "ts": "main/services/browser/credential-fields.test.ts",
@@ -201,15 +200,14 @@
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
     "milestone": "v0.5",
-    "status": "partial",
+    "status": "ported",
     "rust": [
       "rust/crates/aiden-browser/tests/parity/browser_credential_fields.rs"
     ],
     "portedAgainst": {
       "commit": "bc5766395",
       "sha256": "5786ad641864e3a5f3558ad3c906f834a82ba33e5a4b6d521c7a39b7992533f0"
-    },
-    "reason": "Partial: all 12 cases ported. Field detection is reached through the element-grab thumbnail. The typing guard, remembered fields and Bot locator rules have no app caller until the Bot's browser tools exist (Wave H2, H2-bot-runtime)."
+    }
   },
   {
     "ts": "main/services/browser/credential-mask.test.ts",

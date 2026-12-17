@@ -284,7 +284,7 @@ impl LocalDeviceHostDeps for FakeDeps {
         if state.node_fail {
             return Err(match &state.node_error {
                 Some(error) => HostPortError::Failed(error.clone()),
-                None => HostPortError::Unavailable(NODE_REQUIRED_REASON.to_string()),
+                None => HostPortError::Failed(NODE_REQUIRED_REASON.to_string()),
             });
         }
         Ok("/opt/node/bin/node".to_string())
@@ -1770,7 +1770,7 @@ fn missing_node_after_relaunch_cannot_block_cleanup() {
                     h.base_dir.join("consent.json"),
                     serde_json::json!({ "version": 1, "streaming": true, "agentAccess": true, "peerSharing": false, "mobileSharing": false }).to_string(),
                 ));
-                h.set_resolve_node(|| Err(HostPortError::Unavailable(NODE_REQUIRED_REASON.to_string())));
+                h.set_resolve_node(|| Err(HostPortError::Failed(NODE_REQUIRED_REASON.to_string())));
                 let ports = DeviceServicePorts {
                     host: Arc::new(h.host.clone()),
                     fetch: Arc::new(ServiceTestFetch { fail: true }),

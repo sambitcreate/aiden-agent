@@ -90,6 +90,19 @@
                                   "children": []
                                 }
                               ]
+                            },
+                            {
+                              "role": "button",
+                              "name": "Bots",
+                              "states": [],
+                              "children": [
+                                {
+                                  "role": "StaticText",
+                                  "name": "Bots",
+                                  "states": [],
+                                  "children": []
+                                }
+                              ]
                             }
                           ]
                         },

@@ -36,15 +36,9 @@
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
     "milestone": "v0.5",
-    "status": "partial",
-    "rust": [
-      "rust/crates/aiden-live/tests/parity/debugger_port.rs"
-    ],
-    "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "045152070a40add53f648f46030e53552bc7cbf4c36916f8257597862478f750"
-    },
-    "reason": "Wave H2A 2026-12-15: Electron CDP-specific contract (webContents.debugger); Rune desktop has no CDP surface and uses the real Rune element tree for app control instead (Wave H2B). Every case passes on the ported module."
+    "status": "not-applicable",
+    "reason": "Not-applicable per docs/plans/rust-rune-port-plan.md not-applicable policy (§7.2; brief §8.7): Electron webContents.debugger CDP contract; Rune desktop has no CDP surface and controls Live app state through the real Rune element tree in rust/apps/aiden-desktop/src/live/app_control.rs.",
+    "naCategory": "electron-only"
   },
   {
     "ts": "main/services/gemini-live/app-control/provider.test.ts",
@@ -99,15 +93,9 @@
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
     "milestone": "v0.5",
-    "status": "partial",
-    "rust": [
-      "rust/crates/aiden-live/tests/parity/display_capture_acceptance_core.rs"
-    ],
-    "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "d19488c9b9efc69388df58274c41c8eed8f8d8cf1a0d45d550b81f1ab42042d7"
-    },
-    "reason": "Wave H2A 2026-12-15: parser/evaluator pass all cases; the runner (display-capture-acceptance.ts) is an Electron BrowserWindow + macOS system-picker harness with no Rune counterpart, so there is no Rust desktop entry point."
+    "status": "not-applicable",
+    "reason": "Not-applicable per docs/plans/rust-rune-port-plan.md not-applicable policy (§7.2; brief §8.7): Electron BrowserWindow and macOS system-picker acceptance harness; Rune desktop captures the main display natively through DisplayMediaStream in rust/apps/aiden-desktop/src/live/media.rs and has no Electron acceptance runner.",
+    "naCategory": "electron-only"
   },
   {
     "ts": "main/services/gemini-live/display-media-contract.test.ts",
@@ -115,15 +103,9 @@
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "contract",
     "milestone": "v0.5",
-    "status": "partial",
-    "rust": [
-      "rust/crates/aiden-live/tests/parity/display_media_contract.rs"
-    ],
-    "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "e35e39481f07f320b14d64c35a2a8c428c29e768be8ede55c71eaa9fa65a0ff3"
-    },
-    "reason": "Wave H2A 2026-12-15: Electron session-handler contract (setDisplayMediaRequestHandler/permission handlers); Rune desktop captures through live/media.rs DisplayMediaStream and has no Electron session seam. Every case passes on the ported module."
+    "status": "not-applicable",
+    "reason": "Not-applicable per docs/plans/rust-rune-port-plan.md not-applicable policy (§7.2; brief §8.7): Electron session.setDisplayMediaRequestHandler and permission-handler contract; Rune desktop captures through rust/apps/aiden-desktop/src/live/media.rs DisplayMediaStream/MainDisplay with no Electron session seam.",
+    "naCategory": "electron-only"
   },
   {
     "ts": "main/services/gemini-live/display-source-picker.test.ts",
@@ -251,15 +233,14 @@
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
     "milestone": "v0.5",
-    "status": "partial",
+    "status": "ported",
     "rust": [
-      "rust/crates/aiden-live/tests/parity/local_speech_live_core.rs"
+      "rust/crates/aiden-voice/tests/parity/local_speech_live_core.rs"
     ],
     "portedAgainst": {
       "commit": "1fb9dd7cd",
       "sha256": "d480735863d09889f4ffc924ae6983a785a1d76ee52d19412ce5aedbd8bac9e0"
-    },
-    "reason": "Review-H1-live-2 2026-12-15: every case passes on aiden-live's speech_live_core, which nothing uses. The desktop's live dictation runs aiden-voice's local_speech::live, so these cases don't cover it."
+    }
   },
   {
     "ts": "renderer/components/assistant/use-live-chat-voice-approvals.test.tsx",

@@ -8,7 +8,7 @@ use aiden_ui::components::controls::switch;
 use aiden_ui::components::settings::{Chrome, FieldLayout, field, field_set};
 use aiden_ui::pal::Tone;
 use aiden_ui::{Pal, Type};
-use rune::{El, col, el, text};
+use rune::{El, col, el, row, text};
 use serde::{Deserialize, Serialize};
 
 /// 24h max age before an expired uncertain routine-model request is refused without resending.
@@ -23,6 +23,7 @@ pub enum BotRoutineThinkingLevel {
     Low,
     Medium,
     High,
+    Xhigh,
     Max,
 }
 
@@ -34,7 +35,21 @@ impl BotRoutineThinkingLevel {
             Self::Low => "Low",
             Self::Medium => "Medium",
             Self::High => "High",
+            Self::Xhigh => "Extra high",
             Self::Max => "Maximum",
+        }
+    }
+
+    /// Stable key fragment for the thinking level (`off`, `minimal`, …).
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Minimal => "minimal",
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+            Self::Xhigh => "xhigh",
+            Self::Max => "max",
         }
     }
 }
@@ -460,4 +475,405 @@ pub fn bot_routine_model_dialog<S: 'static>(
     }
 
     body
+}
+
+/// Which routine model slot a picker edits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RoutineModelChoiceTarget {
+    Primary,
+    Fallback,
+}
+
+/// Actions emitted by the interactive routine-model dialog.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(clippy::large_enum_variant, reason = "action enum carries saved model payload inline")]
+pub enum BotRoutineModelUiAction {
+    Close,
+    SetMode { selected: bool },
+    ToggleFallback(bool),
+    SelectModel { target: RoutineModelChoiceTarget, choice: BotRoutineModelChoice },
+    SelectThinking { target: RoutineModelChoiceTarget, thinking_level: BotRoutineThinkingLevel },
+    Save,
+    RetrySaved(BotRoutineModelSave),
+    UseLatestRevision,
+    RetryLoad,
+}
+
+/// Renders `BotRoutineModelDialog` with real mode, model and thinking pickers.
+pub fn bot_routine_model_dialog_with_picker<S: 'static>(
+    state: &BotRoutineModelDialogState,
+    pending: &[RoutineModelAttempt],
+    on_ui: crate::ActionCallback<S, BotRoutineModelUiAction>,
+    p: &Pal,
+    t: &Type,
+) -> El {
+    let mut body = col()
+        .key("bot-routine-model-dialog")
+        .role("dialog")
+        .label(format!("Routine model · {}", state.routine_name))
+        .gap(12.0);
+
+    let cb_close = on_ui.clone();
+    body = body.child(
+        row().justify_end().child(
+            Button::new("rm-close", "Close")
+                .size(Size::Small)
+                .variant(Variant::Transparent)
+                .on_press(move |s: &mut S, _tx| cb_close(s, BotRoutineModelUiAction::Close))
+                .build(p, t),
+        ),
+    );
+
+    if let Some(err) = &state.error {
+        body = body.child(
+            el().key("rm-error").role("alert").child(text(err.clone()).font(t.small).color(p.status(Tone::Red).ink)),
+        );
+    }
+    if let Some(msg) = &state.message {
+        body = body.child(el().key("rm-status").role("status").child(text(msg.clone()).font(t.small).color(p.text2)));
+    }
+
+    for attempt in pending {
+        let req = attempt.request.clone();
+        let cb = on_ui.clone();
+        body = body.child(field(
+            &format!("rm-pending-{}", attempt.request.mutation_id),
+            "Saved request awaiting confirmation",
+            None,
+            Button::new("rm-retry-saved", "Retry saved request")
+                .size(Size::Small)
+                .disabled(state.busy)
+                .on_press(move |s: &mut S, _tx| cb(s, BotRoutineModelUiAction::RetrySaved(req.clone())))
+                .build(p, t),
+            FieldLayout::Trailing,
+            Chrome::Settings,
+            p,
+            t,
+        ));
+    }
+
+    if state.load_error && state.settings.is_none() {
+        let cb = on_ui.clone();
+        body = body.child(field(
+            "rm-load-error",
+            "Routine model unavailable",
+            None,
+            Button::new("rm-try-again", "Try again")
+                .size(Size::Small)
+                .on_press(move |s: &mut S, _tx| cb(s, BotRoutineModelUiAction::RetryLoad))
+                .build(p, t),
+            FieldLayout::Trailing,
+            Chrome::Settings,
+            p,
+            t,
+        ));
+        return body;
+    }
+
+    if state.settings.is_some() {
+        let mut rows: Vec<El> = Vec::new();
+        rows.push(field(
+            "rm-mode-row",
+            "Model choice",
+            None,
+            el().key("rm-mode-select").role("combobox").label("Model choice").child(
+                text(if state.mode_selected { "Choose a routine model" } else { "Inherit Bot model" })
+                    .font(t.small)
+                    .color(p.text),
+            ),
+            FieldLayout::Trailing,
+            Chrome::Settings,
+            p,
+            t,
+        ));
+        let mode_inherit = on_ui.clone();
+        let mode_selected = on_ui.clone();
+        rows.push(
+            row()
+                .key("rm-mode-options")
+                .gap(6.0)
+                .child(
+                    Button::new("rm-mode-inherit", "Inherit Bot model")
+                        .size(Size::Small)
+                        .variant(if state.mode_selected { Variant::Transparent } else { Variant::Accent })
+                        .disabled(state.busy)
+                        .on_press(move |s: &mut S, _tx| {
+                            mode_inherit(s, BotRoutineModelUiAction::SetMode { selected: false })
+                        })
+                        .build(p, t),
+                )
+                .child(
+                    Button::new("rm-mode-selected", "Choose a routine model")
+                        .size(Size::Small)
+                        .variant(if state.mode_selected { Variant::Accent } else { Variant::Transparent })
+                        .disabled(state.busy)
+                        .on_press(move |s: &mut S, _tx| {
+                            mode_selected(s, BotRoutineModelUiAction::SetMode { selected: true })
+                        })
+                        .build(p, t),
+                ),
+        );
+        if state.mode_selected {
+            let primary_label = state
+                .primary
+                .as_ref()
+                .and_then(|c| {
+                    state
+                        .catalog
+                        .as_ref()
+                        .and_then(|cat| cat.providers.iter().flat_map(|pr| &pr.models).find(|m| m.id == c.model_id))
+                        .map(|m| m.label.as_str())
+                })
+                .unwrap_or("Choose model");
+            rows.push(field(
+                "rm-primary-row",
+                "Primary model",
+                None,
+                el().key("rm-primary-btn")
+                    .role("combobox")
+                    .label("Primary model")
+                    .child(text(primary_label.to_owned()).font(t.small).color(p.text)),
+                FieldLayout::Trailing,
+                Chrome::Settings,
+                p,
+                t,
+            ));
+            if let Some(catalog) = &state.catalog {
+                rows.push(model_options::<S>(
+                    "rm-primary-option",
+                    RoutineModelChoiceTarget::Primary,
+                    state.primary.as_ref(),
+                    catalog,
+                    state.busy,
+                    &on_ui,
+                    p,
+                    t,
+                ));
+                if let Some(primary) = &state.primary {
+                    rows.push(thinking_options::<S>(
+                        "rm-primary-thinking",
+                        RoutineModelChoiceTarget::Primary,
+                        primary,
+                        catalog,
+                        state.busy,
+                        &on_ui,
+                        p,
+                        t,
+                    ));
+                }
+            }
+            let fb = state.fallback_enabled;
+            let cb_fb = on_ui.clone();
+            rows.push(field(
+                "rm-fallback-toggle-row",
+                "Allow a fallback I choose",
+                None,
+                switch(
+                    "rm-fallback-switch",
+                    "Allow a fallback I choose",
+                    fb,
+                    move |s: &mut S| {
+                        cb_fb(s, BotRoutineModelUiAction::ToggleFallback(!fb));
+                    },
+                    p,
+                ),
+                FieldLayout::Trailing,
+                Chrome::Settings,
+                p,
+                t,
+            ));
+            if state.fallback_enabled {
+                let fallback_label = state
+                    .fallback
+                    .as_ref()
+                    .and_then(|c| {
+                        state
+                            .catalog
+                            .as_ref()
+                            .and_then(|cat| cat.providers.iter().flat_map(|pr| &pr.models).find(|m| m.id == c.model_id))
+                            .map(|m| m.label.as_str())
+                    })
+                    .unwrap_or("Choose model");
+                rows.push(field(
+                    "rm-fallback-row",
+                    "Fallback model",
+                    None,
+                    el().key("rm-fallback-btn")
+                        .role("combobox")
+                        .label("Fallback model")
+                        .child(text(fallback_label.to_owned()).font(t.small).color(p.text)),
+                    FieldLayout::Trailing,
+                    Chrome::Settings,
+                    p,
+                    t,
+                ));
+                if let Some(catalog) = &state.catalog {
+                    rows.push(model_options::<S>(
+                        "rm-fallback-option",
+                        RoutineModelChoiceTarget::Fallback,
+                        state.fallback.as_ref(),
+                        catalog,
+                        state.busy,
+                        &on_ui,
+                        p,
+                        t,
+                    ));
+                    if let Some(fallback) = &state.fallback {
+                        rows.push(thinking_options::<S>(
+                            "rm-fallback-thinking",
+                            RoutineModelChoiceTarget::Fallback,
+                            fallback,
+                            catalog,
+                            state.busy,
+                            &on_ui,
+                            p,
+                            t,
+                        ));
+                    }
+                }
+            }
+        }
+        if state.conflict.is_some() {
+            let cb = on_ui.clone();
+            rows.push(field(
+                "rm-conflict-row",
+                "Changed on another device",
+                None,
+                Button::new("rm-use-latest", "Use latest revision for my choices")
+                    .size(Size::Small)
+                    .on_press(move |s: &mut S, _tx| cb(s, BotRoutineModelUiAction::UseLatestRevision))
+                    .build(p, t),
+                FieldLayout::Trailing,
+                Chrome::Settings,
+                p,
+                t,
+            ));
+        }
+        let cb_save = on_ui;
+        rows.push(field(
+            "rm-save-row",
+            "",
+            None,
+            Button::new("rm-save-btn", "Save model")
+                .size(Size::Small)
+                .variant(Variant::Accent)
+                .disabled(!state.can_save(!pending.is_empty()))
+                .on_press(move |s: &mut S, _tx| cb_save(s, BotRoutineModelUiAction::Save))
+                .build(p, t),
+            FieldLayout::Trailing,
+            Chrome::Settings,
+            p,
+            t,
+        ));
+        body = body.child(field_set("rm-fieldset", "Model", None, rows, Chrome::Settings, p, t));
+    }
+
+    if !state.runs.is_empty() {
+        let mut run_col = col().key("rm-runs").gap(6.0);
+        for run in &state.runs {
+            for (idx, line) in format_routine_run_lines(run).into_iter().enumerate() {
+                run_col =
+                    run_col.child(text(line).key(format!("rm-run-{}-{idx}", run.run_id)).font(t.small).color(p.text2));
+            }
+        }
+        body = body.child(run_col);
+    }
+
+    body
+}
+
+#[allow(clippy::too_many_arguments, reason = "view helper mirroring the component props")]
+fn model_options<S: 'static>(
+    prefix: &str,
+    target: RoutineModelChoiceTarget,
+    current: Option<&BotRoutineModelChoice>,
+    catalog: &BotRoutineModelCatalog,
+    busy: bool,
+    on_ui: &crate::ActionCallback<S, BotRoutineModelUiAction>,
+    p: &Pal,
+    t: &Type,
+) -> El {
+    let mut options = col().key(format!("{prefix}-list")).gap(2.0);
+    for provider in &catalog.providers {
+        if !provider.available {
+            continue;
+        }
+        for model in &provider.models {
+            if !model.available {
+                continue;
+            }
+            let selected = current.is_some_and(|c| c.provider_id == provider.id && c.model_id == model.id);
+            let choice = BotRoutineModelChoice {
+                provider_id: provider.id.clone(),
+                model_id: model.id.clone(),
+                thinking_level: model.thinking_levels.first().copied().unwrap_or(BotRoutineThinkingLevel::Off),
+            };
+            let cb = on_ui.clone();
+            options = options.child(
+                Button::<S>::new(
+                    format!("{prefix}-{}-{}", provider.id, model.id),
+                    format!("{} · {}", provider.label, model.label),
+                )
+                .size(Size::Small)
+                .variant(if selected { Variant::Accent } else { Variant::Transparent })
+                .disabled(busy)
+                .on_press(move |s: &mut S, _tx| {
+                    cb(s, BotRoutineModelUiAction::SelectModel { target, choice: choice.clone() })
+                })
+                .build(p, t),
+            );
+        }
+    }
+    options
+}
+
+#[allow(clippy::too_many_arguments, reason = "view helper mirroring the component props")]
+fn thinking_options<S: 'static>(
+    prefix: &str,
+    target: RoutineModelChoiceTarget,
+    current: &BotRoutineModelChoice,
+    catalog: &BotRoutineModelCatalog,
+    busy: bool,
+    on_ui: &crate::ActionCallback<S, BotRoutineModelUiAction>,
+    p: &Pal,
+    t: &Type,
+) -> El {
+    let model_levels = catalog
+        .providers
+        .iter()
+        .flat_map(|provider| &provider.models)
+        .find(|model| {
+            model.id == current.model_id
+                && catalog
+                    .providers
+                    .iter()
+                    .any(|pr| pr.id == current.provider_id && pr.models.iter().any(|m| m.id == model.id))
+        })
+        .map(|model| model.thinking_levels.clone())
+        .unwrap_or_default();
+    let mut levels: Vec<BotRoutineThinkingLevel> = model_levels.clone();
+    if !levels.contains(&current.thinking_level) {
+        levels.push(current.thinking_level);
+    }
+    let mut row_el = row()
+        .key(format!("{prefix}-options"))
+        .gap(4.0)
+        .items_center()
+        .child(text("Thinking".to_owned()).font(t.small).color(p.text2));
+    for level in levels {
+        let available = model_levels.contains(&level);
+        let selected = current.thinking_level == level;
+        let cb = on_ui.clone();
+        row_el = row_el.child(
+            Button::<S>::new(format!("{prefix}-{}", level.key()), level.label())
+                .size(Size::Small)
+                .variant(if selected { Variant::Accent } else { Variant::Transparent })
+                .disabled(busy || !available)
+                .on_press(move |s: &mut S, _tx| {
+                    cb(s, BotRoutineModelUiAction::SelectThinking { target, thinking_level: level })
+                })
+                .build(p, t),
+        );
+    }
+    row_el
 }

@@ -33,6 +33,7 @@ pub mod open_work_page;
 pub mod peers;
 pub mod remote_bot_chat_view;
 pub mod remote_bot_session;
+pub mod remote_bot_session_follower;
 pub mod routine_models;
 pub mod routines;
 pub mod spending_section;

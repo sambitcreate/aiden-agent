@@ -1,6 +1,6 @@
 # aiden-desktop
 
-The Aiden desktop app on Rune (v0.4 peers and delegation: plan section 10). The library holds the app; `src/main.rs` is a thin binary.
+The Aiden desktop app on Rune (v0.5 Bots and media: plan section 10). The library holds the app; `src/main.rs` is a thin binary.
 
 - `App::new(paths, env)` and `view::view` build the app. `aiden-e2e`'s `AppHarness` hosts them in-process on a plain Rune runtime, and the binary opens the window.
 - The window opens at the size saved in `main-window-state.json` (else 1280x800, with a minimum of 390x456) and restores maximized. On macOS it uses an inset, title-less bar with the traffic lights at (14, 20). On macOS the app keeps running when its last window closes, and reopening it shows the window again.
@@ -37,9 +37,16 @@ The library is split along the wave-2 ownership seams:
 | `src/dock_badge.rs`, `src/read_marks.rs` | Inbox state and triage writes (`chat-triage.json`), Dock badge (packaged builds only) and Dock icon, read markers (`chat-read-markers.json`) |
 | `src/quick_chat/` | Quick Chat: its own Rune window (`window.rs`), floating chat state and view, the global shortcut and the bridge to the main window's chat store and turn runner |
 | `src/chat_copy_export.rs`, `src/chat_application.rs` | copy, Export…, Duplicate, the `/fork` picker and Fork with summary dialog; `ChatApplicationService` over the desktop stores (delete, rename, promote) |
-| `src/hosts/approval_rules.rs`, `src/hosts/web_search_existing_auth.rs` | Settings → Approvals rules page over `approval-rules.json`; Web Search existing-provider-auth binding |
+| `src/hosts/approval_rules.rs`, `src/hosts/web_search_existing_auth.rs` | Settings → Approvals rules page over `approval-rules.json`, with what each Bot is always allowed and its own rules; Web Search existing-provider-auth binding |
 | `src/turns/{titles,fork_summary}.rs` | chat titles (`ChatTitleService`) and fork summaries (`ForkSummaryService`, also used by the desktop-hosted Remote) |
 | `src/command_palette.rs`, `src/app_controls.rs`, `src/credential_snapshot.rs`, `src/diagnostics.rs`, `src/ui_state.rs` | `⌘K` palette, app-control tools, `PortableCredentialSnapshot` listener (skills/MCP/provider saves run through `mutate_and_sync`), local diagnostics journal, `rust-ui-state.json` |
+| `src/scheduled.rs`, `src/schedule_runtime.rs`, `src/scheduled_handlers.rs` | scheduled tasks runtime, cron/script/connected-app triggers, and v0.5 inbound webhooks |
+| `src/peers.rs`, `src/peer_sidebar.rs`, `src/peer_storage.rs`, `src/remote_chat.rs`, `src/subagent*.rs`, `src/child_chats.rs`, `src/browser*.rs`, `src/html_guests.rs`, `src/computer_use.rs`, `src/artifacts_ui.rs` | v0.4 Peers (`paired-hosts.json` Safe Storage), subagents/ACP/workflows, child chats, CEF browser sidecar & HTML visual guest pages, Computer Use, workspace artifacts |
+| `src/dictation*.rs`, `src/tts.rs`, `src/tts/{audio,remote_speech,voice_recorder}.rs` | local/cloud voice dictation (`aiden-voice::local_speech::live`), Text to Speech / Read Aloud (`aiden-tts`), Remote speech routes, and the half-hour on-device recording limit |
+| `src/live.rs`, `src/live/` | Aiden Live (`aiden-live` + `aiden-feature-live`): `AssistantLiveController`, native `rune::Recorder` mic & `DisplayMediaStream` screen share, window app-control over the Rune tree, composer Live button, floating ribbon, Settings → Aiden Live, and Remote `live:voice` relay |
+| `src/devices.rs`, `src/devices_3d.rs`, `src/devices_h264.rs` | Simulators & Devices (`aiden-devices` + `aiden-feature-devices`): simctl/adb/hub, SSH hosts, peer devices, software 3D `PhoneViewer`/`DuoViewer` (`ViewerRuntime`), and macOS VideoToolbox H.264 decoding (MJPEG fallback off macOS) |
+| `src/bot_computers.rs` | Bot computers (`aiden-bot-computers`): Linux VMs on Apple silicon Macs per `host-platform-capabilities.ts`, manual-only provisioning/start, RFB/VNC live screen frames, SSH guest driver, bounded `vm_stat`/disk resource probes |
+| `src/bots/` (`runtime`, `execution_port`, `authority`, `tools`, `handlers`, `routine_events`, `telegram`, `peers`, `remote`, `remote_lists`, `live`, `chat_sync`, `panel`, `pending_changes`, `connect_cards`, `sidebar`, `starter`, `ui`, `bubbles`, `bubble_feed` and others) | desktop Bots subsystem (`aiden-bots`, `aiden-bot-runtime`, `aiden-bot-routine-events`, `aiden-bot-handlers`, `aiden-telegram`, `aiden-feature-bots`, `aiden-feature-bots-pages`, `aiden-feature-bot-bubbles`, and Remote Bots routes): durable sessions (`open_file_migrating`), streaming replies, shared `BotMutationGate` & `LegacyChatWorkHost`, capability anchor, isolated Bot browser credential boundary, routine events/Composio watches, Telegram bindings, Bot Inbox/panel/cards, panel changes kept in `bot-pending-changes.json` until the host answers, a paired computer's Bot chat page, and per-display Bot Bubbles overlay windows |
 
 `UiEvent` is split by owner: `Turns(turns::Event)`, `Providers(providers::Event)` and
 `App(AppEvent)`, routed by `App::apply_event` to `turns::apply_event` and `providers::apply_event`.
@@ -92,18 +99,44 @@ The ledger rows are in `rust/parity/entries/desktop.json`. Partial entries list 
   coordinator, QuickJS workflow sandbox, ACP harnesses, panel and helper chat). The browser sidecar
   (`Aiden Browser Engine.app`) starts only on explicit use, with Keychain-backed cookie encryption
   on lasting profiles (mock key in tests).
+- **Bots, Bot computers, Speech/Read Aloud, Live voice, Simulators & Webhooks (v0.5).**
+  - **Bots:** `src/bots/` mounts the real durable Bot harness (`open_file_migrating` for Electron
+    session SQLite migration, streaming partials via `generate_streaming`, OpenRouter attribution
+    stripping), shared `BotMutationGate` and `LegacyChatWorkHost`, Keychain/Secret Service
+    capability anchor (isolated from e2e via `EnvSnapshot`), isolated per-Bot browser workspaces
+    behind `AidenBrowserBotService::with_live_browser` (`hold_and_watch` across navigations, masked
+    snapshots, ordinary-agent refusal), routine event watches & Composio probe, Telegram bindings &
+    ordinary-chat turns, Remote Bots routes, Onboarding first-Bot flow, and per-display Bot Bubbles
+    overlay windows (`rune::open_window`, display-scoped access enforcement, headless-safe in tests).
+  - **Bots on paired devices:** pairing grants a phone or Mac `bot:read` and `bot:write` where this
+    computer has Bots (`HostBots` in `aiden-remote-server`); elsewhere saved Bot grants are dropped on load.
+    The Bots list follows paired computers as they connect, go away or send news (`sidebar::refresh_remote`).
+  - **Bot computers:** `src/bot_computers.rs` follows `main/services/host-platform-capabilities.ts`
+    (Linux VMs, on Apple silicon Macs only), enforces manual-only download/start rules, renders RFB/VNC
+    live screen frames, and drives guests over SSH.
+  - **Speech, Read Aloud & Live voice:** `src/tts.rs` and `src/dictation.rs` wire `aiden-tts`,
+    `aiden-voice::local_speech::live`, Remote speech routes, and the half-hour on-device recording
+    limit; `src/live.rs` wires `AssistantLiveController` with native `rune::Recorder` mic capture,
+    `DisplayMediaStream` screen share, and Rune-tree window app-control (silent `LiveSeams` fakes in
+    tests).
+  - **Simulators & Devices:** `src/devices.rs` runs `DeviceService` (simctl/adb/hub, SSH hosts,
+    peer devices, Android logcat & frontmost-app filter), `src/devices_3d.rs` software-rasterizes
+    the 3D `PhoneViewer`/`DuoViewer` scenes through `ViewerRuntime`, and `src/devices_h264.rs`
+    decodes H.264 via macOS VideoToolbox (MJPEG fallback off macOS).
+  - **Webhooks:** `src/scheduled_handlers.rs` adds scheduled-task inbound webhooks and trigger-book
+    routing.
 
 ## Known gaps
 
-The master plan's Status and sections 8.3/8.4 list the deviations; desktop-specific notes:
+The master plan's Status and sections 8.3–8.7 list the deviations; desktop-specific notes:
 
 - **Goldens.** Every scene has a React reference (`PIXEL_REFERENCE_PENDING` is empty). Trees pass
   for 5 of 7 scenes (`streaming` and `approval-pending`: the React story shows a detached run,
-  the scene a live turn); pixels fail on transcript layout and the residual classes in plan 8.3.
-- **Hidden on purpose, never stubbed (plan 8.2, `v01-hidden.mjs`):** Scheduled, the Profile
-  button and the Device connections popover in the sidebar; Browser (v0.4) in the top bar; Read
-  aloud (v0.5); Mic and Live in the composer (v0.3/v0.5); slash commands beyond
-  `V0_1_ACTIVE_COMMANDS`.
+  the scene a live turn); pixels fail on transcript layout, the settings (0/8) and onboarding (0/5)
+  baselines, and the residual classes in plan 8.3. Both golden CI jobs stay report-only.
+- **Hidden on purpose, never stubbed (plan 8.2 / v0.6+):** Design mode / Studios surfaces remain
+  hidden until v0.6; v0.3–v0.5 surfaces (Scheduled, Browser, Voice/Mic, Read Aloud, Live, Devices,
+  Bots, Bot computers) are now mounted subject to `hostPlatformCapabilities`.
 - **Provider failures.** The runtime attaches `providerFailure` to the terminal outcome and the
   saved reply keeps it, so a failed turn reloads as the TS failure card with the fixed TS copy.
 - **Portable root README.** On first run, `aiden-config` writes the portable root's `README.md`

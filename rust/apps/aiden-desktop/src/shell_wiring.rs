@@ -190,6 +190,8 @@ pub struct ShellCores {
     pub document_id_num: u64,
     pub document_id: String,
     pub image_cache: Arc<rune::ImageCache>,
+    /// Pictures last drawn as pending, so the window redraws once they are decoded.
+    pub decoding: Rc<RefCell<Vec<rune::Image>>>,
     pub svg_previews: Rc<RefCell<HashMap<String, rune::Image>>>,
 }
 
@@ -201,6 +203,30 @@ impl Drop for ShellCores {
 }
 
 impl ShellCores {
+    /// How a picture draws now. One still being decoded is drawn again when it is ready.
+    pub fn picture(&self, image: rune::Image) -> aiden_feature_transcript::AttachmentImage {
+        use aiden_feature_transcript::AttachmentImage;
+        if !image.is_ready() {
+            self.decoding.borrow_mut().push(image);
+            AttachmentImage::Pending
+        } else if image.error().is_some() {
+            AttachmentImage::Failed
+        } else {
+            AttachmentImage::Ready(image)
+        }
+    }
+
+    /// Whether a picture drawn as pending has been decoded since.
+    pub fn take_decoded(&self) -> bool {
+        let mut decoding = self.decoding.borrow_mut();
+        let ready = decoding.iter().any(rune::Image::is_ready);
+        if ready {
+            // The redraw asks again for any that still isn't.
+            decoding.clear();
+        }
+        ready
+    }
+
     /// Initializes all wired pure cores for a window launch.
     pub fn new(env: &LaunchEnv, wake: WakeSlot) -> Self {
         let lifecycle_errors = Rc::new(RefCell::new(Vec::new()));
@@ -243,6 +269,7 @@ impl ShellCores {
             document_id_num: 1,
             document_id,
             image_cache,
+            decoding: Rc::default(),
             svg_previews: Rc::new(RefCell::new(HashMap::new())),
         }
     }

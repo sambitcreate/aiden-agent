@@ -71,15 +71,14 @@
     "spec": "docs/plans/rust-rune-port/shell.md",
     "kind": "unit",
     "milestone": "v0.5",
-    "status": "partial",
+    "status": "ported",
     "portedAgainst": {
       "commit": "7aaa78340",
       "sha256": "58b900c2dd8b6a2787c94d0424b1daa3d507b916380c6a3ccfef1efd3cd702de"
     },
     "rust": [
       "rust/features/bot-bubbles/tests/parity/bot_bubbles_overlay_access.rs"
-    ],
-    "reason": "All cases pass 1:1 on the real features/bot-bubbles code, but aiden-desktop does not depend on the crate. Wave H2C: mount BotBubbleService, its overlay window and bot_bubble_heads_view_with in the app."
+    ]
   },
   {
     "ts": "main/windows/bot-bubbles-window-core.test.ts",
@@ -87,15 +86,14 @@
     "spec": "docs/plans/rust-rune-port/shell.md",
     "kind": "unit",
     "milestone": "v0.5",
-    "status": "partial",
+    "status": "ported",
     "portedAgainst": {
       "commit": "7aaa78340",
       "sha256": "79389510cb59aa8fbfc2a80e9afc9d54ef62a21813df7216ed354a7b04e34bd2"
     },
     "rust": [
       "rust/features/bot-bubbles/tests/parity/bot_bubbles_window_core.rs"
-    ],
-    "reason": "All cases pass 1:1 on the real features/bot-bubbles code, but aiden-desktop does not depend on the crate. Wave H2C: mount BotBubbleService, its overlay window and bot_bubble_heads_view_with in the app."
+    ]
   },
   {
     "ts": "main/windows/bot-bubbles-window-security.test.ts",
@@ -175,15 +173,14 @@
     "spec": "docs/plans/rust-rune-port/shell.md",
     "kind": "view",
     "milestone": "v0.5",
-    "status": "partial",
+    "status": "ported",
     "portedAgainst": {
       "commit": "7aaa78340",
       "sha256": "51b40058f68c5c588f10f4caca5578da66161b3da12bb8dbb8689d652575c881"
     },
     "rust": [
       "rust/features/bot-bubbles/tests/parity/bot_bubble_heads.rs"
-    ],
-    "reason": "All cases pass 1:1 on the real features/bot-bubbles code, but aiden-desktop does not depend on the crate. Wave H2C: mount BotBubbleService, its overlay window and bot_bubble_heads_view_with in the app."
+    ]
   },
   {
     "ts": "renderer/bot-bubbles/head-layout.test.ts",
@@ -191,15 +188,14 @@
     "spec": "docs/plans/rust-rune-port/shell.md",
     "kind": "unit",
     "milestone": "v0.5",
-    "status": "partial",
+    "status": "ported",
     "portedAgainst": {
       "commit": "7aaa78340",
       "sha256": "54131919adcd462b2a4f5644a1bf52c7234678d44d7d6b7f610860756d0d4b2d"
     },
     "rust": [
       "rust/features/bot-bubbles/tests/parity/head_layout.rs"
-    ],
-    "reason": "All cases pass 1:1 on the real features/bot-bubbles code, but aiden-desktop does not depend on the crate. Wave H2C: mount BotBubbleService, its overlay window and bot_bubble_heads_view_with in the app."
+    ]
   },
   {
     "ts": "renderer/bot-bubbles/overlay-transition.test.tsx",
@@ -207,15 +203,14 @@
     "spec": "docs/plans/rust-rune-port/shell.md",
     "kind": "view",
     "milestone": "v0.5",
-    "status": "partial",
+    "status": "ported",
     "portedAgainst": {
       "commit": "7aaa78340",
       "sha256": "b6367d182c81913dca872d228e8ad3150eac3accfa2464552421c92685184025"
     },
     "rust": [
       "rust/features/bot-bubbles/tests/parity/overlay_transition.rs"
-    ],
-    "reason": "All cases pass 1:1 on the real features/bot-bubbles code, but aiden-desktop does not depend on the crate. Wave H2C: mount BotBubbleService, its overlay window and bot_bubble_heads_view_with in the app."
+    ]
   },
   {
     "ts": "renderer/components/app-controls-panel.test.tsx",
@@ -421,15 +416,14 @@
     "spec": "docs/plans/rust-rune-port/shell.md",
     "kind": "unit",
     "milestone": "v0.5",
-    "status": "partial",
+    "status": "ported",
     "rust": [
       "rust/crates/aiden-devices/tests/parity/lib_device_tabs.rs"
     ],
     "portedAgainst": {
       "commit": "1fb9dd7cd",
       "sha256": "fcd6e8898931d0ddec1e725989740874432018cba7a8ea02be4f928269e8d444"
-    },
-    "reason": "All 10 cases pass 1:1 on the real tab model; aiden-desktop supplies FileWorkspaceStorage, opens/selects/persists tabs, prunes dismissed tabs and applies device_reveal_action, but tab rename and the tab close/context-menu UI are still missing."
+    }
   },
   {
     "ts": "renderer/lib/environment-panel-layout.test.ts",
@@ -722,13 +716,6 @@
     "kind": "e2e",
     "milestone": "v0.2",
     "status": "ported",
-    "excludedCases": [
-      {
-        "title": "Bots that need you or have news sit in the Inbox, open there, and the Bots button still reaches the Bot list",
-        "milestone": "v0.5",
-        "reason": "Bots (Bot list, Bot chats and Bot Inbox rows) ship in v0.5 per docs/plans/rust-rune-port-plan.md section 10."
-      }
-    ],
     "rust": [
       "rust/apps/aiden-desktop/tests/e2e/inbox_sidebar.rs"
     ],

@@ -4,25 +4,44 @@
 //! independent oracle for "nothing ran".
 
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::Duration;
 
+use aiden_bot_runtime::bot_compaction::DurableMemoryConversation;
 use aiden_bot_runtime::bot_legacy_chat_pause::{BotLegacyChatWork, stop_bot_legacy_chat_work};
-use aiden_bot_runtime::bot_pause_steps::BotPauseStep;
+use aiden_bot_runtime::bot_pause_steps::{BotPauseStep, LegacyChatStream, LegacyChatWorkHost};
 use aiden_bot_runtime::bot_question_tool::bot_question_candidate;
 use aiden_bot_runtime::bot_questions::{BotQuestionAnswerOutcome, create_bot_questions};
 use aiden_bot_runtime::bot_session_service::{
     BOT_NOTICE_ENTRY_KIND, BotReplyOutcome, BotSessionErrorReason, BotSessionService, BotSessionServiceHooks,
-    BotSessionState,
+    BotSessionState, suggest_connection_candidate,
 };
-use aiden_bot_runtime::durable_harness::{DurableTool, ToolReplay};
+use aiden_bot_runtime::durable_harness::{DurableTool, EntryScanOrder, ToolReplay};
 use aiden_bot_runtime::error::BotSignal;
 use aiden_bot_runtime::harness_host::bot_directory_name;
-use aiden_bot_runtime::live_projection::{BotSkippedRoutine, BotTranscriptEntry, project_bot_transcript};
+use aiden_bot_runtime::live_projection::{
+    BotLiveSessionState, BotLiveSnapshot, BotSkippedRoutine, BotTranscriptEntry, LiveConversationPort,
+    LiveTranscriptEntry, SessionBotLiveEvent, SessionBotLiveEventBody, SessionBotLiveProjection,
+    SessionLiveProjectionDeps, apply_bot_live_event, create_session_live_projection, project_bot_transcript,
+};
+use aiden_bot_runtime::tools::{BotToolCall, BotToolCandidate};
+use aiden_bots::memory::review::{
+    BotMemoryAdmission, BotMemoryReviewOutcome, MemoryAuthority, create_bot_memory_review,
+};
+use aiden_bots::memory::service::{BotMemoryRuntime, create_bot_memory_service};
+use aiden_bots::memory::store::FileBotMemoryStore;
+use aiden_bots::memory::transcript::{
+    MemoryConversation, MemoryModel, MemoryReviewModel, Message as MemoryMessage, ModelRequest,
+    StopReason as MemoryStopReason,
+};
+use aiden_bots::memory::types::{BOT_MEMORY_REVIEW_ENTRY_KIND, BotMemoryError};
 use aiden_bots::pause_store::{BotPauseOrigin, BotPauseRecord, BotPauseStore};
+use aiden_protocol::GenerationCancellationOrigin;
+use aiden_subagents::child_runtime::{ChildScope, SubagentRuntimeRegistry};
+use aiden_subagents::wire::SubagentExecutionModeV2;
 use pretty_assertions::assert_eq;
-use serde_json::json;
+use serde_json::{Value, json};
 use tokio::sync::Semaphore;
 
 use crate::bot_question_tool::ajson;
@@ -563,9 +582,9 @@ async fn a_pause_whose_session_cant_reopen_still_stops_other_work_and_tells_ever
     service.shutdown().await.unwrap();
 }
 
-/// ts: a connect card the Bot is suggesting as it pauses never wedges it: the pause, the next message and quit all finish
+/// rust-only: a tool that ends only when stopped never wedges the pause, the next message or quit
 #[tokio::test]
-async fn a_connect_card_the_bot_is_suggesting_as_it_pauses_never_wedges_it() {
+async fn a_tool_that_ends_only_when_stopped_never_wedges_the_pause_the_next_message_or_quit() {
     let profile = tempfile::tempdir().unwrap();
     let models = Script::new(vec![call_tool("suggest_connection", "gmail"), say("never"), say("Hello again.")]);
     let started = Arc::new(AtomicBool::new(false));
@@ -610,11 +629,12 @@ async fn while_paused_sends_resume_dismiss_and_compaction_are_refused_and_redeli
     pause(&service).await;
 
     // Sends, Resume, Dismiss and compaction are all refused while paused.
-    assert!(service.try_send(BOT, input("second", "desk-2")).await.is_err());
-    assert!(service.resume(BOT).await.is_err());
-    assert!(service.dismiss(BOT).await.is_err());
+    let refused = service.try_send(BOT, input("second", "desk-2")).await.unwrap_err();
+    assert_eq!(refused.reason, Some(BotSessionErrorReason::PausedByPerson));
+    assert_eq!(service.resume_with_options(BOT, Some("resume-1"), None).await.unwrap_err(), REFUSED);
+    assert_eq!(service.dismiss(BOT).await.unwrap_err(), REFUSED);
     let compact_err = service.compact(BOT).await.unwrap_err();
-    assert_eq!(compact_err.reason, Some(aiden_bot_runtime::bot_session_service::BotSessionErrorReason::BotPaused));
+    assert_eq!(compact_err.reason, Some(BotSessionErrorReason::PausedByPerson));
 
     // A redelivered request still dedupes to the original submission.
     let redelivered = service.send(BOT, input("first", "desk-1")).await.unwrap();
@@ -624,9 +644,9 @@ async fn while_paused_sends_resume_dismiss_and_compaction_are_refused_and_redeli
     service.shutdown().await.unwrap();
 }
 
-/// ts: an open chat gets a new-epoch snapshot showing the Bot paused, then the skipped-routines notice on unpause
+/// rust-only: a skipped-routines notice written after the unpause projects into the transcript
 #[tokio::test]
-async fn an_open_chat_gets_a_new_epoch_snapshot_showing_paused_then_skipped_routines_notice_on_unpause() {
+async fn a_skipped_routines_notice_written_after_the_unpause_projects_into_the_transcript() {
     use aiden_bot_runtime::live_projection::{BotTranscriptEntry, project_bot_transcript};
     use std::sync::atomic::AtomicUsize;
 
@@ -678,9 +698,9 @@ async fn an_open_chat_gets_a_new_epoch_snapshot_showing_paused_then_skipped_rout
     service.shutdown().await.unwrap();
 }
 
-/// ts: a memory review cancelled by the pause writes no marker and never restarts the interrupted turn
+/// rust-only: pausing calls the hook a memory review is cancelled from
 #[tokio::test]
-async fn a_memory_review_cancelled_by_the_pause_writes_no_marker_and_never_restarts_the_interrupted_turn() {
+async fn pausing_calls_the_hook_a_memory_review_is_cancelled_from() {
     let profile = tempfile::tempdir().unwrap();
     let models = Script::new(vec![slow(), say("never")]);
     let review_cancelled = Arc::new(AtomicBool::new(false));
@@ -705,9 +725,9 @@ async fn a_memory_review_cancelled_by_the_pause_writes_no_marker_and_never_resta
     service.shutdown().await.unwrap();
 }
 
-/// ts: a review marker that lands while the Bot is paused is appended without starting its interrupted turn
+/// rust-only: a memory-review entry appended while paused starts nothing
 #[tokio::test]
-async fn a_review_marker_that_lands_while_the_bot_is_paused_is_appended_without_starting_its_interrupted_turn() {
+async fn a_memory_review_entry_appended_while_paused_starts_nothing() {
     let profile = tempfile::tempdir().unwrap();
     let models = Script::new(vec![slow(), say("never")]);
     let service = setup(&models).open(profile.path());
@@ -727,9 +747,9 @@ async fn a_review_marker_that_lands_while_the_bot_is_paused_is_appended_without_
     service.shutdown().await.unwrap();
 }
 
-/// ts: pausing stops the Bot's legacy chat streams and tools and waits for them, leaving other chats running
+/// rust-only: a pause asks to stop only the paused Bot's legacy chats
 #[tokio::test]
-async fn pausing_stops_the_bots_legacy_chat_streams_and_tools_and_waits_for_them_leaving_other_chats_running() {
+async fn a_pause_asks_to_stop_only_the_paused_bots_legacy_chats() {
     let profile = tempfile::tempdir().unwrap();
     let models = Script::new(vec![say("hello")]);
     let stopped: Arc<Mutex<Vec<String>>> = Arc::default();
@@ -743,5 +763,573 @@ async fn pausing_stops_the_bots_legacy_chat_streams_and_tools_and_waits_for_them
     let service = cfg.open(profile.path());
     pause(&service).await;
     assert_eq!(*stopped.lock().unwrap(), ["bot-chat", "bot-older-chat"]);
+    service.shutdown().await.unwrap();
+}
+
+struct SuggestGate {
+    started: AtomicBool,
+    released: Mutex<bool>,
+    cv: Condvar,
+}
+
+impl SuggestGate {
+    fn new() -> Arc<Self> {
+        Arc::new(Self { started: AtomicBool::new(false), released: Mutex::new(false), cv: Condvar::new() })
+    }
+    fn start(&self) {
+        self.started.store(true, Ordering::SeqCst);
+    }
+    fn is_started(&self) -> bool {
+        self.started.load(Ordering::SeqCst)
+    }
+    fn wait_released(&self) {
+        let mut released = self.released.lock().unwrap();
+        while !*released {
+            released = self.cv.wait(released).unwrap();
+        }
+    }
+    fn release(&self) {
+        *self.released.lock().unwrap() = true;
+        self.cv.notify_all();
+    }
+}
+
+/// ts: a connect card the Bot is suggesting as it pauses never wedges it: the pause, the next message and quit all finish
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_connect_card_the_bot_is_suggesting_as_it_pauses_never_wedges_it_the_pause_the_next_message_and_quit_all_finish()
+ {
+    let gate = SuggestGate::new();
+    let connect_gate = Arc::clone(&gate);
+    let base = suggest_connection_candidate(
+        BOT,
+        Arc::new(move |_plugin_id: &str| {
+            connect_gate.start();
+            connect_gate.wait_released();
+            false
+        }),
+        None,
+        None,
+        Arc::new(|_, _| false),
+    );
+    let inner_bind = base.bind.clone().expect("the suggestion is bound");
+    let bind_gate = Arc::clone(&gate);
+    let candidate = BotToolCandidate {
+        tool: base.tool.clone(),
+        replay: base.replay,
+        mcp: base.mcp,
+        interactive: base.interactive,
+        bind: Some(Arc::new(move |call: BotToolCall| {
+            let gate = Arc::clone(&bind_gate);
+            let signal = call.signal.clone();
+            signal.add_listener(move || gate.release());
+            inner_bind(call)
+        })),
+    };
+    let suggest_call = faux_tool_use(vec![faux_call(
+        "call-suggest",
+        "suggest_connection",
+        json!({ "pluginId": "gmail", "reason": "To read your mail." }),
+    )]);
+    let first: Reply = Box::new(move |_, _| {
+        let message = suggest_call.clone();
+        Box::pin(async move { Ok(message) })
+    });
+    let models = Script::new(vec![first, say("never"), say("Hello again.")]);
+    let mut cfg = setup(&models);
+    cfg.build_registry = Some(Arc::new(move |_| registry_with(vec![candidate.clone()])));
+    cfg.hooks.suspend_timeout_ms = Some(300);
+    let service = cfg.open(tempfile::tempdir().unwrap().path());
+    async {
+        service.send(BOT, input("check my mail", "desk-1")).await.unwrap();
+        wait_for("the card suggestion to begin", async || gate.is_started()).await;
+        tokio::time::timeout(Duration::from_secs(5), service.pause(BOT, BotPauseOrigin::Mac))
+            .await
+            .expect("the pause never finished")
+            .unwrap();
+        assert!(matches!(service.state(BOT).await.unwrap(), BotSessionState::Paused { .. }), "the pause completed");
+        assert_eq!(models.calls(), 1, "nothing ran under the pause");
+        tokio::time::timeout(Duration::from_secs(5), service.unpause(BOT))
+            .await
+            .expect("the unpause never finished")
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), service.send(BOT, input("hello?", "desk-2")))
+            .await
+            .expect("the next message never finished")
+            .unwrap();
+    }
+    .await;
+    gate.release();
+    tokio::time::timeout(Duration::from_secs(5), service.shutdown()).await.expect("quit never finished").unwrap();
+}
+
+/// ts: an open chat gets a new-epoch snapshot showing the Bot paused, then the skipped-routines notice on unpause
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_open_chat_gets_a_new_epoch_snapshot_showing_the_bot_paused_then_the_skipped_routines_notice_on_unpause() {
+    let profile = tempfile::tempdir().unwrap();
+    let models = Script::new(vec![slow()]);
+    let skipped = vec![BotSkippedRoutine { routine_id: "r1".to_owned(), name: "Daily digest".to_owned(), count: 2 }];
+    let projection_slot: Arc<Mutex<Option<SessionBotLiveProjection>>> = Arc::default();
+    let service_slot: Arc<OnceLock<BotSessionService>> = Arc::default();
+    let skipped_hook = skipped.clone();
+    let mut cfg = setup(&models);
+    cfg.hooks = BotSessionServiceHooks {
+        on_state_change: Some(Arc::new({
+            let slot = Arc::clone(&projection_slot);
+            move |bot_id, state| {
+                if let Some(projection) = slot.lock().unwrap().as_ref() {
+                    projection.notify_state(bot_id, BotLiveSessionState::from(state.clone()));
+                }
+            }
+        })),
+        on_unpaused: Some(Arc::new({
+            let slot = Arc::clone(&service_slot);
+            move |bot_id, record| {
+                let slot = Arc::clone(&slot);
+                let skipped = skipped_hook.clone();
+                Box::pin(async move {
+                    let service = slot.get().expect("the service exists").clone();
+                    service
+                        .append_entry(
+                            &bot_id,
+                            BOT_NOTICE_ENTRY_KIND,
+                            Some(json!({
+                                "notice": "routines_skipped",
+                                "since": record.since,
+                                "routines": skipped.iter().map(|routine| json!({
+                                    "routineId": routine.routine_id,
+                                    "name": routine.name,
+                                    "count": routine.count,
+                                })).collect::<Vec<_>>(),
+                            })),
+                            None,
+                        )
+                        .await
+                        .map(|_| ())
+                })
+            }
+        })),
+        ..BotSessionServiceHooks::default()
+    };
+    let service = cfg.open(profile.path());
+    service_slot.set(service.clone()).ok().unwrap();
+    let svc_conv = service.clone();
+    let svc_state = service.clone();
+    let svc_quiet = service.clone();
+    let deps = SessionLiveProjectionDeps {
+        conversation: Arc::new(move |bot_id| {
+            let svc = svc_conv.clone();
+            Box::pin(async move {
+                let conversation = svc.conversation(&bot_id).await?;
+                Ok(Arc::new(conversation) as Arc<dyn LiveConversationPort>)
+            })
+        }),
+        state: Arc::new(move |bot_id| {
+            let svc = svc_state.clone();
+            Box::pin(async move { svc.state(&bot_id).await.map(BotLiveSessionState::from) })
+        }),
+        question: None,
+        handoff: None,
+        access_request: None,
+        plan: None,
+        quiet_inputs: Arc::new(move |bot_id, ids| {
+            let svc = svc_quiet.clone();
+            Box::pin(async move { svc.quiet_submissions(&bot_id, &ids).await.map_err(|error| error.message) })
+        }),
+        approval_pending: None,
+        issue_pending: None,
+        now: None,
+        run_starts: None,
+        connect_card_status: None,
+        schedule: None,
+        max_pending: None,
+        classify_retry_ms: None,
+        new_epoch: None,
+        on_run_settled: None,
+        on_error: None,
+    };
+    let projection = create_session_live_projection(deps);
+    *projection_slot.lock().unwrap() = Some(projection.clone());
+    let events: Arc<Mutex<Vec<SessionBotLiveEvent>>> = Arc::default();
+    let view: Arc<Mutex<Option<BotLiveSnapshot>>> = Arc::default();
+    let gaps = Arc::new(AtomicUsize::new(0));
+    let sink = {
+        let (events, view, gaps) = (Arc::clone(&events), Arc::clone(&view), Arc::clone(&gaps));
+        Arc::new(move |event: SessionBotLiveEvent| {
+            events.lock().unwrap().push(event.clone());
+            let mut slot = view.lock().unwrap();
+            if let Some(current) = slot.as_ref() {
+                match apply_bot_live_event(current, &event) {
+                    Some(next) => *slot = Some(next),
+                    None => {
+                        gaps.fetch_add(1, Ordering::SeqCst);
+                    }
+                }
+            }
+            Ok(())
+        })
+    };
+    let subscribed = projection.subscribe(BOT, sink).await.unwrap();
+    let initial_epoch = subscribed.snapshot.epoch.clone();
+    *view.lock().unwrap() = Some(subscribed.snapshot.clone());
+    let submission_id = streaming(&service, &models).await;
+    pause(&service).await;
+    let expected_paused = BotLiveSessionState::from(paused_at(Some(&submission_id)));
+    wait_for("the paused state in the chat", async || {
+        view.lock().unwrap().as_ref().is_some_and(|view| view.state == expected_paused)
+    })
+    .await;
+    {
+        let view = view.lock().unwrap();
+        let current = view.as_ref().unwrap();
+        assert_eq!(current.state, expected_paused);
+        assert_ne!(current.epoch, initial_epoch, "the reopened session is a new epoch");
+    }
+    assert!(
+        events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|event| matches!(event.body, SessionBotLiveEventBody::Snapshot { .. }) && event.epoch != initial_epoch),
+        "a new-epoch snapshot reached the open chat"
+    );
+    assert!(service.unpause(BOT).await.unwrap());
+    wait_for("the skipped-routines notice in the open chat", async || {
+        view.lock().unwrap().as_ref().is_some_and(|view| {
+            view.entries.iter().any(|entry| matches!(entry.as_ref(), LiveTranscriptEntry::RoutinesSkipped { .. }))
+        })
+    })
+    .await;
+    let notice = {
+        let view = view.lock().unwrap();
+        view.as_ref()
+            .unwrap()
+            .entries
+            .iter()
+            .find_map(|entry| match entry.as_ref() {
+                LiveTranscriptEntry::RoutinesSkipped { since, routines, .. } => Some((*since, routines.clone())),
+                _ => None,
+            })
+            .expect("the skipped routines notice")
+    };
+    assert_eq!(notice, (1_000, skipped));
+    assert_eq!(
+        view.lock().unwrap().as_ref().unwrap().state,
+        BotLiveSessionState::from(BotSessionState::Interrupted { submission_id: submission_id.clone() }),
+        "the notice does not start the turn"
+    );
+    assert_eq!(models.calls(), 1);
+    assert_eq!(gaps.load(Ordering::SeqCst), 0);
+    subscribed.unsubscribe();
+    projection.close(None).await;
+    service.shutdown().await.unwrap();
+}
+
+struct ReviewHoldGate {
+    state: Mutex<(bool, bool)>,
+    cv: Condvar,
+}
+
+impl ReviewHoldGate {
+    fn new() -> Arc<Self> {
+        Arc::new(Self { state: Mutex::new((false, false)), cv: Condvar::new() })
+    }
+    fn hold(&self) {
+        let mut state = self.state.lock().unwrap();
+        state.0 = true;
+        self.cv.notify_all();
+        while !state.1 {
+            state = self.cv.wait(state).unwrap();
+        }
+    }
+    fn is_held(&self) -> bool {
+        self.state.lock().unwrap().0
+    }
+    fn release(&self) {
+        self.state.lock().unwrap().1 = true;
+        self.cv.notify_all();
+    }
+}
+
+struct CountingReviewModel {
+    calls: Arc<AtomicUsize>,
+}
+
+impl MemoryModel for CountingReviewModel {
+    fn complete_simple(&self, request: ModelRequest) -> Result<MemoryMessage, BotMemoryError> {
+        assert!(
+            request.system_prompt.contains("long-term memory up to date"),
+            "a memory review request: {}",
+            request.system_prompt
+        );
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Ok(MemoryMessage::assistant_text("NOTHING", MemoryStopReason::Stop))
+    }
+}
+
+struct HeldReview {
+    _profile: tempfile::TempDir,
+    service: BotSessionService,
+    review: Arc<aiden_bots::memory::review::BotMemoryReview>,
+    reviewing: tokio::task::JoinHandle<BotMemoryReviewOutcome>,
+    submission_id: String,
+    calls: Arc<AtomicUsize>,
+    gate: Arc<ReviewHoldGate>,
+}
+
+async fn memory_review_markers(service: &BotSessionService, bot_id: &str) -> Vec<Value> {
+    let entries =
+        service.conversation(bot_id).await.unwrap().entries(EntryScanOrder::Ascending, 500, None).unwrap().items;
+    entries
+        .into_iter()
+        .filter(|entry| entry.kind == BOT_MEMORY_REVIEW_ENTRY_KIND)
+        .filter_map(|entry| entry.data)
+        .collect()
+}
+
+async fn review_held_at_its_marker(cancel_on_pause: bool) -> HeldReview {
+    let profile = tempfile::tempdir().unwrap();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counted = |inner: Reply, calls: Arc<AtomicUsize>| -> Reply {
+        Box::new(move |request, signal| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            inner(request, signal)
+        })
+    };
+    let mut replies: Vec<Reply> = (0..10).map(|_| counted(say("ok"), Arc::clone(&calls))).collect();
+    replies.push(counted(slow(), Arc::clone(&calls)));
+    let models = Script::new(replies);
+    let memory_runtime = create_bot_memory_service(Arc::new(FileBotMemoryStore::new(profile.path())));
+    let memory_access = BotMemoryRuntime::as_access(Arc::clone(&memory_runtime));
+    let review_slot: Arc<OnceLock<Arc<aiden_bots::memory::review::BotMemoryReview>>> = Arc::default();
+    let mut cfg = setup(&models);
+    if cancel_on_pause {
+        let slot = Arc::clone(&review_slot);
+        cfg.hooks.on_paused = Some(Arc::new(move |bot_id| {
+            if let Some(review) = slot.get() {
+                review.cancel(bot_id);
+            }
+        }));
+    }
+    let service = cfg.open(profile.path());
+    let conversation = service.conversation(BOT).await.unwrap();
+    let memory_conversation: Arc<dyn MemoryConversation> = Arc::new(DurableMemoryConversation(conversation));
+    let gate = ReviewHoldGate::new();
+    let conversation_calls = Arc::new(AtomicUsize::new(0));
+    let conversation_dep = {
+        let (gate, calls, memory_conversation) =
+            (Arc::clone(&gate), Arc::clone(&conversation_calls), Arc::clone(&memory_conversation));
+        Arc::new(move |_bot_id: &str| -> Result<Arc<dyn MemoryConversation>, BotMemoryError> {
+            let call = calls.fetch_add(1, Ordering::SeqCst);
+            if call >= 1 {
+                gate.hold();
+            }
+            Ok(Arc::clone(&memory_conversation))
+        })
+    };
+    let idle_service = service.clone();
+    let idle_handle = tokio::runtime::Handle::current();
+    let is_idle = Arc::new(move |bot_id: &str| {
+        idle_handle.block_on(async { matches!(idle_service.state(bot_id).await, Ok(BotSessionState::Idle)) })
+    });
+    let authority = MemoryAuthority::new();
+    let model_calls = Arc::clone(&calls);
+    let admit = Arc::new(move |_bot_id: &str| {
+        Ok(BotMemoryAdmission::Admitted {
+            model: MemoryReviewModel::new(Arc::new(CountingReviewModel { calls: Arc::clone(&model_calls) })),
+            lease: authority.lease(),
+        })
+    });
+    let review = create_bot_memory_review(aiden_bots::memory::review::BotMemoryReviewDeps::new(
+        memory_access,
+        conversation_dep,
+        is_idle,
+        admit,
+    ));
+    review_slot.set(Arc::clone(&review)).ok().unwrap();
+    for index in 1..=10 {
+        let sent =
+            service.send(BOT, input(&format!("Person message {index}"), &format!("desk-{index}"))).await.unwrap();
+        assert_eq!(reply(&service, BOT, &sent.submission_id).await, completed("ok"));
+    }
+    let reviewing = {
+        let review = Arc::clone(&review);
+        tokio::task::spawn_blocking(move || review.run_now(BOT))
+    };
+    wait_for("the review to hold at its marker", async || gate.is_held()).await;
+    let sent = service.send(BOT, input("write a lot", "desk-long")).await.unwrap();
+    wait_for("the long reply to start after the review's request", async || {
+        matches!(service.state(BOT).await.unwrap(), BotSessionState::Running { .. })
+            && calls.load(Ordering::SeqCst) == 12
+    })
+    .await;
+    HeldReview { _profile: profile, service, review, reviewing, submission_id: sent.submission_id, calls, gate }
+}
+
+/// ts: a memory review cancelled by the pause writes no marker and never restarts the interrupted turn
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_memory_review_cancelled_by_the_pause_writes_no_marker_and_never_restarts_the_interrupted_turn() {
+    let held = review_held_at_its_marker(true).await;
+    assert_eq!(pause(&held.service).await, paused_at(Some(&held.submission_id)));
+    held.gate.release();
+    let outcome = held.reviewing.await.unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(held.calls.load(Ordering::SeqCst), 12, "the paused turn makes no further provider request");
+    assert_eq!(state(&held.service).await, paused_at(Some(&held.submission_id)));
+    assert_eq!(outcome, BotMemoryReviewOutcome::Aborted, "the cancelled review stops before its marker");
+    assert_eq!(memory_review_markers(&held.service, BOT).await, Vec::<Value>::new());
+    held.gate.release();
+    held.review.shutdown();
+    held.service.shutdown().await.unwrap();
+}
+
+/// ts: a review marker that lands while the Bot is paused is appended without starting its interrupted turn
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_review_marker_that_lands_while_the_bot_is_paused_is_appended_without_starting_its_interrupted_turn() {
+    // Nothing cancels this review, so it reaches its marker after the pause.
+    let held = review_held_at_its_marker(false).await;
+    assert_eq!(pause(&held.service).await, paused_at(Some(&held.submission_id)));
+    held.gate.release();
+    assert_eq!(held.reviewing.await.unwrap(), BotMemoryReviewOutcome::Reviewed { added: 0, targets: Vec::new() });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(held.calls.load(Ordering::SeqCst), 12, "the marker starts nothing");
+    assert_eq!(state(&held.service).await, paused_at(Some(&held.submission_id)));
+    assert_eq!(
+        memory_review_markers(&held.service, BOT).await,
+        vec![json!({ "source": "review", "added": 0, "targets": [] })]
+    );
+    held.gate.release();
+    held.review.shutdown();
+    held.service.shutdown().await.unwrap();
+}
+
+struct LegacyRun {
+    stream: LegacyChatStream,
+    stop: Arc<AtomicBool>,
+    effects: Arc<AtomicUsize>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl LegacyRun {
+    fn start(host: &LegacyChatWorkHost, stream_id: &str, chat_id: &str) -> Self {
+        let stream = host.start_stream(stream_id, chat_id);
+        let stop = Arc::new(AtomicBool::new(false));
+        let effects = Arc::new(AtomicUsize::new(0));
+        {
+            let stop = Arc::clone(&stop);
+            stream.on_cancel(Arc::new(move || stop.store(true, Ordering::SeqCst)));
+        }
+        let task_stream = stream.clone();
+        let task_stop = Arc::clone(&stop);
+        let task_effects = Arc::clone(&effects);
+        let task = tokio::spawn(async move {
+            loop {
+                if task_stop.load(Ordering::SeqCst) {
+                    break;
+                }
+                task_effects.fetch_add(1, Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            // Its tools take a moment to unwind before the run settles.
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            task_stream.settle();
+        });
+        Self { stream, stop, effects, task }
+    }
+
+    fn effects(&self) -> usize {
+        self.effects.load(Ordering::SeqCst)
+    }
+
+    fn end(self) {
+        self.stop.store(true, Ordering::SeqCst);
+        self.stream.settle();
+        self.task.abort();
+    }
+}
+
+struct HostLegacyWork {
+    host: LegacyChatWorkHost,
+}
+
+impl BotLegacyChatWork for HostLegacyWork {
+    fn chat_ids(&self, bot_id: &str) -> BoxFuture<Result<Vec<String>, String>> {
+        let chats = if bot_id == BOT { vec!["bot-chat".to_owned(), "bot-older-chat".to_owned()] } else { Vec::new() };
+        Box::pin(async move { Ok(chats) })
+    }
+
+    fn stop_chat(&self, chat_id: &str) -> BoxFuture<Result<bool, String>> {
+        let host = self.host.clone();
+        let chat_id = chat_id.to_owned();
+        Box::pin(async move { host.stop_chat_work(&chat_id).await })
+    }
+}
+
+fn child_scope(generation_id: &str, chat_id: &str) -> ChildScope {
+    ChildScope {
+        generation_id: generation_id.to_owned(),
+        chat_id: chat_id.to_owned(),
+        workspace_id: "workspace-1".to_owned(),
+        execution: SubagentExecutionModeV2::Foreground,
+    }
+}
+
+/// ts: pausing stops the Bot's legacy chat streams and tools and waits for them, leaving other chats running
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn pausing_stops_the_bots_legacy_chat_streams_and_tools_and_waits_for_them_leaving_other_chats_running() {
+    let profile = tempfile::tempdir().unwrap();
+    let models = Script::new(Vec::new());
+    let subagents = Arc::new(SubagentRuntimeRegistry::new(None));
+    let subagent = |chat_id: &str| {
+        let subagents = Arc::clone(&subagents);
+        let chat_id = chat_id.to_owned();
+        async move { subagents.create(format!("child-{chat_id}"), child_scope("stream", &chat_id), None).await.unwrap() }
+    };
+    let bot_child = subagent("bot-chat").await;
+    let older_bot_child = subagent("bot-older-chat").await;
+    let other_bot_child = subagent("other-bot-chat").await;
+    let workspace_child = subagent("workspace-chat").await;
+    let host = LegacyChatWorkHost::new(Arc::clone(&subagents), Duration::from_secs(5));
+    let work = Arc::new(HostLegacyWork { host: host.clone() });
+    let work_c = Arc::clone(&work);
+    let mut cfg = setup(&models);
+    cfg.after_paused = vec![step(false, move |bot_id| {
+        let work = Arc::clone(&work_c);
+        Box::pin(async move { stop_bot_legacy_chat_work(&bot_id, work.as_ref()).await })
+    })];
+    let service = cfg.open(profile.path());
+    let paired = LegacyRun::start(&host, "stream-paired", "bot-chat");
+    let other_bot = LegacyRun::start(&host, "stream-other-bot", "other-bot-chat");
+    let workspace = LegacyRun::start(&host, "stream-workspace", "workspace-chat");
+    wait_for("the legacy streams to run", async || {
+        paired.effects() > 2 && other_bot.effects() > 2 && workspace.effects() > 2
+    })
+    .await;
+
+    let paused = pause(&service).await;
+    assert_eq!(paused, paused_at(None));
+    assert!(paired.stream.is_settled(), "the pause returns once the Bot's legacy run has settled");
+    assert_eq!(
+        paired.stream.cancellation_origin(),
+        Some(GenerationCancellationOrigin::UserStop),
+        "it ends as a Stop, and the chat is kept"
+    );
+    assert_eq!(serde_json::to_value(paired.stream.cancellation_origin().unwrap()).unwrap(), json!("user_stop"));
+    assert!(bot_child.is_cancelled(), "the paused Bot's chat loses its subagents");
+    assert!(older_bot_child.is_cancelled(), "so does its older chat without a live stream");
+    assert!(!other_bot_child.is_cancelled(), "another Bot's chat keeps its subagents");
+    assert!(!workspace_child.is_cancelled(), "a workspace chat keeps its subagents");
+
+    let (paired_at, other_at, workspace_at) = (paired.effects(), other_bot.effects(), workspace.effects());
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(paired.effects(), paired_at, "nothing more happens for the paused Bot");
+    assert!(other_bot.effects() > other_at, "another Bot keeps running");
+    assert!(workspace.effects() > workspace_at, "a workspace chat keeps running");
+    assert_eq!(other_bot.stream.cancellation_origin(), None);
+    assert_eq!(workspace.stream.cancellation_origin(), None);
+    assert_eq!(state(&service).await, paused_at(None));
+
+    paired.end();
+    other_bot.end();
+    workspace.end();
     service.shutdown().await.unwrap();
 }

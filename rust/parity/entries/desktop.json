@@ -372,17 +372,10 @@
     "kind": "e2e",
     "milestone": "v0.1",
     "status": "ported",
-    "reason": "All 7 v0.1 cases run and pass end-to-end against the real desktop app in rust/apps/aiden-desktop/tests/e2e/settings_unification.rs (workspace paths with formatWorkspacePath/workspaceSecondaryLabel in aiden-shell, theme tiles, chat width on transcript + composer + jump layer, page fit at 1280/600/390, composer context usage meter, the 3 v0.1 chat-detail selects with M2 Open chat links in omitted, and page opens at top); rust/features/settings/tests/parity/settings_unification.rs retains feature/component checks without duplicate ts: tags. The v0.2 case 'disabling Skills removes hidden instructions from the next provider request' runs end-to-end through the composer $ Skills picker, Settings > Skills and the desktop skill handoff/disabled-Skills projection. Review-H2B 2026-12-15: Live audio, Bot messaging, the merged Voice & Speech tabs and the tab half of 'opens at the top' also run end-to-end. Only the settings-search case is excluded. S-final2: 'text fields rest on a fill and deepen it on focus without an accent edge' now runs end-to-end on the Voice & Speech \"Heard as\" field (features/voice dictionary input_shell: focus deepens the fill to control, border unchanged, no ring).",
+    "reason": "All 7 v0.1 cases run and pass end-to-end against the real desktop app in rust/apps/aiden-desktop/tests/e2e/settings_unification.rs (workspace paths with formatWorkspacePath/workspaceSecondaryLabel in aiden-shell, theme tiles, chat width on transcript + composer + jump layer, page fit at 1280/600/390, composer context usage meter, the 3 v0.1 chat-detail selects with M2 Open chat links in omitted, and page opens at top); rust/features/settings/tests/parity/settings_unification.rs retains feature/component checks without duplicate ts: tags. The v0.2 case 'disabling Skills removes hidden instructions from the next provider request' runs end-to-end through the composer $ Skills picker, Settings > Skills and the desktop skill handoff/disabled-Skills projection. Review-H2B 2026-12-15: Live audio, Bot messaging, the merged Voice & Speech tabs and the tab half of 'opens at the top' also run end-to-end. H2F: the settings-search case runs end-to-end too, so all 16 TS cases are covered and none is excluded. S-final2: 'text fields rest on a fill and deepen it on focus without an accent edge' now runs end-to-end on the Voice & Speech \"Heard as\" field (features/voice dictionary input_shell: focus deepens the fill to control, border unchanged, no ring).",
     "rust": [
       "rust/features/settings/tests/parity/settings_unification.rs",
       "rust/apps/aiden-desktop/tests/e2e/settings_unification.rs"
-    ],
-    "excludedCases": [
-      {
-        "title": "settings search opens the tab that matched, the Links row on Appearance and Bot messaging on Approvals",
-        "milestone": "v0.5",
-        "reason": "Review-H2B 2026-12-15: Appearance has no search anchor for its Links row (features/settings/src/appearance.rs). The Text to Speech tab and Bot messaging halves are covered by a Rust-only e2e, settings_search_opens_tts_tab_and_bot_messaging_on_approvals."
-      }
     ],
     "portedAgainst": {
       "commit": "bdb4b26c6",

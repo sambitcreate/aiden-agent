@@ -7,7 +7,7 @@
 //! unavailable (e.g. offline Mac build without CEF SDK), production paths return
 //! [`BrowserEngineError::SidecarUnavailable`] and NEVER fabricate page content.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -18,17 +18,27 @@ use std::time::Duration;
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 
+pub use crate::bot_boundary::{
+    BROWSER_BELONGS_TO_BOT, BROWSER_BOT_GRAB_REFUSED, BROWSER_BOUNDARY_ACTION_REFUSED,
+    BROWSER_BOUNDARY_REFUSED_ACTIONS, BROWSER_HELD_FIELDS_UNAVAILABLE_TITLE, BROWSER_HELD_TAB_TITLE,
+    BROWSER_PORT_BELONGS_TO_BOT, BrowserFieldProbe, BrowserProbeTarget, HELD_FIELDS_UNOBSERVED,
+};
 use crate::chat_presentation::{
     ActivationPrevious, ActivationTarget, BrowserPresentationIntent, RestoreSelectionCheck, ReusableTabCandidate,
     TabActivationParams, advance_browser_presentation_intent, can_admit_restore_selection, find_reusable_browser_tab,
     plan_browser_tab_activation, prune_remembered_browser_tab,
 };
 use crate::core_helpers::same_browser_page;
+use crate::credential_boundary::{
+    BROWSER_HELD_TAB_REFUSED, BROWSER_IMAGE_MASKED_NOTE, BROWSER_SENSITIVE_FIELD_SOURCE, BoundaryViewport,
+    CredentialBoundaryPort, MaskedSnapshotImage, RawBitmap, assert_boundary_selector, boundary_refusal_of,
+    browser_boundary_locator_expression, browser_boundary_name_source,
+};
 use crate::policies::{BrowserPermissionKind, can_grant_browser_permission, normalize_sign_in_origin};
 use crate::types::{
     BrowserAgentAccessOverride, BrowserAppearance, BrowserBounds, BrowserCommandResult, BrowserDefaults,
-    BrowserHeldForPerson, BrowserHistoryEntry, BrowserImage, BrowserProfile, BrowserProfileKind, BrowserRecording,
-    BrowserServer, BrowserSnapshot, BrowserState, BrowserTab, BrowserViewport, MAX_BROWSER_TABS,
+    BrowserHeldForPerson, BrowserHistoryEntry, BrowserHoldReason, BrowserImage, BrowserProfile, BrowserProfileKind,
+    BrowserRecording, BrowserServer, BrowserSnapshot, BrowserState, BrowserTab, BrowserViewport, MAX_BROWSER_TABS,
     resolve_browser_agent_access,
 };
 
@@ -1900,6 +1910,9 @@ pub struct BrowserService {
     /// NOTE Gate-rest2: `loadBrowserUrl(wc, url)` of each tab's navigate command in flight: the
     /// tab's engine navigation events drive it, and it decides the command's load reply.
     load_waiters: Mutex<HashMap<String, Arc<Mutex<crate::navigation_load::BrowserLoadTracker>>>>,
+    /// Per-tab Bot credential-boundary state: remembered sensitive fields and held-tab coverage.
+    /// Kept apart from the public tab state so credential memory never serializes into state events.
+    bot_tabs: Mutex<HashMap<String, crate::bot_boundary::BotTabState>>,
 }
 
 /// NOTE O-browser14 (test seam): a held navigate command deadline
@@ -2094,6 +2107,7 @@ impl BrowserService {
             preview_navigations: Mutex::new(HashMap::new()),
             deadline_hold: Mutex::new(None),
             load_waiters: Mutex::new(HashMap::new()),
+            bot_tabs: Mutex::new(HashMap::new()),
             throttling: Mutex::new(HashMap::new()),
             recording_leases: Mutex::new(HashMap::new()),
             recording_deadlines: Mutex::new(HashMap::new()),
@@ -2449,6 +2463,688 @@ impl BrowserService {
         self.state_epoch.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
 
+    /// Close every tab belonging to a Bot (`closeBotTabs`): its registered browser workspaces
+    /// and any tab opened with its `bot:<id>` profile, keeping its stored profile data.
+    pub fn close_bot_tabs(&self, bot_id: &str) {
+        let profile_id = crate::bot_profile::bot_browser_profile_id(bot_id)
+            .unwrap_or_else(|_| format!("{}{bot_id}", crate::bot_profile::BOT_BROWSER_PROFILE_PREFIX));
+        for workspace_id in crate::bot_workspaces::browser_workspaces_of_bot(bot_id) {
+            let exists = self.inner.lock().unwrap_or_else(|e| e.into_inner()).workspaces.contains_key(&workspace_id);
+            if exists {
+                self.close_for_workspace(&workspace_id);
+            }
+        }
+        let remaining: Vec<(String, String)> = {
+            let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            guard
+                .workspaces
+                .iter()
+                .flat_map(|(workspace_id, ws)| {
+                    ws.tabs
+                        .iter()
+                        .filter(|tab| tab.profile_id == profile_id)
+                        .map(move |tab| (workspace_id.clone(), tab.id.clone()))
+                })
+                .collect()
+        };
+        for (workspace_id, tab_id) in remaining {
+            drop(self.close_tab(&workspace_id, &tab_id));
+        }
+    }
+
+    /// Delete a Bot's browser data (`clearBotProfile`): close its tabs (in its managed workspace
+    /// and wherever its profile is open), clear the profile's storage/cache/auth through the
+    /// engine, and forget the workspace admission. Idempotent, and works after a restart with
+    /// no tabs.
+    pub fn clear_bot_profile(&self, bot_id: &str) -> Result<(), BrowserEngineError> {
+        let profile_id =
+            crate::bot_profile::bot_browser_profile_id(bot_id).map_err(BrowserEngineError::CommandFailed)?;
+        self.close_bot_tabs(bot_id);
+        let cleared = self.engine().clear_profile_data(&profile_id);
+        if cleared.is_ok() {
+            crate::bot_workspaces::forget_bot_browser_workspace(bot_id);
+        }
+        cleared
+    }
+
+    /// The Bot-facing projection of a workspace's browser state: a held tab hides the person's
+    /// address, title, icon and errors, and a tab whose held-field coverage was lost says its
+    /// password protection is unavailable. The person's own [`Self::get_state`] stays unredacted.
+    pub fn get_bot_state(&self, workspace_id: &str) -> BrowserState {
+        let mut state = self.get_state(workspace_id);
+        let bot_tabs = self.bot_tabs.lock().unwrap_or_else(|e| e.into_inner());
+        for tab in &mut state.tabs {
+            let lost = bot_tabs.get(&tab.id).is_some_and(|tab| tab.held_fields_observation_lost);
+            if lost {
+                tab.url.clear();
+                tab.title = BROWSER_HELD_FIELDS_UNAVAILABLE_TITLE.to_owned();
+                tab.favicon = None;
+                tab.error = None;
+                tab.can_go_back = false;
+                tab.can_go_forward = false;
+            } else if tab.held_for_person.is_some() {
+                tab.url.clear();
+                tab.title = BROWSER_HELD_TAB_TITLE.to_owned();
+                tab.favicon = None;
+                tab.error = None;
+                tab.can_go_back = false;
+                tab.can_go_forward = false;
+            }
+        }
+        state
+    }
+
+    /// `${navigationSequence}:${committedNavigation}` for one tab's current document.
+    fn document_revision_for(&self, workspace_id: &str, tab_id: &str) -> String {
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard
+            .workspaces
+            .get(workspace_id)
+            .and_then(|workspace| workspace.document_revisions.get(tab_id))
+            .copied()
+            .unwrap_or_default()
+            .render()
+    }
+
+    fn held_fields_observation_lost(&self, tab_id: &str) -> bool {
+        self.bot_tabs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(tab_id)
+            .is_some_and(|state| state.held_fields_observation_lost)
+    }
+
+    /// `assertHeldFieldsObserved`: a released document whose sensitive fields were never
+    /// observed stays closed to Bot reads.
+    fn assert_held_fields_observed(&self, tab_id: &str) -> Result<(), String> {
+        if self.held_fields_observation_lost(tab_id) { Err(HELD_FIELDS_UNOBSERVED.to_owned()) } else { Ok(()) }
+    }
+
+    /// Read the page's sensitive fields into the tab's memory. With `mark`, fields only memory
+    /// knows (a password field the page turned into plain text) are marked in Aiden's isolated
+    /// world so typing guards, field probes and Bot locators treat them as what they were.
+    fn recall_sensitive_fields(&self, workspace_id: &str, tab_id: &str, mark: bool) -> Result<(), String> {
+        if mark {
+            self.assert_held_fields_observed(tab_id)?;
+        }
+        let _ = self.tab_from(workspace_id, tab_id)?;
+        let engine = self.engine();
+        let cdp = crate::bot_boundary::EngineCdpPort::new(Arc::clone(&engine), tab_id);
+        let remembered = self.remembered_sensitive_fields(tab_id);
+        let scan = crate::scheduling::block_on(crate::credential_fields::scan_sensitive_fields(&cdp, &remembered))?;
+        if mark {
+            self.assert_held_fields_observed(tab_id)?;
+        }
+        self.remember_sensitive_fields(tab_id, scan.sensitive.iter().copied());
+        if mark && !scan.recalled.is_empty() {
+            // Make sure the isolated world exists, then mark each recalled field in it.
+            drop(crate::page_actions::isolated_evaluate(engine.as_ref(), tab_id, "0")?);
+            let tree = cdp.call_sync("Page.getFrameTree", serde_json::json!({}))?;
+            let frame_id = tree
+                .pointer("/frameTree/frame/id")
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| "The page has no main frame.".to_owned())?
+                .to_owned();
+            let created = cdp.call_sync(
+                "Page.createIsolatedWorld",
+                serde_json::json!({
+                    "frameId": frame_id,
+                    "worldName": crate::page_actions::BROWSER_ISOLATED_WORLD,
+                    "grantUniveralAccess": false,
+                }),
+            )?;
+            let context_id = created
+                .get("executionContextId")
+                .and_then(serde_json::Value::as_i64)
+                .ok_or_else(|| "The browser did not create the isolated world.".to_owned())?;
+            for backend_node_id in &scan.recalled {
+                let resolved = cdp.call_sync(
+                    "DOM.resolveNode",
+                    serde_json::json!({
+                        "backendNodeId": backend_node_id,
+                        "executionContextId": context_id,
+                        "objectGroup": "aiden-recall",
+                    }),
+                );
+                if let Ok(resolved) = resolved
+                    && let Some(object_id) = resolved.pointer("/object/objectId").and_then(serde_json::Value::as_str)
+                {
+                    drop(cdp.call_sync(
+                        "Runtime.callFunctionOn",
+                        serde_json::json!({
+                            "objectId": object_id,
+                            "functionDeclaration": crate::credential_boundary::BROWSER_RECALL_FIELD_FUNCTION,
+                            "returnByValue": true,
+                        }),
+                    )?);
+                }
+            }
+            drop(cdp.call_sync("Runtime.releaseObjectGroup", serde_json::json!({ "objectGroup": "aiden-recall" })));
+        }
+        drop(cdp.call_sync("DOM.disable", serde_json::json!({})));
+        Ok(())
+    }
+
+    fn remembered_sensitive_fields(&self, tab_id: &str) -> HashSet<i64> {
+        let bot_tabs = self.bot_tabs.lock().unwrap_or_else(|e| e.into_inner());
+        crate::bot_boundary::remembered_fields(bot_tabs.get(tab_id))
+    }
+
+    fn remember_sensitive_fields(&self, tab_id: &str, ids: impl IntoIterator<Item = i64>) {
+        let mut bot_tabs = self.bot_tabs.lock().unwrap_or_else(|e| e.into_inner());
+        bot_tabs
+            .entry(tab_id.to_owned())
+            .or_default()
+            .sensitive_fields
+            .remember(crate::bot_boundary::BOT_TAB_PROCESS_ID, ids);
+    }
+
+    fn tab_from(&self, workspace_id: &str, tab_id: &str) -> Result<BrowserTab, String> {
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard
+            .workspaces
+            .get(workspace_id)
+            .and_then(|workspace| workspace.tabs.iter().find(|tab| tab.id == tab_id))
+            .cloned()
+            .ok_or_else(|| format!("Browser tab {tab_id} not found."))
+    }
+
+    /// The tab's current document and whether it is loading, counting an engine update the host has
+    /// not folded in yet: a page the person just opened is never taken for the one read before it.
+    fn tab_document_state(&self, workspace_id: &str, tab_id: &str) -> Result<(String, bool), String> {
+        let latest = self.engine().latest_page_update(tab_id);
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let workspace = guard.workspaces.get(workspace_id).ok_or_else(|| format!("Browser tab {tab_id} not found."))?;
+        let tab = workspace
+            .tabs
+            .iter()
+            .find(|tab| tab.id == tab_id)
+            .ok_or_else(|| format!("Browser tab {tab_id} not found."))?;
+        let mut revision = workspace.document_revisions.get(tab_id).copied().unwrap_or_default();
+        let mut loading = tab.loading;
+        if let Some(update) = latest {
+            revision.engine_started = revision.engine_started.max(update.navigation_sequence);
+            revision.engine_committed = revision.engine_committed.max(update.committed_navigation);
+            if update.seq > workspace.applied_page_seq.get(tab_id).copied().unwrap_or(0) {
+                loading |= update.loading;
+            }
+        }
+        Ok((revision.render(), loading))
+    }
+
+    /// Scan and remember the sensitive fields of a tab the person holds, marking the current
+    /// document as observed when the scan completes on the same ready document. A held tab
+    /// released before this succeeds stays closed to Bot reads (`HELD_FIELDS_UNOBSERVED`).
+    pub fn observe_held_fields(&self, workspace_id: &str, tab_id: &str) -> Result<(), String> {
+        let before = self.tab_document_state(workspace_id, tab_id)?;
+        self.recall_sensitive_fields(workspace_id, tab_id, false)?;
+        let after = self.tab_document_state(workspace_id, tab_id)?;
+        if !after.1 && after.0 == before.0 {
+            let mut bot_tabs = self.bot_tabs.lock().unwrap_or_else(|e| e.into_inner());
+            bot_tabs.entry(tab_id.to_owned()).or_default().observed_document = Some(after.0);
+        }
+        Ok(())
+    }
+
+    /// Hold a Bot tab for the person (`hold`): a sign-in, hand-off card or takeover. The Bot
+    /// cannot read or drive the tab until the matching hold is released.
+    pub fn hold(
+        &self,
+        workspace_id: &str,
+        tab_id: &str,
+        hold_id: &str,
+        reason: BrowserHoldReason,
+        show: bool,
+    ) -> Result<BrowserState, String> {
+        self.begin_hold(workspace_id, tab_id, hold_id, reason)?;
+        // Start observing the held document now; `hold_and_watch` keeps reading it.
+        drop(self.observe_held_fields(workspace_id, tab_id));
+        self.show_held_tab(workspace_id, tab_id, show);
+        Ok(self.get_state(workspace_id))
+    }
+
+    /// [`Self::hold`], plus `watchHeldFields`: a background reader re-reads the tab's fields for as
+    /// long as this hold lasts, so every page the person opens is observed and a field they turn
+    /// into plain text ("show password") stays covered once the Bot has the tab back.
+    pub fn hold_and_watch(
+        self: &Arc<Self>,
+        workspace_id: &str,
+        tab_id: &str,
+        hold_id: &str,
+        reason: BrowserHoldReason,
+        show: bool,
+    ) -> Result<BrowserState, String> {
+        self.begin_hold(workspace_id, tab_id, hold_id, reason)?;
+        let service = Arc::downgrade(self);
+        let (workspace, tab, hold) = (workspace_id.to_owned(), tab_id.to_owned(), hold_id.to_owned());
+        std::thread::Builder::new()
+            .name("bot-held-fields".to_owned())
+            .spawn(move || {
+                use aiden_core::Clock as _;
+                let clock = aiden_core::SystemClock::new();
+                loop {
+                    let started = clock.monotonic();
+                    {
+                        let Some(service) = service.upgrade() else { return };
+                        if !service.hold_is_current(&tab, &hold) {
+                            return;
+                        }
+                        // An unread document remains unobserved.
+                        drop(service.observe_held_fields(&workspace, &tab));
+                    }
+                    // A slow read waits longer before the next, but a new page is read at once.
+                    let read = clock.monotonic();
+                    let resume = read + HELD_FIELD_SCAN.max((read - started) * 20);
+                    while clock.monotonic() < resume {
+                        std::thread::park_timeout(HELD_FIELD_POLL);
+                        let Some(service) = service.upgrade() else { return };
+                        if !service.hold_is_current(&tab, &hold) {
+                            return;
+                        }
+                        if service.held_document_unread(&workspace, &tab) {
+                            break;
+                        }
+                    }
+                }
+            })
+            .map_err(|error| error.to_string())?;
+        self.show_held_tab(workspace_id, tab_id, show);
+        Ok(self.get_state(workspace_id))
+    }
+
+    fn show_held_tab(&self, workspace_id: &str, tab_id: &str, show: bool) {
+        if show {
+            drop(self.select_tab(workspace_id, tab_id, None));
+            self.emit_show(workspace_id, tab_id, None);
+        }
+    }
+
+    fn hold_is_current(&self, tab_id: &str, hold_id: &str) -> bool {
+        let bot_tabs = self.bot_tabs.lock().unwrap_or_else(|e| e.into_inner());
+        bot_tabs.get(tab_id).is_some_and(|state| state.hold_id.as_deref() == Some(hold_id))
+    }
+
+    /// Whether the held tab shows a ready page that no read has covered yet.
+    fn held_document_unread(&self, workspace_id: &str, tab_id: &str) -> bool {
+        let Ok((document, loading)) = self.tab_document_state(workspace_id, tab_id) else { return false };
+        let bot_tabs = self.bot_tabs.lock().unwrap_or_else(|e| e.into_inner());
+        let observed = bot_tabs.get(tab_id).and_then(|state| state.observed_document.as_deref());
+        !loading && observed.is_some_and(|observed| observed != document)
+    }
+
+    fn begin_hold(
+        &self,
+        workspace_id: &str,
+        tab_id: &str,
+        hold_id: &str,
+        reason: BrowserHoldReason,
+    ) -> Result<(), String> {
+        if crate::bot_workspaces::bot_id_for_browser_workspace(workspace_id).is_none() {
+            return Err("Only a Bot's tab can be held for the person.".to_owned());
+        }
+        if hold_id.is_empty() {
+            return Err("Invalid browser hold.".to_owned());
+        }
+        {
+            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let workspace = guard.workspaces.entry(workspace_id.to_owned()).or_default();
+            let Some(tab) = workspace.tabs.iter_mut().find(|tab| tab.id == tab_id) else {
+                return Err(format!("Browser tab {tab_id} not found."));
+            };
+            tab.held_for_person = Some(BrowserHeldForPerson { reason });
+            workspace.revision += 1;
+        }
+        {
+            let mut bot_tabs = self.bot_tabs.lock().unwrap_or_else(|e| e.into_inner());
+            let state = bot_tabs.entry(tab_id.to_owned()).or_default();
+            state.hold_id = Some(hold_id.to_owned());
+            state.observed_document = None;
+        }
+        self.interrupt_tab_actions(tab_id);
+        Ok(())
+    }
+
+    /// Release a hold (`release`). Anything approved before it is stale, and a held document
+    /// that was never observed marks the tab as permanently unreadable to the Bot.
+    pub fn release(&self, workspace_id: &str, hold_id: &str) -> BrowserState {
+        let tab_ids: Vec<String> = {
+            let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            guard
+                .workspaces
+                .get(workspace_id)
+                .map(|workspace| workspace.tabs.iter().map(|tab| tab.id.clone()).collect())
+                .unwrap_or_default()
+        };
+        for tab_id in tab_ids {
+            let holds = self
+                .bot_tabs
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(&tab_id)
+                .is_some_and(|state| state.hold_id.as_deref() == Some(hold_id));
+            if !holds {
+                continue;
+            }
+            let (revision, loading) =
+                self.tab_document_state(workspace_id, &tab_id).unwrap_or_else(|_| (String::new(), true));
+            let observed = self
+                .bot_tabs
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(&tab_id)
+                .and_then(|state| state.observed_document.clone());
+            let lost = loading || observed.as_deref() != Some(revision.as_str());
+            {
+                let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(workspace) = guard.workspaces.get_mut(workspace_id)
+                    && let Some(tab) = workspace.tabs.iter_mut().find(|tab| tab.id == tab_id)
+                {
+                    tab.held_for_person = None;
+                    workspace.revision += 1;
+                }
+            }
+            {
+                let mut bot_tabs = self.bot_tabs.lock().unwrap_or_else(|e| e.into_inner());
+                let state = bot_tabs.entry(tab_id.clone()).or_default();
+                state.hold_id = None;
+                state.observed_document = None;
+                if lost {
+                    state.held_fields_observation_lost = true;
+                }
+            }
+            self.interrupt_tab_actions(&tab_id);
+        }
+        self.get_state(workspace_id)
+    }
+
+    /// The Bot credential-boundary command checks (`runCommand` in service.ts): a credential
+    /// boundary port only drives a Bot's browser for its agent; an agent without the boundary
+    /// can't drive a Bot's browser; refused actions and locators are refused; a held tab refuses
+    /// the agent; and a tab whose held-field coverage was lost stays closed.
+    pub fn check_bot_command(
+        &self,
+        workspace_id: &str,
+        command: &serde_json::Value,
+        source: crate::core_helpers::BrowserActionSource,
+        credential_boundary: bool,
+    ) -> Result<(), String> {
+        let action = command
+            .get("action")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| "Invalid browser command.".to_owned())?;
+        let bot_workspace = crate::bot_workspaces::bot_id_for_browser_workspace(workspace_id).is_some();
+        if credential_boundary {
+            if !bot_workspace || source != crate::core_helpers::BrowserActionSource::Agent {
+                return Err(BROWSER_PORT_BELONGS_TO_BOT.to_owned());
+            }
+            if BROWSER_BOUNDARY_REFUSED_ACTIONS.contains(&action) {
+                return Err(BROWSER_BOUNDARY_ACTION_REFUSED.to_owned());
+            }
+            for key in ["selector", "locator"] {
+                if let Some(selector) = command.get(key).and_then(serde_json::Value::as_str) {
+                    assert_boundary_selector(Some(selector))?;
+                }
+            }
+        } else if bot_workspace && source == crate::core_helpers::BrowserActionSource::Agent {
+            return Err(BROWSER_BELONGS_TO_BOT.to_owned());
+        }
+        const TABLESS_ACTIONS: [&str; 17] = [
+            "open_file",
+            "presentation_intent",
+            "open_link",
+            "create",
+            "agent_access",
+            "defaults",
+            "profile_create",
+            "profile_rename",
+            "profile_delete",
+            "clear_cookies",
+            "clear_cache",
+            "history_remove",
+            "import_sources",
+            "import_cookies",
+            "save_image",
+            "reveal_recording",
+            "state",
+        ];
+        if TABLESS_ACTIONS.contains(&action) {
+            return Ok(());
+        }
+        let Some(tab_id) = command.get("tabId").and_then(serde_json::Value::as_str) else {
+            return Err("This browser command requires a tab.".to_owned());
+        };
+        let tab = self.tab_from(workspace_id, tab_id)?;
+        if source == crate::core_helpers::BrowserActionSource::Agent {
+            if tab.held_for_person.is_some() {
+                return Err(BROWSER_HELD_TAB_REFUSED.to_owned());
+            }
+            self.assert_held_fields_observed(tab_id)?;
+        }
+        if bot_workspace && action == "grab" {
+            return Err(BROWSER_BOT_GRAB_REFUSED.to_owned());
+        }
+        Ok(())
+    }
+
+    fn probe_target_expression(&self, target: &BrowserProbeTarget) -> Result<String, String> {
+        let given = [target.r#ref.as_ref(), target.selector.as_ref(), target.locator.as_ref()]
+            .into_iter()
+            .filter(Option::is_some)
+            .count();
+        if given > 1 {
+            return Err("Provide exactly one element reference, selector, or locator.".to_owned());
+        }
+        if target.r#ref.is_some() {
+            return Err("This element reference is stale. Take a new snapshot.".to_owned());
+        }
+        let locator = target.locator.as_deref().or(target.selector.as_deref());
+        match locator {
+            Some(locator) if locator.encode_utf16().count() <= 4_000 => {
+                Ok(browser_boundary_locator_expression(locator))
+            }
+            Some(_) => Err("Invalid selector.".to_owned()),
+            None => Ok("document.activeElement".to_owned()),
+        }
+    }
+
+    /// `probeAgentTarget`: what a Bot's pending click, typing or key press would touch, for its
+    /// approval and rules classifier: the element's tag, type, autocomplete, role, accessible
+    /// name and form action host, never its value. Read in Aiden's isolated world; `Ok(None)`
+    /// when nothing can be read. A boundary locator refusal is returned as its clean sentence.
+    pub fn probe_agent_target(
+        &self,
+        workspace_id: &str,
+        tab_id: &str,
+        target: &BrowserProbeTarget,
+    ) -> Result<Option<BrowserFieldProbe>, String> {
+        let _ = self.tab_from(workspace_id, tab_id)?;
+        self.assert_held_fields_observed(tab_id)?;
+        let pick = if target.focused == Some(true) {
+            "__aidenFocused().element".to_owned()
+        } else if let (Some(x), Some(y)) = (target.x, target.y) {
+            let x = crate::core_helpers::browser_bounded_number(Some(x), 0.0, 8192.0, "Click X")?;
+            let y = crate::core_helpers::browser_bounded_number(Some(y), 0.0, 8192.0, "Click Y")?;
+            format!(
+                "(()=>{{let e=document.elementFromPoint({x},{y});for(let i=0;i<32&&e&&e.shadowRoot;i+=1){{const inner=e.shadowRoot.elementFromPoint({x},{y});if(!inner||inner===e)break;e=inner;}}return e;}})()"
+            )
+        } else {
+            match self.probe_target_expression(target) {
+                Ok(pick) => pick,
+                Err(_) => return Ok(None),
+            }
+        };
+        let control = if target.click == Some(true) {
+            "raw.closest('button,a[href],input,select,textarea,summary,label,[role=button],[role=link],[role=menuitem],[role=tab],[role=checkbox],[role=radio],[role=switch],[role=option]')||raw"
+        } else {
+            "raw"
+        };
+        let probe = (|| -> Result<Option<serde_json::Value>, String> {
+            self.recall_sensitive_fields(workspace_id, tab_id, true)?;
+            self.assert_held_fields_observed(tab_id)?;
+            let name_source = browser_boundary_name_source();
+            let expression = format!(
+                "(()=>{{{BROWSER_SENSITIVE_FIELD_SOURCE}{name_source}const raw={pick};if(!raw||raw.nodeType!==1)return null;const e={control};const u=globalThis.__aidenPlaywright.utils;const attr=n=>{{const v=e.getAttribute(n);return v===null?undefined:v.slice(0,200);}};const form=e.form||e.closest('form');let host;try{{if(form)host=new URL(form.getAttribute('action')||location.href,location.href).hostname;}}catch{{host=undefined;}}let name;try{{name=String(__aidenBoundaryName(e)).slice(0,300)||undefined;}}catch{{name=undefined;}}return{{tag:String(e.localName||''),type:__aidenSensitive(e)&&!__aidenSensitiveNow(e)?'password':attr('type'),autocomplete:attr('autocomplete'),role:u.getAriaRole(e)||(e.isContentEditable?'textbox':undefined),accessibleName:name,formActionHost:host}};}})()"
+            );
+            let value = crate::page_actions::isolated_evaluate(self.engine().as_ref(), tab_id, &expression)?;
+            self.assert_held_fields_observed(tab_id)?;
+            if !value.is_object() {
+                return Ok(None);
+            }
+            Ok(Some(value))
+        })();
+        match probe {
+            Ok(Some(value)) => Ok(BrowserFieldProbe::from_json(&value)),
+            Ok(None) => Ok(None),
+            Err(error) => {
+                self.assert_held_fields_observed(tab_id)?;
+                let refused = boundary_refusal_of(&error);
+                if refused != error {
+                    return Err(refused);
+                }
+                Ok(None)
+            }
+        }
+    }
+
+    /// [`Self::probe_agent_target`] over JSON values, for command ports that receive the probe
+    /// target as part of a Bot browser command.
+    pub fn probe_agent_target_value(
+        &self,
+        workspace_id: &str,
+        tab_id: &str,
+        target: &serde_json::Value,
+    ) -> Result<Option<serde_json::Value>, String> {
+        let target: BrowserProbeTarget = serde_json::from_value(target.clone()).map_err(|error| error.to_string())?;
+        let probe = self.probe_agent_target(workspace_id, tab_id, &target)?;
+        probe.map(|probe| serde_json::to_value(probe).map_err(|error| error.to_string())).transpose()
+    }
+
+    /// A Bot credential-boundary snapshot (`snapshot` with `credentialBoundary: true`): masked
+    /// screenshot pixels, scrubbed element text and accessibility tree, remembered sensitive
+    /// fields, and the Bot's held-tab and held-field-observation guards.
+    pub fn snapshot_tab_with_boundary(
+        &self,
+        workspace_id: &str,
+        tab_id: &str,
+        include_image: bool,
+    ) -> Result<BrowserSnapshot, BrowserEngineError> {
+        let failed = BrowserEngineError::CommandFailed;
+        let tab = self.tab_from(workspace_id, tab_id).map_err(failed)?;
+        if tab.held_for_person.is_some() {
+            return Err(failed(BROWSER_HELD_TAB_REFUSED.to_owned()));
+        }
+        self.assert_held_fields_observed(tab_id).map_err(failed)?;
+        self.recall_sensitive_fields(workspace_id, tab_id, true).map_err(failed)?;
+        let _lease = self.acquire_background_lease(tab_id, None);
+        let snapshot = self.engine().snapshot(tab_id, &tab, false)?;
+        let mut snapshot = BrowserSnapshot { image: None, image_note: None, ..snapshot };
+        let mut sensitive_ids: Vec<i64> = Vec::new();
+        if include_image {
+            let remembered = self.remembered_sensitive_fields(tab_id);
+            let engine = self.engine();
+            let port = ServiceBoundaryPort {
+                service: self,
+                workspace_id,
+                tab_id,
+                cdp: crate::bot_boundary::EngineCdpPort::new(Arc::clone(&engine), tab_id),
+                engine,
+                remembered,
+            };
+            match crate::scheduling::block_on(crate::credential_boundary::mask_browser_snapshot_image(&port)) {
+                MaskedSnapshotImage::Masked { image, sensitive, masked } if !image.data.is_empty() => {
+                    sensitive_ids.extend(sensitive);
+                    snapshot.image = Some(image);
+                    if masked > 0 {
+                        snapshot.image_note = Some(BROWSER_IMAGE_MASKED_NOTE.to_owned());
+                    }
+                }
+                MaskedSnapshotImage::Masked { sensitive, .. } => {
+                    sensitive_ids.extend(sensitive);
+                    snapshot.image = None;
+                    snapshot.image_note = Some(crate::credential_boundary::BROWSER_IMAGE_OMITTED_UNREADABLE.to_owned());
+                }
+                MaskedSnapshotImage::Omitted { omitted, sensitive } => {
+                    sensitive_ids.extend(sensitive);
+                    snapshot.image = None;
+                    snapshot.image_note = Some(omitted);
+                }
+            }
+        }
+        let engine = self.engine();
+        let cdp = crate::bot_boundary::EngineCdpPort::new(Arc::clone(&engine), tab_id);
+        let remembered = self.remembered_sensitive_fields(tab_id);
+        let reach = crate::scheduling::block_on(crate::credential_fields::scan_sensitive_field_reach(
+            &cdp,
+            &remembered,
+            &sensitive_ids,
+        ))
+        .map_err(failed)?;
+        self.remember_sensitive_fields(tab_id, reach.sensitive.iter().copied());
+        let scrubbed = crate::credential_boundary::scrub_browser_snapshot(&snapshot, &reach);
+        Ok(serde_json::to_value(&scrubbed)
+            .ok()
+            .map(|value| crate::core_helpers::browser_redact_preview_urls(&value))
+            .and_then(|value| serde_json::from_value(value).ok())
+            .unwrap_or(scrubbed))
+    }
+
+    /// [`Self::snapshot_tab_with_boundary`], named for Bot-facing callers.
+    pub fn snapshot_bot_tab(
+        &self,
+        workspace_id: &str,
+        tab_id: &str,
+        include_image: bool,
+    ) -> Result<BrowserSnapshot, BrowserEngineError> {
+        self.snapshot_tab_with_boundary(workspace_id, tab_id, include_image)
+    }
+
+    /// Run one Bot page action (`click`, `type`, `press`, `scroll`, `wait`) with the credential
+    /// boundary active: held tabs refuse the Bot, lost held-field observation stays closed,
+    /// sensitive fields are recalled first, locators run through the boundary expression, and
+    /// typing into a password, one-time code or card field is refused.
+    pub fn run_bot_page_action(
+        &self,
+        workspace_id: &str,
+        tab_id: &str,
+        action: &str,
+        params: serde_json::Value,
+        check: &crate::core_helpers::BrowserActionCheck,
+        agent: bool,
+    ) -> Result<serde_json::Value, String> {
+        let tab = self.tab_from(workspace_id, tab_id)?;
+        if tab.held_for_person.is_some() {
+            return Err(BROWSER_HELD_TAB_REFUSED.to_owned());
+        }
+        self.assert_held_fields_observed(tab_id)?;
+        if BROWSER_BOUNDARY_REFUSED_ACTIONS.contains(&action) {
+            return Err(BROWSER_BOUNDARY_ACTION_REFUSED.to_owned());
+        }
+        for key in ["selector", "locator"] {
+            if let Some(selector) = params.get(key).and_then(serde_json::Value::as_str) {
+                assert_boundary_selector(Some(selector))?;
+            }
+        }
+        let has_locator =
+            params.get("selector").is_some_and(|v| !v.is_null()) || params.get("locator").is_some_and(|v| !v.is_null());
+        let inserts_text = action == "press"
+            && crate::credential_boundary::browser_key_inserts_text(
+                params.get("key").and_then(serde_json::Value::as_str).unwrap_or_default(),
+                &params
+                    .get("modifiers")
+                    .and_then(serde_json::Value::as_array)
+                    .map(|modifiers| modifiers.iter().filter_map(serde_json::Value::as_str).collect::<Vec<_>>())
+                    .unwrap_or_default(),
+            );
+        if action == "type" || (has_locator && matches!(action, "click" | "scroll" | "wait")) || inserts_text {
+            self.recall_sensitive_fields(workspace_id, tab_id, true)?;
+        }
+        let engine = self.engine();
+        let result =
+            crate::page_actions::run_page_action_with_boundary(&engine, tab_id, action, params, check, agent, true);
+        self.assert_held_fields_observed(tab_id)?;
+        result
+    }
+
     /// NOTE O-browser12: `runCommand(workspaceId, { action, tabId, ... }, { source: "user" })` for a
     /// page action (`click`, `type`, `press`, `scroll`, `wait`, `evaluate`): the person's command
     /// first interrupts the tab's queued and running page actions, then runs in the tab's queue as
@@ -2609,10 +3305,27 @@ impl BrowserService {
             }
             let seq = guard.next_tab_seq;
             guard.next_tab_seq += 1;
-            let pid = profile_id
-                .filter(|id| guard.profiles.iter().any(|p| p.id == *id))
-                .map(str::to_owned)
-                .unwrap_or_else(|| guard.defaults.profile_id.clone());
+            // A Bot's tabs always use its own profile; no other workspace may open it
+            // (`botIdForBrowserWorkspace` in service.ts).
+            let bot_profile = crate::bot_workspaces::bot_id_for_browser_workspace(workspace_id)
+                .map(|bot_id| crate::bot_profile::bot_browser_profile_id(&bot_id))
+                .transpose()
+                .map_err(BrowserEngineError::CommandFailed)?;
+            let pid = if let Some(bot_profile) = bot_profile {
+                bot_profile
+            } else {
+                if profile_id.is_some_and(crate::bot_profile::is_bot_browser_profile_id) {
+                    return Err(BrowserEngineError::CommandFailed("This browser profile belongs to a Bot.".to_owned()));
+                }
+                let selected = profile_id
+                    .filter(|id| guard.profiles.iter().any(|p| p.id == *id))
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| guard.defaults.profile_id.clone());
+                if crate::bot_profile::is_bot_browser_profile_id(&selected) {
+                    return Err(BrowserEngineError::CommandFailed("This browser profile belongs to a Bot.".to_owned()));
+                }
+                selected
+            };
             (format!("tab-{seq}"), pid, guard.defaults.clone())
         };
 
@@ -2770,6 +3483,7 @@ impl BrowserService {
         self.retire_tab_scheduling(tab_id, true);
         self.crash_recovery.forget(tab_id);
         self.navigation.forget(tab_id);
+        self.bot_tabs.lock().unwrap_or_else(|e| e.into_inner()).remove(tab_id);
         if let Some(preview) = self.preview_navigations.lock().unwrap_or_else(|e| e.into_inner()).remove(tab_id) {
             preview.release();
         }
@@ -4492,6 +5206,99 @@ impl BrowserService {
         let ws = guard.workspaces.entry(workspace_id.to_owned()).or_default();
         ws.selected_tab_by_chat =
             prune_remembered_browser_tab(Some(&ws.selected_tab_by_chat), closed_tab_id).unwrap_or_default();
+    }
+}
+
+/// `HELD_FIELD_SCAN_MS`: how often a held tab's fields are read again.
+const HELD_FIELD_SCAN: std::time::Duration = std::time::Duration::from_millis(500);
+/// How soon a newly opened page in a held tab is noticed.
+const HELD_FIELD_POLL: std::time::Duration = std::time::Duration::from_millis(50);
+
+fn boundary_engine_error(error: BrowserEngineError) -> String {
+    match error {
+        BrowserEngineError::CommandFailed(message) => message,
+        other => other.to_string(),
+    }
+}
+
+struct ServiceBoundaryPort<'a> {
+    service: &'a BrowserService,
+    workspace_id: &'a str,
+    tab_id: &'a str,
+    engine: Arc<dyn BrowserEngine>,
+    cdp: crate::bot_boundary::EngineCdpPort,
+    remembered: HashSet<i64>,
+}
+
+#[async_trait::async_trait]
+impl CredentialBoundaryPort for ServiceBoundaryPort<'_> {
+    fn cdp(&self) -> &dyn crate::credential_fields::CdpPort {
+        &self.cdp
+    }
+
+    fn remembered(&self) -> HashSet<i64> {
+        self.remembered.clone()
+    }
+
+    async fn viewport(&self) -> Result<BoundaryViewport, String> {
+        let reply = self
+            .engine
+            .interact(
+                self.tab_id,
+                "evaluate",
+                serde_json::json!({
+                    "expression": "({width: innerWidth, height: innerHeight, scale: globalThis.visualViewport ? visualViewport.scale : 1, scrollX, scrollY})",
+                    "world": crate::page_actions::BROWSER_ISOLATED_WORLD,
+                }),
+            )
+            .map_err(boundary_engine_error)?;
+        let value = reply.get("value").cloned().unwrap_or(serde_json::Value::Null);
+        let number = |key: &str| value.get(key).and_then(serde_json::Value::as_f64).filter(|n| n.is_finite());
+        Ok(BoundaryViewport {
+            width: number("width").ok_or_else(|| "The page viewport could not be read.".to_owned())?,
+            height: number("height").ok_or_else(|| "The page viewport could not be read.".to_owned())?,
+            scale: number("scale").ok_or_else(|| "The page viewport could not be read.".to_owned())?,
+            scroll_x: number("scrollX").ok_or_else(|| "The page viewport could not be read.".to_owned())?,
+            scroll_y: number("scrollY").ok_or_else(|| "The page viewport could not be read.".to_owned())?,
+        })
+    }
+
+    fn document_revision(&self) -> String {
+        self.service.document_revision_for(self.workspace_id, self.tab_id)
+    }
+
+    async fn capture(&self) -> Result<BrowserImage, String> {
+        self.engine.screenshot(self.tab_id).map_err(boundary_engine_error)
+    }
+
+    fn decode(&self, image: &BrowserImage) -> Result<RawBitmap, String> {
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(image.data.as_bytes())
+            .map_err(|error| error.to_string())?;
+        let decoded = image::load_from_memory(&bytes).map_err(|error| error.to_string())?.to_rgba8();
+        Ok(RawBitmap { width: decoded.width(), height: decoded.height(), data: decoded.into_raw() })
+    }
+
+    fn encode(&self, bitmap: &RawBitmap) -> BrowserImage {
+        let empty = || BrowserImage {
+            data: String::new(),
+            mime_type: "image/png".to_owned(),
+            width: bitmap.width,
+            height: bitmap.height,
+        };
+        let Some(buffer) = image::RgbaImage::from_raw(bitmap.width, bitmap.height, bitmap.data.clone()) else {
+            return empty();
+        };
+        let mut png = std::io::Cursor::new(Vec::new());
+        if image::DynamicImage::ImageRgba8(buffer).write_to(&mut png, image::ImageFormat::Png).is_err() {
+            return empty();
+        }
+        BrowserImage {
+            data: base64::engine::general_purpose::STANDARD.encode(png.into_inner()),
+            mime_type: "image/png".to_owned(),
+            width: bitmap.width,
+            height: bitmap.height,
+        }
     }
 }
 

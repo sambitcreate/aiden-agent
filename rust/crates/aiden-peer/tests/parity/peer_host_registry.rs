@@ -1309,6 +1309,20 @@ async fn an_older_host_without_negotiation_keeps_its_grants_and_still_serves_req
     assert_eq!(h.store.list().await.unwrap()[0].state, PeerConnectionState::Connected);
 }
 
+/// rust-only: a Mac with Bots grants more than 32 capabilities, and stays connected. Past the list's
+/// limit of 64 its answer is refused and the saved grants stay.
+#[tokio::test]
+async fn a_host_with_a_long_grant_list_connects_up_to_the_limit() {
+    let granted = |count: usize| (0..count).map(|n| format!("grant:{n}")).collect::<Vec<_>>();
+    for (count, accepted) in [(33, true), (64, true), (65, false)] {
+        let h = scripted(json!({ "capabilities": granted(count) }), |_| Ok(json!({ "ok": true })));
+        let connected = h.store.connect("host_a", None).await;
+        assert_eq!(connected.is_ok(), accepted, "{count} capabilities");
+        let kept = if accepted { granted(count) } else { vec!["chat:read".to_owned()] };
+        assert_eq!(h.storage.snapshot()[0].capabilities, kept, "{count} capabilities");
+    }
+}
+
 /// ts: identity and protocol mismatches surface as typed blocking failures
 #[tokio::test]
 async fn identity_and_protocol_mismatches_surface_as_typed_blocking_failures() {

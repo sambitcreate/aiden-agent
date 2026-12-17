@@ -218,7 +218,7 @@ pub const V0_1_LEGACY: &[Capability] = &[
 pub struct HostSupport {
     /// Streams and chats are wired.
     pub stream_replay: bool,
-    /// Bot routes are wired (never in v0.1).
+    /// Bot routes are wired.
     pub bots: bool,
     /// Chat skills are wired (`supportsSkills`): `skills:invoke` is offered to progress-aware devices.
     pub skills: bool,
@@ -269,12 +269,25 @@ impl aiden_remote_host::state::StateHostPolicy for NoBots {
     }
 }
 
-/// Pairing hooks that grant only what this host serves: no Bot vocabulary, and of the
+/// The state registry's host policy for a host whose platform may have Bots
+/// (`hostPlatformCapabilities().bots`). Where it has none, saved Bot grants are dropped on load.
+#[derive(Debug, Clone, Copy)]
+pub struct HostBots {
+    pub supported: bool,
+}
+
+impl aiden_remote_host::state::StateHostPolicy for HostBots {
+    fn bot_capabilities_supported(&self) -> bool {
+        self.supported
+    }
+}
+
+/// Pairing hooks that grant only what this host serves: Bots only where it has them, and of the
 /// opt-ins only those [`HostSupport::opt_ins`] lists.
 pub fn pairing_hooks(support: HostSupport, display_name: Arc<dyn Fn() -> String + Send + Sync>) -> PairingHooks {
     PairingHooks {
         display_name,
-        bot_capabilities_supported: Arc::new(|| false),
+        bot_capabilities_supported: Arc::new(move || support.bots),
         host_capabilities_supported: Arc::new(|| false),
         progress_capability_supported: Arc::new(move |capability| support.offers(capability)),
         ..PairingHooks::default()

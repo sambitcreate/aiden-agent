@@ -5,6 +5,7 @@ use std::collections::HashSet;
 
 use aiden_bot_computers::shared::{
     BotComputerController, BotComputerPointer, BotComputerRunState, BotComputerStatus, BotComputerViewerRequest,
+    bot_computer_state_label,
 };
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::pal::Tone;
@@ -76,6 +77,8 @@ pub struct BotComputerTabState {
     pub focus_moved_to_panel: bool,
     /// False while the window/document is hidden; the screen pauses and releases its grant.
     pub document_visible: bool,
+    /// Take over or Give back is on its way; the button waits for main's reply.
+    pub control_busy: bool,
     /// Set when the live screen stream stopped updating; the overlay offers Reconnect.
     pub stream_error: Option<String>,
     /// The live screen is mounted and has asked for its grant.
@@ -107,6 +110,7 @@ impl BotComputerTabState {
             seen_handoff_waits: HashSet::new(),
             focus_moved_to_panel: false,
             document_visible: true,
+            control_busy: false,
             stream_error: None,
             live_screen: false,
         }
@@ -210,17 +214,42 @@ impl BotComputerTabState {
         }
         self.panel_open = true;
         self.active_tab = BotPanelTab::Computer;
-        self.start_error = None;
         if self.computer.as_ref().is_some_and(|c| c.state == BotComputerRunState::Stopped) {
-            self.starting = true;
-            self.viewer_grants_requested.push(BotComputerViewerRequest { start: true });
+            self.start();
         }
         self.sync_live_screen();
+    }
+
+    /// Start or Try again: the person asks for the computer, one request at a time.
+    pub fn start(&mut self) {
+        if !self.supported || self.computer.is_none() || self.starting {
+            return;
+        }
+        self.starting = true;
+        self.start_error = None;
+        self.viewer_grants_requested.push(BotComputerViewerRequest { start: true });
+        self.sync_live_screen();
+    }
+
+    /// The start's grant arrived. The status broadcast says how far the computer is.
+    pub fn finish_start(&mut self) {
+        self.starting = false;
+        self.sync_live_screen();
+    }
+
+    /// Main's reply to Take over or Give back: the computer as it now stands, or `None` when it
+    /// was refused and the status must be read again.
+    pub fn on_control_result(&mut self, computer: Option<BotComputerStatus>) {
+        self.control_busy = false;
+        if computer.is_some() {
+            self.on_computer_status(computer);
+        }
     }
 
     pub fn fail_start(&mut self, error: impl Into<String>) {
         self.starting = false;
         self.start_error = Some(error.into());
+        self.sync_live_screen();
     }
 
     /// Person clicks "Take control of <Bot>’s computer" on a sign-in/action card: focus follows them to the panel.
@@ -329,83 +358,117 @@ pub fn bot_computer_tab_view<S: 'static>(
             .child(text("Computer").font(t.strong).color(p.text)),
     );
 
-    if let Some(err) = &state.start_error {
-        let cb_retry = on_action.clone();
-        panel = panel.child(
-            col()
-                .key("bot-computer-start-error")
-                .role("alert")
-                .gap(6.0)
-                .child(text(err.clone()).font(t.small).color(p.status(Tone::Red).ink))
-                .child(
-                    Button::new("bot-computer-try-again", "Try again")
-                        .size(Size::Small)
-                        .on_press(move |s: &mut S, _tx| cb_retry(s, BotComputerTabAction::StartComputer))
-                        .build(p, t),
-                ),
-        );
-    } else if state.starting || comp.state == BotComputerRunState::Starting {
-        panel = panel.child(
-            el().key("bot-computer-banner")
-                .role("status")
-                .child(text(format!("Starting {}'s computer…", state.bot_name)).font(t.small).color(p.text2)),
-        );
-    } else if comp.state == BotComputerRunState::Stopped {
-        let cb_start = on_action.clone();
-        panel = panel.child(text(format!("{}'s computer is off", state.bot_name)).font(t.strong).color(p.text)).child(
-            Button::new("bot-computer-start", "Start")
-                .size(Size::Small)
-                .variant(Variant::Accent)
-                .on_press(move |s: &mut S, _tx| cb_start(s, BotComputerTabAction::StartComputer))
-                .build(p, t),
-        );
-    } else if comp.state == BotComputerRunState::Running {
-        if state.floating {
-            panel = panel.child(
-                text(format!("{}'s computer is floating over the chat", state.bot_name)).font(t.small).color(p.text2),
-            );
-        } else {
-            panel = panel.child(render_live_screen(state, comp, &on_action, false, p, t));
-        }
+    // The tab never streams at the same time as the floating screen.
+    if !state.floating {
+        return panel.child(computer_body(state, comp, &on_action, false, p, t));
     }
-
-    if state.floating && comp.state == BotComputerRunState::Running {
-        let cb_dock = on_action.clone();
-        let cb_escape = on_action.clone();
-        let float_frame = col()
-            .key(format!("bot-computer-float-{}", state.bot_id))
-            .role("region")
-            .label(format!("{}'s computer", state.bot_name))
-            .role_description("floating computer")
-            .focusable(true)
-            .on_key(move |s: &mut S, ev: &KeyEvent, _tx: &mut Tx| {
-                if ev.key == Key::Escape {
-                    cb_escape(s, BotComputerTabAction::DockInPanel);
-                    true
-                } else {
-                    false
-                }
-            })
+    let cb_dock_tab = on_action.clone();
+    panel = panel.child(
+        col()
+            .key("bot-computer-floating")
             .gap(6.0)
             .child(
-                row()
-                    .items_center()
-                    .gap(8.0)
-                    .child(text(format!("{}'s computer", state.bot_name)).font(t.strong).color(p.text))
-                    .child(
-                        Button::new("bot-computer-dock", "Dock")
-                            .aria_label(format!("Dock {}'s computer in the Bot panel", state.bot_name))
-                            .size(Size::Small)
-                            .variant(Variant::Transparent)
-                            .on_press(move |s: &mut S, _tx| cb_dock(s, BotComputerTabAction::DockInPanel))
-                            .build(p, t),
-                    ),
+                text(format!("{}'s computer is floating over the chat", state.bot_name)).font(t.strong).color(p.text),
             )
-            .child(render_live_screen(state, comp, &on_action, true, p, t));
-        return col().gap(12.0).child(panel).child(float_frame);
-    }
+            .child(
+                Button::new("bot-computer-dock-tab", "Dock in this tab")
+                    .size(Size::Small)
+                    .variant(Variant::Muted)
+                    .on_press(move |s: &mut S, _tx| cb_dock_tab(s, BotComputerTabAction::DockInPanel))
+                    .build(p, t),
+            ),
+    );
+    let cb_dock = on_action.clone();
+    let cb_escape = on_action.clone();
+    let float_frame = col()
+        .key(format!("bot-computer-float-{}", state.bot_id))
+        .role("region")
+        .label(format!("{}'s computer", state.bot_name))
+        .role_description("floating computer")
+        .focusable(true)
+        .on_key(move |s: &mut S, ev: &KeyEvent, _tx: &mut Tx| {
+            if ev.key == Key::Escape {
+                cb_escape(s, BotComputerTabAction::DockInPanel);
+                true
+            } else {
+                false
+            }
+        })
+        .gap(6.0)
+        .child(
+            row()
+                .items_center()
+                .gap(8.0)
+                .child(text(format!("{}'s computer", state.bot_name)).font(t.strong).color(p.text))
+                .child(
+                    Button::new("bot-computer-dock", "Dock")
+                        .aria_label(format!("Dock {}'s computer in the Bot panel", state.bot_name))
+                        .size(Size::Small)
+                        .variant(Variant::Transparent)
+                        .on_press(move |s: &mut S, _tx| cb_dock(s, BotComputerTabAction::DockInPanel))
+                        .build(p, t),
+                ),
+        )
+        .child(computer_body(state, comp, &on_action, true, p, t));
+    col().gap(12.0).child(panel).child(float_frame)
+}
 
-    panel
+/// The screen or its state; the tab and the floating screen both show this (`BotComputerView`).
+fn computer_body<S: 'static>(
+    state: &BotComputerTabState,
+    comp: &BotComputerStatus,
+    on_action: &crate::ActionCallback<S, BotComputerTabAction>,
+    in_float: bool,
+    p: &Pal,
+    t: &Type,
+) -> El {
+    let name = &state.bot_name;
+    let banner = match comp.state {
+        BotComputerRunState::Stopping | BotComputerRunState::WaitingForSlot => {
+            Some(bot_computer_state_label(comp.state, name))
+        }
+        BotComputerRunState::Starting => Some(format!("Starting {name}'s computer…")),
+        _ if state.starting => Some(format!("Starting {name}'s computer…")),
+        _ => None,
+    };
+    if let Some(banner) = banner {
+        return el().key("bot-computer-banner").role("status").child(text(banner).font(t.small).color(p.text2));
+    }
+    if comp.state == BotComputerRunState::Running {
+        return render_live_screen(state, comp, on_action, in_float, p, t);
+    }
+    let stale = comp.state == BotComputerRunState::Stale;
+    let (title, why) = if stale {
+        (
+            format!("{name}'s computer didn't finish being made"),
+            "Reset it in the Bot's profile to start again.".to_owned(),
+        )
+    } else {
+        (format!("{name}'s computer is off"), format!("It starts when {name} needs it, or when you start it here."))
+    };
+    let mut body = col()
+        .key("bot-computer-state")
+        .gap(6.0)
+        .child(text(title).font(t.strong).color(p.text))
+        .child(text(why).font(t.small).color(p.text2));
+    if let Some(error) = &state.start_error {
+        body = body.child(
+            el().key("bot-computer-start-error")
+                .role("alert")
+                .child(text(error.clone()).font(t.small).color(p.status(Tone::Red).ink)),
+        );
+    }
+    if !stale {
+        let cb = on_action.clone();
+        body = body.child(
+            Button::new("bot-computer-start", if state.start_error.is_some() { "Try again" } else { "Start" })
+                .size(Size::Small)
+                .variant(Variant::Filled)
+                .on_press(move |s: &mut S, _tx| cb(s, BotComputerTabAction::StartComputer))
+                .build(p, t),
+        );
+    }
+    body
 }
 
 fn render_live_screen<S: 'static>(
@@ -439,7 +502,9 @@ fn render_live_screen<S: 'static>(
         let cb = on_action.clone();
         controls = controls.child(
             Button::new("bot-computer-give-back", "Give back")
+                .aria_label(if in_float { format!("Give back to {}", state.bot_name) } else { "Give back".to_owned() })
                 .size(Size::Small)
+                .disabled(state.control_busy)
                 .on_press(move |s: &mut S, _tx| cb(s, BotComputerTabAction::GiveBack))
                 .build(p, t),
         );
@@ -448,6 +513,7 @@ fn render_live_screen<S: 'static>(
         controls = controls.child(
             Button::new("bot-computer-take-over", "Take over")
                 .size(Size::Small)
+                .disabled(state.control_busy)
                 .on_press(move |s: &mut S, _tx| cb(s, BotComputerTabAction::TakeOver))
                 .build(p, t),
         );
@@ -485,35 +551,25 @@ fn render_live_screen<S: 'static>(
                 .child(text(stream_status).font(t.small).color(p.text3)),
         );
 
-    if !person_drives {
+    // A lost stream covers these with Reconnect.
+    let overlays = state.stream_error.is_none();
+    if !person_drives && overlays {
         screen = screen.child(el().key("bot-computer-read-only").child(
             text(format!("{} is using it · Click or type to take over", state.bot_name)).font(t.small).color(p.text2),
         ));
     }
 
-    if let Some(act) = &comp.activity
-        && !person_drives
-        && !act.trim().is_empty()
-    {
-        screen = screen.child(
-            el().key("bot-computer-activity").role("status").child(text(act.clone()).font(t.small).color(p.text3)),
-        );
-    }
-
-    if let Some((left, top)) = state.pointer_percent() {
+    if let Some((left, top)) = state.pointer_percent().filter(|_| overlays) {
         screen = screen
             .child(el().key("bot-computer-pointer").role("img").label(format!("{} at {left}, {top}", state.bot_name)));
     }
 
-    if let Some(message) = &state.stream_error {
+    if state.stream_error.is_some() {
         let cb_reconnect = on_action.clone();
         let mut overlay = col()
             .key("bot-computer-stream-error")
             .gap(6.0)
             .child(text(format!("{owner}'s screen stopped updating.")).font(t.small).color(p.text2));
-        if message.trim().is_empty() {
-            overlay = overlay.child(el().key("bot-computer-stream-error-empty"));
-        }
         overlay = overlay.child(
             Button::new("bot-computer-reconnect", "Reconnect")
                 .size(Size::Small)

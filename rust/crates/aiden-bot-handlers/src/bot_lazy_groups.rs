@@ -133,6 +133,10 @@ pub const BOT_CHANNELS: &[&str] = &[
     "bots:listTelegramTargets",
     "bots:bindTelegram",
     "bots:unbindTelegram",
+    "bots:chatPlaces",
+    "bots:setChatPlaces",
+    "bots:startedChats",
+    "bots:stopStartedChat",
 ];
 
 /// `BOT_BUBBLE_CHANNELS`.

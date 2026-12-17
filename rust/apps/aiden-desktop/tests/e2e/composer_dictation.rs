@@ -278,8 +278,9 @@ while True:
         std::fs::rename(&staged, final_answer).expect("publish final answer");
     }
 
-    /// What the OS recorder does while it records: append one second of speech-level PCM16 to the
-    /// recording file it created, at the rate and channel count its header declares.
+    /// What the OS recorder does while it records: append a quiet moment and one second of
+    /// speech-level PCM16 to the recording file it created, at the rate and channel count its
+    /// header declares. Speech is whatever stands out from the quiet (the noise floor).
     fn speak_into_the_recording(app: &mut AppHarness) {
         let dir = app.paths().user_data.join("dictation-captures");
         let recording = move || {
@@ -296,7 +297,7 @@ while True:
         let header = std::fs::read(&path).expect("read the recording header");
         let channels = usize::from(u16::from_le_bytes([header[22], header[23]]));
         let rate = u32::from_le_bytes([header[24], header[25], header[26], header[27]]);
-        let mut bytes = Vec::new();
+        let mut bytes = vec![0_u8; rate as usize / 2 * channels * 2];
         for i in 0..rate {
             let sample = ((f64::from(i) * 220.0 * std::f64::consts::TAU / f64::from(rate)).sin() * 8_000.0) as i16;
             for _ in 0..channels {

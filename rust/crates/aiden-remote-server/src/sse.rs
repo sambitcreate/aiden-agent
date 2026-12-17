@@ -6,6 +6,7 @@
 //! keeps an idle stream open; `onClose(finished)` runs exactly once, with `finished` only after
 //! a clean end was handed to the connection.
 
+use std::collections::VecDeque;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -35,6 +36,8 @@ enum Chunk {
 /// The response body of an event stream.
 pub struct SseBody {
     receiver: mpsc::Receiver<Chunk>,
+    demand: Option<mpsc::Sender<()>>,
+    demand_in_flight: bool,
     finished: Option<oneshot::Sender<()>>,
     abort: Arc<AtomicBool>,
     aborted: bool,
@@ -49,9 +52,19 @@ impl SseBody {
     /// The next frame (tests read the stream without a socket). `None` at a clean end; an
     /// abort also reads as `None` and [`SseBody::was_aborted`] says which.
     pub async fn next_frame(&mut self) -> Option<Bytes> {
+        if let Some(demand) = &self.demand
+            && !self.demand_in_flight
+        {
+            self.demand_in_flight = true;
+            demand.try_send(()).ok();
+        }
         match self.receiver.recv().await {
-            Some(Chunk::Frame(bytes)) => Some(bytes),
+            Some(Chunk::Frame(bytes)) => {
+                self.demand_in_flight = false;
+                Some(bytes)
+            }
             None => {
+                self.demand_in_flight = false;
                 if self.abort.load(Ordering::SeqCst) {
                     self.aborted = true;
                 } else if let Some(done) = self.finished.take() {
@@ -72,16 +85,29 @@ impl Body for SseBody {
     type Data = Bytes;
     type Error = SseAborted;
 
-    fn poll_frame(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Result<Frame<Bytes>, SseAborted>>> {
-        match self.receiver.poll_recv(cx) {
-            Poll::Pending => Poll::Pending,
-            Poll::Ready(Some(Chunk::Frame(bytes))) => Poll::Ready(Some(Ok(Frame::data(bytes)))),
+    fn poll_frame(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Result<Frame<Bytes>, SseAborted>>> {
+        let this = self.get_mut();
+        match this.receiver.poll_recv(cx) {
+            Poll::Pending => {
+                if let Some(demand) = &this.demand
+                    && !this.demand_in_flight
+                {
+                    this.demand_in_flight = true;
+                    demand.try_send(()).ok();
+                }
+                Poll::Pending
+            }
+            Poll::Ready(Some(Chunk::Frame(bytes))) => {
+                this.demand_in_flight = false;
+                Poll::Ready(Some(Ok(Frame::data(bytes))))
+            }
             Poll::Ready(None) => {
-                if self.abort.load(Ordering::SeqCst) {
-                    self.aborted = true;
+                this.demand_in_flight = false;
+                if this.abort.load(Ordering::SeqCst) {
+                    this.aborted = true;
                     return Poll::Ready(Some(Err(SseAborted)));
                 }
-                if let Some(done) = self.finished.take() {
+                if let Some(done) = this.finished.take() {
                     done.send(()).ok();
                 }
                 Poll::Ready(None)
@@ -107,6 +133,10 @@ pub trait SseCursor: Send {
     fn changed(&mut self) -> Pin<Box<dyn Future<Output = bool> + Send + '_>>;
     /// Releases the cursor; `finished` after a clean end was delivered.
     fn close(&mut self, finished: bool);
+    /// Whether the cursor has already closed (revocation, cap eviction or service close).
+    fn is_closed(&self) -> bool {
+        false
+    }
 }
 
 impl SseCursor for EventCursor {
@@ -163,13 +193,60 @@ pub fn open_cursor_sse_boxed(
     let (sender, receiver) = mpsc::channel(CHANNEL_FRAMES);
     let (finished_tx, finished_rx) = oneshot::channel();
     let abort = Arc::new(AtomicBool::new(false));
-    tokio::spawn(pump(cursor, sender, finished_rx, Arc::clone(&abort), timing, shutdown, on_close));
+    tokio::spawn(pump(
+        cursor,
+        sender,
+        PumpState { finished: finished_rx, abort: Arc::clone(&abort), timing, shutdown, on_close },
+    ));
     let mut headers = sse_headers();
     headers.extend(extra_headers);
     Reply {
         status: 200,
         headers,
-        body: ReplyBody::Sse(SseBody { receiver, finished: Some(finished_tx), abort, aborted: false }),
+        body: ReplyBody::Sse(SseBody {
+            receiver,
+            demand: None,
+            demand_in_flight: false,
+            finished: Some(finished_tx),
+            abort,
+            aborted: false,
+        }),
+    }
+}
+
+/// [`open_cursor_sse_boxed`] for full-snapshot coalescing streams (such as chat progress):
+/// pulls from `cursor` only when the HTTP body polls for the next frame, so a blocked socket
+/// never pulls or buffers stale intermediate snapshots ahead of the write buffer.
+pub fn open_cursor_sse_demand(
+    cursor: Box<dyn SseCursor>,
+    timing: SseTiming,
+    shutdown: CancellationToken,
+    on_close: Option<Arc<dyn Fn(bool) + Send + Sync>>,
+    extra_headers: Vec<(String, String)>,
+) -> Reply {
+    let (sender, receiver) = mpsc::channel(1);
+    let (demand_tx, demand_rx) = mpsc::channel(1);
+    let (finished_tx, finished_rx) = oneshot::channel();
+    let abort = Arc::new(AtomicBool::new(false));
+    tokio::spawn(demand_pump(
+        cursor,
+        sender,
+        demand_rx,
+        PumpState { finished: finished_rx, abort: Arc::clone(&abort), timing, shutdown, on_close },
+    ));
+    let mut headers = sse_headers();
+    headers.extend(extra_headers);
+    Reply {
+        status: 200,
+        headers,
+        body: ReplyBody::Sse(SseBody {
+            receiver,
+            demand: Some(demand_tx),
+            demand_in_flight: false,
+            finished: Some(finished_tx),
+            abort,
+            aborted: false,
+        }),
     }
 }
 
@@ -180,21 +257,22 @@ enum Step {
     Abort,
 }
 
-async fn pump(
-    mut cursor: Box<dyn SseCursor>,
-    sender: mpsc::Sender<Chunk>,
+struct PumpState {
     finished: oneshot::Receiver<()>,
     abort: Arc<AtomicBool>,
     timing: SseTiming,
     shutdown: CancellationToken,
     on_close: Option<Arc<dyn Fn(bool) + Send + Sync>>,
-) {
-    let mut heartbeat = tokio::time::interval_at(tokio::time::Instant::now() + timing.heartbeat, timing.heartbeat);
+}
+
+async fn pump(mut cursor: Box<dyn SseCursor>, sender: mpsc::Sender<Chunk>, state: PumpState) {
+    let mut heartbeat =
+        tokio::time::interval_at(tokio::time::Instant::now() + state.timing.heartbeat, state.timing.heartbeat);
     let outcome = loop {
         // Stop pulling while the client is blocked; past the drain timeout it is dropped.
         let permit = tokio::select! {
-            () = shutdown.cancelled() => break Step::Abort,
-            reserved = tokio::time::timeout(timing.drain_timeout, sender.reserve()) => match reserved {
+            () = state.shutdown.cancelled() => break Step::Abort,
+            reserved = tokio::time::timeout(state.timing.drain_timeout, sender.reserve()) => match reserved {
                 Ok(Ok(permit)) => permit,
                 Ok(Err(_)) => break Step::Abort,
                 Err(_) => break Step::Abort,
@@ -208,8 +286,11 @@ async fn pump(
                 }
                 let mut step = Step::Continue;
                 for frame in frames {
-                    match tokio::time::timeout(timing.drain_timeout, sender.send(Chunk::Frame(Bytes::from(frame))))
-                        .await
+                    match tokio::time::timeout(
+                        state.timing.drain_timeout,
+                        sender.send(Chunk::Frame(Bytes::from(frame))),
+                    )
+                    .await
                     {
                         Ok(Ok(())) => {}
                         _ => {
@@ -238,7 +319,7 @@ async fn pump(
             Step::Ended | Step::Abort => break step,
             Step::Wait => {
                 tokio::select! {
-                    () = shutdown.cancelled() => break Step::Abort,
+                    () = state.shutdown.cancelled() => break Step::Abort,
                     () = sender.closed() => break Step::Abort,
                     changed = cursor.changed() => if !changed { break Step::Abort },
                     _ = heartbeat.tick() => {
@@ -251,28 +332,111 @@ async fn pump(
             }
         }
     };
+    finish_pump(cursor, sender, state, outcome).await;
+}
+
+async fn demand_pump(
+    mut cursor: Box<dyn SseCursor>,
+    sender: mpsc::Sender<Chunk>,
+    mut demand_rx: mpsc::Receiver<()>,
+    state: PumpState,
+) {
+    let mut heartbeat =
+        tokio::time::interval_at(tokio::time::Instant::now() + state.timing.heartbeat, state.timing.heartbeat);
+    heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut queued = VecDeque::<String>::new();
+    let outcome = 'outer: loop {
+        // Wait until the connection polls for the next frame. While the socket is blocked, do
+        // not pull from `cursor` so full-snapshot sources coalesce intermediate updates in place
+        // and heartbeats are skipped; staying blocked past `drain_timeout` drops the connection.
+        let drain_deadline = tokio::time::sleep(state.timing.drain_timeout);
+        tokio::pin!(drain_deadline);
+        let demanded = loop {
+            if cursor.is_closed() {
+                break false;
+            }
+            tokio::select! {
+                biased;
+                () = state.shutdown.cancelled() => break false,
+                () = sender.closed() => break false,
+                demand = demand_rx.recv() => break demand.is_some(),
+                () = &mut drain_deadline => break false,
+                changed = cursor.changed() => {
+                    if !changed || cursor.is_closed() {
+                        break false;
+                    }
+                }
+            }
+        };
+        if !demanded {
+            break Step::Abort;
+        }
+        loop {
+            if let Some(frame) = queued.pop_front() {
+                if sender.send(Chunk::Frame(Bytes::from(frame))).await.is_err() {
+                    break 'outer Step::Abort;
+                }
+                continue 'outer;
+            }
+            match cursor.pull() {
+                Pull::Frames(frames) => {
+                    let mut iter = frames.into_iter();
+                    if let Some(first) = iter.next() {
+                        queued.extend(iter);
+                        if sender.send(Chunk::Frame(Bytes::from(first))).await.is_err() {
+                            break 'outer Step::Abort;
+                        }
+                        continue 'outer;
+                    }
+                }
+                Pull::Wait => {}
+                Pull::End => break 'outer Step::Ended,
+                Pull::Abort => break 'outer Step::Abort,
+            }
+            tokio::select! {
+                biased;
+                () = state.shutdown.cancelled() => break 'outer Step::Abort,
+                () = sender.closed() => break 'outer Step::Abort,
+                changed = cursor.changed() => {
+                    if !changed || cursor.is_closed() {
+                        break 'outer Step::Abort;
+                    }
+                }
+                _ = heartbeat.tick() => {
+                    if sender.send(Chunk::Frame(Bytes::from_static(b": heartbeat\n\n"))).await.is_err() {
+                        break 'outer Step::Abort;
+                    }
+                    continue 'outer;
+                }
+            }
+        }
+    };
+    finish_pump(cursor, sender, state, outcome).await;
+}
+
+async fn finish_pump(mut cursor: Box<dyn SseCursor>, sender: mpsc::Sender<Chunk>, state: PumpState, outcome: Step) {
     let delivered = match outcome {
         Step::Ended => {
             drop(sender);
             // The connection reads to the end of the channel; that confirms delivery. A client
             // that never confirms past the drain timeout is dropped, exactly as the TS
             // `response.destroy()` in the blocked-end timer.
-            match tokio::time::timeout(timing.drain_timeout, finished).await {
+            match tokio::time::timeout(state.timing.drain_timeout, state.finished).await {
                 Ok(Ok(())) => true,
                 _ => {
-                    abort.store(true, Ordering::SeqCst);
+                    state.abort.store(true, Ordering::SeqCst);
                     false
                 }
             }
         }
         _ => {
-            abort.store(true, Ordering::SeqCst);
+            state.abort.store(true, Ordering::SeqCst);
             drop(sender);
             false
         }
     };
     cursor.close(delivered);
-    if let Some(on_close) = on_close {
+    if let Some(on_close) = state.on_close {
         on_close(delivered);
     }
 }

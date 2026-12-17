@@ -4,8 +4,9 @@
 //! management pages, browser/computer tabs, and settings navigation to the real app services.
 
 use crate::advanced::BotAdvancedAction;
+use crate::browser_tab::BotBrowserToolbarAction;
 use crate::chat_header::BotHeaderAction;
-use crate::chat_pane::{BotChatEffect, BotChatPaneAction};
+use crate::chat_pane::{BotChatEffect, BotChatPaneAction, SharedResumeJournalStore};
 use crate::chat_pause::BotChatPauseAction;
 use crate::chat_places::BotChatPlacesAction;
 use crate::computer_section::BotComputerSectionAction;
@@ -52,4 +53,28 @@ pub trait BotPagesHost {
     fn on_wake_up_cancel(&mut self, _bot_id: &str, _wake_up_id: &str) {}
     fn on_self_wake_ups_toggle(&mut self, _bot_id: &str, _enabled: bool) {}
     fn open_settings_section(&mut self, _section: &str) {}
+    /// Handles a toolbar or tab-strip action from the Bot browser panel.
+    fn on_browser_toolbar_action(&mut self, _bot_id: &str, _workspace_id: &str, _action: BotBrowserToolbarAction) {}
+    /// Opens the native file/image picker for the Bot chat composer.
+    fn on_pick_attachments(&mut self, _bot_id: &str) {}
+    /// Starts (`start == true`) or stops (`start == false`) voice dictation for the Bot chat composer.
+    fn on_voice_input(&mut self, _bot_id: &str, _start: bool) {}
+    /// Opens a full-size preview for a shared transcript image.
+    fn on_preview_image(&mut self, _bot_id: &str, _image_id: &str, _name: &str, _mime_type: &str, _data: &str) {}
+    /// Grants an existing Aiden connection to this Bot (from a Connect card or Plan card).
+    fn on_add_connection(&mut self, _bot_id: &str, _plugin_id: &str) {}
+    /// Resolves a decoded [`rune::Image`] preview for a shared transcript image, if available.
+    fn resolve_shared_image(
+        &self,
+        _bot_id: &str,
+        _image_id: &str,
+        _mime_type: &str,
+        _data: &str,
+    ) -> Option<rune::Image> {
+        None
+    }
+    /// Returns the persistent resume-journal store for this host, or `None` for in-memory default.
+    fn resume_journal_store(&self) -> Option<SharedResumeJournalStore> {
+        None
+    }
 }

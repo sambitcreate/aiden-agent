@@ -401,6 +401,10 @@ pub struct Services {
     pub computer_use: Arc<crate::computer_use::DesktopComputerUse>,
     /// NOTE H1-bot-computers: Bot computers host/control/sessions/viewer service (manual-only).
     pub bot_computers: Arc<crate::bot_computers::DesktopBotComputers>,
+    /// NOTE H2H-desktop-bots-mount: Full Bots subsystem (runtime, handlers, Telegram, bubbles, remote).
+    pub bots: Arc<crate::bots::DesktopBots>,
+    /// The app's one schedule store (Scheduled page, scheduler and Bot routines).
+    pub schedule_store: Arc<aiden_schedule::store::ScheduleStore>,
     /// NOTE G-agent: workspace artifacts store, runner, handlers, tool, and remote saved pages.
     pub artifacts: Arc<crate::artifacts_ui::DesktopArtifacts>,
     /// NOTE G-subtools2: pending approval card bridge for ACP harness permission requests.
@@ -500,6 +504,8 @@ pub struct App {
     composer_owner: String,
     /// Unsent text and attachments of the chats the person left.
     composer_drafts: HashMap<String, (rune::TextEdit, Vec<aiden_protocol::Attachment>)>,
+    /// Guidance still waiting for its answer in a chat the person has left.
+    detached_sends: HashMap<String, aiden_feature_composer::DetachedSubmission>,
     /// Drafts the person left with unsent text, by id → workspace (session only, never on disk).
     pub(crate) draft_workspaces: HashMap<String, String>,
     /// NOTE R-git2: `createFirstMessageCommitter` for this window (`turns::first_message`).
@@ -622,6 +628,8 @@ pub struct App {
     pub artifacts_ui: aiden_feature_transcript::artifacts_panel::ArtifactsPanelUi,
     pub artifacts_tab: aiden_feature_transcript::artifacts_panel::ArtifactsTabController,
     pub artifacts_workspace_cache: Option<aiden_feature_transcript::artifacts_panel::ArtifactsWorkspace>,
+    /// NOTE H2H-desktop-bots-mount: Bots sidebar, create flow, delete dialog, chat pane, and bubbles UI state.
+    pub bots_ui: crate::bots::ui::BotsUiState,
 }
 
 fn str_of<'a>(o: &'a Object, key: &str) -> Option<&'a str> {
@@ -969,6 +977,36 @@ impl Services {
         // NOTE O-subcore8: the subagent worktree manager shares the app's Git service (`git` below).
         let shared_git = Arc::new(crate::workspace_folder::git_service_from_env(env));
         subagent_tools.install_worktree_manager(Arc::clone(&shared_git));
+        let bot_computers = Arc::new(crate::bot_computers::DesktopBotComputers::new(
+            paths.user_data.join("bot-computers"),
+            env.platform == aiden_core::Platform::MacOs,
+        ));
+        let sched_clock = env.clock.clone();
+        let schedule_store = Arc::new(aiden_schedule::store::ScheduleStore::open_with_now(
+            &paths.user_data,
+            Arc::new(move || sched_clock.now_ms()),
+        ));
+        let bots = crate::bots::DesktopBots::new(
+            &paths.user_data,
+            &paths.config_dir,
+            env.platform,
+            Arc::clone(&stores),
+            Arc::clone(&provider_services.key_store),
+            provider_services.pi_credentials.clone(),
+            Arc::clone(&chats),
+            provider_book.clone(),
+            Arc::new(Mutex::new(None)),
+            Arc::clone(&browser),
+            Arc::clone(&subagents_core.runtime_registry),
+            Arc::clone(&rules),
+            Arc::clone(&bot_computers),
+            Arc::clone(&schedule_store),
+            env.clock.clone(),
+            &env.env_snapshot,
+            ui.clone(),
+        );
+        bots.set_opener(Arc::clone(&env.opener));
+        bots.runtime.set_mcp_manager(Arc::clone(&mcp));
         Self {
             stores: Arc::clone(&stores),
             config,
@@ -1115,10 +1153,9 @@ impl Services {
                 )
                 .with_base_env(&env.env_snapshot),
             ),
-            bot_computers: Arc::new(crate::bot_computers::DesktopBotComputers::new(
-                paths.user_data.join("bot-computers"),
-                env.platform == aiden_core::Platform::MacOs,
-            )),
+            bot_computers,
+            bots,
+            schedule_store,
             artifacts: Arc::new(crate::artifacts_ui::DesktopArtifacts::new(
                 paths.user_data.clone(),
                 Arc::clone(&stores),
@@ -1133,10 +1170,22 @@ impl Services {
 }
 
 impl App {
+    /// Open a Bot conversation (`/bots/<bot_id>`), pausing any active keep-going goal on the
+    /// currently open chat before switching.
+    pub fn open_bot_route(&mut self, bot_id: &str) {
+        if let Some(chat_id) = self.open_chat_id().map(str::to_owned) {
+            self.pause_goal(&chat_id);
+        }
+        let bot = self.services.bots.get_bot(bot_id).ok().flatten();
+        self.bots_ui.open_bot(bot.as_ref(), bot_id);
+        self.services.bots.watch_bot(bot_id);
+        self.navigate(Route::NotFound { pathname: format!("/bots/{bot_id}") });
+    }
     /// Opens the profile at `paths` with the launch environment `env`. Nothing runs in the
     /// background until [`App::start`].
     pub fn new(paths: AppPaths, env: LaunchEnv) -> Self {
         let services = Services::new(&paths, &env);
+        services.bots.runtime.attach_child_chats(&services.child_chats);
         // NOTE Fix-H1-live: the phone relay reads saved settings and the Google credential.
         {
             let stores = Arc::clone(&services.stores);
@@ -1301,6 +1350,7 @@ impl App {
             sidebar: SidebarData {
                 caps: aiden_shell::host::NavCapabilities {
                     scheduled: true,
+                    bots: services.bots.capabilities.bots,
                     ..aiden_shell::host::NavCapabilities::V0_2
                 },
                 ..SidebarData::default()
@@ -1353,6 +1403,7 @@ impl App {
             expansion_initialized: false,
             composer_owner: String::new(),
             composer_drafts: HashMap::new(),
+            detached_sends: HashMap::new(),
             draft_workspaces: HashMap::new(),
             first_message_committer: None,
             system_dark_seen: std::cell::Cell::new(None),
@@ -1409,7 +1460,11 @@ impl App {
             github_pr: crate::github_pr::GitHubPrUiState::default(),
             child_chats: crate::child_chats::ChildChatsUiState::default(),
             subagents_ui: crate::subagents_ui::SubagentsUi::new(),
-            scheduled: crate::hosts::scheduled::DesktopScheduledState::new(&paths, env.platform, env.clock.clone()),
+            scheduled: crate::hosts::scheduled::DesktopScheduledState::new(
+                &paths,
+                env.platform,
+                Arc::clone(&services.schedule_store),
+            ),
             // NOTE D-remote-d: started in `start()` once the services its inputs read exist.
             keep_awake: crate::keep_awake::DesktopKeepAwake::default(),
             storage: crate::hosts::storage::DesktopStorage::default(),
@@ -1451,6 +1506,7 @@ impl App {
             artifacts_ui: aiden_feature_transcript::artifacts_panel::ArtifactsPanelUi::default(),
             artifacts_tab: aiden_feature_transcript::artifacts_panel::ArtifactsTabController::default(),
             artifacts_workspace_cache: None,
+            bots_ui: crate::bots::ui::BotsUiState::new(paths.user_data.clone(), Arc::clone(&env.clock)),
             paths,
             env,
             services,
@@ -1462,9 +1518,16 @@ impl App {
         app.services.bot_computers.share_key_store(Arc::clone(&app.services.provider_services.key_store));
         app.services.remote.configure_speech(crate::tts::remote_speech::create(&app));
         app.services.remote.configure_read_aloud(app.tts.remote_read_aloud());
+        if app.services.bots.capabilities.bots {
+            app.services.remote.configure_bots(crate::bots::remote::build_remote_bots_extensions(
+                &app.services.bots.runtime,
+                Some(Arc::clone(&app.services.limits.spending)),
+            ));
+        }
         app.terminal.restore_height(&app.paths.user_data, app.viewport().1);
         app.reload_settings();
         crate::hosts::approval_rules::refresh_cache(&mut app);
+        crate::hosts::approval_rules::follow(&app);
         {
             let pref = match app.appearance.linux_title_bar {
                 aiden_theme::LinuxTitleBar::Auto => aiden_shared::window_chrome::LinuxTitleBarPreference::Auto,
@@ -1480,10 +1543,18 @@ impl App {
         crate::workspaces::prepare_no_workspace_chats(&app);
         app.reload_workspaces();
         // main/index.ts: recover staged artifacts, then the one-time legacy empty-chat cleanup,
-        // before chats, schedules or remote clients can write.
-        crate::startup_artifacts::recover_and_migrate_at_launch(&mut app);
+        // before chats, schedules or remote clients can write. Skip when `App::new` is constructed
+        // inside an active Tokio runtime (e.g. `#[tokio::test]`), where `migrate_empty_chats`'s
+        // nested `Runtime` would panic on drop.
+        if tokio::runtime::Handle::try_current().is_err() {
+            crate::startup_artifacts::recover_and_migrate_at_launch(&mut app);
+        } else {
+            drop(app.services.tool_outputs.prune_expired());
+        }
         app.reload_chats();
-        app.reconcile_runtime_chats();
+        if tokio::runtime::Handle::try_current().is_err() {
+            app.reconcile_runtime_chats();
+        }
         // `void interruptedWaits.prune()`: waits too old to offer leave the disk.
         app.services.interrupted_waits.prune();
         app.open_latest_chat_on_launch();
@@ -1568,13 +1639,23 @@ impl App {
         self.peers.attach_runtime(runtime.handle().clone());
         // NOTE R-sched-A1: scheduled tasks run (timer, catch-up, kill switch) from here on.
         crate::schedule_runtime::start(self, runtime.handle().clone());
+        // NOTE H2H-desktop-bots-mount: start Bots application service (`start_bot_application_then_reconcile`) & Telegram.
+        self.services.bots.start(runtime.handle().clone());
         let s = &self.services;
         let mut workspace_tools = crate::turns::tools::workspace_tools(s, &self.env);
         workspace_tools.ui = Some(s.ui.clone());
         // NOTE Fix-H1-devices-3: agent device tools and the agent-device PATH shim use this app's service.
         workspace_tools.devices = Some(Arc::clone(&self.devices.service));
+        workspace_tools.telegram = Some(Arc::clone(&self.services.bots.telegram));
         let skills = workspace_tools.skills.clone();
         let tools: Arc<WorkspaceTools> = Arc::new(workspace_tools);
+        // A Bot searches the web with the same settings and saved keys as a chat.
+        let (search_tools, search_stores) = (Arc::downgrade(&tools), Arc::clone(&s.stores));
+        drop(s.bots.runtime.services.web_search.set(Arc::new(move || {
+            let tools = search_tools.upgrade()?;
+            let (settings, local) = (search_stores.settings.load().ok(), search_stores.local.load().ok());
+            tools.web_search_for_turn(settings.as_ref(), local.as_ref()).1
+        })));
         // NOTE D-remote-d: keep the computer awake while Aiden works (TS `startKeepAwake`), over
         // the host-run, usage-limit, goal, check and check-back services the window already runs.
         let keep_awake = crate::keep_awake::start(self);
@@ -1596,6 +1677,15 @@ impl App {
         }
         let remote_runtime =
             Arc::new(crate::remote_api::DesktopRemoteRuntime::new(crate::remote_api::DesktopRemoteDeps {
+                chat_delete_guard: {
+                    let telegram = Arc::clone(&s.bots.telegram);
+                    Arc::new(move |chat_id: &str| telegram.check_chat_may_be_deleted(chat_id))
+                },
+                chat_bots: s.bots.capabilities.bots.then(|| crate::bots::remote::build_chat_bots(&s.bots.runtime)),
+                bot_feed: s
+                    .remote
+                    .bots_host()
+                    .map(|bots| crate::bots::remote_lists::RemoteBotFeed::new(&s.bots.runtime, bots)),
                 chats: s.chats.clone(),
                 providers: s.providers.clone(),
                 stores: s.stores.clone(),
@@ -1669,6 +1759,11 @@ impl App {
         s.extensions.set_pi_runtime(pi_runtime.clone());
         s.btw.set_pi_runtime(pi_runtime.clone());
         s.subagents.set_pi_runtime(pi_runtime.clone());
+        s.bots.set_pi_runtime(pi_runtime.clone());
+        s.bots.runtime.attach_host(
+            crate::bots::tools::BotHostEnv { home: self.paths.home.clone(), child_env: self.env.child_env.clone() },
+            Arc::clone(&s.remote),
+        );
         let service = GenerationService::new(ServiceDeps {
             runtime: Arc::new(pi_runtime.clone()),
             models: Arc::new(s.providers.clone()),
@@ -1828,6 +1923,9 @@ impl App {
         self.apply_appearance();
         // NOTE Fix-H1-live: mirror saved Live preferences into the Live UI and phone relay.
         crate::live::sync_settings(self);
+        if let Some(settings) = &self.settings {
+            self.services.bots.bubbles.settings_changed(&aiden_json::Value::Object(settings.extra.clone()));
+        }
         self.services.remote.recheck_live_voice();
     }
 
@@ -2051,7 +2149,19 @@ impl App {
         let profile_ready = self.services.profile.ready().unwrap_or(false);
         let providers = crate::providers::onboarding::onboarding_providers(&self.providers.list);
         if let Ok(snapshot) = self.services.onboarding.snapshot(profile_ready, &providers) {
-            self.onboarding_ui.open = aiden_settings_core::onboarding::should_open_onboarding(snapshot.state.outcome);
+            let next_open = aiden_settings_core::onboarding::should_open_onboarding(snapshot.state.outcome);
+            // Under the in-process E2E harness (`AIDEN_E2E_KEEP_AWAKE_LOG`), ordinary E2E tests
+            // mirror the TS Electron E2E fixture (where no Keychain authority means `bots:list`
+            // rejects and `finishLmStudioOnboarding` lands on the regular chat composer); Bot
+            // onboarding tests opt into the first-Bot step explicitly.
+            let e2e_harness = self.env.env_snapshot.get("AIDEN_E2E_KEEP_AWAKE_LOG").is_some();
+            let bots_visible = next_open
+                && !e2e_harness
+                && self.services.bots.capabilities.bots
+                && self.services.bots.list_bots().map(|b| b.is_empty()).unwrap_or(false);
+            self.onboarding_ui.open = next_open;
+            self.onboarding_ui.first_bot_shown = bots_visible
+                && snapshot.state.last_satisfied_step != aiden_settings_core::onboarding::SatisfiedStep::Bots;
             self.onboarding_ui.state_ready = true;
         }
     }
@@ -2073,6 +2183,49 @@ impl App {
                 needs_approval,
                 needs_input: self.turns.pending_questions.contains_key(id),
             });
+        }
+    }
+
+    fn sync_bot_inbox_rows(&mut self) {
+        self.sidebar.chats.retain(|c| c.workspace_id != aiden_shell::sidebar::SIDEBAR_BOT_WORKSPACE_ID);
+        if !self.services.bots.capabilities.bots {
+            return;
+        }
+        // While the list can't be read, the last one read stays.
+        let listed = self.services.bots.list_bots();
+        let bots = listed.clone().unwrap_or_else(|_| self.bots_ui.cached_bots.clone());
+        self.bots_ui.cached_bots = bots.clone();
+        if !bots.is_empty() {
+            self.bots_ui.start_seen_record();
+        }
+        crate::bots::sidebar::refresh(self, listed);
+        for bot in bots {
+            let summary = self.bots_ui.inbox_summaries.get(&bot.id);
+            let updated_at = summary.map(|s| s.updated_at).unwrap_or(bot.updated_at as f64);
+            let last_reply_at = summary.and_then(|s| s.last_reply_at);
+            let needs_you = summary.is_some_and(|s| s.needs_you);
+            let state_kind = summary.map(|s| s.state_kind.as_str()).unwrap_or("idle");
+            // Replies from before this Mac kept a record are not all news.
+            let seen_at = self.bots_ui.seen_up_to(&bot.id).unwrap_or(self.bots_ui.sidebar.prefs_snapshot.since);
+            let unread = last_reply_at.is_some_and(|t| t > seen_at as f64);
+            let mut row = SidebarChat::new(
+                &bot.id,
+                aiden_shell::sidebar::SIDEBAR_BOT_WORKSPACE_ID,
+                &bot.name,
+                bot.created_at as f64,
+            );
+            row.last_activity_at = updated_at;
+            row.last_assistant_at = last_reply_at;
+            row.unread = unread;
+            row.failed = state_kind == "failed";
+            row.state = if needs_you {
+                aiden_shared::chat_row_state::ChatRowState::NeedsInput
+            } else if state_kind == "running" {
+                aiden_shared::chat_row_state::ChatRowState::Working
+            } else {
+                aiden_shared::chat_row_state::ChatRowState::Idle
+            };
+            self.sidebar.chats.push(row);
         }
     }
 
@@ -2114,6 +2267,7 @@ impl App {
         // NOTE O-browser6: BrowserSettings' profile-name / default-size fields follow the state.
         self.sync_browser_settings_fields();
         crate::dock_badge::sync_inbox(self);
+        self.sync_bot_inbox_rows();
         self.expand_active_workspaces(open.as_deref());
         self.sidebar.open_chat =
             open.clone().or_else(|| matches!(self.route(), Route::Home).then(|| self.draft_id.clone()));
@@ -2400,7 +2554,9 @@ impl App {
             }
         }
         self.composer_snap.activity = activity;
-        crate::artifacts_ui::sync_artifacts(self);
+        if tokio::runtime::Handle::try_current().is_err() {
+            crate::artifacts_ui::sync_artifacts(self);
+        }
         // NOTE O-peers2: a remote chat's composer follows its host (question, readiness).
         crate::peers::sync_remote_composer(self);
         crate::remote_chat::sync_composer(self);
@@ -2505,6 +2661,15 @@ impl App {
 
     /// Pushes `route` (replacing forward history) and rebuilds.
     pub fn navigate(&mut self, route: Route) {
+        if let Route::NotFound { pathname } = &route
+            && let Some(bot_id) = pathname.strip_prefix("/__bot-mark-read/")
+            && !bot_id.is_empty()
+        {
+            self.bots_ui.mark_bot_reply_seen(bot_id);
+            self.sync();
+            let _ = aiden_shell::sidebar::sync_inbox_view(self);
+            return;
+        }
         // A retired surface and the studios (none ship in v0.1) land on the chat home with a
         // replacing redirect (TS `redirectRetiredRoute`, `StudioCapabilityRoute`): the history
         // gets home, never the redirected location.
@@ -2527,9 +2692,19 @@ impl App {
     }
 
     pub(crate) fn after_navigation(&mut self) {
+        if let Some(crate::bots::ui::DesktopBotsRoute::Bot { bot_id }) =
+            crate::bots::ui::parse_bots_route(&self.route().path())
+        {
+            let bot = self.services.bots.get_bot(&bot_id).ok().flatten();
+            self.bots_ui.open_bot(bot.as_ref(), &bot_id);
+            let now = self.now();
+            self.bots_ui.chat_pane.on_mount(now);
+            self.services.bots.watch_bot(&bot_id);
+        }
         if let Route::Settings { section } = self.route().clone() {
             self.withdraw_pending_questions_on_unmount();
             self.adopt_chat_sidebar();
+            crate::hosts::approval_rules::refresh_cache(self);
             if let Some(requested) = section.as_deref().and_then(aiden_settings_core::section::parse_settings_section) {
                 let capabilities = aiden_feature_settings::SettingsHost::settings_capabilities(self);
                 let resolved = aiden_settings_core::section::resolve_settings_section(Some(requested), &capabilities);
@@ -2598,6 +2773,10 @@ impl App {
             return;
         }
         let focused = self.composer.edit.focused;
+        // Guidance on its way belongs to the chat it was sent from, so the next chat can send.
+        if let Some(sent) = aiden_feature_composer::detach_pending_send(self) {
+            self.detached_sends.insert(sent.chat_id.clone(), sent);
+        }
         let edit = std::mem::take(&mut self.composer.edit);
         let attachments = std::mem::take(&mut self.composer.attachments);
         let previous = std::mem::replace(&mut self.composer_owner, owner.clone());
@@ -2612,6 +2791,25 @@ impl App {
         }
         self.composer.edit.focused = focused;
         self.composer.send_error = None;
+    }
+
+    /// The answer to guidance sent from a chat the person has since left. Refused text returns to
+    /// that chat's composer, above anything typed there since.
+    pub(crate) fn settle_detached_send(&mut self, chat_id: &str, refused: bool) {
+        let Some(sent) = self.detached_sends.remove(chat_id) else { return };
+        if !refused {
+            return;
+        }
+        let edit = if self.composer_owner == chat_id {
+            &mut self.composer.edit
+        } else {
+            &mut self.composer_drafts.entry(chat_id.to_owned()).or_default().0
+        };
+        let focused = edit.focused;
+        let text = aiden_slash::core::failed_send_draft(&sent.submitted_text, &edit.text);
+        *edit = rune::TextEdit::new(&text);
+        edit.set_caret(text.len());
+        edit.focused = focused;
     }
 
     /// `chat-sidebar.tsx`: a draft opened from anywhere shows its workspace expanded, and the
@@ -3055,6 +3253,7 @@ impl App {
         if self.services.deleting_chats.is_deleting(id) {
             return Err("This chat is already being deleted.".to_owned());
         }
+        self.services.bots.telegram.check_chat_may_be_deleted(id)?;
         // `chatApplicationService.remove(chatId, { rejectFeatureOwned: true })`: the service holds
         // `beginChatDeletion` across the runtime journals and the store removal, then settles it.
         let service = self.chat_application();
@@ -3133,6 +3332,7 @@ impl App {
             self.approvals_owner.clear();
         }
         self.composer_drafts.remove(chat_id);
+        self.detached_sends.remove(chat_id);
         self.draft_workspaces.remove(chat_id);
         // `forgetChatContextProfile`: the deleted chat's cached ambient profile goes with it.
         if let Ok(mut profiles) = self.ambient_profiles.lock() {
@@ -3207,6 +3407,9 @@ pub fn poll(s: &mut App, _now: f64, tx: &mut rune::Tx) -> bool {
         changed = true;
     }
     changed |= crate::turns::queue::tick_steer(s, tx);
+    changed |= s.shell_cores.take_decoded();
+    changed |= crate::bots::live::poll(s, tx);
+    changed |= crate::hosts::approval_rules::poll(s);
     // NOTE D-gitmut: Environment → Review rereads Git while its tab or a dialog is open.
     // NOTE S-final3: poll also lands the background commit/push (it needs `tx` for focus and wakes).
     changed |= crate::git_review_ui::poll(s, tx);
@@ -3251,6 +3454,7 @@ pub fn poll(s: &mut App, _now: f64, tx: &mut rune::Tx) -> bool {
     changed |= crate::chat_copy_export::tick(s, tx);
     // NOTE R-voice: global dictation / composer voice (recorder, transcription jobs, pill, timers).
     changed |= crate::dictation::poll(s, tx);
+    changed |= crate::bots::chat_sync::sync_voice(s);
     changed |= crate::hosts::voice::poll_model_downloads(s);
     changed |= crate::tts::poll(s, tx);
     // NOTE Fix-H1-live: Live window port commands, composer Live slot, ribbon and deferred opens.
@@ -3268,6 +3472,7 @@ pub fn poll(s: &mut App, _now: f64, tx: &mut rune::Tx) -> bool {
     // NOTE Gate-rest2: the open chat's follow-through (jobs, followed PRs, check-backs) for its chips.
     changed |= crate::follow_through_chips::tick(s, tx);
     changed |= crate::browser_pip::tick(s);
+    changed |= crate::bots::bubbles::poll(s, tx);
     // NOTE O-subui5: helpers' saved conversations re-read when what this window holds is incomplete.
     changed |= crate::subagent_transcript_reads::tick(s);
     // NOTE O-subui7: the Subagents panel's saved-detail read (`subagentsApi.get` on selection).
@@ -3473,6 +3678,7 @@ impl Drop for App {
         // Electron's guest pages die with the app; the CEF engine is a separate process, so the
         // app ends it on every exit (a crash included) instead of leaving it running.
         self.services.browser.engine().shutdown();
+        self.services.bots.bubbles.close_all_overlays();
         // A simulated hard crash (`relaunch_after_crash`) skips every graceful step, including the
         // analytics run marker, so the next launch reports the unclean exit.
         if self.suppress_graceful_shutdown.load(std::sync::atomic::Ordering::SeqCst) {
@@ -3483,9 +3689,28 @@ impl Drop for App {
         self.keep_awake.stop();
         // NOTE Review-H1-live-2: Live lets go of the microphone, its capture file and its session.
         self.live.shutdown();
+        // NOTE H2H-desktop-bots-mount: stop & settle Telegram and tear down Bot live projection disposer.
+        self.services.bots.shutdown();
         // `browserService.shutdown()` on quit: its file previews stop too.
         self.services.browser_files.shutdown();
         self.services.github.shutdown();
+        if tokio::runtime::Handle::try_current().is_ok() {
+            let artifacts = Arc::clone(&self.services.artifacts);
+            let browser = Arc::clone(&self.services.browser);
+            let mcp = Arc::clone(&self.services.mcp);
+            drop(std::thread::spawn(move || {
+                for _ in 0..500 {
+                    if Arc::strong_count(&artifacts) <= 1
+                        && Arc::strong_count(&browser) <= 1
+                        && Arc::strong_count(&mcp) <= 1
+                    {
+                        break;
+                    }
+                    std::thread::park_timeout(std::time::Duration::from_millis(2));
+                }
+                drop((artifacts, browser, mcp));
+            }));
+        }
         self.services.analytics.shutdown(None);
         self.services.analytics.mark_clean_exit();
     }

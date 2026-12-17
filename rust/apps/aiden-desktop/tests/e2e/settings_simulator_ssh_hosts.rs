@@ -95,6 +95,9 @@ fn adds_validates_persists_and_removes_an_ssh_host_without_contacting_it() {
     app.wait_until("the remove confirmation", |a| a.role("alertdialog", "Remove Build Mac?").is_some());
     click_in_view(&mut app, "ssh-remove-confirm");
     app.wait_until("the row to disappear", |a| a.h.by_key(&format!("ssh-host-{host_id}")).is_none());
-    assert!(read_ssh_hosts(&app.h.state().devices.ssh_store_dir).hosts.is_empty());
+    // The row goes first; the saved file follows on the device thread.
+    app.wait_until("the host to leave the saved file", |a| {
+        read_ssh_hosts(&a.h.state().devices.ssh_store_dir).hosts.is_empty()
+    });
     assert_eq!(backend.ssh_inspect_calls(), vec![host_id]);
 }

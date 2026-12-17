@@ -3,6 +3,7 @@
 use std::rc::Rc;
 
 use aiden_devices::client::{DeviceEventFeedUpdate, DeviceTab, DeviceTarget, fitted_screen_size};
+use aiden_devices::device_3d::frame_blocker_label;
 use aiden_devices::shared::devices::{
     DEVICE_SETUP_NOTICE, DeviceActionKind, DeviceAppearance, DeviceHostInfo, DeviceHostKind, DeviceHostStatus,
     DeviceKind, DeviceOrientationValue, DevicePlatform, DevicePlatformAvailability, DeviceServiceState,
@@ -10,6 +11,7 @@ use aiden_devices::shared::devices::{
 };
 use aiden_icons::lucide;
 use aiden_theme::generated::RADII;
+use aiden_ui::components::DISABLED_OPACITY;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::overlay::{MenuEntry, MenuItem};
 use aiden_ui::{Pal, Type};
@@ -26,7 +28,7 @@ use crate::host::{
 };
 use crate::host_diagnostics::device_host_diagnostics;
 use crate::mini_player::device_mini_player_source;
-use crate::screen::{shown_ax_rect, touch_dots, touch_surface};
+use crate::screen::{shown_ax_rect, surface_3d, touch_dots, touch_surface};
 use crate::tools_panel::{
     DEVICE_ORIENTATION_OPTIONS, DEVICE_TEXT_SIZE_OPTIONS, device_android_fold_controls, device_duo_controls,
     device_tools_drawer,
@@ -671,11 +673,51 @@ fn default_screen_size(device: &DeviceSummary) -> (f64, f64) {
     device_mini_player_source(device.kind)
 }
 
+/// The device in its 3D body, which fills the stage (`.device-viewer-3d`).
+fn viewer_3d<H: DevicesHost>(ui: &DevicesUiState, device: &DeviceSummary, tools: &DeviceTools<'_>) -> El {
+    let name = &device.name;
+    let duo = ui.duo_screen.is_some();
+    let label = if duo {
+        format!(
+            "{name} in 3D. Drag a display to touch, drag around the device or swipe with two fingers to turn it, and \
+             pinch over it to open or close the hinge; type to send keys while focused."
+        )
+    } else {
+        format!(
+            "{name} in 3D. Drag the screen to touch, drag around the device or swipe with two fingers to turn it, and \
+             pinch to zoom; type to send keys while focused."
+        )
+    };
+    let surface = col()
+        .key(DEVICES_SCREEN_KEY)
+        .role("group")
+        .label(label)
+        .role_description(tools.noun())
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .radius(RADII.control)
+        .on_layout(|h: &mut H, rect: [f32; 4]| h.devices_ui_mut().screen_rect = Some(rect));
+    let surface = surface_3d::<H>(surface, tools.device, tools.local());
+    let Some(frame) = &ui.frame else { return surface };
+    surface.child(
+        el().key("devices-viewer-frame")
+            .role("img")
+            .label(format!("{name} in 3D"))
+            .w_full()
+            .h_full()
+            .pixels(frame.pixels()),
+    )
+}
+
 /// The flat screen, sized to the largest picture that fits the stage so a touch lands where it is
 /// made. The host already turned the frame upright.
 fn viewer_screen<H: DevicesHost>(host: &H, device: &DeviceSummary, tools: &DeviceTools<'_>) -> El {
     let (p, t) = (tools.p, tools.t);
     let ui = host.devices_ui();
+    if ui.frame_3d_ready {
+        return viewer_3d::<H>(ui, device, tools);
+    }
     let source = ui.frame_size.map_or_else(|| default_screen_size(device), |(w, h)| (f64::from(w), f64::from(h)));
     let stage = ui.stage_rect.map_or((0.0, 0.0), |rect| (rect[2], rect[3]));
     let space = (f64::from(stage.0 - 2.0 * STAGE_PADDING), f64::from(stage.1 - 2.0 * STAGE_PADDING));
@@ -774,22 +816,7 @@ fn viewer_rail<H: DevicesHost>(host: &H, tools: &DeviceTools<'_>) -> El {
     if tools.local() {
         rail = rail.child(device_record_control(host, tools));
     }
-    if ui.frame_3d_ready {
-        for (key, label, mode, glyph) in [
-            ("viewer-mode-3d", "3D view", ViewerMode::Model3D, &lucide::BOX),
-            ("viewer-mode-flat", "Flat view", ViewerMode::Flat2D, &lucide::SMARTPHONE),
-        ] {
-            let on = ui.viewer_mode == mode;
-            rail = rail.child(
-                tools
-                    .icon_button::<H>(key, label, glyph)
-                    .variant(if on { Variant::Muted } else { Variant::Transparent })
-                    .pressed(on)
-                    .on_press(move |h, tx| h.on_viewer_mode_change(mode, tx))
-                    .build(p, t),
-            );
-        }
-    }
+    rail = view_buttons(rail, host, tools);
     let open = ui.tools_drawer_open;
     let toggle = tools
         .icon_button::<H>("viewer-tools-toggle", "Device tools", &lucide::SLIDERS_HORIZONTAL)
@@ -830,6 +857,56 @@ fn viewer_rail<H: DevicesHost>(host: &H, tools: &DeviceTools<'_>) -> El {
             .build(p, t),
     )
 }
+
+/// The choice between the 3D and flat views, and what the 3D view adds while it shows.
+fn view_buttons<H: DevicesHost>(mut rail: El, host: &H, tools: &DeviceTools<'_>) -> El {
+    let (p, t) = (tools.p, tools.t);
+    let ui = host.devices_ui();
+    let blocked = ui.frame_blocker.is_some();
+    let showing_3d = ui.viewer_mode == ViewerMode::Model3D && !blocked;
+    for (key, label, mode, glyph) in [
+        ("viewer-mode-3d", "3D view", ViewerMode::Model3D, &lucide::BOX),
+        ("viewer-mode-flat", "Flat view", ViewerMode::Flat2D, &lucide::SMARTPHONE),
+    ] {
+        let on = (mode == ViewerMode::Model3D) == showing_3d;
+        let button = tools
+            .icon_button::<H>(key, label, glyph)
+            .variant(if on { Variant::Muted } else { Variant::Transparent })
+            .pressed(on);
+        if mode == ViewerMode::Model3D && blocked {
+            // Stays focusable, so the reason stays reachable.
+            let reason = frame_blocker_label(ui.frame_blocker);
+            rail = rail
+                .child(button.build(p, t).aria_disabled(true).described_by(BLOCKER_KEY).opacity(DISABLED_OPACITY))
+                .child(sr_only(text(reason).key(BLOCKER_KEY).label(reason)));
+        } else {
+            rail = rail.child(button.on_press(move |h, tx| h.on_viewer_mode_change(mode, tx)).build(p, t));
+        }
+    }
+    if !ui.frame_3d_ready {
+        return rail;
+    }
+    if let Some(attached) = ui.magic_keyboard {
+        let label = if attached { "Detach Magic Keyboard" } else { "Attach Magic Keyboard" };
+        rail = rail.child(
+            tools
+                .icon_button::<H>("viewer-magic-keyboard", label, &lucide::KEYBOARD)
+                .variant(if attached { Variant::Muted } else { Variant::Transparent })
+                .pressed(attached)
+                .disabled(!tools.streaming)
+                .on_press(|h: &mut H, tx| h.on_magic_keyboard_toggle(tx))
+                .build(p, t),
+        );
+    }
+    rail.child(
+        tools
+            .icon_button::<H>("viewer-restore-3d", "Restore 3D view", &lucide::ROTATE_3D)
+            .on_press(|h: &mut H, tx| h.on_viewer_3d_reset(tx))
+            .build(p, t),
+    )
+}
+
+const BLOCKER_KEY: &str = "viewer-3d-blocker";
 
 fn android_rotate<H: DevicesHost>(host: &H, tools: &DeviceTools<'_>, connected: bool) -> El {
     let ui = host.devices_ui();

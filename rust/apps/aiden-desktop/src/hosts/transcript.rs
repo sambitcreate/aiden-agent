@@ -415,13 +415,7 @@ impl TranscriptHost for App {
         let Some(image) = crate::turns::queue::attachment_thumbnail(self, attachment) else {
             return aiden_feature_transcript::AttachmentImage::Failed;
         };
-        if !image.is_ready() {
-            aiden_feature_transcript::AttachmentImage::Pending
-        } else if image.error().is_some() {
-            aiden_feature_transcript::AttachmentImage::Failed
-        } else {
-            aiden_feature_transcript::AttachmentImage::Ready(image)
-        }
+        self.shell_cores.picture(image)
     }
     /// The card docks above the composer (`ScrollAreaFooterStack`), never in the scrolled
     /// transcript as well: see the composer's `ApprovalCard` slot.
@@ -464,6 +458,7 @@ impl TranscriptHost for App {
     fn svg_drawer(&self) -> std::rc::Rc<dyn Fn(&str) -> aiden_markdown::SvgDrawing> {
         let cache = std::sync::Arc::clone(&self.shell_cores.image_cache);
         let previews = std::rc::Rc::clone(&self.shell_cores.svg_previews);
+        let decoding = std::rc::Rc::clone(&self.shell_cores.decoding);
         std::rc::Rc::new(move |svg: &str| {
             let image = {
                 let mut map = previews.borrow_mut();
@@ -479,6 +474,7 @@ impl TranscriptHost for App {
                 }
             };
             if !image.is_ready() {
+                decoding.borrow_mut().push(image);
                 aiden_markdown::SvgDrawing::Pending
             } else if image.error().is_some() {
                 aiden_markdown::SvgDrawing::Failed

@@ -17,7 +17,7 @@ use aiden_remote_host::util::BoxFut;
 use tokio_util::sync::CancellationToken;
 
 use crate::http::Reply;
-use crate::sse::{SseCursor, SseTiming, open_cursor_sse_boxed};
+use crate::sse::{SseCursor, SseTiming, open_cursor_sse_demand};
 
 /// The router's [`ChatProgressPort`] over a host's [`ChatProgressService`]: the desktop and
 /// `aiden serve` wire the same adapter, so `/chats/{id}/tasks` and the progress SSE route read
@@ -65,12 +65,16 @@ impl SseCursor for ProgressSseCursor {
     fn close(&mut self, _finished: bool) {
         self.0.close();
     }
+
+    fn is_closed(&self) -> bool {
+        self.0.is_closed()
+    }
 }
 
 /// The reply for one progress subscription.
 pub fn open_progress_sse(cursor: Box<dyn ProgressCursor>, timing: SseTiming, shutdown: CancellationToken) -> Reply {
     let resumed = cursor.resumed();
-    open_cursor_sse_boxed(
+    open_cursor_sse_demand(
         Box::new(ProgressSseCursor(cursor)),
         timing,
         shutdown,

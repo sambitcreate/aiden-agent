@@ -44,6 +44,13 @@ pub struct BotApprovedLocationInput {
     pub scope_fingerprint: String,
 }
 
+/// A JavaScript number holding an integer. Provider metadata is typed `f64` where it is loaded, so
+/// `1000000` arrives here as `1000000.0`; a fractional value counts as absent.
+fn js_integer<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<i64>, D::Error> {
+    let number = Option::<f64>::deserialize(deserializer)?;
+    Ok(number.filter(|n| n.fract() == 0.0 && n.abs() <= 9_007_199_254_740_991.0).map(|n| n as i64))
+}
+
 /// `ModelOverrides`.
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -51,6 +58,7 @@ pub struct ModelOverrides {
     /// Vision override.
     pub vision: Option<bool>,
     /// Max images override.
+    #[serde(default, deserialize_with = "js_integer")]
     pub max_images: Option<i64>,
 }
 
@@ -69,7 +77,7 @@ pub struct ModelMetadata {
     /// Reasoning.
     pub reasoning: Option<bool>,
     /// Context length.
-    #[serde(rename = "contextLength")]
+    #[serde(rename = "contextLength", default, deserialize_with = "js_integer")]
     pub context_length: Option<i64>,
     /// Overrides.
     pub overrides: Option<ModelOverrides>,
@@ -169,4 +177,18 @@ pub fn is_acp_harness_provider(provider_id: &str) -> bool {
 /// `digest(value)` = SHA-256 hex of JSON.stringify(value) (insertion order).
 pub fn digest_json(value: &Value) -> String {
     sha256_hex(serde_json::to_string(value).unwrap_or_default().as_bytes())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ModelMetadata;
+
+    #[test]
+    fn a_context_length_saved_as_a_float_is_read() {
+        let read = |text: &str| serde_json::from_str::<ModelMetadata>(text).expect("metadata").context_length;
+        assert_eq!(read(r#"{"contextLength":1000000.0}"#), Some(1_000_000));
+        assert_eq!(read(r#"{"contextLength":8192}"#), Some(8_192));
+        assert_eq!(read(r#"{"contextLength":0.5}"#), None);
+        assert_eq!(read("{}"), None);
+    }
 }

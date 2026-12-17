@@ -13,7 +13,7 @@ pub struct BotApprovalAlways {
 }
 
 /// A pending Bot tool approval prompt (`BotApprovalPrompt`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BotApprovalPrompt {
     pub bot_id: String,
@@ -164,4 +164,40 @@ pub fn group_bot_approval_prompts(prompts: &[BotApprovalPrompt]) -> Vec<Vec<BotA
         entry.push(prompt.clone());
     }
     order.into_iter().filter_map(|k| map.remove(&k)).collect()
+}
+
+/// Metadata passed to a host-supplied real approval-card renderer (such as `ChatApprovalCard`),
+/// carrying the Bot's identity, Always-allow copy, repeat count note, Auto-mode suggestion,
+/// busy/error state, and `aiden-approvals` card headline.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BotApprovalCardSlotProps {
+    /// The Bot's id.
+    pub bot_id: String,
+    /// The Bot's display name (`requester`, e.g. `"Ada"`).
+    pub requester: String,
+    /// All grouped wait ids represented by this single card (first wait is primary).
+    pub wait_ids: Vec<String>,
+    /// Primary approval prompt in the group.
+    pub prompt: BotApprovalPrompt,
+    /// `aiden_approvals::card_model::approval_headline` for the primary prompt.
+    pub headline: String,
+    /// Accessible card label: `"Request from {requester}: {headline}"`.
+    pub card_label: String,
+    /// Live-status announcement: `"{requester} needs approval for {tool}"`.
+    pub live_status: String,
+    /// Always-allow option `(label, hint)` when `prompt.always` is present:
+    /// `("Always allow for {requester}", "{requester} won’t ask again for this. Undo in Settings → Approvals.")`.
+    pub always_option: Option<(String, String)>,
+    /// Repeat-count notes (e.g. `"You’ve allowed this N times in the last 2 weeks."` when count >= 3).
+    pub notes: Vec<String>,
+    /// Whether the Auto-mode suggestion (`"Switch to Auto"`) should be offered.
+    pub offer_auto: bool,
+    /// Whether an answer is currently in flight for any wait in this group.
+    pub busy: bool,
+    /// Last error from answering this approval group, if any.
+    pub error: Option<String>,
+    /// Whether keyboard shortcuts (`⌘↩` / `⌘⌫`) are active for this card.
+    pub keyboard_shortcuts: bool,
+    /// Total number of pending Needs-you cards.
+    pub pending_count: usize,
 }

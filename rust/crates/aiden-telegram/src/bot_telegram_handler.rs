@@ -98,12 +98,17 @@ impl AsyncBotMutationGate {
         F: FnOnce() -> Fut,
         Fut: std::future::Future<Output = T>,
     {
+        let _guard = self.enter(bot_id).await;
+        operation().await
+    }
+
+    /// Waits for every earlier change of `bot_id`; the next one waits until the guard is dropped.
+    pub async fn enter(&self, bot_id: &str) -> tokio::sync::OwnedMutexGuard<()> {
         let lane = {
             let mut map = self.lanes.lock().unwrap_or_else(|e| e.into_inner());
             map.entry(bot_id.to_owned()).or_insert_with(|| Arc::new(AsyncMutex::new(()))).clone()
         };
-        let _guard = lane.lock().await;
-        operation().await
+        lane.lock_owned().await
     }
 }
 

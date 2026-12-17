@@ -24,32 +24,12 @@ use aiden_kernel::{AppEnv, AppFeedback, AppOverlays};
 use aiden_theme::AppliedAppearance;
 
 use crate::Look;
-use crate::bot_create_flow::BotCreateHost;
-use crate::bot_delete_dialog::BotDeleteHost as BotDeleteFlowHost;
-use crate::bot_panel::{BotDeleteHost, BotFilesHost, BotLiveHost, BotMemoryHost, BotRoutinesHost};
-use crate::bot_profile_photo::BotProfilePhotoHost;
-use crate::bot_sidebar::BotSidebarHost;
 
-/// The single host the desktop implements for every Bots surface.
+/// What every Bots surface needs from the desktop.
 ///
-/// The umbrella inherits the per-surface contracts:
-/// [`BotCreateHost`], [`BotSidebarHost`], [`BotProfilePhotoHost`], [`BotLiveHost`],
-/// [`BotMemoryHost`], [`BotRoutinesHost`], [`BotFilesHost`] and [`BotDeleteHost`]. (`BotsHost`
-/// supplies the applied appearance so every Bots view draws in the desktop's theme.)
-pub trait BotsHost:
-    AppEnv
-    + AppFeedback
-    + AppOverlays
-    + BotCreateHost
-    + BotDeleteFlowHost
-    + BotSidebarHost
-    + BotProfilePhotoHost
-    + BotLiveHost
-    + BotMemoryHost
-    + BotRoutinesHost
-    + BotFilesHost
-    + BotDeleteHost
-{
+/// Each surface takes its own contract (`BotCreateHost`, `BotSidebarHost`, …); this one supplies the
+/// applied appearance, so every Bots view draws in the desktop's theme.
+pub trait BotsHost: AppEnv + AppFeedback + AppOverlays {
     /// The applied appearance (theme, accent, contrast, font sizes). `None` draws the built-in
     /// fallback palette at 14 pt (tests and goldens).
     fn appearance(&self) -> Option<&AppliedAppearance> {

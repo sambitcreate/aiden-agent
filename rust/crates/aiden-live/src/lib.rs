@@ -22,11 +22,9 @@ pub mod live_time_stretch;
 pub mod live_voice_ending;
 pub mod live_voice_phrases;
 pub mod media_core;
-pub mod media_recorder_stop;
 pub mod remote_live_voice;
 pub mod remote_live_voice_desktop;
 pub mod signal;
-pub mod speech_live_core;
 pub mod wav_audio;
 
 /// Bytes for session identifiers, which are bearer-like names on the Remote API.

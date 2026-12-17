@@ -169,6 +169,8 @@ pub struct WorkspaceTools {
     pub browser_files: Option<Arc<aiden_browser::files::BrowserFileService>>,
     /// The app's Simulators & Devices runtime (agent device tools and the PATH shim).
     pub devices: Option<Arc<Mutex<aiden_devices::device_runtime::DeviceService>>>,
+    /// Direct Telegram delivery for a Telegram-run chat turn.
+    pub telegram: Option<Arc<crate::bots::telegram::DesktopTelegram>>,
 }
 
 /// Builds [`WorkspaceTools`] from the desktop [`Services`](crate::app::Services) and [`LaunchEnv`](crate::app::LaunchEnv).
@@ -205,6 +207,7 @@ pub fn workspace_tools(services: &crate::app::Services, env: &crate::app::Launch
         },
         browser_files: Some(Arc::clone(&services.browser_files)),
         devices: None,
+        telegram: None,
     }
 }
 
@@ -414,6 +417,76 @@ impl WorkspaceTools {
         })
     }
 
+    /// `webSearchService.toolForGeneration()`: the saved settings, and the tool when an attempt is
+    /// ready with the person's saved keys.
+    pub fn web_search_for_turn(
+        &self,
+        settings_doc: Option<&Value>,
+        local_doc: Option<&Value>,
+    ) -> (WebSearchSettings, Option<aiden_tools::seam::ToolSpec>) {
+        let exa_endpoint = self.web_runtime.snapshot().0;
+        let resolved_web_search = self.resolve_and_persist_web_search(settings_doc, local_doc);
+        let web_search_settings = resolved_web_search.settings.clone();
+        let adapter_for: AdapterFor = match exa_endpoint {
+            Some(endpoint) => Arc::new(move |entry: &RouteEntry| {
+                (entry.provider_id == "exa" && entry.credential_mode == CredentialMode::Anonymous).then(|| {
+                    Arc::new(ExaAdapter::with_endpoint_for_tests(endpoint.clone()))
+                        as Arc<dyn aiden_web::search::SearchAdapter>
+                })
+            }),
+            // Every shipped provider's adapter (`WEB_SEARCH_ADAPTER_FACTORIES`).
+            None => shipped_adapters(),
+        };
+        // Keys come from the encrypted key store under the Web Search credential's own
+        // `web-search:<provider>:api-key` id (or the legacy `exa` slot), bound to its fixed origin.
+        // The service asks only for providers the stored route selects and whose mode is
+        // `api-key`, so the store is never decrypted for a provider that is not in use.
+        let existing_auth = self.web_runtime.existing_auth();
+        let search_credentials = self.web_extract_keys.as_ref().map(|key_store| {
+            let mut credentials =
+                web_search_turn_credentials(Arc::clone(key_store), Arc::clone(&self.clock), &web_search_settings);
+            // `resolveExistingAuth`: re-verified before every OpenAI request and again after I/O.
+            credentials.resolve_existing_auth = existing_auth.clone().map(|service| {
+                Arc::new(move || service.resolve().ok().map(crate::hosts::web_search_existing_auth::adapter_auth))
+                    as aiden_web::search::ExistingAuthResolver
+            });
+            credentials
+        });
+        let clock = Arc::clone(&self.clock);
+        let mut search_service =
+            WebSearchService::new(adapter_for).with_rollout(self.web_runtime.rollout()).with_key_pool_tracker(
+                aiden_web::search::key_pool::KeyPoolTracker::shared(|| Arc::new(move || clock.now_ms())),
+            );
+        if let Some(credentials) = search_credentials {
+            search_service = search_service.with_credentials(credentials);
+        }
+        let search_service = Arc::new(search_service);
+        let mut tool = None;
+        if let Ok(prepared) = search_service.prepare_resolved(&resolved_web_search, &|_| ProviderReadiness::default())
+            && prepared.has_runnable_attempt()
+        {
+            let prepared = Arc::new(prepared);
+            let run = Arc::new(
+                move |request: &aiden_web::search::core::WebSearchRequest,
+                      signal: Option<&aiden_approvals::coordinator::AbortSignal>| {
+                    let cancel = signal.cloned().map(|sig| {
+                        Arc::new(move || sig.aborted().then(|| "The operation was aborted.".to_owned()))
+                            as aiden_web::transport::CancelProbe
+                    });
+                    search_service.execute(&prepared, request, cancel.as_ref()).map_err(|err| {
+                        if err.kind == "cancelled" {
+                            aiden_tools::seam::ToolError::aborted()
+                        } else {
+                            aiden_tools::seam::ToolError::new(err.message)
+                        }
+                    })
+                },
+            );
+            tool = Some(web_search_tool(run));
+        }
+        (web_search_settings, tool)
+    }
+
     /// Resolves `settings.webSearch` for foreground use, reading the legacy Exa key once when
     /// migrating a legacy keyed-Exa profile (`hasExaKey`) and persisting the migrated v2 document
     /// on first foreground use (`persistSettings({ webSearch })`).
@@ -598,65 +671,9 @@ impl WorkspaceTools {
             }
         }
 
-        let (exa_endpoint, fetch_override) = self.web_runtime.snapshot();
-        let resolved_web_search = self.resolve_and_persist_web_search(settings_doc.as_ref(), local_doc.as_ref());
-        let web_search_settings = resolved_web_search.settings.clone();
-        let adapter_for: AdapterFor = match exa_endpoint {
-            Some(endpoint) => Arc::new(move |entry: &RouteEntry| {
-                (entry.provider_id == "exa" && entry.credential_mode == CredentialMode::Anonymous).then(|| {
-                    Arc::new(ExaAdapter::with_endpoint_for_tests(endpoint.clone()))
-                        as Arc<dyn aiden_web::search::SearchAdapter>
-                })
-            }),
-            // Every shipped provider's adapter (`WEB_SEARCH_ADAPTER_FACTORIES`).
-            None => shipped_adapters(),
-        };
-        // Keys come from the encrypted key store under the Web Search credential's own
-        // `web-search:<provider>:api-key` id (or the legacy `exa` slot), bound to its fixed origin.
-        // The service asks only for providers the stored route selects and whose mode is
-        // `api-key`, so the store is never decrypted for a provider that is not in use.
-        let existing_auth = self.web_runtime.existing_auth();
-        let search_credentials = self.web_extract_keys.as_ref().map(|key_store| {
-            let mut credentials =
-                web_search_turn_credentials(Arc::clone(key_store), Arc::clone(&self.clock), &web_search_settings);
-            // `resolveExistingAuth`: re-verified before every OpenAI request and again after I/O.
-            credentials.resolve_existing_auth = existing_auth.clone().map(|service| {
-                Arc::new(move || service.resolve().ok().map(crate::hosts::web_search_existing_auth::adapter_auth))
-                    as aiden_web::search::ExistingAuthResolver
-            });
-            credentials
-        });
-        let clock = Arc::clone(&self.clock);
-        let mut search_service =
-            WebSearchService::new(adapter_for).with_rollout(self.web_runtime.rollout()).with_key_pool_tracker(
-                aiden_web::search::key_pool::KeyPoolTracker::shared(|| Arc::new(move || clock.now_ms())),
-            );
-        if let Some(credentials) = search_credentials {
-            search_service = search_service.with_credentials(credentials);
-        }
-        let search_service = Arc::new(search_service);
-        if let Ok(prepared) = search_service.prepare_resolved(&resolved_web_search, &|_| ProviderReadiness::default())
-            && prepared.has_runnable_attempt()
-        {
-            let prepared = Arc::new(prepared);
-            let run = Arc::new(
-                move |request: &aiden_web::search::core::WebSearchRequest,
-                      signal: Option<&aiden_approvals::coordinator::AbortSignal>| {
-                    let cancel = signal.cloned().map(|sig| {
-                        Arc::new(move || sig.aborted().then(|| "The operation was aborted.".to_owned()))
-                            as aiden_web::transport::CancelProbe
-                    });
-                    search_service.execute(&prepared, request, cancel.as_ref()).map_err(|err| {
-                        if err.kind == "cancelled" {
-                            aiden_tools::seam::ToolError::aborted()
-                        } else {
-                            aiden_tools::seam::ToolError::new(err.message)
-                        }
-                    })
-                },
-            );
-            specs.push(Arc::new(web_search_tool(run)));
-        }
+        let (web_search_settings, web_search) = self.web_search_for_turn(settings_doc.as_ref(), local_doc.as_ref());
+        specs.extend(web_search.map(Arc::new));
+        let fetch_override = self.web_runtime.snapshot().1;
 
         let (web_fetch_settings, extract_settings) =
             aiden_tools::web::resolve_web_fetch_document(settings_doc.as_ref());
@@ -731,6 +748,14 @@ impl WorkspaceTools {
                     Arc::clone(mcp),
                     self.workspace_disabled_mcp_server_ids(workspace_id.as_deref()),
                 ))));
+            }
+        }
+        if let Some(telegram) = &self.telegram {
+            let audience = self.turn_audiences.of(chat_id);
+            // `llm-client.ts`: `allowTelegramDirect: !botBound && (...)` — every non-Bot chat turn
+            // declares the direct Telegram tools, not only Telegram-origin surfaces.
+            if !audience.bot {
+                tools.extend(telegram.turn_tools());
             }
         }
         crate::schedule_runtime::apply_turn_tool_policy(chat_id, &mut tools);
@@ -2137,6 +2162,7 @@ mod tests {
             browser: None,
             browser_files: None,
             devices: None,
+            telegram: None,
         };
 
         let tools = catalog.tools("c1");
@@ -2247,6 +2273,7 @@ mod tests {
             browser: None,
             browser_files: None,
             devices: None,
+            telegram: None,
         };
         let names = |tools: &[Arc<dyn AgentTool>]| -> Vec<String> {
             tools
@@ -2331,6 +2358,7 @@ mod tests {
             browser: None,
             browser_files: None,
             devices: None,
+            telegram: None,
         };
 
         let tools = catalog.tools("c1");
@@ -2916,6 +2944,7 @@ mod tests {
             browser: None,
             browser_files: None,
             devices: None,
+            telegram: None,
         };
         let names = |chat_id: &str| -> Vec<String> {
             catalog.tools(chat_id).iter().map(|tool| tool.name().to_owned()).collect()
@@ -2955,5 +2984,38 @@ mod tests {
         ));
         // The chat of its own still reaches the gate (a read runs, a command asks).
         assert!(matches!(policy.review("own", "read_file", read.as_object().unwrap()), ApprovalNeed::Allow));
+    }
+
+    #[test]
+    fn telegram_agent_tools_are_offered_to_every_non_bot_chat_turn() {
+        use crate::launch::{bootstrap, launch_env, test_profile};
+        use aiden_chat_orchestration::unattended_turn::UnattendedTurn;
+        use aiden_core::{EnvSnapshot, Platform};
+
+        let temp = TempDir::new().unwrap();
+        let paths = test_profile(temp.path());
+        std::fs::create_dir_all(paths.user_data.join("chats")).unwrap();
+        bootstrap(&paths).unwrap();
+        let env = launch_env(&EnvSnapshot::default(), Platform::MacOs, (1280.0, 800.0));
+        let app = crate::app::App::new(paths, env);
+        let mut catalog = workspace_tools(&app.services, &app.env);
+        catalog.telegram = Some(Arc::clone(&app.services.bots.telegram));
+        let names =
+            |tools: Vec<Arc<dyn AgentTool>>| tools.into_iter().map(|tool| tool.name().to_owned()).collect::<Vec<_>>();
+        // An ordinary desktop chat turn (no Telegram interaction surface) still declares the
+        // direct Telegram tools (`llm-client.ts` `allowTelegramDirect`).
+        catalog.turn_audiences.record("c1", &UnattendedTurn::default());
+        let desktop = names(catalog.tools("c1"));
+        for tool in ["telegram_help", "telegram_message", "telegram_attach", "telegram_voice"] {
+            assert!(desktop.iter().any(|name| name == tool), "{tool} offered to a desktop chat turn: {desktop:?}");
+        }
+        // A Bot chat turn never receives them.
+        let bot_turn =
+            UnattendedTurn { bot: true, interaction_surface: Some("telegram".to_owned()), ..UnattendedTurn::default() };
+        catalog.turn_audiences.record("c1", &bot_turn);
+        let bot = names(catalog.tools("c1"));
+        for tool in ["telegram_help", "telegram_message", "telegram_attach", "telegram_voice"] {
+            assert!(!bot.iter().any(|name| name == tool), "{tool} withheld from a Bot chat turn: {bot:?}");
+        }
     }
 }

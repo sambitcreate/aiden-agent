@@ -29,6 +29,14 @@ aiden-protocol.workspace = true
 aiden-shared.workspace = true
 aiden-subagents.workspace = true
 aiden-bot-computers.workspace = true
+aiden-bots.workspace = true
+aiden-bot-runtime.workspace = true
+aiden-bot-routine-events.workspace = true
+aiden-bot-handlers.workspace = true
+aiden-telegram.workspace = true
+aiden-feature-bots.workspace = true
+aiden-feature-bots-pages.workspace = true
+aiden-feature-bot-bubbles.workspace = true
 aiden-fs.workspace = true
 aiden-git = { path = "../../crates/aiden-git" }
 aiden-github.workspace = true

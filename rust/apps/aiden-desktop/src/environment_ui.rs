@@ -6,6 +6,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -219,17 +220,27 @@ pub struct PanelLayout {
 
 /// `resolveEnvironmentPanelLayout` (`environment-panel-layout.ts`).
 pub fn resolve_panel_layout(preferred_width: f32, container_width: f32) -> PanelLayout {
+    resolve_panel_layout_within(preferred_width, container_width, MIN_PANEL_WIDTH, MAX_PANEL_WIDTH)
+}
+
+/// [`resolve_panel_layout`] for a surface with its own width range (`PanelWidthBounds`).
+pub fn resolve_panel_layout_within(
+    preferred_width: f32,
+    container_width: f32,
+    min_width: f32,
+    max_width: f32,
+) -> PanelLayout {
     let available = (container_width - PANEL_EDGE_GUTTER).max(0.0);
-    let min_panel = if available > 0.0 { MIN_PANEL_WIDTH.min(available) } else { MIN_PANEL_WIDTH };
+    let min_panel = if available > 0.0 { min_width.min(available) } else { min_width };
     let can_inline = container_width - min_panel >= MIN_CONVERSATION_WIDTH;
     let max_cap = if can_inline {
-        MAX_PANEL_WIDTH.min((container_width - MIN_CONVERSATION_WIDTH).max(0.0))
+        max_width.min((container_width - MIN_CONVERSATION_WIDTH).max(0.0))
     } else if available > 0.0 {
-        MAX_PANEL_WIDTH.min(available)
+        max_width.min(available)
     } else {
-        MAX_PANEL_WIDTH
+        max_width
     };
-    let min = MIN_PANEL_WIDTH.min(max_cap);
+    let min = min_width.min(max_cap);
     let width = preferred_width.clamp(min, max_cap);
     PanelLayout { width, inline: can_inline, min, max: max_cap }
 }
@@ -1235,7 +1246,7 @@ impl App {
             self.environment_ui.front_surface = FrontSurface::Tools;
             self.shell.docked_right_panel = self.environment_ui.is_docked(self.environment_container_width());
             self.persist_environment_state();
-            tx.focus(tab.tab_key(), true);
+            tx.focus(selected_strip_key(self), true);
             return;
         }
         match tab.to_top_bar() {
@@ -1686,7 +1697,9 @@ pub fn environment_surfaces(s: &App, cx: &rune::Cx<App>) -> Vec<El> {
     match s.route() {
         Route::Home | Route::Chat { .. } => {}
         Route::Settings { .. } if s.settings_ui.section == aiden_settings_core::SettingsSection::Simulator => {
-            return on_top(crate::devices::ssh_host_dialogs(s)).collect();
+            return on_top(crate::devices::ssh_host_dialogs(s))
+                .chain(on_top(aiden_feature_devices::simulator_dialogs(s)))
+                .collect();
         }
         _ => return Vec::new(),
     }
@@ -1711,6 +1724,229 @@ pub fn environment_surfaces(s: &App, cx: &rune::Cx<App>) -> Vec<El> {
     // NOTE R-git: Environment → Review's commit and push dialogs mount in their own top layer
     // in view.rs (Radix portals them above every panel; here the docked tools panel covered them).
     out
+}
+
+/// What an Environment strip tab shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum StripTarget {
+    Browser(String),
+    Tool(EnvironmentTab),
+    /// A device tab by its key, or the device picker.
+    Device(Option<String>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct StripTab {
+    key: String,
+    /// What the wrapper's and the close button's keys end with.
+    id: String,
+    label: String,
+    selected: bool,
+    target: StripTarget,
+}
+
+/// The strip's tabs, in order: browser pages, then one per open tool and per open device.
+fn strip_tabs(s: &App) -> Vec<StripTab> {
+    let active = s.environment_ui.active_tab;
+    let browser = s.visible_browser_state();
+    let mut tabs: Vec<StripTab> = browser
+        .tabs
+        .iter()
+        .map(|page| StripTab {
+            key: crate::browser::strip_browser_tab_key(&page.id),
+            id: page.id.clone(),
+            label: if page.title.is_empty() { "New tab".to_owned() } else { page.title.clone() },
+            selected: active == EnvironmentTab::Browser && browser.active_tab_id.as_deref() == Some(page.id.as_str()),
+            target: StripTarget::Browser(page.id.clone()),
+        })
+        .collect();
+    for &tab in &s.environment_ui.open_tabs {
+        if tab == EnvironmentTab::Browser
+            || !environment_tab_available(s, tab)
+            || (tab == EnvironmentTab::NewTab && !browser.tabs.is_empty())
+        {
+            continue;
+        }
+        if tab == EnvironmentTab::Devices {
+            tabs.extend(s.devices.strip_entries().into_iter().map(|entry| StripTab {
+                key: entry.key.as_deref().map_or_else(|| TAB_DEVICES_KEY.to_owned(), device_strip_key),
+                id: entry.key.clone().unwrap_or_else(|| tab.id().to_owned()),
+                label: entry.label,
+                selected: active == tab && entry.selected,
+                target: StripTarget::Device(entry.key),
+            }));
+            continue;
+        }
+        tabs.push(StripTab {
+            key: tab.tab_key().to_owned(),
+            id: tab.id().to_owned(),
+            label: tab.label().to_owned(),
+            selected: active == tab,
+            target: StripTarget::Tool(tab),
+        });
+    }
+    tabs
+}
+
+/// The strip key of one device's tab.
+pub fn device_strip_key(tab_key: &str) -> String {
+    format!("{TAB_DEVICES_KEY}:{tab_key}")
+}
+
+/// The strip tab that is selected now.
+pub fn selected_strip_key(s: &App) -> String {
+    let selected = strip_tabs(s).into_iter().find(|tab| tab.selected).map(|tab| tab.key);
+    selected.unwrap_or_else(|| s.environment_ui.active_tab.tab_key().to_owned())
+}
+
+fn select_strip_tab(s: &mut App, tab: &StripTab, tx: &mut Tx) {
+    match &tab.target {
+        StripTarget::Browser(id) => s.browser_select_strip_tab(id, true, tx),
+        StripTarget::Tool(tool) => s.open_environment_tab(*tool, tx),
+        StripTarget::Device(key) => s.select_device_tab(key.as_deref(), tx),
+    }
+}
+
+/// One tab of the strip with its close button.
+fn strip_tab(s: &App, tab: &StripTab, index: usize, nav: &Rc<[StripTab]>, p: &Pal, t: &Type, reduced: bool) -> El {
+    let (pressed, nav) = (tab.clone(), Rc::clone(nav));
+    let (wrap, close) = match &tab.target {
+        StripTarget::Browser(_) => ("env-browser-wrap", "env-browser-close"),
+        _ => ("env-tab-wrap", "env-close"),
+    };
+    let wrapper = row()
+        .key(format!("{wrap}-{}", tab.id))
+        .items_center()
+        .gap(2.0)
+        .radius(RADII.control)
+        .fill(if tab.selected { p.list_hover } else { rune::Color::TRANSPARENT })
+        .px(6.0)
+        .h(26.0);
+    let device = match &tab.target {
+        StripTarget::Device(Some(key)) => Some(key.clone()),
+        _ => None,
+    };
+    if device.is_some() && s.devices.tab_rename == device {
+        return wrapper.child(device_tab_rename_field(s, p, t));
+    }
+    let mut button = el()
+        .key(tab.key.clone())
+        .role("tab")
+        .label(tab.label.clone())
+        .focus_selected(tab.selected)
+        .focusable(true)
+        .on_press_tx(move |s: &mut App, tx| select_strip_tab(s, &pressed, tx))
+        .on_key(move |s: &mut App, ev, tx| {
+            let next = match ev.key {
+                Key::Right => (index + 1) % nav.len(),
+                Key::Left => (index + nav.len() - 1) % nav.len(),
+                Key::Home => 0,
+                Key::End => nav.len() - 1,
+                _ => return false,
+            };
+            let Some(tab) = nav.get(next) else { return false };
+            select_strip_tab(s, tab, tx);
+            if !matches!(tab.target, StripTarget::Browser(_)) {
+                tx.focus(tab.key.clone(), false);
+            }
+            true
+        })
+        .child(text(tab.label.clone()).font(t.small).color(p.text).truncate());
+    if let Some(key) = &device {
+        let (renamed, menu_key) = (key.clone(), key.clone());
+        button = button
+            .on_double_press_tx(move |s: &mut App, tx| s.devices.begin_tab_rename(&renamed, tx))
+            .on_secondary_press(move |s: &mut App, _, _| s.devices.tab_menu = Some((menu_key.clone(), None)));
+    }
+    let mut wrapper = wrapper.child(button);
+    if let Some((_, highlighted)) = s.devices.tab_menu.as_ref().filter(|(key, _)| Some(key) == device.as_ref()) {
+        wrapper = wrapper.child(device_tab_menu(s, tab, device.as_deref().unwrap_or_default(), *highlighted, p, t));
+    }
+    if tab.target == StripTarget::Tool(EnvironmentTab::NewTab) {
+        return wrapper;
+    }
+    let target = tab.target.clone();
+    wrapper.child(
+        Button::new(format!("{close}-{}", tab.id), format!("Close {} tab", tab.label))
+            .variant(Variant::Transparent)
+            .size(Size::Small)
+            .icon(&lucide::X)
+            .icon_only()
+            .reduced(reduced)
+            .on_press(move |s: &mut App, tx| match &target {
+                StripTarget::Browser(id) => s.browser_close_strip_tab(id),
+                StripTarget::Tool(tool) => s.close_environment_tab(*tool),
+                StripTarget::Device(key) => s.close_device_tab(key.as_deref(), tx),
+            })
+            .build(p, t),
+    )
+}
+
+/// The inline name field of a device tab (`DeviceTabRenameInput`). Enter or blur saves; Escape keeps
+/// the old name.
+fn device_tab_rename_field(s: &App, p: &Pal, t: &Type) -> El {
+    let field = aiden_ui::components::field::input_submitting::<App>(
+        crate::devices::DEVICE_TAB_RENAME_KEY,
+        "Device tab name",
+        &s.devices.tab_rename_input,
+        |s| &mut s.devices.tab_rename_input,
+        "",
+        (false, false),
+        aiden_ui::components::field::Focus {
+            focused: true,
+            set: |s: &mut App, focused| {
+                if !focused {
+                    s.devices.commit_tab_rename();
+                }
+            },
+        },
+        Some(|s: &mut App, tx: &mut Tx| {
+            s.devices.commit_tab_rename();
+            tx.focus(selected_strip_key(s), false);
+        }),
+        p,
+        t,
+    );
+    row().w(128.0).h(26.0).items_center().child(field).on_key(|s: &mut App, ev, tx| {
+        if ev.key != Key::Escape {
+            return false;
+        }
+        s.devices.tab_rename = None;
+        tx.focus(selected_strip_key(s), false);
+        true
+    })
+}
+
+/// Rename, float and close, on a device tab's right-click (`DeviceTabContextMenu`).
+fn device_tab_menu(s: &App, tab: &StripTab, key: &str, highlighted: Option<usize>, p: &Pal, t: &Type) -> El {
+    use aiden_ui::components::overlay::{MenuEntry, MenuHandlers, MenuItem, menu};
+    let (_, _, motion) = crate::hosts::kit(s);
+    let floating = s.devices.ui.floating_session.is_some()
+        && s.devices.ui.floating_session == aiden_devices::client::parse_device_tab_key(key);
+    let entries = [
+        MenuEntry::item(MenuItem::new("rename", "Rename")),
+        MenuEntry::item(MenuItem::new("float", "Float over chat").disabled(floating)),
+        MenuEntry::Separator,
+        MenuEntry::item(MenuItem::new("close", "Close tab")),
+    ];
+    let key = key.to_owned();
+    let handlers = MenuHandlers {
+        select: Rc::new(move |s: &mut App, id: &str, tx: &mut Tx| {
+            s.devices.tab_menu = None;
+            match id {
+                "rename" => s.devices.begin_tab_rename(&key, tx),
+                "float" => s.float_device_tab(&key, tx),
+                _ => s.close_device_tab(Some(&key), tx),
+            }
+        }),
+        highlight: Rc::new(|s: &mut App, row| {
+            if let Some((_, highlighted)) = &mut s.devices.tab_menu {
+                *highlighted = row;
+            }
+        }),
+        dismiss: Box::new(|s: &mut App, _tx| s.devices.tab_menu = None),
+    };
+    menu::<App>("device-tab-menu", &tab.key, &entries, highlighted, handlers, &motion, p, t)
 }
 
 fn launcher_view(s: &App, p: &Pal, t: &Type, reduced: bool) -> El {
@@ -1848,139 +2084,10 @@ fn tools_surface(s: &App, vw: f32, docked: bool) -> El {
         .min_w(0.0);
 
     let visible_browser = s.visible_browser_state();
-    let mut strip_keys: Vec<(String, Option<String>, Option<EnvironmentTab>)> = Vec::new();
-    for btab in &visible_browser.tabs {
-        strip_keys.push((crate::browser::strip_browser_tab_key(&btab.id), Some(btab.id.clone()), None));
-    }
-    for &tab in &s.environment_ui.open_tabs {
-        if tab == EnvironmentTab::Browser || !environment_tab_available(s, tab) {
-            continue;
-        }
-        if tab == EnvironmentTab::NewTab && !visible_browser.tabs.is_empty() {
-            continue;
-        }
-        strip_keys.push((tab.tab_key().to_owned(), None, Some(tab)));
-    }
-
-    let strip_nav = strip_keys.clone();
-    for (strip_idx, btab) in visible_browser.tabs.iter().enumerate() {
-        let selected =
-            active == EnvironmentTab::Browser && visible_browser.active_tab_id.as_deref() == Some(btab.id.as_str());
-        let title = if btab.title.is_empty() { "New tab" } else { btab.title.as_str() };
-        let tab_key = crate::browser::strip_browser_tab_key(&btab.id);
-        let id_select = btab.id.clone();
-        let id_close = btab.id.clone();
-        let nav_keys = strip_keys.clone();
-        let tab_item = row()
-            .key(format!("env-browser-wrap-{}", btab.id))
-            .items_center()
-            .gap(2.0)
-            .radius(RADII.control)
-            .fill(if selected { p.list_hover } else { rune::Color::TRANSPARENT })
-            .px(6.0)
-            .h(26.0)
-            .child(
-                el().key(tab_key)
-                    .role("tab")
-                    .label(title.to_owned())
-                    .focus_selected(selected)
-                    .focusable(true)
-                    .on_press_tx(move |s: &mut App, tx| s.browser_select_strip_tab(&id_select, true, tx))
-                    .on_key(move |s: &mut App, ev, tx| {
-                        let target_idx = match ev.key {
-                            Key::Right => Some((strip_idx + 1) % nav_keys.len()),
-                            Key::Left => Some((strip_idx + nav_keys.len() - 1) % nav_keys.len()),
-                            Key::Home => Some(0),
-                            Key::End => Some(nav_keys.len() - 1),
-                            _ => None,
-                        };
-                        let Some(next_i) = target_idx else { return false };
-                        if let Some((key, bid, etab)) = nav_keys.get(next_i) {
-                            if let Some(btid) = bid {
-                                s.browser_select_strip_tab(btid, true, tx);
-                            } else if let Some(et) = etab {
-                                s.open_environment_tab(*et, tx);
-                                tx.focus(key, false);
-                            }
-                            return true;
-                        }
-                        false
-                    })
-                    .child(text(title.to_owned()).font(t.small).color(p.text).truncate()),
-            )
-            .child(
-                Button::new(format!("env-browser-close-{}", btab.id), format!("Close {title} tab"))
-                    .variant(Variant::Transparent)
-                    .size(Size::Small)
-                    .icon(&lucide::X)
-                    .icon_only()
-                    .reduced(m.reduced)
-                    .on_press(move |s: &mut App, _| s.browser_close_strip_tab(&id_close))
-                    .build(&p, &t),
-            );
-        tablist = tablist.child(tab_item);
-    }
-
-    for &tab in &s.environment_ui.open_tabs {
-        if tab == EnvironmentTab::Browser || !environment_tab_available(s, tab) {
-            continue;
-        }
-        if tab == EnvironmentTab::NewTab && !visible_browser.tabs.is_empty() {
-            continue;
-        }
-        let selected = active == tab;
-        let strip_idx = strip_nav.iter().position(|(_, bid, etab)| bid.is_none() && *etab == Some(tab)).unwrap_or(0);
-        let nav_keys = strip_nav.clone();
-        let mut tab_item = row()
-            .key(format!("env-tab-wrap-{}", tab.id()))
-            .items_center()
-            .gap(2.0)
-            .radius(RADII.control)
-            .fill(if selected { p.list_hover } else { rune::Color::TRANSPARENT })
-            .px(6.0)
-            .h(26.0)
-            .child(
-                el().key(tab.tab_key())
-                    .role("tab")
-                    .label(tab.label())
-                    .focus_selected(selected)
-                    .focusable(true)
-                    .on_press_tx(move |s: &mut App, tx| s.open_environment_tab(tab, tx))
-                    .on_key(move |s: &mut App, ev, tx| {
-                        let target_idx = match ev.key {
-                            Key::Right => Some((strip_idx + 1) % nav_keys.len()),
-                            Key::Left => Some((strip_idx + nav_keys.len() - 1) % nav_keys.len()),
-                            Key::Home => Some(0),
-                            Key::End => Some(nav_keys.len() - 1),
-                            _ => None,
-                        };
-                        let Some(next_i) = target_idx else { return false };
-                        if let Some((key, bid, etab)) = nav_keys.get(next_i) {
-                            if let Some(btid) = bid {
-                                s.browser_select_strip_tab(btid, true, tx);
-                            } else if let Some(et) = etab {
-                                s.open_environment_tab(*et, tx);
-                                tx.focus(key, false);
-                            }
-                            return true;
-                        }
-                        false
-                    })
-                    .child(text(tab.label()).font(t.small).color(p.text)),
-            );
-        if tab != EnvironmentTab::NewTab {
-            tab_item = tab_item.child(
-                Button::new(format!("env-close-{}", tab.id()), format!("Close {} tab", tab.label()))
-                    .variant(Variant::Transparent)
-                    .size(Size::Small)
-                    .icon(&lucide::X)
-                    .icon_only()
-                    .reduced(m.reduced)
-                    .on_press(move |s: &mut App, _| s.close_environment_tab(tab))
-                    .build(&p, &t),
-            );
-        }
-        tablist = tablist.child(tab_item);
+    let strip = strip_tabs(s);
+    let nav: Rc<[StripTab]> = strip.clone().into();
+    for (index, tab) in strip.iter().enumerate() {
+        tablist = tablist.child(strip_tab(s, tab, index, &nav, &p, &t, m.reduced));
     }
 
     let open_tabs_btn = (!visible_browser.tabs.is_empty()).then(|| {

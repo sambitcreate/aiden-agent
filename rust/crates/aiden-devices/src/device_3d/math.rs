@@ -987,7 +987,8 @@ impl PerspectiveCamera {
         }
         let x = (f / self.aspect) * view.x / depth;
         let y = f * view.y / depth;
-        let z = ((self.far + self.near) * depth) / (self.near - self.far) / depth;
+        // three.js' perspective matrix: -1 at the near plane, 1 at the far one.
+        let z = ((self.far + self.near) - 2.0 * self.far * self.near / depth) / (self.far - self.near);
         Vec3::new(x, y, z)
     }
     pub fn clone_camera(&self) -> Self {

@@ -2,9 +2,18 @@
 
 use aiden_feature_onboarding::ProvidersState as OnboardingProvidersState;
 use aiden_feature_onboarding::{ChooserView, OnboardingHost, OnboardingUi, UsageDataView};
+use aiden_icons::lucide;
+use aiden_json::{Object, Value};
+use aiden_provider_prefs::model_picker_data::{InfoByValue, create_model_entries};
 use aiden_provider_prefs::types::Provider;
-use aiden_settings_core::onboarding::{OnboardingOutcome, OnboardingReadiness, OnboardingSnapshot, SatisfiedStep};
-use rune::{El, Tx};
+use aiden_settings_core::onboarding::{
+    OnboardingOutcome, OnboardingReadiness, OnboardingSnapshot, OnboardingState, SatisfiedStep,
+};
+use aiden_theme::generated::RADII;
+use aiden_ui::components::button::{Button, Size, Variant};
+use aiden_ui::components::controls::switch;
+use aiden_ui::components::field::{Focus, ListSearch};
+use rune::{El, ScrollSpec, Tx, col, el, row, text};
 
 use crate::app::App;
 
@@ -14,6 +23,193 @@ fn chooser(s: &App, look: &aiden_feature_onboarding::Look) -> El {
     // `GuidedProviderChooser` in onboarding keeps `showEndpoints` at its default (true); only
     // Settings → Providers hides them.
     aiden_feature_providers::connection_chooser(s, true, &look)
+}
+
+const GOOGLE: &str = aiden_shared::google_provider::GOOGLE_PROVIDER_ID;
+
+/// One `settings:*ModelVisibility` call; `fallback` is the toast when the failure has no message.
+fn save_google_models(
+    s: &mut App,
+    saved: Result<Object, aiden_settings_service::config_store::ConfigStoreError>,
+    fallback: &str,
+) {
+    if let Err(error) = saved {
+        let message = error.to_string();
+        s.toast_error_now(if message.is_empty() { fallback } else { &message }, None);
+    }
+    s.reload_settings();
+    s.sync();
+}
+
+/// `ProviderModelVisibility` for Google in the Gemini access dialog, which shows it only for Full
+/// models (`policyHidden={false}`).
+fn google_model_visibility_view(s: &App, look: &aiden_feature_onboarding::Look) -> El {
+    let Some(provider) = s.providers.list.iter().find(|p| p.id == GOOGLE) else { return el() };
+    let entries = create_model_entries(std::slice::from_ref(provider), &InfoByValue::default());
+    if entries.is_empty() {
+        return el();
+    }
+    let (p, t) = (&look.p, &look.t);
+    let ui = &s.onboarding_ui;
+    let raw = s.services.settings.get_raw().unwrap_or_default();
+    let hidden = raw.get("hiddenModelsByProvider");
+    let is_hidden = |model: &str| aiden_shared::model_visibility::is_model_hidden(hidden, GOOGLE, model);
+    let hidden_count = entries.iter().filter(|entry| is_hidden(&entry.model)).count();
+    let shown_count = entries.len() - hidden_count;
+
+    let mut actions = row()
+        .role("group")
+        .label(format!("{} model visibility actions", provider.label))
+        .gap(4.0)
+        .items_center()
+        .justify_end();
+    if shown_count > 0 {
+        let models = provider.models.clone();
+        actions = actions.child(
+            Button::new("onboarding-google-models-hide-all", "Hide all")
+                .size(Size::Small)
+                .variant(Variant::Transparent)
+                .on_press(move |s: &mut App, _| {
+                    let saved = s.services.config.hide_all_provider_models(GOOGLE, &models);
+                    save_google_models(s, saved, "Couldn't hide all models.");
+                })
+                .build(p, t),
+        );
+    }
+    if hidden_count > 0 {
+        actions = actions.child(
+            Button::new("onboarding-google-models-show-all", "Show all")
+                .size(Size::Small)
+                .variant(Variant::Muted)
+                .on_press(|s: &mut App, _| {
+                    let saved = s.services.config.show_all_provider_models(GOOGLE);
+                    save_google_models(s, saved, "Couldn't show all models.");
+                })
+                .build(p, t),
+        );
+    }
+    let mut section = col()
+        .key("onboarding-google-model-visibility")
+        .role("region")
+        .label("Model visibility")
+        .w_full()
+        .child(el().w_full().h(1.0).fill(p.separator))
+        .child(
+            row()
+                .w_full()
+                .items_start()
+                .justify_between()
+                .gap(12.0)
+                .mt(16.0)
+                .child(
+                    col()
+                        .min_w(0.0)
+                        .grow(1.0)
+                        .gap(2.0)
+                        .child(
+                            text("Model visibility")
+                                .role("heading")
+                                .level(3)
+                                .label("Model visibility")
+                                .font(t.small_strong)
+                                .color(p.text),
+                        )
+                        .child(
+                            text("Hidden models stay configured and keep working in existing chats, but disappear from model pickers on this device and paired Aiden clients. Models the provider adds later start shown.")
+                                .font(t.small)
+                                .color(p.text3)
+                                .wrap(),
+                        ),
+                )
+                .child(actions),
+        )
+        .child(
+            row()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .gap(8.0)
+                .mt(12.0)
+                .child(text(format!("{shown_count} shown · {hidden_count} hidden")).font(t.small).color(p.text3))
+                .child(
+                    Button::new("onboarding-google-models-manage", "Manage individual models")
+                        .size(Size::Small)
+                        .variant(Variant::Transparent)
+                        .trailing_icon(if ui.google_models_open { &lucide::CHEVRON_UP } else { &lucide::CHEVRON_DOWN })
+                        .expanded(ui.google_models_open)
+                        .on_press(|s: &mut App, _| s.onboarding_ui.google_models_open ^= true)
+                        .build(p, t),
+                ),
+        );
+    if shown_count == 0 {
+        let note = "All models are hidden from new model selections. Existing chats keep their configured model.";
+        section = section.child(text(note).role("status").label(note).font(t.small).color(p.text3).wrap().mt(8.0));
+    }
+    if !ui.google_models_open {
+        return section;
+    }
+    let query = ui.google_models_query.text.trim().to_lowercase();
+    let mut list = col()
+        .key("onboarding-google-models-list")
+        .w_full()
+        .max_h(288.0)
+        .radius(RADII.card)
+        .fill(p.well)
+        .scroll(ScrollSpec::default());
+    let mut matches = 0;
+    for entry in &entries {
+        if !format!("{} {}", entry.label, entry.model).to_lowercase().contains(&query) {
+            continue;
+        }
+        matches += 1;
+        let visible = !is_hidden(&entry.model);
+        let model = entry.model.clone();
+        let mut name = col()
+            .min_w(0.0)
+            .grow(1.0)
+            .child(text(entry.label.clone()).font(t.small).color(p.text).truncate().help(entry.model.clone()));
+        if entry.label != entry.model {
+            name = name.gap(2.0).child(text(entry.model.clone()).font(t.mini).color(p.text3).truncate());
+        }
+        list =
+            list.child(row().w_full().min_h(44.0).items_center().px(16.0).py(8.0).gap(12.0).child(name).child(switch(
+                &format!("onboarding-google-model-vis-{}", entry.model),
+                &format!("{} {} in model pickers", if visible { "Hide" } else { "Show" }, entry.label),
+                visible,
+                move |s: &mut App| {
+                    let saved = s.services.config.set_model_visibility(GOOGLE, &model, visible);
+                    save_google_models(s, saved, "Couldn't update model visibility.");
+                },
+                p,
+            )));
+    }
+    if matches == 0 {
+        list = list.child(
+            row()
+                .w_full()
+                .justify_center()
+                .px(12.0)
+                .py(16.0)
+                .child(text("No matching models.").font(t.small).color(p.text3)),
+        );
+    }
+    let noun = format!("{} models", provider.label);
+    let search = ListSearch::<App> {
+        key: "onboarding-google-models-search",
+        noun: &noun,
+        placeholder: Some("Search models"),
+        aria_label: None,
+        edit: &ui.google_models_query,
+        access: |s| &mut s.onboarding_ui.google_models_query,
+        full_width: true,
+        clearable: true,
+        clear_label: None,
+        focus: Focus {
+            focused: ui.google_models_focused,
+            set: |s, focused| s.onboarding_ui.google_models_focused = focused,
+        },
+    };
+    section.child(col().w_full().gap(8.0).mt(8.0).child(search.build(p, t)).child(list))
 }
 
 impl App {
@@ -29,6 +225,20 @@ impl App {
         let profile_ready = self.services.profile.ready().unwrap_or(false);
         let providers = crate::providers::onboarding::onboarding_providers(&self.providers.list);
         self.services.onboarding.snapshot(profile_ready, &providers).map_err(|e| e.to_string())
+    }
+}
+
+fn first_bot_notice(
+    status: aiden_bots::capability::shared::BotNoticeStatus,
+) -> aiden_feature_onboarding::bots_step::FirstBotNotice {
+    use aiden_bots::capability::shared::BotNoticeStatus;
+    let accepted_decision = match &status {
+        BotNoticeStatus::Pending => None,
+        BotNoticeStatus::Acknowledged { accepted_decision, .. } => Some(accepted_decision.as_str().to_owned()),
+    };
+    aiden_feature_onboarding::bots_step::FirstBotNotice {
+        requires_acknowledgement: status.requires_acknowledgement(),
+        accepted_decision,
     }
 }
 
@@ -68,11 +278,49 @@ impl OnboardingHost for App {
     }
     fn set_onboarding_progress(
         &mut self,
-        _step: SatisfiedStep,
+        step: SatisfiedStep,
         provider_id: Option<&str>,
     ) -> Result<OnboardingSnapshot, String> {
         let ready = self.readiness(provider_id);
-        self.services.onboarding.record_progress(&ready).map_err(|e| e.to_string())?;
+        if !ready.profile_ready {
+            return Err("Choose a profile name before continuing.".to_owned());
+        }
+        let prior = self.services.onboarding.state().ok();
+        if step == SatisfiedStep::Provider {
+            if prior.as_ref().is_none_or(|state| state.last_satisfied_step == SatisfiedStep::None) {
+                return Err("Finish the profile step before connecting a model provider.".to_owned());
+            }
+            if provider_id.is_none() {
+                return Err("A ready provider must be selected.".to_owned());
+            }
+            if !ready.provider_ready {
+                return Err("The selected model provider is not ready.".to_owned());
+            }
+        }
+        let prior_step = prior.as_ref().map(|s| s.last_satisfied_step);
+        let prior_selected = prior.and_then(|s| s.selected_provider_id);
+        let last_satisfied_step = match step {
+            SatisfiedStep::Bots => SatisfiedStep::Bots,
+            SatisfiedStep::Provider => SatisfiedStep::Provider,
+            SatisfiedStep::Profile => match prior_step {
+                Some(SatisfiedStep::Bots) => SatisfiedStep::Bots,
+                Some(SatisfiedStep::Provider | SatisfiedStep::Tour) => SatisfiedStep::Provider,
+                _ => SatisfiedStep::Profile,
+            },
+            SatisfiedStep::Tour => SatisfiedStep::Tour,
+            SatisfiedStep::None => {
+                self.services.onboarding.record_progress(&ready).map_err(|e| e.to_string())?;
+                return self.onboarding_snapshot();
+            }
+        };
+        let state = OnboardingState {
+            outcome: OnboardingOutcome::Incomplete,
+            last_satisfied_step,
+            selected_provider_id: provider_id.map(str::to_owned).or(prior_selected),
+        };
+        let mut patch = Object::new();
+        patch.insert("onboarding", state.to_value());
+        self.services.stores.patch_settings(patch).map_err(|e| e.to_string())?;
         self.onboarding_snapshot()
     }
     fn set_onboarding_outcome(
@@ -101,11 +349,10 @@ impl OnboardingHost for App {
     }
     fn available_chat_model(&self, provider: &Provider) -> Option<String> {
         let provider = self.providers.list.iter().find(|p| p.id == provider.id).unwrap_or(provider);
-        provider
-            .default_model
-            .clone()
-            .filter(|m| provider.models.contains(m))
-            .or_else(|| provider.models.first().cloned())
+        let raw = self.services.settings.get_raw().unwrap_or_default();
+        let hidden = raw.get("hiddenModelsByProvider");
+        let scope = raw.get("geminiUsageScope").and_then(Value::as_str);
+        aiden_feature_providers::available_chat_model(provider, hidden, scope).map(str::to_owned)
     }
     fn persist_model_selection(&mut self, provider_id: &str, model: &str) {
         self.providers.selection = aiden_feature_models::ModelSelection {
@@ -136,6 +383,31 @@ impl OnboardingHost for App {
     fn provider_chooser(&self) -> Option<ChooserView<Self>> {
         Some(chooser)
     }
+    fn repair_connection(&mut self, provider: &Provider, tx: &mut Tx) {
+        if provider.is_builtin == Some(true) {
+            aiden_feature_providers::dialogs::open_builtin_setup(self, provider, None, tx);
+        } else {
+            aiden_feature_providers::dialogs::open_editor(self, provider.clone(), None, tx);
+        }
+    }
+    fn onboarding_gemini_usage_scope(&self) -> Option<String> {
+        self.services.settings.get_raw().ok()?.get("geminiUsageScope").and_then(Value::as_str).map(str::to_owned)
+    }
+    fn google_model_visibility(&self) -> Option<ChooserView<Self>> {
+        Some(google_model_visibility_view)
+    }
+    fn set_gemini_usage_scope(&mut self, scope: &str) -> Result<(), String> {
+        // `settings:setGeminiUsageScope`: the generic settings patch drops this key, and the scope
+        // also decides whether Google's chat models show.
+        if !aiden_tts::is_gemini_usage_scope(Some(scope)) {
+            return Err("Invalid Gemini usage scope.".to_owned());
+        }
+        self.services.config.set_gemini_usage_scope(scope).map_err(|e| e.to_string())?;
+        self.reload_settings();
+        self.reload_providers();
+        self.sync();
+        Ok(())
+    }
     fn usage_data(&self) -> Option<UsageDataView> {
         Some(self.services.provider_services.consent.status())
     }
@@ -149,5 +421,34 @@ impl OnboardingHost for App {
         self.reload_providers();
         self.sync();
         tx.focus(aiden_feature_composer::COMPOSER_INPUT_KEY, false);
+    }
+
+    fn bots_list_is_empty(&mut self) -> Result<bool, String> {
+        Ok(self.services.bots.list_bots()?.is_empty())
+    }
+
+    fn create_first_bot(&mut self) -> Result<aiden_feature_onboarding::bots_step::FirstBotSummary, String> {
+        let bot = self.services.bots.create_first_bot()?;
+        Ok(aiden_feature_onboarding::bots_step::FirstBotSummary { id: bot.id, name: bot.name })
+    }
+
+    fn first_bot_access_notice(&mut self) -> Result<aiden_feature_onboarding::bots_step::FirstBotNotice, String> {
+        self.services.bots.access_notice().map(first_bot_notice)
+    }
+
+    fn accept_first_bot_access_decision(
+        &mut self,
+        decision: &str,
+    ) -> Result<aiden_feature_onboarding::bots_step::FirstBotNotice, String> {
+        self.services.bots.acknowledge_notice(decision, true).map(first_bot_notice)
+    }
+
+    fn introduce_bot(&mut self, bot_id: &str) -> Result<(), String> {
+        self.services.bots.introduce_async(bot_id);
+        Ok(())
+    }
+
+    fn open_bot_chat(&mut self, bot_id: &str) {
+        self.open_bot_route(bot_id);
     }
 }

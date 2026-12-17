@@ -1,10 +1,10 @@
 //! Bot Advanced / Settings panel (`renderer/main/bots/bot-advanced.tsx`).
 
 use aiden_ui::components::button::{Button, Size, Variant};
-use aiden_ui::components::controls::switch;
+use aiden_ui::components::controls::{Choice, segmented, switch};
 use aiden_ui::pal::Tone;
 use aiden_ui::{Pal, Type};
-use rune::{El, col, el, row, text};
+use rune::{El, TextEdit, col, el, row, text, text_input};
 use serde::{Deserialize, Serialize};
 
 use crate::interruptions_page::BotInterruptions;
@@ -67,7 +67,8 @@ pub fn resolve_effective_thinking_level(
             BotRoutineThinkingLevel::Low => 2,
             BotRoutineThinkingLevel::Medium => 3,
             BotRoutineThinkingLevel::High => 4,
-            BotRoutineThinkingLevel::Max => 5,
+            BotRoutineThinkingLevel::Xhigh => 5,
+            BotRoutineThinkingLevel::Max => 6,
         }
     };
     let req_r = rank(requested);
@@ -112,8 +113,29 @@ pub enum BotAdvancedAction {
     ToggleBotMessaging(bool),
     ResetDefaultLook,
     OpenApprovalsSettings,
+    OpenChatPlaces,
     DisableTool(String),
     EnableTool(String),
+    EditName(String),
+    EditSubtitle(String),
+    OpenModelPicker,
+    OpenPhotoModelPicker,
+    SetThinking(BotRoutineThinkingLevel),
+}
+
+/// Rune edit buffers for the name and subtitle fields.
+#[derive(Default)]
+pub struct BotAdvancedEdits {
+    pub name: TextEdit,
+    pub subtitle: TextEdit,
+}
+
+impl BotAdvancedEdits {
+    /// Loads what the panel shows into the fields.
+    pub fn sync(&mut self, state: &BotAdvancedState) {
+        self.name = TextEdit::new(state.display_name());
+        self.subtitle = TextEdit::new(state.display_description());
+    }
 }
 
 /// State backing `BotAdvancedSettings`.
@@ -132,6 +154,8 @@ pub struct BotAdvancedState {
     pub global_bot_messaging_enabled: bool,
     pub accepts_bot_messages: bool,
     pub messages_other_bots: bool,
+    /// Where it may start chats, in a few words.
+    pub chat_places_summary: String,
     pub avatar: BotAvatarSpec,
     pub renaming: bool,
     pub rename_input: String,
@@ -182,16 +206,75 @@ pub fn bot_advanced_view<S: 'static>(
     p: &Pal,
     t: &Type,
 ) -> El {
+    bot_advanced_view_impl(state, None, on_action, p, t)
+}
+
+/// Renders `BotAdvancedSettings` with real text inputs for the name and subtitle.
+pub fn bot_advanced_view_with_edits<S: 'static>(
+    state: &BotAdvancedState,
+    edits: &BotAdvancedEdits,
+    access: fn(&mut S) -> &mut BotAdvancedEdits,
+    on_action: crate::ActionCallback<S, BotAdvancedAction>,
+    p: &Pal,
+    t: &Type,
+) -> El {
+    bot_advanced_view_impl(state, Some((edits, access)), on_action, p, t)
+}
+
+type EditAccess<'a, S> = (&'a BotAdvancedEdits, fn(&mut S) -> &mut BotAdvancedEdits);
+
+fn bot_advanced_view_impl<S: 'static>(
+    state: &BotAdvancedState,
+    edits: Option<EditAccess<'_, S>>,
+    on_action: crate::ActionCallback<S, BotAdvancedAction>,
+    p: &Pal,
+    t: &Type,
+) -> El {
     let mut root = col().key("bot-advanced-view").gap(10.0);
 
     // Header rename trigger or textbox.
     if state.renaming {
-        root = root.child(
-            el().key("ba-name-input")
+        root = root.child(match edits {
+            Some((edits, access)) => {
+                let cb_name = on_action.clone();
+                let cb_done = on_action.clone();
+                let cb_cancel = on_action.clone();
+                row()
+                    .key("ba-name-row")
+                    .gap(8.0)
+                    .child(
+                        text_input(&edits.name, t.regular)
+                            .key("ba-name-input")
+                            .role("textbox")
+                            .label("Name")
+                            .single_line()
+                            .color(p.text)
+                            .on_edit(move |s: &mut S| &mut access(s).name)
+                            .on_input_change(move |s: &mut S, _tx| {
+                                let value = access(s).name.text.clone();
+                                cb_name(s, BotAdvancedAction::EditName(value));
+                            }),
+                    )
+                    .child(
+                        Button::new("ba-rename-done", "Done")
+                            .size(Size::Small)
+                            .on_press(move |s: &mut S, _tx| cb_done(s, BotAdvancedAction::CommitRename))
+                            .build(p, t),
+                    )
+                    .child(
+                        Button::new("ba-rename-cancel", "Cancel")
+                            .size(Size::Small)
+                            .variant(Variant::Transparent)
+                            .on_press(move |s: &mut S, _tx| cb_cancel(s, BotAdvancedAction::CancelRename))
+                            .build(p, t),
+                    )
+            }
+            None => el()
+                .key("ba-name-input")
                 .role("textbox")
                 .label("Name")
                 .child(text(state.rename_input.clone()).font(t.regular).color(p.text)),
-        );
+        });
     } else {
         let cb_rn = on_action.clone();
         root = root.child(
@@ -226,19 +309,46 @@ pub fn bot_advanced_view<S: 'static>(
     root = root.child(text(bot_full_access_description(&state.platform)).font(t.small).color(p.text2));
 
     // Subtitle textbox.
-    root = root.child(
-        el().key("ba-subtitle-input")
+    root = root.child(match edits {
+        Some((edits, access)) => {
+            let cb_subtitle = on_action.clone();
+            text_input(&edits.subtitle, t.regular)
+                .key("ba-subtitle-input")
+                .role("textbox")
+                .label("Subtitle")
+                .placeholder("Subtitle".to_owned(), p.text2)
+                .single_line()
+                .color(p.text)
+                .on_edit(move |s: &mut S| &mut access(s).subtitle)
+                .on_input_change(move |s: &mut S, _tx| {
+                    let value = access(s).subtitle.text.clone();
+                    cb_subtitle(s, BotAdvancedAction::EditSubtitle(value));
+                })
+        }
+        None => el()
+            .key("ba-subtitle-input")
             .role("textbox")
             .label("Subtitle")
             .child(text(state.display_description().to_owned()).font(t.regular).color(p.text)),
-    );
+    });
 
     // Model + Photo model (hidden if model supports images) + Thinking (hidden if levels unknown).
+    let cb_model = on_action.clone();
     root = root.child(
-        Button::<S>::new("ba-model-btn", &state.saved_model_label).aria_label("AI model").size(Size::Small).build(p, t),
+        Button::new("ba-model-btn", &state.saved_model_label)
+            .aria_label("AI model")
+            .size(Size::Small)
+            .on_press(move |s: &mut S, _tx| cb_model(s, BotAdvancedAction::OpenModelPicker))
+            .build(p, t),
     );
     if !state.display_model_supports_images() {
-        root = root.child(Button::<S>::new("ba-vision-btn", "Model for photos").size(Size::Small).build(p, t));
+        let cb_photos = on_action.clone();
+        root = root.child(
+            Button::new("ba-vision-btn", "Model for photos")
+                .size(Size::Small)
+                .on_press(move |s: &mut S, _tx| cb_photos(s, BotAdvancedAction::OpenPhotoModelPicker))
+                .build(p, t),
+        );
     }
     if let Some(levels) = &state.supported_thinking_levels
         && let Some((effective, note)) = resolve_effective_thinking_level(state.display_thinking_level(), levels)
@@ -249,6 +359,22 @@ pub fn bot_advanced_view<S: 'static>(
                 .label("Thinking")
                 .child(text(effective.label().to_owned()).font(t.small).color(p.text)),
         );
+        let cb_level = on_action.clone();
+        let choices: Vec<Choice> = levels.iter().map(|level| Choice::new(level.key(), level.label())).collect();
+        let offered = levels.clone();
+        root = root.child(segmented(
+            "ba-thinking-levels",
+            "Thinking level",
+            &choices,
+            effective.key(),
+            move |s: &mut S, value: &str| {
+                if let Some(level) = offered.iter().find(|level| level.key() == value) {
+                    cb_level(s, BotAdvancedAction::SetThinking(*level));
+                }
+            },
+            p,
+            t,
+        ));
         if let Some(n) = note {
             root = root.child(text(n).font(t.small).color(p.text2));
         }
@@ -315,6 +441,22 @@ pub fn bot_advanced_view<S: 'static>(
                     .color(p.text3),
             );
     }
+
+    // Where it may start ordinary chats.
+    let cb_places = on_action.clone();
+    root = root.child(
+        row()
+            .items_center()
+            .gap(8.0)
+            .child(
+                Button::new("ba-chat-places-btn", "Start chats in workspaces")
+                    .size(Size::Small)
+                    .variant(Variant::Transparent)
+                    .on_press(move |s: &mut S, _tx| cb_places(s, BotAdvancedAction::OpenChatPlaces))
+                    .build(p, t),
+            )
+            .child(text(state.chat_places_summary.clone()).font(t.small).color(p.text2)),
+    );
 
     // Approvals link + Default look reset.
     let cb_appr = on_action.clone();

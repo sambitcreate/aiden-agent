@@ -4,9 +4,10 @@
 //! entrypoint. It covers the channels its `with_*` methods register, which is not all of
 //! `BOT_CHANNELS`: [`BotHandlers::unregistered_channels`] lists what the host still owes.
 //!
-//! TS runs every Bot mutation through one `botMutationGate`. Here `BotApplicationService` owns its
-//! own `BotMutationGate` by value, so the [`AsyncBotMutationGate`] held here does not exclude it.
-//! A host must take this gate around the Bot application service's mutations too.
+//! TS runs every Bot mutation through one `botMutationGate`. Here there are two: the synchronous
+//! `BotMutationGate` of `BotApplicationService` (a clone is the same gate, so a host can share it) and
+//! the [`AsyncBotMutationGate`] held here, for work that awaits. They do not exclude each other: a
+//! host must take this one around the Bot application service's mutations too.
 
 use std::sync::Arc;
 

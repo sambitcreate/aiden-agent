@@ -846,7 +846,8 @@ impl RemoteAccessService {
             stream_replay: api.chats.is_some() && api.streams.is_some(),
             skills: api.chats.as_ref().is_some_and(|chats| chats.supports_skills()),
             questions: api.streams.as_ref().is_some_and(|streams| streams.supports_question_prompts()),
-            bots: false,
+            // TS `botCapabilitiesSupported`: the desktop mounts its Bots before it listens.
+            bots: lock(&self.inner.extensions).bots.bots.is_some(),
         };
         // Every pairing-window change cancels open connection requests, exactly like the TS
         // `onStatusChanged` callback, and tells Settings the pairing surface moved.
@@ -1274,7 +1275,7 @@ impl RemoteAccessService {
             display_name: Arc::new(move || {
                 lock(&display).as_ref().map_or_else(|| fallback_name.clone(), |(_, name)| name.clone())
             }),
-            bot_capabilities_supported: Arc::new(|| false),
+            bot_capabilities_supported: Arc::new(move || support.bots),
             host_capabilities_supported: Arc::new(move || host_capabilities),
             progress_capability_supported: Some(Arc::new(move |capability| progress.offers(capability))),
             on_changed: changed,

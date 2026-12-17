@@ -521,15 +521,14 @@
     "spec": "docs/plans/rust-rune-port/providers.md",
     "kind": "integration",
     "milestone": "v0.5",
-    "status": "partial",
+    "status": "ported",
     "rust": [
       "rust/crates/aiden-devices/tests/parity/d3_bundled_models.rs"
     ],
     "portedAgainst": {
       "commit": "1fb9dd7cd",
       "sha256": "b5c37a02da3f0ec2b3d2b36173ba0fa2b6c52be2217f834579c4bab7a4062555"
-    },
-    "reason": "All cases pass 1:1 on the real device_3d code, but aiden-desktop draws no 3D device. Wave H2C: add the GPU ViewerRuntime adapter and mount the viewers."
+    }
   },
   {
     "ts": "renderer/lib/device-3d/device-models.test.ts",
@@ -537,8 +536,7 @@
     "spec": "docs/plans/rust-rune-port/providers.md",
     "kind": "unit",
     "milestone": "v0.5",
-    "status": "partial",
-    "reason": "All 11 cases pass 1:1 on the real DeviceModelSlot, scene and viewer-controller code with the injectable ViewerRuntime; the actual Rune/GPU ViewerRuntime adapter and desktop mounting are still awaited (Wave H2B).",
+    "status": "ported",
     "rust": [
       "rust/crates/aiden-devices/tests/parity/d3_device_models.rs"
     ],
@@ -553,15 +551,14 @@
     "spec": "docs/plans/rust-rune-port/providers.md",
     "kind": "unit",
     "milestone": "v0.5",
-    "status": "partial",
+    "status": "ported",
     "rust": [
       "rust/crates/aiden-devices/tests/parity/d3_hardware_models.rs"
     ],
     "portedAgainst": {
       "commit": "1fb9dd7cd",
       "sha256": "0ca6e69078695b0a7af1edd93a959977392f2a5a36606da2491e4174048b2a45"
-    },
-    "reason": "All cases pass 1:1 on the real device_3d code, but aiden-desktop draws no 3D device. Wave H2C: add the GPU ViewerRuntime adapter and mount the viewers."
+    }
   },
   {
     "ts": "renderer/lib/gemini-recorded-retry.test.ts",

@@ -31,7 +31,7 @@ use aiden_shell_core::app_navigation::NavigationStatus;
 use rune::{Key, KeyEvent, Mods, Pick, Picked, Runtime, Tx};
 
 /// Checks every feature crate's Live guard marker on a Rune hit (`approvals`, `composer`,
-/// `browser`, and `live`). `"you"` anywhere in the hit path always wins over `"confirm"`.
+/// `browser`, `bots`, and `live`). `"you"` anywhere in the hit path always wins over `"confirm"`.
 pub fn picked_any_live_guard(picked: &Picked) -> Option<&'static str> {
     let live_guard = aiden_feature_live::live_guard::picked_guard(picked).map(|guard| match guard {
         LiveGuard::You | LiveGuard::UserOwned => "you",
@@ -41,6 +41,7 @@ pub fn picked_any_live_guard(picked: &Picked) -> Option<&'static str> {
         aiden_feature_approvals::picked_live_guard(picked),
         aiden_feature_composer::picked_live_guard(picked),
         aiden_feature_browser::settings::picked_live_guard(picked),
+        aiden_feature_bots::picked_live_guard(picked),
         live_guard,
     ];
     if guards.contains(&Some("you")) {

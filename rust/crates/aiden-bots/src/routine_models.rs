@@ -1714,7 +1714,11 @@ impl BotRoutineModelService {
         {
             return Err(BotRoutineModelError::Other("The original peer execution owner changed.".into()));
         }
-        let connector_restriction = input.connector_restriction.clone();
+        // Peer work started by a watch keeps that watch's boundary.
+        let connector_restriction = peer
+            .as_ref()
+            .and_then(|p| p.binding.watch.as_ref().map(|watch| watch.restriction.clone()))
+            .or_else(|| input.connector_restriction.clone());
         let connector_server_id =
             peer.as_ref()
                 .and_then(|p| {

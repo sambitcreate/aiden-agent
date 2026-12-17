@@ -6,6 +6,7 @@
 pub(crate) mod approval_rules;
 mod approvals;
 pub(crate) mod apps_mcp; // NOTE R-sched: split from scheduled.rs
+pub(crate) mod bots;
 pub(crate) mod composer;
 pub(crate) mod mcp_controls;
 pub(crate) mod models;

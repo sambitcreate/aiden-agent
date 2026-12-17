@@ -251,6 +251,7 @@ fn view(f: &CwFixture, _: &mut Cx<CwFixture>) -> El {
                     match op {
                         PendingConnectorWatchOp::Create(input) => st.execute_create(input),
                         PendingConnectorWatchOp::RunNow(input) => st.execute_run_now(input),
+                        other => panic!("this fixture never saves {other:?}"),
                     }
                 }
             }
@@ -297,7 +298,11 @@ fn profile_reads_stay_offline_until_explicit_discovery_preview_does_not_save_or_
     assert_eq!(h.state().state.watches.len(), 1);
     assert_eq!(
         h.state().state.watches[0].condition,
-        BotConnectorWatchCondition::Email { unread_only: false, sender: Some("billing@example.com".to_owned()) }
+        BotConnectorWatchCondition::Email {
+            unread_only: false,
+            sender: Some("billing@example.com".to_owned()),
+            subject: None
+        }
     );
 }
 
@@ -416,7 +421,7 @@ fn a_revision_conflict_preserves_edits_and_requires_review_before_replacing_the_
         bot_id: BOT_ID.to_owned(),
         name: "Receipts".to_owned(),
         prompt: "File receipts".to_owned(),
-        condition: BotConnectorWatchCondition::Email { unread_only: false, sender: None },
+        condition: BotConnectorWatchCondition::Email { unread_only: false, sender: None, subject: None },
         every_minutes: 30,
         revision: "r1".to_owned(),
         template_id: "mail_messages".to_owned(),
@@ -451,7 +456,7 @@ fn pause_run_and_confirmed_deletion_act_on_the_current_watch_and_refresh_its_row
         bot_id: BOT_ID.to_owned(),
         name: "Receipts".to_owned(),
         prompt: "File receipts".to_owned(),
-        condition: BotConnectorWatchCondition::Email { unread_only: false, sender: None },
+        condition: BotConnectorWatchCondition::Email { unread_only: false, sender: None, subject: None },
         every_minutes: 30,
         revision: "r1".to_owned(),
         template_id: "mail_messages".to_owned(),
@@ -498,7 +503,7 @@ fn a_rejected_retry_cannot_discard_an_earlier_unknown_run_or_allow_a_fresh_ident
         bot_id: BOT_ID.to_owned(),
         name: "Receipts".to_owned(),
         prompt: "File receipts".to_owned(),
-        condition: BotConnectorWatchCondition::Email { unread_only: false, sender: None },
+        condition: BotConnectorWatchCondition::Email { unread_only: false, sender: None, subject: None },
         every_minutes: 30,
         revision: "r1".to_owned(),
         template_id: "mail_messages".to_owned(),

@@ -573,6 +573,12 @@ impl PeerHostManager {
         Self { inner }
     }
 
+    /// Reads the paired hosts and connects to them, for a manager made before its runtime.
+    /// Call it inside the runtime.
+    pub fn start(&self) {
+        self.inner.spawn_sync();
+    }
+
     /// Resolves once the first host list has been read (`whenReady`).
     pub async fn when_ready(&self) {
         loop {

@@ -5,7 +5,8 @@ use aiden_e2e::{AppHarness, E2E_ASSISTANT_RESPONSE, Options};
 use aiden_shell::top_bar::ENVIRONMENT_TOGGLE_KEY;
 
 use crate::environment_devices_support::{
-    FakeDeviceBackend, IOS_NAME, IOS_UDID, TestPortsGuard, click_in_view, pointer_click,
+    FakeDeviceBackend, IOS_NAME, IOS_UDID, TestPortsGuard, button_description, click_in_view, is_pressed,
+    pointer_click, pointer_drag,
 };
 
 fn setup() -> (AppHarness, TestPortsGuard, FakeDeviceBackend) {
@@ -25,10 +26,17 @@ fn open_devices(app: &mut AppHarness) {
     app.wait_until("devices panel", |a| a.h.by_key("environment-devices-panel").is_some());
 }
 
+fn is_live(app: &AppHarness) -> bool {
+    let ui = &app.h.state().devices.ui;
+    ui.frame.is_some() && ui.stream_status == aiden_feature_devices::ViewerStreamStatus::Live
+}
+
 /// ts: paints MJPEG through the proxy, sends touches, reconnects input, and attaches a screenshot
 #[test]
 fn paints_mjpeg_through_the_proxy_sends_touches_reconnects_input_and_attaches_a_screenshot() {
     let (mut app, _guard, backend) = setup();
+    // An iPhone-sized picture, so the floating player has a real size to move and snap.
+    *backend.state.hub.shared.jpeg_size.lock().unwrap() = Some((390, 844));
     open_devices(&mut app);
     click_in_view(&mut app, "devices-enable-consent");
     app.wait_until("the simulator row", |a| a.role("button", &format!("Open {IOS_NAME}")).is_some());
@@ -42,7 +50,7 @@ fn paints_mjpeg_through_the_proxy_sends_touches_reconnects_input_and_attaches_a_
         devices.ui.frame.is_some() && devices.ui.stream_status == aiden_feature_devices::ViewerStreamStatus::Live
     });
     let frame_size = app.h.state().devices.ui.frame_size;
-    assert_eq!(frame_size, Some((46, 100)));
+    assert_eq!(frame_size, Some((390, 844)));
     let requests = backend.hub_requests();
     let stream = requests
         .iter()
@@ -89,12 +97,24 @@ fn paints_mjpeg_through_the_proxy_sends_touches_reconnects_input_and_attaches_a_
     app.wait_until("the screenshot chip", |a| a.button(&format!("Remove {IOS_NAME} screenshot.png")).is_some());
     assert!(backend.hub_calls().iter().any(|(_, url, _)| url.ends_with("/vendor/serve-sim/api/screenshot")));
 
-    // The tools drawer opens with focus on Close device tools and closes back to its trigger.
+    // The compatibility stream cannot be framed in 3D; the reason stays reachable by keyboard.
+    assert!(app.is_disabled("button", "3D view") && !is_pressed(&app, "3D view"));
+    assert_eq!(
+        button_description(&app, "3D view").as_deref(),
+        Some("3D view unavailable with the compatibility stream")
+    );
+    app.h.update(|_, tx| tx.focus("viewer-mode-3d", true));
+    app.pump();
+    assert_eq!(app.h.focused().as_deref(), Some("viewer-mode-3d"));
+    // The flat view is what is showing.
+    assert!(is_pressed(&app, "Flat view"));
+
+    // The tools drawer takes focus on open and hands it back on Escape.
     click_in_view(&mut app, "viewer-tools-toggle");
-    app.wait_until("the tools drawer", |a| a.h.by_key("device-tools-drawer").is_some());
-    assert!(app.h.by_key("close-device-tools").is_some());
-    click_in_view(&mut app, "close-device-tools");
+    app.wait_until("the tools drawer to take focus", |a| a.h.focused().as_deref() == Some("close-device-tools"));
+    app.press("Escape");
     app.wait_until("the tools drawer to close", |a| a.h.by_key("device-tools-drawer").is_none());
+    assert_eq!(app.h.focused().as_deref(), Some("viewer-tools-toggle"));
 
     // Shutting down asks first; cancelling keeps the session open.
     click_in_view(&mut app, "viewer-shutdown");
@@ -103,42 +123,84 @@ fn paints_mjpeg_through_the_proxy_sends_touches_reconnects_input_and_attaches_a_
     });
     click_in_view(&mut app, "device-shutdown-cancel");
     app.wait_until("the confirmation to close", |a| a.h.by_key("device-shutdown").is_none());
-    assert!(app.h.by_key("devices-viewer-screen").is_some());
+    assert!(is_live(&app));
     assert_eq!(app.h.state().devices.service_state.as_ref().unwrap().sessions.len(), 1);
 
-    // Floating over chat shows the mini-player with the same live stream and takes touches.
-    click_in_view(&mut app, "viewer-float");
+    // Rename the tab inline; Enter keeps the new name.
+    let (x, y) = app.role("tab", IOS_NAME).expect("the device tab").center();
+    app.h.click_at(x, y);
+    app.h.click_at(x, y);
+    app.pump();
+    app.wait_until("the name field", |a| a.role("textbox", "Device tab name").is_some());
+    assert_eq!(app.h.focused().as_deref(), Some("device-tab-rename"));
+    app.fill("device-tab-rename", "Checkout flow");
+    app.press("Enter");
+    app.wait_until("the renamed tab", |a| a.has_state("tab", "Checkout flow", "selected"));
+
+    // Float it over the chat: the panel steps aside and the player streams and takes input.
+    let touch_ends = || backend.hub_inputs().iter().filter(|i| i.tag == 0x03 && i.body["type"] == "end").count();
+    let before = touch_ends();
+    app.click_button("Float over chat");
+    app.wait_until("the panel to step aside", |a| a.h.by_key("environment-devices-panel").is_none());
     app.wait_until("the mini-player", |a| a.h.by_key("device-mini-player").is_some());
-    app.wait_until("the floating live screen", |a| {
-        a.h.state().devices.ui.frame.is_some()
-            && a.h.state().devices.ui.stream_status == aiden_feature_devices::ViewerStreamStatus::Live
-    });
-    let before_touches = backend.hub_inputs().iter().filter(|i| i.tag == 0x03 && i.body["type"] == "end").count();
+    assert!(app.role("group", "Move Checkout flow").is_some());
+    app.wait_until("the floating live screen", |a| is_live(a) && a.role("status", "Live").is_some());
+    app.wait_until("the floating input socket", |a| a.h.state().devices.ui.input_connected);
     pointer_click(&mut app, "mini-screen");
-    app.wait_until("the floating player's touch", |_| {
-        backend.hub_inputs().iter().filter(|i| i.tag == 0x03 && i.body["type"] == "end").count() > before_touches
-    });
-    // Its Close hides it and keeps the session; Dock returns to the tab.
-    click_in_view(&mut app, "mini-close");
-    app.wait_until("the mini-player to hide", |a| a.h.by_key("device-mini-player").is_none());
-    assert_eq!(app.h.state().devices.service_state.as_ref().unwrap().sessions.len(), 1);
-    click_in_view(&mut app, "viewer-float");
-    app.wait_until("the mini-player", |a| a.h.by_key("device-mini-player").is_some());
-    click_in_view(&mut app, "mini-dock");
-    app.wait_until("the mini-player to dock", |a| a.h.by_key("device-mini-player").is_none());
+    app.wait_until("the floating player's touch", |_| touch_ends() > before);
 
-    // Escape also docks the floating player.
-    click_in_view(&mut app, "viewer-float");
-    app.wait_until("the mini-player", |a| a.h.by_key("device-mini-player").is_some());
-    app.h.update(|_, tx| tx.focus("device-mini-player", true));
+    // Dragging stays inside the chat; a drop near the top-left corner snaps into it.
+    app.wait_for_toasts_to_clear();
+    let player = |app: &AppHarness| app.h.by_key("device-mini-player").expect("the mini-player").info.rect;
+    let [handle_x, handle_y, _, handle_h] = app.h.by_key("mini-move-handle").expect("the handle").info.rect;
+    let [area_x, area_y, ..] = app.h.state().devices.ui.mini_player_area.expect("the chat area").map(|v| v as f32);
+    let grab = (handle_x + 10.0, handle_y + handle_h / 2.0);
+    let [left, top, ..] = player(&app);
+    assert!(left - area_x > 40.0, "the player starts away from the left edge");
+    let drop = (area_x + 20.0 + grab.0 - left, area_y + 30.0 + grab.1 - top);
+    pointer_drag(&mut app, grab, drop, 12);
+    app.wait_until("the player to snap", |a| (player(a)[0] - area_x).round() == 12.0);
+    let floated = player(&app);
+
+    // Escape on the player docks it back into its tab.
+    app.h.update(|_, tx| tx.focus("mini-move-handle", true));
     app.pump();
     app.press("Escape");
     app.wait_until("Escape to dock the mini-player", |a| a.h.by_key("device-mini-player").is_none());
+    app.wait_until("the docked live screen", |a| a.h.by_key("devices-viewer-screen").is_some() && is_live(a));
+    assert!(app.has_state("tab", "Checkout flow", "selected"));
 
-    // Closing the simulator session keeps the simulator running and reopens from the picker.
-    click_in_view(&mut app, "viewer-close");
-    app.wait_until("the picker", |a| a.role("button", &format!("Open {IOS_NAME}")).is_some());
-    assert_eq!(app.h.state().devices.service_state.as_ref().unwrap().sessions.len(), 0);
+    // The floating size and position belong to the window and survive docking.
+    let (x, y) = app.role("tab", "Checkout flow").expect("the device tab").center();
+    app.h.rt.secondary_down(x, y);
+    app.h.rt.secondary_up(x, y);
+    app.pump();
+    app.click_role("menuitem", "Float over chat");
+    app.wait_until("the mini-player", |a| a.h.by_key("device-mini-player").is_some());
+    assert_eq!(player(&app)[0].round(), floated[0].round());
+    app.click_button("Dock device in its tab");
+    app.wait_until("the mini-player to dock", |a| a.h.by_key("device-mini-player").is_none());
+
+    // Closing the tab ends the viewer session without shutting the simulator down, and it stays closed.
+    app.click_button("Close Checkout flow tab");
+    app.wait_until("the tab to close", |a| a.role("tab", "Checkout flow").is_none());
+    app.wait_until("the session to end", |a| {
+        a.h.state().devices.service_state.as_ref().is_some_and(|state| state.sessions.is_empty())
+    });
+    assert!(!backend.commands().iter().any(|(_, args)| args.iter().any(|arg| arg == "shutdown")));
+    if app.h.by_key("environment-devices-panel").is_none() {
+        app.wait_until("the launcher", |a| a.h.by_key("env-launch-devices").is_some());
+        app.click_key("env-launch-devices");
+    }
+    let open = format!("Open {IOS_NAME}");
+    app.wait_until("the picker", |a| a.button(&open).is_some());
+    assert!(app.role("tab", "Checkout flow").is_none());
+
+    // Opening the same device again in this chat brings back its saved name.
+    app.click_button(&open);
+    app.wait_until("the saved name", |a| a.has_state("tab", "Checkout flow", "selected"));
+    app.click_button("Close simulator");
+    app.wait_until("the picker", |a| a.button(&open).is_some());
     assert!(app.h.state().devices.service_state.as_ref().unwrap().devices.iter().any(|d| d.booted));
 }
 

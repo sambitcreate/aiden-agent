@@ -1,15 +1,21 @@
 //! Desktop wiring for Chats that run other chats (`main/services/chat-orchestration/child-chats-main.ts`).
 
 use std::collections::HashMap;
+use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
+use aiden_approvals::approval_mode::WorkspaceApprovalPolicy;
 use aiden_approvals::run_approval::{RunApprovalPorts, approval_ceiling_of, current_workspace_approval};
 use aiden_chat_orchestration::child_chats::audience::chat_audience_lead;
+use aiden_chat_orchestration::child_chats::bot_lead::{
+    BotStartPlacePorts, BotStartWorkspace, bot_lead_ceiling, bot_start_place,
+};
 use aiden_chat_orchestration::child_chats::completion_delivery::{
-    ChildChatCompletionDeps, ChildChatCompletions, ChildCompletionNoticePost, CompletionNoticeOutcome,
-    TokioCompletionTimerScheduler,
+    BotChatEndingDelivery, ChildChatCompletionDeps, ChildChatCompletions, ChildCompletionNoticePost,
+    CompletionNoticeOutcome, TokioCompletionTimerScheduler,
 };
 use aiden_chat_orchestration::child_chats::links::{ChatLinkStore, FileChatLinkStorage};
 use aiden_chat_orchestration::child_chats::run_core::{
@@ -568,6 +574,64 @@ impl ChildChatServices for DesktopChildChatServices {
     }
 }
 
+/// A Bot as the lead of chats it starts in the person's workspaces (`bot-lead.ts`).
+pub trait BotLeadPort: Send + Sync {
+    /// The Bot's name; `None` when it is gone.
+    fn name(&self, bot_id: &str) -> Option<String>;
+    /// A saved workspace.
+    fn workspace(&self, workspace_id: &str) -> Option<BotStartWorkspace>;
+    /// Whether the person lets this Bot start chats in this workspace.
+    fn may_start_in(&self, bot_id: &str, workspace_id: &str) -> bool;
+    /// Tells the Bot that chats it started ended.
+    fn tell(
+        &self,
+        ending: BotChatEndingDelivery,
+    ) -> Pin<Box<dyn Future<Output = Result<CompletionNoticeOutcome, String>> + Send>>;
+}
+
+type BotLeadSlot = Arc<OnceLock<Arc<dyn BotLeadPort>>>;
+
+/// [`BotStartPlacePorts`] over the app's workspaces and the person's list for each Bot.
+struct BotPlaces {
+    bots: BotLeadSlot,
+    stores: Arc<PortableConfigStores>,
+}
+
+impl BotStartPlacePorts for BotPlaces {
+    fn get_workspace<'a>(
+        &'a self,
+        workspace_id: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Option<BotStartWorkspace>> + Send + 'a>> {
+        let found = self.bots.get().and_then(|bots| bots.workspace(workspace_id));
+        Box::pin(async move { found })
+    }
+
+    fn workspace_policy<'a>(
+        &'a self,
+        workspace_id: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Option<WorkspaceApprovalPolicy>> + Send + 'a>> {
+        let ports = DesktopApprovalPorts { stores: Arc::clone(&self.stores) };
+        let policy = current_workspace_approval(&ports, workspace_id, None);
+        Box::pin(async move { policy })
+    }
+
+    fn allowed<'a>(
+        &'a self,
+        bot_id: &'a str,
+        workspace: &'a BotStartWorkspace,
+    ) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>> {
+        let allowed = self.bots.get().is_some_and(|bots| bots.may_start_in(bot_id, &workspace.id));
+        Box::pin(async move { allowed })
+    }
+}
+
+/// `botLeadCeiling(effectiveApprovalMode(settings, true))`: a Bot's approval mode now.
+fn bot_ceiling(stores: &PortableConfigStores) -> aiden_approvals::run_approval::ApprovalCeiling {
+    let settings = stores.settings.load().ok();
+    let settings = settings.as_ref().and_then(|document| document.get("settings"));
+    bot_lead_ceiling(aiden_approvals::approval_mode::effective_approval_mode(settings, true))
+}
+
 /// Long-lived desktop service for child chats (`chat-orchestration.json`, tool runtime, completions).
 pub struct DesktopChildChats {
     pub links: Arc<ChatLinkStore>,
@@ -581,6 +645,8 @@ pub struct DesktopChildChats {
     ui: UiSender,
     /// Each chat's live run taint (`leadRunTaint`), registered by the run's approval state.
     pub live_taints: Arc<LiveRunTaints>,
+    /// The Bots that may lead chats, once they are running.
+    bots: BotLeadSlot,
 }
 
 /// `leadRunTaint.tainted`: chat id → whether its live run holds outside content now. A run that
@@ -689,7 +755,9 @@ impl DesktopChildChats {
             turns_by_key: Mutex::new(HashMap::new()),
         });
 
+        let bots: BotLeadSlot = Arc::default();
         let completions = {
+            let bots_c = Arc::clone(&bots);
             let links_c = Arc::clone(&links);
             let ui_c = ui.clone();
             let chats_c = Arc::clone(&chats);
@@ -706,7 +774,17 @@ impl DesktopChildChats {
                         rx.await.map_err(|_| "Aiden is closing.".to_owned())
                     })
                 }),
-                to_bot: None,
+                to_bot: Some(Arc::new(move |ending| {
+                    let bots = bots_c.get().cloned();
+                    Box::pin(async move {
+                        match bots {
+                            Some(bots) => bots.tell(ending).await,
+                            None => {
+                                Ok(CompletionNoticeOutcome::Dropped { reason: "unavailable".to_owned(), gone: false })
+                            }
+                        }
+                    })
+                })),
                 last_reply: Arc::new(move |chat_id| {
                     let chats = Arc::clone(&chats_c);
                     Box::pin(async move {
@@ -738,6 +816,8 @@ impl DesktopChildChats {
             let chats_end = Arc::clone(&chats);
             let stores_c = Arc::clone(&stores);
             let stores_d = Arc::clone(&stores);
+            let bots_lead = Arc::clone(&bots);
+            let places = Arc::new(BotPlaces { bots: Arc::clone(&bots), stores: Arc::clone(&stores) });
             let completions_c = Arc::clone(&completions);
             let ui_c = ui.clone();
             let clock_c = Arc::clone(&clock);
@@ -751,9 +831,22 @@ impl DesktopChildChats {
                 lead: Arc::new(move |lead_chat_id| {
                     let chats = Arc::clone(&chats_c);
                     let stores = Arc::clone(&stores_c);
+                    let bots = Arc::clone(&bots_lead);
                     Box::pin(async move {
                         let meta =
                             chats.get_meta(&lead_chat_id).map_err(|e| ChildChatError::Internal(e.to_string()))?;
+                        if let Some(bot_id) = meta.as_ref().and_then(|meta| meta.get("botId")).and_then(Value::as_str) {
+                            // A Bot's own home is private, so each start names a workspace.
+                            let Some(title) = bots.get().and_then(|bots| bots.name(bot_id)) else {
+                                return Err(ChildChatError::refusal("This Bot is gone."));
+                            };
+                            return Ok(ChildChatLead {
+                                workspace_id: None,
+                                title,
+                                ceiling: bot_ceiling(&stores),
+                                bot_id: Some(bot_id.to_owned()),
+                            });
+                        }
                         let Some((workspace_id, meta)) = meta.and_then(|meta| {
                             let id = meta.get("workspaceId").and_then(Value::as_str).filter(|s| !s.is_empty())?;
                             Some((id.to_owned(), meta))
@@ -771,7 +864,10 @@ impl DesktopChildChats {
                         Ok(ChildChatLead { workspace_id: Some(workspace_id), title, ceiling, bot_id: None })
                     })
                 }),
-                place: None,
+                place: Some(Arc::new(move |lead, workspace_id| {
+                    let places = Arc::clone(&places);
+                    Box::pin(async move { bot_start_place(places.as_ref(), &lead, &workspace_id).await })
+                })),
                 // `answerIn: async () => \`Aiden on ${await dependencies.hostName()}\``.
                 answer_in: {
                     let user_data = user_data.to_path_buf();
@@ -825,6 +921,7 @@ impl DesktopChildChats {
             deletions: Mutex::new(None),
             ui,
             live_taints: Arc::new(LiveRunTaints::default()),
+            bots,
         })
     }
 
@@ -884,6 +981,81 @@ impl DesktopChildChats {
         });
     }
 
+    /// Lets Bots lead chats. Connected once, before any run.
+    pub fn connect_bots(&self, bots: Arc<dyn BotLeadPort>) {
+        drop(self.bots.set(bots));
+    }
+
+    /// The Bot's own conversations that lead chats it started.
+    async fn bot_lead_chats(&self, bot_id: &str) -> Vec<String> {
+        self.links.restore().await;
+        let mut leads: Vec<String> = Vec::new();
+        for link in self.links.all() {
+            if link.lead_bot_id.as_deref() == Some(bot_id) && !leads.contains(&link.lead_chat_id) {
+                leads.push(link.lead_chat_id);
+            }
+        }
+        leads
+    }
+
+    fn changed(&self, lead_chat_id: String) {
+        self.ui.send(UiEvent::App(AppEvent::ChildChats(ChildChatEvent::Changed { lead_chat_id })));
+    }
+
+    /// The person stopped or paused a Bot: the chats it started stop too (except ones the person
+    /// took over), and their endings aren't reported to it (`botStopped`).
+    pub fn bot_stopped(self: &Arc<Self>, bot_id: &str) {
+        let Some(handle) = self.rt_handle.lock().unwrap_or_else(PoisonError::into_inner).clone() else { return };
+        let (this, bot_id) = (Arc::clone(self), bot_id.to_owned());
+        handle.spawn(async move {
+            for lead in this.bot_lead_chats(&bot_id).await {
+                this.completions.quiet_lead(&lead);
+                if let Err(error) = this.child_chats.stop_all(&lead, true).await {
+                    eprintln!("aiden-desktop: Bot {bot_id}'s started chats could not be stopped: {error}");
+                }
+            }
+        });
+    }
+
+    /// Every chat this Bot started, newest first, for its settings (`botStartedChats`).
+    pub async fn bot_started_chats(&self, bot_id: &str) -> Result<Vec<StartedChatView>, String> {
+        let mut views = Vec::new();
+        for lead in self.bot_lead_chats(bot_id).await {
+            let listed = self.child_chats.list(&lead).await.map_err(|error| error.to_string())?;
+            views.extend(listed.iter().map(|view| view.to_started_chat_view()));
+        }
+        let created: HashMap<String, u64> =
+            self.links.all().into_iter().map(|link| (link.child_chat_id, link.created_at)).collect();
+        views.sort_by_key(|view| std::cmp::Reverse(created.get(&view.chat_id).copied().unwrap_or(0)));
+        Ok(views)
+    }
+
+    /// The person's Stop on one chat a Bot started (`stopBotStartedChat`).
+    pub async fn stop_bot_started_chat(&self, bot_id: &str, chat_id: &str) -> Result<(), String> {
+        self.links.restore().await;
+        let link = self
+            .links
+            .get(chat_id)
+            .filter(|link| link.lead_bot_id.as_deref() == Some(bot_id))
+            .ok_or("This Bot didn't start that chat.")?;
+        self.child_chats.stop(&link.lead_chat_id, chat_id).await.map_err(|error| error.to_string())?;
+        self.changed(link.lead_chat_id);
+        Ok(())
+    }
+
+    /// A deleted Bot's chats stop; the chats and their links stay, so each keeps the approval
+    /// ceiling it started with. A stop that fails keeps the delete pending (`stopDeletedBotChats`).
+    pub async fn stop_deleted_bot_chats(&self, bot_id: &str) -> Result<(), String> {
+        let mut failure = None;
+        for lead in self.bot_lead_chats(bot_id).await {
+            if let Err(error) = self.child_chats.stop_all(&lead, true).await {
+                failure.get_or_insert(error.to_string());
+            }
+            self.changed(lead);
+        }
+        failure.map_or(Ok(()), Err)
+    }
+
     pub fn on_lead_stopped(&self, lead_chat_id: String, rt: &tokio::runtime::Handle) {
         let links = Arc::clone(&self.links);
         let completions = Arc::clone(&self.completions);
@@ -935,6 +1107,7 @@ pub fn apply_event(app: &mut App, event: ChildChatEvent) {
         }
         ChildChatEvent::Changed { lead_chat_id } => {
             app.reload_chats();
+            crate::bots::ui::started_chats_changed(app);
             if app.open_chat_id() == Some(lead_chat_id.as_str())
                 && let Some(bg) = app.services.background.as_ref()
             {
@@ -1055,17 +1228,7 @@ pub fn started_chat_approval_ceiling(
     let now = lead_chat_id.and_then(|lead_id| {
         let lead_meta = chats.get_meta(&lead_id).ok().flatten()?;
         if lead_meta.get("botId").and_then(Value::as_str).is_some() {
-            // `botLeadCeiling(effectiveApprovalMode(settings, true))`: a Bot's approval mode now.
-            let settings = stores.settings.load().ok();
-            let mode = aiden_approvals::approval_mode::effective_approval_mode(
-                settings.as_ref().and_then(|d| d.get("settings")),
-                true,
-            );
-            return Some(aiden_approvals::run_approval::ApprovalCeiling {
-                mode,
-                mac_grants: aiden_approvals::approval_mode::MAC_GRANT_CLASSES.to_vec(),
-                chat_only: false,
-            });
+            return Some(bot_ceiling(stores));
         }
         let workspace_id = lead_meta.get("workspaceId").and_then(Value::as_str)?;
         current_workspace_approval(&DesktopApprovalPorts { stores: Arc::clone(stores) }, workspace_id, None)

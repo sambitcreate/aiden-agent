@@ -6,10 +6,10 @@ use aiden_devices::client::{
     is_plain_cmd_v, mirror_touch_pair, multi_touch_mode,
 };
 use aiden_ui::{Pal, ShapeExt};
-use rune::{Drag, El, GesturePhase, Key, Phase, Tx, el};
+use rune::{Drag, El, GesturePhase, Key, Phase, Tx, WheelEvent, el};
 
 use crate::features::paste_clipboard_to_device;
-use crate::host::{DevicesCommand, DevicesHost, DevicesUiState, ViewerStreamStatus};
+use crate::host::{DevicesCommand, DevicesHost, DevicesUiState, Viewer3dInput, ViewerStreamStatus};
 
 /// Where an accessibility frame sits on the displayed screen. The decoded frame is already turned
 /// upright, so its shape and `screen_orientation` describe what is drawn.
@@ -106,8 +106,8 @@ pub(crate) fn touch_surface<H: DevicesHost>(
     (width, height): (f32, f32),
     paste: bool,
 ) -> El {
-    let (dragged, keyed, pinched) = (device.clone(), device.clone(), device.clone());
-    screen
+    let (dragged, pinched) = (device.clone(), device.clone());
+    let screen = screen
         // A box still growing to its new size would stretch the picture and misplace touches.
         .instant_changes()
         .focusable(true)
@@ -151,26 +151,68 @@ pub(crate) fn touch_surface<H: DevicesHost>(
                 h.devices_ui_mut().touch_dots.clear();
             }
             true
+        });
+    key_surface::<H>(screen, device, paste)
+}
+
+/// The 3D view's input. A drag over the drawn screen touches the device; a drag around it, a swipe
+/// or a pinch moves the model.
+pub(crate) fn surface_3d<H: DevicesHost>(surface: El, device: &(String, String), paste: bool) -> El {
+    let surface = surface
+        .focusable(true)
+        .on_drag(|h: &mut H, drag: &mut Drag, tx: &mut Tx| {
+            let point = (f64::from(drag.x / drag.w.max(1.0)), f64::from(drag.y / drag.h.max(1.0)));
+            let orbit = tx.mods().alt;
+            h.on_viewer_3d_input(Viewer3dInput::Pointer { phase: drag.phase, point, orbit }, tx);
         })
-        .on_key(move |h: &mut H, ev, tx| {
-            let mods = tx.mods();
-            if paste
-                && let Key::Text(typed) = &ev.key
-                && is_plain_cmd_v(typed, mods.cmd, mods.ctrl, mods.alt, mods.shift)
-            {
-                paste_clipboard_to_device::<H>(&keyed, tx);
-                return true;
+        .on_wheel(|h: &mut H, wheel: WheelEvent, tx| {
+            let at = (f64::from(wheel.x), f64::from(wheel.y));
+            if wheel.dx != 0.0 || wheel.dy != 0.0 {
+                // The DOM counts a wheel by how far the page scrolls, the other way from the content.
+                let delta = (-f64::from(wheel.dx), -f64::from(wheel.dy));
+                h.on_viewer_3d_input(Viewer3dInput::Wheel { delta, at, momentum: wheel.momentum }, tx);
             }
-            // Tab and Command shortcuts stay with the app, so keyboard users can always leave.
-            if mods.cmd {
-                return false;
+            if wheel.phase == GesturePhase::Ended && !wheel.momentum {
+                h.on_viewer_3d_input(Viewer3dInput::ScrollEnd, tx);
             }
-            let Some(code) = device_key_code(&ev.key) else { return false };
-            let (host_id, device_id) = keyed.clone();
-            let phase = "down".to_owned();
-            h.on_device_command(DevicesCommand::ViewerKey { host_id, device_id, code, phase }, tx);
             true
         })
+        .on_magnify(|h: &mut H, ev, tx| {
+            if ev.delta > -1.0 && ev.delta != 0.0 {
+                let at = (f64::from(ev.x), f64::from(ev.y));
+                let log_scale = f64::from(1.0 + ev.delta).ln();
+                h.on_viewer_3d_input(Viewer3dInput::Pinch { log_scale, at }, tx);
+            }
+            if ev.wheel || ev.phase == GesturePhase::Ended {
+                h.on_viewer_3d_input(Viewer3dInput::PinchEnd, tx);
+            }
+            true
+        });
+    key_surface::<H>(surface, device, paste)
+}
+
+/// Keys typed over a focused screen belong to the device.
+fn key_surface<H: DevicesHost>(screen: El, device: &(String, String), paste: bool) -> El {
+    let keyed = device.clone();
+    screen.on_key(move |h: &mut H, ev, tx| {
+        let mods = tx.mods();
+        if paste
+            && let Key::Text(typed) = &ev.key
+            && is_plain_cmd_v(typed, mods.cmd, mods.ctrl, mods.alt, mods.shift)
+        {
+            paste_clipboard_to_device::<H>(&keyed, tx);
+            return true;
+        }
+        // Tab and Command shortcuts stay with the app, so keyboard users can always leave.
+        if mods.cmd {
+            return false;
+        }
+        let Some(code) = device_key_code(&ev.key) else { return false };
+        let (host_id, device_id) = keyed.clone();
+        let phase = "down".to_owned();
+        h.on_device_command(DevicesCommand::ViewerKey { host_id, device_id, code, phase }, tx);
+        true
+    })
 }
 
 /// Where the two fingers are, over a `width` × `height` point screen.

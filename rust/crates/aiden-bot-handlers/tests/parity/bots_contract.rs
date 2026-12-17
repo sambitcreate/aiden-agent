@@ -1024,7 +1024,7 @@ async fn bot_startup_migration_precedes_chat_reconciliation_projection_and_delet
     let dir = TempDir::new().unwrap();
     let profile_dir = dir.path().join("profile");
     let profile = open_profile(&profile_dir, None);
-    let seal_path = profile_dir.join("bot-migration-seal.json");
+    let seal_path = profile_dir.join("bot-service").join("bot-capability-migration-seal.json");
     assert!(!seal_path.exists());
     let chats_dir = dir.path().join("startup-chats");
     std::fs::create_dir_all(&chats_dir).unwrap();

@@ -47,7 +47,7 @@ fn view(s: &State, _: &mut Cx<State>) -> El {
         Rc::new(|st: &mut State, action: BotComputerTabAction| match action {
             BotComputerTabAction::OpenComputerCard => st.tab.open_from_activity(),
             BotComputerTabAction::BackToActivity => st.tab.back_to_activity(),
-            BotComputerTabAction::StartComputer => st.tab.open_from_activity(),
+            BotComputerTabAction::StartComputer => st.tab.start(),
             BotComputerTabAction::TakeOver => {
                 st.take_over_calls += 1;
                 if let Some(c) = st.tab.computer.as_mut() {
@@ -193,9 +193,13 @@ fn a_failed_start_says_why_and_offers_try_again() {
     st.tab.on_computer_status(Some(make_computer(BotComputerRunState::Stopped, BotComputerController::Bot, None)));
     st.tab.open_from_activity();
     st.tab.fail_start("Not enough free memory to start Planner's computer.");
-    let h = mount_with(st, view);
+    let mut h = mount_with(st, view);
     assert!(all_text(&h).contains("Not enough free memory"));
-    assert!(has_role_name(&h, "button", "Try again"));
+    assert!(super::click_role(&mut h, "button", "Try again"));
+    h.settle();
+    let start = BotComputerViewerRequest { start: true };
+    assert_eq!(h.state().tab.viewer_grants_requested, vec![start, start]);
+    assert!(!all_text(&h).contains("Not enough free memory"));
 }
 
 /// ts: Float over chat moves the screen over the chat, and Escape or Dock brings it back to the tab
@@ -298,7 +302,7 @@ fn overview_view(s: &OverviewState, _: &mut Cx<OverviewState>) -> El {
         Rc::new(|st: &mut OverviewState, action: BotComputerTabAction| match action {
             BotComputerTabAction::OpenComputerCard => st.computer.open_from_activity(),
             BotComputerTabAction::BackToActivity => st.computer.back_to_activity(),
-            BotComputerTabAction::StartComputer => st.computer.open_from_activity(),
+            BotComputerTabAction::StartComputer => st.computer.start(),
             BotComputerTabAction::TakeOver | BotComputerTabAction::ScreenInput => st.computer.on_screen_input(),
             BotComputerTabAction::GiveBack => {}
             BotComputerTabAction::FloatOverChat => st.computer.float_over_chat(),
@@ -331,6 +335,9 @@ fn with_browser_and_computer_both_shown_activity_offers_both_cards_and_clicking_
             title: "Example".to_owned(),
             agent_controlling: false,
             held_for_person: None,
+            can_go_back: false,
+            can_go_forward: false,
+            loading: false,
         }],
         Some("tab-1".to_owned()),
     );
@@ -414,4 +421,42 @@ fn screen_input_takes_over_from_the_bot_and_reconnect_retries_a_stopped_stream()
     h.settle();
     assert!(has_role_name(&h, "button", "Give back"));
     assert!(all_text(&h).contains("You're using Planner's computer"));
+}
+
+/// rust-only: every state a computer can be in says what it is, in the tab and while it floats
+#[test]
+fn every_computer_state_says_what_it_is() {
+    for (state, line, start) in [
+        (BotComputerRunState::WaitingForSlot, "Waiting for another Bot's computer", false),
+        (BotComputerRunState::Starting, "Starting Planner's computer…", false),
+        (BotComputerRunState::Stopping, "Stopping Planner's computer…", false),
+        (BotComputerRunState::Stopped, "It starts when Planner needs it, or when you start it here.", true),
+        (BotComputerRunState::Stale, "Planner's computer didn't finish being made", false),
+    ] {
+        for floating in [false, true] {
+            let mut st = make_state(true, true, BotPanelTab::Computer);
+            st.tab.on_computer_status(Some(make_computer(state, BotComputerController::Bot, None)));
+            if floating {
+                st.tab.float_over_chat();
+            }
+            let h = mount_with(st, view);
+            assert!(all_text(&h).contains(line), "{state:?}, floating {floating}: {}", all_text(&h));
+            assert_eq!(has_role_name(&h, "button", "Start"), start, "{state:?}");
+            assert_eq!(has_role_name(&h, "button", "Dock in this tab"), floating);
+            assert!(h.state().tab.viewer_grants_requested.is_empty(), "showing a state starts nothing");
+        }
+    }
+}
+
+/// rust-only: a computer that started after all shows its screen, not the old failure
+#[test]
+fn a_computer_that_started_after_a_failed_start_shows_its_screen() {
+    let mut st = make_state(true, true, BotPanelTab::Computer);
+    st.tab.on_computer_status(Some(make_computer(BotComputerRunState::Stopped, BotComputerController::Bot, None)));
+    st.tab.start();
+    st.tab.fail_start("Not enough free memory.");
+    st.tab.on_computer_status(Some(make_computer(BotComputerRunState::Running, BotComputerController::Bot, None)));
+    let h = mount_with(st, view);
+    assert!(has_role_name(&h, "button", "Take over"));
+    assert!(!all_text(&h).contains("Not enough free memory."));
 }

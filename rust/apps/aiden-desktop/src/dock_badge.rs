@@ -161,6 +161,14 @@ pub fn bind_main_window(window: &rune::WindowHandle) {
     MAIN_WINDOW.set(window.clone()).ok();
 }
 
+/// Brings the Aiden window to the front, opening it again if it was closed. Without a native
+/// window (tests) nothing happens.
+pub(crate) fn open_main_window() {
+    if let Some(window) = MAIN_WINDOW.get() {
+        window.open();
+    }
+}
+
 /// `main/runtime-mode.ts` `isPackagedRuntime()`: whether this process is a packaged production
 /// build that owns the OS Dock / launcher badge. The one definition lives in `aiden-profile`,
 /// shared with the launch profile (`is_packaged_build_for`), so a release binary run outside a

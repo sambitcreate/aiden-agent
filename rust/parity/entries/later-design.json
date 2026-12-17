@@ -43,15 +43,14 @@
     "spec": "docs/plans/rust-rune-port/design.md",
     "kind": "unit",
     "milestone": "v0.5",
-    "status": "partial",
+    "status": "ported",
     "rust": [
       "rust/crates/aiden-devices/tests/parity/d3_device_motion.rs"
     ],
     "portedAgainst": {
       "commit": "1fb9dd7cd",
       "sha256": "3a4bc1a7ddaa0e4f86d1912bcd08fe0b3f42c9ac039bafae0a0f5a06309845d3"
-    },
-    "reason": "All cases pass 1:1 on the real device_3d code, but aiden-desktop draws no 3D device. Wave H2C: add the GPU ViewerRuntime adapter and mount the viewers."
+    }
   },
   {
     "ts": "renderer/lib/pill-appearance.test.ts",

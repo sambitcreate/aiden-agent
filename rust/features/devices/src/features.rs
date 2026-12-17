@@ -266,12 +266,17 @@ pub(crate) fn device_screenshot_control<H: DevicesHost>(host: &H, tools: &Device
     let menu_chat = to_chat.clone();
     let (host_id, device_id) = tools.device.clone();
     let save = DevicesCommand::SaveScreenshot { host_id, device_id, filename: String::new() };
-    let entries = vec![
+    let mut entries = vec![
         MenuEntry::item(MenuItem::new("chat", "Screenshot to chat").icon(&lucide::CAMERA)),
         MenuEntry::item(MenuItem::new("save", "Save screenshot…").icon(&lucide::DOWNLOAD)),
     ];
-    let select: SelectHandler<H> = std::rc::Rc::new(move |h, id, tx| {
-        h.on_device_command(if id == "save" { save.clone() } else { menu_chat.clone() }, tx);
+    if host.devices_ui().frame_3d_ready {
+        entries.push(MenuEntry::item(MenuItem::new("save-framed", "Save framed screenshot…").icon(&lucide::BOX)));
+    }
+    let select: SelectHandler<H> = std::rc::Rc::new(move |h, id, tx| match id {
+        "save-framed" => h.on_save_framed_screenshot(tx),
+        "save" => h.on_device_command(save.clone(), tx),
+        _ => h.on_device_command(menu_chat.clone(), tx),
     });
     let options = tools
         .icon_button::<H>("viewer-screenshot-options", "Screenshot options", &lucide::CHEVRON_DOWN)
@@ -424,12 +429,12 @@ pub(crate) fn device_event_log_section<H: DevicesHost>(host: &H, tools: &DeviceT
             .child(clear.build(p, t))
             .child(copy.build(p, t)),
     );
-    let app = log.only_app.as_deref().or(ui.foreground_app.as_deref());
+    let app = log.only_app.clone().or_else(|| ui.frontmost_app());
     if let Some(app) = app.filter(|_| tools.platform == DevicePlatform::Android) {
         let only = log.only_app.is_some();
         let toggle = |h: &mut H, tx: &mut Tx| {
             let ui = h.devices_ui_mut();
-            ui.log.only_app = if ui.log.only_app.is_some() { None } else { ui.foreground_app.clone() };
+            ui.log.only_app = if ui.log.only_app.is_some() { None } else { ui.frontmost_app() };
             h.on_device_log_app_change(tx);
         };
         let control = tx_switch("log-only-app", "Only the frontmost app", (only, false), toggle, p);

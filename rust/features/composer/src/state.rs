@@ -229,6 +229,8 @@ impl QuestionState {
 /// A send currently in flight, retained until settled so a failed send restores its payload.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PendingSend {
+    /// The chat whose submission is in flight (captured when Send starts).
+    pub chat_id: String,
     /// The submitted draft and attachments (text already includes formatted mentions).
     pub draft: crate::SubmittedDraft,
     /// Raw editor text before mention prefixing, restored on failed send.

@@ -204,6 +204,8 @@ pub struct DesktopRemoteHost {
     speech: Mutex<Option<Arc<aiden_remote_server::speech::AidenRemoteSpeechServiceCore>>>,
     /// NOTE H2B-speech: the paired-phone `/read-aloud*` adapter over the desktop TTS service.
     read_aloud: Arc<Mutex<Option<Arc<aiden_tts::remote_tts::AidenRemoteTtsService>>>>,
+    /// NOTE H2H-desktop-bots-mount: Remote Access Bot routes (`RouterExtensions.bots.*`).
+    bots: Arc<Mutex<Option<aiden_remote_server::bots::RemoteBotsExtensions>>>,
 }
 
 /// NOTE R-sched-B: what the MCP server needs from the Remote runtime (`createRuntime`'s `state`,
@@ -238,6 +240,7 @@ impl DesktopRemoteHost {
             live_voice: Arc::default(),
             speech: Mutex::new(None),
             read_aloud: Arc::default(),
+            bots: Arc::default(),
         }
     }
 
@@ -263,6 +266,17 @@ impl DesktopRemoteHost {
     /// server starts. Its Bot authorizer answers at once (a policy that cannot answer denies).
     pub fn configure_read_aloud(&self, read_aloud: Arc<aiden_tts::remote_tts::AidenRemoteTtsService>) {
         *self.read_aloud.lock().unwrap_or_else(PoisonError::into_inner) = Some(read_aloud);
+    }
+
+    /// NOTE H2H-desktop-bots-mount: supplies the Remote Access Bot extensions mounted on
+    /// `RouterExtensions.bots.*` when the Remote server starts.
+    pub fn configure_bots(&self, bots: aiden_remote_server::bots::RemoteBotsExtensions) {
+        *self.bots.lock().unwrap_or_else(PoisonError::into_inner) = Some(bots);
+    }
+
+    /// The Bots service paired devices use, where Bots are available.
+    pub fn bots_host(&self) -> Option<Arc<dyn aiden_remote_server::bots::RemoteBotsHost>> {
+        self.bots.lock().unwrap_or_else(PoisonError::into_inner).as_ref().and_then(|bots| bots.bots.clone())
     }
 
     /// `recheckPhoneLiveVoiceCalls`: ends calls the computer can no longer hold.
@@ -774,7 +788,9 @@ impl DesktopRemoteHost {
         let storage = Arc::new(DataStoreStateStorage::production(&self.config.user_data, &default_doc, &computer_name));
         let deps =
             Arc::new(SystemStateDependencies { clock: Arc::clone(&self.config.clock), random: Arc::clone(&random) });
-        let registry = Arc::new(StateRegistry::new(storage, deps, Arc::new(aiden_remote_server::devices::NoBots)));
+        let bots = crate::bots::handlers::desktop_bot_platform_capabilities(self.config.platform).bots;
+        let policy = Arc::new(aiden_remote_server::devices::HostBots { supported: bots });
+        let registry = Arc::new(StateRegistry::new(storage, deps, policy));
 
         let user_data = self.config.user_data.clone();
         let certificate_hostnames = names.certificate.clone();
@@ -962,6 +978,9 @@ impl DesktopRemoteHost {
             *self.live_voice.lock().unwrap_or_else(PoisonError::into_inner) = Some(relay);
         }
         extensions.speech = self.speech.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        if let Some(bots) = self.bots.lock().unwrap_or_else(PoisonError::into_inner).clone() {
+            extensions.bots = bots;
+        }
         let read_aloud = self.read_aloud.lock().unwrap_or_else(PoisonError::into_inner).clone();
         if let Some(read_aloud) = &read_aloud {
             // TS `idleTimer`: a phone that went quiet stops holding synthesis.
@@ -984,7 +1003,12 @@ impl DesktopRemoteHost {
         let notifier = Arc::new(PairingRequestNotifier::new(PairingRequestNotifierDependencies {
             list: Arc::new(move || service_prompts.list_pairing_requests()),
             broadcast: Arc::new(|| {}),
-            system: Arc::new(crate::notifications::SystemNotifications::new()),
+            // Only a test binds loopback alone.
+            system: if self.config.loopback_only {
+                Arc::new(crate::notifications::NoNotifications)
+            } else {
+                Arc::new(crate::notifications::SystemNotifications::new())
+            },
             focus_app: Arc::new(|| {}),
             host_noun: if self.config.platform == Platform::MacOs { "Mac" } else { "Linux" }.to_owned(),
             on_error: Some(Arc::new(|stage: &str| {

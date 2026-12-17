@@ -740,9 +740,18 @@ fn gallery_tile(feature: &GalleryFeature, platform: Platform, width: f32, column
     tile
 }
 
+/// Key of the Bot's pointer inside the `botComputers` tile art (`.oa-bc-pointer`).
+pub const BOT_COMPUTERS_ART_POINTER_KEY: &str = "onboarding-art-bot-computers-pointer";
+
 /// Code-drawn themed illustration for one tile (never raster assets).
 fn feature_art(feature: &GalleryFeature, platform: Platform, look: &Look) -> El {
     let (p, t) = (&look.p, &look.t);
+    if feature.id == "botComputers" {
+        return bot_computers_art(look);
+    }
+    if feature.id == "botWatches" {
+        return bot_watches_art(look);
+    }
     let mut box_el = row()
         .key(art_key(feature.id))
         .a11y_hidden()
@@ -765,4 +774,120 @@ fn feature_art(feature: &GalleryFeature, platform: Platform, look: &Look) -> El 
         box_el = box_el.child(el().h(6.0).w(48.0).radius(RADII.pill).fill(p.control));
     }
     box_el
+}
+
+/// `BotComputersArt` (`renderer/components/onboarding-art/control-art.tsx`): the Computer tab bar
+/// with "Take over" above a mini macOS screen and the Bot's pointer.
+fn bot_computers_art(look: &Look) -> El {
+    let (p, t) = (&look.p, &look.t);
+    let bar = row()
+        .w_full()
+        .items_center()
+        .justify_between()
+        .gap(6.0)
+        .px(8.0)
+        .py(5.0)
+        .child(el().h(5.0).w(36.0).radius(RADII.pill).fill(p.control))
+        .child(
+            row()
+                .items_center()
+                .gap(4.0)
+                .child(
+                    row()
+                        .items_center()
+                        .gap(3.0)
+                        .px(5.0)
+                        .py(2.0)
+                        .radius(RADII.xs)
+                        .fill(p.control)
+                        .child(rune::icon(&aiden_icons::lucide::MOUSE_POINTER_CLICK, 10.0).color(p.text2))
+                        .child(text("Take over").font(t.mini).color(p.text)),
+                )
+                .child(rune::icon(&aiden_icons::lucide::PICTURE_IN_PICTURE_2, 10.0).color(p.text3)),
+        );
+    let guest = col()
+        .w_full()
+        .radius(RADII.xs)
+        .fill(p.background)
+        .padding(6.0)
+        .gap(4.0)
+        .child(
+            row()
+                .items_center()
+                .gap(3.0)
+                .child(el().w(4.0).h(4.0).radius(RADII.pill).fill(p.text3))
+                .child(el().w(4.0).h(4.0).radius(RADII.pill).fill(p.text3))
+                .child(el().w(4.0).h(4.0).radius(RADII.pill).fill(p.text3))
+                .child(el().h(4.0).w(28.0).radius(RADII.pill).fill(p.control)),
+        )
+        .child(el().h(4.0).w(72.0).radius(RADII.pill).fill(p.control))
+        .child(el().h(4.0).w(54.0).radius(RADII.pill).fill(p.control));
+    let pointer = el()
+        .key(BOT_COMPUTERS_ART_POINTER_KEY)
+        .w(18.0)
+        .h(18.0)
+        .radius(RADII.pill)
+        .fill(p.accent)
+        .items_center()
+        .justify_center()
+        .child(rune::icon(&aiden_icons::lucide::BOT, 10.0).color(p.accent_foreground));
+    let screen = col()
+        .w_full()
+        .gap(6.0)
+        .padding(8.0)
+        .child(
+            row()
+                .w_full()
+                .items_center()
+                .gap(6.0)
+                .child(el().h(4.0).w(14.0).radius(RADII.pill).fill(p.text2))
+                .child(el().h(4.0).w(20.0).radius(RADII.pill).fill(p.control)),
+        )
+        .child(row().w_full().items_end().justify_between().gap(6.0).child(guest).child(pointer));
+    col()
+        .key(art_key("botComputers"))
+        .a11y_hidden()
+        .w_full()
+        .radius(RADII.control)
+        .fill(p.well)
+        .child(bar)
+        .child(el().w_full().h(1.0).fill(p.separator))
+        .child(screen)
+}
+
+/// `BotWatchesArt` (`renderer/components/onboarding-art/bot-watches-art.tsx`): cropped Profile
+/// watch row ("Calendar · Team events", "Next 2 hours") and test check result.
+fn bot_watches_art(look: &Look) -> El {
+    let (p, t) = (&look.p, &look.t);
+    col()
+        .key(art_key("botWatches"))
+        .a11y_hidden()
+        .w_full()
+        .radius(RADII.control)
+        .fill(p.well)
+        .padding(8.0)
+        .gap(6.0)
+        .child(
+            row()
+                .items_center()
+                .gap(4.0)
+                .child(rune::icon(&aiden_icons::lucide::CALENDAR_CLOCK, 11.0).color(p.text2))
+                .child(text("Connected-app watches").font(t.mini).color(p.text)),
+        )
+        .child(
+            col()
+                .w_full()
+                .radius(RADII.xs)
+                .fill(p.background)
+                .padding(6.0)
+                .gap(4.0)
+                .child(text("Calendar · Team events").font(t.mini).color(p.text))
+                .child(
+                    row()
+                        .items_center()
+                        .gap(4.0)
+                        .child(rune::icon(&aiden_icons::lucide::CHECK, 10.0).color(p.text2))
+                        .child(text("Next 2 hours").font(t.mini).color(p.text2)),
+                ),
+        )
 }

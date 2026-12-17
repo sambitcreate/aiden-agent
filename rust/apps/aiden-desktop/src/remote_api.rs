@@ -126,6 +126,12 @@ pub struct DesktopRemoteDeps {
     pub todo_snapshots: crate::app::TodoSnapshots,
     /// The window's owed-turn runs: the only cards `decideOwedTurnApproval` answers.
     pub owed_runs: aiden_chat_orchestration::owed_turn_approvals::OwedTurnRuns,
+    /// Bot chats' gate, pauses and owners; `None` where Bots aren't available.
+    pub chat_bots: Option<aiden_remote_server::chats::ChatBots>,
+    /// This computer's Bots as a paired computer lists them; `None` where Bots aren't available.
+    pub bot_feed: Option<Arc<crate::bots::remote_lists::RemoteBotFeed>>,
+    /// Refuses deleting a chat Telegram still answers in.
+    pub chat_delete_guard: aiden_remote_server::chat_deletion::ChatDeleteGuard,
 }
 
 /// The started generation service a phone turn registers with.
@@ -144,6 +150,26 @@ struct Route {
     turn_id: String,
     /// The model the turn ran on, saved with the reply.
     model: String,
+}
+
+/// The chats and workspaces of `base` with this computer's Bots.
+struct DesktopHostFeedSource {
+    base: aiden_remote_host::workspace_application::ClosureHostFeedSource,
+    bots: Option<Arc<crate::bots::remote_lists::RemoteBotFeed>>,
+}
+
+impl aiden_remote_host::host_feed::HostFeedSource for DesktopHostFeedSource {
+    fn read(&self) -> BoxFut<'_, Result<aiden_remote_host::host_feed::HostFeedState, HostError>> {
+        Box::pin(async move {
+            let mut state = self.base.read().await?;
+            if let Some(bots) = &self.bots {
+                let rows = bots.rows().await?;
+                state.bots = rows.legacy;
+                state.handoff_bots = Some(rows.handoffs);
+            }
+            Ok(state)
+        })
+    }
 }
 
 /// The live phone streams and the settled-reply writer. The generation sink holds this (not the
@@ -397,7 +423,7 @@ impl DesktopRemoteRuntime {
             let attention_journal = journal.clone();
             let live_journal = journal.clone();
             Arc::new(HostFeedService::new(HostFeedOptions {
-                source: Arc::new(source),
+                source: Arc::new(DesktopHostFeedSource { base: source, bots: self.deps.bot_feed.clone() }),
                 now: {
                     let clock = Arc::clone(&self.deps.clock);
                     Arc::new(move || clock.now_ms())
@@ -442,6 +468,15 @@ impl DesktopRemoteRuntime {
                 self.deps.chats.on_index_changed(move || feed.invalidate())
             };
             hooks.push(Box::new(move || drop(index)));
+            // `bots:changed` and `bots:attention`.
+            if let Some(bots) = &self.deps.bot_feed {
+                let feed = Arc::downgrade(&feed);
+                bots.on_change(Arc::new(move || {
+                    if let Some(feed) = feed.upgrade() {
+                        feed.invalidate();
+                    }
+                }));
+            }
             // `hostRunRegistry.onChange((summary, removed) => hostFeed.noteRun(summary, removed))`.
             if let Some(journal) = self.deps.run_records.journal() {
                 let noted = Arc::clone(&feed);
@@ -1030,11 +1065,14 @@ impl DesktopRemoteRuntime {
             })
         };
         let mut service = ChatService::new(ChatServiceDeps {
-            store: Arc::new(aiden_remote_server::chat_deletion::GatedChats::new(
-                self.deps.chats.clone(),
-                Arc::clone(&self.deps.deletion),
-                on_deleted,
-            )),
+            store: Arc::new(
+                aiden_remote_server::chat_deletion::GatedChats::new(
+                    self.deps.chats.clone(),
+                    Arc::clone(&self.deps.deletion),
+                    on_deleted,
+                )
+                .with_guard(Arc::clone(&self.deps.chat_delete_guard)),
+            ),
             streams: streams.clone(),
             models: models.clone(),
             turns: turns.clone(),
@@ -1077,6 +1115,9 @@ impl DesktopRemoteRuntime {
                 None,
             ))),
         });
+        if let Some(bots) = &self.deps.chat_bots {
+            service = service.with_bots(bots.clone());
+        }
         if let Some(skills) = &self.deps.skills {
             service = service.with_skills(chat_skills(Arc::clone(skills), Arc::clone(registry)));
         }

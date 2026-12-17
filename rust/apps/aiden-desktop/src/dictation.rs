@@ -14,11 +14,15 @@
 //! composer caret (`dictationInsertion`) instead of pasting.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use aiden_voice::local_speech::catalog::SpeechModelFamily;
 use aiden_voice::local_speech::downloads::{SpeechModelManager, SpeechModelManagerOptions};
-use aiden_voice::local_speech::live::LivePreviewBuffer;
+use aiden_voice::local_speech::live::{
+    FinishOrBatchHandle, LiveAbortSignal, LiveBatchDecodeFn, LiveOpenStreamFn, LivePreviewDecodeFn, LivePreviewManager,
+    LivePreviewManagerDeps, LivePreviewOwner, LiveScheduler, LiveStreamCallback, LiveStreamDriver,
+    LiveSupportsStreamingFn, LiveTranscriptSnapshot, ScheduleCancel, ScheduledCallback, finish_stream_or_batch,
+};
 use aiden_voice::local_speech::model_state::LocalSpeechStateEvent;
 use aiden_voice::local_speech::preload::{LocalVoicePreloadDeps, LocalVoicePreloader, local_voice_preload_relevant};
 use aiden_voice::wav_audio::WavStreamTail;
@@ -1097,6 +1101,11 @@ impl CaptureTail {
         let from = usize::try_from(self.read_offset).unwrap_or(usize::MAX);
         bytes.get(from..).map_or_else(Vec::new, |rest| self.tail.push(rest).unwrap_or_default())
     }
+
+    /// Releases the open handle once the recording stopped; no more audio is read.
+    fn close(&mut self) {
+        self.file = None;
+    }
 }
 
 /// A recording Gemini Live hears while it is made (`GeminiLiveCapture`).
@@ -1125,29 +1134,517 @@ pub const GEMINI_RECORDED_RETRY_DESCRIPTION: &str = "Live transcription couldnâ€
 /// The pill's `fallback-consent` line.
 const PILL_RECORDED_RETRY: &str = "Retry saved audio? May cost more.";
 
-/// Live dictation words for on-device models that can keep up (`specFor(modelId).livePreview`):
+type LiveInvalidationListener = Box<dyn FnOnce() + Send>;
+type LiveInvalidationEntry = (usize, LiveInvalidationListener);
+
+/// A live dictation's `LivePreviewOwner`: published snapshots are delivered on a channel to the
+/// UI poll loop (`voice:stream-text` to the dictation's document).
+struct DictationLiveOwner {
+    id: u64,
+    document_id: String,
+    updates: Sender<(String, LiveTranscriptSnapshot)>,
+    alive: Arc<AtomicBool>,
+    listeners: Arc<Mutex<Vec<LiveInvalidationEntry>>>,
+    next_listener: AtomicUsize,
+}
+
+impl DictationLiveOwner {
+    fn new(id: u64, document_id: &str, updates: Sender<(String, LiveTranscriptSnapshot)>) -> Arc<Self> {
+        Arc::new(Self {
+            id,
+            document_id: document_id.to_owned(),
+            updates,
+            alive: Arc::new(AtomicBool::new(true)),
+            listeners: Arc::new(Mutex::new(Vec::new())),
+            next_listener: AtomicUsize::new(1),
+        })
+    }
+
+    fn alive(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.alive)
+    }
+
+    /// `rendererDocumentOwner.destroy`: every invalidation listener fires once.
+    #[cfg(test)]
+    fn invalidate(&self) {
+        self.alive.store(false, Ordering::SeqCst);
+        let listeners: Vec<LiveInvalidationListener> = {
+            let mut stored = self.listeners.lock().unwrap_or_else(PoisonError::into_inner);
+            stored.drain(..).map(|(_, listener)| listener).collect()
+        };
+        for listener in listeners {
+            listener();
+        }
+    }
+}
+
+impl LivePreviewOwner for DictationLiveOwner {
+    fn id(&self) -> u64 {
+        self.id
+    }
+
+    fn document_id(&self) -> String {
+        self.document_id.clone()
+    }
+
+    fn send(&self, session_id: &str, snapshot: LiveTranscriptSnapshot) {
+        self.updates.send((session_id.to_owned(), snapshot)).ok();
+    }
+
+    fn on_invalidated(&self, listener: Box<dyn FnOnce() + Send>) -> Box<dyn FnOnce() + Send> {
+        let token = self.next_listener.fetch_add(1, Ordering::SeqCst);
+        self.listeners.lock().unwrap_or_else(PoisonError::into_inner).push((token, listener));
+        let listeners = Arc::clone(&self.listeners);
+        Box::new(move || {
+            listeners.lock().unwrap_or_else(PoisonError::into_inner).retain(|(existing, _)| *existing != token);
+        })
+    }
+}
+
+/// One desktop dictation's live session over [`LivePreviewManager`]: it owns the manager record,
+/// pushes audio in order (re-decode previews run on a worker thread; a streaming model's
+/// [`StreamingLiveSession`](aiden_voice::local_speech::live::StreamingLiveSession) is fed inline),
+/// drains the snapshots its owner published, and hands a streaming session to the final
+/// transcription or ends it cleanly.
+struct LiveDictationSession {
+    owner: Arc<dyn LivePreviewOwner>,
+    manager: Arc<LivePreviewManager>,
+    session_id: String,
+    streaming: bool,
+    started: bool,
+    stopped: bool,
+    alive: Arc<AtomicBool>,
+    updates: Receiver<(String, LiveTranscriptSnapshot)>,
+    preview_tx: Option<Sender<Vec<i16>>>,
+}
+
+impl LiveDictationSession {
+    fn start(
+        owner: Arc<DictationLiveOwner>,
+        manager: Arc<LivePreviewManager>,
+        model_id: &str,
+        updates: Receiver<(String, LiveTranscriptSnapshot)>,
+    ) -> Self {
+        let alive = owner.alive();
+        let owner_dyn: Arc<dyn LivePreviewOwner> = owner;
+        let (session_id, streaming, started) = match manager.start(&owner_dyn, model_id) {
+            Some(started) => (started.session_id, started.streaming, true),
+            None => {
+                alive.store(false, Ordering::SeqCst);
+                (String::new(), false, false)
+            }
+        };
+        let preview_tx = if started && !streaming {
+            let (tx, rx) = channel::<Vec<i16>>();
+            let pusher_owner = Arc::clone(&owner_dyn);
+            let pusher_manager = Arc::clone(&manager);
+            let pusher_id = session_id.clone();
+            std::thread::spawn(move || {
+                while let Ok(pcm) = rx.recv() {
+                    pusher_manager.push(&pusher_owner, &pusher_id, &pcm);
+                }
+            });
+            Some(tx)
+        } else {
+            None
+        };
+        Self { owner: owner_dyn, manager, session_id, streaming, started, stopped: false, alive, updates, preview_tx }
+    }
+
+    /// Appends captured audio for this owner's session.
+    fn push(&mut self, pcm: &[i16]) {
+        if self.stopped || !self.started || pcm.is_empty() || !self.alive.load(Ordering::SeqCst) {
+            return;
+        }
+        if self.streaming {
+            self.manager.push(&self.owner, &self.session_id, pcm);
+        } else if let Some(tx) = &self.preview_tx {
+            tx.send(pcm.to_vec()).ok();
+        }
+    }
+
+    /// Ends the live session without a final transcription (cancel, invalid recording).
+    fn stop(&mut self) {
+        if self.stopped {
+            return;
+        }
+        self.stopped = true;
+        self.alive.store(false, Ordering::SeqCst);
+        self.preview_tx = None;
+        if self.started {
+            self.manager.stop_owner(&self.owner);
+        }
+    }
+
+    /// Snapshots published since the last UI poll.
+    fn drain_updates(&mut self) -> Vec<(String, LiveTranscriptSnapshot)> {
+        let mut updates = Vec::new();
+        while let Ok(update) = self.updates.try_recv() {
+            updates.push(update);
+        }
+        updates
+    }
+
+    fn is_active(&self) -> bool {
+        self.started && !self.stopped && self.alive.load(Ordering::SeqCst)
+    }
+
+    /// Ends the live session for the final transcription: a streaming model's active stream is
+    /// transferred to [`finish_stream_or_batch`], while a preview (or a finished stream) stops and
+    /// resolves through the batch decode.
+    fn finish(
+        &mut self,
+        model_id: &str,
+        pcm: Vec<i16>,
+        batch: LiveBatchDecodeFn,
+        signal: Option<LiveAbortSignal>,
+        on_fallback: Option<Arc<dyn Fn() + Send + Sync>>,
+    ) -> FinishOrBatchHandle {
+        self.stopped = true;
+        self.alive.store(false, Ordering::SeqCst);
+        self.preview_tx = None;
+        let stream = if self.started { self.manager.take_stream(&self.owner, model_id) } else { None };
+        finish_stream_or_batch(stream, pcm, batch, signal, on_fallback)
+    }
+}
+
+impl Drop for LiveDictationSession {
+    fn drop(&mut self) {
+        if !self.stopped && self.started {
+            self.stopped = true;
+            self.alive.store(false, Ordering::SeqCst);
+            self.preview_tx = None;
+            self.manager.stop_owner(&self.owner);
+        }
+    }
+}
+
+/// The settled result of [`LocalLiveFinish`]: a batch failure keeps its message because
+/// [`finish_stream_or_batch`]'s batch callback can only report `Err(())`.
+struct LocalLiveFinish {
+    handle: FinishOrBatchHandle,
+    batch_error: Arc<Mutex<Option<String>>>,
+}
+
+impl LocalLiveFinish {
+    fn poll(&self) -> Option<Result<String, String>> {
+        let outcome = self.handle.result()?;
+        Some(match outcome {
+            Ok(text) => Ok(text),
+            Err(()) => {
+                let error = self
+                    .batch_error
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .take()
+                    .unwrap_or_else(|| "Transcription was cancelled.".to_owned());
+                Err(error)
+            }
+        })
+    }
+}
+
+#[allow(clippy::disallowed_methods, reason = "waits for the background local live finish on its worker thread")]
+fn wait_for_local_live(finish: &LocalLiveFinish) -> Result<String, String> {
+    loop {
+        if let Some(outcome) = finish.poll() {
+            return outcome;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// The desktop's [`LiveStreamDriver`] over the speech worker (`NativeSpeechHost`): `start` warms
+/// the streaming model and holds its idle-unload lease until finalize/cancel, each `feed` decodes
+/// the audio captured so far through the speech lane as a published snapshot, and `finalize`
+/// decodes the whole recording as the stream's final text. Any failure ends the stream; the
+/// dictation's final transcription then falls back to one batch decode.
+struct LocalStreamState {
+    samples: Vec<i16>,
+    lease: Option<ModelLease>,
+    cancelled: bool,
+    abort: Arc<AtomicBool>,
+}
+
+struct DesktopLocalStreamDriver {
+    host: Arc<NativeSpeechHost>,
+    request: LocalTranscribeRequest,
+    idle: Arc<Mutex<IdleUnload>>,
+    model_id: String,
+    state: Arc<Mutex<LocalStreamState>>,
+}
+
+impl DesktopLocalStreamDriver {
+    fn new(
+        host: Arc<NativeSpeechHost>,
+        request: LocalTranscribeRequest,
+        idle: Arc<Mutex<IdleUnload>>,
+        model_id: &str,
+    ) -> Self {
+        Self {
+            host,
+            request,
+            idle,
+            model_id: model_id.to_owned(),
+            state: Arc::new(Mutex::new(LocalStreamState {
+                samples: Vec::new(),
+                lease: None,
+                cancelled: false,
+                abort: Arc::new(AtomicBool::new(false)),
+            })),
+        }
+    }
+
+    fn cancelled_error() -> String {
+        "The live transcription stream was cancelled.".to_owned()
+    }
+}
+
+impl LiveStreamDriver for DesktopLocalStreamDriver {
+    fn start(&self, done: LiveStreamCallback<Result<(), String>>) {
+        if self.request.spec.id != self.model_id {
+            done(Err("The on-device streaming model changed during dictation.".to_owned()));
+            return;
+        }
+        let host = Arc::clone(&self.host);
+        let request = self.request.clone();
+        let idle = Arc::clone(&self.idle);
+        let state = Arc::clone(&self.state);
+        std::thread::spawn(move || {
+            {
+                let mut stream = state.lock().unwrap_or_else(PoisonError::into_inner);
+                if stream.cancelled {
+                    drop(stream);
+                    done(Err(Self::cancelled_error()));
+                    return;
+                }
+                stream.lease = Some(ModelLease::begin(&idle));
+            }
+            match host.warm(&request.spec, &request.model_directory, request.language.as_deref()) {
+                Ok(()) => {
+                    let cancelled = {
+                        let mut stream = state.lock().unwrap_or_else(PoisonError::into_inner);
+                        if stream.cancelled {
+                            drop(stream.lease.take());
+                            true
+                        } else {
+                            false
+                        }
+                    };
+                    if cancelled {
+                        done(Err(Self::cancelled_error()));
+                    } else {
+                        done(Ok(()));
+                    }
+                }
+                Err(error) => {
+                    let lease = {
+                        let mut stream = state.lock().unwrap_or_else(PoisonError::into_inner);
+                        stream.lease.take()
+                    };
+                    drop(lease);
+                    done(Err(error));
+                }
+            }
+        });
+    }
+
+    fn feed(&self, pcm: Vec<i16>, done: LiveStreamCallback<Result<LiveTranscriptSnapshot, String>>) {
+        let (audio, abort) = {
+            let mut stream = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            if stream.cancelled || stream.lease.is_none() {
+                drop(stream);
+                done(Err(Self::cancelled_error()));
+                return;
+            }
+            if pcm.is_empty() {
+                drop(stream);
+                done(Ok(LiveTranscriptSnapshot::default()));
+                return;
+            }
+            stream.samples.extend_from_slice(&pcm);
+            (stream.samples.clone(), Arc::clone(&stream.abort))
+        };
+        let host = Arc::clone(&self.host);
+        let request = self.request.clone();
+        let state = Arc::clone(&self.state);
+        std::thread::spawn(move || {
+            let result = host
+                .transcribe_cancellable(&request, audio, Some(abort))
+                .map(|transcript| LiveTranscriptSnapshot {
+                    committed: transcript.text.trim().to_owned(),
+                    tentative: String::new(),
+                })
+                .map_err(|error| error.to_string());
+            if state.lock().unwrap_or_else(PoisonError::into_inner).cancelled {
+                done(Err(Self::cancelled_error()));
+            } else {
+                done(result);
+            }
+        });
+    }
+
+    fn finalize(&self, done: LiveStreamCallback<Result<String, String>>) {
+        let (audio, abort, cancelled) = {
+            let mut stream = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            let audio = std::mem::take(&mut stream.samples);
+            (audio, Arc::clone(&stream.abort), stream.cancelled)
+        };
+        let host = Arc::clone(&self.host);
+        let request = self.request.clone();
+        let state = Arc::clone(&self.state);
+        std::thread::spawn(move || {
+            let result = if cancelled {
+                Err(Self::cancelled_error())
+            } else if audio.is_empty() {
+                Ok(String::new())
+            } else {
+                host.transcribe_cancellable(&request, audio, Some(abort))
+                    .map(|transcript| transcript.text)
+                    .map_err(|error| error.to_string())
+            };
+            let lease = {
+                let mut stream = state.lock().unwrap_or_else(PoisonError::into_inner);
+                stream.lease.take()
+            };
+            drop(lease);
+            done(result);
+        });
+    }
+
+    fn cancel(&self) {
+        let lease = {
+            let mut stream = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            stream.cancelled = true;
+            stream.abort.store(true, Ordering::SeqCst);
+            drop(std::mem::take(&mut stream.samples));
+            stream.lease.take()
+        };
+        drop(lease);
+    }
+}
+
+fn desktop_live_scheduler() -> LiveScheduler {
+    Arc::new(|callback: ScheduledCallback, delay_ms: u64| {
+        let cancelled = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+        let state = Arc::clone(&cancelled);
+        std::thread::spawn(move || {
+            let (lock, cv) = &*state;
+            let guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
+            let result = cv
+                .wait_timeout_while(guard, Duration::from_millis(delay_ms), |cancelled| !*cancelled)
+                .unwrap_or_else(PoisonError::into_inner);
+            let mut cancelled = result.0;
+            if !*cancelled {
+                *cancelled = true;
+                drop(cancelled);
+                callback();
+            }
+        });
+        let cancel_state = Arc::clone(&cancelled);
+        let cancel: ScheduleCancel = Arc::new(move || {
+            let (lock, cv) = &*cancel_state;
+            *lock.lock().unwrap_or_else(PoisonError::into_inner) = true;
+            cv.notify_all();
+        });
+        cancel
+    })
+}
+
+/// The desktop [`LivePreviewManager`] for one on-device dictation (`localLivePreviews`): preview
+/// models re-decode through the speech worker lane, streaming models get a driver over the same
+/// lane, warnings stop the session, and the idle timer schedules through `desktop_live_scheduler`.
+fn desktop_live_manager(
+    host: Arc<NativeSpeechHost>,
+    request: LocalTranscribeRequest,
+    idle: Arc<Mutex<IdleUnload>>,
+    session_id: String,
+    clock: Arc<dyn Clock>,
+    alive: Arc<AtomicBool>,
+) -> LivePreviewManager {
+    let model_id = request.spec.id.to_owned();
+    let supports_preview = request.spec.live_preview;
+    let supports_stream = request.spec.streaming;
+
+    let decode_host = Arc::clone(&host);
+    let decode_request = request.clone();
+    let decode_idle = Arc::clone(&idle);
+    let decode_model = model_id.clone();
+    let decode: LivePreviewDecodeFn = Arc::new(move |pcm, requested_model| {
+        if requested_model != decode_model {
+            return Err("The on-device model changed during dictation.".to_owned());
+        }
+        let _lease = ModelLease::begin(&decode_idle);
+        decode_host
+            .transcribe(&decode_request, pcm)
+            .map(|transcript| transcript.text)
+            .map_err(|error| error.to_string())
+    });
+
+    let preview_model = model_id.clone();
+    let supports_live_preview: Arc<dyn Fn(&str) -> bool + Send + Sync> =
+        Arc::new(move |model| model == preview_model && supports_preview);
+
+    let streaming_model = model_id;
+    let supports_streaming: LiveSupportsStreamingFn =
+        Arc::new(move |model| model == streaming_model && supports_stream);
+
+    let stream_host = Arc::clone(&host);
+    let stream_request = request;
+    let stream_idle = Arc::clone(&idle);
+    let open_stream: LiveOpenStreamFn = Arc::new(move |requested_model| {
+        let driver = DesktopLocalStreamDriver::new(
+            Arc::clone(&stream_host),
+            stream_request.clone(),
+            Arc::clone(&stream_idle),
+            requested_model,
+        );
+        Arc::new(driver) as Arc<dyn LiveStreamDriver>
+    });
+
+    let new_id_session = session_id;
+    let new_id: Arc<dyn Fn() -> String + Send + Sync> = Arc::new(move || new_id_session.clone());
+
+    let warn_alive = Arc::clone(&alive);
+    let warn: Arc<dyn Fn(String) + Send + Sync> = Arc::new(move |_message| {
+        warn_alive.store(false, Ordering::SeqCst);
+    });
+
+    let now_clock = clock;
+    let now: Arc<dyn Fn() -> u64 + Send + Sync> =
+        Arc::new(move || u64::try_from(now_clock.monotonic().as_millis()).unwrap_or(u64::MAX));
+
+    LivePreviewManager::new(LivePreviewManagerDeps {
+        supports_live_preview,
+        decode,
+        supports_streaming: Some(supports_streaming),
+        open_stream: Some(open_stream),
+        new_id,
+        warn: Some(warn),
+        schedule: desktop_live_scheduler(),
+        now,
+    })
+}
+
+/// Live dictation words for on-device models (`specFor(modelId).livePreview` / `.streaming`):
 /// `renderer/lib/local-live-preview.ts` + `main/services/local-speech-live-core.ts`.
 ///
 /// React taps the PCM recorder's 100 ms chunks; Rune's recorder exposes no sample tap, so the
 /// runner follows the recording file the OS recorder is writing (`AVAudioRecorder` writes 16 kHz
 /// mono PCM16 as it records). [`WavStreamTail`] reads the real header (CoreAudio pads it to
 /// 4 KiB), keeps partial frames for the next poll and converts any other format, so only audio
-/// reaches [`LivePreviewBuffer`]. One open handle and one bounded read per poll.
+/// reaches the live session. One open handle and one bounded read per poll.
 ///
-/// Like React's preview it is a courtesy: if the file can't be followed or a decode fails it
-/// stops, and the final transcription is unaffected. Stopping never cancels a decode in flight
-/// (`LivePreviewManager.stop` only marks the preview stopped): cancelling would retire the worker
-/// and make the final decode reload the model.
+/// Live previews are a courtesy: if the file can't be followed or a decode fails the session
+/// stops, and the final transcription decodes the whole recording in batch. A streaming model's
+/// stream is handed to the final transcription through [`finish_stream_or_batch`], whose batch
+/// fallback covers a stream that failed or heard nothing in speech.
 struct LivePreviewRunner {
-    session_id: String,
     capture: CaptureTail,
-    buffer: LivePreviewBuffer,
+    session: LiveDictationSession,
     host: Arc<NativeSpeechHost>,
     request: LocalTranscribeRequest,
     idle: Arc<Mutex<IdleUnload>>,
-    decode_in_flight: bool,
-    decode_tx: Sender<(usize, u64, u64, Result<String, String>)>,
-    decode_rx: Receiver<(usize, u64, u64, Result<String, String>)>,
 }
 
 impl LivePreviewRunner {
@@ -1157,40 +1654,98 @@ impl LivePreviewRunner {
         host: Arc<NativeSpeechHost>,
         request: LocalTranscribeRequest,
         idle: Arc<Mutex<IdleUnload>>,
+        clock: Arc<dyn Clock>,
     ) -> Self {
-        let (decode_tx, decode_rx) = channel();
-        Self {
+        let (updates_tx, updates_rx) = channel();
+        let owner = DictationLiveOwner::new(1, "dictation", updates_tx);
+        let alive = owner.alive();
+        let model_id = request.spec.id;
+        let manager = Arc::new(desktop_live_manager(
+            Arc::clone(&host),
+            request.clone(),
+            Arc::clone(&idle),
             session_id,
-            capture: CaptureTail::new(capture_path),
-            buffer: LivePreviewBuffer::new(),
-            host,
-            request,
-            idle,
-            decode_in_flight: false,
-            decode_tx,
-            decode_rx,
-        }
+            clock,
+            alive,
+        ));
+        let session = LiveDictationSession::start(owner, manager, model_id, updates_rx);
+        Self { capture: CaptureTail::new(capture_path), session, host, request, idle }
     }
 
-    /// Reads what the recorder wrote since the last poll into the preview buffer.
+    /// Reads what the recorder wrote since the last poll and feeds this session's owner.
     fn tail_capture_file(&mut self) {
-        if !self.buffer.active() {
+        if !self.session.is_active() {
             return;
         }
         match self.capture.read() {
             Ok(pcm) if pcm.is_empty() => {}
-            Ok(pcm) => {
-                self.buffer.push_pcm(&pcm);
-            }
+            Ok(pcm) => self.session.push(&pcm),
             // Not a recording the preview can follow: the final transcription still runs.
-            Err(_) => self.buffer.stop(),
+            Err(_) => self.session.stop(),
         }
     }
 
-    /// `LivePreviewManager.stop`: publish nothing more; a decode in flight finishes in the lane.
+    /// `LivePreviewManager.stop`: ends the session without a final transcription.
     fn stop(&mut self) {
-        self.buffer.stop();
+        self.session.stop();
     }
+
+    fn is_active(&self) -> bool {
+        self.session.is_active()
+    }
+
+    fn drain_updates(&mut self) -> Vec<(String, LiveTranscriptSnapshot)> {
+        self.session.drain_updates()
+    }
+
+    fn close_capture(&mut self) {
+        self.capture.close();
+    }
+
+    /// Resolves the final transcript through [`finish_stream_or_batch`]: an active stream on this
+    /// model is taken over and finalized; previews, failed streams and models without streaming
+    /// decode the whole recording in batch.
+    fn finish_final(
+        &mut self,
+        pcm: Vec<i16>,
+        signal: Option<LiveAbortSignal>,
+        on_fallback: Option<Arc<dyn Fn() + Send + Sync>>,
+    ) -> LocalLiveFinish {
+        let host = Arc::clone(&self.host);
+        let request = self.request.clone();
+        let idle = Arc::clone(&self.idle);
+        let model_id = request.spec.id;
+        let batch_pcm = pcm.clone();
+        let batch_error: Arc<Mutex<Option<String>>> = Arc::default();
+        let error_slot = Arc::clone(&batch_error);
+        let batch: LiveBatchDecodeFn = Arc::new(move || {
+            if batch_pcm.is_empty() {
+                return Ok(String::new());
+            }
+            let _lease = ModelLease::begin(&idle);
+            match host.transcribe(&request, batch_pcm.clone()) {
+                Ok(transcript) => Ok(transcript.text.trim().to_owned()),
+                Err(error) => {
+                    *error_slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(error.to_string());
+                    Err(())
+                }
+            }
+        });
+        let handle = self.session.finish(model_id, pcm, batch, signal, on_fallback);
+        LocalLiveFinish { handle, batch_error }
+    }
+}
+
+fn finish_local_dictation_live(
+    live: &mut LivePreviewRunner,
+    bytes: &[u8],
+    signal: Option<LiveAbortSignal>,
+    on_fallback: Option<Arc<dyn Fn() + Send + Sync>>,
+) -> Result<Transcribed, String> {
+    let pcm = aiden_voice::wav_audio::decode_wav_to_pcm16_16k(bytes)?;
+    let finish = live.finish_final(pcm, signal, on_fallback);
+    let text = wait_for_local_live(&finish)?;
+    Ok(Transcribed { text, cleaned: None })
 }
 
 /// The app's dictation runtime.
@@ -1338,10 +1893,10 @@ impl DictationRuntime {
         }
     }
 
-    /// Whether a composer live-preview session is currently active.
+    /// Whether a composer live-preview or streaming session is currently active.
     #[must_use]
     pub fn live_preview_active(&self) -> bool {
-        self.live_preview.as_ref().is_some_and(|live| live.buffer.active())
+        self.live_preview.as_ref().is_some_and(LivePreviewRunner::is_active)
     }
 
     /// Replaces the on-device engines (tests start the real app binary as the worker).
@@ -1397,6 +1952,13 @@ impl DictationRuntime {
     /// The coordinator's logged errors.
     pub fn logs(&self) -> &[String] {
         &self.coordinator.deps().logs
+    }
+
+    /// Whether a finished composer recording is still being turned into words.
+    pub fn composer_transcribing(&self) -> bool {
+        self.composer_voice.is_some()
+            || self.pending_jobs > 0
+            || self.held_captures.iter().any(|held| matches!(held.target, CaptureTarget::Composer { .. }))
     }
 
     fn busy(&self) -> bool {
@@ -1762,7 +2324,7 @@ pub fn toggle_composer(s: &mut App) {
             capture_path,
             warm,
             hold_model: on_device.then(|| Box::new(move || ModelLease::begin(&idle)) as _),
-            max_recording_samples: on_device.then_some(16_000 * 60 * 30),
+            max_recording_samples: on_device.then_some(crate::tts::voice_recorder::PCM_MAX_RECORDING_SAMPLES),
         });
         if let Some(error) = recorder.last_error() {
             s.toast_error_now(&error, None);
@@ -1816,23 +2378,21 @@ fn start_capture(
         return;
     }
     s.dictation.gate.finish_start(token);
-    // Start the recorder -> worker live-preview stream for composer on-device dictation.
+    // Start the recorder -> live-preview/stream session for composer on-device dictation.
     if let (CaptureTarget::Composer { session_id }, VoiceProviderResolution::ReadyLocal { model_id, .. }) =
         (&target, &voice)
+        && let Some(request) = local_request(&s.dictation.local, &settings_object(s), model_id)
     {
-        let settings = settings_object(s);
-        // `supportsLivePreview`: only models fast enough to re-decode as the user speaks.
-        if let Some(request) =
-            local_request(&s.dictation.local, &settings, model_id).filter(|request| request.spec.live_preview)
-        {
-            s.dictation.live_preview = Some(LivePreviewRunner::new(
-                session_id.clone(),
-                capture_path.clone(),
-                Arc::clone(&s.dictation.local.host),
-                request,
-                Arc::clone(&s.dictation.local.idle),
-            ));
-        }
+        // `LivePreviewManager`: preview models re-decode while the user speaks and streaming
+        // models own a stream that the final transcription takes over.
+        s.dictation.live_preview = Some(LivePreviewRunner::new(
+            session_id.clone(),
+            capture_path.clone(),
+            Arc::clone(&s.dictation.local.host),
+            request,
+            Arc::clone(&s.dictation.local.idle),
+            Arc::clone(&s.env.clock),
+        ));
     }
     if matches!(voice, VoiceProviderResolution::ReadyCloud { provider: "gemini", .. }) {
         start_gemini_live(s, &target, &voice, capture_path);
@@ -1984,7 +2544,7 @@ pub fn resolve_composer_recorded_retry(s: &mut App, approved: bool) {
     if approved {
         spawn_transcription(s, held.target, held.voice, held.policy, held.duration_seconds, held.bytes, None);
     } else {
-        s.composer.edit = rune::TextEdit::new(s.composer_dictation.cancel());
+        crate::hosts::voice::restore_composer_draft(s);
     }
 }
 
@@ -2035,15 +2595,16 @@ pub fn recorded_retry_dialog(s: &App) -> Option<rune::El> {
 fn stop_capture(s: &mut App) {
     let (Some(recorder), Some(target)) = (s.dictation.recorder.take(), s.dictation.capture.take()) else { return };
     s.dictation.silence = None;
-    if let Some(mut live) = s.dictation.live_preview.take() {
-        live.stop();
+    let mut live = s.dictation.live_preview.take();
+    if let Some(live) = live.as_mut() {
+        live.close_capture();
     }
     let voice = s.dictation.capture_voice.take();
     let policy = s.dictation.capture_audio_policy.take();
     if let CaptureTarget::Composer { .. } = &target {
         // Keep the last live words visible and read-only until the final decode returns.
         let preview = s.composer_dictation.stop_recording();
-        if !s.composer_dictation.live_preview.is_empty() {
+        if !s.composer_dictation.live_preview.is_empty() && s.bots_ui.voice_bot.is_none() {
             s.composer.edit = rune::TextEdit::new(preview);
         }
     }
@@ -2057,7 +2618,37 @@ fn stop_capture(s: &mut App) {
     {
         s.dictation.gemini_live_feed.take();
         match recorded {
-            Ok((_duration, bytes)) => voice_recorder.finish(&bytes),
+            Ok((duration, bytes)) => {
+                if let Some(mut live) = live.take() {
+                    // On-device composer dictation resolves its final text through the live
+                    // session: a streaming model's stream is handed off, any preview/model
+                    // without a stream decodes the whole recording in batch.
+                    s.dictation.composer_voice = None;
+                    let target = target.clone();
+                    let voice = voice.clone();
+                    let model_id = match &voice {
+                        Some(VoiceProviderResolution::ReadyLocal { model_id, .. }) => Some(model_id.clone()),
+                        _ => None,
+                    };
+                    let tx = s.dictation.jobs_tx.clone();
+                    s.dictation.pending_jobs += 1;
+                    std::thread::spawn(move || {
+                        let result = finish_local_dictation_live(&mut live, &bytes, None, None);
+                        tx.send(JobDone {
+                            target,
+                            result,
+                            duration_seconds: duration,
+                            bytes: Some(bytes),
+                            policy,
+                            voice,
+                            model_id,
+                        })
+                        .ok();
+                    });
+                } else {
+                    voice_recorder.finish(&bytes);
+                }
+            }
             Err(error) => {
                 s.dictation.composer_voice = None;
                 let committed = s.composer_dictation.committed_live.clone();
@@ -2065,8 +2656,7 @@ fn stop_capture(s: &mut App) {
                 if !recovered.is_empty() {
                     crate::hosts::voice::apply_composer_dictation_result(s, &recovered);
                 } else {
-                    let restored = s.composer_dictation.cancel();
-                    s.composer.edit = rune::TextEdit::new(restored);
+                    crate::hosts::voice::restore_composer_draft(s);
                     s.toast_error_now(&format!("Couldn't record: {error}"), None);
                 }
             }
@@ -2339,48 +2929,10 @@ pub fn poll(s: &mut App, tx: &mut rune::Tx) -> bool {
         schedule_preload(s);
     }
     if s.dictation.live_preview.is_some() {
-        let now_ms = u64::try_from(s.env.clock.now_ms()).unwrap_or_default();
-        let mut updates: Vec<(String, aiden_voice::local_speech::live::LiveTranscriptSnapshot)> = Vec::new();
-        let mut drop_live = false;
+        let mut updates: Vec<(String, LiveTranscriptSnapshot)> = Vec::new();
         if let Some(live) = s.dictation.live_preview.as_mut() {
             live.tail_capture_file();
-            while let Ok((window_end, started_at_ms, elapsed_ms, res)) = live.decode_rx.try_recv() {
-                live.decode_in_flight = false;
-                match res {
-                    Ok(text) => {
-                        if let Some(snapshot) = live.buffer.apply_decode(window_end, &text, started_at_ms, elapsed_ms) {
-                            updates.push((live.session_id.clone(), snapshot));
-                        }
-                    }
-                    // `LivePreviewManager`: a preview that can't keep up simply stops.
-                    Err(_) => {
-                        live.buffer.stop();
-                        drop_live = true;
-                    }
-                }
-            }
-            if !drop_live
-                && !live.decode_in_flight
-                && let Some((window_end, pcm)) = live.buffer.next_decode_window(now_ms)
-            {
-                live.decode_in_flight = true;
-                let host = Arc::clone(&live.host);
-                let request = live.request.clone();
-                let idle = Arc::clone(&live.idle);
-                let decode_tx = live.decode_tx.clone();
-                let clock = Arc::clone(&s.env.clock);
-                let started = now_ms;
-                std::thread::spawn(move || {
-                    let _lease = ModelLease::begin(&idle);
-                    let res = host.transcribe(&request, pcm).map(|t| t.text).map_err(|e| e.to_string());
-                    let ended = u64::try_from(clock.now_ms()).unwrap_or(started);
-                    // A stopped preview dropped its receiver; nobody waits for these words.
-                    decode_tx.send((window_end, started, ended.saturating_sub(started), res)).ok();
-                });
-            }
-        }
-        if drop_live {
-            s.dictation.live_preview = None;
+            updates = live.drain_updates();
         }
         for (session_id, snapshot) in updates {
             if crate::hosts::voice::apply_composer_stream_text(s, &session_id, &snapshot.committed, &snapshot.tentative)
@@ -2578,8 +3130,7 @@ fn finish_job(s: &mut App, done: JobDone) {
                     if !recovered.is_empty() {
                         crate::hosts::voice::apply_composer_dictation_result(s, &recovered);
                     } else {
-                        let restored = s.composer_dictation.cancel();
-                        s.composer.edit = rune::TextEdit::new(restored);
+                        crate::hosts::voice::restore_composer_draft(s);
                         s.toast_error_now("No speech detected.", None);
                     }
                 }
@@ -2589,8 +3140,7 @@ fn finish_job(s: &mut App, done: JobDone) {
                     if !recovered.is_empty() {
                         crate::hosts::voice::apply_composer_dictation_result(s, &recovered);
                     } else {
-                        let restored = s.composer_dictation.cancel();
-                        s.composer.edit = rune::TextEdit::new(restored);
+                        crate::hosts::voice::restore_composer_draft(s);
                         s.toast_error_now(&message, None);
                     }
                 }
@@ -2754,6 +3304,271 @@ fn finish_history_retry(s: &mut App, id: &str, result: Result<String, String>) {
 
 /// NOTE S-final3. Rust-only (TS `local-speech-idle-unload.test.ts` drives the policy; these drive
 /// the desktop's use of it): model leases from warm-ups and decodes gate the idle unload.
+#[cfg(test)]
+mod local_live_dictation_tests {
+    use std::collections::VecDeque;
+
+    use super::*;
+
+    const LIVE_RATE: usize = 16_000;
+
+    /// Syllable-like bursts: 160 ms of tone, then a 40 ms gap.
+    fn speech(ms: usize) -> Vec<i16> {
+        let len = (LIVE_RATE * ms) / 1_000;
+        (0..len)
+            .map(|index| if index % 3_200 < 2_560 { (6_000.0 * (index as f64 / 7.0).sin()).round() as i16 } else { 0 })
+            .collect()
+    }
+
+    fn concat(parts: &[Vec<i16>]) -> Vec<i16> {
+        parts.iter().flat_map(|part| part.iter().copied()).collect()
+    }
+
+    #[derive(Default)]
+    struct FakeStreamState {
+        started: Option<LiveStreamCallback<Result<(), String>>>,
+        feeds: VecDeque<LiveStreamCallback<Result<LiveTranscriptSnapshot, String>>>,
+        finalized: Option<LiveStreamCallback<Result<String, String>>>,
+    }
+
+    struct FakeStream {
+        state: Mutex<FakeStreamState>,
+        fed: Mutex<Vec<usize>>,
+        cancels: AtomicUsize,
+    }
+
+    impl FakeStream {
+        fn new() -> Arc<Self> {
+            Arc::new(Self {
+                state: Mutex::new(FakeStreamState::default()),
+                fed: Mutex::new(Vec::new()),
+                cancels: AtomicUsize::new(0),
+            })
+        }
+
+        fn in_flight(&self) -> usize {
+            self.state.lock().unwrap().feeds.len()
+        }
+
+        fn cancels(&self) -> usize {
+            self.cancels.load(Ordering::SeqCst)
+        }
+
+        fn open(&self) {
+            let started = self.state.lock().unwrap().started.take().expect("start is waiting");
+            started(Ok(()));
+        }
+
+        fn answer(&self, snapshot: LiveTranscriptSnapshot) {
+            let feed = self.state.lock().unwrap().feeds.pop_front().expect("a feed is in flight");
+            feed(Ok(snapshot));
+        }
+
+        fn fail_feed(&self, message: &str) {
+            if let Some(feed) = self.state.lock().unwrap().feeds.pop_front() {
+                feed(Err(message.to_owned()));
+            }
+        }
+
+        fn drain(&self) {
+            while self.in_flight() > 0 {
+                self.answer(LiveTranscriptSnapshot::default());
+            }
+        }
+
+        fn finalizing(&self) -> bool {
+            self.state.lock().unwrap().finalized.is_some()
+        }
+
+        fn finalize(&self, text: &str) {
+            let finalized = self.state.lock().unwrap().finalized.take().expect("finalize was called");
+            finalized(Ok(text.to_owned()));
+        }
+    }
+
+    impl LiveStreamDriver for FakeStream {
+        fn start(&self, done: LiveStreamCallback<Result<(), String>>) {
+            self.state.lock().unwrap().started = Some(done);
+        }
+
+        fn feed(&self, pcm: Vec<i16>, done: LiveStreamCallback<Result<LiveTranscriptSnapshot, String>>) {
+            self.fed.lock().unwrap().push(pcm.len());
+            self.state.lock().unwrap().feeds.push_back(done);
+        }
+
+        fn finalize(&self, done: LiveStreamCallback<Result<String, String>>) {
+            self.state.lock().unwrap().finalized = Some(done);
+        }
+
+        fn cancel(&self) {
+            self.cancels.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    fn streaming_manager(streams: Arc<Mutex<Vec<Arc<FakeStream>>>>) -> LivePreviewManager {
+        let ids = Arc::new(AtomicUsize::new(0));
+        let open_stream: LiveOpenStreamFn = Arc::new(move |_model| {
+            let stream = FakeStream::new();
+            streams.lock().unwrap().push(Arc::clone(&stream));
+            stream as Arc<dyn LiveStreamDriver>
+        });
+        LivePreviewManager::new(LivePreviewManagerDeps {
+            supports_live_preview: Arc::new(|model| model == "parakeet-v3-metal"),
+            decode: Arc::new(|_, _| Ok("preview".to_owned())),
+            supports_streaming: Some(Arc::new(|model| model == "parakeet-unified-en-0.6b")),
+            open_stream: Some(open_stream),
+            new_id: Arc::new(move || format!("live-{}", ids.fetch_add(1, Ordering::SeqCst) + 1)),
+            warn: None,
+            schedule: Arc::new(|_, _| Arc::new(|| {})),
+            now: Arc::new(|| 0),
+        })
+    }
+
+    fn start_live_session(
+        manager: Arc<LivePreviewManager>,
+        model_id: &str,
+    ) -> (LiveDictationSession, Arc<DictationLiveOwner>) {
+        let (updates_tx, updates_rx) = channel();
+        let owner = DictationLiveOwner::new(1, "doc", updates_tx);
+        let session_owner = Arc::clone(&owner);
+        let session = LiveDictationSession::start(session_owner, manager, model_id, updates_rx);
+        (session, owner)
+    }
+
+    #[test]
+    fn a_streaming_local_dictation_publishes_through_the_owner_and_finishes_with_its_stream_text() {
+        let streams = Arc::new(Mutex::new(Vec::<Arc<FakeStream>>::new()));
+        let manager = Arc::new(streaming_manager(Arc::clone(&streams)));
+        let (mut session, _owner) = start_live_session(Arc::clone(&manager), "parakeet-unified-en-0.6b");
+        assert!(session.is_active());
+        assert!(session.streaming);
+        assert_eq!(session.session_id, "live-1");
+        let stream = {
+            let streams = streams.lock().unwrap();
+            Arc::clone(&streams[0])
+        };
+        stream.open();
+        let first = speech(100);
+        session.push(&first);
+        assert_eq!(stream.in_flight(), 1);
+        stream.answer(LiveTranscriptSnapshot { committed: String::new(), tentative: "hello".to_owned() });
+        assert_eq!(
+            session.drain_updates(),
+            vec![(
+                "live-1".to_owned(),
+                LiveTranscriptSnapshot { committed: String::new(), tentative: "hello".to_owned() }
+            )]
+        );
+
+        let recording = concat(&[speech(300), speech(500)]);
+        let batches = Arc::new(AtomicUsize::new(0));
+        let batch_counter = Arc::clone(&batches);
+        let batch: LiveBatchDecodeFn = Arc::new(move || {
+            batch_counter.fetch_add(1, Ordering::SeqCst);
+            Ok("from batch".to_owned())
+        });
+        let handle = session.finish("parakeet-unified-en-0.6b", recording.clone(), batch, None, None);
+        assert_eq!(manager.size(), 0, "the stream was handed to the final transcription");
+        stream.drain();
+        assert_eq!(*stream.fed.lock().unwrap(), vec![first.len(), recording.len() - first.len()]);
+        assert!(stream.finalizing());
+        stream.finalize(" Hello world. ");
+        assert_eq!(handle.result(), Some(Ok("Hello world.".to_owned())));
+        assert_eq!(batches.load(Ordering::SeqCst), 0, "the stream's own final text is the dictation");
+        assert_eq!(stream.cancels(), 0);
+    }
+
+    #[test]
+    fn a_failed_local_stream_falls_back_to_one_batch_decode_for_the_dictation() {
+        let streams = Arc::new(Mutex::new(Vec::<Arc<FakeStream>>::new()));
+        let manager = Arc::new(streaming_manager(Arc::clone(&streams)));
+        let (mut session, _owner) = start_live_session(Arc::clone(&manager), "parakeet-unified-en-0.6b");
+        let stream = {
+            let streams = streams.lock().unwrap();
+            Arc::clone(&streams[0])
+        };
+        stream.open();
+        let recording = speech(200);
+        session.push(&recording);
+        stream.fail_feed("worker crashed");
+
+        let batches = Arc::new(AtomicUsize::new(0));
+        let batch_counter = Arc::clone(&batches);
+        let batch: LiveBatchDecodeFn = Arc::new(move || {
+            batch_counter.fetch_add(1, Ordering::SeqCst);
+            Ok("from batch".to_owned())
+        });
+        let handle = session.finish("parakeet-unified-en-0.6b", recording, batch, None, None);
+        assert_eq!(handle.result(), Some(Ok("from batch".to_owned())));
+        assert_eq!(batches.load(Ordering::SeqCst), 1);
+        assert_eq!(stream.cancels(), 1);
+        assert_eq!(manager.size(), 0);
+    }
+
+    #[test]
+    fn a_stream_that_finalizes_empty_after_speech_falls_back_to_batch_decode() {
+        let streams = Arc::new(Mutex::new(Vec::<Arc<FakeStream>>::new()));
+        let manager = Arc::new(streaming_manager(Arc::clone(&streams)));
+        let (mut session, _owner) = start_live_session(Arc::clone(&manager), "parakeet-unified-en-0.6b");
+        let stream = {
+            let streams = streams.lock().unwrap();
+            Arc::clone(&streams[0])
+        };
+        stream.open();
+        let recording = speech(400);
+        session.push(&recording);
+        stream.drain();
+
+        let batches = Arc::new(AtomicUsize::new(0));
+        let fallbacks = Arc::new(AtomicUsize::new(0));
+        let batch_counter = Arc::clone(&batches);
+        let fallback_counter = Arc::clone(&fallbacks);
+        let batch: LiveBatchDecodeFn = Arc::new(move || {
+            batch_counter.fetch_add(1, Ordering::SeqCst);
+            Ok("from batch".to_owned())
+        });
+        let on_fallback: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+            fallback_counter.fetch_add(1, Ordering::SeqCst);
+        });
+        let handle = session.finish("parakeet-unified-en-0.6b", recording, batch, None, Some(on_fallback));
+        stream.drain();
+        assert!(stream.finalizing());
+        stream.finalize("");
+        assert_eq!(handle.result(), Some(Ok("from batch".to_owned())));
+        assert_eq!(batches.load(Ordering::SeqCst), 1);
+        assert_eq!(fallbacks.load(Ordering::SeqCst), 1);
+        assert_eq!(manager.size(), 0);
+    }
+
+    #[test]
+    fn cancelling_or_invalidating_the_owner_ends_the_live_stream() {
+        let streams = Arc::new(Mutex::new(Vec::<Arc<FakeStream>>::new()));
+        let manager = Arc::new(streaming_manager(Arc::clone(&streams)));
+        let (session, owner) = start_live_session(Arc::clone(&manager), "parakeet-unified-en-0.6b");
+        let stream = {
+            let streams = streams.lock().unwrap();
+            Arc::clone(&streams[0])
+        };
+        stream.open();
+        owner.invalidate();
+        assert_eq!(stream.cancels(), 1);
+        assert_eq!(manager.size(), 0);
+        assert!(!session.is_active(), "the invalidated owner no longer publishes");
+
+        let (mut second, _owner) = start_live_session(Arc::clone(&manager), "parakeet-unified-en-0.6b");
+        assert_eq!(manager.size(), 1);
+        assert!(second.is_active());
+        second.stop();
+        assert_eq!(manager.size(), 0);
+        let second_stream = {
+            let streams = streams.lock().unwrap();
+            Arc::clone(&streams[1])
+        };
+        assert_eq!(second_stream.cancels(), 1);
+        assert!(!second.is_active());
+    }
+}
+
 #[cfg(test)]
 mod idle_unload_tests {
     use super::*;

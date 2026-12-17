@@ -16,7 +16,7 @@ use aiden_devices::shared::devices::{
     DeviceSettings, DeviceSummary, LOCAL_DEVICE_HOST_ID, ToolVersionSummary,
 };
 use aiden_feature_devices::{
-    DevicesCommand, DevicesHost, DevicesUiState, ViewerStreamStatus, devices_panel, read_device_settings,
+    DevicesCommand, DevicesHost, DevicesUiState, Viewer3dInput, ViewerStreamStatus, devices_panel, read_device_settings,
 };
 use aiden_rune_test::{Harness, Node};
 use aiden_theme::{AppearanceConfig, SystemAppearance};
@@ -46,6 +46,7 @@ pub struct TestHost {
     pub actions: Vec<(u64, DeviceActionInput)>,
     pub reads: Vec<(u64, String, String)>,
     pub duo: Vec<DuoCommand>,
+    pub viewer_3d: Vec<Viewer3dInput>,
 }
 
 impl Default for TestHost {
@@ -61,6 +62,7 @@ impl Default for TestHost {
             actions: Vec::new(),
             reads: Vec::new(),
             duo: Vec::new(),
+            viewer_3d: Vec::new(),
         }
     }
 }
@@ -117,6 +119,9 @@ impl DevicesHost for TestHost {
     }
     fn on_duo_commands(&mut self, commands: &[DuoCommand], _tx: &mut Tx) {
         self.duo.extend(commands.iter().cloned());
+    }
+    fn on_viewer_3d_input(&mut self, input: Viewer3dInput, _tx: &mut Tx) {
+        self.viewer_3d.push(input);
     }
     fn devices_viewport(&self) -> (f32, f32) {
         VIEWPORT

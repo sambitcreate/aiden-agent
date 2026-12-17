@@ -7,6 +7,7 @@ use aiden_devices::client::{
     DeviceEventLogEntry, DeviceForegroundFeed, DeviceGrantCache, DeviceWorkspaceStore, DuoCommand, DuoControlState,
     DuoScreen, MiniPlayerFrame, MiniPlayerGeometry, MultiTouchGesture, TrackpadPinch,
 };
+use aiden_devices::device_3d::FrameBlocker;
 use aiden_devices::shared::device_ssh_hosts::{DeviceHostCheck, SshDeviceHostDraft};
 use aiden_devices::shared::devices::{
     DeviceActionInput, DeviceActionKind, DeviceOrientationValue, DevicePermission, DevicePushPayload,
@@ -119,7 +120,13 @@ pub struct DevicesUiState {
     /// Currently floating session `(host_id, device_id)`.
     pub floating_session: Option<(String, String)>,
     pub stream_status: ViewerStreamStatus,
+    /// The 3D view is what the stage shows: it is chosen, nothing blocks it, and a frame proved the
+    /// stream can be framed. The host draws it into [`DevicesUiState::frame`].
     pub frame_3d_ready: bool,
+    /// Why the 3D view cannot show this stream, when it cannot.
+    pub frame_blocker: Option<FrameBlocker>,
+    /// The 3D body's Magic Keyboard, and whether it is attached; `None` where the model has none.
+    pub magic_keyboard: Option<bool>,
     pub can_float: bool,
     pub auto_show_floating: bool,
     pub compact: bool,
@@ -196,7 +203,7 @@ pub struct DevicesUiState {
     /// The viewer rail menu that is open.
     pub rail_menu: Option<RailMenu>,
     pub menu_highlight: Option<usize>,
-    /// Active viewer mode: flat or 3D.
+    /// The view the user prefers, which a [`FrameBlocker`] can hold back.
     pub viewer_mode: ViewerMode,
     /// The chat's area in window coordinates `[x, y, w, h]`. The floating player can be moved and
     /// resized once the host sets it.
@@ -205,12 +212,27 @@ pub struct DevicesUiState {
     pub mini_player_drag: Option<MiniPlayerDrag>,
 }
 
-/// Active viewer mode in the Devices panel.
+/// `DeviceFramePreference`: the device screen on its own, or framed in its 3D body.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ViewerMode {
-    #[default]
     Flat2D,
+    #[default]
     Model3D,
+}
+
+/// Input over the 3D view. Points are 0..1 of the surface, and distances are the surface's points.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Viewer3dInput {
+    /// A drag: on the screen it touches the device, anywhere else (or with Option held) it turns it.
+    Pointer { phase: rune::Phase, point: (f64, f64), orbit: bool },
+    /// A two-finger swipe or mouse wheel, in DOM wheel units.
+    Wheel { delta: (f64, f64), at: (f64, f64), momentum: bool },
+    /// One step of a trackpad pinch, as a natural-log scale.
+    Pinch { log_scale: f64, at: (f64, f64) },
+    /// The fingers lifted after a swipe.
+    ScrollEnd,
+    /// The fingers lifted after a pinch.
+    PinchEnd,
 }
 
 /// A change in Settings → Simulators that asks first.
@@ -312,6 +334,13 @@ pub struct MiniPlayerDrag {
 }
 
 impl DevicesUiState {
+    /// The app in front: the simulator's live feed, or what an emulator reports with its settings
+    /// (serve-emu has no such feed).
+    pub fn frontmost_app(&self) -> Option<String> {
+        let reported = || self.controls.state().settings.as_ref().and_then(|settings| settings.foreground_app.clone());
+        self.foreground_app.clone().or_else(reported)
+    }
+
     /// Forgets what belongs to the device that was open. Call it when the shown device changes.
     pub fn reset_device(&mut self) {
         self.controls.hide();
@@ -537,6 +566,14 @@ pub trait DevicesHost: 'static {
     fn on_viewer_mode_change(&mut self, mode: ViewerMode, _tx: &mut Tx) {
         self.devices_ui_mut().viewer_mode = mode;
     }
+    /// Pointer, swipe and pinch input over the 3D view.
+    fn on_viewer_3d_input(&mut self, _input: Viewer3dInput, _tx: &mut Tx) {}
+    /// Restore 3D view: the device turns back to face the window, upright.
+    fn on_viewer_3d_reset(&mut self, _tx: &mut Tx) {}
+    /// Attach or Detach Magic Keyboard.
+    fn on_magic_keyboard_toggle(&mut self, _tx: &mut Tx) {}
+    /// Save framed screenshot…: the 3D view as it is drawn.
+    fn on_save_framed_screenshot(&mut self, _tx: &mut Tx) {}
     /// The window's size, which dialogs are fitted into.
     fn devices_viewport(&self) -> (f32, f32) {
         (1200.0, 800.0)

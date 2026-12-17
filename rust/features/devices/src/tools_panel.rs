@@ -165,7 +165,7 @@ fn launch_typed_app<H: DevicesHost>(h: &mut H, tx: &mut Tx) {
 
 fn send_typed_push<H: DevicesHost>(h: &mut H, tx: &mut Tx) {
     let ui = h.devices_ui();
-    if let (Some(payload), Some(app_id)) = (typed(&ui.tools.push_text), ui.foreground_app.clone()) {
+    if let (Some(payload), Some(app_id)) = (typed(&ui.tools.push_text), ui.frontmost_app()) {
         start_shown_device_action(h, push_text(app_id, payload), Some(ToolsField::PushText), tx);
     }
 }
@@ -238,10 +238,10 @@ fn app_section<H: DevicesHost>(host: &H, tools: &DeviceTools<'_>, disabled: bool
     let (p, t) = (tools.p, tools.t);
     let ui = host.devices_ui();
     let id_label = app_id_label(tools.platform);
-    let foreground = ui.foreground_app.clone().unwrap_or_else(|| "—".to_owned());
+    let foreground = ui.frontmost_app().unwrap_or_else(|| "—".to_owned());
     let shown = text(foreground).key("device-tools-foreground").font(t.code).color(p.text).min_w(0.0).truncate();
     let mut section = tools_section("device-tools-app", "App", p, t).child(tools_row("Foreground", shown, p, t));
-    if let Some(app) = ui.foreground_app.clone() {
+    if let Some(app) = ui.frontmost_app() {
         let (quit, relaunch) = (app.clone(), app);
         section = section.child(
             actions_row()
@@ -452,7 +452,7 @@ fn permissions_section<H: DevicesHost>(host: &H, tools: &DeviceTools<'_>, disabl
     let android = tools.platform == DevicePlatform::Android;
     let id_label = app_id_label(tools.platform);
     let label = format!("{id_label} for permissions");
-    let placeholder = ui.foreground_app.clone().unwrap_or_else(|| id_label.to_owned());
+    let placeholder = ui.frontmost_app().unwrap_or_else(|| id_label.to_owned());
     let app =
         tools_input!(host, "tools-permission-app", &label, PermissionApp, permission_app, &placeholder, disabled, None);
     let options = PERMISSIONS
@@ -478,7 +478,7 @@ fn permissions_section<H: DevicesHost>(host: &H, tools: &DeviceTools<'_>, disabl
         }),
     );
     let mut actions = actions_row().flex_wrap().child(permission);
-    let unavailable = disabled || (typed(&ui.tools.permission_app).is_none() && ui.foreground_app.is_none());
+    let unavailable = disabled || (typed(&ui.tools.permission_app).is_none() && ui.frontmost_app().is_none());
     // Android has no reset; a revoke returns a runtime permission to "ask".
     let decisions: &[(DevicePermissionDecision, &str, &str)] = &[
         (DevicePermissionDecision::Grant, "tools-permission-grant", "Grant"),
@@ -496,7 +496,7 @@ fn permissions_section<H: DevicesHost>(host: &H, tools: &DeviceTools<'_>, disabl
             .disabled(unavailable)
             .on_press(move |h, tx| {
                 let ui = h.devices_ui();
-                let Some(app_id) = typed(&ui.tools.permission_app).or_else(|| ui.foreground_app.clone()) else {
+                let Some(app_id) = typed(&ui.tools.permission_app).or_else(|| ui.frontmost_app()) else {
                     return;
                 };
                 let permission = ui.tools.permission;
@@ -515,7 +515,7 @@ fn permissions_section<H: DevicesHost>(host: &H, tools: &DeviceTools<'_>, disabl
 fn push_section<H: DevicesHost>(host: &H, tools: &DeviceTools<'_>, disabled: bool) -> El {
     let (p, t) = (tools.p, tools.t);
     let ui = host.devices_ui();
-    let no_app = ui.foreground_app.is_none();
+    let no_app = ui.frontmost_app().is_none();
     let disabled = disabled || no_app;
     let field = tools_input!(
         host,

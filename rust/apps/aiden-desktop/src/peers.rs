@@ -252,6 +252,8 @@ pub enum PeerBackgroundEvent {
     Pairing(aiden_feature_settings::remote_access::peer_hosts::PeerPairingEvent),
     /// A settled `workspaces:peerClone` for the dialog's transfer `clone_id`.
     CloneFinished { clone_id: String, host_id: String, outcome: PeerCloneTransferOutcome },
+    /// A settled `createBotChat` for a paired computer's Bot: the new chat's id.
+    BotChatOpened { request_id: u64, result: Result<String, String> },
     /// NOTE O-peers7: a settled `adapter.models()` read for the new chat on `host_id`.
     NewChatModels { host_id: String, models: Option<aiden_peer::hosts::host_resources::HostModelCatalog> },
     /// NOTE O-peers8: the folder browser's `adapter.roots()` read (`hostQueryKeys.browser(host)`).
@@ -426,6 +428,7 @@ impl DesktopPeersHost {
             }),
         }));
 
+        let rt_handle: Arc<Mutex<Option<tokio::runtime::Handle>>> = Arc::new(Mutex::new(None));
         let clock_mgr = Arc::clone(&clock);
         let wake_mgr = Arc::clone(&ui_wake);
         let state_listeners: StateListenerList = Arc::new(Mutex::new(Vec::new()));
@@ -469,7 +472,7 @@ impl DesktopPeersHost {
             }),
             now: Some(Arc::new(move || clock_mgr.now_ms())),
             random: None,
-            timers: None,
+            timers: Some(Arc::new(aiden_peer::TokioRunTimers::on_runtime(Arc::clone(&rt_handle)))),
         }));
         let live_intents: Arc<std::sync::OnceLock<Arc<PeerIntentStore>>> = Arc::new(std::sync::OnceLock::new());
         let transport = Arc::new(DesktopPeerTransport {
@@ -604,7 +607,6 @@ impl DesktopPeersHost {
             Arc::new(DesktopPairingOwner { events: Arc::clone(&background), wake: Arc::clone(&ui_wake) });
 
         let faults = Arc::new(Mutex::new(PeerTestFaults::default()));
-        let rt_handle: Arc<Mutex<Option<tokio::runtime::Handle>>> = Arc::new(Mutex::new(None));
         let sidebar_store = crate::peer_sidebar::PeerSidebarStore::new(
             crate::peer_sidebar::DesktopPeerHostsApi {
                 registry: Arc::clone(&registry),
@@ -665,8 +667,17 @@ impl DesktopPeersHost {
 
     /// Attaches the desktop tokio runtime handle once [`App::start`] creates it.
     pub fn attach_runtime(&mut self, handle: tokio::runtime::Handle) {
-        *lock(&self.rt_handle) = Some(handle);
+        *lock(&self.rt_handle) = Some(handle.clone());
+        // The manager was made before this runtime, so it has not read the paired computers yet.
+        let entered = handle.enter();
+        self.manager.start();
+        drop(entered);
         self.refresh_sync();
+    }
+
+    /// The desktop runtime's slot, for timers set from the window's thread.
+    pub(crate) fn runtime_slot(&self) -> Arc<Mutex<Option<tokio::runtime::Handle>>> {
+        Arc::clone(&self.rt_handle)
     }
 
     #[allow(clippy::expect_used, reason = "the fallback runtime only runs before App::start attaches one")]
@@ -1245,6 +1256,39 @@ impl DesktopPeersHost {
             reconnecting: false,
         });
         self.ensure_new_chat_models();
+    }
+
+    /// Starts a chat with a paired computer's Bot; [`PeerBackgroundEvent::BotChatOpened`] tells how
+    /// it went.
+    pub fn open_remote_bot_chat(&mut self, host_id: &str, bot_id: &str, request_id: u64) {
+        let events = Arc::clone(&self.background);
+        let Some(view) = self.cached_hosts.iter().find(|host| host.id == host_id) else {
+            let result = Err("This computer is no longer paired.".to_owned());
+            lock(&events).push(PeerBackgroundEvent::BotChatOpened { request_id, result });
+            (self.ui_wake)();
+            return;
+        };
+        let handle = self.runtime_handle();
+        let _enter = handle.as_ref().map(tokio::runtime::Handle::enter);
+        let adapter = RemoteHostAdapter::new(
+            view,
+            Arc::clone(&self.transport) as Arc<dyn PeerHostTransport>,
+            Some(Arc::clone(&self.adapter_registry)),
+        );
+        let control = RemoteNewChatControl::new(
+            adapter.clone(),
+            Arc::clone(&self.intent_ledger),
+            Arc::clone(&self.new_chat_memory),
+        );
+        drop(control.attach());
+        let wake = Arc::clone(&self.ui_wake);
+        let bot_id = bot_id.to_owned();
+        self.spawn(async move {
+            adapter.ready().await;
+            let result = control.open_bot_chat(&bot_id).await.map_err(|error| error.message);
+            lock(&events).push(PeerBackgroundEvent::BotChatOpened { request_id, result });
+            wake();
+        });
     }
 
     /// NOTE O-peers7: `useQuery(hostQueryKeys.models(hostId))`, enabled while the host grants
@@ -2084,6 +2128,9 @@ pub fn poll_background(s: &mut App) -> bool {
         match event {
             PeerBackgroundEvent::Pairing(event) => {
                 aiden_feature_settings::remote_access::peer_hosts::apply_peer_pairing_event(s, event);
+            }
+            PeerBackgroundEvent::BotChatOpened { request_id, result } => {
+                crate::bots::sidebar::land_remote_chat(s, request_id, result);
             }
             PeerBackgroundEvent::NewChatModels { host_id, models } => {
                 s.peers.new_chat_models_loaded(&host_id, models);

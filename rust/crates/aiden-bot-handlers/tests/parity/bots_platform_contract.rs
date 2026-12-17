@@ -35,9 +35,11 @@ fn an_empty_mount_reports_every_channel_the_platform_offers_as_unregistered() {
     }
 }
 
-/// ts: ordinary chat paths cannot activate Bot services on unsupported hosts
+/// rust-only: a host without Bots refuses their channels. The TS case `ordinary chat paths cannot
+/// activate Bot services on unsupported hosts` is about copying, deleting and sending in an ordinary
+/// chat, which live in the desktop app; it stays excluded in the ledger until that code checks it.
 #[tokio::test]
-async fn ordinary_chat_paths_cannot_activate_bot_services_on_unsupported_hosts() {
+async fn a_host_without_bots_refuses_their_channels_and_their_storage() {
     let capabilities = BotPlatformCapabilities::for_host("win32", "x64");
     let handlers = BotHandlers::builder(capabilities).build();
     assert!(handlers.lazy_groups().is_empty());

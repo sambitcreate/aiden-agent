@@ -12,6 +12,8 @@ pub mod annotation_raster;
 pub mod annotations;
 pub mod asset_discovery;
 pub mod background_throttling;
+pub mod bot_boundary;
+pub mod bot_profile;
 pub mod bot_workspaces;
 pub mod chat_presentation;
 pub mod core_helpers;

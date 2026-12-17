@@ -13,6 +13,7 @@ use aiden_e2e::{AppHarness, E2E_ASSISTANT_RESPONSE, Options};
 use aiden_fake_provider::CapturedRequest;
 use aiden_json::Value;
 use aiden_rune_test::Node;
+use aiden_shell_core::route::Route;
 
 /// The stop button.
 const STOP: &str = "Stop generating";
@@ -771,4 +772,40 @@ fn rejected_and_unknown_steer_receipts_keep_the_draft_without_replaying_it() {
             == 1
     });
     assert_eq!(composer(&app), "Keep this guidance");
+}
+
+/// Guidance refused after the person opened another chat comes back in the chat it was for, and
+/// the other chat can send meanwhile.
+#[test]
+fn a_steer_refused_after_leaving_the_chat_returns_to_that_chats_composer() {
+    let mut app = launched();
+    hold(&app);
+    send_and_hold(&mut app, "First response before leaving");
+    let steered = app.state().composer_chat_id();
+    app.h.update(|s, _| {
+        s.queue.admission_fault_fallback = Some(AdmissionFault::Refuse(RunInputRejectionReason::RunNotActive));
+    });
+    app.fill(COMPOSER_INPUT_KEY, "Guidance from the first chat");
+    app.click_button("Choose message action");
+    app.click_role("menuitemradio", "Steer Add guidance without stopping");
+    app.h.update(|s, _| {
+        assert!(s.composer.sending, "the guidance waits for the run to start");
+        s.navigate(Route::Home);
+        s.sync();
+    });
+    assert_ne!(app.state().composer_chat_id(), steered);
+    assert!(!app.state().composer.sending, "the new chat isn't held by the other chat's guidance");
+    assert_eq!(composer(&app), "");
+
+    app.h.update(|s, _| {
+        s.queue.admission_fault_fallback = Some(AdmissionFault::Refuse(RunInputRejectionReason::Capacity));
+    });
+    app.wait_until("the refusal", |a| a.has_text_containing("maximum pending guidance"));
+    assert_eq!(composer(&app), "", "the refused text never lands in another chat");
+    app.h.update(|s, _| {
+        s.navigate(Route::Chat { chat_id: steered.clone() });
+        s.sync();
+    });
+    assert_eq!(composer(&app), "Guidance from the first chat");
+    release(&app);
 }

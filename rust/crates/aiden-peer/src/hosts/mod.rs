@@ -13,6 +13,7 @@ pub mod remote_approval;
 pub mod remote_attachments;
 pub mod remote_chat_mapper;
 pub mod remote_chat_session;
+pub mod remote_composer;
 pub mod remote_host_adapter;
 pub mod remote_images;
 pub mod remote_new_chat;

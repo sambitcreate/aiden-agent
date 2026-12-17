@@ -77,6 +77,8 @@ aiden-limits.workspace = true
 mdns-sd.workspace = true
 
 [dev-dependencies]
+# The model message type a fake Bot model provider returns.
+aiden-pi-ai.workspace = true
 # `aiden_remote_bot_allowed`: the real Bot allow list, as the TypeScript suite runs it.
 aiden-bot-runtime.workspace = true
 aiden-extensions.workspace = true

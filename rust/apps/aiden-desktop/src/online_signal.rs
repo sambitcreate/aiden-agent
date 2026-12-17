@@ -57,9 +57,11 @@ impl OnlineWatcher {
     }
 }
 
-/// `window` `online` in the app: the follow chip's listener (`follow_through_went_online`).
+/// `window` `online` in the app: the follow chip's listener (`follow_through_went_online`), and
+/// paired computers are tried again at once (`getPeerHostManager` wakes on network changes).
 pub fn apply_went_online(app: &mut crate::app::App, tx: &mut rune::Tx) {
     aiden_feature_composer::follow_through_went_online(app, tx);
+    app.peers.manager.wake();
 }
 
 /// Starts watching the OS's online state for the window (the real binary only; tests report

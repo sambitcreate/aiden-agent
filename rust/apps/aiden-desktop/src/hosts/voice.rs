@@ -690,7 +690,10 @@ pub fn apply_composer_stream_text(app: &mut App, session_id: &str, committed: &s
     let Some(preview) = app.composer_dictation.apply_stream_text(session_id, committed, tentative) else {
         return false;
     };
-    app.composer.edit = rune::TextEdit::new(preview);
+    // A Bot's composer takes the words once they are final.
+    if app.bots_ui.voice_bot.is_none() {
+        app.composer.edit = rune::TextEdit::new(preview);
+    }
     true
 }
 
@@ -701,11 +704,23 @@ pub fn apply_composer_dictation_result(app: &mut App, raw_transcript: &str) {
     let entries =
         aiden_voice::dictionary::parse_dictation_dictionary(raw.get("dictationDictionary").unwrap_or(&Value::Null));
     let corrected = apply_dictation_dictionary(raw_transcript, &entries);
+    if crate::bots::chat_sync::take_transcript(app, &corrected) {
+        app.composer_dictation = ComposerDictationState::default();
+        return;
+    }
     let (final_text, caret_chars) = app.composer_dictation.finish_transcription(&corrected);
     let caret_byte = final_text.char_indices().nth(caret_chars).map_or(final_text.len(), |(b, _)| b);
     app.composer.edit = rune::TextEdit::new(final_text);
     app.composer.edit.set_caret(caret_byte);
     app.composer_dictation = ComposerDictationState::default();
+}
+
+/// Puts the message box back as it was before dictation that came to nothing.
+pub fn restore_composer_draft(app: &mut App) {
+    let restored = app.composer_dictation.cancel();
+    if app.bots_ui.voice_bot.is_none() {
+        app.composer.edit = rune::TextEdit::new(restored);
+    }
 }
 
 /// Begin composer voice dictation anchored at the composer's caret or selection.

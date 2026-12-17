@@ -68,8 +68,11 @@ pub struct BotChatPlacesView {
 pub struct StartedChatView {
     pub chat_id: String,
     pub title: String,
-    /// `"running" | "queued" | "done"`
+    /// `idle | running | waiting_for_input | waiting_for_approval | done | failed`
     pub state: String,
+    /// Why a failed chat ended, such as `interrupted`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outcome: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -80,19 +83,21 @@ pub struct StartedChatView {
 
 /// Whether a started child chat is still working (`startedChatWorking`).
 pub fn started_chat_working(chat: &StartedChatView) -> bool {
-    chat.state == "running" || chat.state == "queued"
+    matches!(chat.state.as_str(), "running" | "waiting_for_input" | "waiting_for_approval")
 }
 
 /// Status description for a started child chat (`startedChatStatus`).
 pub fn started_chat_status(chat: &StartedChatView) -> String {
     let base = match chat.state.as_str() {
+        _ if chat.took_over => "Yours now",
         "running" => "Working",
-        "queued" => "Waiting",
-        _ => match chat.outcome.as_deref() {
-            Some("stopped") => "Stopped",
-            Some("failed") => "Failed",
-            _ => "Done",
-        },
+        "waiting_for_approval" => "Needs your approval",
+        "waiting_for_input" => "Needs your answer",
+        "done" if chat.outcome.as_deref() == Some("stopped") => "Stopped",
+        "done" => "Done",
+        "failed" if chat.reason.as_deref() == Some("interrupted") => "Interrupted",
+        "failed" => "Stopped with an error",
+        _ => "Idle",
     };
     match &chat.branch {
         Some(branch) if !branch.is_empty() => format!("{base} · {branch}"),

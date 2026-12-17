@@ -4,8 +4,9 @@ use aiden_devices::shared::devices::{
     DeviceHostInfo, DeviceHostKind, DeviceHostStatus, DeviceKind, DevicePlatform, DevicePlatformAvailability,
     DeviceServiceState, DeviceSettings, DeviceSummary,
 };
-use aiden_feature_devices::{DevicesCommand, ViewerStreamStatus, device_status_label};
+use aiden_feature_devices::{DevicesCommand, Viewer3dInput, ViewerStreamStatus, device_status_label};
 use pretty_assertions::assert_eq;
+use rune::{GesturePhase, MagnifyEvent, WheelEvent};
 
 use crate::{CHAT, Page, TestHost, host_info, iphone, pixel, service_state, session, this_mac};
 
@@ -310,11 +311,53 @@ fn the_viewer_shell_labels_every_control_and_exposes_a_focusable_screen() {
 #[test]
 fn an_active_viewer_shows_the_flat_screen_until_a_frame_proves_the_stream_can_be_framed_in_3d() {
     let mut page = Page::panel(TestHost::viewing(iphone()));
-    assert!(page.at(SCREEN).is_some());
-    assert!(!page.has("3D view"));
+    let flat = "iPhone 17 Pro screen. Click or drag to touch; type to send keys while focused.";
+    assert_eq!(page.at(SCREEN).expect("the flat screen").name, flat);
+    // The preference is 3D, but nothing is framed before there is a picture to frame.
+    assert!(page.button("3D view").on());
+    assert!(!page.button("Flat view").on());
+    assert!(!page.has("Restore 3D view"));
     page.update(|host| host.ui.frame_3d_ready = true);
-    assert!(page.has("3D view"));
+    assert!(page.at(SCREEN).expect("the 3D view").name.starts_with("iPhone 17 Pro in 3D. Drag the screen to touch"));
+    assert!(page.has("Restore 3D view"));
+}
+
+/// A stream the 3D view cannot draw keeps the button focusable and says why.
+#[test]
+fn a_blocked_3d_view_stays_reachable_and_says_why() {
+    let mut host = TestHost::viewing(iphone());
+    host.ui.frame_blocker = Some(aiden_devices::device_3d::FrameBlocker::Mjpeg);
+    let page = Page::panel(host);
+    let button = page.button("3D view");
+    assert!(!button.on() && button.disabled());
+    assert_eq!(button.description, "3D view unavailable with the compatibility stream");
+    assert!(page.h.by_key("viewer-mode-3d").expect("the button").info.focusable);
     assert!(page.button("Flat view").on());
+}
+
+/// Pointer, swipe and pinch over the 3D view reach the host in surface and DOM units.
+#[test]
+fn the_3d_view_hands_its_gestures_to_the_host() {
+    let mut host = TestHost::viewing(iphone());
+    host.ui.frame_3d_ready = true;
+    let mut page = Page::panel(host);
+    let [x, y, w, h] = page.h.by_key(SCREEN).expect("the 3D view").info.rect;
+    let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+    page.h.rt.wheel_event(WheelEvent::new(6.0, -10.0).at(cx, cy).phase(GesturePhase::Moved));
+    page.h.rt.wheel_event(WheelEvent::new(0.0, 0.0).at(cx, cy).phase(GesturePhase::Ended));
+    page.h.rt.magnify_event(MagnifyEvent::new(0.5).at(cx, cy).phase(GesturePhase::Ended));
+    page.settle();
+    let sent = &page.host().viewer_3d;
+    assert!(
+        matches!(sent[0], Viewer3dInput::Wheel { delta: (dx, dy), momentum: false, .. } if dx == -6.0 && dy == 10.0),
+        "{sent:?}"
+    );
+    assert_eq!(sent[1], Viewer3dInput::ScrollEnd);
+    assert!(
+        matches!(sent[2], Viewer3dInput::Pinch { log_scale, .. } if (log_scale - 1.5_f64.ln()).abs() < 1e-6),
+        "{sent:?}"
+    );
+    assert_eq!(sent[3], Viewer3dInput::PinchEnd);
 }
 
 /// ts: viewer status labels

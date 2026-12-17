@@ -428,6 +428,10 @@ pub trait BotProfilePhotoHost {
     fn bot(&self) -> Option<BotDefinition>;
     /// `bots:getCanonicalPhoto` through the canonical photo cache.
     fn canonical_photo(&self, bot_id: &str) -> Option<BotRendererCanonicalPhoto>;
+    /// The same photo's pixels, once decoded.
+    fn photo_pixels(&self, _bot_id: &str) -> Option<rune::Pixels> {
+        None
+    }
     /// `bots:photo:set`; `Some` when answered at once, `None` when held.
     fn set_photo(&mut self, bot_id: &str, upload: BotAvatarUploadRequest) -> Option<Result<(), String>>;
     /// `bots:photo:remove`; `Some` when answered at once, `None` when held.
@@ -597,7 +601,7 @@ pub fn bot_profile_photo_panel<H: BotProfilePhotoHost + 'static>(host: &H, look:
         .size(BotAvatarSize::Hero)
         .photo_loading(PhotoLoading::Immediate);
     if let Some(url) = &photo_url {
-        avatar_props = avatar_props.photo(url.clone(), None);
+        avatar_props = avatar_props.photo(url.clone(), host.photo_pixels(&bot.id));
     }
     let avatar =
         el().key("bot-look-avatar").data(BotAvatarPhotoMarker(photo_url.clone())).child(bot_avatar(&avatar_props, p));

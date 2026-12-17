@@ -20,8 +20,8 @@ use crate::bootstrap::{
 use crate::discovery::PeerPairingTarget;
 use crate::lan_addresses::{PeerLanAddresses, is_ipv4, is_local_mdns_hostname, system_lookup};
 use crate::pairing::{
-    PairingExpectation, PeerPairing, assert_peer_pairing_expiry, decrypt_peer_pairing, peer_display_name, peer_record,
-    peer_strings, peer_text,
+    PEER_MAX_CAPABILITIES, PairingExpectation, PeerPairing, assert_peer_pairing_expiry, decrypt_peer_pairing,
+    peer_display_name, peer_record, peer_strings, peer_text,
 };
 use crate::pairing_client::{
     PeerPairingOutcomeError, PeerPairingRequestInput, peer_pairing_failure, request_peer_pairing,
@@ -450,7 +450,7 @@ pub fn parse_stored_peer_hosts(value: &Value) -> Result<Vec<StoredPeerHost>, Str
         let device_id_str =
             record.get("deviceId").and_then(Value::as_str).ok_or_else(|| "Invalid host identifier.".to_owned())?;
         let device_id = host_identifier(device_id_str)?;
-        let capabilities = peer_strings(record.get("capabilities"), 32)?;
+        let capabilities = peer_strings(record.get("capabilities"), PEER_MAX_CAPABILITIES)?;
         let features = peer_strings(record.get("features"), PEER_MAX_SERVER_FEATURES)?;
         let routes = match record.get("routes") {
             None | Some(Value::Null) => None,
@@ -1062,13 +1062,16 @@ impl PeerHostRegistry {
                 Some(false),
             )));
         }
-        let capabilities = peer_strings(server.get("capabilities"), 32).map_err(PeerRegistryError::Message)?;
+        let capabilities =
+            peer_strings(server.get("capabilities"), PEER_MAX_CAPABILITIES).map_err(PeerRegistryError::Message)?;
         let features = match server.get("features") {
             None | Some(Value::Null) => Vec::new(),
             Some(v) => peer_strings(Some(v), PEER_MAX_SERVER_FEATURES).map_err(PeerRegistryError::Message)?,
         };
         let advertised = match server.get("serverCapabilities") {
-            Some(v) if v.is_array() => Some(peer_strings(Some(v), 32).map_err(PeerRegistryError::Message)?),
+            Some(v) if v.is_array() => {
+                Some(peer_strings(Some(v), PEER_MAX_CAPABILITIES).map_err(PeerRegistryError::Message)?)
+            }
             _ => None,
         };
         self.refresh_grants(&host.id, capabilities.clone(), features.clone(), current.clone()).await?;
@@ -1160,7 +1163,7 @@ impl PeerHostRegistry {
         {
             Ok(raw) => {
                 if let Ok(upgraded) = peer_record(&raw)
-                    && let Ok(caps) = peer_strings(upgraded.get("capabilities"), 32)
+                    && let Ok(caps) = peer_strings(upgraded.get("capabilities"), PEER_MAX_CAPABILITIES)
                     && current()
                 {
                     let _ignored = self.refresh_grants(&host.id, caps, features.to_vec(), current).await;
@@ -1255,7 +1258,7 @@ impl PeerHostRegistry {
         {
             return Err(failed("The paired server identity changed."));
         }
-        let server_grants = peer_strings(server.get("capabilities"), 32).map_err(|e| failed(&e))?;
+        let server_grants = peer_strings(server.get("capabilities"), PEER_MAX_CAPABILITIES).map_err(|e| failed(&e))?;
         let name = peer_display_name(server.get("name")).map_err(|e| failed(&e))?;
         let features = match server.get("features") {
             None | Some(Value::Null) => Vec::new(),
@@ -1378,7 +1381,7 @@ impl PeerHostRegistry {
                 .ok_or_else(|| failed("Invalid host identifier."))?
                 .to_owned();
             let credential = peer_text(exchange.get("credential"), 43).map_err(|e| failed(&e))?;
-            let grants = peer_strings(exchange.get("capabilities"), 32).map_err(|e| failed(&e))?;
+            let grants = peer_strings(exchange.get("capabilities"), PEER_MAX_CAPABILITIES).map_err(|e| failed(&e))?;
             self.finish(trust, pairing.instance_id.clone(), device_id, credential, grants, &attempt, &options).await
         }
         .await;
@@ -1856,7 +1859,8 @@ impl PeerHostRegistry {
             None | Some(Value::Null) => Vec::new(),
             Some(v) => peer_strings(Some(v), PEER_MAX_SERVER_FEATURES).map_err(PeerRegistryError::Message)?,
         };
-        let caps = peer_strings(server.get("capabilities"), 32).map_err(PeerRegistryError::Message)?;
+        let caps =
+            peer_strings(server.get("capabilities"), PEER_MAX_CAPABILITIES).map_err(PeerRegistryError::Message)?;
         self.refresh_grants(id, caps, features.clone(), current_check.clone()).await?;
         if features.iter().any(|f| f == "peer-routes-v1")
             && let Some(raw_routes) = server.get("peerRoutes")

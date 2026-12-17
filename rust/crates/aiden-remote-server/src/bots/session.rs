@@ -25,7 +25,6 @@
     clippy::unnecessary_get_then_check,
     clippy::cmp_owned,
     clippy::disallowed_methods,
-    dead_code,
     reason = "port of the 3,450-line TS session service: JSON projections, wide callback seams and the home-relative plan display mirror the TS module"
 )]
 
@@ -87,8 +86,6 @@ use super::ux::{bot_approval_card_for_audience, bot_template_fields, project_bot
 use super::{BotImageContent, BotNotificationAudience, BotSessionAudience, RemoteBotSessionHost};
 use crate::sse::SseCursor;
 
-// __SESSION_PART2__
-
 // ---------------------------------------------------------------------------
 // Wire and JS helpers
 // ---------------------------------------------------------------------------
@@ -136,10 +133,6 @@ fn sj(value: &Value) -> SjValue {
 
 fn service_error(code: ErrorCode, message: impl Into<String>, status: u16) -> HostError {
     HostError::Service(ServiceError::new(code, message, status))
-}
-
-fn not_found_endpoint() -> HostError {
-    service_error(ErrorCode::NotFound, "This endpoint is unavailable.", 404)
 }
 
 fn invalid_request(message: impl Into<String>) -> HostError {
@@ -224,108 +217,13 @@ fn photo_caption(image_count: Option<u32>) -> String {
 
 /// `redactRemoteText`.
 pub fn redact_remote_text(text: &str, maximum: usize) -> String {
-    let redacted = redact_paths_and_keys(text);
-    wire_text(trim(&redacted), maximum).trim().to_owned()
+    aiden_bots::routine_notifications::redact_remote_text(text, maximum)
 }
 
 /// `redactRemoteError`.
 pub fn redact_remote_error(message: &str) -> String {
     let redacted = redact_remote_text(message, 500);
     if redacted.is_empty() { "This routine failed.".to_owned() } else { redacted }
-}
-
-fn redact_paths_and_keys(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let chars: Vec<char> = text.chars().collect();
-    let mut i = 0usize;
-    while i < chars.len() {
-        // Unix-like paths with a known root prefix: (file://)? (~ | /(Users|home|private|var|tmp|Volumes|Library|opt))
-        let rest: String = chars[i..].iter().collect();
-        let lower = rest.to_ascii_lowercase();
-        let mut path_len = 0usize;
-        if lower.starts_with("file://") {
-            let after = &lower[7..];
-            if starts_root(after) {
-                path_len = 7 + root_run_len(&lower[7..]);
-            }
-        } else if starts_root(&lower) && (i == 0 || !is_word_char(chars[i - 1])) {
-            path_len = root_run_len(&lower);
-        }
-        if path_len > 0 {
-            out.push_str("[path]");
-            i += path_len;
-            continue;
-        }
-        // Windows drive path: \b[A-Za-z]:\\[^\s'"`)\]]+
-        if chars[i].is_ascii_alphabetic()
-            && chars.get(i + 1) == Some(&':')
-            && chars.get(i + 2) == Some(&'\\')
-            && (i == 0 || !is_word_char(chars[i - 1]))
-        {
-            let mut end = i + 3;
-            while end < chars.len() && !is_path_stop(chars[end]) {
-                end += 1;
-            }
-            out.push_str("[path]");
-            i = end;
-            continue;
-        }
-        // Key-shaped tokens: (sk|pk|rk|xox[abpr]|gh[pousr]|AIza)[-_A-Za-z0-9]{12,}
-        if i == 0 || !is_word_char(chars[i - 1]) {
-            let candidates =
-                ["sk", "pk", "rk", "xoxa", "xoxb", "xoxp", "xoxr", "ghp", "gho", "ghu", "ghs", "ghr", "AIza"];
-            let mut matched = None;
-            for prefix in candidates {
-                if rest.starts_with(prefix) {
-                    let mut end = i + prefix.len();
-                    while end < chars.len()
-                        && (chars[end].is_ascii_alphanumeric() || chars[end] == '-' || chars[end] == '_')
-                    {
-                        end += 1;
-                    }
-                    if end - (i + prefix.len()) >= 12 {
-                        matched = Some(end);
-                        break;
-                    }
-                }
-            }
-            if let Some(end) = matched {
-                out.push_str("[redacted]");
-                i = end;
-                continue;
-            }
-        }
-        out.push(chars[i]);
-        i += 1;
-    }
-    out
-}
-
-fn is_word_char(c: char) -> bool {
-    c.is_alphanumeric() || c == '_'
-}
-
-fn is_path_stop(c: char) -> bool {
-    c.is_whitespace() || matches!(c, '\'' | '"' | '`' | ')' | ']')
-}
-
-fn starts_root(text: &str) -> bool {
-    if text.starts_with('~') && (text.len() == 1 || text.starts_with("~/")) {
-        return true;
-    }
-    let roots = ["users", "home", "private", "var", "tmp", "volumes", "library", "opt"];
-    text.strip_prefix('/')
-        .map(|tail| roots.iter().any(|root| tail == *root || tail.starts_with(&format!("{root}/"))))
-        .unwrap_or(false)
-}
-
-fn root_run_len(text: &str) -> usize {
-    let chars: Vec<char> = text.chars().collect();
-    let mut end = 0usize;
-    while end < chars.len() && !is_path_stop(chars[end]) {
-        end += 1;
-    }
-    end
 }
 
 /// `projectBotSessionActivity`.
@@ -371,7 +269,7 @@ fn json_content_bytes(text: &str) -> usize {
 fn member_bytes(key: &str, value: &Value) -> usize {
     let mut obj = Object::new();
     obj.insert(key, value.clone());
-    aiden_json::to_string(&Value::Object(obj)).len().saturating_sub(2)
+    aiden_json::to_string(&Value::Object(obj)).len().saturating_sub(1)
 }
 
 /// `oldestThatFit`.
@@ -422,30 +320,6 @@ pub struct Audience {
     pub settings_changes: bool,
     pub suggestions: bool,
     pub memory_text: bool,
-}
-
-impl Audience {
-    fn key(&self) -> String {
-        format!(
-            "{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}",
-            self.cards,
-            self.activity,
-            self.handoffs,
-            self.notes,
-            self.on_mac,
-            self.images,
-            self.issues,
-            self.peers,
-            self.access_requests,
-            self.plans,
-            self.allowed,
-            self.peers,
-            self.approval_cards,
-            self.approval_plain_words,
-            self.settings_changes,
-            self.suggestions
-        ) + if self.memory_text { ":1" } else { ":0" }
-    }
 }
 
 /// The opt-ins a route was called with.
@@ -1202,18 +1076,17 @@ pub trait RoutineNotificationsPort: Send + Sync {
     fn list(&self, since_ms: Option<i64>, options: NotificationOptions) -> BoxFut<'static, HostResult<Value>>;
 }
 
-/// `BotTurnIntent`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BotTurnIntent {
-    Stopping,
-    StopCancelled,
-    Resuming,
-}
+pub use aiden_bot_runtime::live_projection::BotTurnIntent;
 
-/// `BotTurnIntents`: Stop and Resume shared by every surface.
+/// `BotTurnIntents`: Stop and Resume shared by every surface. It is the app's own bus, so a
+/// phone's Stop reaches what the computer's Stop does.
 #[derive(Clone, Default)]
-pub struct BotTurnIntents {
-    listeners: Arc<Mutex<Vec<Arc<dyn Fn(&str, BotTurnIntent) + Send + Sync>>>>,
+pub struct BotTurnIntents(aiden_bot_runtime::live_projection::BotTurnIntents);
+
+impl From<aiden_bot_runtime::live_projection::BotTurnIntents> for BotTurnIntents {
+    fn from(shared: aiden_bot_runtime::live_projection::BotTurnIntents) -> Self {
+        Self(shared)
+    }
 }
 
 impl BotTurnIntents {
@@ -1225,25 +1098,15 @@ impl BotTurnIntents {
 
     /// Tell every listener, synchronously and in order.
     pub fn announce(&self, bot_id: &str, intent: BotTurnIntent) {
-        let listeners: Vec<_> = self.listeners.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        for listener in listeners {
-            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| listener(bot_id, intent)));
-        }
+        self.0.announce(bot_id, intent);
     }
 
     /// Listen for intents; the subscription unsubscribes.
     pub fn on_intent(&self, listener: Arc<dyn Fn(&str, BotTurnIntent) + Send + Sync>) -> Subscription {
-        let listeners = Arc::clone(&self.listeners);
-        {
-            let mut guard = listeners.lock().unwrap_or_else(|e| e.into_inner());
-            guard.push(Arc::clone(&listener));
-        }
-        Subscription::new(move || {
-            let mut guard = listeners.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(index) = guard.iter().position(|l| Arc::ptr_eq(l, &listener)) {
-                guard.remove(index);
-            }
-        })
+        Subscription::new(self.0.on_intent(Arc::new(move |bot_id, intent| {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| listener(bot_id, intent)))
+                .map_err(|_| "A Bot intent listener failed.".to_owned())
+        })))
     }
 }
 
@@ -1265,8 +1128,12 @@ where
 
 /// `BotRunStarts`: when each Bot's current run started, shared with the desktop projection.
 #[derive(Clone, Default)]
-pub struct BotRunStarts {
-    runs: Arc<Mutex<HashMap<String, (Option<String>, i64)>>>,
+pub struct BotRunStarts(aiden_bot_runtime::live_projection::BotRunStarts);
+
+impl From<aiden_bot_runtime::live_projection::BotRunStarts> for BotRunStarts {
+    fn from(shared: aiden_bot_runtime::live_projection::BotRunStarts) -> Self {
+        Self(shared)
+    }
 }
 
 impl BotRunStarts {
@@ -1277,25 +1144,13 @@ impl BotRunStarts {
     }
 
     /// `startedAt(botId, runKey, now)`.
-    pub fn started_at(&self, bot_id: &str, run_key: Option<&str>, now: impl FnOnce() -> i64) -> i64 {
-        let mut runs = self.runs.lock().unwrap_or_else(|e| e.into_inner());
-        let key = run_key.map(str::to_owned);
-        if let Some((known_key, at)) = runs.get_mut(bot_id) {
-            if *known_key == key || known_key.is_none() || key.is_none() {
-                if known_key.is_none() {
-                    *known_key = key;
-                }
-                return *at;
-            }
-        }
-        let at = now();
-        runs.insert(bot_id.to_owned(), (key, at));
-        at
+    pub fn started_at(&self, bot_id: &str, run_key: Option<&str>, now: impl Fn() -> i64) -> i64 {
+        self.0.started_at(bot_id, run_key, &now)
     }
 
     /// `ended(botId)`.
     pub fn ended(&self, bot_id: &str) {
-        self.runs.lock().unwrap_or_else(|e| e.into_inner()).remove(bot_id);
+        self.0.ended(bot_id);
     }
 }
 
@@ -1743,6 +1598,14 @@ fn sv_num(value: &SjValue, key: &str) -> Option<f64> {
 
 fn sv_bool(value: &SjValue, key: &str) -> Option<bool> {
     value.get(key).and_then(SjValue::as_bool)
+}
+
+fn entry_id(entry: &SjValue) -> String {
+    match entry.get("id") {
+        Some(SjValue::Number(id)) => id.to_string(),
+        Some(SjValue::String(id)) => id.clone(),
+        _ => String::new(),
+    }
 }
 
 fn entry_kind(entry: &SjValue) -> &str {
@@ -2222,7 +2085,6 @@ const OUTLIVES_SILENT_TURN: [&str; 10] = [
 struct TurnState {
     silent: bool,
     retry_text: Option<String>,
-    entries: Vec<(usize, SjValue)>,
 }
 
 /// `projectBotTranscript(entries)`: raw durable entries to transcript entries (no cache).
@@ -2233,7 +2095,7 @@ pub fn project_bot_transcript(entries: &[SjValue]) -> Vec<SjValue> {
     let mut settings_statuses: HashMap<String, String> = HashMap::new();
     let mut lesson_statuses: HashMap<String, String> = HashMap::new();
     let mut issue_statuses: HashMap<String, String> = HashMap::new();
-    let mut rule_handoffs: HashMap<String, (SjValue, SjValue)> = HashMap::new();
+    let mut rule_handoffs: HashMap<String, (String, SjValue)> = HashMap::new();
     let mut result_call_keys: HashSet<String> = HashSet::new();
     let mut issued: HashMap<String, u64> = HashMap::new();
     for record in entries {
@@ -2267,7 +2129,7 @@ pub fn project_bot_transcript(entries: &[SjValue]) -> Vec<SjValue> {
                 && let Some(tool_call_id) = result.get("toolCallId").and_then(SjValue::as_str)
             {
                 let count = issued.get(tool_call_id).copied().unwrap_or(0);
-                rule_handoffs.insert(format!("{count}:{tool_call_id}"), (record.clone(), result));
+                rule_handoffs.insert(format!("{count}:{tool_call_id}"), (entry_id(record), result));
             }
         } else if kind == "pi.tool-result" {
             if let Some(message) = first_message(record)
@@ -2301,7 +2163,7 @@ pub fn project_bot_transcript(entries: &[SjValue]) -> Vec<SjValue> {
     let mut pending_hidden = false;
     let mut seen_bot_statuses: HashSet<String> = HashSet::new();
     let mut handoff_row_ids: HashSet<String> = HashSet::new();
-    let mut issued_in_pass2: HashMap<String, u64> = issued.clone();
+    let mut issued_in_pass2: HashMap<String, u64> = HashMap::new();
     let mut memory_call_text: HashMap<String, String> = HashMap::new();
 
     let handoff_row_id = |tool_call_id: &str, record_id: &str, row_ids: &mut HashSet<String>| -> String {
@@ -2312,14 +2174,7 @@ pub fn project_bot_transcript(entries: &[SjValue]) -> Vec<SjValue> {
     };
 
     for record in entries {
-        let id = record
-            .get("id")
-            .and_then(|v| match v {
-                SjValue::Number(n) => Some(n.as_i64().map(|i| i.to_string()).unwrap_or_else(|| n.to_string())),
-                SjValue::String(s) => Some(s.clone()),
-                _ => None,
-            })
-            .unwrap_or_default();
+        let id = entry_id(record);
         let kind = entry_kind(record);
         let data = entry_data(record);
         let message = first_message(record);
@@ -2519,7 +2374,9 @@ pub fn project_bot_transcript(entries: &[SjValue]) -> Vec<SjValue> {
             {
                 let count = issued_in_pass2.get(tool_call_id).copied().unwrap_or(0);
                 let key = format!("{count}:{tool_call_id}");
-                if !result_call_keys.contains(&key) && rule_handoffs.get(&key).is_some() {
+                // The newest record for the call is the one shown.
+                if !result_call_keys.contains(&key) && rule_handoffs.get(&key).is_some_and(|(newest, _)| *newest == id)
+                {
                     let row_id = handoff_row_id(tool_call_id, &id, &mut handoff_row_ids);
                     let mut entry = serde_json::Map::new();
                     entry.insert("id".into(), row_id.into());
@@ -2537,7 +2394,7 @@ pub fn project_bot_transcript(entries: &[SjValue]) -> Vec<SjValue> {
         if kind == "aiden.peer-message" || kind == "aiden.peer-input" {
             if kind == "aiden.peer-input" {
                 current_turn = Some(turns.len());
-                turns.push(TurnState { silent: false, retry_text: None, entries: Vec::new() });
+                turns.push(TurnState { silent: false, retry_text: None });
                 pending_hidden = false;
                 pending_routine = None;
             }
@@ -2572,7 +2429,6 @@ pub fn project_bot_transcript(entries: &[SjValue]) -> Vec<SjValue> {
                 } else {
                     Some(text.clone())
                 },
-                entries: Vec::new(),
             });
             current_turn = Some(turn_index);
             if kind == "aiden.bot-message-input" {
@@ -2623,10 +2479,7 @@ pub fn project_bot_transcript(entries: &[SjValue]) -> Vec<SjValue> {
                 if let Some(call_id) = sv_str(call, "id") {
                     *issued_in_pass2.entry(call_id.to_owned()).or_insert(0) += 1;
                     if sv_str(call, "name") == Some("bot_memory") {
-                        let written = memory_text_of(call.get("arguments"));
-                        if !written.is_empty() {
-                            memory_call_text.insert(call_id.to_owned(), written);
-                        }
+                        memory_call_text.insert(call_id.to_owned(), memory_text_of(call.get("arguments")));
                     }
                 }
             }
@@ -2759,11 +2612,9 @@ pub fn project_bot_transcript(entries: &[SjValue]) -> Vec<SjValue> {
             }
             mapped.push((SjValue::Object(entry), current_turn));
             // Rule-driven hand-off result follows the blocked call's result.
-            if let Some((_, result)) = {
-                let count = issued_in_pass2.get(tool_call_id).copied().unwrap_or(0);
-                rule_handoffs.get(&format!("{count}:{tool_call_id}")).cloned()
-            } {
-                let row_id = handoff_row_id(tool_call_id, &id, &mut handoff_row_ids);
+            let issued_count = issued_in_pass2.get(tool_call_id).copied().unwrap_or(0);
+            if let Some((handoff_id, result)) = rule_handoffs.remove(&format!("{issued_count}:{tool_call_id}")) {
+                let row_id = handoff_row_id(tool_call_id, &handoff_id, &mut handoff_row_ids);
                 let mut row = serde_json::Map::new();
                 row.insert("id".into(), row_id.into());
                 row.insert("type".into(), "handoff_result".into());
@@ -3756,6 +3607,9 @@ pub struct BotLiveProjector {
     deps: ProjectorDeps,
     inner: Mutex<ProjectorInner>,
     lane: tokio::sync::Mutex<()>,
+    /// Held while one change is applied and framed, so every subscriber gets frames in `seq` order
+    /// and a new one starts exactly after its snapshot. Never held across an await.
+    emit: Mutex<()>,
     watch_stop: Mutex<Option<Arc<dyn RuntimeConversationWatch>>>,
 }
 
@@ -3814,12 +3668,17 @@ impl BotLiveProjector {
                 classifier,
             }),
             lane: tokio::sync::Mutex::new(()),
+            emit: Mutex::new(()),
             watch_stop: Mutex::new(None),
         })
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, ProjectorInner> {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn emit(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.emit.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// `epoch`.
@@ -4303,9 +4162,20 @@ impl BotLiveProjector {
         };
         let question = (self.deps.read_question)();
         let approval = (self.deps.read_approval)();
-        let handoff = (self.deps.read_handoff)().await.ok().flatten();
-        let access_request = (self.deps.read_access)().await.ok().flatten();
-        let (plan, plan_pending) = (self.deps.read_plan)().await.unwrap_or((None, false));
+        // A card that cannot be read keeps what phones show: a lookup failure is not an answered card.
+        let cards = async {
+            let handoff = (self.deps.read_handoff)().await?;
+            let access_request = (self.deps.read_access)().await?;
+            Ok::<_, HostError>((handoff, access_request, (self.deps.read_plan)().await?))
+        };
+        let (handoff, access_request, (plan, plan_pending)) = match cards.await {
+            Ok(cards) => cards,
+            Err(error) => {
+                // Nothing was published, so the next pass must not take these entries as already shown.
+                self.lock().cached_entries = None;
+                return Err(error);
+            }
+        };
         let (issues, legacy_issues) = match &self.deps.read_issues {
             Some(read) => match read().await {
                 Ok(value) => value,
@@ -4317,6 +4187,7 @@ impl BotLiveProjector {
             None => (Vec::new(), Vec::new()),
         };
         let queued = if self.deps.activity.is_some() { self.queued_for(&view.docs).await } else { Vec::new() };
+        let _emit = self.emit();
         if self.lock().closed {
             return Ok(());
         }
@@ -4331,7 +4202,6 @@ impl BotLiveProjector {
                 || plan_pending;
             activity = self.derive_activity(&view, &state, waiting);
         }
-        let mut rewritten = false;
         if !unchanged {
             let previous = self.lock().entries.clone();
             self.prune_submissions(&projected_entries);
@@ -4384,7 +4254,6 @@ impl BotLiveProjector {
                 self.broadcast(&mut |audience| projector.snapshot_frame(&audience));
                 return Ok(());
             }
-            rewritten = false;
             for entry in &next {
                 let Some(id) = entry.get("id").and_then(Value::as_str) else { continue };
                 if previous_by_id.get(id) == next_digests.get(id) {
@@ -4393,7 +4262,6 @@ impl BotLiveProjector {
                 self.frame("entry", json!({ "entry": entry.clone() }), None);
             }
         }
-        let _ = rewritten;
         {
             let mut inner = self.lock();
             if partial != inner.partial {
@@ -4550,7 +4418,6 @@ impl BotLiveProjector {
             )
         });
         let projector = self;
-        let mut rendered: HashMap<String, String> = HashMap::new();
         let subscribers: Vec<Arc<Subscriber>> = {
             let inner = self.lock();
             inner.subscribers.clone()
@@ -4684,7 +4551,6 @@ impl BotLiveProjector {
             }
             subscriber.wake();
         }
-        let _ = &mut rendered;
     }
 
     fn broadcast(&self, render: &mut dyn FnMut(Audience) -> String) {
@@ -4846,6 +4712,19 @@ impl BotLiveProjector {
         sse_frame(Some(&id), "snapshot", &data)
     }
 
+    /// Register a subscriber whose first frame is the current snapshot. `None` once closed.
+    fn open_subscriber(self: &Arc<Self>, audience: Audience) -> Option<(Arc<Subscriber>, Subscription)> {
+        let _emit = self.emit();
+        if self.is_closed() {
+            return None;
+        }
+        let subscriber = Subscriber::new(audience);
+        let snapshot = self.snapshot_frame(&audience);
+        subscriber.frames.lock().unwrap_or_else(|e| e.into_inner()).push_back(snapshot);
+        let subscription = self.subscribe(Arc::clone(&subscriber));
+        Some((subscriber, subscription))
+    }
+
     fn subscribe(self: &Arc<Self>, subscriber: Arc<Subscriber>) -> Subscription {
         {
             let mut inner = self.lock();
@@ -4901,30 +4780,27 @@ impl BotLiveProjector {
 
     /// `close`.
     pub async fn close(self: &Arc<Self>) {
-        let already = {
-            let mut inner = self.lock();
-            if inner.closed {
-                return;
+        {
+            let _emit = self.emit();
+            {
+                let mut inner = self.lock();
+                if inner.closed {
+                    return;
+                }
+                inner.closed = true;
+                if let Some(classifier) = &inner.classifier {
+                    classifier.lock().unwrap_or_else(|e| e.into_inner()).closed = true;
+                }
+                inner.idle_generation += 1;
             }
-            inner.closed = true;
-            if let Some(classifier) = &inner.classifier {
-                classifier.lock().unwrap_or_else(|e| e.into_inner()).closed = true;
-            }
-            inner.idle_generation += 1;
-            false
-        };
-        let _ = already;
-        self.frame("closed", json!({}), None);
+            self.frame("closed", json!({}), None);
+        }
         (self.deps.on_closed)();
         let watch = self.watch_stop.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(watch) = watch {
             let _ = watch.stop().await;
         }
     }
-}
-
-fn value_noop(value: Value) -> Value {
-    value
 }
 
 fn key_of_value(value: &Value) -> Option<String> {
@@ -5044,6 +4920,10 @@ struct BotSessionCursor {
 impl SseCursor for BotSessionCursor {
     fn pull(&mut self) -> aiden_remote_host::streams::service::Pull {
         use aiden_remote_host::streams::service::Pull;
+        // A revoked device gets nothing more, not even what was already waiting for it.
+        if self.control.closed.load(Ordering::SeqCst) {
+            return Pull::End;
+        }
         if self.subscriber.overflowed.load(Ordering::SeqCst) {
             return Pull::Abort;
         }
@@ -5052,7 +4932,7 @@ impl SseCursor for BotSessionCursor {
             queue.drain(..).collect()
         };
         if frames.is_empty() {
-            if self.control.closed.load(Ordering::SeqCst) || self.ended {
+            if self.ended {
                 return Pull::End;
             }
             return Pull::Wait;
@@ -5089,10 +4969,17 @@ impl SseCursor for BotSessionCursor {
     }
 }
 
+impl Drop for BotSessionCursor {
+    fn drop(&mut self) {
+        self.control.close();
+    }
+}
+
 struct SessionInner {
     options: AidenRemoteBotSessionOptions,
     projectors: Mutex<HashMap<String, Arc<BotLiveProjector>>>,
-    projector_create: tokio::sync::Mutex<()>,
+    /// One creation at a time per Bot; a slow Bot never holds up another.
+    projector_create: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     subscriptions: Mutex<HashMap<String, Vec<Arc<CursorControl>>>>,
     answered_approvals: Mutex<VecDeque<String>>,
     run_starts: BotRunStarts,
@@ -5112,7 +4999,7 @@ impl AidenRemoteBotSessionService {
         let inner = Arc::new(SessionInner {
             options,
             projectors: Mutex::new(HashMap::new()),
-            projector_create: tokio::sync::Mutex::new(()),
+            projector_create: Mutex::new(HashMap::new()),
             subscriptions: Mutex::new(HashMap::new()),
             answered_approvals: Mutex::new(VecDeque::new()),
             run_starts,
@@ -5412,17 +5299,25 @@ impl AidenRemoteBotSessionService {
         Ok(out)
     }
 
-    async fn projector(&self, bot_id: &str) -> HostResult<Arc<BotLiveProjector>> {
-        if let Some(existing) = self.inner.projectors.lock().unwrap_or_else(|e| e.into_inner()).get(bot_id).cloned() {
+    fn open_projector(&self, bot_id: &str) -> Option<Arc<BotLiveProjector>> {
+        let projectors = self.inner.projectors.lock().unwrap_or_else(|e| e.into_inner());
+        projectors.get(bot_id).filter(|projector| !projector.is_closed()).cloned()
+    }
+
+    async fn projector(&self, bot_id: &str, handoffs: bool) -> HostResult<Arc<BotLiveProjector>> {
+        if let Some(existing) = self.open_projector(bot_id) {
             return Ok(existing);
         }
-        let _create = self.inner.projector_create.lock().await;
-        if let Some(existing) = self.inner.projectors.lock().unwrap_or_else(|e| e.into_inner()).get(bot_id).cloned() {
+        let create = {
+            let mut creating = self.inner.projector_create.lock().unwrap_or_else(|e| e.into_inner());
+            Arc::clone(creating.entry(bot_id.to_owned()).or_default())
+        };
+        let _create = create.lock().await;
+        if let Some(existing) = self.open_projector(bot_id) {
             return Ok(existing);
         }
         let runtime = (self.options().runtime)().await?;
-        let conversation = runtime.conversation(bot_id.to_owned()).await.map_err(|e| map_session_error(e, false))?;
-        let inner = Arc::clone(&self.inner);
+        let conversation = runtime.conversation(bot_id.to_owned()).await.map_err(|e| map_session_error(e, handoffs))?;
         let bot_id_owned = bot_id.to_owned();
         let weak_for_state = Arc::downgrade(&self.inner);
         let read_state: Arc<dyn Fn() -> BoxFut<'static, HostResult<Value>> + Send + Sync> = {
@@ -5519,7 +5414,7 @@ impl AidenRemoteBotSessionService {
                     let Some(inner) = weak.upgrade() else { return Ok((None, false)) };
                     let service = AidenRemoteBotSessionService { inner };
                     let Some(plans) = &service.options().plans else { return Ok((None, false)) };
-                    let view = plans.current(bot_id, None).await.map_err(|e| action_host(e))?;
+                    let view = plans.current(bot_id, None).await?;
                     let pending = view.as_ref().is_some_and(|v| v.status == BotPlanStatus::Pending);
                     Ok((view.as_ref().and_then(project_aiden_remote_bot_plan), pending))
                 })
@@ -5585,10 +5480,7 @@ impl AidenRemoteBotSessionService {
                         let projector =
                             inner.projectors.lock().unwrap_or_else(|e| e.into_inner()).get(&bot_id).cloned();
                         if let Some(projector) = projector {
-                            let view = projector.lock().view.clone();
-                            if let Some(view) = view {
-                                let _ = projector.publish(view, false).await;
-                            }
+                            let _ = projector.refresh().await;
                         }
                     });
                 }
@@ -5626,16 +5518,20 @@ impl AidenRemoteBotSessionService {
         };
         let projector = BotLiveProjector::new(deps);
         if let Err(error) = projector.attach(conversation).await {
-            let _ = inner;
+            projector.close().await;
             return Err(error);
         }
-        self.inner.projectors.lock().unwrap_or_else(|e| e.into_inner()).insert(bot_id_owned, Arc::clone(&projector));
+        let mut projectors = self.inner.projectors.lock().unwrap_or_else(|e| e.into_inner());
+        // Its conversation may have ended while it attached; `on_closed` already ran then.
+        if !projector.is_closed() {
+            projectors.insert(bot_id_owned, Arc::clone(&projector));
+        }
         Ok(projector)
     }
 
-    async fn live_projector(&self, bot_id: &str) -> HostResult<Arc<BotLiveProjector>> {
-        let projector = self.projector(bot_id).await?;
-        if projector.is_closed() { self.projector(bot_id).await } else { Ok(projector) }
+    async fn live_projector(&self, bot_id: &str, handoffs: bool) -> HostResult<Arc<BotLiveProjector>> {
+        let projector = self.projector(bot_id, handoffs).await?;
+        if projector.is_closed() { self.projector(bot_id, handoffs).await } else { Ok(projector) }
     }
 
     /// `submissionTagsHeld`.
@@ -5701,21 +5597,8 @@ impl AidenRemoteBotSessionService {
 
     /// `sharedImage`.
     pub async fn shared_image(&self, bot_id: &str, entry_id: &str) -> HostResult<BotImageContent> {
-        let bot = self
-            .options()
-            .bots
-            .bot(bot_id.to_owned())
-            .await
-            .map_err(|e| map_session_error(BotSessionError::with_message("bot_missing", e.to_string()), false))?;
-        let projector = match self.live_projector(&bot.id).await {
-            Ok(projector) => projector,
-            Err(error) => {
-                if error.code().is_some() {
-                    return Err(error);
-                }
-                return Err(error);
-            }
-        };
+        let bot = self.options().bots.bot(bot_id.to_owned()).await?;
+        let projector = self.live_projector(&bot.id, false).await?;
         projector
             .shared_image(entry_id)
             .ok_or_else(|| service_error(ErrorCode::NotFound, "This image is no longer in the Bot's chat.", 404))
@@ -5723,16 +5606,9 @@ impl AidenRemoteBotSessionService {
 
     /// `session(botId, options)`.
     pub async fn session(&self, bot_id: &str, options: AudienceOptions) -> HostResult<Value> {
-        let bot = self
-            .options()
-            .bots
-            .bot(bot_id.to_owned())
-            .await
-            .map_err(|e| map_session_error(BotSessionError::with_message("bot_missing", e.to_string()), false))?;
+        let bot = self.options().bots.bot(bot_id.to_owned()).await?;
         let audience = self.audience(options);
-        let runtime = (self.options().runtime)()
-            .await
-            .map_err(|e| map_session_error(BotSessionError::with_message("unavailable", e.to_string()), false))?;
+        let runtime = (self.options().runtime)().await?;
         let raw = runtime.state(bot.id.clone()).await.map_err(|e| map_session_error(e, audience.handoffs))?;
         let state = project_bot_session_state(&raw, BotHandoffAudience { handoffs: audience.handoffs });
         if state.get("state").and_then(Value::as_str) == Some("unavailable") && raw.kind() != "paused" {
@@ -5768,14 +5644,14 @@ impl AidenRemoteBotSessionService {
             let built = Value::Object(out);
             return parse_bot_session(&built).map_err(|e| HostError::msg(e.message()));
         }
-        let service = AidenRemoteBotSessionService { inner: self.inner.clone() };
-        let projector = service.live_projector(&bot.id).await.map_err(|e| {
-            map_session_error(BotSessionError::with_message("unavailable", e.to_string()), audience.handoffs)
-        })?;
-        projector.refresh().await.map_err(|e| {
-            map_session_error(BotSessionError::with_message("unavailable", e.to_string()), audience.handoffs)
-        })?;
-        Ok(projector.snapshot(&audience))
+        let projector = self.live_projector(&bot.id, audience.handoffs).await?;
+        projector.refresh().await?;
+        let session = {
+            let _emit = projector.emit();
+            projector.snapshot(&audience)
+        };
+        // A reading that breaks the contract is refused, never sent.
+        parse_bot_session(&session).map_err(|e| HostError::msg(e.message()))
     }
 
     /// `olderEntries`.
@@ -5794,18 +5670,9 @@ impl AidenRemoteBotSessionService {
         if limit < 1 || limit > SESSION_MAX_ENTRIES as u32 {
             return Err(invalid_request("The session page limit is invalid."));
         }
-        let bot = self
-            .options()
-            .bots
-            .bot(bot_id.to_owned())
-            .await
-            .map_err(|e| map_session_error(BotSessionError::with_message("bot_missing", e.to_string()), false))?;
+        let bot = self.options().bots.bot(bot_id.to_owned()).await?;
         let audience = self.audience(options);
-        let service = AidenRemoteBotSessionService { inner: self.inner.clone() };
-        let projector = service
-            .live_projector(&bot.id)
-            .await
-            .map_err(|_| service_error(ErrorCode::OperationStale, "This Bot's chat changed. Read it again.", 409))?;
+        let projector = self.live_projector(&bot.id, audience.handoffs).await?;
         let (entries, has_older) = projector
             .older_entries(&audience, &before, limit)
             .ok_or_else(|| service_error(ErrorCode::OperationStale, "This Bot's chat changed. Read it again.", 409))?;
@@ -5817,10 +5684,6 @@ impl AidenRemoteBotSessionService {
         });
         parse_bot_session_entries_page(&page).map_err(|e| HostError::msg(e.message()))
     }
-}
-
-fn action_host(error: HostError) -> HostError {
-    error
 }
 
 fn runtime_handoff_to_server(prompt: &BotPendingHandoff) -> super::handoffs::BotPendingHandoff {
@@ -5839,13 +5702,6 @@ fn runtime_handoff_to_server(prompt: &BotPendingHandoff) -> super::handoffs::Bot
     }
 }
 
-fn runtime_handoff_takes_note(prompt: &BotPendingHandoff) -> bool {
-    let server = runtime_handoff_to_server(prompt);
-    super::handoffs::bot_handoff_takes_note(&server)
-}
-
-// `BotHandoffKind::as_str` etc. are provided by aiden-bot-runtime's contracts.
-
 impl AidenRemoteBotSessionService {
     // --- Memory (contract revision 27) ---------------------------------------------
 
@@ -5855,7 +5711,7 @@ impl AidenRemoteBotSessionService {
             return Err(service_error(ErrorCode::NotFound, "This endpoint is unavailable.", 404));
         };
         let bot = self.options().bots.bot(bot_id.to_owned()).await?;
-        let view = memory.view(bot.id.clone()).await.map_err(action_failed_host)?;
+        let view = memory.view(bot.id.clone()).await?;
         project_aiden_remote_bot_memory(&view)
     }
 
@@ -6058,7 +5914,7 @@ impl AidenRemoteBotSessionService {
             messaging: options.messaging,
             access_requests: options.access_requests && self.supports_access_requests(),
         };
-        let list = notifications.list(since_ms, effective).await.map_err(action_failed_host)?;
+        let list = notifications.list(since_ms, effective).await?;
         parse_bot_routine_notification_list(&list).map_err(|e| HostError::msg(e.message()))
     }
 
@@ -6079,7 +5935,7 @@ impl AidenRemoteBotSessionService {
         )?
         .to_owned();
         self.options().bots.bot(bot_id.to_owned()).await?;
-        match port.respond(bot_id.to_owned(), change_id.to_owned(), decision).await.map_err(action_failed_host)? {
+        match port.respond(bot_id.to_owned(), change_id.to_owned(), decision).await? {
             SettingsChangeRespond::Ok { status, message } => {
                 let mut out = Object::new();
                 out.insert("changeId", change_id.into());
@@ -6114,7 +5970,7 @@ impl AidenRemoteBotSessionService {
         .to_owned();
         self.options().bots.bot(bot_id.to_owned()).await?;
         if decision == "add" {
-            let projector = self.projector(bot_id).await?;
+            let projector = self.projector(bot_id, false).await?;
             let shown = {
                 let inner = projector.lock();
                 inner
@@ -6133,10 +5989,7 @@ impl AidenRemoteBotSessionService {
                 return Err(service_error(ErrorCode::RevisionConflict, BOT_SKILL_ADD_ON_MAC_MESSAGE, 409));
             }
         }
-        let result = port
-            .respond_skill(bot_id.to_owned(), proposal_id.to_owned(), decision)
-            .await
-            .map_err(action_failed_host)?;
+        let result = port.respond_skill(bot_id.to_owned(), proposal_id.to_owned(), decision).await?;
         match result {
             SkillProposalRespond::Ok(status) => Ok(json!({ "proposalId": proposal_id, "status": status })),
             SkillProposalRespond::Code(_) => Err(service_error(ErrorCode::NotFound, SKILL_GONE, 404)),
@@ -6156,8 +6009,7 @@ impl AidenRemoteBotSessionService {
         )?
         .to_owned();
         self.options().bots.bot(bot_id.to_owned()).await?;
-        let result =
-            port.respond_lesson(bot_id.to_owned(), lesson_id.to_owned(), decision).await.map_err(action_failed_host)?;
+        let result = port.respond_lesson(bot_id.to_owned(), lesson_id.to_owned(), decision).await?;
         match result {
             LessonRespond::Ok(status) => Ok(json!({ "lessonId": lesson_id, "status": status })),
             LessonRespond::Code(_) => Err(service_error(ErrorCode::NotFound, LESSON_GONE, 404)),
@@ -6169,7 +6021,7 @@ impl AidenRemoteBotSessionService {
         let port = self.suggestions_or_not_found()?;
         parse_or_invalid(parse_empty_request(input, "Lesson undo"), "The lesson undo is invalid.")?;
         self.options().bots.bot(bot_id.to_owned()).await?;
-        if !port.remove_lesson(bot_id.to_owned(), lesson_id.to_owned()).await.map_err(action_failed_host)? {
+        if !port.remove_lesson(bot_id.to_owned(), lesson_id.to_owned()).await? {
             return Err(service_error(ErrorCode::NotFound, LESSON_GONE, 404));
         }
         Ok(json!({ "lessonId": lesson_id, "status": "retired" }))
@@ -6180,7 +6032,7 @@ impl AidenRemoteBotSessionService {
         let port = self.suggestions_or_not_found()?;
         parse_or_invalid(parse_empty_request(input, "Learning undo"), "The learning undo is invalid.")?;
         self.options().bots.bot(bot_id.to_owned()).await?;
-        match port.undo_learning(bot_id.to_owned(), change_id.to_owned()).await.map_err(action_failed_host)? {
+        match port.undo_learning(bot_id.to_owned(), change_id.to_owned()).await? {
             UndoLearningRespond::Ok => Ok(json!({ "changeId": change_id, "undone": true })),
             UndoLearningRespond::Code(code) => {
                 if code == "not_found" {
@@ -6238,7 +6090,10 @@ impl AidenRemoteBotSessionService {
         let decision = decision.to_owned();
         let bots = self.options().bots.clone();
         let inner = Arc::clone(&self.inner);
-        let now = Arc::clone(&self.options().now.clone().unwrap_or_else(|| Arc::new(|| 0)));
+        let now: NowFn = match &self.options().now {
+            Some(now) => Arc::clone(now),
+            None => Arc::new(|| aiden_core::Clock::now_ms(&aiden_core::SystemClock::new())),
+        };
         let wait_for_action = wait_id.to_owned();
         let scope_ref = scope.clone();
         let decision_for_action = decision.clone();
@@ -6288,8 +6143,7 @@ impl AidenRemoteBotSessionService {
                         answered.pop_front();
                     }
                 }
-                let now_ms =
-                    if now() == 0 { aiden_core::Clock::now_ms(&aiden_core::SystemClock::new()) } else { now() };
+                let now_ms = now();
                 let resolved_at = iso_js_millis(now_ms).unwrap_or_default();
                 let mut out = Object::new();
                 out.insert("approvalId", wait_for_action.clone().into());
@@ -6318,7 +6172,7 @@ impl AidenRemoteBotSessionService {
         wait_id: &str,
         key: &str,
         input: &Value,
-        options: AudienceOptions,
+        _options: AudienceOptions,
     ) -> HostResult<Value> {
         let questions = self.question_service()?;
         let parsed = parse_or_invalid(parse_bot_question_answer_request(input), "The question answer is invalid.")?;
@@ -6341,7 +6195,6 @@ impl AidenRemoteBotSessionService {
         let bot_id_action = bot.id.clone();
         let wait_action = wait_id.to_owned();
         let inner = Arc::clone(&self.inner);
-        let handoffs = self.audience(options).handoffs;
         let result = self
             .execute_idempotent(scope, Value::Object(action_input), move || {
                 Box::pin(async move {
@@ -6371,9 +6224,7 @@ impl AidenRemoteBotSessionService {
         let factor = parse_bot_question_answer_receipt;
         match result {
             Ok(value) => factor(&value).map_err(|e| HostError::msg(e.message())),
-            Err(error) => {
-                if error.code().is_some() { Err(error) } else { Err(error) }.map_err(|e| map_plain_host(e, handoffs))
-            }
+            Err(error) => Err(error),
         }
     }
 
@@ -6564,7 +6415,7 @@ impl AidenRemoteBotSessionService {
         wait_id: &str,
         key: &str,
         input: &Value,
-        options: AudienceOptions,
+        _options: AudienceOptions,
     ) -> HostResult<Value> {
         let handoffs = self.handoff_service()?;
         let id = parse_or_invalid(
@@ -6615,8 +6466,7 @@ impl AidenRemoteBotSessionService {
             .await;
         match result {
             Ok(value) => parse_bot_handoff_answer_receipt(&value).map_err(|e| HostError::msg(e.message())),
-            Err(error) => if error.code().is_some() { Err(error) } else { Err(error) }
-                .map_err(|e| map_plain_host(e, self.audience(options).handoffs)),
+            Err(error) => Err(error),
         }
     }
 
@@ -6776,14 +6626,6 @@ impl From<HostError> for AccessAnswerFailure {
     fn from(error: HostError) -> Self {
         Self::Other(error)
     }
-}
-
-fn action_failed_host(error: HostError) -> HostError {
-    error
-}
-
-fn map_plain_host(error: HostError, _handoffs: bool) -> HostError {
-    error
 }
 
 fn routine_error(message: &str) -> HostError {
@@ -7387,7 +7229,7 @@ impl AidenRemoteBotSessionService {
         let Some(made_fut) = presets.preset_bots() else {
             return Err(service_error(ErrorCode::NotFound, "This endpoint is unavailable.", 404));
         };
-        let made = made_fut.await.map_err(action_failed_host)?;
+        let made = made_fut.await?;
         let list = self.presets()?;
         let all = presets.list();
         let mut rows = Vec::new();
@@ -7490,29 +7332,20 @@ impl AidenRemoteBotSessionService {
         options: AudienceOptions,
         admit: &(dyn Fn() -> HostResult<()> + Send + Sync),
     ) -> HostResult<Box<dyn SseCursor>> {
-        let bot = self
-            .options()
-            .bots
-            .bot(bot_id.to_owned())
-            .await
-            .map_err(|e| map_session_error(BotSessionError::with_message("bot_missing", e.to_string()), false))?;
+        let bot = self.options().bots.bot(bot_id.to_owned()).await?;
         let audience = self.audience(options);
-        let projector = self.live_projector(&bot.id).await.map_err(|e| {
-            map_session_error(BotSessionError::with_message("unavailable", e.to_string()), audience.handoffs)
-        })?;
-        projector.refresh().await.map_err(|e| {
-            map_session_error(BotSessionError::with_message("unavailable", e.to_string()), audience.handoffs)
-        })?;
-        if projector.is_closed() {
+        let projector = self.live_projector(&bot.id, audience.handoffs).await?;
+        projector.refresh().await?;
+        if !projector.is_closed() {
+            admit()?;
+        }
+        let Some((subscriber, unsubscribe)) = projector.open_subscriber(audience) else {
+            // Deleted while attaching: a 404 tells the client to leave the chat.
             self.options().bots.bot(bot.id.clone()).await?;
             return Err(ServiceError::new(ErrorCode::OperationStale, "This Bot's chat closed. Try again.", 409)
                 .retryable()
                 .into());
-        }
-        admit()?;
-        let subscriber = Subscriber::new(audience);
-        subscriber.frames.lock().unwrap_or_else(|e| e.into_inner()).push_back(projector.snapshot_frame(&audience));
-        let unsubscribe = projector.subscribe(Arc::clone(&subscriber));
+        };
         let control = Arc::new(CursorControl {
             closed: AtomicBool::new(false),
             notify: Arc::clone(&subscriber.wake),
@@ -7535,6 +7368,11 @@ impl AidenRemoteBotSessionService {
         {
             let mut subs = self.inner.subscriptions.lock().unwrap_or_else(|e| e.into_inner());
             subs.entry(device_id.to_owned()).or_default().push(Arc::clone(&control));
+        }
+        // `admitDevice`: a revocation that won while the stream registered refuses it.
+        if let Err(refused) = admit() {
+            control.close();
+            return Err(refused);
         }
         subscriber.wake();
         let cursor_wake = Arc::clone(&subscriber.wake);
@@ -8255,48 +8093,10 @@ impl BotSessionServiceRuntime {
         Self { service }
     }
 
-    fn map_failure(error: String) -> BotSessionError {
-        let lower = error.to_lowercase();
-        let reason = if lower.contains("paused") {
-            "paused_by_person"
-        } else if lower.contains("needs an ai model") {
-            "needs_model"
-        } else if lower.contains("not available right now") {
-            "model_error"
-        } else if lower.contains("another aiden") {
-            "unavailable"
-        } else if lower.contains("access changed") {
-            "access_changed"
-        } else if lower.contains("no longer exists") {
-            "bot_missing"
-        } else if lower.contains("interrupted while working") {
-            "bot_paused"
-        } else if lower.contains("spending limit") {
-            "spending_limit"
-        } else {
-            ""
-        };
-        if reason.is_empty() {
-            BotSessionError::with_message("", error)
-        } else {
-            BotSessionError::with_message(reason, error)
-        }
-    }
-
-    fn map_runtime_failure(failure: BotSessionFailure) -> BotSessionError {
-        match failure.reason {
-            Some(reason) => {
-                let text = reason.as_str();
-                // The desktop service has no spending_unconfirmed reason; report it as spending_limit's
-                // sibling when the message names unconfirmed cost.
-                if failure.message.to_lowercase().contains("unconfirmed") {
-                    BotSessionError::with_message("spending_unconfirmed", failure.message)
-                } else {
-                    BotSessionError::with_message(text, failure.message)
-                }
-            }
-            None => Self::map_failure(failure.message),
-        }
+    /// The reason the session service gave. One it has no reason for stays an internal error.
+    fn map_failure(failure: BotSessionFailure) -> BotSessionError {
+        let reason = failure.reason.map(aiden_bot_runtime::bot_session_service::BotSessionErrorReason::as_str);
+        BotSessionError::with_message(reason.unwrap_or_default(), failure.message)
     }
 
     fn state_from_service(&self, state: RuntimeBotSessionState, bot_id: &str) -> BotSessionState {
@@ -8364,7 +8164,7 @@ impl AidenRemoteBotSessionRuntime for BotSessionServiceRuntime {
     fn placed_submissions(&self, bot_id: String) -> BoxFut<'static, Result<HashMap<String, String>, BotSessionError>> {
         let service = self.service.clone();
         Box::pin(
-            async move { service.placed_submissions(&bot_id).await.map_err(BotSessionServiceRuntime::map_failure) },
+            async move { service.try_placed_submissions(&bot_id).await.map_err(BotSessionServiceRuntime::map_failure) },
         )
     }
 
@@ -8377,7 +8177,7 @@ impl AidenRemoteBotSessionRuntime for BotSessionServiceRuntime {
         let service = self.service.clone();
         Box::pin(async move {
             let outcome = service
-                .withdraw(&bot_id, &submission_id, person_only)
+                .try_withdraw(&bot_id, &submission_id, person_only)
                 .await
                 .map_err(BotSessionServiceRuntime::map_failure)?;
             Ok(match outcome {
@@ -8412,7 +8212,7 @@ impl BotSessionServiceRuntime {
                 .collect();
             match service.try_send(&bot_id, send).await {
                 Ok(result) => Ok(RuntimeSendResult { submission_id: result.submission_id, deduped: result.deduped }),
-                Err(failure) => Err(BotSessionServiceRuntime::map_runtime_failure(failure)),
+                Err(failure) => Err(BotSessionServiceRuntime::map_failure(failure)),
             }
         })
     }
@@ -8435,24 +8235,13 @@ impl BotSessionServiceRuntime {
             } else {
                 None
             };
-            let result =
-                runtime.service.resume_with_options(&bot_id, operation_id, resume_options.as_ref()).await.map_err(
-                    |message| {
-                        let error = BotSessionServiceRuntime::map_failure(message);
-                        if error.reason.is_empty() {
-                            BotSessionError::with_message("spending_unconfirmed", error.message)
-                        } else {
-                            error
-                        }
-                    },
-                );
-            match result {
-                Ok(_) => {
-                    let state = runtime.service.state(&bot_id).await.map_err(BotSessionServiceRuntime::map_failure)?;
-                    Ok(runtime.state_from_service(state, &bot_id))
-                }
-                Err(error) => Err(error),
-            }
+            runtime
+                .service
+                .try_resume_with_options(&bot_id, operation_id, resume_options.as_ref())
+                .await
+                .map_err(BotSessionServiceRuntime::map_failure)?;
+            let state = runtime.service.try_state(&bot_id).await.map_err(BotSessionServiceRuntime::map_failure)?;
+            Ok(runtime.state_from_service(state, &bot_id))
         })
     }
 
@@ -8463,7 +8252,7 @@ impl BotSessionServiceRuntime {
     ) -> BoxFut<'static, Result<BotSessionState, BotSessionError>> {
         let runtime = BotSessionServiceRuntime { service: self.service.clone() };
         Box::pin(async move {
-            match runtime.service.dismiss_request(&bot_id, &request_id).await {
+            match runtime.service.try_dismiss_request(&bot_id, &request_id).await {
                 Ok(state) => Ok(runtime.state_from_service(state, &bot_id)),
                 Err(message) => Err(BotSessionServiceRuntime::map_failure(message)),
             }
@@ -8473,8 +8262,12 @@ impl BotSessionServiceRuntime {
     fn stop_inner(&self, bot_id: String) -> BoxFut<'static, Result<BotSessionState, BotSessionError>> {
         let runtime = BotSessionServiceRuntime { service: self.service.clone() };
         Box::pin(async move {
-            runtime.service.stop(&bot_id).await.map_err(BotSessionServiceRuntime::map_failure)?;
-            let state = runtime.service.state(&bot_id).await.map_err(BotSessionServiceRuntime::map_failure)?;
+            runtime
+                .service
+                .try_stop_with_options::<fn()>(&bot_id, None, None)
+                .await
+                .map_err(BotSessionServiceRuntime::map_failure)?;
+            let state = runtime.service.try_state(&bot_id).await.map_err(BotSessionServiceRuntime::map_failure)?;
             Ok(runtime.state_from_service(state, &bot_id))
         })
     }
@@ -8486,8 +8279,8 @@ impl BotSessionServiceRuntime {
                 "phone" => aiden_bots::pause_store::BotPauseOrigin::Phone,
                 _ => aiden_bots::pause_store::BotPauseOrigin::Mac,
             };
-            runtime.service.pause(&bot_id, origin).await.map_err(BotSessionServiceRuntime::map_failure)?;
-            let state = runtime.service.state(&bot_id).await.map_err(BotSessionServiceRuntime::map_failure)?;
+            runtime.service.try_pause(&bot_id, origin).await.map_err(BotSessionServiceRuntime::map_failure)?;
+            let state = runtime.service.try_state(&bot_id).await.map_err(BotSessionServiceRuntime::map_failure)?;
             Ok(runtime.state_from_service(state, &bot_id))
         })
     }
@@ -8495,8 +8288,8 @@ impl BotSessionServiceRuntime {
     fn unpause_inner(&self, bot_id: String) -> BoxFut<'static, Result<BotSessionState, BotSessionError>> {
         let runtime = BotSessionServiceRuntime { service: self.service.clone() };
         Box::pin(async move {
-            runtime.service.unpause(&bot_id).await.map_err(BotSessionServiceRuntime::map_failure)?;
-            let state = runtime.service.state(&bot_id).await.map_err(BotSessionServiceRuntime::map_failure)?;
+            runtime.service.try_unpause(&bot_id).await.map_err(BotSessionServiceRuntime::map_failure)?;
+            let state = runtime.service.try_state(&bot_id).await.map_err(BotSessionServiceRuntime::map_failure)?;
             Ok(runtime.state_from_service(state, &bot_id))
         })
     }
@@ -8504,7 +8297,7 @@ impl BotSessionServiceRuntime {
     fn state_inner(&self, bot_id: String) -> BoxFut<'static, Result<BotSessionState, BotSessionError>> {
         let runtime = BotSessionServiceRuntime { service: self.service.clone() };
         Box::pin(async move {
-            let state = runtime.service.state(&bot_id).await.map_err(BotSessionServiceRuntime::map_failure)?;
+            let state = runtime.service.try_state(&bot_id).await.map_err(BotSessionServiceRuntime::map_failure)?;
             Ok(runtime.state_from_service(state, &bot_id))
         })
     }
@@ -8515,7 +8308,8 @@ impl BotSessionServiceRuntime {
     ) -> BoxFut<'static, Result<Arc<dyn RuntimeConversation>, BotSessionError>> {
         let service = self.service.clone();
         Box::pin(async move {
-            let conversation = service.conversation(&bot_id).await.map_err(BotSessionServiceRuntime::map_failure)?;
+            let conversation =
+                service.try_conversation(&bot_id).await.map_err(BotSessionServiceRuntime::map_failure)?;
             Ok(Arc::new(RealConversation { conversation }) as Arc<dyn RuntimeConversation>)
         })
     }
@@ -8527,14 +8321,7 @@ impl BotSessionServiceRuntime {
     ) -> BoxFut<'static, Result<HashMap<String, bool>, BotSessionError>> {
         let service = self.service.clone();
         Box::pin(async move {
-            let quiet = service.quiet_inputs(&bot_id, &submission_ids);
-            Ok(submission_ids
-                .into_iter()
-                .map(|id| {
-                    let is_quiet = quiet.contains(&id);
-                    (id, is_quiet)
-                })
-                .collect())
+            service.quiet_submissions(&bot_id, &submission_ids).await.map_err(BotSessionServiceRuntime::map_failure)
         })
     }
 }
@@ -8766,9 +8553,6 @@ impl IssuesPort for aiden_bots::issues::BotIssueService {
 
     fn on_change(&self, listener: Arc<dyn Fn(&str) + Send + Sync>) -> Subscription {
         let service = self.clone();
-        let (tx, rx) = std::sync::mpsc::channel::<Box<dyn FnOnce() + Send>>();
-        let _ = tx;
-        let _ = rx;
         let off = service.on_change(move |bot_id| listener(bot_id));
         Subscription::new(move || off())
     }

@@ -1453,7 +1453,7 @@ impl LocalDeviceHostDeps for SystemLocalDeviceHostDeps {
     }
     fn resolve_node_path(&self) -> Result<String, HostPortError> {
         let mut deps = ToolchainResolveDeps { env: &self.env };
-        resolve_device_node(&mut deps).ok_or_else(|| HostPortError::Unavailable(NODE_REQUIRED_REASON.to_string()))
+        resolve_device_node(&mut deps).ok_or_else(|| HostPortError::Failed(NODE_REQUIRED_REASON.to_string()))
     }
     fn resolve_npm_runner(&self) -> Option<Arc<dyn NpmRunner>> {
         let mut deps = ToolchainResolveDeps { env: &self.env };

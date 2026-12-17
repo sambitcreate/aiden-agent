@@ -63,6 +63,33 @@ pub const BROWSER_LOCATOR_UNCHECKED_REFUSED: &str = "Aiden couldn't check this l
 pub const BROWSER_COVERED_TARGET: &str = "Another element covers the target.";
 /// Covered-or-moved target message.
 pub const BROWSER_COVERED_OR_MOVED_TARGET: &str = "Another element covers the target or it moved.";
+/// A tab whose held-field observation was lost cannot be read by the Bot
+/// (`HELD_FIELDS_UNOBSERVED` in `service.ts`).
+pub const HELD_FIELDS_UNOBSERVED: &str = "This tab's password protection was not ready when it was released. Ask the person to close it and open the page in a new tab.";
+/// Refusal when an agent command targets a Bot's workspace without its credential boundary.
+pub const BROWSER_BELONGS_TO_BOT: &str = "This browser belongs to a Bot.";
+/// Refusal when a credential-boundary port is used outside a Bot's agent browser.
+pub const BROWSER_PORT_BELONGS_TO_BOT: &str = "This browser port belongs to a Bot.";
+/// Title a held tab shows the Bot instead of the person's page title.
+pub const BROWSER_HELD_TAB_TITLE: &str = "In use by the person";
+/// Title a tab shows the Bot after its held-field observation was lost.
+pub const BROWSER_HELD_FIELDS_UNAVAILABLE_TITLE: &str = "Password protection unavailable";
+/// Element grab is refused in a Bot's browser.
+pub const BROWSER_BOT_GRAB_REFUSED: &str = "Element grab is unavailable in a Bot browser.";
+/// Actions a Bot's browser port never runs (`BOUNDARY_REFUSED_ACTIONS` in `service.ts`).
+pub const BROWSER_BOUNDARY_REFUSED_ACTIONS: [&str; 11] = [
+    "evaluate",
+    "record_start",
+    "record_stop",
+    "open_file",
+    "annotate",
+    "grab",
+    "annotation_preview",
+    "annotation_reset",
+    "annotation_submit",
+    "screenshot",
+    "devtools",
+];
 
 /// Isolated-world viewport measurement (`BoundaryViewport`).
 #[derive(Debug, Clone, Copy, PartialEq)]

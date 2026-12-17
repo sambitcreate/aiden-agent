@@ -136,6 +136,10 @@ impl LiveTurn {
 /// Re-syncs when a live reply's text-streaming window closed since the last frame, and wakes the
 /// window when one is still open. Returns whether the view changed.
 pub fn tick_text_streaming(s: &mut App, tx: &mut rune::Tx) -> bool {
+    // Once the background generation service exists, ordinary Telegram chats run on it.
+    if s.services.background.is_some() && !s.services.bots.telegram.has_chat_engine() {
+        crate::bots::telegram::connect_desktop_chat_engine(s);
+    }
     let now = s.now() as f64;
     let mut changed = false;
     for live in s.turns.live.values_mut() {
@@ -248,6 +252,9 @@ pub struct TurnsState {
     pub live: BTreeMap<String, LiveTurn>,
     /// Renderer-side `LiveReplyStream` folds keyed by `stream_id`.
     pub live_streams: HashMap<String, LiveReplyStream>,
+    /// The running legacy chat streams registered on the shared `LegacyChatWorkHost` (keyed by
+    /// `stream_id`), settled when the turn ends so a Bot pause can stop ordinary chat work.
+    pub legacy_chat_streams: HashMap<String, aiden_bot_runtime::bot_pause_steps::LegacyChatStream>,
     /// In-flight manual compactions by chat, holding their live `compact_context` timeline.
     pub manual_compacting: BTreeMap<String, Option<GenerationTimeline>>,
     /// "Send behavior while busy" chosen in the busy send button's menu (this session).
@@ -1427,6 +1434,8 @@ impl App {
             provider_id,
             model,
         };
+        // The ordinary desktop stream is registered on the one host Bot pauses drain.
+        self.register_legacy_chat_stream(&chat_id, &stream_id);
         // `startGenerationAndMaybeTitle`: a start that never registered the generation settles
         // with no title, and the chat keeps its committed append and shows the error without
         // presenting the committed user message as unsent.
@@ -1436,6 +1445,7 @@ impl App {
             block_on_ready(start_generation_and_maybe_title(&deps, &stream_id, &start_params))
         };
         if !started {
+            self.settle_legacy_chat_stream(&stream_id);
             if let Some(lease) = deps.take_lease() {
                 drop(lease.release());
                 drop(lease.settle_async_work(false));
@@ -1710,11 +1720,36 @@ impl App {
         Ok(result)
     }
 
+    /// Registers an ordinary chat stream on the one `LegacyChatWorkHost` Bot pauses drain,
+    /// wiring its cancel hook to stop the active generation.
+    fn register_legacy_chat_stream(&mut self, chat_id: &str, stream_id: &str) {
+        let Some(background) = &self.services.background else { return };
+        let commands = background.commands.clone();
+        let cancel_stream_id = stream_id.to_owned();
+        let stream = self.services.bots.runtime.legacy_chat_work.start_stream(stream_id, chat_id);
+        stream.on_cancel(Arc::new(move || {
+            let _ = commands.send(AgentCommand::Cancel {
+                stream_id: cancel_stream_id.clone(),
+                owner: owner(),
+                origin: CancelOrigin::UserStop,
+            });
+        }));
+        self.turns.legacy_chat_streams.insert(stream_id.to_owned(), stream);
+    }
+
+    /// Marks a registered stream and its tools settled, removing it from the shared host.
+    fn settle_legacy_chat_stream(&mut self, stream_id: &str) {
+        if let Some(stream) = self.turns.legacy_chat_streams.remove(stream_id) {
+            stream.settle();
+        }
+    }
+
     /// Removes `chat_id`'s `rust-runs/` journal and tool-effect records when deleting a chat.
     ///
     /// The caller holds the [`aiden_chats::deletion::ChatDeletionGate`] for `chat_id` across this
     /// and the chat store removal (`beginChatDeletion`), so no turn is admitted in between.
     pub fn delete_chat_runtime_state(&mut self, chat_id: &str) -> Result<(), String> {
+        self.services.bots.telegram.check_chat_may_be_deleted(chat_id)?;
         // TS `beginChatDeletion` releases the chat's turn lease.
         self.services.admission.release_chat(chat_id);
         // NOTE R-hooksgoals: `endChatWorkspaceSession` (SessionEnd hooks) with the deletion.
@@ -1843,8 +1878,10 @@ impl App {
             provider_id: request.params.provider_id.clone(),
             model: request.params.model.clone(),
         };
+        self.register_legacy_chat_stream(&chat_id, &stream_id);
         let started = block_on_ready(start_generation_and_maybe_title(&deps, &stream_id, &start_params));
         if !started {
+            self.settle_legacy_chat_stream(&stream_id);
             if let Some(lease) = deps.take_lease() {
                 drop(lease.release());
                 drop(lease.settle_async_work(false));
@@ -2096,6 +2133,10 @@ impl App {
     }
 
     fn apply_generation(&mut self, event: GenerationEvent) {
+        let telegram = Arc::clone(&self.services.bots.telegram);
+        if telegram.handle_generation_event(self, &event) {
+            return;
+        }
         let Some(live) =
             self.turns.live.values_mut().find(|l| l.stream_id.as_deref() == Some(event.stream_id.as_str()))
         else {
@@ -2512,6 +2553,9 @@ impl App {
         if approvals.pending.is_some() {
             *approvals = ApprovalsState::default();
         }
+        if let Some(stream_id) = live.stream_id.as_deref() {
+            self.settle_legacy_chat_stream(stream_id);
+        }
         self.reload_chats();
         if self.transcript.chat_id == chat_id {
             self.reload_transcript();
@@ -2604,6 +2648,7 @@ pub fn apply_event(s: &mut App, event: Event) {
                 // A failed initialization writes its terminal assistant message before the turn
                 // leaves the live map (TS `escape.settle` -> `persistInitializationTerminal`).
                 let persisted = s.persist_initialization_failure(&chat_id, &error);
+                s.settle_legacy_chat_stream(&stream_id);
                 s.turns.live.remove(&chat_id);
                 s.turns.live_streams.remove(&stream_id);
                 let message = match error {
@@ -3172,5 +3217,49 @@ mod tests {
         assert_eq!(messages[0].get("role").and_then(Value::as_str), Some("assistant"));
         assert_eq!(messages[0].get("content").and_then(Value::as_str), Some(""));
         assert_eq!(messages[0].get("timeline").and_then(|t| t.get("status")).and_then(Value::as_str), Some("failed"));
+    }
+
+    #[test]
+    fn ordinary_chat_turn_registers_and_settles_on_the_shared_legacy_chat_work_host() {
+        let provider = FakeProvider::start().expect("fake provider");
+        let (mut app, _dir) = test_app_with_provider(&provider);
+        let chat_id = "chat-legacy-work-host".to_owned();
+        app.services
+            .chats
+            .create(NewChat {
+                id: Some(chat_id.clone()),
+                workspace_id: Some("default".to_owned()),
+                provider_id: Some("fake-lm".to_owned()),
+                model: Some("fake-model".to_owned()),
+                ..NewChat::default()
+            })
+            .unwrap();
+        let reply = provider.enqueue_streamed_reply("hello legacy host").expect("enqueue streamed reply");
+        app.start_turn_with(&chat_id, "hello legacy host", Vec::new()).expect("chat turn starts");
+        let stream_id = app.turns.live.get(&chat_id).and_then(|live| live.stream_id.clone()).expect("live stream");
+        assert!(app.turns.legacy_chat_streams.contains_key(&stream_id));
+        assert!(app.services.bots.runtime.legacy_chat_work.is_busy(&chat_id));
+        reply.push("done");
+        reply.finish(false);
+        let mut finished = false;
+        for _ in 0..600 {
+            while let Ok(event) = app.services.events.try_recv() {
+                if let crate::app::UiEvent::Turns(turn_event) = event {
+                    apply_event(&mut app, turn_event);
+                }
+            }
+            if !app.turns.live.contains_key(&chat_id) {
+                finished = true;
+                break;
+            }
+            if let Ok(crate::app::UiEvent::Turns(turn_event)) =
+                app.services.events.recv_timeout(std::time::Duration::from_millis(10))
+            {
+                apply_event(&mut app, turn_event);
+            }
+        }
+        assert!(finished, "the chat turn should finish");
+        assert!(!app.services.bots.runtime.legacy_chat_work.is_busy(&chat_id));
+        assert!(!app.turns.legacy_chat_streams.contains_key(&stream_id));
     }
 }

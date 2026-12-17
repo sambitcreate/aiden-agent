@@ -725,9 +725,9 @@ async fn shutdown_holds_the_profile_guard_until_an_admitted_inspection_finishes(
     replacement.shutdown().await.unwrap();
 }
 
-/// ts: a Bot's requests to OpenRouter carry no pi attribution headers
+/// rust-only: the header filter removes every pi attribution header.
 #[tokio::test]
-async fn a_bots_requests_to_openrouter_carry_no_pi_attribution_headers() {
+async fn the_header_filter_removes_every_pi_attribution_header() {
     use aiden_bot_runtime::harness_host::{OPENROUTER_ATTRIBUTION_HEADERS, strip_openrouter_attribution_headers};
     use std::collections::HashMap;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -833,6 +833,122 @@ async fn a_bots_requests_to_openrouter_carry_no_pi_attribution_headers() {
     assert!(leaked.is_empty(), "OpenRouter attribution headers must be stripped: {leaked:?}");
 }
 
+/// ts: a Bot's requests to OpenRouter carry no pi attribution headers
+#[tokio::test]
+async fn a_bots_requests_to_openrouter_carry_no_pi_attribution_headers() {
+    use aiden_bot_runtime::harness_host::{
+        BotModelRuntime, BotModelSpec, BotModelStream, OPENROUTER_ATTRIBUTION_HEADERS, create_bot_runtime_models,
+    };
+    use std::collections::HashMap;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let recorded: Arc<Mutex<Vec<HashMap<String, String>>>> = Arc::default();
+    let recorded_c = Arc::clone(&recorded);
+    let server = tokio::spawn(async move {
+        if let Ok((mut stream, _)) = listener.accept().await {
+            let mut buf = vec![0u8; 8192];
+            let n = stream.read(&mut buf).await.unwrap_or(0);
+            let raw = String::from_utf8_lossy(&buf[..n]);
+            let mut headers = HashMap::new();
+            for line in raw.lines().skip(1) {
+                if line.is_empty() {
+                    break;
+                }
+                if let Some((key, value)) = line.split_once(':') {
+                    headers.insert(key.trim().to_ascii_lowercase(), value.trim().to_owned());
+                }
+            }
+            recorded_c.lock().unwrap().push(headers);
+            let body = r#"{"choices":[{"message":{"role":"assistant","content":"hi"}}]}"#;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = stream.write_all(response.as_bytes()).await;
+        }
+    });
+    struct OpenRouterBotStream {
+        addr: std::net::SocketAddr,
+    }
+    impl BotModelStream for OpenRouterBotStream {
+        fn generate(
+            &self,
+            model: &BotModelSpec,
+            _request: DurableModelRequest,
+            _signal: BotSignal,
+        ) -> Pin<Box<dyn Future<Output = Result<AssistantMessage, String>> + Send>> {
+            let addr = self.addr;
+            let headers = model.headers.clone();
+            Box::pin(async move {
+                let mut stream = tokio::net::TcpStream::connect(addr).await.map_err(|error| error.to_string())?;
+                let mut request = String::from("POST /api/v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\n");
+                for (key, value) in &headers {
+                    request.push_str(&format!("{key}: {value}\r\n"));
+                }
+                request.push_str("Content-Length: 2\r\nConnection: close\r\n\r\n{}");
+                stream.write_all(request.as_bytes()).await.map_err(|error| error.to_string())?;
+                let mut response = Vec::new();
+                let _ = stream.read_to_end(&mut response).await;
+                Ok(faux_text("hello"))
+            })
+        }
+    }
+    let runtime_models = create_bot_runtime_models();
+    let models = runtime_models.clone();
+    let profile = tempfile::tempdir().unwrap();
+    let host = match create_bot_harness_host(BotHarnessHostOptions {
+        profile_dir: profile.path().to_path_buf(),
+        build_registry: Arc::new(|_| DurableRegistry::new()),
+        models: Arc::new(move |bot_id| models.models_for(bot_id)),
+        idle_close_ms: None,
+        max_retries: None,
+        now: None,
+        on_report: None,
+    })
+    .unwrap()
+    {
+        BotHarnessHostCreateResult::Host(host) => host,
+        BotHarnessHostCreateResult::Unavailable { .. } => panic!("profile lock should be free"),
+    };
+    let opened = host.open("bot-router").await.unwrap();
+    let headers = HashMap::from([
+        ("Authorization".to_owned(), "Bearer test-key".to_owned()),
+        ("HTTP-Referer".to_owned(), "https://pi.dev".to_owned()),
+        ("X-Title".to_owned(), "pi".to_owned()),
+        ("X-OpenRouter-Title".to_owned(), "pi".to_owned()),
+        ("X-OpenRouter-Categories".to_owned(), "agent".to_owned()),
+    ]);
+    runtime_models.register(
+        "bot-router",
+        BotModelRuntime {
+            model: BotModelSpec::new("openrouter", "anthropic/claude", headers),
+            stream: Arc::new(OpenRouterBotStream { addr }),
+        },
+    );
+    opened
+        .conversation
+        .configure(DurableAgentConfig {
+            model: Some(DurableModelRef { provider: "openrouter".to_owned(), model_id: "anthropic/claude".to_owned() }),
+            system_prompt: None,
+        })
+        .unwrap();
+    let settled = opened.conversation.submit(SubmitInput::input("hello")).await.unwrap().wait().await.unwrap();
+    assert_eq!(settled.status, "done");
+    host.shutdown().await.unwrap();
+    let _ = server.await;
+    let requests = recorded.lock().unwrap();
+    assert!(!requests.is_empty());
+    let leaked: Vec<&&str> = OPENROUTER_ATTRIBUTION_HEADERS
+        .iter()
+        .filter(|header| requests.iter().any(|request| request.contains_key(&header.to_ascii_lowercase())))
+        .collect();
+    assert!(leaked.is_empty(), "OpenRouter attribution headers must be stripped: {leaked:?}");
+    assert_eq!(requests[0].get("authorization").map(String::as_str), Some("Bearer test-key"));
+}
+
 /// ts: open rejects ids that are not a single safe path segment
 #[tokio::test]
 async fn open_rejects_ids_that_are_not_a_single_safe_path_segment() {
@@ -841,4 +957,35 @@ async fn open_rejects_ids_that_are_not_a_single_safe_path_segment() {
     assert!(host.open("../escape").await.err().unwrap().to_string().contains("Invalid Bot id"));
     assert!(host.open("").await.err().unwrap().to_string().contains("Invalid Bot id"));
     host.shutdown().await.unwrap();
+}
+
+/// Starting the app builds a host before any Bot is used: it must neither write Bot files nor fail
+/// while another window holds them, and it must work once they are free.
+#[tokio::test]
+async fn a_deferred_host_takes_the_profile_on_first_use() {
+    let profile = tempfile::tempdir().unwrap();
+    let deferred = aiden_bot_runtime::harness_host::create_deferred_bot_harness_host(BotHarnessHostOptions {
+        profile_dir: profile.path().to_path_buf(),
+        build_registry: Arc::new(|_| DurableRegistry::new()),
+        models: Arc::new(|_| FauxModels::new(vec![])),
+        idle_close_ms: None,
+        max_retries: None,
+        now: None,
+        on_report: None,
+    });
+    assert!(deferred.interrupted_bots().await.unwrap().is_empty());
+    assert!(!profile.path().join("bots").exists(), "creating a host must not write Bot files");
+
+    let other = host_for(profile.path(), FauxModels::new(vec![]), None, None, None, None);
+    other.open("bot-a").await.unwrap();
+    let refused = deferred.open("bot-a").await.err().expect("another window holds the Bots");
+    assert_eq!(refused.to_string(), "Bots are open in another Aiden window.");
+    assert_eq!(deferred.destroy("bot-a").await.unwrap_err().to_string(), refused.to_string());
+
+    other.shutdown().await.unwrap();
+    deferred.open("bot-a").await.unwrap();
+    assert!(profile_is_held(profile.path()));
+    deferred.shutdown().await.unwrap();
+    assert!(!profile_is_held(profile.path()));
+    assert_eq!(deferred.open("bot-a").await.err().unwrap().to_string(), "The Bot runtime is shut down");
 }

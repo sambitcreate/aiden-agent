@@ -14,7 +14,9 @@ aiden-icons.workspace = true
 aiden-theme.workspace = true
 aiden-core.workspace = true
 aiden-json.workspace = true
+aiden-approvals.workspace = true
 aiden-bot-computers.workspace = true
+aiden-bots.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 

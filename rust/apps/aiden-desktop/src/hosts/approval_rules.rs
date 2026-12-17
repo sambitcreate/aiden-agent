@@ -4,6 +4,7 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use aiden_approvals::approval_mode::{MacGrantClass, parse_approval_mode};
 use aiden_approvals::approval_rules::{
@@ -12,13 +13,19 @@ use aiden_approvals::approval_rules::{
 use aiden_approvals::rules::ToolApprovalRuleBook;
 use aiden_approvals::rules_host::CHANGED_CHANNEL;
 use aiden_approvals::rules_page::{
-    ApprovalRuleBook, ApprovalRulePickerOption, ApprovalRuleRow, ApprovalRulesPage, ApprovalRulesPagePorts,
-    ApprovalRulesPageWorkspace, ComputerUseEverywherePort, ExactRulePort, file_approval_rule_store,
+    ApprovalRuleBook, ApprovalRulePickerOption, ApprovalRuleRow, ApprovalRulesPage, ApprovalRulesPageBot,
+    ApprovalRulesPagePorts, ApprovalRulesPageWorkspace, BotAllowedEntry, BotAllowedPort, BotAllowedTarget,
+    BotApprovalRuleView, BotRuleChange, BotRulesPort, BotRulesView, ComputerUseEverywherePort, ExactRulePort,
+    file_approval_rule_store,
 };
+use aiden_bots::rules::store::BotRuleStore;
+use aiden_bots::rules::types::{BotRuleBehavior, BotRuleChange as StoredBotRuleChange, bot_rule_refusal_text};
 use aiden_core::Clock;
 use aiden_json::Value;
+use aiden_shared::tool_approval_scope::BotApprovalRuleTarget;
 
 use crate::app::App;
+use crate::bots::DesktopBots;
 
 /// Cached state for the Settings → Approvals rules page, backed by `approval-rules.json`.
 pub struct ApprovalRulesState {
@@ -27,13 +34,15 @@ pub struct ApprovalRulesState {
     pub unreadable: bool,
     pub error: Option<String>,
     pub picker: Vec<ApprovalRulePickerOption>,
+    /// A rule or allowance changed since `rows` was read.
+    changed: Arc<AtomicBool>,
 }
 
 impl ApprovalRulesState {
     pub fn open(user_data: PathBuf, clock: Arc<dyn Clock>) -> Self {
         let store = Arc::new(file_approval_rule_store(move || user_data.clone(), move || clock.now_ms()));
         let book = Arc::new(ApprovalRuleBook::new(store));
-        Self { book, rows: Vec::new(), unreadable: false, error: None, picker: Vec::new() }
+        Self { book, rows: Vec::new(), unreadable: false, error: None, picker: Vec::new(), changed: Arc::default() }
     }
 }
 
@@ -47,6 +56,100 @@ impl ExactRulePort for ExactRulesAdapter {
     }
     fn revoke(&self, id: &str) -> bool {
         self.store.revoke(id).unwrap_or(false)
+    }
+}
+
+/// What the Bots are allowed: remembered tools, sites and folders.
+struct BotAllowances {
+    bots: Arc<DesktopBots>,
+    rules: Arc<ToolApprovalRuleBook>,
+}
+
+impl BotAllowedPort for BotAllowances {
+    fn list(&self) -> Vec<BotAllowedEntry> {
+        match self.bots.allowances() {
+            Ok(entries) => entries
+                .into_iter()
+                .map(|entry| BotAllowedEntry {
+                    folder: entry.kind == "folder",
+                    id: entry.id,
+                    bot_id: entry.bot_id,
+                    what: entry.what,
+                    created_at: entry.created_at,
+                })
+                .collect(),
+            Err(error) => {
+                eprintln!("aiden-desktop: what the Bots are allowed could not be read: {error}");
+                Vec::new()
+            }
+        }
+    }
+
+    fn remove(&self, bot_id: &str, entry_id: &str) -> Result<bool, String> {
+        self.bots.remove_allowance(bot_id, entry_id)
+    }
+
+    fn targets(&self, bot_id: &str) -> Vec<BotAllowedTarget> {
+        self.rules
+            .list_bot(Some(bot_id))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|rule| BotAllowedTarget {
+                id: rule.id,
+                target: match rule.target {
+                    BotApprovalRuleTarget::Connection { server_id, tool } => {
+                        ApprovalRuleTarget::ConnectorTool { server_id, tool }
+                    }
+                    BotApprovalRuleTarget::Site { host, .. } => ApprovalRuleTarget::Site { host },
+                },
+            })
+            .collect()
+    }
+}
+
+struct BotRulesAdapter(Arc<BotRuleStore>);
+
+impl BotRulesPort for BotRulesAdapter {
+    fn get(&self, bot_id: &str) -> Result<BotRulesView, String> {
+        let view = self.0.get(bot_id).map_err(|error| error.to_string())?;
+        Ok(BotRulesView {
+            revision: u64::try_from(view.revision).unwrap_or_default(),
+            unreadable: view.unreadable == Some(true),
+            rules: view
+                .rules
+                .into_iter()
+                .map(|rule| BotApprovalRuleView {
+                    id: rule.id,
+                    action_class: rule.action_class.map(|class| class.as_str().to_owned()),
+                    behavior: rule.behavior.as_str().to_owned(),
+                    text: rule.text,
+                    locked: rule.locked,
+                })
+                .collect(),
+        })
+    }
+
+    fn update(&self, bot_id: &str, revision: u64, change: &BotRuleChange) -> Result<(), String> {
+        let behavior_of =
+            |name: &str| BotRuleBehavior::parse(name).ok_or_else(|| "This rule can’t be changed here.".to_owned());
+        let change = match change {
+            BotRuleChange::SetBehavior { rule_id, behavior } => {
+                StoredBotRuleChange::SetBehavior { rule_id: rule_id.clone(), behavior: behavior_of(behavior)? }
+            }
+            BotRuleChange::EditCustom { rule_id, behavior } => StoredBotRuleChange::EditCustom {
+                rule_id: rule_id.clone(),
+                text: None,
+                behavior: Some(behavior_of(behavior)?),
+            },
+            BotRuleChange::RemoveCustom { rule_id } => StoredBotRuleChange::RemoveCustom { rule_id: rule_id.clone() },
+        };
+        let revision = i64::try_from(revision).map_err(|error| error.to_string())?;
+        let result = self.0.update(bot_id, revision, &change).map_err(|error| error.to_string())?;
+        match result.reason {
+            _ if result.ok => Ok(()),
+            Some(reason) => Err(bot_rule_refusal_text(reason)),
+            None => Err("This rule can’t be changed here.".to_owned()),
+        }
     }
 }
 
@@ -160,19 +263,61 @@ fn build_page(app: &App) -> ApprovalRulesPage {
             computer_use: Arc::clone(&app.services.computer_use),
         }));
 
+    let bots = &app.services.bots;
+    let has_bots = bots.capabilities.bots;
     ApprovalRulesPage::new(ApprovalRulesPagePorts {
         book,
         workspace_exact: exact,
-        bot_allowed: None,
-        bot_rules: None,
+        bot_allowed: has_bots.then(|| {
+            Arc::new(BotAllowances { bots: Arc::clone(bots), rules: Arc::clone(&app.services.rules) })
+                as Arc<dyn BotAllowedPort>
+        }),
+        bot_rules: has_bots
+            .then(|| Arc::new(BotRulesAdapter(Arc::clone(&bots.runtime.rule_store))) as Arc<dyn BotRulesPort>),
         bot_chat_mac: None,
         computer_use_everywhere,
-        bots: Arc::new(Vec::new),
+        bots: {
+            let bots = Arc::clone(bots);
+            Arc::new(move || {
+                bots.list_bots()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|bot| ApprovalRulesPageBot { id: bot.id, name: bot.name })
+                    .collect()
+            })
+        },
         workspaces: Arc::new(move || workspaces_snapshot.clone()),
         revoke_workspace_mac,
         picker: Arc::new(move || picker_options.clone()),
-        log: None,
+        log: Some(Arc::new(|message, error| eprintln!("aiden-desktop: {message} {error}"))),
     })
+}
+
+/// Reads the page again after any of its sources changes, for instance Always on a card.
+pub fn follow(app: &App) {
+    let notice = || {
+        let (changed, wake) = (Arc::clone(&app.approval_rules.changed), app.services.wake.clone());
+        move || {
+            changed.store(true, Ordering::Release);
+            wake.wake();
+        }
+    };
+    app.approval_rules.book.on_change(notice());
+    drop(app.services.rules.on_change(notice()));
+    if app.services.bots.capabilities.bots {
+        let bot_changed = notice();
+        drop(app.services.bots.runtime.allow_list.on_change(move |_| bot_changed()));
+    }
+}
+
+/// Lands those changes on the page. Returns whether it was read again.
+pub fn poll(app: &mut App) -> bool {
+    let changed = app.approval_rules.changed.swap(false, Ordering::AcqRel);
+    if changed {
+        refresh_cache(app);
+        app.sync();
+    }
+    changed
 }
 
 /// Reloads the cached rows and picker options from disk.

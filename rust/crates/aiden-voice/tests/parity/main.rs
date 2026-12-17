@@ -37,6 +37,7 @@ mod local_speech_downloads;
 mod local_speech_engine;
 mod local_speech_idle_unload;
 mod local_speech_lane;
+mod local_speech_live_core;
 mod local_speech_model_state;
 mod local_speech_opus;
 mod local_speech_process_core;

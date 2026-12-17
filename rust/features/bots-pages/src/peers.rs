@@ -7,7 +7,7 @@ use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::settings::{Chrome, FieldLayout, field, field_set};
 use aiden_ui::pal::Tone;
 use aiden_ui::{Pal, Type};
-use rune::{El, col, el, row, text};
+use rune::{El, TextEdit, col, el, row, text, text_input};
 use serde::{Deserialize, Serialize};
 
 /// Max age (24h) before an unconfirmed Stop requires a freshly matching pending host receipt.
@@ -81,6 +81,47 @@ pub struct BotPeerExchangeDetail {
     pub can_stop: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_stop: Option<BotPeerStopReceipt>,
+    /// The outcome word and the text the other Bot sent back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<BotPeerExchangeResult>,
+}
+
+/// What an exchange came back with.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BotPeerExchangeResult {
+    pub outcome: String,
+    pub text: String,
+    #[serde(default)]
+    pub truncated: bool,
+}
+
+/// One row of the exchange list (`BotPeerExchangeSummary`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BotPeerExchangeRow {
+    pub id: String,
+    pub title: String,
+    pub direction: String,
+    pub state: String,
+    pub sender: BotPeerRef,
+    pub recipient: BotPeerRef,
+}
+
+/// `stateLabel`.
+pub fn exchange_state_label(state: &str) -> &'static str {
+    match state {
+        "waiting" => "Waiting",
+        "queued" => "Queued",
+        "running" => "Working",
+        "interrupted" => "Interrupted",
+        "stopping" => "Stop awaiting acknowledgement",
+        "completed" => "Completed",
+        "failed" => "Failed",
+        "cancelled" => "Cancelled",
+        "expired" => "Expired",
+        _ => "Outcome unconfirmed",
+    }
 }
 
 /// Mutation request for peer settings (`BotPeerMutation`).
@@ -289,6 +330,11 @@ pub struct BotPeerConfirmation {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BotPeerDialogAction {
     ReviewApprove { peer_bot_id: String, peer_name: String },
+    ReviewRevoke { pair_id: String, pair_revision: String, peer_name: String },
+    EditDescription(String),
+    ChooseCandidate(String),
+    ViewExchange(String),
+    CloseExchange,
     ConfirmMutation(BotPeerMutation),
     CancelConfirmation,
     SaveDescription,
@@ -327,12 +373,13 @@ impl BotPeerManagerState {
                 self.draft.as_deref().is_some_and(|d| d != b.routing_description)
                     && latest.routing_description != b.routing_description
             });
+        // Compared with the old baseline: an untouched draft follows a newer description.
+        let untouched = self.draft.as_deref() == self.baseline.as_ref().map(|b| b.routing_description.as_str());
+        if description_saved || self.draft.is_none() || untouched {
+            self.draft = Some(latest.routing_description.clone());
+        }
         if !overlapping {
             self.baseline = Some(latest.clone());
-        }
-        let prev_base_desc = self.baseline.as_ref().map(|b| b.routing_description.as_str());
-        if description_saved || self.draft.is_none() || self.draft.as_deref() == prev_base_desc {
-            self.draft = Some(latest.routing_description.clone());
         }
         self.conflict = if overlapping { Some(latest.clone()) } else { None };
         self.settings = Some(latest);
@@ -350,6 +397,77 @@ impl BotPeerManagerState {
 pub fn bot_peer_manager_dialog<S: 'static>(
     state: &BotPeerManagerState,
     saved_changes: &[BotPeerAttempt],
+    on_action: crate::ActionCallback<S, BotPeerDialogAction>,
+    p: &Pal,
+    t: &Type,
+) -> El {
+    bot_peer_manager_dialog_impl(state, saved_changes, None, on_action, p, t)
+}
+
+/// Renders `BotPeerManagerDialog` with a real text input for the routing description and the list of
+/// exchanges.
+#[allow(clippy::too_many_arguments, reason = "view function mirrors component props")]
+pub fn bot_peer_manager_dialog_with_edits<S: 'static>(
+    state: &BotPeerManagerState,
+    saved_changes: &[BotPeerAttempt],
+    exchanges: &[BotPeerExchangeRow],
+    description: &TextEdit,
+    access: fn(&mut S) -> &mut TextEdit,
+    on_action: crate::ActionCallback<S, BotPeerDialogAction>,
+    p: &Pal,
+    t: &Type,
+) -> El {
+    let cb = on_action.clone();
+    let body = bot_peer_manager_dialog_impl(state, saved_changes, Some((description, access)), on_action, p, t);
+    let rows = if exchanges.is_empty() {
+        vec![field(
+            "bot-peer-exchanges-empty",
+            "No exchanges yet.",
+            None,
+            el(),
+            FieldLayout::Trailing,
+            Chrome::Settings,
+            p,
+            t,
+        )]
+    } else {
+        exchanges
+            .iter()
+            .map(|exchange| {
+                let with = if exchange.direction == "sent" {
+                    format!("To {}", exchange.recipient.name)
+                } else {
+                    format!("From {}", exchange.sender.name)
+                };
+                let cb = cb.clone();
+                let id = exchange.id.clone();
+                field(
+                    &format!("bot-peer-exchange-{}", exchange.id),
+                    &exchange.title,
+                    Some(&format!("{with} · {}", exchange_state_label(&exchange.state))),
+                    Button::new(format!("bot-peer-view-{}", exchange.id), "View exchange")
+                        .size(Size::Small)
+                        .variant(Variant::Transparent)
+                        .on_press(move |s: &mut S, _tx| cb(s, BotPeerDialogAction::ViewExchange(id.clone())))
+                        .build(p, t),
+                    FieldLayout::Trailing,
+                    Chrome::Settings,
+                    p,
+                    t,
+                )
+            })
+            .collect()
+    };
+    body.child(field_set("bot-peer-exchanges-set", "Exchanges", None, rows, Chrome::Settings, p, t))
+}
+
+/// A text field's value and where its edits go.
+type EditSlot<'a, S> = (&'a TextEdit, fn(&mut S) -> &mut TextEdit);
+
+fn bot_peer_manager_dialog_impl<S: 'static>(
+    state: &BotPeerManagerState,
+    saved_changes: &[BotPeerAttempt],
+    description: Option<EditSlot<'_, S>>,
     on_action: crate::ActionCallback<S, BotPeerDialogAction>,
     p: &Pal,
     t: &Type,
@@ -399,11 +517,28 @@ pub fn bot_peer_manager_dialog<S: 'static>(
             "bot-peer-desc-field",
             "When other Bots should ask me",
             Some("A short description of this Bot’s role. This helps route requests; it grants no access."),
-            el().key("bot-peer-desc-input")
-                .role("textbox")
-                .label("When other Bots should ask me")
-                .disabled(disabled)
-                .child(text(draft.clone()).font(t.regular).color(p.text)),
+            match description {
+                Some((edit, access)) => {
+                    let cb_desc = on_action.clone();
+                    text_input(edit, t.regular)
+                        .key("bot-peer-desc-input")
+                        .role("textbox")
+                        .label("When other Bots should ask me")
+                        .color(p.text)
+                        .disabled(disabled)
+                        .on_edit(access)
+                        .on_input_change(move |s: &mut S, _tx| {
+                            let value = access(s).text.clone();
+                            cb_desc(s, BotPeerDialogAction::EditDescription(value));
+                        })
+                }
+                None => el()
+                    .key("bot-peer-desc-input")
+                    .role("textbox")
+                    .label("When other Bots should ask me")
+                    .disabled(disabled)
+                    .child(text(draft.clone()).font(t.regular).color(p.text)),
+            },
             FieldLayout::Trailing,
             Chrome::Settings,
             p,
@@ -464,12 +599,10 @@ pub fn bot_peer_manager_dialog<S: 'static>(
             ));
         } else {
             for pair in &settings.pairs {
-                let req = BotPeerMutation::Revoke {
-                    bot_id: state.bot_id.clone(),
-                    mutation_id: format!("revoke-{}", pair.id),
-                    expected_revision: settings.revision.clone(),
+                let review = BotPeerDialogAction::ReviewRevoke {
                     pair_id: pair.id.clone(),
                     pair_revision: pair.revision.clone(),
+                    peer_name: pair.peer.name.clone(),
                 };
                 let cb = on_action.clone();
                 pair_rows.push(field(
@@ -481,7 +614,7 @@ pub fn bot_peer_manager_dialog<S: 'static>(
                         .size(Size::Small)
                         .variant(Variant::Transparent)
                         .disabled(disabled)
-                        .on_press(move |s: &mut S, _tx| cb(s, BotPeerDialogAction::ConfirmMutation(req.clone())))
+                        .on_press(move |s: &mut S, _tx| cb(s, review.clone()))
                         .build(p, t),
                     FieldLayout::Trailing,
                     Chrome::Settings,
@@ -490,8 +623,41 @@ pub fn bot_peer_manager_dialog<S: 'static>(
                 ));
             }
         }
+        let available: Vec<&BotPeerRef> = state
+            .catalog
+            .iter()
+            .flat_map(|catalog| &catalog.bots)
+            .filter(|bot| bot.bot_id != state.bot_id)
+            .filter(|bot| !settings.pairs.iter().any(|pair| pair.peer.bot_id == bot.bot_id))
+            .collect();
+        if !available.is_empty() {
+            let mut options =
+                row().key("bot-peer-candidates").role("radiogroup").label("Bot to approve").wrap().gap(4.0);
+            for bot in available {
+                let picked = bot.bot_id == state.candidate;
+                let name = if bot.available { bot.name.clone() } else { format!("{} · Unavailable", bot.name) };
+                let id = bot.bot_id.clone();
+                let cb = on_action.clone();
+                options = options.child(
+                    Button::new(format!("bot-peer-candidate-{}", bot.bot_id), name)
+                        .size(Size::Small)
+                        .variant(if picked { Variant::Filled } else { Variant::Transparent })
+                        .disabled(disabled || !bot.available)
+                        .on_press(move |s: &mut S, _tx| cb(s, BotPeerDialogAction::ChooseCandidate(id.clone())))
+                        .build(p, t)
+                        .role("radio")
+                        .checked(picked),
+                );
+            }
+            pair_rows.push(options);
+        }
         let chosen = state.catalog.as_ref().and_then(|c| {
-            c.bots.iter().find(|b| b.bot_id == state.candidate && b.available && b.bot_id != state.bot_id)
+            c.bots.iter().find(|b| {
+                b.bot_id == state.candidate
+                    && b.available
+                    && b.bot_id != state.bot_id
+                    && !settings.pairs.iter().any(|pair| pair.peer.bot_id == b.bot_id)
+            })
         });
         let cb_review = on_action.clone();
         let chosen_pair = chosen.map(|b| (b.bot_id.clone(), b.name.clone()));
@@ -614,6 +780,29 @@ pub fn bot_peer_exchange_dialog<S: 'static>(
         }
     }
     if let Some(ex) = exchange {
+        body = body.child(
+            col()
+                .key("bot-ex-request")
+                .gap(4.0)
+                .child(text(ex.title.clone()).font(t.strong).color(p.text))
+                .child(
+                    text(format!("{} → {} · {}", ex.sender.name, ex.recipient.name, exchange_state_label(&ex.state)))
+                        .font(t.small)
+                        .color(p.text2),
+                )
+                .child(text(ex.request_text.clone()).font(t.small).color(p.text)),
+        );
+        if let Some(result) = &ex.result {
+            let mut shown = col()
+                .key("bot-ex-result")
+                .gap(4.0)
+                .child(text(format!("Result · {}", result.outcome)).font(t.strong).color(p.text))
+                .child(text(result.text.clone()).font(t.small).color(p.text));
+            if result.truncated {
+                shown = shown.child(text("Result shortened by the computer.").font(t.small).color(p.text3));
+            }
+            body = body.child(shown);
+        }
         let host_stop_pending = ex.state == "stopping"
             || ex.last_stop.as_ref().is_some_and(|s| s.state == "requested" || s.state == "uncertain");
         if host_stop_pending && saved_stops.is_empty() {

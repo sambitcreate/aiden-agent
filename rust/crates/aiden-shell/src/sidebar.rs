@@ -59,6 +59,20 @@ pub const ROW_MENU: &str = "chat-menu";
 pub const SETTINGS_KEY: &str = "sidebar-settings";
 pub const PROFILE_KEY: &str = "sidebar-profile";
 
+/// Sentinel `workspace_id` for Bot summary rows projected into `SidebarData.chats` for the Inbox.
+pub const SIDEBAR_BOT_WORKSPACE_ID: &str = "__aiden_bot__";
+
+fn open_bot_id_from_pathname(pathname: &str) -> Option<&str> {
+    let rest = pathname.strip_prefix("/bots/")?.trim_matches('/');
+    if rest.is_empty() || rest == "new" {
+        return None;
+    }
+    if let Some((id, sub)) = rest.split_once('/') {
+        return (sub == "chat" && !id.is_empty()).then_some(id);
+    }
+    Some(rest)
+}
+
 /// A chat row's key.
 pub fn chat_key(id: &str) -> String {
     format!("chat-{id}")
@@ -136,15 +150,17 @@ pub struct SidebarModel {
     pub project_order: Vec<String>,
 }
 
-/// Convert `SidebarData`'s local chats into `InboxEntry` items for `aiden_shell::inbox_view`.
+/// Convert `SidebarData`'s local chats and Bot summaries into `InboxEntry` items for `aiden_shell::inbox_view`.
 fn inbox_entries_for_sidebar(
     data: &crate::host::SidebarData,
     host: aiden_ui::platform::Host,
 ) -> Vec<aiden_shell_core::inbox::InboxEntry> {
+    use std::collections::HashMap;
+
     use aiden_shared::chat_row_state::ChatRowState;
     use aiden_shell_core::inbox::{
-        ChatPendingAttention, InboxEntry, InboxEntrySource, InboxSignals, InboxWorkspace, apply_triage_signals,
-        index_workspaces_by_id, local_machine_label,
+        ChatPendingAttention, InboxBotInput, InboxEntry, InboxEntrySource, InboxSignals, InboxWorkspace,
+        apply_triage_signals, bot_inbox_rows, index_workspaces_by_id, local_machine_label,
     };
     use aiden_shell_core::sidebar::organize::{LOCAL_SIDEBAR_HOST_ID, project_order_key};
 
@@ -157,9 +173,10 @@ fn inbox_entries_for_sidebar(
     let platform = (host == aiden_ui::platform::Host::MacOs).then_some("darwin");
     let host_label = local_machine_label(platform).to_owned();
 
-    data.chats
+    let mut entries: Vec<InboxEntry> = data
+        .chats
         .iter()
-        .filter(|c| !c.draft)
+        .filter(|c| !c.draft && c.workspace_id != SIDEBAR_BOT_WORKSPACE_ID)
         .map(|c| {
             let project = by_id
                 .get(c.workspace_id.as_str())
@@ -219,7 +236,38 @@ fn inbox_entries_for_sidebar(
                 signals,
             }
         })
-        .collect()
+        .collect();
+
+    let mut bot_inputs = Vec::new();
+    let mut bot_unread: HashMap<&str, bool> = HashMap::new();
+    for c in data.chats.iter().filter(|c| !c.draft && c.workspace_id == SIDEBAR_BOT_WORKSPACE_ID) {
+        let state_kind = if c.failed {
+            Some("failed".to_owned())
+        } else if c.state == ChatRowState::Working {
+            Some("running".to_owned())
+        } else {
+            Some("idle".to_owned())
+        };
+        let needs_you = matches!(c.state, ChatRowState::NeedsInput | ChatRowState::NeedsApproval);
+        bot_unread.insert(c.id.as_str(), c.unread);
+        bot_inputs.push(InboxBotInput {
+            bot_id: c.id.clone(),
+            name: c.title.clone(),
+            state_kind,
+            activity_at: c.last_activity_at,
+            needs_you,
+            last_reply_at: c.last_assistant_at,
+        });
+    }
+    if !bot_inputs.is_empty() {
+        let open_bot_id = open_bot_id_from_pathname(&data.pathname);
+        let bot_rows = bot_inbox_rows(platform, &bot_inputs, open_bot_id, |bot_id, _| {
+            bot_unread.get(bot_id).copied().unwrap_or(false)
+        });
+        entries.extend(bot_rows.listed);
+    }
+
+    entries
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -245,7 +293,9 @@ fn compute_inbox_for_sidebar(
     let all_entries = inbox_entries_for_sidebar(data, host);
     let present: HashSet<String> = all_entries.iter().map(|e| e.key.clone()).collect();
     let filtered = if searching { filter_inbox_entries(&all_entries, search, "all") } else { all_entries };
-    let active_key = data.open_chat.as_deref().map(|id| project_order_key(LOCAL_SIDEBAR_HOST_ID, id));
+    let active_key = open_bot_id_from_pathname(&data.pathname)
+        .map(aiden_shell_core::inbox::bot_inbox_key)
+        .or_else(|| data.open_chat.as_deref().map(|id| project_order_key(LOCAL_SIDEBAR_HOST_ID, id)));
     state.compute(
         &filtered,
         &HashMap::new(),
@@ -322,8 +372,11 @@ impl SidebarModel {
                 },
             }));
         }
-        let (drafts, saved): (Vec<&SidebarChat>, Vec<&SidebarChat>) =
-            if show_local { data.chats.iter().partition(|c| c.draft) } else { (Vec::new(), Vec::new()) };
+        let (drafts, saved): (Vec<&SidebarChat>, Vec<&SidebarChat>) = if show_local {
+            data.chats.iter().filter(|c| c.workspace_id != SIDEBAR_BOT_WORKSPACE_ID).partition(|c| c.draft)
+        } else {
+            (Vec::new(), Vec::new())
+        };
         let mut summaries: Vec<SidebarChatSummary<SidebarChat>> = saved
             .iter()
             .map(|c| SidebarChatSummary {
@@ -497,9 +550,11 @@ impl SidebarModel {
                     sections.push(SectionModel { id: sec.as_str().to_owned(), label: sec.label().to_owned(), chats });
                 }
                 if sec != aiden_shell_core::inbox::InboxSection::Working || !ui.inbox_working_collapsed {
+                    let open_bot_id = open_bot_id_from_pathname(&data.pathname);
                     for r in sec_rows {
                         let is_open = match &r.entry.source {
                             InboxEntrySource::Local { chat_id } => open == Some(chat_id.as_str()),
+                            InboxEntrySource::Bot { bot_id, .. } => open_bot_id == Some(bot_id.as_str()),
                             _ => false,
                         };
                         rows.push(
@@ -1506,11 +1561,21 @@ pub fn sidebar<H: SidebarHost>(h: &H, cx: &Cx<H>, look: &Look) -> El {
         group_rects: Rc::new(group_rects),
         project_order: Rc::new(model.project_order.clone()),
     };
+    let open_bot_id = open_bot_id_from_pathname(&data.pathname);
+    let open_bot_shown_below = model.inbox.as_ref().is_some_and(|computed| {
+        open_bot_id.is_some_and(|id| {
+            aiden_shell_core::inbox::INBOX_SECTIONS.iter().any(|sec| {
+                computed.section(*sec).iter().any(|r| {
+                    matches!(&r.entry.source, aiden_shell_core::inbox::InboxEntrySource::Bot { bot_id, .. } if bot_id == id)
+                })
+            })
+        })
+    });
     let nav = PrimaryNav::<H> {
         pathname: data.pathname.clone(),
         caps: data.caps,
         new_agent_disabled: data.new_agent_disabled,
-        open_bot_shown_below: false,
+        open_bot_shown_below,
         new_chat_in_shortcut: None,
         on_new_agent: Rc::new(|s: &mut H, tx: &mut Tx| s.new_chat(None, tx)),
         on_new_chat_in: data
@@ -1640,6 +1705,7 @@ pub fn sidebar<H: SidebarHost>(h: &H, cx: &Cx<H>, look: &Look) -> El {
                     let visible_keys = Rc::new(computed.visible_row_keys(ui.inbox_working_collapsed));
                     let mark_time = ui.mark_time;
                     let render_row = |item: &ComputedInboxRow| -> El {
+                        let is_bot_row = matches!(&item.entry.source, InboxEntrySource::Bot { .. });
                         let chat_id = match &item.entry.source {
                             InboxEntrySource::Local { chat_id } => chat_id.clone(),
                             InboxEntrySource::Remote { chat_id, .. } => chat_id.clone(),
@@ -1647,7 +1713,11 @@ pub fn sidebar<H: SidebarHost>(h: &H, cx: &Cx<H>, look: &Look) -> El {
                                 bot_id.clone()
                             }
                         };
-                        let selected = data.open_chat.as_deref() == Some(chat_id.as_str());
+                        let selected = if is_bot_row {
+                            open_bot_id == Some(chat_id.as_str())
+                        } else {
+                            data.open_chat.as_deref() == Some(chat_id.as_str())
+                        };
                         let btn_key = inbox_row_button_key(&item.key);
                         let is_tab_stop = tab_stop.as_deref() == Some(btn_key.as_str());
                         let hint = model.hints.get(&chat_id).map(String::as_str);
@@ -1655,17 +1725,26 @@ pub fn sidebar<H: SidebarHost>(h: &H, cx: &Cx<H>, look: &Look) -> El {
                         let open_id = chat_id.clone();
                         let on_open: RowAction<H> = Rc::new(move |s: &mut H, tx: &mut Tx| {
                             s.ui_mut().inbox_state.touch_one(&open_key);
-                            s.open_chat(&open_id, tx);
+                            if is_bot_row {
+                                s.navigate(&format!("/bots/{open_id}"), tx);
+                            } else {
+                                s.open_chat(&open_id, tx);
+                            }
                         });
                         let on_action: Option<RowAction<H>> = item.action.map(|_| {
                             let act_key = item.key.clone();
                             let act_id = chat_id.clone();
                             Rc::new(move |s: &mut H, tx: &mut Tx| {
                                 s.ui_mut().inbox_state.touch_one(&act_key);
-                                s.mark_chat_read(&act_id, tx);
+                                if is_bot_row {
+                                    s.navigate(&format!("/__bot-mark-read/{act_id}"), tx);
+                                } else {
+                                    s.mark_chat_read(&act_id, tx);
+                                }
                             }) as RowAction<H>
                         });
-                        let on_menu: RowMenu<H> = row_menu::<H>(&chat_id);
+                        // A Bot has no chat menu: Rename, Move and Delete there would name a chat that isn't one.
+                        let on_menu: Option<RowMenu<H>> = (!is_bot_row).then(|| row_menu::<H>(&chat_id));
                         let focus_row_key = item.key.clone();
                         let focus_btn_key = btn_key.clone();
                         let focus_all_keys = shared.keys.clone();
@@ -1694,7 +1773,7 @@ pub fn sidebar<H: SidebarHost>(h: &H, cx: &Cx<H>, look: &Look) -> El {
                             mark_time,
                             on_open,
                             on_action,
-                            Some(on_menu),
+                            on_menu,
                             Some(on_focus),
                             look,
                         )

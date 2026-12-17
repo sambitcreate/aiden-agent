@@ -808,6 +808,11 @@ impl BotAvatarActivityState {
         self.settler.advance_to(now_ms);
     }
 
+    /// When the face next changes by itself.
+    pub fn deadline(&self) -> Option<i64> {
+        self.settler.deadline()
+    }
+
     pub fn now_ms(&self) -> i64 {
         self.now_ms
     }

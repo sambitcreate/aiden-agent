@@ -6,10 +6,11 @@ use std::rc::Rc;
 use aiden_feature_bots_pages::approvals::{BotApprovalAlways, BotApprovalPrompt};
 use aiden_feature_bots_pages::chat_pane::{
     BOT_ACCESS_CHANGED_TEXT, BotActivityStep, BotActivityWording, BotApprovalStatus, BotAskOption, BotAskQuestion,
-    BotAvatarPose, BotChatEffect, BotChatPaneAction, BotChatPaneEdits, BotChatPaneState, BotLiveActivity, BotLiveApply,
-    BotLiveEvent, BotLiveEventKind, BotLiveSnapshot, BotPaneText, BotPendingQuestion, BotPendingSend, BotResumeAttempt,
-    BotResumeJournal, BotResumeStatus, BotSpendingStatus, BusySendMode, bot_visible_send_ids, match_bot_pending_sends,
-    settle_bot_pending_sends, should_offer_auto_mode,
+    BotAvatarPose, BotCard, BotChatEffect, BotChatPaneAction, BotChatPaneEdits, BotChatPaneState, BotLiveActivity,
+    BotLiveApply, BotLiveEvent, BotLiveEventKind, BotLiveSnapshot, BotPaneText, BotPendingQuestion, BotPendingSend,
+    BotResumeAttempt, BotResumeJournal, BotResumeStatus, BotSpendingStatus, BotUsageLimitWait, BusySendMode,
+    PENDING_SEND_SETTLE_MS, bot_visible_send_ids, elapsed_label, match_bot_pending_sends, settle_bot_pending_sends,
+    should_offer_auto_mode,
 };
 use aiden_feature_bots_pages::chat_pause::BotSessionState;
 use aiden_feature_bots_pages::remote_bot_session::{
@@ -239,6 +240,7 @@ fn handoff(wait_id: &str, kind: &str, takes_note: bool) -> RemoteBotHandoff {
         origin: if kind == "sign_in" { Some("https://github.com".to_owned()) } else { None },
         target: if kind == "sign_in" { Some("browser".to_owned()) } else { None },
         takes_note,
+        on_mac: false,
     }
 }
 
@@ -260,6 +262,7 @@ fn pending_plan(status: &str) -> BotPlanView {
             },
         )],
         revision: 1,
+        expires_at: None,
         from: Some("Jester".to_owned()),
     }
 }
@@ -1263,10 +1266,9 @@ fn a_shared_cards_answer_removes_only_the_waits_it_reached() {
     h.settle();
     assert_eq!(approval_effects(&h).iter().map(|e| e.0.clone()).collect::<Vec<_>>(), vec!["wait-1", "wait-2"]);
     complete_approval_group(&mut h, &["wait-1".to_owned(), "wait-2".to_owned()], vec![Ok(false), Ok(true)]);
-    let card = h.by_role("region", "Request from Planner: Review before Send email").expect("card stays for wait-1");
+    assert!(h.by_role("region", "Request from Planner: Review before Send email").is_some(), "card stays for wait-1");
     assert!(!states(&h, "button", "Allow once").iter().any(|s| s == "disabled"));
-    assert!(h.by_role("alert", "").is_none());
-    let _ = card;
+    assert!(h.all_by_role("alert").is_empty());
     assert!(click_role(&mut h, "button", "Allow once"));
     h.settle();
     assert_eq!(approval_effects(&h).len(), 3);
@@ -1473,14 +1475,13 @@ fn a_long_turn_shows_its_elapsed_time_on_the_status_line_and_one_stop_the_compos
     snap.activity =
         Some(BotLiveActivity { phase: "thinking".to_owned(), app: None, started_at: 1_000_000 - 25_000, step: None });
     let mut h = mount_pane(pane_with(snap));
-    let line = h.by_role("group", "Thinking").expect("status line");
-    assert!(h.state().pane.elapsed_label(1_000_000 - 25_000).as_deref().is_some_and(|l| l.starts_with("2")));
+    assert!(h.by_role("group", "Thinking").is_some(), "status line");
+    assert_eq!(elapsed_label(1_000_000 - 25_000, 1_000_000).as_deref(), Some("25s"));
     assert!(all_text(&h).contains("· 25s"));
     let stop_buttons: Vec<_> =
         h.all_by_role("button").into_iter().filter(|b| b.name().is_some_and(|n| n.starts_with("Stop"))).collect();
     assert_eq!(stop_buttons.len(), 1);
     assert_eq!(stop_buttons[0].name(), Some("Stop generating"));
-    let _ = line;
     h.click_node(&stop_buttons[0]);
     h.settle();
     assert!(h.state().effects.iter().any(|e| matches!(e, BotChatEffect::Stop { .. })));
@@ -3286,7 +3287,7 @@ fn a_not_waiting_plan_answer_stays_truthful_keeps_the_card_and_can_be_retried_af
     h.settle();
     assert!(!all_text(&h).contains("Access changed. Ask for a new plan."));
     assert!(has_role_name(&h, "button", "Deny"));
-    assert!(!all_text(&h).contains("That plan was already answered or closed.") || true);
+    assert!(h.all_by_role("alert").is_empty());
     assert!(states(&h, "button", "Send message").iter().any(|s| s == "disabled"));
     assert!(!h.state().effects.iter().any(|e| matches!(e, BotChatEffect::Send { .. })));
     assert_eq!(h.state().effects.iter().filter(|e| matches!(e, BotChatEffect::RespondPlan { .. })).count(), 3);
@@ -3339,9 +3340,8 @@ fn a_repeated_approval_requests_always_truthfully_preserves_the_draft_and_manage
             auto_would_judge: true,
         },
     );
-    let card = h.by_role("region", "Request from Planner: Review before Send email").expect("approval card");
+    assert!(h.by_role("region", "Request from Planner: Review before Send email").is_some(), "approval card");
     assert!(all_text(&h).contains("You’ve allowed this 3 times in the last 2 weeks."));
-    let _ = card;
     let names: Vec<String> = h.all_by_role("button").into_iter().filter_map(|b| b.name().map(str::to_owned)).collect();
     let pos = |n: &str| names.iter().position(|x| x == n).unwrap_or(999);
     assert!(pos("Deny") < pos("Allow once") && pos("Allow once") < pos("More ways to allow"));
@@ -3577,4 +3577,746 @@ fn the_approval_keyboard_shortcut_stays_one_time_on_an_offered_card_respects_dra
     assert_eq!(approval_effects(&h), vec![("keys-1".to_owned(), "allow".to_owned(), None)]);
     complete_approval_group(&mut h, &["keys-1".to_owned()], vec![Ok(true)]);
     assert!(all_text(&h).contains("Allowed once"));
+}
+
+fn running(change: impl FnOnce(&mut BotLiveSnapshot)) -> BotChatPaneState {
+    let mut snap = snapshot();
+    snap.state = BotSessionState::Running { submission_id: "s1".to_owned() };
+    change(&mut snap);
+    pane_with(snap)
+}
+
+fn shell_prompt() -> BotApprovalPrompt {
+    BotApprovalPrompt {
+        bot_id: "bot-1".to_owned(),
+        wait_id: "approval-1".to_owned(),
+        tool_call_id: "tool-approval".to_owned(),
+        tool_name: "shell".to_owned(),
+        summary: "Run a command".to_owned(),
+        ..BotApprovalPrompt::default()
+    }
+}
+
+/// rust-only: a chat opened again never reuses a request id, so the host cannot take a new message for an old one
+#[test]
+fn two_panes_for_the_same_bot_never_send_under_the_same_request_id() {
+    let sent_id = || {
+        let mut h = mount_pane(pane_with(snapshot()));
+        set_text(&mut h, "bcp-composer", "Hello");
+        assert!(click_role(&mut h, "button", "Send message"));
+        send_effects(&h)[0].0.clone()
+    };
+    assert_ne!(sent_id(), sent_id());
+}
+
+/// rust-only: an event lost while the pane waits for a fresh snapshot asks for another one
+#[test]
+fn a_gap_among_the_events_held_for_a_snapshot_asks_for_another() {
+    let mut h = mount_pane(pane_with(snapshot()));
+    let epoch = h.state().pane.snapshot.as_ref().unwrap().epoch.clone();
+    let partial = |text: &str| BotLiveEventKind::Partial(Some(text.to_owned()));
+    h.update(|s, _| s.pane.begin_subscribe());
+    h.update(|s, _| s.pane.resubscribe_needed = true);
+    // The snapshot on its way stands at 4; event 5 never arrived.
+    emit_at(&mut h, &epoch, 6, partial("after the gap"));
+    h.update(|s, _| {
+        let fresh = BotLiveSnapshot { seq: 4, epoch: epoch.clone(), ..snapshot() };
+        s.pane.on_snapshot(fresh);
+    });
+    assert!(h.state().pane.resubscribe_needed, "the gap is not papered over");
+    assert_ne!(h.state().pane.snapshot.as_ref().unwrap().partial.as_deref(), Some("after the gap"));
+}
+
+/// rust-only: ⌘↩ answers the approval on show, and only while the message box is empty and that card is the one shown
+#[test]
+fn the_approval_keys_answer_only_the_card_on_show() {
+    let approvals = |h: &Harness<PaneHarness>| {
+        h.state().effects.iter().filter(|effect| matches!(effect, BotChatEffect::Approve { .. })).count()
+    };
+    let mut h = mount_pane(running(|snap| snap.handoff = Some(handoff("ho-1", "action", true))));
+    emit_prompt(&mut h, shell_prompt());
+    assert!(has_role_name(&h, "group", "Planner needs you"));
+    h.focus("bcp-composer");
+    h.press("Meta+Enter");
+    h.settle();
+    assert_eq!(approvals(&h), 0, "the approval is behind another card");
+    emit(&mut h, BotLiveEventKind::Handoff(None));
+    set_text(&mut h, "bcp-composer", "words");
+    h.focus("bcp-composer");
+    h.press("Meta+Backspace");
+    h.settle();
+    assert_eq!(approvals(&h), 0, "the message box keeps its own keys");
+    set_text(&mut h, "bcp-composer", "");
+    h.press("Meta+Enter");
+    h.settle();
+    assert_eq!(approvals(&h), 1);
+}
+
+/// rust-only: with two issues open, the card's button answers the issue it shows
+#[test]
+fn each_issue_card_answers_its_own_issue() {
+    let issue = |id: &str, title: &str| BotTranscriptEntry::Issue {
+        id: format!("entry-{id}"),
+        issue: serde_json::json!({
+            "id": id, "botId": "bot-1", "kind": "routine_paused", "dedupeKey": format!("routine:{id}"), "title": title,
+            "body": "It failed.", "routineId": id, "actions": [{ "kind": "resume_routine", "routineId": id }],
+            "createdAt": 1,
+        }),
+        status: "open".to_owned(),
+        at: Some(1),
+    };
+    let mut snap = snapshot();
+    snap.entries = vec![issue("r1", "Brief is paused"), issue("r2", "Digest is paused")];
+    let mut h = mount_pane(pane_with(snap));
+    let shown = |h: &Harness<PaneHarness>, title: &str| has_role_name(h, "group", title);
+    for _ in 0..2 {
+        let expected = if shown(&h, "Brief is paused") { "r1" } else { "r2" };
+        assert!(click_role(&mut h, "button", "Resume routine"));
+        h.settle();
+        let Some(BotChatEffect::AnswerIssue { issue_id, action, .. }) = h.state().effects.last() else {
+            panic!("the issue was answered")
+        };
+        assert_eq!(issue_id, expected);
+        assert_eq!(action["routineId"], expected);
+        assert!(click_role(&mut h, "button", "Next"));
+        h.settle();
+    }
+    let answered = |id: &str| {
+        h.state().effects.iter().any(|e| matches!(e, BotChatEffect::AnswerIssue { issue_id, .. } if issue_id == id))
+    };
+    assert!(answered("r1") && answered("r2"), "both cards had their turn");
+}
+
+/// rust-only: a suggested skill is answered as a skill, never as a routine proposal
+#[test]
+fn a_skill_suggestion_is_answered_as_a_skill() {
+    let mut snap = snapshot();
+    snap.entries = vec![BotTranscriptEntry::SkillProposal {
+        id: "sp-1".to_owned(),
+        proposal: serde_json::json!({
+            "proposalId": "skill-1", "name": "Weekly review", "why": "You do this every Friday.",
+            "description": "Collects the week.",
+        }),
+        status: "pending".to_owned(),
+        at: Some(1),
+    }];
+    let mut pane = pane_with(snap);
+    let card = BotCard::Skill { proposal_id: "skill-1".to_owned() };
+    let effects = pane.handle_action(BotChatPaneAction::AnswerCard { card: card.clone(), decision: "add".to_owned() });
+    let expected =
+        BotChatEffect::AnswerCard { bot_id: "bot-1".to_owned(), card: card.clone(), decision: "add".to_owned() };
+    assert_eq!(effects, [expected]);
+    assert_eq!(pane.card_busy(&card), Some("add"));
+    let again = pane.handle_action(BotChatPaneAction::AnswerCard { card, decision: "dismiss".to_owned() });
+    assert_eq!(again, [], "one card, one answer");
+}
+
+/// rust-only: several questions are asked one at a time and answered together; the next prompt starts empty
+#[test]
+fn several_questions_are_answered_together_and_the_next_prompt_starts_empty() {
+    let mut question = colour_question();
+    let mut days = question.questions[0].clone();
+    days.question = "Which days?".to_owned();
+    days.multi_select = true;
+    question.questions.push(days);
+    let mut h = mount_pane(running(|snap| snap.question = Some(question)));
+    let choose = |h: &mut Harness<PaneHarness>, label: &str| {
+        let options = h.all_by_role("button");
+        let option = options.into_iter().find(|node| node.name().is_some_and(|name| name.starts_with(label)));
+        h.click_node(&option.unwrap_or_else(|| panic!("no option {label}")));
+        h.settle();
+    };
+    choose(&mut h, "Red");
+    assert!(click_role(&mut h, "button", "Next"));
+    h.settle();
+    assert!(has_role_name(&h, "heading", "Which days?"));
+    choose(&mut h, "Red");
+    choose(&mut h, "Blue");
+    assert!(click_role(&mut h, "button", "Submit"));
+    h.settle();
+    let Some(BotChatEffect::AnswerQuestion { wait_id, response, .. }) = h.state().effects.last() else {
+        panic!("the prompt was answered")
+    };
+    assert_eq!(wait_id, "wait-1");
+    let answers: Vec<serde_json::Value> = response.answers.iter().map(|answer| answer.to_wire()).collect();
+    assert_eq!(
+        serde_json::Value::from(answers),
+        serde_json::json!([
+            { "questionIndex": 0, "kind": "option", "answer": "Red" },
+            { "questionIndex": 1, "kind": "multi", "selected": ["Blue", "Red"] },
+        ])
+    );
+    let next = BotPendingQuestion { wait_id: "wait-2".to_owned(), ..colour_question() };
+    emit(&mut h, BotLiveEventKind::Question(Some(next)));
+    assert!(has_role_name(&h, "heading", "Which colour should the banner use?"));
+    assert!(states(&h, "button", "Submit").iter().any(|s| s == "disabled"), "nothing is chosen for it yet");
+}
+
+/// rust-only: a refused send gives its photos back with its words, before anything typed since
+#[test]
+fn a_refused_send_gives_words_and_photos_back() {
+    let mut pane = pane_with(snapshot());
+    pane.attach_photo("cat.png");
+    pane.draft = "Look".to_owned();
+    let (request_id, _) = pane.send(None).unwrap();
+    assert_eq!((pane.attached_photos, pane.draft.as_str()), (0, ""));
+    pane.draft = "and this".to_owned();
+    pane.attach_photo("dog.png");
+    pane.on_send_failed(&request_id, "Busy.");
+    assert_eq!(pane.attachment_names, ["cat.png", "dog.png"]);
+    assert_eq!(pane.attached_photos, 2);
+    assert!(pane.draft.starts_with("Look") && pane.draft.ends_with("and this"), "{:?}", pane.draft);
+}
+
+/// rust-only: an accepted message whose entry never shows does not stay in the chat for good
+#[test]
+fn an_accepted_echo_that_never_settles_leaves() {
+    let mut pane = pane_with(snapshot());
+    pane.draft = "Hello".to_owned();
+    let (request_id, _) = pane.send(None).unwrap();
+    pane.on_send_ack(&request_id);
+    pane.tick(pane.now_ms + PENDING_SEND_SETTLE_MS - 1);
+    assert_eq!(pane.pending_sends.len(), 1);
+    pane.tick(pane.now_ms + 1);
+    assert!(pane.pending_sends.is_empty());
+}
+
+/// rust-only: a run held by a provider's usage limit says when it tries again, and Retry now tries at once
+#[test]
+fn a_run_waiting_for_a_usage_limit_offers_retry_now() {
+    let mut pane = running(|_| {});
+    let at = pane.now_ms + 3_600_000;
+    pane.usage_limit = Some(BotUsageLimitWait {
+        provider_label: "Codex".to_owned(),
+        next_try_at: at,
+        trying: false,
+        next_try: "at 3:00 PM".to_owned(),
+    });
+    let mut h = mount_pane(pane);
+    assert!(all_text(&h).contains("Waiting for Codex’s usage limit"));
+    assert!(
+        all_text(&h)
+            .contains("Next try at 3:00 PM. Planner keeps the same model and carries on when the limit clears.")
+    );
+    assert!(click_role(&mut h, "button", "Retry now"));
+    let retried = BotChatEffect::RetryUsageLimit { bot_id: "bot-1".to_owned() };
+    assert_eq!(h.state().effects.last(), Some(&retried));
+    h.update(|s, _| s.pane.tick(at));
+    h.settle();
+    assert!(all_text(&h).contains("Trying Codex again…"));
+    assert!(!has_role_name(&h, "button", "Retry now"));
+}
+
+/// rust-only: the status line names the app, says the Bot is still going after two minutes, and offers Stop after ten quiet ones
+#[test]
+fn a_long_quiet_turn_says_it_is_still_going_then_that_it_takes_longer() {
+    let start = 1_000_000;
+    let mut h = mount_pane(running(|snap| {
+        snap.activity = Some(BotLiveActivity {
+            phase: "app".to_owned(),
+            app: Some("Gmail".to_owned()),
+            started_at: start,
+            step: None,
+        });
+    }));
+    assert!(has_role_name(&h, "group", "Using Gmail"));
+    let note_after = |h: &mut Harness<PaneHarness>, ms: i64| {
+        h.update(|s, _| s.pane.tick(start + ms));
+        h.settle();
+        subtree_text(h, "bcp-still-going")
+    };
+    assert_eq!(note_after(&mut h, 119_999), "");
+    assert_eq!(note_after(&mut h, 120_000), "Still going. I'll message you when it's done.");
+    assert_eq!(note_after(&mut h, 600_000), "This is taking longer than usual. You can stop it from the message box.");
+}
+
+/// rust-only: composer Attach opens picker, renders attachment chips with remove, sends, and restores on failure
+#[test]
+fn composer_attach_opens_picker_renders_attachment_chips_removes_and_sends() {
+    use aiden_feature_bots_pages::chat_pane::BotChatAttachment;
+
+    let mut h = mount_pane(pane_with(snapshot()));
+    assert!(click_role(&mut h, "button", "Attach files or images"));
+    h.settle();
+    assert!(
+        h.state().effects.iter().any(|e| matches!(e, BotChatEffect::PickAttachments { bot_id } if bot_id == "bot-1"))
+    );
+
+    h.update(|s, _| {
+        s.pane.add_attachment(BotChatAttachment {
+            id: "att-1".to_owned(),
+            name: "photo-1.png".to_owned(),
+            mime_type: "image/png".to_owned(),
+            path: Some("/tmp/photo-1.png".to_owned()),
+            data: None,
+        });
+        s.pane.add_attachment(BotChatAttachment {
+            id: "att-2".to_owned(),
+            name: "notes.pdf".to_owned(),
+            mime_type: "application/pdf".to_owned(),
+            path: Some("/tmp/notes.pdf".to_owned()),
+            data: None,
+        });
+    });
+    h.settle();
+    assert!(all_text(&h).contains("2 attachments are ready."));
+    assert!(all_text(&h).contains("photo-1.png"));
+    assert!(all_text(&h).contains("notes.pdf"));
+
+    assert!(click_role(&mut h, "button", "Remove notes.pdf"));
+    h.settle();
+    assert!(all_text(&h).contains("1 attachment is ready."));
+    assert!(!all_text(&h).contains("notes.pdf"));
+
+    assert!(click_role(&mut h, "button", "Send message"));
+    h.settle();
+    let req_id = h
+        .state()
+        .effects
+        .iter()
+        .find_map(|e| match e {
+            BotChatEffect::Send { request_id, photos, .. } if *photos == 1 => Some(request_id.clone()),
+            _ => None,
+        })
+        .expect("send effect with 1 attachment");
+    assert!(h.state().pane.attachments.is_empty());
+
+    h.update(|s, _| s.pane.on_send_failed(&req_id, "Network lost"));
+    h.settle();
+    assert_eq!(h.state().pane.attachments.len(), 1);
+    assert_eq!(h.state().pane.attachments[0].name, "photo-1.png");
+    assert!(all_text(&h).contains("1 attachment is ready."));
+}
+
+/// rust-only: composer Voice toggles recording/transcribing and inserts transcript into the draft
+#[test]
+fn composer_voice_toggles_recording_and_inserts_transcript_into_draft() {
+    use aiden_feature_bots_pages::chat_pane::BotVoiceInputState;
+
+    let mut pane = pane_with(snapshot());
+    pane.draft = "Hello".to_owned();
+    let mut h = mount_pane(pane);
+    h.update(|s, _| s.pane.sync_edits(&mut s.edits));
+    h.settle();
+
+    assert!(click_role(&mut h, "button", "Start voice input"));
+    h.settle();
+    assert_eq!(h.state().pane.voice_state, BotVoiceInputState::Recording);
+    assert!(
+        h.state().effects.iter().any(|e| matches!(e, BotChatEffect::StartVoiceInput { bot_id } if bot_id == "bot-1"))
+    );
+    assert!(has_role_name(&h, "button", "Stop voice input"));
+
+    assert!(click_role(&mut h, "button", "Stop voice input"));
+    h.settle();
+    assert_eq!(h.state().pane.voice_state, BotVoiceInputState::Transcribing);
+    assert!(
+        h.state().effects.iter().any(|e| matches!(e, BotChatEffect::StopVoiceInput { bot_id } if bot_id == "bot-1"))
+    );
+    assert!(has_role_name(&h, "button", "Transcribing voice…"));
+
+    h.update(|s, _| {
+        let _ = s
+            .pane
+            .dispatch(BotChatPaneAction::InsertVoiceTranscript { text: "world from voice".to_owned() }, &mut s.edits);
+    });
+    h.settle();
+    assert_eq!(h.state().pane.voice_state, BotVoiceInputState::Idle);
+    assert_eq!(h.state().pane.draft, "Hello world from voice");
+    assert_eq!(field(&h, "bcp-composer", "value").as_deref(), Some("Hello world from voice"));
+    assert!(has_role_name(&h, "button", "Start voice input"));
+}
+
+/// rust-only: shared images render decoded pixels or clean fallback and trigger PreviewImage on click
+#[test]
+fn shared_image_renders_real_pixels_or_fallback_and_triggers_preview_on_click() {
+    use std::sync::Arc;
+
+    use aiden_feature_bots_pages::chat_pane::{BotChatPaneViewHooks, BotSharedImageRef, bot_chat_pane_view_with_hooks};
+
+    struct ImageHarness {
+        pane: BotChatPaneState,
+        edits: BotChatPaneEdits,
+        effects: Vec<BotChatEffect>,
+        hooks: BotChatPaneViewHooks<ImageHarness>,
+    }
+
+    fn image_view(s: &ImageHarness, _: &mut Cx<ImageHarness>) -> El {
+        let (p, t, _) = kit();
+        bot_chat_pane_view_with_hooks(
+            &s.pane,
+            &s.edits,
+            |st: &mut ImageHarness| &mut st.edits,
+            Rc::new(|st: &mut ImageHarness, action: BotChatPaneAction| {
+                let fx = st.pane.dispatch(action, &mut st.edits);
+                st.effects.extend(fx);
+            }),
+            Rc::new(|st: &mut ImageHarness, text: BotPaneText| {
+                if let BotPaneText::Composer(val) = text {
+                    st.pane.draft = val;
+                }
+            }),
+            &s.hooks,
+            &p,
+            &t,
+        )
+    }
+
+    let cache = rune::ImageCache::new(Arc::new(|| {}));
+    let decoded = cache.rgba(16, 12, vec![255; 16 * 12 * 4]);
+    let decoded_for_hook = decoded.clone();
+    let hooks = BotChatPaneViewHooks {
+        render_approval_card: None,
+        resolve_shared_image: Some(Rc::new(move |img: &BotSharedImageRef<'_>| {
+            (img.id == "img-1" && !img.data.is_empty()).then(|| decoded_for_hook.clone())
+        })),
+    };
+
+    let mut snap = snapshot();
+    snap.entries = vec![
+        BotTranscriptEntry::SharedImage {
+            id: "img-1".to_owned(),
+            name: "diagram.png".to_owned(),
+            mime_type: "image/png".to_owned(),
+            size: 128,
+            data: "iVBORw0KGgo=".to_owned(),
+            at: Some(10),
+        },
+        BotTranscriptEntry::SharedImage {
+            id: "img-2".to_owned(),
+            name: "missing.png".to_owned(),
+            mime_type: "image/png".to_owned(),
+            size: 0,
+            data: String::new(),
+            at: Some(20),
+        },
+    ];
+    let state = ImageHarness { pane: pane_with(snap), edits: BotChatPaneEdits::default(), effects: Vec::new(), hooks };
+    let mut h = mount_with(state, image_view);
+
+    assert!(has_role_name(&h, "img", "diagram.png"));
+    assert!(has_role_name(&h, "button", "Preview diagram.png"));
+    assert!(has_role_name(&h, "img", "missing.png"));
+    assert!(all_text(&h).contains("Image: missing.png"));
+    assert!(!has_role_name(&h, "button", "Preview missing.png"));
+
+    assert!(click_role(&mut h, "button", "Preview diagram.png"));
+    h.settle();
+    assert!(h.state().effects.iter().any(|e| matches!(
+        e,
+        BotChatEffect::PreviewImage { bot_id, id, name, mime_type, data }
+            if bot_id == "bot-1"
+                && id == "img-1"
+                && name == "diagram.png"
+                && mime_type == "image/png"
+                && data == "iVBORw0KGgo="
+    )));
+}
+
+/// rust-only: persisted resume journal store saves, hydrates across restarts, settles, and fails closed on write error
+#[test]
+fn persisted_resume_journal_saves_hydrates_across_restart_and_settles() {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+
+    use aiden_feature_bots_pages::chat_pane::{
+        BotResumeAcknowledgement, BotResumeJournalStore, SharedResumeJournalStore,
+    };
+
+    #[derive(Debug, Default)]
+    struct TestStore {
+        rows: HashMap<String, Vec<BotResumeAttempt>>,
+        fail_save: bool,
+        fail_load: bool,
+    }
+
+    impl BotResumeJournalStore for TestStore {
+        fn load(&self, bot_id: &str) -> Result<Vec<BotResumeAttempt>, String> {
+            if self.fail_load {
+                return Err("Saved Resume requests need review.".to_owned());
+            }
+            Ok(self.rows.get(bot_id).cloned().unwrap_or_default())
+        }
+
+        fn save(&mut self, attempt: &BotResumeAttempt) -> Result<(), String> {
+            if self.fail_save {
+                return Err("disk full".to_owned());
+            }
+            let entry = self.rows.entry(attempt.bot_id.clone()).or_default();
+            entry.retain(|r| r.request_id != attempt.request_id);
+            entry.push(attempt.clone());
+            Ok(())
+        }
+
+        fn remove(&mut self, bot_id: &str, request_id: &str) -> Result<(), String> {
+            if let Some(entry) = self.rows.get_mut(bot_id) {
+                entry.retain(|r| r.request_id != request_id);
+            }
+            Ok(())
+        }
+    }
+
+    let store: SharedResumeJournalStore = Rc::new(RefCell::new(TestStore::default()));
+    let mut snap = snapshot();
+    snap.state = BotSessionState::Interrupted { submission_id: "sub-9".to_owned(), blocked: None };
+
+    let mut pane1 = pane_with(snap.clone());
+    pane1.now_ms = 5_000;
+    pane1.attach_resume_journal_store(store.clone());
+    let attempt = BotResumeAttempt {
+        version: 1,
+        bot_id: "bot-1".to_owned(),
+        submission_id: "sub-9".to_owned(),
+        request_id: "req-persist-1".to_owned(),
+        acknowledgement: BotResumeAcknowledgement::ordinary(),
+        created_at: 5_000,
+        attempts: 0,
+    };
+    let saved = pane1.journal.record(attempt, false, 5_000).expect("persisted save");
+    assert_eq!(saved.attempts, 1);
+
+    // Simulate app restart with a fresh pane attached to the same store.
+    let mut pane2 = pane_with(snap);
+    pane2.attach_resume_journal_store(store.clone());
+    assert_eq!(pane2.saved_resumes.len(), 1);
+    assert_eq!(pane2.saved_resumes[0].request_id, "req-persist-1");
+    let h = mount_pane(pane2.clone());
+    assert!(has_role_name(&h, "button", "Retry saved Resume"));
+
+    // Settling removes it from the persistent store.
+    assert!(pane2.journal.settle("req-persist-1"));
+    let mut pane3 = pane_with(snapshot());
+    pane3.attach_resume_journal_store(store);
+    assert!(pane3.saved_resumes.is_empty());
+
+    // Failing store refuses writes without mutating in-memory rows.
+    let failing: SharedResumeJournalStore = Rc::new(RefCell::new(TestStore { fail_save: true, ..Default::default() }));
+    let mut pane4 = pane_with(snapshot());
+    pane4.attach_resume_journal_store(failing);
+    let err = pane4
+        .journal
+        .record(
+            BotResumeAttempt {
+                version: 1,
+                bot_id: "bot-1".to_owned(),
+                submission_id: "sub-10".to_owned(),
+                request_id: "req-fail".to_owned(),
+                acknowledgement: BotResumeAcknowledgement::ordinary(),
+                created_at: 1_000,
+                attempts: 0,
+            },
+            false,
+            1_000,
+        )
+        .expect_err("failing store must fail closed");
+    assert_eq!(err, "This device couldn’t retain the Resume request safely.");
+    assert!(pane4.journal.pending("bot-1").is_empty());
+
+    // A journal that can't be read may hold an unconfirmed Resume, so no other one may start.
+    let unreadable: SharedResumeJournalStore =
+        Rc::new(RefCell::new(TestStore { fail_load: true, ..Default::default() }));
+    let mut snap = snapshot();
+    snap.state = BotSessionState::Interrupted { submission_id: "sub-9".to_owned(), blocked: None };
+    let mut pane5 = pane_with(snap);
+    pane5.attach_resume_journal_store(unreadable);
+    assert_eq!(pane5.resume_clicked(), Err("Saved Resume requests need review.".to_owned()));
+    assert!(!pane5.resume_sending);
+    let h = mount_pane(pane5);
+    assert!(all_text(&h).contains("Saved Resume requests need review."));
+}
+
+/// rust-only: toasts expire automatically based on TTL when tick_toasts or tick advances the clock
+#[test]
+fn toasts_expire_automatically_on_tick_toasts_and_tick() {
+    let mut pane = pane_with(snapshot());
+    pane.now_ms = 10_000;
+    pane.push_toast("info", "Copied to clipboard", None);
+    pane.push_toast("error", "Could not reach host", None);
+    let mut h = mount_pane(pane);
+    assert!(all_text(&h).contains("Copied to clipboard"));
+    assert!(all_text(&h).contains("Could not reach host"));
+
+    let dismissed_early = super::edit(&mut h, |s| s.pane.tick_toasts(13_999));
+    h.settle();
+    assert_eq!(dismissed_early, 0);
+    assert_eq!(h.state().pane.toasts.len(), 2);
+
+    let dismissed = super::edit(&mut h, |s| s.pane.tick_toasts(14_000));
+    h.settle();
+    assert_eq!(dismissed, 2, "errors leave with the rest, as Sonner's do");
+    assert!(!all_text(&h).contains("Copied to clipboard"));
+    assert!(!all_text(&h).contains("Could not reach host"));
+
+    h.update(|s, _| s.pane.push_toast("error", "Again", None));
+    h.update(|s, _| s.pane.tick(18_000));
+    h.settle();
+    assert!(h.state().pane.toasts.is_empty());
+}
+
+/// rust-only: plan card Show details expands/collapses exact item details, and a needs_access Connect card adds the app to the Bot
+#[test]
+fn plan_card_show_details_toggles_and_a_needs_access_connect_card_adds_the_app() {
+    use aiden_feature_bots_pages::remote_bot_session::{BotPlanView, RemoteBotPlanItem, RemoteBotPlanStep};
+
+    let plan = BotPlanView {
+        plan_id: "plan-1".to_owned(),
+        bot_id: "bot-1".to_owned(),
+        status: "pending".to_owned(),
+        title: "Daily ops digest".to_owned(),
+        why: "Summarizes alerts and posts to Slack.".to_owned(),
+        steps: vec![RemoteBotPlanStep { text: "Read alerts".to_owned(), status: "pending".to_owned() }],
+        items: vec![(
+            "item-1".to_owned(),
+            RemoteBotPlanItem {
+                line: "Post summary to Slack".to_owned(),
+                details: vec!["Channel: #ops".to_owned(), "Max 1 message".to_owned()],
+                used: None,
+                max: None,
+            },
+        )],
+        revision: 1,
+        expires_at: None,
+        from: None,
+    };
+
+    let mut snap = snapshot();
+    snap.plan = Some(plan.clone());
+    snap.entries = vec![BotTranscriptEntry::ConnectCard {
+        id: "conn-1".to_owned(),
+        card: serde_json::json!({
+            "pluginId": "notion",
+            "status": "needs_access",
+            "reason": "Needed to read project notes"
+        }),
+        at: Some(5),
+    }];
+    let mut h = mount_pane(pane_with(snap));
+
+    assert!(has_role_name(&h, "button", "Show details"));
+    assert!(!all_text(&h).contains("Channel: #ops"));
+
+    assert!(click_role(&mut h, "button", "Show details"));
+    h.settle();
+    assert!(has_role_name(&h, "button", "Hide details"));
+    assert!(states(&h, "button", "Hide details").iter().any(|s| s == "expanded"));
+    assert!(all_text(&h).contains("Channel: #ops"));
+    assert!(all_text(&h).contains("Max 1 message"));
+
+    assert!(click_role(&mut h, "button", "Hide details"));
+    h.settle();
+    assert!(has_role_name(&h, "button", "Show details"));
+    assert!(!all_text(&h).contains("Channel: #ops"));
+
+    // An app Aiden already has joins this Bot from its Connect card, not from the plan.
+    assert!(!has_role_name(&h, "button", "Add connection"));
+    assert!(!all_text(&h).contains("Add connection"));
+    assert!(click_role(&mut h, "button", "Connect Notion"));
+    h.settle();
+    assert!(h.state().effects.iter().any(|e| matches!(
+        e,
+        BotChatEffect::AddConnection { bot_id, plugin_id } if bot_id == "bot-1" && plugin_id == "notion"
+    )));
+}
+
+/// rust-only: approval-card host slot receives Bot identity, Always option, and repeat count and mounts custom card
+#[test]
+fn approval_card_host_slot_receives_bot_metadata_and_mounts_custom_card() {
+    use aiden_feature_bots_pages::approvals::{BotApprovalAlways, BotApprovalCardSlotProps};
+    use aiden_feature_bots_pages::chat_pane::{BotChatPaneViewHooks, bot_chat_pane_view_with_hooks};
+    use aiden_ui::components::button::{Button, Size, Variant};
+    use rune::{col, text};
+
+    struct SlotHarness {
+        pane: BotChatPaneState,
+        edits: BotChatPaneEdits,
+        effects: Vec<BotChatEffect>,
+        hooks: BotChatPaneViewHooks<SlotHarness>,
+    }
+
+    fn slot_view(s: &SlotHarness, _: &mut Cx<SlotHarness>) -> El {
+        let (p, t, _) = kit();
+        bot_chat_pane_view_with_hooks(
+            &s.pane,
+            &s.edits,
+            |st: &mut SlotHarness| &mut st.edits,
+            Rc::new(|st: &mut SlotHarness, action: BotChatPaneAction| {
+                let fx = st.pane.dispatch(action, &mut st.edits);
+                st.effects.extend(fx);
+            }),
+            Rc::new(|st: &mut SlotHarness, txt: BotPaneText| {
+                if let BotPaneText::Composer(val) = txt {
+                    st.pane.draft = val;
+                }
+            }),
+            &s.hooks,
+            &p,
+            &t,
+        )
+    }
+
+    let hooks = BotChatPaneViewHooks {
+        resolve_shared_image: None,
+        render_approval_card: Some(Rc::new(
+            |props: &BotApprovalCardSlotProps,
+             cb: &aiden_feature_bots_pages::ActionCallback<SlotHarness, BotChatPaneAction>,
+             p: &aiden_ui::Pal,
+             t: &aiden_ui::Type| {
+                let wait_id = props.wait_ids[0].clone();
+                let cb_always = cb.clone();
+                let (always_label, always_hint) = props.always_option.clone().expect("always option");
+                col()
+                    .key("host-real-approval-card")
+                    .role("region")
+                    .label(props.card_label.clone())
+                    .child(text(props.live_status.clone()).font(t.small).color(p.text2))
+                    .child(text(props.notes.join(" ")).font(t.small).color(p.text3))
+                    .child(text(always_hint).font(t.small).color(p.text3))
+                    .child(
+                        Button::<SlotHarness>::new("host-appr-always", always_label)
+                            .variant(Variant::Accent)
+                            .size(Size::Small)
+                            .on_press(move |s: &mut SlotHarness, _tx| {
+                                cb_always(s, BotChatPaneAction::ChooseAlways { wait_id: wait_id.clone() });
+                            })
+                            .build(p, t),
+                    )
+            },
+        )),
+    };
+
+    let mut pane = pane_with(snapshot());
+    pane.approvals.set_bot_id(Some("bot-1".to_owned()));
+    pane.approvals.on_approval(BotApprovalPrompt {
+        bot_id: "bot-1".to_owned(),
+        wait_id: "wait-cal-1".to_owned(),
+        tool_call_id: "tc-1".to_owned(),
+        tool_name: "calendar__create_event".to_owned(),
+        summary: "Create event".to_owned(),
+        arguments_hash: Some("args-1".to_owned()),
+        run_hash: Some("run-1".to_owned()),
+        always: Some(BotApprovalAlways { key: "cal:create".to_owned(), count: 4 }),
+        auto_would_judge: true,
+    });
+    pane.resolve_needs_you();
+
+    let state = SlotHarness { pane, edits: BotChatPaneEdits::default(), effects: Vec::new(), hooks };
+    let mut h = mount_with(state, slot_view);
+
+    assert!(h.by_key("host-real-approval-card").is_some(), "host slot mounted");
+    assert!(h.by_key("bcp-approval-card").is_none(), "stand-in card bypassed");
+    assert!(has_role_name(&h, "region", "Request from Planner: Review before Calendar create event"));
+    assert!(all_text(&h).contains("Planner needs approval for Calendar create event"));
+    assert!(all_text(&h).contains("You’ve allowed this 4 times in the last 2 weeks."));
+    assert!(all_text(&h).contains("Planner won’t ask again for this. Undo in Settings → Approvals."));
+
+    assert!(click_role(&mut h, "button", "Always allow for Planner"));
+    h.settle();
+    assert!(h.state().effects.iter().any(|e| matches!(
+        e,
+        BotChatEffect::Approve { bot_id, wait_id, decision, scope }
+            if bot_id == "bot-1"
+                && wait_id == "wait-cal-1"
+                && decision == "allow"
+                && scope.as_deref() == Some("always")
+    )));
 }

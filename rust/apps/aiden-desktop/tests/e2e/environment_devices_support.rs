@@ -121,6 +121,10 @@ pub struct FakeHubShared {
     pub input_opens: AtomicUsize,
     pub inputs: Mutex<Vec<FakeHubInput>>,
     pub dropped_first: AtomicBool,
+    /// The emulator's fold posture, which picks the display its H.264 stream shows.
+    pub folded: AtomicBool,
+    /// Streams a plain gray picture of this size in place of the tiny fixture.
+    pub jpeg_size: Mutex<Option<(u16, u16)>>,
 }
 
 pub struct FakeHub {
@@ -354,6 +358,22 @@ impl FakeHost {
         }
         if command == "adb" && args.iter().any(|a| a == "sys.boot_completed") {
             return DeviceCommandResult { stdout: "1\n".to_string(), stderr: String::new(), code: 0 };
+        }
+        if command == "adb" {
+            // The same answers as the TypeScript spec's adb script.
+            let asked = args.join(" ");
+            let answer = [
+                ("cmd uimode night", "Night mode: no\n"),
+                ("settings get system font_scale", "1.0\n"),
+                ("settings get global animator_duration_scale", "1.0\n"),
+                ("settings get global wifi_on", "1\n"),
+                ("dumpsys window", "  mCurrentFocus=Window{1a2b u0 com.example.shop/com.example.shop.MainActivity}\n"),
+            ]
+            .into_iter()
+            .find(|(question, _)| asked.ends_with(question));
+            if let Some((_, stdout)) = answer {
+                return DeviceCommandResult { stdout: stdout.to_string(), stderr: String::new(), code: 0 };
+            }
         }
         if command == "adb" && args.ends_with(&["emu".to_string(), "kill".to_string()]) {
             *self.state.emulator_killed.lock().unwrap() = true;
@@ -599,13 +619,23 @@ impl DeviceFetchPort for FakeFetch {
                 200,
                 serde_json::json!({
                     "ok": true,
-                    "screen": { "width": 1000, "height": 2000 },
+                    "screen": { "width": 1080, "height": 2160 },
                     "nodes": [
                         {
-                            "id": "1",
-                            "text": "Search",
-                            "className": "android.widget.EditText",
-                            "bounds": { "left": 0, "top": 0, "right": 320, "bottom": 48 }
+                            "id": "0", "text": "", "contentDescription": "", "resourceId": "",
+                            "className": "android.widget.FrameLayout",
+                            "bounds": { "left": 0, "top": 0, "right": 1080, "bottom": 2160 }
+                        },
+                        {
+                            "id": "1", "text": "Add to cart", "contentDescription": "",
+                            "resourceId": "com.example.shop:id/add",
+                            "className": "android.widget.Button",
+                            "bounds": { "left": 90, "top": 1500, "right": 990, "bottom": 1650 }
+                        },
+                        {
+                            "id": "2", "text": "", "contentDescription": "Cart", "resourceId": "",
+                            "className": "android.widget.ImageButton",
+                            "bounds": { "left": 900, "top": 100, "right": 1020, "bottom": 220 }
                         }
                     ]
                 }),
@@ -617,6 +647,7 @@ impl DeviceFetchPort for FakeFetch {
                     .ok()
                     .and_then(|v| v.get("posture").and_then(serde_json::Value::as_str).map(str::to_owned))
             {
+                self.state.hub.shared.folded.store(posture == "closed", Ordering::SeqCst);
                 *self.state.fold_posture.lock().unwrap() = posture;
             }
             let posture = self.state.fold_posture.lock().unwrap().clone();
@@ -825,6 +856,22 @@ impl Drop for TestPortsGuard {
     }
 }
 
+/// `toHaveAttribute("aria-pressed", "true")` on the button `name`.
+pub fn is_pressed(app: &aiden_e2e::AppHarness, name: &str) -> bool {
+    app.has_state("button", name, "checked")
+}
+
+/// `toHaveAccessibleDescription`: what the button `name` is described by.
+pub fn button_description(app: &aiden_e2e::AppHarness, name: &str) -> Option<String> {
+    fn find(node: &serde_json::Value, name: &str) -> Option<String> {
+        if node["role"] == "button" && node["name"] == name {
+            return node["description"].as_str().map(str::to_owned);
+        }
+        node["children"].as_array()?.iter().find_map(|child| find(child, name))
+    }
+    find(&app.h.a11y(), name)
+}
+
 /// Clicks the element keyed `key`, scrolling it into view first as Playwright's click does.
 #[track_caller]
 pub fn click_in_view(app: &mut aiden_e2e::AppHarness, key: &str) {
@@ -887,11 +934,45 @@ fn fake_jpeg() -> Vec<u8> {
     base64::engine::general_purpose::STANDARD.decode(FAKE_JPEG_BASE64).unwrap_or_default()
 }
 
+/// A flat gray baseline JPEG: both Huffman tables hold one single-bit code ("no difference", "end
+/// of block"), so every 8×8 block is two zero bits.
+fn gray_jpeg(width: u16, height: u16) -> Vec<u8> {
+    let mut jpeg = vec![0xff, 0xd8, 0xff, 0xdb, 0, 67, 0];
+    jpeg.extend([1u8; 64]);
+    jpeg.extend([0xff, 0xc0, 0, 11, 8]);
+    jpeg.extend(height.to_be_bytes());
+    jpeg.extend(width.to_be_bytes());
+    jpeg.extend([1, 1, 0x11, 0]);
+    for class in [0x00, 0x10] {
+        jpeg.extend([0xff, 0xc4, 0, 20, class, 1]);
+        jpeg.extend([0u8; 16]);
+    }
+    jpeg.extend([0xff, 0xda, 0, 8, 1, 1, 0, 0, 63, 0]);
+    let blocks = usize::from(width.div_ceil(8)) * usize::from(height.div_ceil(8));
+    jpeg.resize(jpeg.len() + (blocks * 2).div_ceil(8), 0);
+    jpeg.extend([0xff, 0xd9]);
+    jpeg
+}
+
 fn fake_png_bytes() -> Vec<u8> {
     use base64::Engine as _;
     base64::engine::general_purpose::STANDARD
         .decode("iVBORw0KGgoAAAANSUhEUgAAAC4AAABkCAIAAAB2GJVqAAAAV0lEQVR4nO3OQREAAAQAMHFEFFEsKRyP3S3AIqufiPOBioqKiorKORUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFZUdA6N/RjiLn5tkAAAAAElFTkSuQmCC")
         .unwrap_or_default()
+}
+
+/// The open foldable's 128×256 keyframe and the folded one's 256×128, the same real H.264 access
+/// units `tests/e2e/device-hub-fake.mjs` streams.
+const UNFOLDED_FRAME_BASE64: &str = "AAAAAWdCwB7cICGwEQAAAwABAAADADIPFi+AAAAAAWjODyyAAAABZYiEBLxGKAAItscAATVo4AAkrycnJycnJyddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddeA";
+const FOLDED_FRAME_BASE64: &str = "AAAAAWdCwB7cEBGwEQAAAwABAAADADIPFi+AAAAAAWjODyyAAAABZYiEBLxGKAAI08cAAQRI4AAorScnJycnJycnJycnJycnJ11111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111114A=";
+
+fn fake_semu_frame(folded: bool, pts: u64) -> Vec<u8> {
+    use base64::Engine as _;
+    let encoded = if folded { FOLDED_FRAME_BASE64 } else { UNFOLDED_FRAME_BASE64 };
+    let mut semu = b"SEMU\x01\x01\0\0".to_vec();
+    semu.extend_from_slice(&pts.to_be_bytes());
+    semu.extend(base64::engine::general_purpose::STANDARD.decode(encoded).expect("the fixture frame is base64"));
+    semu
 }
 
 fn ws_server_frame(opcode: u8, payload: &[u8]) -> Vec<u8> {
@@ -964,6 +1045,110 @@ fn handle_fake_hub_connection(mut stream: TcpStream, shared: &Arc<FakeHubShared>
         cookie: headers.get("cookie").cloned(),
     });
     let is_upgrade = headers.get("upgrade").is_some_and(|v| v.eq_ignore_ascii_case("websocket"));
+    if is_upgrade && raw_path == "/vendor/serve-emu/ws" {
+        let device = params.iter().find(|(k, _)| k == "device").map(|(_, v)| v.as_str()).unwrap_or("");
+        let key = headers.get("sec-websocket-key").cloned().unwrap_or_default();
+        if device.is_empty() || key.is_empty() {
+            return;
+        }
+        let connection = shared.input_opens.fetch_add(1, Ordering::SeqCst) + 1;
+        let response = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: aiden-e2e-fake\r\n\r\n";
+        if stream.write_all(response.as_bytes()).is_err() || stream.flush().is_err() {
+            return;
+        }
+        // Like the TypeScript fake: a keyframe now and every 200 ms, at the open or folded size,
+        // and a `video-session` restart whenever the fold changes it.
+        // An accepted socket inherits the listener's non-blocking mode on macOS.
+        drop(stream.set_nonblocking(false));
+        drop(stream.set_read_timeout(Some(Duration::from_millis(50))));
+        let mut pts = 0u64;
+        let mut folded = shared.folded.load(Ordering::SeqCst);
+        // Read timeouts (50 ms each) left until the next keyframe.
+        let mut waits = 0u8;
+        loop {
+            if stop.load(Ordering::SeqCst) {
+                return;
+            }
+            if folded != shared.folded.load(Ordering::SeqCst) {
+                folded = !folded;
+                drop(stream.write_all(&ws_server_frame(0x1, br#"{"type":"video-session"}"#)));
+            }
+            if waits == 0 {
+                pts += 33_333;
+                waits = 4;
+                if stream.write_all(&ws_server_frame(0x2, &fake_semu_frame(folded, pts))).is_err() {
+                    return;
+                }
+                drop(stream.flush());
+            }
+            let mut buf = [0u8; 4096];
+            match stream.read(&mut buf) {
+                Ok(0) => return,
+                Ok(n) => leftover.extend_from_slice(&buf[..n]),
+                Err(error) if matches!(error.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {
+                    waits -= 1;
+                }
+                Err(_) => return,
+            }
+            loop {
+                if leftover.len() < 2 {
+                    break;
+                }
+                let first = leftover[0];
+                let second = leftover[1];
+                let opcode = first & 0x0f;
+                let masked = second & 0x80 != 0;
+                let mut length = (second & 0x7f) as usize;
+                let mut offset = 2usize;
+                if length == 126 {
+                    if leftover.len() < 4 {
+                        break;
+                    }
+                    length = u16::from_be_bytes([leftover[2], leftover[3]]) as usize;
+                    offset = 4;
+                } else if length == 127 {
+                    if leftover.len() < 10 {
+                        break;
+                    }
+                    let mut bytes = [0u8; 8];
+                    bytes.copy_from_slice(&leftover[2..10]);
+                    length = u64::from_be_bytes(bytes) as usize;
+                    offset = 10;
+                }
+                let mask_offset = offset;
+                if masked {
+                    offset += 4;
+                }
+                if leftover.len() < offset + length {
+                    break;
+                }
+                let mut payload = leftover[offset..offset + length].to_vec();
+                if masked {
+                    let mask = [
+                        leftover[mask_offset],
+                        leftover[mask_offset + 1],
+                        leftover[mask_offset + 2],
+                        leftover[mask_offset + 3],
+                    ];
+                    for (index, byte) in payload.iter_mut().enumerate() {
+                        *byte ^= mask[index % 4];
+                    }
+                }
+                leftover.drain(..offset + length);
+                if opcode == 0x8 {
+                    drop(stream.write_all(&ws_server_frame(0x8, &[])));
+                    return;
+                }
+                if opcode == 0x1 {
+                    let body: serde_json::Value = serde_json::from_slice(&payload).unwrap_or(serde_json::Value::Null);
+                    if body["type"] == "reset-video" {
+                        waits = 0;
+                    }
+                    shared.inputs.lock().unwrap().push(FakeHubInput { connection, tag: 0x01, body });
+                }
+            }
+        }
+    }
     if is_upgrade && raw_path == "/vendor/serve-sim/helper/ws" {
         let device = params.iter().find(|(k, _)| k == "device").map(|(_, v)| v.as_str()).unwrap_or("");
         let key = headers.get("sec-websocket-key").cloned().unwrap_or_default();
@@ -1069,7 +1254,8 @@ fn handle_fake_hub_connection(mut stream: TcpStream, shared: &Arc<FakeHubShared>
         if stream.write_all(head.as_bytes()).is_err() {
             return;
         }
-        let jpeg = fake_jpeg();
+        let size = *shared.jpeg_size.lock().unwrap();
+        let jpeg = size.map_or_else(fake_jpeg, |(width, height)| gray_jpeg(width, height));
         let mut part = Vec::new();
         part.extend_from_slice(
             format!("--frame\r\nContent-Type: image/jpeg\r\nContent-Length: {}\r\n\r\n", jpeg.len()).as_bytes(),
@@ -1111,6 +1297,8 @@ fn handle_fake_hub_connection(mut stream: TcpStream, shared: &Arc<FakeHubShared>
             _ => concat!(
                 "event: ready\ndata: {\"serial\":\"emulator-5554\"}\n\n",
                 "event: logs\ndata: {\"lines\":[",
+                "{\"line\":\"10-08 09:41:02.100   612   640 I ActivityTaskManager: START u0 {cmp=com.example.shop/.MainActivity}\",",
+                "\"at\":\"2026-10-08T09:41:02.100Z\"},",
                 "{\"line\":\"10-08 09:41:02.300  4321  4321 E Shop    : Cart failed to load\",",
                 "\"at\":\"2026-10-08T09:41:02.300Z\"}",
                 "],\"dropped\":0,\"totalDropped\":0,\"sourceDropped\":0}\n\n"

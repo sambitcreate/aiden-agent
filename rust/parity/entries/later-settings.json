@@ -332,15 +332,14 @@
     "spec": "docs/plans/rust-rune-port/settings.md",
     "kind": "view",
     "milestone": "v0.5",
-    "status": "partial",
+    "status": "ported",
     "rust": [
       "rust/features/onboarding/tests/parity/onboarding_bots_step.rs"
     ],
     "portedAgainst": {
       "commit": "7aaa78340",
       "sha256": "deb5c202d64be5496b3da47ce3f8daeda421d671a0b42fb72ffd2b0f0c045d96"
-    },
-    "reason": "All cases pass on the real onboarding view and machine, but aiden-desktop implements none of the first-Bot, repair or Gemini access hooks of OnboardingHost, so the step never shows in the app. Wave H2C: implement them in hosts/onboarding.rs."
+    }
   },
   {
     "ts": "renderer/components/onboarding-feature-gallery.test.tsx",
@@ -404,15 +403,14 @@
     "spec": "docs/plans/rust-rune-port/settings.md",
     "kind": "view",
     "milestone": "v0.5",
-    "status": "partial",
+    "status": "ported",
     "rust": [
       "rust/features/settings/tests/parity/bot_bubbles_settings.rs"
     ],
     "portedAgainst": {
       "commit": "7aaa78340",
       "sha256": "8e2714ec03344eb88bd4bfe759dd827ffd154edcaa7a3aa10d965b973981a0cc"
-    },
-    "reason": "All 3 cases pass on the real page, which the settings shell mounts, but aiden-desktop leaves bot_bubbles_float_over_apps_available at its default, so Float over other apps never shows, and no bubbles follow the settings. Wave H2C: supply the hook and mount the bubbles."
+    }
   },
   {
     "ts": "renderer/components/settings/bot-computers-settings.test.tsx",
@@ -420,15 +418,14 @@
     "spec": "docs/plans/rust-rune-port/settings.md",
     "kind": "view",
     "milestone": "v0.5",
-    "status": "partial",
+    "status": "ported",
     "rust": [
       "rust/features/settings/tests/parity/bot_computers_settings.rs"
     ],
     "portedAgainst": {
       "commit": "1fb9dd7cd",
       "sha256": "cd2ef68a9a00548f1cca450fbeff5ad39d1005e4e2536e093f4e97dbabc11251"
-    },
-    "reason": "Partial: 12/12 cases pass in features/settings via SettingsHost::bot_computers_base_screen (Live/Error/Unavailable) and bot_computers_retry_status; awaits 1-line hosts/settings.rs desktop hook returning BotComputersBaseScreen from services.bot_computers.base_viewer_grant() and retrying status."
+    }
   },
   {
     "ts": "renderer/components/settings/chat-check-backs-settings.test.tsx",
@@ -782,27 +779,16 @@
     "spec": "docs/plans/rust-rune-port/settings.md",
     "kind": "view",
     "milestone": "v0.5",
-    "status": "partial",
+    "status": "ported",
     "rust": [
-      "rust/features/devices/tests/parity/simulator_settings.rs"
+      "rust/features/devices/tests/parity/simulator_settings.rs",
+      "rust/apps/aiden-desktop/tests/e2e/simulator_settings.rs"
     ],
     "portedAgainst": {
       "commit": "1fb9dd7cd",
       "sha256": "65813dc1d224d4240e6d81e3e093d4e107384edb1c28c694031592f75c28fda8"
     },
-    "reason": "Eight of 10 cases pass 1:1 on the real Settings section the app mounts; two are excluded below. Rust always lists both helpers, so the one-package case reads \"2 pinned packages installed\" where the TS fixture has one.",
-    "excludedCases": [
-      {
-        "title": "Simulator is a settings destination hidden without the devices capability",
-        "milestone": "v0.5",
-        "reason": "The destination list lives in crates/aiden-settings-core, which has its own tests; this file has no port of the case."
-      },
-      {
-        "title": "Settings offers Retry for the real service's missing-Node setup error and keeps consent",
-        "milestone": "v0.5",
-        "reason": "The TS case joins the real service to the page. Rust covers the halves apart (local_device_host::missing_node_fails_and_retry_recovers and simulator_settings::a_failed_setup_offers_retry_and_keeps_consent); Wave H2B adds the joined desktop test."
-      }
-    ]
+    "reason": "All 10 cases pass 1:1: 8 in features/devices/tests/parity/simulator_settings.rs and the 2 joined desktop destination/missing-Node Retry cases in apps/aiden-desktop/tests/e2e/simulator_settings.rs."
   },
   {
     "ts": "renderer/components/settings/simulator-ssh-hosts.test.tsx",
@@ -932,15 +918,14 @@
     "spec": "docs/plans/rust-rune-port/settings.md",
     "kind": "view",
     "milestone": "v0.5",
-    "status": "partial",
+    "status": "ported",
     "portedAgainst": {
       "commit": "7aaa783406825fe07b99e3c30040a02416e9faeb",
       "sha256": "77d2e3b365df749621421b685e584de846834c22d9a33c616e720aa28046d57a"
     },
     "rust": [
       "rust/features/settings/tests/parity/telegram_settings.rs"
-    ],
-    "reason": "All 14 tests run on the real page in the Settings shell, but aiden-desktop does not implement its Telegram host methods or show the section yet (Wave H2B)."
+    ]
   },
   {
     "ts": "renderer/components/settings/tts-settings.test.tsx",
@@ -1246,13 +1231,6 @@
     "kind": "e2e",
     "milestone": "v0.2",
     "status": "ported",
-    "excludedCases": [
-      {
-        "title": "Composio metadata and Calendar read checks are separate explicit Settings actions with one allowance",
-        "milestone": "v0.5",
-        "reason": "Drives mcp:composioWatch:inspect (Composio Calendar watch support for Bots); Bots and Connected-app watches are v0.5 per plan §10 (\"v0.5 Bots and media: Bots and Bot computers\")."
-      }
-    ],
     "rust": [
       "rust/apps/aiden-desktop/tests/e2e/settings_connectors.rs"
     ],

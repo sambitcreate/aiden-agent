@@ -44,6 +44,8 @@ fn memory_view_to_json(view: &BotMemoryView) -> Value {
     json!({
         "botId": view.bot_id,
         "revision": view.revision,
+        "readable": view.readable,
+        "updatedAt": view.updated_at,
         "memory": store_json(&view.memory),
         "user": store_json(&view.user),
     })

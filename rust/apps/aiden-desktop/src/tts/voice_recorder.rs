@@ -241,6 +241,10 @@ pub type TranscribeLocalPcm = Box<dyn Fn(&[i16], &str) -> Result<String, String>
 /// Runs one cloud transcription over WAV bytes.
 pub type TranscribeCloudWav = Box<dyn Fn(&[u8], VoiceProviderChoice) -> Result<String, String> + Send + Sync>;
 
+/// `PCM_MAX_RECORDING_SAMPLES`: half an hour at 16 kHz, which the on-device engine must accept.
+pub const PCM_MAX_RECORDING_SAMPLES: usize = 16_000 * 60 * 30;
+const _: () = assert!(PCM_MAX_RECORDING_SAMPLES <= aiden_voice::voice_codec::MAX_PCM_SAMPLES);
+
 /// Options for one composer recording driven by [`VoiceRecorderController`].
 pub struct ComposerVoiceRecorderOptions {
     pub resolution: VoiceProviderResolution,
@@ -508,4 +512,54 @@ pub fn recorder_language_and_vocabulary(settings: &aiden_json::Object) -> (Optio
         settings.get("dictationVocabulary").unwrap_or(&Value::Null),
     );
     (language, vocabulary)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn wav(samples: &[i16]) -> Vec<u8> {
+        let data: Vec<u8> = samples.iter().flat_map(|sample| sample.to_le_bytes()).collect();
+        let size = u32::try_from(data.len()).unwrap();
+        let mut bytes = b"RIFF".to_vec();
+        bytes.extend((36 + size).to_le_bytes());
+        bytes.extend(b"WAVEfmt ");
+        bytes.extend(16_u32.to_le_bytes());
+        bytes.extend([1_u16, 1].iter().flat_map(|v| v.to_le_bytes()));
+        bytes.extend([16_000_u32, 32_000].iter().flat_map(|v| v.to_le_bytes()));
+        bytes.extend([2_u16, 16].iter().flat_map(|v| v.to_le_bytes()));
+        bytes.extend(b"data");
+        bytes.extend(size.to_le_bytes());
+        bytes.extend(data);
+        bytes
+    }
+
+    /// `pcm-recorder.test.ts`: "a recording that reaches the on-device limit keeps exactly the limit
+    /// and asks to stop once". The desktop polls [`ComposerVoiceRecorder::feed_file`] for that.
+    #[test]
+    fn a_recording_that_reaches_the_on_device_limit_keeps_exactly_the_limit() {
+        let root = aiden_testkit::TempRoot::new();
+        let capture_path = root.path().join("composer.wav");
+        let recorder = ComposerVoiceRecorder::begin(ComposerVoiceRecorderOptions {
+            resolution: VoiceProviderResolution::ReadyCloud { provider: "openai", automatic: false },
+            // Nothing listens on port 1, so the final transcription fails without leaving this Mac.
+            engine: RecorderEngine::OpenAi { base_url: "http://127.0.0.1:1".to_owned(), key: None },
+            model: None,
+            language: None,
+            vocabulary: Vec::new(),
+            capture_path: capture_path.clone(),
+            warm: None,
+            hold_model: None,
+            max_recording_samples: Some(4_000),
+        });
+        std::fs::write(&capture_path, wav(&[8_192; 3_200])).unwrap();
+        assert!(!recorder.feed_file(), "the recording is still under its limit");
+        std::fs::write(&capture_path, wav(&[8_192; 6_400])).unwrap();
+        assert!(recorder.feed_file(), "the limit asks the caller to stop");
+        assert_eq!(recorder.pushed_samples.load(Ordering::SeqCst), 4_000);
+
+        // What the microphone wrote before it stopped is not added past the limit.
+        recorder.finish(&wav(&[8_192; 8_000]));
+        assert_eq!(*recorder.duration_seconds.lock().unwrap(), 0.25);
+    }
 }

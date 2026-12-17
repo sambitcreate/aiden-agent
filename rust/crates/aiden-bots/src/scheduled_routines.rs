@@ -540,6 +540,15 @@ struct BotRunMeta {
     fingerprint: Option<String>,
 }
 
+impl BotRunMeta {
+    fn is_empty(&self) -> bool {
+        self.routine_timing.is_none()
+            && self.failure.is_none()
+            && self.claim_check.is_none()
+            && self.fingerprint.is_none()
+    }
+}
+
 const BOT_RUN_META_FILE: &str = "bot-run-meta.json";
 
 #[derive(Serialize, Deserialize)]
@@ -566,6 +575,21 @@ fn load_run_meta(path: &Path) -> Result<HashMap<(String, String), BotRunMeta>, S
     let parsed: BotRunMetaDisk =
         serde_json::from_slice(&raw).map_err(|error| format!("Routine run metadata is unreadable: {error}"))?;
     Ok(parsed.entries.into_iter().map(|e| ((e.task_id, e.run_id), e.meta)).collect())
+}
+
+/// The Electron app keeps these fields on the runs themselves. `aiden-schedule` drops what it does
+/// not know when it next writes that file, so they are read here first.
+fn electron_run_meta(runs_path: &Path) -> HashMap<(String, String), BotRunMeta> {
+    let raw = std::fs::read(runs_path).unwrap_or_default();
+    let runs: Vec<Value> = serde_json::from_slice(&raw).unwrap_or_default();
+    runs.into_iter()
+        .filter_map(|run| {
+            let id = |key: &str| run.get(key).and_then(Value::as_str).map(str::to_owned);
+            let key = (id("taskId")?, id("id")?);
+            let meta: BotRunMeta = serde_json::from_value(run).ok()?;
+            (!meta.is_empty()).then_some((key, meta))
+        })
+        .collect()
 }
 
 fn save_run_meta(path: &Path, map: &HashMap<(String, String), BotRunMeta>) -> Result<(), String> {
@@ -728,8 +752,20 @@ impl ScheduleStore {
         // Validate readability immediately so corrupt files fail closed on open.
         let s = store.clone();
         run_schedule_future(async move { s.list_checked().await })?;
+        Self::from_real_at_dir(store, &dir)
+    }
+
+    /// Wrap the app's own `aiden-schedule` store, keeping routine failure details in its folder.
+    /// [`Self::from_real`] forgets them when the app quits.
+    pub fn from_real_at_dir(store: Arc<RealScheduleStore>, dir: &Path) -> Result<Self, String> {
         let meta_path = dir.join(BOT_RUN_META_FILE);
-        let run_meta = load_run_meta(&meta_path)?;
+        let saved = load_run_meta(&meta_path)?;
+        let mut run_meta = electron_run_meta(&dir.join("schedule-runs.json"));
+        let found = run_meta.keys().any(|key| !saved.contains_key(key));
+        run_meta.extend(saved);
+        if found {
+            save_run_meta(&meta_path, &run_meta)?;
+        }
         Ok(Self { inner: store, run_meta: Arc::new(Mutex::new(run_meta)), meta_path: Some(meta_path) })
     }
 
@@ -892,14 +928,23 @@ impl ScheduleStore {
         };
         let real_run = to_real_run(&run);
         let store = self.inner.clone();
-        let recorded = run_schedule_future(async move { store.record_run(real_run).await })?;
+        let task_id = run.task_id.clone();
+        let kept = run_schedule_future(async move { store.runs(&task_id, usize::MAX).await });
         {
+            // Saved before the run: details without a run are harmless, but a recorded run without
+            // them, or an error for a run that was recorded, is not.
             let mut guard = self.run_meta.lock().unwrap_or_else(|e| e.into_inner());
-            guard.insert((recorded.task_id.clone(), recorded.id.clone()), meta.clone());
+            let mut next = guard.clone();
+            // The run history is bounded, so its details are too.
+            next.retain(|(task, id), _| *task != run.task_id || kept.iter().any(|old| old.id == *id));
+            next.insert((run.task_id.clone(), run.id.clone()), meta.clone());
             if let Some(meta_path) = &self.meta_path {
-                save_run_meta(meta_path, &guard)?;
+                save_run_meta(meta_path, &next)?;
             }
+            *guard = next;
         }
+        let store = self.inner.clone();
+        let recorded = run_schedule_future(async move { store.record_run(real_run).await })?;
         Ok(from_real_run(recorded, Some(meta)))
     }
 
@@ -990,6 +1035,49 @@ mod run_meta_persistence_tests {
         assert_eq!(found.failure.as_ref().map(|f| f.code.as_str()), Some("model_unavailable"));
         assert_eq!(found.fingerprint.as_deref(), Some("fp-setup-1"));
         assert_eq!(found.routine_timing.as_ref().and_then(|t| t.scheduled_for), Some(10_000));
+    }
+
+    #[test]
+    fn electron_failures_are_kept_and_details_go_with_their_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let run = |id: &str| {
+            json!({
+                "id": id, "taskId": "task-1", "startedAt": 1, "finishedAt": 2, "result": "error",
+                "output": "", "error": "boom", "fingerprint": "fp",
+                "failure": { "kind": "tool_error", "code": "tool_error", "toolName": "Mail" },
+            })
+        };
+        std::fs::write(dir.path().join("schedule-runs.json"), json!([run("old")]).to_string()).unwrap();
+        let open = || ScheduleStore::at_dir(dir.path().to_path_buf(), Some(Arc::new(|| 10_000))).unwrap();
+        let recorded = |id: &str| ScheduledRun {
+            id: id.to_owned(),
+            task_id: "task-1".to_owned(),
+            chat_id: None,
+            started_at: 3,
+            finished_at: 4,
+            routine_timing: None,
+            result: "success".to_owned(),
+            reason: None,
+            output: String::new(),
+            error: None,
+            failure: None,
+            claim_check: None,
+            fingerprint: Some(format!("fp-{id}")),
+        };
+        // Recording rewrites the Electron file without these fields.
+        open().record_run(recorded("new")).unwrap();
+        let store = open();
+        let old = store.run_by_id("task-1", "old").expect("the Electron run");
+        assert_eq!(old.failure.and_then(|failure| failure.tool_name).as_deref(), Some("Mail"));
+        assert_eq!(old.fingerprint.as_deref(), Some("fp"));
+
+        for index in 0..60 {
+            store.record_run(recorded(&format!("run-{index}"))).unwrap();
+        }
+        let runs = store.runs("task-1");
+        assert!(runs.iter().all(|run| run.fingerprint.is_some()));
+        let details = load_run_meta(&dir.path().join(BOT_RUN_META_FILE)).unwrap();
+        assert!(details.len() <= runs.len() + 1, "{} details for {} runs", details.len(), runs.len());
     }
 }
 

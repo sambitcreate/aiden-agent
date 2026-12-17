@@ -793,6 +793,29 @@ impl SettingsHost for App {
     fn mcp_shareable_providers(&self) -> Vec<aiden_feature_settings::mcp::McpShareableProviderView> {
         super::mcp_controls::shareable_providers(self)
     }
+    /// `mcp:composioWatch:inspect`: explicit Settings metadata check (`calendar_read = false`) or
+    /// Calendar read check (`calendar_read = true`) backed by `services.bots.runtime`.
+    fn mcp_inspect_composio_watch(
+        &mut self,
+        calendar_read: bool,
+    ) -> aiden_feature_settings::mcp::McpHostCall<aiden_feature_settings::mcp::McpWatchInspectResult> {
+        let configured = self
+            .services
+            .mcp
+            .configured_servers()
+            .into_iter()
+            .find(|s| s.id == "composio" || s.preset_id.as_deref() == Some("composio"));
+        // An injected e2e inspector still answers first; every other call runs the real probe.
+        if let Ok(answer) = self.services.bots.runtime.inspect_composio_watch(configured.clone(), calendar_read)
+            && !crate::bots::routine_events::is_unwired_composio_probe_answer(&answer)
+        {
+            return aiden_feature_settings::mcp::McpHostCall::Ready(Ok(
+                aiden_feature_settings::mcp::McpWatchInspectResult { message: answer },
+            ));
+        }
+        let res = crate::bots::routine_events::inspect_composio_watch_message(self, configured, calendar_read);
+        aiden_feature_settings::mcp::McpHostCall::Ready(res)
+    }
     /// `mcp:setPresetKey`: store (or clear) a preset's API key under its bound secret id. The key
     /// never enters `config.json`; the preset state reads `ready` from the encrypted store.
     fn mcp_set_preset_key(&mut self, server_id: &str, key: &str) -> Result<bool, String> {
@@ -1178,10 +1201,25 @@ impl SettingsHost for App {
     }
 
     fn bot_computers_status(&self) -> Option<Result<aiden_bot_computers::shared::BotComputersStatus, String>> {
-        self.services.bot_computers.status_snapshot()
+        let live = self.services.bot_computers.status_snapshot();
+        if let Some(Ok(status)) = live {
+            let waiting = matches!(
+                status.setup,
+                aiden_bot_computers::shared::BotComputerSetupState::BuildingBase { permissions: Some(_), .. }
+            );
+            if !waiting {
+                self.services.bot_computers.forget_base_screen();
+            }
+            return Some(Ok(status));
+        }
+        if let Some(retried) = self.settings_ui.bot_computers.retried_status.clone() {
+            return Some(retried);
+        }
+        live
     }
 
     fn bot_computers_set_up(&mut self) -> Result<(), String> {
+        self.settings_ui.bot_computers.retried_status = None;
         self.services.bot_computers.set_up()
     }
 
@@ -1205,6 +1243,48 @@ impl SettingsHost for App {
         self.services.bot_computers.skip_permissions()
     }
 
+    fn bot_computers_retry_base_screen(&mut self) -> Result<(), String> {
+        self.services.bot_computers.forget_base_screen();
+        self.sync();
+        Ok(())
+    }
+
+    fn bot_computers_base_screen(
+        &self,
+        look: &aiden_feature_settings::Look,
+    ) -> aiden_feature_settings::bot_computers::BotComputersBaseScreen {
+        use aiden_feature_settings::bot_computers::BotComputersBaseScreen;
+
+        use crate::bot_computers::BaseScreenLoan;
+        match self.services.bot_computers.base_screen() {
+            BaseScreenLoan::Idle | BaseScreenLoan::Asking => BotComputersBaseScreen::Connecting,
+            BaseScreenLoan::Lent { host_id, device_id } => BotComputersBaseScreen::Live {
+                surface: self.services.bot_computers.base_screen_surface(&host_id, &device_id, look),
+                host_id,
+                device_id,
+            },
+            BaseScreenLoan::Refused(error) => BotComputersBaseScreen::Error(error),
+        }
+    }
+
+    fn bot_computers_retry_status(&mut self) {
+        if !self.services.bot_computers.supported() {
+            return;
+        }
+        if let Some(handle) = self.services.bot_computers.handle() {
+            let host = self.services.bot_computers.host();
+            let (tx, rx) = std::sync::mpsc::sync_channel(1);
+            handle.spawn(async move {
+                drop(tx.send(host.status().await.map_err(|e| e.message)));
+            });
+            // Try again never freezes the window: a computer that stays silent keeps the old answer.
+            if let Ok(status) = rx.recv_timeout(std::time::Duration::from_secs(2)) {
+                self.settings_ui.bot_computers.retried_status = Some(status);
+            }
+        }
+        self.sync();
+    }
+
     fn bot_computers_update_settings(
         &mut self,
         patch: aiden_bot_computers::shared::BotComputersSettingsPatch,
@@ -1213,7 +1293,42 @@ impl SettingsHost for App {
     }
 
     fn bot_computers_remove_everything(&mut self) -> Result<(), String> {
+        self.settings_ui.bot_computers.retried_status = None;
         self.services.bot_computers.remove_everything()
+    }
+
+    fn telegram_status(&self) -> Option<aiden_feature_settings::telegram::TelegramSettingsStatus> {
+        self.services.bots.telegram.cached_status()
+    }
+
+    fn telegram_refresh(&mut self) {
+        self.services.bots.telegram.refresh_status();
+    }
+
+    fn telegram_run(
+        &mut self,
+        action: &aiden_feature_settings::telegram::TelegramAction,
+    ) -> Option<Result<(), String>> {
+        self.services.bots.telegram.run_action(action)
+    }
+
+    fn telegram_workspaces(&self) -> Vec<aiden_telegram::types::TelegramWorkspaceRef> {
+        self.workspaces
+            .iter()
+            .map(|w| aiden_telegram::types::TelegramWorkspaceRef {
+                id: w.id.clone(),
+                name: w.name.clone(),
+                folder_path: w.folder_path.clone(),
+            })
+            .collect()
+    }
+
+    fn telegram_providers(&self) -> Vec<aiden_feature_settings::telegram::TelegramProviderView> {
+        crate::bots::telegram::providers_for_settings(&self.providers.list)
+    }
+
+    fn bot_bubbles_float_over_apps_available(&self) -> bool {
+        self.env.platform == aiden_core::Platform::MacOs
     }
 
     fn browser_link_opening(&self) -> Option<&'static str> {
@@ -1624,6 +1739,7 @@ pub fn settings_capabilities_for(platform: aiden_core::Platform) -> SettingsCapa
             aiden_settings_core::SettingsSection::Approvals,
             aiden_settings_core::SettingsSection::AppControls,
             aiden_settings_core::SettingsSection::Bots,
+            aiden_settings_core::SettingsSection::Telegram,
             aiden_settings_core::SettingsSection::Appearance,
             aiden_settings_core::SettingsSection::Links,
             aiden_settings_core::SettingsSection::Shortcut,

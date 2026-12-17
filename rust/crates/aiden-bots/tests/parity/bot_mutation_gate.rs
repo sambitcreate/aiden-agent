@@ -41,3 +41,18 @@ fn bot_lifecycle_mutations_cannot_interleave_with_bot_bound_chat_creation() {
     archiving.join().unwrap();
     assert_eq!(*order.lock().unwrap(), vec!["create-start", "create-end", "archive"]);
 }
+
+/// rust-only: a clone is the same gate
+#[test]
+fn a_clone_is_the_same_gate() {
+    let gate = BotMutationGate::new();
+    let shared = gate.clone();
+    let (entered, was_entered) = std::sync::mpsc::channel();
+    let waiting = gate.run("bot-1", || {
+        let waiting = std::thread::spawn(move || shared.run("bot-1", || entered.send(()).unwrap()));
+        assert!(was_entered.recv_timeout(std::time::Duration::from_millis(50)).is_err());
+        waiting
+    });
+    waiting.join().unwrap();
+    was_entered.recv().unwrap();
+}

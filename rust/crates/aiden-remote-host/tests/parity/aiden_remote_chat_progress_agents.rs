@@ -102,7 +102,6 @@ type Enabled = Arc<dyn Fn() -> BoxFut<'static, bool> + Send + Sync>;
 
 struct Opts {
     instance_id: String,
-    epoch: String,
     events: Option<Arc<ChatProgressEvents>>,
     authorize: Option<Authorize>,
     read_todo: Option<ReadTodo>,
@@ -114,7 +113,6 @@ impl Default for Opts {
     fn default() -> Self {
         Self {
             instance_id: "instance-1".to_owned(),
-            epoch: "epoch-1".to_owned(),
             events: None,
             authorize: None,
             read_todo: None,
@@ -138,28 +136,25 @@ fn fixture(mut opts: Opts) -> Fix {
         }));
     }
     let service = Arc::new(
-        ChatProgressService::new(
-            ChatProgressPorts {
-                instance_id: opts.instance_id,
-                authorize: opts.authorize.unwrap_or_else(|| {
-                    Arc::new(|device_id, chat_id, _| {
-                        assert_eq!(device_id, "device-1");
-                        assert_eq!(chat_id, "chat-1");
-                        Box::pin(async move { Ok(authorized("chat-1")) })
-                    })
-                }),
-                app_controls_enabled: opts.app_controls_enabled,
-                read_todo: opts.read_todo.unwrap_or_else(|| {
-                    Arc::new(|_| {
-                        let t = todo();
-                        Box::pin(async move { Ok(t) })
-                    })
-                }),
-                events: Arc::clone(&events),
-                now: Arc::new(|| 1000.0),
-            },
-            opts.epoch,
-        )
+        ChatProgressService::from_ports(ChatProgressPorts {
+            instance_id: opts.instance_id,
+            authorize: opts.authorize.unwrap_or_else(|| {
+                Arc::new(|device_id, chat_id, _| {
+                    assert_eq!(device_id, "device-1");
+                    assert_eq!(chat_id, "chat-1");
+                    Box::pin(async move { Ok(authorized("chat-1")) })
+                })
+            }),
+            app_controls_enabled: opts.app_controls_enabled,
+            read_todo: opts.read_todo.unwrap_or_else(|| {
+                Arc::new(|_| {
+                    let t = todo();
+                    Box::pin(async move { Ok(t) })
+                })
+            }),
+            events: Arc::clone(&events),
+            now: Arc::new(|| 1000.0),
+        })
         .with_agent_ports(opts.agents),
     );
     Fix { service, events }
@@ -506,7 +501,6 @@ async fn restart_preserves_terminal_failures_and_marks_abandoned_active_runs_int
         o.remove("terminalMarkdown");
     });
     let Fix { service, .. } = fixture(Opts {
-        epoch: "epoch-a".to_owned(),
         agents: AgentProgressPorts {
             read_agents: Some(Arc::new(move |_| {
                 let items = vec![failed.clone(), abandoned.clone()];
@@ -527,16 +521,24 @@ async fn restart_preserves_terminal_failures_and_marks_abandoned_active_runs_int
         .collect();
     assert_eq!(states, vec!["failed", "interrupted"]);
     assert!(!aiden_json::to_string(&roster).contains("private provider error"));
-    let next_host = fixture(Opts { epoch: "epoch-b".to_owned(), ..Default::default() }).service;
+    // Each independently constructed service mints its own fresh process epoch.
+    let next_host = fixture(Opts::default()).service;
     let next_roster = next_host.agent_roster("device-1", "chat-1", None, Default::default()).await.unwrap();
-    assert_ne!(roster.get("epoch"), next_roster.get("epoch"));
+    let first_epoch = roster.get("epoch").and_then(Value::as_str).expect("first service epoch");
+    let next_epoch = next_roster.get("epoch").and_then(Value::as_str).expect("next service epoch");
+    assert!(!first_epoch.is_empty());
+    assert!(!next_epoch.is_empty());
+    assert_ne!(first_epoch, next_epoch);
+    assert_eq!(first_epoch, service.epoch());
+    assert_eq!(next_epoch, next_host.epoch());
 }
 
 /// ts: a cursor from another host epoch hydrates despite colliding sequence numbers
 #[tokio::test]
 async fn a_cursor_from_another_host_epoch_hydrates_despite_colliding_sequence_numbers() {
-    let first_host = fixture(Opts { epoch: "epoch-1".to_owned(), ..Default::default() }).service;
-    let next_host = fixture(Opts { epoch: "epoch-2".to_owned(), ..Default::default() }).service;
+    let first_host = fixture(Opts::default()).service;
+    let next_host = fixture(Opts::default()).service;
+    assert_ne!(first_host.epoch(), next_host.epoch());
     let grants = [Capability::TasksRead, Capability::AgentsRead];
 
     let mut before = first_host.open_events("device-1", "chat-1", &grants, 0, None).await.unwrap();
@@ -634,43 +636,9 @@ async fn disconnect_removes_the_observer_without_ending_mac_owned_work() {
     service.close();
 }
 
-/// ts: a blocked subscriber stays open and receives only the newest snapshot once the socket drains
-#[tokio::test]
-async fn a_blocked_subscriber_stays_open_and_receives_only_the_newest_snapshot_once_the_socket_drains() {
-    let Fix { service, events } = fixture(Opts::default());
-    events.begin("chat-1", "generation-1");
-    events.durable_todo("chat-1", "generation-1", todo());
-    let mut stream = service
-        .open_events("device-1", "chat-1", &[Capability::TasksRead, Capability::AgentsRead], 0, None)
-        .await
-        .unwrap();
-    let initial = frames(stream.pull());
-    assert!(!stream.is_closed());
-    assert!(initial.contains("agents_update"));
-    assert_eq!(initial.matches("event: task_update").count(), 1);
-
-    // Do NOT pull while updates arrive (simulates blocked socket).
-    for status in ["in_progress", "completed"] {
-        events.durable_todo(
-            "chat-1",
-            "generation-1",
-            json!({
-                "version": 1,
-                "chatId": "chat-1",
-                "availability": "ready",
-                "tasks": [{"id": 1, "subject": "Verify changes", "status": status}]
-            }),
-        );
-        tokio::time::sleep(Duration::from_millis(150)).await;
-    }
-    // Now drain once: intermediate snapshots must have coalesced into one task_update frame.
-    let drained = frames(stream.pull());
-    assert_eq!(drained.matches("event: task_update").count(), 1, "intermediate snapshots coalesce into one frame");
-    assert!(drained.contains("\"status\":\"completed\""));
-    assert!(!stream.is_closed());
-    stream.close();
-    service.close();
-}
+// Note: `a blocked subscriber stays open and receives only the newest snapshot once the socket
+// drains` lives in `aiden-remote-server/tests/parity/aiden_remote_chat_progress.rs` so it drives
+// the real production `progress_events_sse::open_progress_sse` pump over a blocked HTTP/1 socket.
 
 /// ts: interrupt resolves the public agent to its private run and returns the stopped roster
 #[tokio::test]

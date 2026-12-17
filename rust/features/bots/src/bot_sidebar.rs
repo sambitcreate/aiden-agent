@@ -1053,6 +1053,13 @@ pub struct PendingRead {
     pub read_id: u64,
 }
 
+/// A local Bot's decoded profile photo.
+#[derive(Clone)]
+pub struct LocalBotPhoto {
+    pub url: String,
+    pub pixels: rune::Pixels,
+}
+
 /// A remote photo read for one Bot at one avatar revision.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RemotePhotoState {
@@ -1094,6 +1101,8 @@ pub struct BotSidebarState {
     // Avatar activity per local Bot.
     pub avatars: HashMap<String, BotAvatarActivityState>,
     pub clock_ms: i64,
+    /// The profile photo of each local Bot that has one.
+    pub local_photos: HashMap<String, LocalBotPhoto>,
     // Bubbles.
     pub bubbles: BotBubbleState,
     // Paired Macs.
@@ -1179,6 +1188,7 @@ impl BotSidebarState {
             profile_loaded: false,
             avatars: HashMap::new(),
             clock_ms: 0,
+            local_photos: HashMap::new(),
             bubbles: BotBubbleState::default(),
             remote_hosts: Vec::new(),
             remote_statuses: Vec::new(),
@@ -1559,6 +1569,11 @@ impl BotSidebarState {
                 activity.advance_to(now_ms);
             }
         }
+    }
+
+    /// When a face next changes by itself.
+    pub fn next_face_change(&self) -> Option<i64> {
+        self.avatars.values().filter_map(BotAvatarActivityState::deadline).min()
     }
 
     /// Advances the avatar clock by `delta_ms`.
@@ -2189,12 +2204,87 @@ pub struct BotSidebarMarker {
 // Rune view.
 // ---------------------------------------------------------------------------------------------
 
-fn local_face(row: &BotSidebarRow, face: BotAvatarState, size: BotAvatarSize, p: &Pal) -> El {
+/// Where a [`BotSidebarState`] lives inside the mounted app's state `S`, and what the app does after
+/// each action (follow the route, open a dialog, show a failure).
+pub struct BotSidebarMount<S> {
+    pub state: fn(&mut S) -> &mut BotSidebarState,
+    pub settle: fn(&mut S, &mut Tx),
+}
+
+impl<S> Clone for BotSidebarMount<S> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<S> Copy for BotSidebarMount<S> {}
+
+impl BotSidebarMount<BotSidebarState> {
+    /// The sidebar on its own.
+    pub fn own() -> Self {
+        Self { state: |s| s, settle: |_, _| {} }
+    }
+}
+
+impl<S: 'static> BotSidebarMount<S> {
+    fn act(self, f: impl Fn(&mut BotSidebarState, &mut Tx) + 'static) -> impl Fn(&mut S, &mut Tx) + 'static {
+        move |s, tx| {
+            f((self.state)(s), tx);
+            (self.settle)(s, tx);
+        }
+    }
+
+    fn at<P: 'static>(
+        self,
+        f: impl Fn(&mut BotSidebarState, P, &mut Tx) + 'static,
+    ) -> impl Fn(&mut S, P, &mut Tx) + 'static {
+        move |s, at, tx| {
+            f((self.state)(s), at, tx);
+            (self.settle)(s, tx);
+        }
+    }
+
+    fn focus(
+        self,
+        f: impl Fn(&mut BotSidebarState, bool, &mut Tx) + 'static,
+    ) -> impl Fn(&mut S, bool, &mut Tx) + 'static {
+        move |s, on, tx| f((self.state)(s), on, tx)
+    }
+
+    fn key(
+        self,
+        f: impl Fn(&mut BotSidebarState, &KeyEvent, &mut Tx) -> bool + 'static,
+    ) -> impl Fn(&mut S, &KeyEvent, &mut Tx) -> bool + 'static {
+        move |s, ev, tx| {
+            let handled = f((self.state)(s), ev, tx);
+            if handled {
+                (self.settle)(s, tx);
+            }
+            handled
+        }
+    }
+
+    fn dismiss(self, f: impl Fn(&mut BotSidebarState) + 'static) -> impl Fn(&mut S) + 'static {
+        move |s| f((self.state)(s))
+    }
+}
+
+fn local_face(
+    photo: Option<&LocalBotPhoto>,
+    row: &BotSidebarRow,
+    face: BotAvatarState,
+    size: BotAvatarSize,
+    p: &Pal,
+) -> El {
     let shown = (face != BotAvatarState::Idle).then_some(face);
     let props = BotAvatarProps::new(row.bot.avatar.clone(), row.bot.name.clone())
         .bot_id(row.bot.id.clone())
         .size(size)
         .photo_loading(crate::bot_avatar::PhotoLoading::Visible);
+    let props = match photo {
+        Some(photo) => props.photo(photo.url.clone(), Some(photo.pixels.clone())),
+        None => props,
+    };
     let props = if let Some(state) = shown { props.state(state) } else { props };
     el().key(face_key(&row.bot.id))
         .data(BotFaceMarker {
@@ -2233,7 +2323,14 @@ fn row_button_style(p: &Pal, selected: bool) -> Color {
     if selected { p.list_selection } else { aiden_ui::pal::CLEAR }
 }
 
-fn local_row(s: &BotSidebarState, row: &BotSidebarRow, pinned: bool, p: &Pal, t: &Type) -> El {
+fn local_row<S: 'static>(
+    m: BotSidebarMount<S>,
+    s: &BotSidebarState,
+    row: &BotSidebarRow,
+    pinned: bool,
+    p: &Pal,
+    t: &Type,
+) -> El {
     let bot_id = row.bot.id.clone();
     let face = s.face_state(&bot_id);
     let unread = s.is_unread(row);
@@ -2291,22 +2388,28 @@ fn local_row(s: &BotSidebarState, row: &BotSidebarRow, pinned: bool, p: &Pal, t:
         button = button.current(Current::Page);
     }
     let bid = bot_id.clone();
-    button = button.on_press_tx(move |s: &mut BotSidebarState, _tx| s.open_bot(&bid));
+    button = button.on_press_tx(m.act(move |s: &mut BotSidebarState, _tx| s.open_bot(&bid)));
     let bid = bot_id.clone();
-    button = button.on_secondary_press(move |s: &mut BotSidebarState, _at, tx| {
+    button = button.on_secondary_press(m.at(move |s: &mut BotSidebarState, _at, tx| {
         s.open_row_menu(&bid);
         tx.focus(MENU_KEY, false);
-    });
+    }));
     let bid = bot_id.clone();
-    button = button.on_key(move |s: &mut BotSidebarState, ev, tx| s.handle_row_key(&bid, ev, tx));
+    button = button.on_key(m.key(move |s: &mut BotSidebarState, ev, tx| s.handle_row_key(&bid, ev, tx)));
     let bid = bot_id.clone();
-    button = button.on_focus_change(move |s: &mut BotSidebarState, on, _tx| {
+    button = button.on_focus_change(m.focus(move |s: &mut BotSidebarState, on, _tx| {
         if on {
             s.focus_row(&bid);
         }
-    });
+    }));
 
-    let avatar = local_face(row, face, if pinned { BotAvatarSize::Large } else { BotAvatarSize::Medium }, p);
+    let avatar = local_face(
+        s.local_photos.get(&bot_id),
+        row,
+        face,
+        if pinned { BotAvatarSize::Large } else { BotAvatarSize::Medium },
+        p,
+    );
     let mut avatar_wrap = rune::row().key(format!("face-wrap-{bot_id}")).shrink().items_center().child(avatar);
     if pinned {
         avatar_wrap = avatar_wrap.child(
@@ -2377,17 +2480,17 @@ fn local_row(s: &BotSidebarState, row: &BotSidebarRow, pinned: bool, p: &Pal, t:
     button = button.child(content);
 
     let menu_bot_id = bot_id.clone();
-    let mut more = Button::<BotSidebarState>::new(more_key(&bot_id), format!("More for {}", row.bot.name))
+    let mut more = Button::<S>::new(more_key(&bot_id), format!("More for {}", row.bot.name))
         .aria_label(format!("More for {}", row.bot.name))
         .variant(Variant::Transparent)
         .size(Size::Small)
         .icon(&lucide::ELLIPSIS)
         .icon_only()
         .expanded(menu_open)
-        .on_press(move |s: &mut BotSidebarState, tx| {
+        .on_press(m.act(move |s: &mut BotSidebarState, tx| {
             s.open_row_menu(&menu_bot_id);
             tx.focus(MENU_KEY, false);
-        })
+        }))
         .build(p, t)
         .has_popup(HasPopup::Menu)
         .press_on_return();
@@ -2400,7 +2503,7 @@ fn local_row(s: &BotSidebarState, row: &BotSidebarRow, pinned: bool, p: &Pal, t:
     }
 }
 
-fn menu_view(s: &BotSidebarState, p: &Pal, t: &Type) -> Option<El> {
+fn menu_view<S: 'static>(m: BotSidebarMount<S>, s: &BotSidebarState, p: &Pal, t: &Type) -> Option<El> {
     let menu = s.menu.as_ref()?;
     let items = s.menu_items_for(&menu.bot_id);
     let mut root = popup_menu(
@@ -2409,7 +2512,7 @@ fn menu_view(s: &BotSidebarState, p: &Pal, t: &Type) -> Option<El> {
         Side::Bottom,
         Align::Start,
         p,
-        BotSidebarState::close_menu,
+        m.dismiss(BotSidebarState::close_menu),
     );
     let bid = menu.bot_id.clone();
     for item in items {
@@ -2431,7 +2534,7 @@ fn menu_view(s: &BotSidebarState, p: &Pal, t: &Type) -> Option<El> {
             .radius(RADII.control)
             .hover_fill(p.list_hover)
             .fill(aiden_ui::pal::CLEAR)
-            .on_press_tx(move |s: &mut BotSidebarState, _tx| s.perform_row_action(&bid, action))
+            .on_press_tx(m.act(move |s: &mut BotSidebarState, _tx| s.perform_row_action(&bid, action)))
             .child(text(label).font(t.regular).color(if action == BotMenuAction::Delete {
                 p.status(Tone::Red).ink
             } else {
@@ -2442,14 +2545,14 @@ fn menu_view(s: &BotSidebarState, p: &Pal, t: &Type) -> Option<El> {
     Some(root)
 }
 
-fn create_menu_view(p: &Pal, t: &Type) -> El {
+fn create_menu_view<S: 'static>(m: BotSidebarMount<S>, p: &Pal, t: &Type) -> El {
     let mut root = popup_menu(
         col().key("bots-create-menu").role("menu").gap(2.0),
         CREATE_BUTTON_KEY,
         Side::Bottom,
         Align::End,
         p,
-        |s: &mut BotSidebarState| s.create_open = false,
+        m.dismiss(|s| s.create_open = false),
     );
     for label in ["New bot", "Templates"] {
         root = root.child(
@@ -2459,40 +2562,40 @@ fn create_menu_view(p: &Pal, t: &Type) -> El {
                 .focusable(true)
                 .px(8.0)
                 .py(4.0)
-                .on_press_tx(move |s: &mut BotSidebarState, _tx| {
+                .on_press_tx(m.act(move |s: &mut BotSidebarState, _tx| {
                     s.create_dialog = Some(label.to_owned());
                     s.create_open = false;
-                })
+                }))
                 .child(text(label).font(t.regular).color(p.text)),
         );
     }
     root
 }
 
-fn delete_dialog_view(s: &BotSidebarState, p: &Pal, t: &Type) -> Option<El> {
+fn delete_dialog_view<S: 'static>(m: BotSidebarMount<S>, s: &BotSidebarState, p: &Pal, t: &Type) -> Option<El> {
     let deleting = s.delete.as_ref()?;
     let title = format!("Delete {}?", deleting.bot_name);
     let description = format!(
         "This permanently erases {}'s chat, memory, instructions, routines, files, and photo. This can't be undone.",
         deleting.bot_name
     );
-    let cancel = Button::<BotSidebarState>::new("bot-delete-cancel", "Cancel")
+    let cancel = Button::<S>::new("bot-delete-cancel", "Cancel")
         .variant(Variant::Muted)
         .size(Size::Small)
-        .on_press(|s: &mut BotSidebarState, tx| {
+        .on_press(m.act(|s: &mut BotSidebarState, tx| {
             if let Some(key) = s.cancel_delete() {
                 tx.focus(key, false);
             }
-        })
+        }))
         .build(p, t);
-    let confirm = Button::<BotSidebarState>::new("bot-delete-confirm", "Delete Bot")
+    let confirm = Button::<S>::new("bot-delete-confirm", "Delete Bot")
         .variant(Variant::Destructive)
         .size(Size::Small)
-        .on_press(|s: &mut BotSidebarState, tx| {
+        .on_press(m.act(|s: &mut BotSidebarState, tx| {
             if let Some(key) = s.confirm_delete() {
                 tx.focus(key, false);
             }
-        })
+        }))
         .build(p, t);
     Some(
         col()
@@ -2510,12 +2613,12 @@ fn delete_dialog_view(s: &BotSidebarState, p: &Pal, t: &Type) -> Option<El> {
     )
 }
 
-fn retry_item(p: &Pal, t: &Type) -> El {
-    Button::<BotSidebarState>::new(RETRY_KEY, "Try again")
+fn retry_item<S: 'static>(m: BotSidebarMount<S>, p: &Pal, t: &Type) -> El {
+    Button::<S>::new(RETRY_KEY, "Try again")
         .variant(Variant::Transparent)
         .size(Size::Small)
         .icon(&lucide::ROTATE_CCW)
-        .on_press(|s: &mut BotSidebarState, _tx| s.retry_bots())
+        .on_press(m.act(|s: &mut BotSidebarState, _tx| s.retry_bots()))
         .build(p, t)
 }
 
@@ -2534,7 +2637,7 @@ fn loading_skeleton(p: &Pal) -> El {
     root.child(text("Loading Bots…").font(Look::fallback(false).t.small).color(p.text3).a11y_hidden())
 }
 
-fn load_error_view(p: &Pal, t: &Type) -> El {
+fn load_error_view<S: 'static>(m: BotSidebarMount<S>, p: &Pal, t: &Type) -> El {
     col()
         .key("bots-load-alert")
         .role("alert")
@@ -2543,10 +2646,10 @@ fn load_error_view(p: &Pal, t: &Type) -> El {
         .padding(8.0)
         .child(text("Your Bots couldn’t be loaded").font(t.strong).color(p.text))
         .child(text("Check that Aiden finished starting, then try again.").font(t.small).color(p.text2).wrap())
-        .child(retry_item(p, t))
+        .child(retry_item(m, p, t))
 }
 
-fn refresh_error_view(p: &Pal, t: &Type) -> El {
+fn refresh_error_view<S: 'static>(m: BotSidebarMount<S>, p: &Pal, t: &Type) -> El {
     col()
         .key("bots-refresh-alert")
         .role("alert")
@@ -2554,7 +2657,7 @@ fn refresh_error_view(p: &Pal, t: &Type) -> El {
         .gap(2.0)
         .padding(4.0)
         .child(text("Your Bots couldn’t be updated.").font(t.small).color(p.text2).px(8.0))
-        .child(retry_item(p, t))
+        .child(retry_item(m, p, t))
 }
 
 fn empty_bots_view(p: &Pal, t: &Type) -> El {
@@ -2580,7 +2683,14 @@ fn no_matches_view(s: &BotSidebarState, p: &Pal, t: &Type) -> El {
         .child(text(format!("Nothing matches “{}”.", s.query().trim())).font(t.small).color(p.text2).wrap())
 }
 
-fn remote_row(s: &BotSidebarState, host: &NewChatMachine, bot: &RemoteBotChoice, p: &Pal, t: &Type) -> El {
+fn remote_row<S: 'static>(
+    m: BotSidebarMount<S>,
+    s: &BotSidebarState,
+    host: &NewChatMachine,
+    bot: &RemoteBotChoice,
+    p: &Pal,
+    t: &Type,
+) -> El {
     let host_id = host.host.id.clone();
     let bot_id = bot.id.clone();
     let line = remote_bot_line(bot);
@@ -2652,7 +2762,7 @@ fn remote_row(s: &BotSidebarState, host: &NewChatMachine, bot: &RemoteBotChoice,
     } else {
         let hid = host_id.clone();
         let bid = bot_id.clone();
-        button = button.on_press_tx(move |s: &mut BotSidebarState, _tx| s.open_remote_bot(&hid, &bid));
+        button = button.on_press_tx(m.act(move |s: &mut BotSidebarState, _tx| s.open_remote_bot(&hid, &bid)));
     }
 
     let avatar_el = if let Some(avatar) = &bot.avatar {
@@ -2729,7 +2839,7 @@ fn remote_row(s: &BotSidebarState, host: &NewChatMachine, bot: &RemoteBotChoice,
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RemotePhotoRevisionMarker(pub String);
 
-fn remote_section(s: &BotSidebarState, p: &Pal, t: &Type) -> Option<El> {
+fn remote_section<S: 'static>(m: BotSidebarMount<S>, s: &BotSidebarState, p: &Pal, t: &Type) -> Option<El> {
     let groups = s.remote_groups_shown();
     if groups.is_empty() {
         return None;
@@ -2779,7 +2889,7 @@ fn remote_section(s: &BotSidebarState, p: &Pal, t: &Type) -> Option<El> {
             let mut list =
                 col().key(format!("remote-bots-list-{}", host.host.id)).role("list").label(title).w_full().gap(2.0);
             for bot in &group.bots {
-                list = list.child(remote_row(s, host, bot, p, t));
+                list = list.child(remote_row(m, s, host, bot, p, t));
             }
             section = section.child(list);
         }
@@ -2788,23 +2898,23 @@ fn remote_section(s: &BotSidebarState, p: &Pal, t: &Type) -> Option<El> {
     Some(root)
 }
 
-fn toolbar_view(s: &BotSidebarState, p: &Pal, t: &Type) -> El {
-    let back = Button::<BotSidebarState>::new(BACK_KEY, "Back to Aiden")
+fn toolbar_view<S: 'static>(m: BotSidebarMount<S>, s: &BotSidebarState, p: &Pal, t: &Type) -> El {
+    let back = Button::<S>::new(BACK_KEY, "Back to Aiden")
         .aria_label("Back to Aiden")
         .variant(Variant::Bar)
         .size(Size::Small)
         .icon(&lucide::CHEVRON_LEFT)
         .icon_only()
-        .on_press(|s: &mut BotSidebarState, _tx| s.go_back())
+        .on_press(m.act(|s: &mut BotSidebarState, _tx| s.go_back()))
         .build(p, t);
-    let search = Button::<BotSidebarState>::new(SEARCH_BUTTON_KEY, "Search Bots")
+    let search = Button::<S>::new(SEARCH_BUTTON_KEY, "Search Bots")
         .aria_label("Search Bots")
         .variant(Variant::Bar)
         .size(Size::Small)
         .icon(&lucide::SEARCH)
         .icon_only()
         .pressed(s.search_open)
-        .on_press(|s: &mut BotSidebarState, tx| {
+        .on_press(m.act(|s: &mut BotSidebarState, tx| {
             if s.search_open {
                 s.close_search();
                 tx.focus(SEARCH_BUTTON_KEY, false);
@@ -2812,18 +2922,18 @@ fn toolbar_view(s: &BotSidebarState, p: &Pal, t: &Type) -> El {
                 s.open_search();
                 tx.focus_when_shown(SEARCH_INPUT_KEY, false);
             }
-        })
+        }))
         .build(p, t);
-    let create = Button::<BotSidebarState>::new(CREATE_BUTTON_KEY, "Create")
+    let create = Button::<S>::new(CREATE_BUTTON_KEY, "Create")
         .aria_label("Create")
         .variant(Variant::Bar)
         .size(Size::Small)
         .icon(&lucide::PLUS)
         .icon_only()
         .expanded(s.create_open)
-        .on_press(|s: &mut BotSidebarState, _tx| {
+        .on_press(m.act(|s: &mut BotSidebarState, _tx| {
             s.create_open = !s.create_open;
-        })
+        }))
         .build(p, t);
     row()
         .key("bots-toolbar")
@@ -2836,11 +2946,12 @@ fn toolbar_view(s: &BotSidebarState, p: &Pal, t: &Type) -> El {
         .child(create)
 }
 
-fn search_view(s: &BotSidebarState, p: &Pal, t: &Type) -> Option<El> {
+fn search_view<S: 'static>(m: BotSidebarMount<S>, s: &BotSidebarState, p: &Pal, t: &Type) -> Option<El> {
     if !s.search_open {
         return None;
     }
     let fill = if s.search_focused { p.control } else { p.input };
+    let state = m.state;
     let input = text_input(&s.search_edit, t.regular)
         .key(SEARCH_INPUT_KEY)
         .role("searchbox")
@@ -2851,9 +2962,9 @@ fn search_view(s: &BotSidebarState, p: &Pal, t: &Type) -> Option<El> {
         .color(p.text)
         .grow(1.0)
         .no_focus_ring()
-        .on_edit(|s: &mut BotSidebarState| &mut s.search_edit)
-        .on_focus_change(|s: &mut BotSidebarState, on: bool, _tx: &mut Tx| s.search_focused = on)
-        .on_key_preview(|s: &mut BotSidebarState, ev: &KeyEvent, tx: &mut Tx| {
+        .on_edit(move |s: &mut S| &mut state(s).search_edit)
+        .on_focus_change(m.focus(|s: &mut BotSidebarState, on: bool, _tx: &mut Tx| s.search_focused = on))
+        .on_key_preview(m.key(|s: &mut BotSidebarState, ev: &KeyEvent, tx: &mut Tx| {
             if ev.key == Key::Escape {
                 if let Some(key) = s.search_escape() {
                     tx.focus(key, false);
@@ -2861,7 +2972,7 @@ fn search_view(s: &BotSidebarState, p: &Pal, t: &Type) -> Option<El> {
                 return true;
             }
             false
-        });
+        }));
     let mut field = row()
         .key("bots-search-field")
         .w_full()
@@ -2872,29 +2983,29 @@ fn search_view(s: &BotSidebarState, p: &Pal, t: &Type) -> Option<El> {
         .fill(fill)
         .child(input);
     if !s.query().is_empty() {
-        let clear = Button::<BotSidebarState>::new("bots-clear-search", "Clear search")
+        let clear = Button::<S>::new("bots-clear-search", "Clear search")
             .aria_label("Clear search")
             .variant(Variant::Transparent)
             .size(Size::Small)
             .icon(&lucide::X)
             .icon_only()
-            .on_press(|s: &mut BotSidebarState, tx| {
+            .on_press(m.act(|s: &mut BotSidebarState, tx| {
                 s.clear_query();
                 tx.focus(SEARCH_INPUT_KEY, false);
-            })
+            }))
             .build(p, t);
         field = field.child(clear);
     }
     Some(field)
 }
 
-fn list_view(s: &BotSidebarState, p: &Pal, t: &Type) -> El {
+fn list_view<S: 'static>(m: BotSidebarMount<S>, s: &BotSidebarState, p: &Pal, t: &Type) -> El {
     let remote_all = s.remote_groups();
     if s.is_loading() {
         return loading_skeleton(p);
     }
     if s.bots_data.is_none() && s.list_error.is_some() {
-        return load_error_view(p, t);
+        return load_error_view(m, p, t);
     }
     let rows = s.rows();
     if rows.is_empty() {
@@ -2912,19 +3023,19 @@ fn list_view(s: &BotSidebarState, p: &Pal, t: &Type) -> El {
     }
     let mut root = col().key("bots-local").w_full().gap(2.0);
     if let Some(pinned) = s.pinned_row() {
-        root = root.child(local_row(s, &pinned, true, p, t));
+        root = root.child(local_row(m, s, &pinned, true, p, t));
     }
     if !visible.is_empty() {
         let mut list = col().key(LIST_KEY).role("list").label("Your Bots").w_full().gap(2.0);
         for row in &visible {
-            list = list.child(local_row(s, row, false, p, t));
+            list = list.child(local_row(m, s, row, false, p, t));
         }
         root = root.child(list);
     }
     root
 }
 
-fn footer_view(s: &BotSidebarState, p: &Pal, t: &Type) -> El {
+fn footer_view<S: 'static>(m: BotSidebarMount<S>, s: &BotSidebarState, p: &Pal, t: &Type) -> El {
     let label = s.profile_label();
     let initial = s.profile_initial();
     let display = s.profile_name.as_deref().map(str::trim).filter(|n| !n.is_empty()).unwrap_or("Profile");
@@ -2946,7 +3057,7 @@ fn footer_view(s: &BotSidebarState, p: &Pal, t: &Type) -> El {
         .hover_fill(p.list_hover)
         .focusable(true)
         .press_on_return()
-        .on_press_tx(|s: &mut BotSidebarState, _tx| s.open_profile())
+        .on_press_tx(m.act(|s: &mut BotSidebarState, _tx| s.open_profile()))
         .child(
             el().key("profile-face")
                 .a11y_hidden()
@@ -2958,11 +3069,11 @@ fn footer_view(s: &BotSidebarState, p: &Pal, t: &Type) -> El {
                 .child(face),
         )
         .child(text(display).font(t.regular).color(p.text).truncate());
-    let connect = Button::<BotSidebarState>::new(CONNECT_APPS_KEY, "Connect apps")
+    let connect = Button::<S>::new(CONNECT_APPS_KEY, "Connect apps")
         .variant(Variant::Transparent)
         .size(Size::Small)
         .icon(&lucide::PLUG)
-        .on_press(|s: &mut BotSidebarState, _tx| s.open_connect_apps())
+        .on_press(m.act(|s: &mut BotSidebarState, _tx| s.open_connect_apps()))
         .build(p, t);
     row()
         .key("bots-footer")
@@ -2977,14 +3088,20 @@ fn footer_view(s: &BotSidebarState, p: &Pal, t: &Type) -> El {
 /// The Bots sidebar's Rune view. Mount it over a [`BotSidebarState`] with
 /// `bot_sidebar_view(&state, &Look::fallback(false))`.
 pub fn bot_sidebar_view(s: &BotSidebarState, look: &Look) -> El {
+    bot_sidebar_view_in(BotSidebarMount::own(), s, look)
+}
+
+/// The same view inside a host app whose state holds the [`BotSidebarState`]: every handler
+/// reaches it through `m`, then lets the host carry out what was asked.
+pub fn bot_sidebar_view_in<S: 'static>(m: BotSidebarMount<S>, s: &BotSidebarState, look: &Look) -> El {
     let p = &look.p;
     let t = &look.t;
     let mut nav = col().key(NAV_KEY).role("navigation").label("Bots").w_full().gap(2.0).px(4.0);
     if s.is_refresh_failed() {
-        nav = nav.child(refresh_error_view(p, t));
+        nav = nav.child(refresh_error_view(m, p, t));
     }
-    nav = nav.child(list_view(s, p, t));
-    if let Some(remote) = remote_section(s, p, t) {
+    nav = nav.child(list_view(m, s, p, t));
+    if let Some(remote) = remote_section(m, s, p, t) {
         nav = nav.child(remote);
     }
     let mut root = col()
@@ -2999,7 +3116,7 @@ pub fn bot_sidebar_view(s: &BotSidebarState, look: &Look) -> El {
         .gap(6.0)
         .padding(8.0)
         .fill(p.sidebar)
-        .on_key_preview(|s: &mut BotSidebarState, ev: &KeyEvent, tx: &mut Tx| {
+        .on_key_preview(m.key(|s: &mut BotSidebarState, ev: &KeyEvent, tx: &mut Tx| {
             if ev.key == Key::Escape
                 && let Some(trigger) = s.menu.as_ref().map(|menu| menu.trigger.clone())
             {
@@ -3017,19 +3134,19 @@ pub fn bot_sidebar_view(s: &BotSidebarState, look: &Look) -> El {
                 return true;
             }
             false
-        })
-        .child(toolbar_view(s, p, t));
-    if let Some(search) = search_view(s, p, t) {
+        }))
+        .child(toolbar_view(m, s, p, t));
+    if let Some(search) = search_view(m, s, p, t) {
         root = root.child(search);
     }
-    root = root.child(nav).child(footer_view(s, p, t));
+    root = root.child(nav).child(footer_view(m, s, p, t));
     if s.create_open {
-        root = root.child(create_menu_view(p, t));
+        root = root.child(create_menu_view(m, p, t));
     }
-    if let Some(menu) = menu_view(s, p, t) {
+    if let Some(menu) = menu_view(m, s, p, t) {
         root = root.child(menu);
     }
-    if let Some(dialog) = delete_dialog_view(s, p, t) {
+    if let Some(dialog) = delete_dialog_view(m, s, p, t) {
         root = root.child(dialog);
     }
     root

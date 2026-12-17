@@ -37,6 +37,7 @@ mod browser_sign_in_origin;
 mod browser_snapshot_budget;
 mod browser_tools;
 mod browser_ui_state;
+mod engine_bot_browser;
 mod engine_frames;
 mod engine_google_sign_in;
 mod engine_partitions;

@@ -82,6 +82,10 @@ pub struct OnboardingUi {
     pub first_bot_access: Option<crate::bots_step::FirstBotAccess>,
     /// Selected scope in the Google Gemini access dialog (`Some("transcription_only" | "models_and_transcription")`) when open.
     pub google_scope_dialog: Option<String>,
+    /// "Manage individual models" is open in that dialog, and what its search field holds.
+    pub google_models_open: bool,
+    pub google_models_query: TextEdit,
+    pub google_models_focused: bool,
 }
 
 impl Default for OnboardingUi {
@@ -110,6 +114,9 @@ impl Default for OnboardingUi {
             started_bot_id: None,
             first_bot_access: None,
             google_scope_dialog: None,
+            google_models_open: false,
+            google_models_query: TextEdit::new(""),
+            google_models_focused: false,
         }
     }
 }

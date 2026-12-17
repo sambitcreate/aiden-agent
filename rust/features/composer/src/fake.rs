@@ -31,6 +31,16 @@ pub type StartCloneHandler = Box<dyn Fn(&WorkspaceCloneRequest) -> Option<Worksp
 /// Builds the approval dock element another feature supplies (tests mount the real card).
 pub type ApprovalSlotBuilder = Box<dyn Fn(&Pal, &Type) -> El>;
 
+/// Shared in-memory draft store wired into a mounted [`FakeComposerHost`].
+pub type SharedDraftStore = std::rc::Rc<
+    std::cell::RefCell<
+        aiden_composer_core::draft_store::DraftStore<aiden_composer_core::draft_store::MemoryDraftStorage>,
+    >,
+>;
+
+/// Scripted deferred `onSend` handler (analogous to React `<Composer onSend={...} />`).
+pub type DeferredSendHandler = Box<dyn FnMut(&SubmittedDraft, SendMode)>;
+
 /// The fake host.
 pub struct FakeComposerHost {
     /// The view state.
@@ -181,6 +191,11 @@ pub struct FakeComposerHost {
     /// `settings.aidenLiveChatAccess`: `None` or `Some(true)` allows Live; `Some(false)` guards
     /// the composer and Send as `"you"`.
     pub live_chat_access: Option<bool>,
+    /// Optional shared `DraftStore` backed by `MemoryDraftStorage` (wires `persist_draft`,
+    /// `mark_draft_submission`, and `settle_draft_submission` like the mounted React `Composer`).
+    pub draft_store: Option<SharedDraftStore>,
+    /// Optional deferred `onSend` callback invoked by `send_deferred` before returning `None`.
+    pub on_send_deferred: Option<DeferredSendHandler>,
 }
 
 impl std::fmt::Debug for FakeComposerHost {
@@ -270,6 +285,8 @@ impl Default for FakeComposerHost {
             host_skills: None,
             local_skill_scopes: std::cell::RefCell::new(Vec::new()),
             live_chat_access: None,
+            draft_store: None,
+            on_send_deferred: None,
         }
     }
 }
@@ -292,6 +309,35 @@ impl FakeComposerHost {
         self.snap.workspaces = workspaces;
         self.snap.active_workspace_id = active.map(str::to_owned);
         self
+    }
+
+    /// Attaches a shared [`DraftStore`] for `self.snap.chat_id`, mounting it and loading its
+    /// stored draft text when `initial_text` is `None` (`Composer` mount in `composer.tsx`).
+    pub fn with_draft_store(mut self, store: SharedDraftStore, initial_text: Option<&str>) -> Self {
+        let chat_id = self.snap.chat_id.clone();
+        let text = {
+            let mut drafts = store.borrow_mut();
+            drafts.mount(&chat_id);
+            match initial_text {
+                Some(text) => text.to_owned(),
+                None => drafts.load(&chat_id).text,
+            }
+        };
+        self.state.edit = rune::TextEdit::new(&text);
+        self.draft_store = Some(store);
+        self
+    }
+
+    /// Unmounts from the attached [`DraftStore`], flushing any pending edits and detaching any
+    /// in-flight submission so its async settlement still updates `DraftStore`.
+    pub fn unmount_draft_store(&mut self) -> Option<crate::DetachedSubmission> {
+        let detached = crate::detach_pending_send(self);
+        if let Some(store) = &self.draft_store {
+            let mut drafts = store.borrow_mut();
+            drafts.flush(&self.snap.chat_id);
+            drafts.unmount(&self.snap.chat_id);
+        }
+        detached
     }
 
     /// The draft's text.
@@ -348,6 +394,12 @@ impl ComposerHost for FakeComposerHost {
         Ok(())
     }
     fn send_deferred(&mut self, draft: SubmittedDraft, mode: SendMode) -> Option<Result<(), String>> {
+        if let Some(mut handler) = self.on_send_deferred.take() {
+            self.sent.push((draft.clone(), mode));
+            handler(&draft, mode);
+            self.on_send_deferred = Some(handler);
+            return None;
+        }
         if self.defer_next_send {
             self.defer_next_send = false;
             self.sent.push((draft, mode));
@@ -513,6 +565,20 @@ impl ComposerHost for FakeComposerHost {
     }
     fn persist_draft(&mut self, text: &str) {
         self.persisted_drafts.push(text.to_owned());
+        if let Some(store) = &self.draft_store {
+            store.borrow_mut().save_text(&self.snap.chat_id, text, self.now as f64);
+        }
+    }
+    fn mark_draft_submission(&mut self, chat_id: &str, text: &str) -> Result<(), String> {
+        if let Some(store) = &self.draft_store {
+            store.borrow_mut().mark_submission(chat_id, text).map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+    fn settle_draft_submission(&mut self, chat_id: &str, accepted: bool, current_text: &str) {
+        if let Some(store) = &self.draft_store {
+            store.borrow_mut().settle_submission(chat_id, accepted, current_text);
+        }
     }
     fn overlay_open(&self) -> bool {
         self.overlay_open

@@ -269,8 +269,11 @@ pub fn tick_steer(app: &mut App, tx: &mut rune::Tx) -> bool {
                         Err(message) => SteerDraftOutcome::Unknown(message),
                     };
                     aiden_feature_composer::settle_steer_outcome(app, outcome, tx);
-                } else if let Err(message) = outcome {
-                    app.toast(&message, None);
+                } else {
+                    app.settle_detached_send(&pending.chat_id, outcome.is_err());
+                    if let Err(message) = outcome {
+                        app.toast(&message, None);
+                    }
                 }
             }
         }

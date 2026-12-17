@@ -513,7 +513,8 @@ fn a_running_set_up_leaves_the_window_usable_and_cancel_ends_it() {
     app.wait_until("the download and Cancel", |a| {
         a.h.by_key(CANCEL_KEY).is_some() && a.has_text_containing("Downloading macOS")
     });
-    assert_eq!(world.counts.fetch.load(Ordering::SeqCst), 1);
+    // The status can show just before the download thread makes its one request.
+    app.wait_until("one download", |_| world.counts.fetch.load(Ordering::SeqCst) == 1);
     // The service keeps working between presses and `app::poll` drains its change flag to redraw.
     let service = Arc::clone(&app.state().services.bot_computers);
     app.wait_until("half the image", |_| {
@@ -551,4 +552,39 @@ fn quitting_during_set_up_is_bounded_and_final() {
     service.shutdown();
     assert_eq!(world.counts.fetch.load(Ordering::SeqCst), 1);
     assert_eq!(world.counts.started.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn settings_host_wires_base_screen_retry_status_and_float_over_apps() {
+    use aiden_feature_settings::SettingsHost as _;
+    use aiden_feature_settings::bot_computers::BotComputersBaseScreen;
+
+    let mut mac_app = AppHarness::launch(Options::default().with_platform(aiden_core::Platform::MacOs));
+    mac_app.finish_lm_studio_onboarding();
+    let _world = World::install(&mut mac_app, true);
+
+    assert!(mac_app.state().bot_bubbles_float_over_apps_available());
+
+    // The grant is asked for off the UI thread. Before setup no base is waiting, so the real viewer
+    // service refuses and the page says why; Try again asks once more.
+    let look = mac_app.state().settings_look();
+    let refused = |a: &AppHarness| {
+        matches!(a.state().bot_computers_base_screen(&look), BotComputersBaseScreen::Error(error)
+            if error == "The base computer isn't waiting for you.")
+    };
+    assert!(matches!(mac_app.state().bot_computers_base_screen(&look), BotComputersBaseScreen::Connecting));
+    mac_app.wait_until("the refusal", refused);
+    mac_app.h.update(|s, _| s.bot_computers_retry_base_screen().unwrap());
+    assert!(matches!(mac_app.state().bot_computers_base_screen(&look), BotComputersBaseScreen::Connecting));
+    mac_app.wait_until("the second refusal", refused);
+
+    // Retry status runs a real `host.status()` read on the runtime and stores the fresh snapshot.
+    mac_app.h.update(|s, _| s.bot_computers_retry_status());
+    let retried = mac_app.state().settings_ui.bot_computers.retried_status.as_ref().expect("retried status populated");
+    assert!(retried.is_ok(), "real status retry should succeed: {retried:?}");
+
+    mac_app.state().services.bot_computers.shutdown();
+
+    let linux_app = AppHarness::launch(Options::default().with_platform(aiden_core::Platform::Linux));
+    assert!(!linux_app.state().bot_bubbles_float_over_apps_available());
 }

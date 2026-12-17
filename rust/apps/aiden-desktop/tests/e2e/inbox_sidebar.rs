@@ -659,3 +659,105 @@ fn an_expired_paired_phone_approval_answered_on_the_desktop_drops_its_card_and_s
         "the expired approval settled as denied, never allowed"
     );
 }
+
+/// ts: Bots that need you or have news sit in the Inbox, open there, and the Bots button still reaches the Bot list
+#[test]
+fn bots_that_need_you_or_have_news_sit_in_the_inbox_open_there_and_the_bots_button_still_reaches_the_bot_list() {
+    use aiden_bots::types::BotCreateInput;
+    use aiden_desktop::bots::ui::BotInboxSummary;
+    use aiden_shell::inbox_view::inbox_row_button_key;
+    use aiden_shell_core::inbox::bot_inbox_key;
+
+    let mut app = AppHarness::launch(Options::default().with_workspace("Bot Inbox E2E"));
+    app.resize((1280.0, 900.0));
+    app.finish_lm_studio_onboarding();
+
+    let updated_at = app.state().now() as f64;
+    let replied_at = updated_at + 60.0 * 60_000.0;
+    app.h.update(|s, _| {
+        let mut asker_in = BotCreateInput::new("Trip Planner", "You plan trips.");
+        asker_in.description = Some("Plans trips".to_owned());
+        s.services.bots.runtime.bot_store.create_with_id("bot-asker", &asker_in).expect("seed bot-asker");
+
+        let mut writer_in = BotCreateInput::new("News Digest", "You summarize morning news.");
+        writer_in.description = Some("Morning news".to_owned());
+        s.services.bots.runtime.bot_store.create_with_id("bot-writer", &writer_in).expect("seed bot-writer");
+
+        s.sync();
+    });
+    // The app reads both new Bots itself first; what they say is set after that.
+    app.wait_until("both Bots are read", |a| {
+        ["bot-asker", "bot-writer"].iter().all(|id| a.state().bots_ui.inbox_summaries.contains_key(*id))
+    });
+    app.h.update(|s, _| {
+        s.bots_ui.inbox_summaries.insert(
+            "bot-asker".to_owned(),
+            BotInboxSummary {
+                preview: "Which dates work?".to_owned(),
+                updated_at,
+                state_kind: "idle".to_owned(),
+                needs_you: true,
+                last_reply_at: None,
+            },
+        );
+        s.bots_ui.inbox_summaries.insert(
+            "bot-writer".to_owned(),
+            BotInboxSummary {
+                preview: "Here’s today’s digest.".to_owned(),
+                updated_at,
+                state_kind: "idle".to_owned(),
+                needs_you: false,
+                last_reply_at: Some(replied_at),
+            },
+        );
+        s.sync();
+    });
+    app.pump();
+
+    switch_to_inbox(&mut app);
+
+    let asker_key = bot_inbox_key("bot-asker");
+    let writer_key = bot_inbox_key("bot-writer");
+    let asker_btn = inbox_row_button_key(&asker_key);
+    let writer_btn = inbox_row_button_key(&writer_key);
+
+    app.wait_until("Bot Inbox rows appear", |a| a.h.by_key(&asker_btn).is_some() && a.h.by_key(&writer_btn).is_some());
+    assert!(app.has_text("Trip Planner"), "Trip Planner is listed in Inbox");
+    assert!(app.has_text("News Digest"), "News Digest is listed in Inbox");
+    assert!(app.has_text("Needs you"), "Needs you section/status is visible");
+    assert!(app.has_text("Updates"), "Updates section is visible");
+    assert!(app.has_text("Bot"), "Bot project label is visible");
+
+    // Mark read clears News Digest from Inbox without recording a visit (`last_viewed`).
+    app.h.hover(&writer_btn);
+    app.pump();
+    app.wait_until("Mark read button for News Digest", |a| a.button("Mark read: News Digest").is_some());
+    app.click_button("Mark read: News Digest");
+    assert!(
+        app.state().bots_ui.seen_reply_at.contains_key("bot-writer"),
+        "seen_reply_at recorded for bot-writer immediately after Mark read click: {:?}",
+        app.state().bots_ui.seen_reply_at
+    );
+    app.wait_until("News Digest leaves Inbox", |a| a.h.by_key(&writer_btn).is_none());
+    assert!(app.h.by_key(&asker_btn).is_some(), "Trip Planner remains in Inbox");
+    assert!(!app.state().bots_ui.last_viewed.contains_key("bot-writer"), "last_viewed not recorded on Mark read");
+
+    // Opening a Bot from its Inbox row keeps Inbox visible and marks the row as the open page.
+    app.click_key(&asker_btn);
+    app.wait_until("Trip Planner chat opens", |a| {
+        a.state().bots_ui.active_bot_id.as_deref() == Some("bot-asker")
+            && a.h.by_key("sidebar-inbox-view").is_some()
+            && a.role("navigation", "Bots").is_none()
+    });
+    assert!(
+        a11y_node(&app, &asker_btn)
+            .is_some_and(|node| node.get("current").and_then(serde_json::Value::as_str) == Some("page")),
+        "Trip Planner Inbox row is marked aria-current=\"page\""
+    );
+
+    // The Bots button in primary nav still reaches the Bot list.
+    app.click_role("button", "Bots");
+    app.wait_until("Bots navigation opens", |a| a.role("navigation", "Bots").is_some());
+    assert!(app.button("Trip Planner").is_some(), "Trip Planner is in Bots list");
+    assert!(app.button("News Digest").is_some(), "News Digest is in Bots list");
+}

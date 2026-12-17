@@ -7,10 +7,11 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-/// Per-Bot mutation serializer (`BotMutationGate`).
-#[derive(Default)]
+/// Per-Bot mutation serializer (`BotMutationGate`). A clone is the same gate, so a host can hand
+/// one to the Bot application service and to everything else that changes a Bot.
+#[derive(Clone, Default)]
 pub struct BotMutationGate {
-    tails: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    tails: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
 }
 
 impl BotMutationGate {

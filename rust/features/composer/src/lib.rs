@@ -86,9 +86,9 @@ pub use views::question::{
 };
 pub use views::shell::slash_palette_view;
 pub use views::shell::{
-    COMPOSER_INPUT_KEY, COMPOSER_KEY, STAGED_TEXT_NOTICE, accept_attachments, attachment_intake_blocked, composer,
-    deliver_composer_images, deliver_draft, receive_dropped_paths, request_attach, settle_send, settle_steer_outcome,
-    submit, view,
+    COMPOSER_INPUT_KEY, COMPOSER_KEY, DetachedSubmission, STAGED_TEXT_NOTICE, accept_attachments,
+    attachment_intake_blocked, composer, deliver_composer_images, deliver_draft, detach_pending_send,
+    receive_dropped_paths, request_attach, settle_send, settle_steer_outcome, submit, view,
 };
 pub use views::started_chats_chip::{
     STARTED_CHATS_CHIP_KEY, STARTED_CHATS_POPOVER_KEY, StartedChatsChipHost, StartedChatsChipState, started_chats_chip,
@@ -623,6 +623,17 @@ pub trait ComposerHost: AppEnv + AppFeedback + AppOverlays {
     /// Persists the live draft when a prompt edit/commit/detach settles outside transient browsing.
     fn persist_draft(&mut self, text: &str) {
         let _ = text;
+    }
+    /// Records the text being sent in the draft store before optimistic clearing
+    /// (`markComposerSubmission` in `composer.tsx:1812`). `Err` aborts the send without clearing.
+    fn mark_draft_submission(&mut self, chat_id: &str, text: &str) -> Result<(), String> {
+        let _ = (chat_id, text);
+        Ok(())
+    }
+    /// Settles a submission in the draft store once the send resolves
+    /// (`settleComposerSubmission` in `composer.tsx:1877`).
+    fn settle_draft_submission(&mut self, chat_id: &str, accepted: bool, current_text: &str) {
+        let _ = (chat_id, accepted, current_text);
     }
     /// Whether an external overlay layer is open (`hasOpenLayer`), leaving ↑ untouched.
     fn overlay_open(&self) -> bool {

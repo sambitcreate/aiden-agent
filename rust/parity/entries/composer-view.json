@@ -84,14 +84,7 @@
     "portedAgainst": {
       "commit": "bdb4b26c6",
       "sha256": "12a738e80675e3e20767cb24e142c8de86d82c1536b4e2256cae40d2ce76b633"
-    },
-    "excludedCases": [
-      {
-        "title": "a Bot's card names the Bot, keeps its own Always, and notes how often it was allowed",
-        "milestone": "v0.5",
-        "reason": "Review-H2B 2026-12-15: the card itself renders this and the feature test passes (features/approvals/tests/parity/chat_approval_card.rs), but the desktop app has no Bot chat that could show it. Drop this once the Bot chat lands."
-      }
-    ]
+    }
   },
   {
     "ts": "renderer/components/composer-attachments-mounted.test.tsx",
@@ -99,7 +92,7 @@
     "spec": "docs/plans/rust-rune-port/transcript.md",
     "kind": "view",
     "milestone": "v0.1",
-    "status": "partial",
+    "status": "ported",
     "rust": [
       "rust/features/composer/tests/parity/composer_attachments_mounted.rs"
     ],
@@ -188,8 +181,7 @@
     "portedAgainst": {
       "commit": "bdb4b26c6",
       "sha256": "fae13444c40a9a3219356799838862931fce05d51ab0fa33af4530deb51d8e1d"
-    },
-    "reason": "R-peers review: v0.4 case 'a reopened remote chat's composer gets a message back only when the host refused it' decides refused-vs-accepted in the test (mark_submission/settle_submission called by hand, no production remoteComposerActions), so it proves only the test's own branch."
+    }
   },
   {
     "ts": "renderer/components/composer-edit-last.test.tsx",

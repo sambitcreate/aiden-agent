@@ -37,6 +37,7 @@ fn make_adv(platform: &str) -> BotAdvancedState {
         global_bot_messaging_enabled: true,
         accepts_bot_messages: true,
         messages_other_bots: true,
+        chat_places_summary: "Nowhere yet".to_owned(),
         avatar: BotAvatarSpec::default(),
         renaming: false,
         rename_input: String::new(),
@@ -156,6 +157,12 @@ fn view(s: &State, _: &mut Cx<State>) -> El {
             BotAdvancedAction::EnableTool(tool) => {
                 st.adv.draft.disabled_tools.retain(|t| t != &tool);
             }
+            BotAdvancedAction::EditName(name) => st.adv.rename_input = name,
+            BotAdvancedAction::EditSubtitle(subtitle) => st.adv.draft.description = Some(subtitle),
+            BotAdvancedAction::SetThinking(level) => st.adv.draft.thinking_level = Some(level),
+            BotAdvancedAction::OpenModelPicker
+            | BotAdvancedAction::OpenPhotoModelPicker
+            | BotAdvancedAction::OpenChatPlaces => {}
         }),
         &p,
         &t,

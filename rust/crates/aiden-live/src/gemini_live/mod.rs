@@ -3,7 +3,6 @@
 pub mod acceptance_evidence;
 pub mod app_control;
 pub mod computer_use_bridge;
-pub mod display_capture_acceptance_core;
 pub mod display_media_contract;
 pub mod display_source_picker;
 pub mod end_session_tool;

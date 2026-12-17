@@ -477,6 +477,17 @@ impl McpManager {
         *lock(&self.secrets) = Some(store);
     }
 
+    /// The API key saved for this exact preset connector (`getOrBindLegacyProviderKey`).
+    pub fn preset_key_for(&self, server: &McpServer) -> Option<String> {
+        let store = lock(&self.secrets).clone()?;
+        store
+            .legacy_provider_key(
+                &aiden_mcp::presets::preset_secret_id(&server.id),
+                &aiden_mcp::credentials::mcp_preset_key_binding(server),
+            )
+            .filter(|key| !key.is_empty())
+    }
+
     /// Install provider-key sharing (`mcp-provider-auth.ts`): the opt-in record, the per-connector
     /// grant and the bearer token of a provider-authenticated connection.
     pub fn install_provider_auth(&self, service: Arc<provider_auth::McpProviderAuthService>) {
@@ -529,7 +540,12 @@ impl McpManager {
     /// Test seam: send every remote connector request through `fetch` (a loopback fake) instead of
     /// the system HTTP client.
     pub fn install_http_fetch(&self, fetch: Arc<dyn McpFetch>) {
-        *lock(&self.http_fetch) = Some(fetch);
+        *lock(&self.http_fetch) = Some(Arc::clone(&fetch));
+        // A connector with a browser sign-in connects over the sign-in services' own transport.
+        let mut oauth = lock(&self.oauth);
+        if let Some(services) = oauth.take() {
+            *oauth = Some(Arc::new((*services).clone().with_fetch(Arc::new(move || Arc::clone(&fetch)))));
+        }
     }
 
     fn http_fetch(&self) -> Arc<dyn McpFetch> {

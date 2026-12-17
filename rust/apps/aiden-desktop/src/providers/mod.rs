@@ -1278,7 +1278,7 @@ pub fn apply_event(s: &mut App, event: Event, tx: &mut rune::Tx) {
         && aiden_feature_onboarding::machine::step(s) == aiden_feature_onboarding::Step::Provider
         && let Some(provider) = s.providers.list.iter().find(|p| p.id == saved).cloned()
     {
-        aiden_feature_onboarding::machine::use_connection(s, &provider);
+        aiden_feature_onboarding::machine::provider_connected(s, &provider);
     }
 }
 

@@ -1,0 +1,121 @@
+//! A Bot chat end to end through the real runtime: nothing here injects a snapshot.
+
+use std::fs;
+
+use aiden_e2e::{AppHarness, Options, ScriptedCall, ToolScenario};
+use aiden_json::Value;
+
+const QUESTION: &str = "What should I cook tonight?";
+const ANSWER: &str = "Lemon chicken with rice.";
+
+fn create_bot(app: &mut AppHarness, name: &str) -> String {
+    app.click_role("button", "Bots");
+    app.wait_until("Bots navigation", |a| a.role("navigation", "Bots").is_some());
+    app.click_role("button", "Create");
+    app.wait_until("New bot menuitem", |a| a.role("menuitem", "New bot").is_some());
+    app.click_role("menuitem", "New bot");
+    app.wait_until("New bot dialog", |a| a.role("dialog", "New bot").is_some());
+    let name_key = app.role("textbox", "Name your Bot").and_then(|n| n.info.key.clone()).expect("name textbox");
+    app.fill(&name_key, name);
+    app.press("Enter");
+    let name = name.to_owned();
+    app.wait_until("the Bot's chat opens", |a| {
+        a.state().bots_ui.chat_pane.bot_found && a.state().bots_ui.chat_pane.bot_name == name
+    });
+    app.state().bots_ui.active_bot_id.clone().expect("active Bot")
+}
+
+fn completion_bodies(app: &AppHarness) -> Vec<String> {
+    app.provider
+        .requests()
+        .iter()
+        .filter(|request| request.url.ends_with("/chat/completions"))
+        .map(|request| format!("{:?}", request.body))
+        .collect()
+}
+
+#[test]
+fn a_message_to_a_bot_reaches_its_model_and_the_reply_survives_a_restart() {
+    let mut app = AppHarness::launch(Options::default().with_workspace("Bot Live Chat E2E"));
+    app.resize((1280.0, 900.0));
+    app.finish_lm_studio_onboarding();
+    let arguments = aiden_json::json!({
+        "target": "user",
+        "operations": [{ "action": "add", "content": "Cooks on weeknights." }],
+    });
+    let Value::Object(arguments) = arguments else { unreachable!("an object literal") };
+    let scenario = app
+        .provider
+        .enqueue_tool_scenario(ToolScenario {
+            prompt: QUESTION.to_owned(),
+            calls: vec![ScriptedCall { name: "bot_memory".to_owned(), arguments }],
+            final_text: ANSWER.to_owned(),
+        })
+        .expect("scripted reply");
+
+    let bot_id = create_bot(&mut app, "Meal Planner");
+    // The new Bot introduces itself; its hidden prompt never shows as the person's message.
+    app.wait_until("the self-intro finished", |a| {
+        let pane = &a.state().bots_ui.chat_pane;
+        !pane.entries().is_empty() && !pane.is_running()
+    });
+    assert!(!app.has_text_containing("Introduce yourself to me for the first time"));
+
+    app.fill("bcp-composer", QUESTION);
+    app.press("Enter");
+    app.wait_until("the Bot's reply shows", |a| {
+        a.has_text_containing(ANSWER) && !a.state().bots_ui.chat_pane.is_running()
+    });
+    assert!(app.has_text_containing(QUESTION), "the sent message stays in the chat");
+    assert!(app.state().bots_ui.chat_pane.draft.is_empty(), "the composer is empty after the send");
+    let asked = completion_bodies(&app).into_iter().find(|body| body.contains(QUESTION)).expect("the model was asked");
+    assert!(asked.contains("Meal Planner"), "the request carries who the Bot is: {asked}");
+    let played = scenario.state();
+    assert_eq!(played.error, None, "{played:?}");
+    assert_eq!(played.issued_tool_names, ["bot_memory"], "the Bot was offered its memory");
+    let memory = app.state().services.bots.runtime.memory.view(&bot_id).expect("memory");
+    let notes: Vec<&str> = memory.user.entries.iter().map(|entry| entry.text.as_str()).collect();
+    assert_eq!(notes, ["Cooks on weeknights."], "the note was saved");
+
+    // A rollback checkpoint writes this file beside its Keychain entry; a test profile keeps neither.
+    let service_dir = app.state().services.bots.runtime.profile_dir.join("bot-service");
+    assert!(service_dir.is_dir());
+    let head = service_dir.join(aiden_bots::capability::state_checkpoint::BOT_CAPABILITY_STATE_HEAD_FILE);
+    assert!(!head.exists(), "an e2e profile must never use the real Keychain");
+
+    let mut app = app.relaunch();
+    app.h.update(|s, _| s.open_bot_route(&bot_id));
+    app.wait_until("the conversation is back after a restart", |a| {
+        a.has_text_containing(QUESTION) && a.has_text_containing(ANSWER)
+    });
+}
+
+#[test]
+fn aiden_opens_when_another_window_holds_the_bots_and_the_chat_says_so() {
+    let mut app = AppHarness::launch(Options::default().with_workspace("Bot Lock E2E"));
+    app.resize((1280.0, 900.0));
+    app.finish_lm_studio_onboarding();
+    let bot_id = create_bot(&mut app, "Ada");
+    app.wait_until("the self-intro finished", |a| !a.state().bots_ui.chat_pane.entries().is_empty());
+
+    let held = std::cell::RefCell::new(None);
+    let mut app = app.relaunch_with(|profile| {
+        let path = profile.paths.user_data.join("bots").join(aiden_bot_runtime::profile_lock::BOT_PROFILE_GUARD_FILE);
+        let lock = fs::OpenOptions::new().create(true).truncate(false).write(true).open(path).expect("lock file");
+        lock.try_lock().expect("the closed app released its Bots");
+        *held.borrow_mut() = Some(lock);
+    });
+    app.h.update(|s, _| s.open_bot_route(&bot_id));
+    app.wait_until("the chat says it didn’t open", |a| a.has_text("This chat didn’t open"));
+
+    // Once the other window closes its Bots, Try again opens the chat.
+    drop(held);
+    // A process another test starts can keep the lock a moment longer, so press it until it opens.
+    for _ in 0..5 {
+        app.click_button("Try again");
+        if app.try_wait_until(2_000, &|a: &AppHarness| !a.state().bots_ui.chat_pane.entries().is_empty()) {
+            break;
+        }
+    }
+    app.wait_until("the conversation opens", |a| !a.state().bots_ui.chat_pane.entries().is_empty());
+}

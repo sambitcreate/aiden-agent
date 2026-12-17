@@ -17,7 +17,7 @@ use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 
 use aiden_json::{Object, Value};
 use aiden_shared::tool_approval_scope::{
@@ -1017,7 +1017,7 @@ pub struct MemoryRulesStore {
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl MemoryRulesStore {
@@ -1143,7 +1143,7 @@ pub struct ToolApprovalRuleBook {
     store: Arc<dyn RulesStore>,
     now: NowMs,
     new_id: NewId,
-    known_bot: Option<KnownBot>,
+    known_bot: RwLock<Option<KnownBot>>,
     chat_rules: Mutex<IndexMap<String, IndexMap<String, String>>>,
     listeners: Arc<Mutex<Vec<(u64, Listener)>>>,
     bot_listeners: Arc<Mutex<Vec<(u64, BotListener)>>>,
@@ -1208,7 +1208,7 @@ impl ToolApprovalRuleBook {
             store,
             now: now.unwrap_or_else(system_now),
             new_id: new_id.unwrap_or_else(random_rule_id),
-            known_bot,
+            known_bot: RwLock::new(known_bot),
             chat_rules: Mutex::new(IndexMap::new()),
             listeners: Arc::new(Mutex::new(Vec::new())),
             bot_listeners: Arc::new(Mutex::new(Vec::new())),
@@ -1382,10 +1382,18 @@ impl ToolApprovalRuleBook {
         self.is_forgotten(bot_id)
     }
 
+    /// Set how the book tells a Bot that exists from one that does not. An app opens its book
+    /// before its Bots; until this is set every Bot counts as unknown, so nothing is allowed.
+    pub fn set_known_bot(&self, known_bot: KnownBot) {
+        *self.known_bot.write().unwrap_or_else(PoisonError::into_inner) = Some(known_bot);
+    }
+
     fn is_known_bot(&self, bot_id: &str) -> bool {
+        // Cloned out, so the check itself runs without the lock.
+        let known_bot = self.known_bot.read().unwrap_or_else(PoisonError::into_inner).clone();
         valid_id_str(bot_id)
             && !self.is_forgotten(bot_id)
-            && self.known_bot.as_ref().is_some_and(|known| known(bot_id))
+            && known_bot.is_some_and(|known| known(bot_id))
             && !self.is_forgotten(bot_id)
     }
 

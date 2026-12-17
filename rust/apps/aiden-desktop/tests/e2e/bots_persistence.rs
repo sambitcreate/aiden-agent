@@ -1,0 +1,142 @@
+//! port-of: tests/e2e/bots-persistence.spec.ts
+//!
+//! Onboarding's first Bot greets the person, and a Bot made with New bot answers through the real
+//! runtime and keeps its transcript across a relaunch. Driven over the real desktop
+//! [`AppHarness`] / `App.services.bots` (`DesktopBots` starter, `BotStore`, `BotSessionService`
+//! durable conversations, fake LM Studio provider) and a clean relaunch on the same profile
+//! directory; the transcript is read back through the real live projection into the mounted
+//! `/bots/<id>` chat pane without any injected snapshot.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::let_underscore_must_use)]
+
+use aiden_bots::capability::state_checkpoint::BOT_CAPABILITY_STATE_HEAD_FILE;
+use aiden_e2e::{AppHarness, E2E_ASSISTANT_RESPONSE, E2E_PROFILE_NAME, Options, ToolScenario};
+
+fn assert_no_real_keychain_checkpoint(app: &AppHarness) {
+    let head = app.state().services.bots.runtime.profile_dir.join("bot-service").join(BOT_CAPABILITY_STATE_HEAD_FILE);
+    assert!(!head.exists(), "an e2e profile must never touch the real Keychain");
+}
+
+fn completions(app: &AppHarness) -> usize {
+    app.provider.requests().into_iter().filter(|request| request.url == "/v1/chat/completions").count()
+}
+
+fn create_bot_through_dialog(app: &mut AppHarness, name: &str) -> String {
+    app.click_role("button", "Create");
+    app.wait_until("New bot menuitem", |a| a.role("menuitem", "New bot").is_some());
+    app.click_role("menuitem", "New bot");
+    app.wait_until("New bot dialog", |a| a.role("dialog", "New bot").is_some());
+    let name_key =
+        app.role("textbox", "Name your Bot").and_then(|node| node.info.key.clone()).expect("Name your Bot textbox");
+    app.fill(&name_key, name);
+    let dialog = app.role("dialog", "New bot").expect("New bot dialog");
+    let submit = app
+        .within(&dialog.info.path, "button")
+        .into_iter()
+        .find(|node| node.name() == Some("Create"))
+        .expect("Create button inside the New bot dialog");
+    app.h.click_node(&submit);
+    app.pump();
+    let name = name.to_owned();
+    app.wait_until("the new Bot's chat opens from its real intro turn", |a| {
+        a.role("dialog", "New bot").is_none()
+            && a.state().bots_ui.chat_pane.bot_found
+            && a.state().bots_ui.chat_pane.bot_name == name
+            && a.has_text(E2E_ASSISTANT_RESPONSE)
+            && !a.state().bots_ui.chat_pane.is_running()
+    });
+    app.state().bots_ui.active_bot_id.clone().expect("active Bot")
+}
+
+/// ts: onboarding's first Bot greets the person, and a Bot made with New bot answers through the real runtime and keeps its transcript across a relaunch
+#[test]
+fn onboardings_first_bot_greets_the_person_and_a_bot_made_with_new_bot_answers_through_the_real_runtime_and_keeps_its_transcript_across_a_relaunch()
+ {
+    let mut app = AppHarness::launch(Options::default());
+    let question = "Which errand comes first on Saturday?";
+    let answer = "Collect the dry cleaning before the farmers market.";
+    let scenario = app
+        .provider
+        .enqueue_tool_scenario(ToolScenario {
+            prompt: question.to_owned(),
+            calls: Vec::new(),
+            final_text: answer.to_owned(),
+        })
+        .expect("script the errand answer");
+
+    // Onboarding: fill the profile and connect LM Studio, then finish with the first Bot.
+    app.wait_until("the setup dialog", |a| a.role("dialog", "Set up Aiden").is_some());
+    app.fill("onboarding-name", E2E_PROFILE_NAME);
+    app.click_starting("button", "Next");
+    app.wait_until("heading \"Connect your AI\"", |a| a.role("heading", "Connect your AI").is_some());
+    app.connect_onboarding_lm_studio();
+    // The E2E harness normally hides the first-Bot card; this Bot spec opts into it and the real
+    // production onboarding step makes the first Bot by itself through BotStarter.
+    app.h.update(|s, _| {
+        s.onboarding_ui.first_bot_shown = true;
+        s.sync();
+    });
+    app.pump();
+    app.wait_until("the first Bot card is ready", |a| {
+        a.role("region", "Your first Bot").is_some() && a.has_text("Chief is ready")
+    });
+    app.click_button("Start using Aiden");
+    app.wait_until("the setup dialog to close", |a| a.role("dialog", "Set up Aiden").is_none());
+    app.wait_until("the first Bot's chat opens with its greeting", |a| {
+        a.state().bots_ui.chat_pane.bot_found
+            && a.state().bots_ui.chat_pane.bot_name == "Chief"
+            && a.has_text(E2E_ASSISTANT_RESPONSE)
+            && !a.state().bots_ui.chat_pane.is_running()
+    });
+    assert!(app.role("textbox", "Message Chief").is_some(), "Chief's composer visible");
+    assert!(app.has_text(E2E_ASSISTANT_RESPONSE), "the first Bot's greeting shows in its chat");
+    let first_bot_id = app.state().bots_ui.active_bot_id.clone().expect("first Bot active");
+    let first_bots = app.state().services.bots.list_bots().expect("list first Bots");
+    assert_eq!(first_bots.len(), 1, "onboarding made one first Bot");
+    assert_eq!(first_bots[0].id, first_bot_id);
+    assert_eq!(first_bots[0].name, "Chief");
+
+    // New bot takes only a name; the result is a second real Bot in the store.
+    app.click_role("button", "Bots");
+    app.wait_until("Bots navigation", |a| a.role("navigation", "Bots").is_some());
+    let errand_id = create_bot_through_dialog(&mut app, "Errand Planner");
+    assert!(app.role("textbox", "Message Errand Planner").is_some(), "Errand Planner's composer visible");
+
+    // The create flow's self-intro is the Bot's first real turn, then the scripted answer.
+    app.fill("bcp-composer", question);
+    app.click_button("Send message");
+    app.wait_until("Errand Planner's answer renders from the real runtime", |a| {
+        a.has_text(answer) && a.has_text(question) && !a.state().bots_ui.chat_pane.is_running()
+    });
+    let played = scenario.state();
+    assert_eq!(played.error, None, "{played:?}");
+    assert!(played.completed, "the scripted errand answer completed through the real provider");
+    let completions_before_relaunch = completions(&app);
+    assert!(
+        completions_before_relaunch >= 3,
+        "two real intro turns and the question hit the model: {completions_before_relaunch}"
+    );
+
+    // Clean relaunch on the same profile directory.
+    let mut app = app.relaunch();
+    assert!(app.role("dialog", "Set up Aiden").is_none(), "onboarding stays complete after relaunch");
+    let persisted = app.state().services.bots.list_bots().expect("list persisted Bots");
+    assert_eq!(persisted.len(), 2, "both Bots persisted in the real BotStore across the relaunch");
+    assert!(persisted.iter().any(|bot| bot.id == first_bot_id), "first Bot persisted");
+    assert!(persisted.iter().any(|bot| bot.id == errand_id), "Errand Planner persisted");
+    app.click_role("button", "Bots");
+    app.wait_until("Bots navigation after relaunch", |a| a.role("navigation", "Bots").is_some());
+    app.click_starting("button", "Errand Planner");
+    app.wait_until("Errand Planner's durable transcript opens", |a| {
+        a.role("textbox", "Message Errand Planner").is_some()
+            && a.has_text(E2E_ASSISTANT_RESPONSE)
+            && a.has_text(question)
+            && a.has_text(answer)
+            && !a.state().bots_ui.chat_pane.is_running()
+    });
+    assert!(app.has_text(E2E_ASSISTANT_RESPONSE), "the intro is visible after relaunch");
+    assert!(app.has_text(question), "the question is visible after relaunch");
+    assert!(app.has_text(answer), "the answer is visible after relaunch");
+    assert_eq!(completions(&app), completions_before_relaunch, "the transcript is not re-asked");
+    assert_no_real_keychain_checkpoint(&app);
+}

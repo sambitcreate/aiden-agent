@@ -23,6 +23,10 @@ use aiden_bot_computers::shared::{
 use aiden_bot_computers::ssh::SystemProcessRunner;
 use aiden_bot_computers::types::{BotComputerConnection, BotComputerError, BotComputerScreen, BotComputerViewerGrant};
 use aiden_bot_computers::viewer_main::{BotComputerViewer, BotComputerViewerDependencies};
+use aiden_bot_runtime::bot_computer_candidates::{
+    BotComputerHostServices, BotComputerSessionServices, BotComputerToolServices,
+};
+use aiden_bot_runtime::error::BotResult;
 use aiden_core::Platform;
 use async_trait::async_trait;
 use std::path::{Path, PathBuf};
@@ -308,6 +312,190 @@ impl UiSignal {
     }
 }
 
+/// Connection status for the base-computer live screen pixel stream.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum BaseScreenStreamStatus {
+    #[default]
+    Connecting,
+    Live,
+    Disconnected(String),
+}
+
+struct BaseScreenFrameState {
+    pixels: rune::Pixels,
+    device_id: Option<String>,
+    frame_size: Option<(u32, u32)>,
+    frame_count: u64,
+    status: BaseScreenStreamStatus,
+    reader_cancel: Option<CancelToken>,
+    reader_task: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl Default for BaseScreenFrameState {
+    fn default() -> Self {
+        Self {
+            pixels: rune::Pixels::new(),
+            device_id: None,
+            frame_size: None,
+            frame_count: 0,
+            status: BaseScreenStreamStatus::Connecting,
+            reader_cancel: None,
+            reader_task: None,
+        }
+    }
+}
+
+impl BaseScreenFrameState {
+    fn stop_reader(&mut self) {
+        if let Some(cancel) = self.reader_cancel.take() {
+            cancel.cancel();
+        }
+        if let Some(task) = self.reader_task.take() {
+            task.abort();
+        }
+    }
+
+    fn reset(&mut self) {
+        self.stop_reader();
+        self.pixels = rune::Pixels::new();
+        self.device_id = None;
+        self.frame_size = None;
+        self.frame_count = 0;
+        self.status = BaseScreenStreamStatus::Connecting;
+    }
+
+    fn update_rgba(&mut self, device_id: &str, width: u32, height: u32, rgba: Vec<u8>) {
+        self.pixels.set(width, height, rgba);
+        self.device_id = Some(device_id.to_owned());
+        self.frame_size = Some((width, height));
+        self.frame_count = self.frame_count.saturating_add(1);
+        self.status = BaseScreenStreamStatus::Live;
+    }
+}
+
+/// Extract the next complete JPEG frame (`0xFF 0xD8` .. `0xFF 0xD9`) from an MJPEG byte buffer.
+fn take_next_jpeg_frame(buffer: &mut Vec<u8>) -> Option<Vec<u8>> {
+    let start = buffer.windows(2).position(|w| w == [0xFF, 0xD8])?;
+    if start > 0 {
+        buffer.drain(..start);
+    }
+    let end_rel = buffer[2..].windows(2).position(|w| w == [0xFF, 0xD9])?;
+    let end = 2 + end_rel + 2;
+    Some(buffer.drain(..end).collect())
+}
+
+async fn stream_base_screen_mjpeg(
+    grant: BotComputerViewerGrant,
+    frames: Arc<Mutex<BaseScreenFrameState>>,
+    signal: Arc<UiSignal>,
+    cancel: CancelToken,
+) {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    let authority = grant
+        .grant
+        .origin
+        .strip_prefix("http://")
+        .or_else(|| grant.grant.origin.strip_prefix("https://"))
+        .unwrap_or(&grant.grant.origin)
+        .trim_end_matches('/')
+        .to_owned();
+    let device_id = grant.device_id.clone();
+    let mut stream = match tokio::select! {
+        () = cancel.cancelled() => return,
+        res = tokio::net::TcpStream::connect(&authority) => res,
+    } {
+        Ok(stream) => stream,
+        Err(error) => {
+            locked(&frames).status = BaseScreenStreamStatus::Disconnected(error.to_string());
+            signal.raise();
+            return;
+        }
+    };
+    let req = format!(
+        "GET /vendor/serve-sim/helper/{}/stream.mjpeg?host={}&t={} HTTP/1.1\r\nHost: {authority}\r\nOrigin: file://\r\nConnection: close\r\n\r\n",
+        grant.device_id, grant.host_id, grant.grant.token,
+    );
+    if let Err(error) = stream.write_all(req.as_bytes()).await {
+        if !cancel.is_cancelled() {
+            locked(&frames).status = BaseScreenStreamStatus::Disconnected(error.to_string());
+            signal.raise();
+        }
+        return;
+    }
+    let mut buf = Vec::with_capacity(64 * 1024);
+    let mut chunk = [0u8; 16 * 1024];
+    let mut headers_done = false;
+    loop {
+        let read = tokio::select! {
+            () = cancel.cancelled() => return,
+            res = stream.read(&mut chunk) => res,
+        };
+        let n = match read {
+            Ok(0) => {
+                if !cancel.is_cancelled() {
+                    locked(&frames).status =
+                        BaseScreenStreamStatus::Disconnected("The screen stream ended.".to_owned());
+                    signal.raise();
+                }
+                return;
+            }
+            Ok(n) => n,
+            Err(error) => {
+                if !cancel.is_cancelled() {
+                    locked(&frames).status = BaseScreenStreamStatus::Disconnected(error.to_string());
+                    signal.raise();
+                }
+                return;
+            }
+        };
+        buf.extend_from_slice(&chunk[..n]);
+        if !headers_done {
+            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                let header = String::from_utf8_lossy(&buf[..pos]);
+                if !header.starts_with("HTTP/1.1 200") && !header.starts_with("HTTP/1.0 200") {
+                    let status_line = header.lines().next().unwrap_or("HTTP error").to_owned();
+                    locked(&frames).status = BaseScreenStreamStatus::Disconnected(status_line);
+                    signal.raise();
+                    return;
+                }
+                buf.drain(..pos + 4);
+                headers_done = true;
+            } else if buf.len() > 16 * 1024 {
+                locked(&frames).status = BaseScreenStreamStatus::Disconnected("Malformed stream header.".to_owned());
+                signal.raise();
+                return;
+            } else {
+                continue;
+            }
+        }
+        while let Some(jpeg) = take_next_jpeg_frame(&mut buf) {
+            if let Ok(decoded) = image::load_from_memory(&jpeg) {
+                let rgba = decoded.to_rgba8();
+                locked(&frames).update_rgba(&device_id, rgba.width(), rgba.height(), rgba.into_raw());
+                signal.raise();
+            }
+        }
+        // Prevent unbounded growth if a non-JPEG heartbeat arrives without a delimiter.
+        if buf.len() > 8 * 1024 * 1024 {
+            buf.clear();
+        }
+    }
+}
+
+/// What main answered when Settings asked for the base computer's screen.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum BaseScreenLoan {
+    #[default]
+    Idle,
+    Asking,
+    Lent {
+        host_id: String,
+        device_id: String,
+    },
+    Refused(String),
+}
+
 /// The service's own runtime. It keeps running between calls: idle stops, the viewer proxy and
 /// setup all make progress while the window does something else.
 enum RuntimeSlot {
@@ -332,6 +520,10 @@ pub struct DesktopBotComputers {
     /// Keeps `feed` current for the installed host; replaced with it.
     watcher: Mutex<Option<tokio::task::JoinHandle<()>>>,
     signal: Arc<UiSignal>,
+    /// The base computer's screen, as last lent to Settings.
+    base_screen: Arc<Mutex<BaseScreenLoan>>,
+    /// Live RFB/MJPEG decoded pixel buffer for the base computer's screen.
+    base_screen_frames: Arc<Mutex<BaseScreenFrameState>>,
     runtime: Mutex<RuntimeSlot>,
     key_store: Arc<OnceLock<Arc<KeyStore>>>,
     hooks: Arc<HostHooks>,
@@ -463,6 +655,8 @@ impl DesktopBotComputers {
             feed: RwLock::new(Arc::default()),
             watcher: Mutex::new(None),
             signal: Arc::default(),
+            base_screen: Arc::default(),
+            base_screen_frames: Arc::default(),
             runtime: Mutex::new(RuntimeSlot::NotStarted),
             key_store,
             hooks,
@@ -779,11 +973,88 @@ impl DesktopBotComputers {
         self.run(async move { viewer.grant(&bot_id, start, None).await })
     }
 
-    /// Lend Settings the base computer's screen while setup waits for the person's grants.
-    /// Waits for the screen to open: call it off the UI thread.
-    pub fn base_viewer_grant(&self) -> Result<BotComputerViewerGrant, String> {
-        let viewer = self.viewer();
-        self.run(async move { viewer.grant_base().await })
+    /// Whether main lends Settings the base computer's screen while setup waits for the person's
+    /// grants. The first call asks once, off the UI thread; the event loop wakes with the answer.
+    pub fn base_screen(&self) -> BaseScreenLoan {
+        let mut loan = locked(&self.base_screen);
+        if *loan == BaseScreenLoan::Idle {
+            let Some(handle) = self.handle() else { return BaseScreenLoan::Refused(QUITTING.to_owned()) };
+            *loan = BaseScreenLoan::Asking;
+            let (viewer, slot, frames, signal) = (
+                self.viewer(),
+                Arc::clone(&self.base_screen),
+                Arc::clone(&self.base_screen_frames),
+                Arc::clone(&self.signal),
+            );
+            let reader_handle = handle.clone();
+            handle.spawn(async move {
+                let grant_res = viewer.grant_base().await;
+                let (answer, granted) = match grant_res {
+                    Ok(grant) => (
+                        BaseScreenLoan::Lent { host_id: grant.host_id.clone(), device_id: grant.device_id.clone() },
+                        Some(grant),
+                    ),
+                    Err(error) => (BaseScreenLoan::Refused(error.message), None),
+                };
+                let accepted = {
+                    let mut loan = locked(&slot);
+                    // Setup moved on while this was asked.
+                    if *loan == BaseScreenLoan::Asking {
+                        *loan = answer;
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if accepted && let Some(grant) = granted {
+                    let cancel = CancelToken::new();
+                    let task_frames = Arc::clone(&frames);
+                    let task_signal = Arc::clone(&signal);
+                    let task_cancel = cancel.clone();
+                    let task = reader_handle.spawn(async move {
+                        stream_base_screen_mjpeg(grant, task_frames, task_signal, task_cancel).await;
+                    });
+                    let mut state = locked(&frames);
+                    state.stop_reader();
+                    state.status = BaseScreenStreamStatus::Connecting;
+                    state.reader_cancel = Some(cancel);
+                    state.reader_task = Some(task);
+                }
+                signal.raise();
+            });
+        }
+        loan.clone()
+    }
+
+    /// Forgets the last answer, so the next [`Self::base_screen`] asks again.
+    pub fn forget_base_screen(&self) {
+        *locked(&self.base_screen) = BaseScreenLoan::Idle;
+        locked(&self.base_screen_frames).reset();
+    }
+
+    /// Feed a decoded RGBA frame into the base-computer screen buffer and wake the UI.
+    pub fn push_base_screen_frame(&self, device_id: &str, width: u32, height: u32, rgba: Vec<u8>) {
+        locked(&self.base_screen_frames).update_rgba(device_id, width, height, rgba);
+        self.signal.raise();
+    }
+
+    /// Decode an encoded image frame (JPEG/PNG) into the base-computer screen buffer and wake the UI.
+    pub fn push_base_screen_jpeg(&self, device_id: &str, encoded: &[u8]) -> Result<(), String> {
+        let decoded = image::load_from_memory(encoded).map_err(|e| e.to_string())?;
+        let rgba = decoded.to_rgba8();
+        self.push_base_screen_frame(device_id, rgba.width(), rgba.height(), rgba.into_raw());
+        Ok(())
+    }
+
+    /// Mark the base-computer screen stream as disconnected with a human-readable reason.
+    pub fn set_base_screen_disconnected(&self, reason: impl Into<String>) {
+        locked(&self.base_screen_frames).status = BaseScreenStreamStatus::Disconnected(reason.into());
+        self.signal.raise();
+    }
+
+    /// Current decoded pixel dimensions of the base-computer screen, if a live frame has arrived.
+    pub fn base_screen_frame_size(&self) -> Option<(u32, u32)> {
+        locked(&self.base_screen_frames).frame_size
     }
 
     pub fn viewer_proxy_origin(&self) -> Option<String> {
@@ -794,9 +1065,171 @@ impl DesktopBotComputers {
         self.viewer().mint_proxy_grant()
     }
 
+    fn sessions_snapshot(&self) -> BotComputerSessionsRegistry {
+        self.sessions.read().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    /// The real host, screens and control registry a Bot turn's computer tools run on.
+    pub fn tool_services(&self) -> BotComputerToolServices {
+        let host = Arc::new(DesktopComputerToolHost {
+            host: Arc::new(self.host()),
+            sessions: Arc::new(self.sessions_snapshot()),
+        });
+        BotComputerToolServices {
+            host: Arc::clone(&host) as Arc<dyn BotComputerHostServices>,
+            sessions: host,
+            control: self.control.clone(),
+        }
+    }
+
+    /// Build the Bot's `computer` tool backed by this desktop Bot computer host, control registry,
+    /// and RFB sessions registry.
+    pub fn computer_tool(
+        &self,
+        bot_id: &str,
+        bot_name: &str,
+        routine: bool,
+    ) -> aiden_bot_computers::computer_tool::BotComputerTool {
+        let host = Arc::new(DesktopComputerToolHost {
+            host: Arc::new(self.host()),
+            sessions: Arc::new(self.sessions_snapshot()),
+        });
+        let state = aiden_bot_computers::computer_tool::BotComputerToolState::new(&self.control);
+        aiden_bot_computers::computer_tool::BotComputerTool::new(
+            bot_id,
+            bot_name,
+            host,
+            self.control.clone(),
+            state,
+            aiden_bot_computers::computer_tool::BotComputerToolTurn { routine, ..Default::default() },
+            None,
+        )
+    }
+
+    /// Build the Bot's `computer_shell` tool backed by this desktop Bot computer host and control
+    /// registry.
+    pub fn computer_shell_tool(
+        &self,
+        bot_id: &str,
+        bot_name: &str,
+        routine: bool,
+    ) -> aiden_bot_computers::computer_shell_tool::BotComputerShellTool {
+        let host = Arc::new(DesktopComputerToolHost {
+            host: Arc::new(self.host()),
+            sessions: Arc::new(self.sessions_snapshot()),
+        });
+        aiden_bot_computers::computer_shell_tool::BotComputerShellTool::new(
+            bot_id,
+            bot_name,
+            host,
+            self.control.clone(),
+            aiden_bot_computers::computer_shell_tool::ShellTurnOptions {
+                routine,
+                unattended: None,
+                give_back_budget: None,
+                unattended_wait_ms: None,
+            },
+        )
+    }
+
+    /// Construct the IPC `BotComputerHandlers` over this desktop's real host, viewer, control
+    /// registry, and sessions registry.
+    pub fn handlers(
+        &self,
+        bot_exists: Arc<dyn aiden_bot_computers::handlers::BotExistsLookup>,
+        broadcaster: Arc<dyn aiden_bot_computers::handlers::StatusBroadcaster>,
+    ) -> aiden_bot_computers::handlers::BotComputerHandlers {
+        aiden_bot_computers::handlers::BotComputerHandlers::new(
+            Arc::new(self.host()),
+            self.viewer(),
+            self.control.clone(),
+            Arc::new(self.sessions_snapshot()),
+            bot_exists,
+            broadcaster,
+            100,
+        )
+    }
+
+    /// Render the live base-computer viewer surface when setup has lent a base-screen grant.
+    ///
+    /// Draws decoded RFB/MJPEG pixels via [`rune::Pixels`] once frames arrive, or a clean
+    /// loading/disconnected state while the stream connects or drops.
+    pub fn base_screen_surface(
+        &self,
+        host_id: &str,
+        device_id: &str,
+        look: &aiden_feature_settings::Look,
+    ) -> Option<Box<rune::El>> {
+        let (pixels, frame_size, status) = {
+            let state = locked(&self.base_screen_frames);
+            (state.pixels.clone(), state.frame_size, state.status.clone())
+        };
+        let label = format!("Base computer screen ({host_id}/{device_id})");
+        let surface = match (status, frame_size) {
+            (BaseScreenStreamStatus::Live, Some((width, height))) => rune::col()
+                .key("bot-computers-base-screen-live")
+                .role("region")
+                .label(label.clone())
+                .w_full()
+                .h(240.0)
+                .radius(aiden_theme::generated::RADII.card)
+                .fill(look.p.well)
+                .child(
+                    rune::el()
+                        .key("bot-computers-base-screen-frame")
+                        .role("img")
+                        .label(format!("{label} ({width}×{height})"))
+                        .w_full()
+                        .h_full()
+                        .pixels(&pixels),
+                ),
+            (BaseScreenStreamStatus::Disconnected(reason), _) => rune::col()
+                .key("bot-computers-base-screen-live")
+                .role("region")
+                .label(label)
+                .w_full()
+                .h(240.0)
+                .radius(aiden_theme::generated::RADII.card)
+                .fill(look.p.well)
+                .items_center()
+                .justify_center()
+                .gap(4.0)
+                .child(rune::text("Base computer screen disconnected").font(look.t.small_strong).color(look.p.text))
+                .child(rune::text(reason).font(look.t.mini).color(look.p.text3)),
+            _ => {
+                let origin = self.viewer_proxy_origin().unwrap_or_default();
+                rune::col()
+                    .key("bot-computers-base-screen-live")
+                    .role("region")
+                    .label(label)
+                    .w_full()
+                    .h(240.0)
+                    .radius(aiden_theme::generated::RADII.card)
+                    .fill(look.p.well)
+                    .items_center()
+                    .justify_center()
+                    .gap(4.0)
+                    .child(
+                        rune::text("Connecting to base computer screen…").font(look.t.small_strong).color(look.p.text),
+                    )
+                    .child(
+                        rune::text(if origin.is_empty() {
+                            format!("Stream {device_id}")
+                        } else {
+                            format!("{origin} · {device_id}")
+                        })
+                        .font(look.t.mini)
+                        .color(look.p.text3),
+                    )
+            }
+        };
+        Some(Box::new(surface))
+    }
+
     /// Quit (`shutdownBotComputers`): ends what is still launching, closes the viewers, then stops
     /// every running computer, all within [`SHUTDOWN_BUDGET`]. Later calls do nothing.
     pub fn shutdown(&self) {
+        locked(&self.base_screen_frames).stop_reader();
         let slot = std::mem::replace(&mut *locked(&self.runtime), RuntimeSlot::Closed);
         let RuntimeSlot::Running(runtime) = slot else { return };
         let began = monotonic_now();
@@ -823,5 +1256,219 @@ impl DesktopBotComputers {
 impl Drop for DesktopBotComputers {
     fn drop(&mut self) {
         self.shutdown();
+    }
+}
+
+struct DesktopComputerToolHost {
+    host: Arc<BotComputerHostService>,
+    sessions: Arc<BotComputerSessionsRegistry>,
+}
+
+#[async_trait]
+impl BotComputerHostServices for DesktopComputerToolHost {
+    async fn computer(&self, bot_id: &str) -> BotResult<Option<aiden_bot_computers::shared::BotComputerStatus>> {
+        Ok(self.host.computer(bot_id).await)
+    }
+
+    async fn ensure_running(
+        &self,
+        bot_id: &str,
+        reason: aiden_bot_computers::types::BotComputerStartReason,
+        cancel: Option<CancelToken>,
+        on_progress: Option<Arc<dyn for<'a> Fn(&'a str) + Send + Sync>>,
+    ) -> Result<BotComputerConnection, BotComputerError> {
+        self.host.ensure_running_with_progress(bot_id, reason, cancel, on_progress).await
+    }
+
+    fn touch(&self, bot_id: &str) {
+        self.host.touch(bot_id);
+    }
+
+    async fn run_guest_command(
+        &self,
+        bot_id: &str,
+        command: &str,
+        timeout_ms: u64,
+        max_output_bytes: usize,
+        cancel: CancelToken,
+    ) -> Result<aiden_bot_computers::types::BotComputerGuestCommandResult, BotComputerError> {
+        self.host.run_guest_command(bot_id, command, timeout_ms, max_output_bytes, Some(cancel)).await
+    }
+
+    async fn guest_driver(
+        &self,
+        bot_id: &str,
+    ) -> BotResult<Option<Arc<dyn aiden_computer_use::driver::CuaDriverHostFactory>>> {
+        Ok(self.host.guest_driver(bot_id).await)
+    }
+}
+
+#[async_trait]
+impl BotComputerSessionServices for DesktopComputerToolHost {
+    async fn screen(
+        &self,
+        bot_id: &str,
+        reason: aiden_bot_computers::types::BotComputerStartReason,
+        cancel: Option<CancelToken>,
+    ) -> Result<Arc<dyn BotComputerScreen>, aiden_bot_computers::computer_tool::ScreenOpenError> {
+        self.sessions
+            .screen(bot_id, cancel, reason)
+            .await
+            .map_err(aiden_bot_computers::computer_tool::ScreenOpenError::Bot)
+    }
+
+    fn record_pointer(&self, bot_id: &str, pointer: aiden_bot_computers::types::BotComputerPointer) {
+        self.sessions.record_pointer(bot_id, pointer);
+    }
+
+    fn set_activity(&self, bot_id: &str, text: Option<&str>) {
+        self.sessions.set_activity(bot_id, text);
+    }
+}
+
+#[async_trait]
+impl aiden_bot_computers::computer_tool::ComputerToolHostPort for DesktopComputerToolHost {
+    async fn ensure_running(
+        &self,
+        bot_id: &str,
+        reason: aiden_bot_computers::types::BotComputerStartReason,
+        cancel: Option<CancelToken>,
+        on_progress: Option<Arc<dyn for<'a> Fn(&'a str) + Send + Sync>>,
+    ) -> Result<BotComputerConnection, BotComputerError> {
+        self.host.ensure_running_with_progress(bot_id, reason, cancel, on_progress).await
+    }
+
+    async fn screen(
+        &self,
+        bot_id: &str,
+        reason: aiden_bot_computers::types::BotComputerStartReason,
+        cancel: Option<CancelToken>,
+    ) -> Result<Arc<dyn BotComputerScreen>, aiden_bot_computers::computer_tool::ScreenOpenError> {
+        self.sessions
+            .screen(bot_id, cancel, reason)
+            .await
+            .map_err(aiden_bot_computers::computer_tool::ScreenOpenError::Bot)
+    }
+
+    fn running_connection(&self, bot_id: &str) -> Option<BotComputerConnection> {
+        self.host.running_connection(bot_id)
+    }
+
+    fn record_pointer(&self, bot_id: &str, pointer: aiden_bot_computers::types::BotComputerPointer) {
+        self.sessions.record_pointer(bot_id, pointer);
+    }
+
+    fn touch(&self, bot_id: &str) {
+        self.host.touch(bot_id);
+    }
+
+    fn set_activity(&self, bot_id: &str, text: Option<&str>) {
+        self.sessions.set_activity(bot_id, text);
+    }
+}
+
+#[async_trait]
+impl aiden_bot_computers::computer_shell_tool::ShellHostPort for DesktopComputerToolHost {
+    async fn ensure_running(
+        &self,
+        bot_id: &str,
+        reason: aiden_bot_computers::types::BotComputerStartReason,
+        cancel: Option<CancelToken>,
+    ) -> Result<BotComputerConnection, BotComputerError> {
+        self.host.ensure_running(bot_id, reason, cancel).await
+    }
+
+    async fn run_guest_command(
+        &self,
+        bot_id: &str,
+        command: &str,
+        timeout_ms: u64,
+        max_output_bytes: usize,
+        cancel: CancelToken,
+    ) -> Result<aiden_bot_computers::types::BotComputerGuestCommandResult, BotComputerError> {
+        self.host.run_guest_command(bot_id, command, timeout_ms, max_output_bytes, Some(cancel)).await
+    }
+
+    fn touch(&self, bot_id: &str) {
+        self.host.touch(bot_id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aiden_rune_test::Harness;
+
+    fn test_look() -> aiden_feature_settings::Look {
+        let scheme = aiden_theme::Scheme::Dark;
+        aiden_feature_settings::Look {
+            p: aiden_ui::Pal::fallback(scheme),
+            t: aiden_ui::Type::at(14.0, 12.0),
+            m: aiden_ui::Motion::new(true),
+        }
+    }
+
+    #[test]
+    fn base_screen_surface_renders_connecting_live_pixels_and_disconnected() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let svc = Arc::new(DesktopBotComputers::new(dir.path().to_path_buf(), false));
+
+        // Initial state: connecting (never the old static placeholder text).
+        let h_connecting = Harness::mount(
+            Arc::clone(&svc),
+            |s, _| *s.base_screen_surface("bot-computer", "aiden-base", &test_look()).expect("surface"),
+            (640.0, 320.0),
+            true,
+        );
+        assert!(h_connecting.by_key("bot-computers-base-screen-live").is_some());
+        assert!(h_connecting.by_key("bot-computers-base-screen-frame").is_none());
+        assert!(h_connecting.by_label("Connecting to base computer screen…").is_some());
+        assert!(h_connecting.by_label("Base computer live screen connected").is_none());
+
+        // Feed a real encoded PNG/JPEG frame: switches to live pixel image rendering.
+        let img = image::RgbaImage::from_pixel(32, 24, image::Rgba([40, 120, 220, 255]));
+        let mut encoded = Vec::new();
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut std::io::Cursor::new(&mut encoded), image::ImageFormat::Png)
+            .expect("encode png");
+        svc.push_base_screen_jpeg("aiden-base", &encoded).expect("push frame");
+        assert_eq!(svc.base_screen_frame_size(), Some((32, 24)));
+
+        let h_live = Harness::mount(
+            Arc::clone(&svc),
+            |s, _| *s.base_screen_surface("bot-computer", "aiden-base", &test_look()).expect("surface"),
+            (640.0, 320.0),
+            true,
+        );
+        assert!(h_live.by_key("bot-computers-base-screen-frame").is_some());
+        assert!(h_live.by_role("img", "Base computer screen (bot-computer/aiden-base) (32×24)").is_some());
+        assert!(h_live.by_label("Base computer live screen connected").is_none());
+
+        // Disconnected state renders cleanly.
+        svc.set_base_screen_disconnected("VNC connection closed");
+        let h_disc = Harness::mount(
+            Arc::clone(&svc),
+            |s, _| *s.base_screen_surface("bot-computer", "aiden-base", &test_look()).expect("surface"),
+            (640.0, 320.0),
+            true,
+        );
+        assert!(h_disc.by_label("Base computer screen disconnected").is_some());
+        assert!(h_disc.by_label("VNC connection closed").is_some());
+
+        // Forgetting the screen clears frame dimensions and returns to connecting.
+        svc.forget_base_screen();
+        assert_eq!(svc.base_screen_frame_size(), None);
+    }
+
+    #[test]
+    fn take_next_jpeg_frame_extracts_complete_frames_from_mjpeg_stream() {
+        let mut buf =
+            b"--frame\r\nContent-Type: image/jpeg\r\n\r\n\xFF\xD8\x01\x02\xFF\xD9\r\n--frame\r\n\xFF\xD8\x03".to_vec();
+        let first = take_next_jpeg_frame(&mut buf).expect("first frame");
+        assert_eq!(first, vec![0xFF, 0xD8, 0x01, 0x02, 0xFF, 0xD9]);
+        assert!(take_next_jpeg_frame(&mut buf).is_none());
+        buf.extend_from_slice(&[0x04, 0xFF, 0xD9]);
+        let second = take_next_jpeg_frame(&mut buf).expect("second frame");
+        assert_eq!(second, vec![0xFF, 0xD8, 0x03, 0x04, 0xFF, 0xD9]);
     }
 }

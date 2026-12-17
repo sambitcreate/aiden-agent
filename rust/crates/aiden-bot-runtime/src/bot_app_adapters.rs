@@ -11,6 +11,7 @@ use aiden_bots::application_service::{
 };
 use aiden_bots::avatar_store::BotAvatarStore;
 use aiden_bots::bot_store::{BotStore, BotStoreError};
+use aiden_bots::capability_migration_seal::BotCapabilityMigrationSeal;
 use aiden_bots::lifecycle_journal::{
     BotLifecycleBeginInput, BotLifecycleJournalCore, BotLifecycleJournalError, BotLifecycleLookup,
     BotLifecycleOperation, BotLifecycleStage,
@@ -109,6 +110,25 @@ fn chat_object_to_app_chat(obj: &Object) -> AppChat {
     }
 }
 
+/// Keeps the caller's own refusal while the chat store carries only its message: a lost inventory
+/// lease is retried, and only its type says so.
+#[derive(Default)]
+struct Refusal(std::cell::RefCell<Option<BotApplicationError>>);
+
+impl Refusal {
+    fn keep(&self, outcome: Result<(), BotApplicationError>) -> Result<(), aiden_chats::ChatStoreError> {
+        outcome.map_err(|error| {
+            let message = error.to_string();
+            self.0.replace(Some(error));
+            aiden_chats::ChatStoreError::Refused(message)
+        })
+    }
+
+    fn or(&self, error: aiden_chats::ChatStoreError) -> BotApplicationError {
+        self.0.take().unwrap_or_else(|| BotApplicationError::Other(error.to_string()))
+    }
+}
+
 /// Real [`AppChatStorePort`] over `aiden-chats`'s [`ChatStore`].
 #[derive(Clone)]
 pub struct ChatStoreAdapter {
@@ -161,9 +181,11 @@ impl AppChatStorePort for ChatStoreAdapter {
         id: &str,
         assert_current: &dyn Fn(Option<&AppChat>) -> Result<(), BotApplicationError>,
     ) -> Result<(), BotApplicationError> {
-        let existing = self.get(id)?;
-        assert_current(existing.as_ref())?;
-        self.store.remove(id).map_err(|e| BotApplicationError::Other(e.to_string()))
+        // The fence reads the chat under the store's lock, so nothing can change it before it goes.
+        let refused = Refusal::default();
+        self.store
+            .remove_if(id, Some(&|chat| refused.keep(assert_current(chat.map(chat_object_to_app_chat).as_ref()))))
+            .map_err(|e| refused.or(e))
     }
 
     fn clear_messages(
@@ -190,13 +212,13 @@ impl AppChatStorePort for ChatStoreAdapter {
         model: &str,
         assert_current: &dyn Fn(&AppChat) -> Result<(), BotApplicationError>,
     ) -> Result<AppChat, BotApplicationError> {
+        let refused = Refusal::default();
         let updated = self
             .store
-            .set_bot_model_selection(id, provider_id, model, &|chat_obj| {
-                let app_chat = chat_object_to_app_chat(chat_obj);
-                assert_current(&app_chat).map_err(|e| aiden_chats::ChatStoreError::Refused(e.to_string()))
+            .set_bot_model_selection(id, provider_id, model, &|chat| {
+                refused.keep(assert_current(&chat_object_to_app_chat(chat)))
             })
-            .map_err(|e| BotApplicationError::Other(e.to_string()))?;
+            .map_err(|e| refused.or(e))?;
         Ok(chat_object_to_app_chat(&updated))
     }
 }
@@ -299,28 +321,35 @@ impl AppLifecycleJournalPort for LifecycleJournalAdapter {
     }
 }
 
-/// Real file-backed [`AppMigrationSealPort`].
+/// `BOT_SERVICE_DIRECTORY`: the private folder under the profile for Bot policy files.
+pub const BOT_SERVICE_DIRECTORY: &str = "bot-service";
+
+/// Real [`AppMigrationSealPort`] over [`BotCapabilityMigrationSeal`], at the place the Electron app
+/// keeps it. A seal that is missed reruns the migration, which gives every Bot full access again.
 #[derive(Clone)]
 pub struct FileMigrationSealAdapter {
-    seal_path: PathBuf,
+    seal: Arc<BotCapabilityMigrationSeal>,
 }
 
 impl FileMigrationSealAdapter {
+    /// The seal of the profile at `profile_dir`.
     pub fn new(profile_dir: &Path) -> Self {
-        Self { seal_path: profile_dir.join("bot-migration-seal.json") }
+        Self { seal: Arc::new(BotCapabilityMigrationSeal::at(profile_dir.join(BOT_SERVICE_DIRECTORY))) }
     }
 }
 
 impl AppMigrationSealPort for FileMigrationSealAdapter {
     fn is_sealed(&self) -> Result<bool, BotApplicationError> {
-        Ok(self.seal_path.exists())
+        self.seal.is_sealed().map_err(|e| BotApplicationError::Other(e.to_string()))
     }
 
     fn seal(&self) -> Result<(), BotApplicationError> {
-        write_file_atomic(&self.seal_path, br#"{"version":1,"sealed":true}"#, WriteAtomic::default())
-            .map_err(|e| BotApplicationError::Other(e.to_string()))
+        self.seal.seal().map_err(|e| BotApplicationError::Other(e.to_string()))
     }
 }
+
+/// `BOT_LEGACY_TRANSCRIPT_WIPE_MARKER`, shared with the Electron app: missing it wipes again.
+pub const BOT_LEGACY_TRANSCRIPT_WIPE_MARKER: &str = "bot-legacy-transcripts-wiped.json";
 
 /// Real file-backed [`AppLegacyTranscriptWipePort`].
 #[derive(Clone)]
@@ -334,18 +363,29 @@ impl FileLegacyTranscriptWipeAdapter {
         profile_dir: &Path,
         clear_journal: Arc<dyn Fn(&str) -> Result<(), BotApplicationError> + Send + Sync>,
     ) -> Self {
-        Self { seal_path: profile_dir.join("bot-legacy-transcript-wipe.json"), clear_journal }
+        Self { seal_path: profile_dir.join(BOT_LEGACY_TRANSCRIPT_WIPE_MARKER), clear_journal }
     }
 }
 
 impl AppLegacyTranscriptWipePort for FileLegacyTranscriptWipeAdapter {
     fn is_done(&self) -> Result<bool, BotApplicationError> {
-        Ok(self.seal_path.exists())
+        match std::fs::symlink_metadata(&self.seal_path) {
+            Ok(info) => Ok(info.is_file()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            // Unknown is not "never wiped".
+            Err(error) => Err(BotApplicationError::Other(error.to_string())),
+        }
     }
 
     fn mark_done(&self) -> Result<(), BotApplicationError> {
-        write_file_atomic(&self.seal_path, br#"{"version":1,"done":true}"#, WriteAtomic::default())
-            .map_err(|e| BotApplicationError::Other(e.to_string()))
+        let wiped_at = aiden_core::Clock::now_ms(&aiden_core::SystemClock::new());
+        let marker = format!("{{\"version\":1,\"wipedAt\":{wiped_at}}}\n");
+        write_file_atomic(
+            &self.seal_path,
+            marker.as_bytes(),
+            WriteAtomic { mode: Some(0o600), ..WriteAtomic::default() },
+        )
+        .map_err(|e| BotApplicationError::Other(e.to_string()))
     }
 
     fn clear_chat_journal(&self, chat_id: &str) -> Result<(), BotApplicationError> {

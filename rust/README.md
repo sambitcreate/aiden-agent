@@ -75,6 +75,25 @@ identity, so phones already paired with Aiden Agent connect without re-pairing. 
 QR code and setup code for a new phone. The wired routes and the Electron lease caveat are in
 [apps/aiden-server/README.md](apps/aiden-server/README.md).
 
+## Workspace crate map & features
+
+The workspace (`rust/Cargo.toml`) is organized into Tier 3 headless/UI foundation crates
+(`crates/`), Tier 2 Rune feature crates (`features/`, zero cross-feature edges), Tier 4 apps
+(`apps/aiden-desktop`, `apps/aiden-server`, `apps/aiden-sink`, plus opt-in CEF sidecar
+`apps/aiden-browser-engine`), and `xtask` (`aiden-xtask`). See [ARCHITECTURE.md](ARCHITECTURE.md)
+for layering rules.
+
+| Area | Headless & foundation crates (`crates/`) | Rune feature crates (`features/`) |
+| --- | --- | --- |
+| Core, storage & config (v0.1–v0.3) | `aiden-core`, `aiden-json`, `aiden-protocol`, `aiden-shared`, `aiden-net-trust`, `aiden-fs`, `aiden-profile`, `aiden-config`, `aiden-chats`, `aiden-memory`, `aiden-storage-usage`, `aiden-analytics`, `aiden-updater`, `aiden-keep-awake` | `aiden-feature-settings`, `aiden-feature-onboarding` |
+| Design, shell, transcript & composer (v0.1–v0.3) | `aiden-theme`, `aiden-icons`, `aiden-ui`, `aiden-keymap`, `aiden-shell-core`, `aiden-kernel`, `aiden-shell`, `aiden-transcript-core`, `aiden-genui-core`, `aiden-composer-core`, `aiden-slash`, `aiden-markdown`, `aiden-settings-core`, `aiden-settings-service` | `aiden-feature-transcript`, `aiden-feature-composer`, `aiden-feature-approvals` |
+| Providers, agent, tools, MCP, git & schedules (v0.1–v0.3) | `aiden-secrets`, `aiden-pi-ai`, `aiden-provider-prefs`, `aiden-providers`, `aiden-limits`, `aiden-generation-core`, `aiden-approvals`, `aiden-tools`, `aiden-web`, `aiden-mcp`, `aiden-mcp-oauth`, `aiden-mcp-server`, `aiden-skills`, `aiden-hooks`, `aiden-goals`, `aiden-agent-core`, `aiden-agent-runtime`, `aiden-extensions`, `aiden-compaction`, `aiden-chat-orchestration`, `aiden-git`, `aiden-worktrees`, `aiden-github`, `aiden-composio`, `aiden-terminal`, `aiden-schedule` | `aiden-feature-models`, `aiden-feature-providers`, `aiden-feature-terminal`, `aiden-feature-scheduled` |
+| Remote, peers, subagents, browser, Computer Use & artifacts (v0.1–v0.4) | `aiden-remote-proto`, `aiden-remote-crypto`, `aiden-remote-tls`, `aiden-remote-host`, `aiden-remote-server`, `aiden-peer`, `aiden-subagents`, `aiden-subagent-tools`, `aiden-acp`, `aiden-browser`, `aiden-computer-use`, `aiden-artifacts` | `aiden-feature-peers`, `aiden-feature-subagents`, `aiden-feature-browser` |
+| Speech, Read Aloud & Live voice (v0.3–v0.5) | `aiden-voice` (dictation + `local_speech::live`), `aiden-voice-native` (on-device FFI), `aiden-tts` (TTS & Read Aloud), `aiden-live` (Live voice protocol/controller/app control) | `aiden-feature-voice`, `aiden-feature-live` |
+| Simulators & Devices (v0.5) | `aiden-devices` (simctl/adb/hub, SSH hosts, peer devices, 3D Phone/Duo `ViewerRuntime`, stream/feature cores) | `aiden-feature-devices` |
+| Bots, Bot computers & Telegram (v0.5) | `aiden-bots` (stores, capabilities, plans, open work, peers, learning, memory, health, routines, `BotMutationGate`), `aiden-bot-computers` (Linux VMs on Apple silicon Macs, RFB/VNC, SSH guest driver), `aiden-bot-runtime` (durable harness, Electron session migration, streaming, tool assembly), `aiden-bot-routine-events` (event sources, Composio/iMCP watches), `aiden-bot-handlers` (desktop Bot command handlers), `aiden-telegram` (Bot API, bindings, queue, thread store) | `aiden-feature-bots` (avatar, chat cards, sidebar, create/delete/profile), `aiden-feature-bots-pages` (Bot chat pane & tabs), `aiden-feature-bot-bubbles` (bubble service, overlay access, heads, transitions) |
+| Testkits & fixtures (dev-only) | `aiden-testkit`, `aiden-fake-provider`, `aiden-rune-test`, `aiden-agent-testkit`, `aiden-e2e`, `aiden-acp-fake-agent` | — |
+
 ## Build and check
 
 ```sh
@@ -85,7 +104,7 @@ cargo xtask arch-check            # tiers, foundation order, one Rune rev, forbi
 cargo tree -i aws-lc-rs           # must find nothing: ring is the only rustls provider
 cargo xtask aiden-rules [--staged]  # AGENTS.md/DESIGN.md source rules (port of check-aiden-rules)
 cargo xtask catalog [check|update]  # validate resources/model-capabilities.json offline; `update` is manual only
-cargo xtask ci                    # fmt, clippy, arch-check, aiden-rules, catalog check, parity check, ci + e2e tests, verify, goldens (macOS), then the v0.3 milestone gate last (no bypass)
+cargo xtask ci                    # fmt, clippy, arch-check, aiden-rules, catalog check, parity check, ci + e2e tests, verify, goldens (macOS), then the configured milestone gate (GATE_MILESTONE) last (no bypass)
 ```
 
 ## Tests
@@ -139,11 +158,11 @@ Every TS test file of the baseline has an entry in `parity/entries/<shard>.json`
 `parity/tests.json`, schema: `parity/tests.schema.json`).
 
 ```sh
-cargo xtask parity check [--strict] [--milestone v0.4] [--json]   # ledger vs TS tree vs Rust markers
-cargo xtask parity report [--json|--markdown]                     # counts by milestone, status, shard
-cargo xtask parity verify --junit target/nextest/ci/junit.xml     # every ported title passed
-cargo xtask parity sync                                           # add new TS files, drop deleted ones
-cargo xtask parity titles <file>                                  # the test titles xtask reads from a TS file
+cargo xtask parity check [--strict] [--milestone v0.4|v0.5] [--json]  # ledger vs TS tree vs Rust markers
+cargo xtask parity report [--json|--markdown]                          # counts by milestone, status, shard
+cargo xtask parity verify --junit target/nextest/ci/junit.xml          # every ported title passed
+cargo xtask parity sync                                                # add new TS files, drop deleted ones
+cargo xtask parity titles <file>                                       # the test titles xtask reads from a TS file
 ```
 
 `--milestone <m>` is cumulative: it also fails on an earlier milestone's row that still defers a

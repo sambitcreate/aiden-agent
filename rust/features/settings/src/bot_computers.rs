@@ -46,6 +46,8 @@ pub const STATUS_RETRY_KEY: &str = "bot-computers-status-retry";
 pub enum BotComputersBaseScreen {
     /// The host does not yet provide a live base-screen stream.
     Unavailable,
+    /// The host is still asking for the base viewer grant.
+    Connecting,
     /// The host granted a live viewer for the base computer (`hostId`, `deviceId`, optional live surface).
     Live { host_id: String, device_id: String, surface: Option<Box<El>> },
     /// Fetching the base viewer grant or connecting to the base screen failed.
@@ -98,6 +100,8 @@ pub struct BotComputersSettingsUi {
     pub acting: bool,
     /// Optional error when the base computer's lent screen could not be reached.
     pub base_screen_error: Option<String>,
+    /// Fresh status read populated by `bot_computers_retry_status` after an error.
+    pub retried_status: Option<Result<BotComputersStatus, String>>,
 }
 
 fn on_set_up<H: SettingsHost>(host: &mut H, tx: &mut Tx) {
@@ -270,6 +274,15 @@ fn permissions_section<H: SettingsHost + 'static>(
                 );
             }
             region
+        }
+        (_, BotComputersBaseScreen::Connecting) => {
+            col().key(BASE_SCREEN_KEY).w_full().padding(12.0).radius(RADII.card).fill(p.control).child(
+                text("Connecting to the base computer…")
+                    .role("status")
+                    .label("Connecting to the base computer…")
+                    .font(t.small)
+                    .color(p.text3),
+            )
         }
         (None, BotComputersBaseScreen::Unavailable) => col()
             .key(BASE_SCREEN_KEY)

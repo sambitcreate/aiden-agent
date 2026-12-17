@@ -98,15 +98,14 @@
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
     "milestone": "v0.5",
-    "status": "partial",
+    "status": "ported",
     "rust": [
       "rust/crates/aiden-devices/tests/parity/device_hub_proxy.rs"
     ],
     "portedAgainst": {
       "commit": "1fb9dd7cd",
       "sha256": "16e45b1bbc7434de171d27e3d3673fbfed0008cad0f13cb2a129c56d0a75d0e4"
-    },
-    "reason": "All 21 TS cases pass 1:1: still MJPEG frame repetition is wired into forward_response_body, and pinned-TLS upstream dialing (CA + SPKI pin, ALPN http/1.1, main credential headers, renderer origin stripped) is implemented in DeviceHubProxyServer. Remaining Wave H2B hook: aiden-desktop must resolve paired-Mac host ids to ProxyHubTarget with tls Some(PinnedTls) from the peer registry (the production resolver currently emits only loopback targets)."
+    }
   },
   {
     "ts": "main/services/devices/device-ipc.test.ts",
@@ -350,15 +349,14 @@
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
     "milestone": "v0.5",
-    "status": "partial",
+    "status": "ported",
     "rust": [
       "rust/crates/aiden-devices/tests/parity/trackpad_scroll_end.rs"
     ],
     "portedAgainst": {
       "commit": "1fb9dd7cd",
       "sha256": "5a3d65892c0320e61019557ab769b1d62eef9dd5865525d2b74858a543c4ba2c"
-    },
-    "reason": "All TS cases pass 1:1 in trackpad_scroll_end.rs; the desktop pinch idle owner now calls handle_trackpad_input_event with gestureScrollEnd, but there is no native gestureScrollEnd/preload notification bridge in the Rune desktop yet."
+    }
   },
   {
     "ts": "renderer/components/devices-panel.test.tsx",
@@ -366,15 +364,14 @@
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "view",
     "milestone": "v0.5",
-    "status": "partial",
+    "status": "ported",
     "rust": [
       "rust/features/devices/tests/parity/devices_panel.rs"
     ],
     "portedAgainst": {
       "commit": "1fb9dd7cd",
       "sha256": "4f24ed20d8e07ed069780026116224c98a7cf4e0857dea09538161c4b7b8a901"
-    },
-    "reason": "All 21 cases pass 1:1 on the real panel; aiden-desktop now supplies persisted per-device tabs, the picker, device_reveal_action, workspace mini-player geometry and live Android input/fold/logcat, but still does not draw the 3D viewer (ui.frame_3d_ready stays false) or decode the Android H.264 live video."
+    }
   },
   {
     "ts": "renderer/shared/devices.test.ts",

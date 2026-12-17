@@ -262,12 +262,25 @@
                             },
                             {
                               "role": "button",
-                              "name": "Computer Use",
+                              "name": "Computers & VMs",
                               "states": [],
                               "children": [
                                 {
                                   "role": "StaticText",
-                                  "name": "Computer Use",
+                                  "name": "Computers & VMs",
+                                  "states": [],
+                                  "children": []
+                                }
+                              ]
+                            },
+                            {
+                              "role": "button",
+                              "name": "Simulator",
+                              "states": [],
+                              "children": [
+                                {
+                                  "role": "StaticText",
+                                  "name": "Simulator",
                                   "states": [],
                                   "children": []
                                 }
@@ -288,12 +301,12 @@
                             },
                             {
                               "role": "button",
-                              "name": "Voice",
+                              "name": "Voice & Speech",
                               "states": [],
                               "children": [
                                 {
                                   "role": "StaticText",
-                                  "name": "Voice",
+                                  "name": "Voice & Speech",
                                   "states": [],
                                   "children": []
                                 }

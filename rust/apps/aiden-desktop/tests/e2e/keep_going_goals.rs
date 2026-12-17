@@ -266,6 +266,17 @@ fn aiden_suggests_a_goal_not_now_dismisses_it_and_start_sends_the_objective_as_y
     app.wait_until("idle after proposal 2", |a| a.button("Stop generating").is_none());
     assert!(app.has_text("Keep going until:"));
     assert!(app.has_text(LONG_OBJECTIVE));
+    let objective_el = app
+        .h
+        .elements()
+        .into_iter()
+        .find(|e| e.text.as_deref() == Some(LONG_OBJECTIVE))
+        .expect("long objective text element rendered");
+    assert!(
+        objective_el.rect[2] > 0.0 && objective_el.rect[3] > 0.0,
+        "long objective must wrap visibly without collapsing: {:?}",
+        objective_el.rect
+    );
 
     app.click_button("Start");
     app.wait_until("proposal card dismissed", |a| a.role("group", &card_name).is_none());
@@ -276,4 +287,79 @@ fn aiden_suggests_a_goal_not_now_dismisses_it_and_start_sends_the_objective_as_y
         let chat_id = a.state().open_chat_id().unwrap_or_default();
         a.state().goal_for(chat_id).is_some_and(|g| g.status == GoalStatus::Done)
     });
+}
+
+/// ts: a round on screen stops, pausing the goal as closed, when its window opens a Bot's conversation
+#[test]
+fn a_round_on_screen_stops_pausing_the_goal_as_closed_when_its_window_opens_a_bots_conversation() {
+    use aiden_bots::application_service::CreateBotApplicationInput;
+    use aiden_bots::types::BotCreateInput;
+
+    let mut app = launched();
+    let bot = app
+        .state()
+        .services
+        .bots
+        .runtime
+        .app_service
+        .create_bot(CreateBotApplicationInput {
+            audience_id: "desktop:local".to_owned(),
+            bot_id: Some("bot-planner".to_owned()),
+            bot: BotCreateInput::new("Planner", "Plan the week."),
+            access: None,
+            grant_full_web_search: false,
+            preset_id: None,
+            source: Some("e2e".to_owned()),
+        })
+        .expect("create Planner Bot");
+
+    app.provider
+        .answer_tool_free_completions(
+            REVIEW_PROMPT,
+            r#"{"verdict": "continue", "reason": "The outline style is not chosen yet."}"#,
+            Some(1),
+        )
+        .expect("script reviewer continue");
+
+    let mut args = Object::new();
+    args.insert(
+        "questions",
+        json!([{
+            "question": "Which outline style?",
+            "header": "Style",
+            "options": [
+                { "label": "Bullets", "description": "Short bullet points." },
+                { "label": "Prose", "description": "Full paragraphs." }
+            ]
+        }]),
+    );
+    app.provider
+        .enqueue_tool_scenario(ToolScenario {
+            prompt: "Keep going · round 2 of 50".to_owned(),
+            calls: vec![ScriptedCall { name: "ask_user_question".to_owned(), arguments: args }],
+            final_text: "The outline is drafted.".to_owned(),
+        })
+        .expect("enqueue question scenario");
+
+    set_goal(&mut app, "Draft the outline");
+    app.wait_until("question heading visible", |a| a.role("heading", "Which outline style?").is_some());
+
+    let chat_id = app.state().open_chat_id().expect("open chat id").to_owned();
+    assert!(
+        app.state().goal_for(&chat_id).is_some_and(|g| g.status == GoalStatus::Active),
+        "goal is active before opening Bot conversation"
+    );
+
+    app.provider.hold_completions();
+    app.h.update(|s, _| s.open_bot_route(&bot.id));
+    app.pump();
+
+    assert_eq!(app.state().bots_ui.active_bot_id.as_deref(), Some(bot.id.as_str()));
+    app.wait_until("Bot pane and composer visible from live feed", |a| {
+        a.state().bots_ui.chat_pane.snapshot().is_some() && a.role("textbox", "Message Planner").is_some()
+    });
+    app.wait_until("goal paused when opening Bot conversation", |a| {
+        a.state().goal_for(&chat_id).is_some_and(|g| g.status == GoalStatus::Paused)
+    });
+    app.provider.release_completions();
 }

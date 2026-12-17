@@ -2347,6 +2347,15 @@ impl BotApplicationService {
         })
     }
 
+    /// A Bot's saved access (`botAccess`).
+    pub fn bot_access(&self, bot_id: &str) -> Result<AppBotAccessView, BotApplicationError> {
+        self.ensure_operational()?;
+        if self.deps.bot_store.get(bot_id)?.is_none() {
+            return Err(BotApplicationError::MissingBot);
+        }
+        self.deps.capability_store.get_bot_policy(bot_id)
+    }
+
     /// Update Bot access (`updateBotAccess`).
     pub fn update_bot_access(&self, input: &UpdateBotAccessInput) -> Result<AppBotAccessView, BotApplicationError> {
         self.ensure_operational()?;

@@ -1,23 +1,73 @@
 //! Rune view for the local Bot chat pane (`renderer/main/bots/bot-chat-pane.tsx`).
 
+use std::rc::Rc;
+
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::pal::Tone;
-use aiden_ui::{Pal, Type};
+use aiden_ui::{Pal, ShapeExt, Type};
 use rune::{El, Key, KeyEvent, Tx, col, edit_access, el, row, text_input};
 use serde_json::Value;
 
 use crate::activity_recap::{BotActivityRecapProps, BotActivityRecapState, WorkDetailsMode, bot_activity_recap};
-use crate::approvals::{BotApprovalPrompt, bot_approval_group_key};
+use crate::approvals::{BotApprovalCardSlotProps, BotApprovalPrompt, bot_approval_group_key};
 use crate::chat_pane::{
     BOT_ACCESS_CHANGED_TEXT, BOT_FAILED_TURN_TEXT, BOT_INTERRUPTED_TEXT, BOT_NEEDS_MODEL_LABEL,
-    BOT_UNKNOWN_COST_CONFIRMATION, BotChatPaneAction, BotChatPaneEdits, BotChatPaneState, BotPaneText, BotStatusKind,
-    BusySendMode, approval_card_label, bot_always_allow_label, file_base_name, json_str, proposal_when, url_host,
+    BOT_UNKNOWN_COST_CONFIRMATION, BotCard, BotChatPaneAction, BotChatPaneEdits, BotChatPaneState, BotPaneText,
+    BotStatusKind, BotUsageLimitWait, BotVoiceInputState, BusySendMode, activity_word, bot_issue_action_label,
+    elapsed_label, file_base_name, json_str, proposal_when, still_going_text, url_host,
 };
 use crate::chat_pause::BotSessionState;
 use crate::remote_bot_session::{BotPendingAccessRequest, BotPlanView, RemoteBotHandoff};
 use crate::transcript_rows::BotTranscriptRow;
+use crate::turns::BotSkippedRoutineEntry;
 
 type Cb<S> = crate::ActionCallback<S, BotChatPaneAction>;
+
+/// Reference to a shared transcript image passed to [`BotChatPaneViewHooks::resolve_shared_image`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BotSharedImageRef<'a> {
+    pub bot_id: &'a str,
+    pub id: &'a str,
+    pub name: &'a str,
+    pub mime_type: &'a str,
+    pub size: usize,
+    pub data: &'a str,
+}
+
+/// Host-supplied approval-card renderer callback type for [`BotChatPaneViewHooks`].
+pub type ApprovalCardRenderer<S> = Rc<dyn Fn(&BotApprovalCardSlotProps, &Cb<S>, &Pal, &Type) -> El>;
+
+/// Host-supplied shared-image resolver callback type for [`BotChatPaneViewHooks`].
+pub type SharedImageResolver = Rc<dyn Fn(&BotSharedImageRef<'_>) -> Option<rune::Image>>;
+
+/// Host-supplied rendering and image-resolution hooks for [`bot_chat_pane_view_with_hooks`].
+///
+/// Every hook defaults to `None`, falling back to the built-in Rune views so existing tests and
+/// standalone mounts work out of the box while `aiden-desktop` can inject the real
+/// `ChatApprovalCard` and decoded `rune::Image` previews.
+pub struct BotChatPaneViewHooks<S> {
+    /// Custom approval-card renderer (e.g. `aiden-feature-approvals`'s `ChatApprovalCard`).
+    /// Receives [`BotApprovalCardSlotProps`] (with Bot identity, Always option, repeat-count note,
+    /// and `aiden-approvals` headline), the pane's action callback, palette, and type scale.
+    pub render_approval_card: Option<ApprovalCardRenderer<S>>,
+    /// Custom shared-image resolver returning a decoded [`rune::Image`] for a transcript image row.
+    pub resolve_shared_image: Option<SharedImageResolver>,
+}
+
+impl<S> Default for BotChatPaneViewHooks<S> {
+    fn default() -> Self {
+        Self { render_approval_card: None, resolve_shared_image: None }
+    }
+}
+
+impl<S> Clone for BotChatPaneViewHooks<S> {
+    fn clone(&self) -> Self {
+        Self {
+            render_approval_card: self.render_approval_card.clone(),
+            resolve_shared_image: self.resolve_shared_image.clone(),
+        }
+    }
+}
 
 #[allow(clippy::too_many_arguments, reason = "view helper mirroring the React component props")]
 fn button<S: 'static>(
@@ -187,6 +237,12 @@ fn connect_card<S: 'static>(row_id: &str, card: &Value, busy: bool, cb: &Cb<S>, 
             .label(format!("Not now for {name}"));
             let cb_connect = cb.clone();
             let pid = plugin_id.clone();
+            let adds_to_bot = status == "needs_access";
+            let action = if adds_to_bot {
+                BotChatPaneAction::AddConnection { plugin_id: pid }
+            } else {
+                BotChatPaneAction::Connect { plugin_id: pid }
+            };
             let connect = button(
                 format!("bcp-connect-btn-{row_id}"),
                 "Connect",
@@ -194,7 +250,7 @@ fn connect_card<S: 'static>(row_id: &str, card: &Value, busy: bool, cb: &Cb<S>, 
                 Size::Small,
                 busy,
                 cb_connect,
-                BotChatPaneAction::Connect { plugin_id: pid },
+                action,
                 p,
                 t,
             )
@@ -233,37 +289,28 @@ fn text(s: String, style: rune::TextStyle, color: rune::Color) -> El {
     rune::text(s).font(style).color(color)
 }
 
-fn approval_suggestion_offered(state: &BotChatPaneState, prompt: &BotApprovalPrompt) -> bool {
-    let repeated = prompt.always.as_ref().is_some_and(|a| a.count >= 3);
-    repeated && prompt.auto_would_judge && state.approval_mode == "ask" && state.has_judge_model
-}
-
 fn approval_card<S: 'static>(
     state: &BotChatPaneState,
     group: &[BotApprovalPrompt],
+    hooks: &BotChatPaneViewHooks<S>,
     cb: &Cb<S>,
     p: &Pal,
     t: &Type,
 ) -> El {
-    let first = &group[0];
-    let wait_ids: Vec<String> = group.iter().map(|p| p.wait_id.clone()).collect();
-    let label = approval_card_label(&state.bot_name, first);
-    let busy = wait_ids.iter().any(|id| state.answering_approval_waits.contains(id));
-    let error = wait_ids.iter().find_map(|id| state.approval_errors.get(id)).cloned();
+    let props = state.approval_card_slot_props(group);
+    if let Some(render) = &hooks.render_approval_card {
+        return render(&props, cb, p, t);
+    }
+    let first = &props.prompt;
+    let wait_ids = &props.wait_ids;
+    let busy = props.busy;
     let mut children: Vec<El> = Vec::new();
     children.push(text(first.summary.clone(), t.small, p.text));
-    children.push(text(format!("{} is paused until you choose.", state.bot_name), t.small, p.text2));
-    if let Some(always) = &first.always
-        && always.count >= 3
-    {
-        children.push(text(
-            format!("You’ve allowed this {} times in the last 2 weeks.", always.count),
-            t.small,
-            p.text3,
-        ));
+    children.push(text(format!("{} is paused until you choose.", props.requester), t.small, p.text2));
+    for note in &props.notes {
+        children.push(text(note.clone(), t.small, p.text3));
     }
-    let suggestion_offered = approval_suggestion_offered(state, first);
-    if suggestion_offered {
+    if props.offer_auto {
         let cb_auto = cb.clone();
         children.push(
             row()
@@ -283,7 +330,7 @@ fn approval_card<S: 'static>(
                 )),
         );
     }
-    if let Some(err) = &error {
+    if let Some(err) = &props.error {
         children.push(el().key("bcp-approval-error").role("alert").child(text(
             err.clone(),
             t.small,
@@ -318,7 +365,7 @@ fn approval_card<S: 'static>(
         t,
     );
     let mut buttons = row().gap(8.0).child(deny).child(allow);
-    if first.always.is_some() {
+    if let Some((always_label, hint)) = &props.always_option {
         let cb_menu = cb.clone();
         let wait = wait_ids[0].clone();
         let more = button(
@@ -335,8 +382,6 @@ fn approval_card<S: 'static>(
         .label("More ways to allow");
         buttons = buttons.child(more);
         if state.approval_menu_open.as_deref() == Some(wait_ids[0].as_str()) {
-            let always_label = bot_always_allow_label(&state.bot_name);
-            let hint = format!("{} won’t ask again for this. Undo in Settings → Approvals.", state.bot_name);
             let cb_always = cb.clone();
             let wait = wait_ids[0].clone();
             let item = el()
@@ -345,8 +390,8 @@ fn approval_card<S: 'static>(
                 .label(always_label.clone())
                 .focusable(true)
                 .on_press(move |s: &mut S| cb_always(s, BotChatPaneAction::ChooseAlways { wait_id: wait.clone() }))
-                .child(text(always_label, t.small, p.text))
-                .child(text(hint, t.small, p.text3));
+                .child(text(always_label.clone(), t.small, p.text))
+                .child(text(hint.clone(), t.small, p.text3));
             buttons = buttons.child(col().key("bcp-appr-menu").role("menu").gap(2.0).child(item));
         }
     }
@@ -354,7 +399,7 @@ fn approval_card<S: 'static>(
     col()
         .key("bcp-approval-card")
         .role("region")
-        .label(label)
+        .label(props.card_label)
         .gap(6.0)
         .padding(12.0)
         .radius(12.0)
@@ -408,13 +453,15 @@ fn handoff_card<S: 'static>(
     } else {
         "Take control".to_owned()
     };
+    // The panel's copy can show beside the chat's card, so the two keep separate keys.
+    let prefix = if with_details { "bcp" } else { "bcp-panel" };
     let mut actions: Vec<El> = Vec::new();
     if !taken {
         let cb_take = cb.clone();
         let wait = handoff.wait_id.clone();
         actions.push(
             button(
-                "bcp-ho-take",
+                format!("{prefix}-ho-take"),
                 "Take control",
                 Variant::Accent,
                 Size::Small,
@@ -432,7 +479,7 @@ fn handoff_card<S: 'static>(
             let wait = handoff.wait_id.clone();
             actions.push(
                 button(
-                    "bcp-ho-open-again",
+                    format!("{prefix}-ho-open-again"),
                     "Open again",
                     Variant::Transparent,
                     Size::Small,
@@ -448,7 +495,7 @@ fn handoff_card<S: 'static>(
         let cb_skip = cb.clone();
         let wait = handoff.wait_id.clone();
         actions.push(button(
-            "bcp-ho-skip",
+            format!("{prefix}-ho-skip"),
             "Skip",
             Variant::Transparent,
             Size::Small,
@@ -461,7 +508,7 @@ fn handoff_card<S: 'static>(
         let cb_done = cb.clone();
         let wait = handoff.wait_id.clone();
         actions.push(button(
-            "bcp-ho-done",
+            format!("{prefix}-ho-done"),
             "I’m done",
             Variant::Accent,
             Size::Small,
@@ -498,6 +545,13 @@ fn handoff_card<S: 'static>(
                 t.small,
                 p.text3,
             ));
+        } else if on_bot_screen && !sign_in && handoff.target.as_deref() == Some("browser") {
+            let at_host = host.as_ref().map(|h| format!(" at {h}")).unwrap_or_default();
+            children.push(text(
+                format!("Opens in {}’s own browser{at_host}, not in yours.", state.bot_name),
+                t.small,
+                p.text3,
+            ));
         }
         if !sign_in && handoff.takes_note {
             children.push(text(
@@ -519,7 +573,7 @@ fn handoff_card<S: 'static>(
         }
     }
     children.push(row().gap(8.0).children(actions));
-    card_group("bcp-handoff-card", format!("{} needs you", state.bot_name), children, p, t)
+    card_group(format!("{prefix}-handoff-card"), format!("{} needs you", state.bot_name), children, p, t)
 }
 
 /// The panel's copy of the hand-off card while it floats over the chat (`BotPanelHandoff`).
@@ -624,7 +678,7 @@ pub fn open_access_title(bot_name: &str, acc: &BotPendingAccessRequest) -> Strin
     format!("{bot_name} wants to use {label}")
 }
 
-fn plan_progress(plan: &BotPlanView) -> (usize, usize) {
+pub(crate) fn plan_progress(plan: &BotPlanView) -> (usize, usize) {
     let done = plan.steps.iter().filter(|s| s.status == "done" || s.status == "skipped").count();
     (done, plan.steps.len())
 }
@@ -641,6 +695,37 @@ fn plan_card<S: 'static>(
         let (done, total) = plan_progress(plan);
         return text(format!("Plan ended · {done} of {total} steps"), t.small, p.text3);
     }
+    let expanded = state.plan_details_open.as_deref() == Some(plan.plan_id.as_str());
+    let plan_details_region = |p: &Pal, t: &Type| -> Option<El> {
+        if !expanded {
+            return None;
+        }
+        let mut detail_list = col().key("bcp-plan-details-list").role("list").gap(2.0);
+        for (item_id, item) in &plan.items {
+            for (idx, detail) in item.details.iter().enumerate() {
+                detail_list = detail_list.child(
+                    el().key(format!("bcp-plan-detail-{item_id}-{idx}")).role("listitem").child(text(
+                        detail.clone(),
+                        t.small,
+                        p.text3,
+                    )),
+                );
+            }
+        }
+        Some(col().key("bcp-plan-details").role("region").label("Plan details").gap(4.0).child(detail_list))
+    };
+    let details_toggle = |cb: &Cb<S>, p: &Pal, t: &Type| -> El {
+        let cb_toggle = cb.clone();
+        let pid = plan.plan_id.clone();
+        Button::<S>::new("bcp-plan-details-toggle", if expanded { "Hide details" } else { "Show details" })
+            .variant(Variant::Transparent)
+            .size(Size::Small)
+            .expanded(expanded)
+            .on_press(move |s: &mut S, _tx: &mut Tx| {
+                cb_toggle(s, BotChatPaneAction::TogglePlanDetails { plan_id: pid.clone() });
+            })
+            .build(p, t)
+    };
     if !active {
         let eyebrow = match &plan.from {
             Some(from) => format!("{from} asked {} to do this", state.bot_name),
@@ -664,6 +749,10 @@ fn plan_card<S: 'static>(
             items = items.child(el().role("listitem").child(text(item.line.clone(), t.small, p.text)));
         }
         children.push(items);
+        if let Some(details) = plan_details_region(p, t) {
+            children.push(details);
+        }
+        children.push(details_toggle(cb, p, t));
         if let Some(err) = &error {
             children.push(el().key("bcp-plan-error").role("alert").child(text(
                 err.clone(),
@@ -700,10 +789,13 @@ fn plan_card<S: 'static>(
         return card_group("bcp-plan-card", eyebrow, children, p, t);
     }
     // Active / approved plan checklist.
+    let eyebrow = plan.expires_at.map_or("Approved".to_owned(), |at| {
+        format!("Approved · ends in {} min", ((at - state.now_ms).max(0) + 59_999) / 60_000)
+    });
     let error = state.plan_errors.get(&plan.plan_id).cloned();
     let busy = state.plan_busy.as_deref() == Some(plan.plan_id.as_str());
     let mut children: Vec<El> = vec![
-        text("Approved".to_owned(), t.small, p.text3),
+        text(eyebrow, t.small, p.text3),
         text(plan.title.clone(), t.strong, p.text),
         text(plan.why.clone(), t.small, p.text2),
     ];
@@ -731,6 +823,9 @@ fn plan_card<S: 'static>(
         items = items.child(el().role("listitem").child(text(line, t.small, p.text)));
     }
     children.push(items);
+    if let Some(details) = plan_details_region(p, t) {
+        children.push(details);
+    }
     if let Some(err) = &error {
         children.push(el().key("bcp-plan-error").role("alert").child(text(
             err.clone(),
@@ -750,7 +845,7 @@ fn plan_card<S: 'static>(
         p,
         t,
     );
-    children.push(row().gap(8.0).child(stop));
+    children.push(row().gap(8.0).child(stop).child(details_toggle(cb, p, t)));
     card_group("bcp-active-plan", format!("{}’s approved plan", state.bot_name), children, p, t)
 }
 
@@ -924,7 +1019,8 @@ fn skill_proposal_view<S: 'static>(
     let name = json_str(proposal, "name").unwrap_or_default();
     let description = json_str(proposal, "description").unwrap_or_default();
     let label = format!("Skill: {name}");
-    match status {
+    let card = BotCard::Skill { proposal_id: proposal_id.clone() };
+    match if status == "pending" { state.card_receipt(&card).unwrap_or(status) } else { status } {
         "added" => return text(format!("Added skill: {name}"), t.small, p.text2),
         "dismissed" => return text(format!("Not added: {name}"), t.small, p.text2),
         _ => {}
@@ -952,7 +1048,9 @@ fn skill_proposal_view<S: 'static>(
                 .label(format!("Show {label}")),
             );
     }
-    let busy = state.proposal_busy.as_deref() == Some(proposal_id.as_str());
+    let sending = state.card_busy(&card);
+    let busy = sending.is_some();
+    let adding = sending == Some("add");
     let title = if json_str(proposal, "origin").as_deref() == Some("folder") {
         "Use this skill?"
     } else if proposal.get("update").and_then(Value::as_bool) == Some(true) {
@@ -962,7 +1060,6 @@ fn skill_proposal_view<S: 'static>(
     };
     let preview = json_str(proposal, "preview").unwrap_or_default();
     let cb_not = cb.clone();
-    let pid = proposal_id.clone();
     let not_now = button(
         format!("bcp-skill-not-now-{row_id}"),
         "Not now",
@@ -970,20 +1067,19 @@ fn skill_proposal_view<S: 'static>(
         Size::Small,
         busy,
         cb_not,
-        BotChatPaneAction::RespondProposal { proposal_id: pid, decision: "dismiss".to_owned(), reason: None },
+        BotChatPaneAction::AnswerCard { card: card.clone(), decision: "dismiss".to_owned() },
         p,
         t,
     );
     let cb_add = cb.clone();
-    let pid = proposal_id.clone();
     let add = button(
         format!("bcp-skill-add-{row_id}"),
-        "Add",
+        if adding { "Adding…" } else { "Add" },
         Variant::Accent,
         Size::Small,
         busy,
         cb_add,
-        BotChatPaneAction::RespondProposal { proposal_id: pid, decision: "accept".to_owned(), reason: None },
+        BotChatPaneAction::AnswerCard { card, decision: "add".to_owned() },
         p,
         t,
     );
@@ -1021,7 +1117,7 @@ fn shown_suggestion_id(state: &BotChatPaneState, rows: &[BotTranscriptRow]) -> O
     waiting.last().map(|s| (*s).to_owned())
 }
 
-/// Renders `BotChatPane` (`bot-chat-pane.tsx`).
+/// Renders `BotChatPane` (`bot-chat-pane.tsx`) with default built-in views.
 #[allow(clippy::too_many_arguments, reason = "mirrors the React props and edits the view binds")]
 pub fn bot_chat_pane_view<S: 'static>(
     state: &BotChatPaneState,
@@ -1032,6 +1128,53 @@ pub fn bot_chat_pane_view<S: 'static>(
     p: &Pal,
     t: &Type,
 ) -> El {
+    let hooks = BotChatPaneViewHooks::default();
+    bot_chat_pane_view_with_hooks(state, edits, edits_access, on_action, on_text, &hooks, p, t)
+}
+
+/// Composer key hook run before the composer's own keys; `true` means it consumed the key.
+pub type ComposerKeyPreview<S> = Rc<dyn Fn(&mut S, &KeyEvent, &mut Tx) -> bool>;
+
+/// Optional composer extras mounted by the host inside the Bot composer (the slash menu).
+pub struct BotComposerExtras<S> {
+    /// Content drawn just above the composer input.
+    pub palette: Option<El>,
+    /// Key handler run before the composer's own keys; returns `true` when it consumed the key.
+    pub on_key_preview: Option<ComposerKeyPreview<S>>,
+}
+
+/// Renders `BotChatPane` (`bot-chat-pane.tsx`) with host-supplied rendering and image-resolution
+/// hooks (`ChatApprovalCard` slot and decoded `rune::Image` previews).
+#[allow(clippy::too_many_arguments, reason = "mirrors the React props and edits the view binds")]
+pub fn bot_chat_pane_view_with_hooks<S: 'static>(
+    state: &BotChatPaneState,
+    edits: &BotChatPaneEdits,
+    edits_access: fn(&mut S) -> &mut BotChatPaneEdits,
+    on_action: Cb<S>,
+    on_text: crate::ActionCallback<S, BotPaneText>,
+    hooks: &BotChatPaneViewHooks<S>,
+    p: &Pal,
+    t: &Type,
+) -> El {
+    bot_chat_pane_view_with_hooks_and_composer(state, edits, edits_access, on_action, on_text, hooks, None, p, t)
+}
+
+/// [`bot_chat_pane_view_with_hooks`] plus optional host composer extras (a slash menu above the
+/// composer input and a key hook that navigates and accepts it before the composer's own keys).
+#[allow(clippy::too_many_arguments, reason = "mirrors the React props and edits the view binds")]
+pub fn bot_chat_pane_view_with_hooks_and_composer<S: 'static>(
+    state: &BotChatPaneState,
+    edits: &BotChatPaneEdits,
+    edits_access: fn(&mut S) -> &mut BotChatPaneEdits,
+    on_action: Cb<S>,
+    on_text: crate::ActionCallback<S, BotPaneText>,
+    hooks: &BotChatPaneViewHooks<S>,
+    composer: Option<BotComposerExtras<S>>,
+    p: &Pal,
+    t: &Type,
+) -> El {
+    let composer_palette = composer.as_ref().and_then(|c| c.palette.clone());
+    let composer_key = composer.and_then(|c| c.on_key_preview);
     let _cb = on_action.clone();
     let mut root = col().key("bot-chat-pane").gap(8.0).padding(12.0);
     if state.bot_found {
@@ -1221,7 +1364,7 @@ pub fn bot_chat_pane_view<S: 'static>(
                         .child(message_actions(state, id, body, "You", &on_action, p, t)),
                 );
             }
-            BotTranscriptRow::Peer { id, direction, peer_name, message_kind, .. } => {
+            BotTranscriptRow::Peer { id, direction, peer_name, message_kind, exchange_id } => {
                 let kind = match message_kind {
                     crate::turns::BotPeerMessageKind::Result => "Exchange update",
                     crate::turns::BotPeerMessageKind::Fyi => "FYI",
@@ -1230,11 +1373,25 @@ pub fn bot_chat_pane_view<S: 'static>(
                     crate::turns::BotPeerMessageKind::Status => "Status",
                 };
                 let dir = if direction == &crate::turns::BotPeerDirection::Sent { "to" } else { "from" };
-                transcript = transcript.child(el().key(format!("bcp-peer-{id}")).role("note").child(text(
-                    format!("{kind} {dir} {peer_name}"),
-                    t.small,
-                    p.text2,
-                )));
+                transcript = transcript.child(
+                    row()
+                        .key(format!("bcp-peer-{id}"))
+                        .role("note")
+                        .gap(8.0)
+                        .items_center()
+                        .child(text(format!("{kind} {dir} {peer_name}"), t.small, p.text2))
+                        .child(button(
+                            format!("bcp-peer-view-{id}"),
+                            "View exchange",
+                            Variant::Transparent,
+                            Size::Small,
+                            false,
+                            on_action.clone(),
+                            BotChatPaneAction::ViewExchange { exchange_id: exchange_id.clone() },
+                            p,
+                            t,
+                        )),
+                );
             }
             BotTranscriptRow::Assistant { id, text: body, .. } => {
                 transcript = transcript.child(message_actions(state, id, body, &state.bot_name, &on_action, p, t));
@@ -1326,17 +1483,79 @@ pub fn bot_chat_pane_view<S: 'static>(
                 let op = if operation == &crate::turns::BotFileOperation::Edited { "Edited" } else { "Created" };
                 transcript = transcript.child(row().gap(4.0).child(chip).child(text(op.to_owned(), t.small, p.text2)));
             }
-            BotTranscriptRow::Image { id, name, data, .. } => {
-                if data.is_empty() {
+            BotTranscriptRow::Image { id, name, mime_type, size, data } => {
+                let image_ref = BotSharedImageRef { bot_id: &state.bot_id, id, name, mime_type, size: *size, data };
+                let resolved = hooks
+                    .resolve_shared_image
+                    .as_ref()
+                    .and_then(|resolver| resolver(&image_ref))
+                    .or_else(|| state.shared_images.get(id).cloned());
+                if let Some(image) = resolved {
+                    let mut picture = el()
+                        .key(format!("bcp-image-{id}"))
+                        .role("img")
+                        .label(name.clone())
+                        .squircle(aiden_theme::generated::RADII.card)
+                        .pixels(image.pixels());
+                    if let Some([w, h]) = image.size() {
+                        let (w, h) = ((w as f32).max(1.0), (h as f32).max(1.0));
+                        let scale = (320.0 / w).min(240.0 / h).min(1.0);
+                        picture = picture.w(w * scale).h(h * scale);
+                    }
+                    let cb_preview = on_action.clone();
+                    let action = BotChatPaneAction::PreviewImage {
+                        id: id.clone(),
+                        name: name.clone(),
+                        mime_type: mime_type.clone(),
+                        data: data.clone(),
+                    };
+                    let trigger = row()
+                        .key(format!("bcp-image-preview-{id}"))
+                        .role("button")
+                        .label(format!("Preview {name}"))
+                        .focusable(true)
+                        .press_on_return()
+                        .on_press(move |s: &mut S| cb_preview(s, action.clone()))
+                        .child(picture);
+                    transcript = transcript.child(trigger);
+                } else if data.is_empty() {
+                    let icon = rune::icon(&aiden_icons::lucide::IMAGE, 16.0).color(p.text2);
                     transcript = transcript.child(
-                        el().key(format!("bcp-image-{id}")).role("img").label(name.clone()).child(text(
-                            format!("Image: {name}"),
-                            t.small,
-                            p.text2,
-                        )),
+                        row()
+                            .key(format!("bcp-image-{id}"))
+                            .role("img")
+                            .label(name.clone())
+                            .items_center()
+                            .gap(6.0)
+                            .child(icon)
+                            .child(text(format!("Image: {name}"), t.small, p.text2)),
                     );
                 } else {
-                    transcript = transcript.child(el().key(format!("bcp-image-{id}")).role("img").label(name.clone()));
+                    let icon = rune::icon(&aiden_icons::lucide::IMAGE, 16.0).color(p.text2);
+                    let cb_preview = on_action.clone();
+                    let action = BotChatPaneAction::PreviewImage {
+                        id: id.clone(),
+                        name: name.clone(),
+                        mime_type: mime_type.clone(),
+                        data: data.clone(),
+                    };
+                    let tile = row()
+                        .key(format!("bcp-image-{id}"))
+                        .role("img")
+                        .label(name.clone())
+                        .items_center()
+                        .gap(6.0)
+                        .child(icon)
+                        .child(text(name.clone(), t.small, p.text2));
+                    let trigger = row()
+                        .key(format!("bcp-image-preview-{id}"))
+                        .role("button")
+                        .label(format!("Preview {name}"))
+                        .focusable(true)
+                        .press_on_return()
+                        .on_press(move |s: &mut S| cb_preview(s, action.clone()))
+                        .child(tile);
+                    transcript = transcript.child(trigger);
                 }
             }
             BotTranscriptRow::Notice { id, notice } => {
@@ -1388,7 +1607,7 @@ pub fn bot_chat_pane_view<S: 'static>(
                 transcript = transcript.child(
                     row().key(format!("bcp-memory-{id}")).items_center().gap(6.0).child(
                         button(
-                            "bcp-memory-open",
+                            format!("bcp-memory-open-{id}"),
                             "Memory updated",
                             Variant::Transparent,
                             Size::Small,
@@ -1454,48 +1673,35 @@ pub fn bot_chat_pane_view<S: 'static>(
                             )),
                     );
                 } else {
-                    transcript = transcript.child(message_actions(
-                        state,
-                        &format!("lesson-{id}"),
-                        text_lines,
-                        &state.bot_name,
-                        &on_action,
-                        p,
-                        t,
-                    ));
+                    transcript = transcript.child(lesson_card(state, id, lesson, status, &on_action, p, t));
                 }
             }
-            BotTranscriptRow::LessonLearned { id, lesson, .. } => {
-                let line = lesson.get("lesson").and_then(Value::as_str).unwrap_or("");
-                transcript = transcript.child(el().key(format!("bcp-lesson-{id}")).child(text(
-                    format!("Learned: {line}"),
-                    t.small,
-                    p.text2,
-                )));
+            BotTranscriptRow::LessonLearned { id, lesson, status } => {
+                let line = format!("Learned: {}", json_str(lesson, "lesson").unwrap_or_default());
+                let card = BotCard::Learned { lesson_id: json_str(lesson, "lessonId").unwrap_or_default() };
+                let undone = status == "retired";
+                transcript = transcript.child(undo_line(state, id, &line, undone, card, &on_action, p, t));
             }
-            BotTranscriptRow::MemoryTidy { id, .. } => {
-                transcript = transcript.child(el().key(format!("bcp-tidy-{id}")).child(text(
-                    "Tidied memory".to_owned(),
-                    t.small,
-                    p.text2,
-                )));
+            BotTranscriptRow::MemoryTidy { id, change_id } => {
+                if let Some(change_id) = change_id {
+                    let card = BotCard::MemoryTidy { change_id: change_id.clone() };
+                    transcript = transcript.child(undo_line(state, id, "Tidied memory", false, card, &on_action, p, t));
+                }
             }
-            BotTranscriptRow::SettingsChange { id, .. } => {
-                transcript = transcript.child(el().key(format!("bcp-settings-change-{id}")).child(text(
-                    "Settings updated".to_owned(),
-                    t.small,
-                    p.text2,
-                )));
+            BotTranscriptRow::SettingsChange { id, change, status } => {
+                transcript = transcript.child(settings_receipt(state, id, change, status, &on_action, p, t));
             }
             BotTranscriptRow::WakeUp { id, wake_up_id, fire_at } => {
                 transcript = transcript.child(wake_up_row(state, id, wake_up_id, *fire_at, &on_action, p, t));
             }
             BotTranscriptRow::RoutinesSkipped { id, routines, .. } => {
-                transcript = transcript.child(el().key(format!("bcp-routines-skipped-{id}")).child(text(
-                    format!("{} routines skipped while paused", routines.len()),
-                    t.small,
-                    p.text2,
-                )));
+                let count = routines.len();
+                let title = format!("{count} {} skipped while paused", if count == 1 { "routine" } else { "routines" });
+                let mut group = col().key(format!("bcp-routines-skipped-{id}")).role("group").label(title).gap(2.0);
+                for routine in routines {
+                    group = group.child(skipped_routine_row(state, id, routine, &on_action, p, t));
+                }
+                transcript = transcript.child(group);
             }
         }
     }
@@ -1536,13 +1742,13 @@ pub fn bot_chat_pane_view<S: 'static>(
     // ---- Status line --------------------------------------------------------------------
     if let Some(activity) = &status_activity {
         let speech = state.status_speech(activity);
-        let word = state.status_word(&activity.phase);
+        let word = activity_word(&activity.phase, activity.app.as_deref(), state.wording);
         let detail = if state.wording == crate::chat_pane::BotActivityWording::Follows && word != "Thinking" {
             activity.step.as_ref().and_then(|s| s.detail.clone())
         } else {
             None
         };
-        let elapsed = state.elapsed_label(activity.started_at);
+        let elapsed = elapsed_label(activity.started_at, state.now_ms);
         let mut line = row().key("bcp-status-line").role("group").label(speech).gap(6.0).items_center();
         let mut visible = word.clone();
         if let Some(detail) = detail {
@@ -1553,6 +1759,10 @@ pub fn bot_chat_pane_view<S: 'static>(
         }
         line = line.child(text(visible, t.small, p.text2));
         root = root.child(line);
+        if let Some(note) = still_going_text(&activity.phase, activity.started_at, state.last_progress_at, state.now_ms)
+        {
+            root = root.child(el().key("bcp-still-going").role("note").child(text(note.to_owned(), t.small, p.text3)));
+        }
     }
 
     // ---- Status slot card ----------------------------------------------------------------
@@ -1576,7 +1786,7 @@ pub fn bot_chat_pane_view<S: 'static>(
                             Size::Small,
                             false,
                             cb_limits,
-                            BotChatPaneAction::OpenApprovalsSettings,
+                            BotChatPaneAction::OpenLimits,
                             p,
                             t,
                         );
@@ -1687,7 +1897,11 @@ pub fn bot_chat_pane_view<S: 'static>(
                     root = root.child(plan_card(state, plan, active, &on_action, p, t));
                 }
             }
-            BotStatusKind::UsageLimit => {}
+            BotStatusKind::UsageLimit => {
+                if let Some(wait) = &state.usage_limit {
+                    root = root.child(usage_limit_card(state, wait, &on_action, p, t));
+                }
+            }
         }
     }
     if let Some(err) = &state.resume_journal_error {
@@ -1697,9 +1911,9 @@ pub fn bot_chat_pane_view<S: 'static>(
             p.status(Tone::Red).ink,
         )));
     }
-    if !state.saved_resumes.is_empty() && state.status_card() != Some(BotStatusKind::SavedResume) {
+    if !state.saved_resumes.is_empty() && state.status_card() == Some(BotStatusKind::Interrupted) {
         // A saved Resume belongs to the interrupted turn, so it shows with that card too.
-        root = root.child(saved_resume_callout_existing(state, &on_action, p, t));
+        root = root.child(saved_resume_callout(state, &on_action, p, t));
     }
 
     // ---- Cost consent dialog --------------------------------------------------------------
@@ -1802,7 +2016,7 @@ pub fn bot_chat_pane_view<S: 'static>(
                 .into_iter()
                 .find(|g| g.first().is_some_and(|first| format!("approval:{}", bot_approval_group_key(first)) == key))
             {
-                slot_body = slot_body.child(approval_card(state, &group, &on_action, p, t));
+                slot_body = slot_body.child(approval_card(state, &group, hooks, &on_action, p, t));
             }
         } else if current.starts_with("access:") {
             if let Some(acc) = state.access_request() {
@@ -1812,43 +2026,14 @@ pub fn bot_chat_pane_view<S: 'static>(
             if let Some(plan) = state.pending_plan() {
                 slot_body = slot_body.child(plan_card(state, plan, false, &on_action, p, t));
             }
-        } else if let Some(issue_id) = current.strip_prefix("issue:")
-            && let Some((id, title, _label)) = state.open_issue()
+        } else if let Some(issue_id) = current.strip_prefix("issue:") {
+            if let Some(issue) = state.open_issue(issue_id) {
+                slot_body = slot_body.child(issue_card(state, issue_id, issue, &on_action, p, t));
+            }
+        } else if let Some(change_id) = current.strip_prefix("change:")
+            && let Some(change) = state.held_change(change_id)
         {
-            let action = state.issue_action(&id).unwrap_or(Value::Null);
-            let cb_issue = on_action.clone();
-            let iid = id.clone();
-            let btn_label = state.open_issue().map(|(_, _, l)| l).unwrap_or_default();
-            let body = state
-                .entries()
-                .iter()
-                .find_map(|e| match e {
-                    crate::turns::BotTranscriptEntry::Issue { issue, status, .. }
-                        if status == "open" && json_str(issue, "id").as_deref() == Some(issue_id) =>
-                    {
-                        json_str(issue, "body")
-                    }
-                    _ => None,
-                })
-                .unwrap_or_default();
-            let act = button(
-                format!("bcp-issue-act-{id}"),
-                btn_label,
-                Variant::Accent,
-                Size::Small,
-                false,
-                cb_issue,
-                BotChatPaneAction::AnswerIssue { issue_id: iid, action },
-                p,
-                t,
-            );
-            slot_body = slot_body.child(card_group(
-                "bcp-issue-card",
-                title.clone(),
-                vec![text(title, t.strong, p.text), text(body, t.small, p.text2), act],
-                p,
-                t,
-            ));
+            slot_body = slot_body.child(held_settings_card(state, change_id, change, &on_action, p, t));
         }
         footer = footer.child(slot_body);
     } else if let Some(status) = &state.approval_status {
@@ -1861,16 +2046,26 @@ pub fn bot_chat_pane_view<S: 'static>(
     let question_on_show = state.question().is_some() && state.question_on_show();
     if question_on_show {
         if let Some(question) = state.question()
-            && let Some(q) = question.questions.first()
+            && let Some(q) = state.current_question()
         {
             let mut qcard = col().key("bcp-question-card").gap(6.0);
+            let last = state.question_index + 1 >= question.questions.len();
+            if question.questions.len() > 1 {
+                let place = format!("{} of {}", state.question_index + 1, question.questions.len());
+                qcard = qcard.child(text(place, t.small, p.text3));
+            }
             qcard = qcard.child(el().key("bcp-question-title").role("heading").label(q.question.clone()).child(text(
                 q.question.clone(),
                 t.strong,
                 p.text,
             )));
             for option in &q.options {
-                let selected = state.question_choice.as_deref() == Some(option.label.as_str());
+                let selected = !state.question_custom_open
+                    && if q.multi_select {
+                        state.question_selected.contains(&option.label)
+                    } else {
+                        state.question_choice.as_deref() == Some(option.label.as_str())
+                    };
                 let cb_opt = on_action.clone();
                 let label = match &option.description {
                     Some(desc) => format!("{} {desc}", option.label),
@@ -1918,15 +2113,11 @@ pub fn bot_chat_pane_view<S: 'static>(
                     });
                 qcard = qcard.child(input);
             }
-            let can_submit = if state.question_custom_open {
-                !state.question_custom.trim().is_empty()
-            } else {
-                state.question_choice.is_some()
-            };
+            let can_submit = state.question_answer().is_some();
             let cb_submit = on_action.clone();
             qcard = qcard.child(button(
                 "bcp-question-submit",
-                "Submit",
+                if last { "Submit" } else { "Next" },
                 Variant::Accent,
                 Size::Small,
                 !can_submit || state.question_answering,
@@ -1964,6 +2155,8 @@ pub fn bot_chat_pane_view<S: 'static>(
         let cb_enter = on_action.clone();
         let cb_escape = on_action.clone();
         let cb_shortcut = on_action.clone();
+        // Without a card to answer, ⌘↩ and ⌘⌫ stay the message box's own keys.
+        let shortcut_offered = state.approval_shortcut_offered();
         let mode = state.busy_mode;
         let input = text_input(&edits.composer, t.regular)
             .key("bcp-composer")
@@ -1977,7 +2170,12 @@ pub fn bot_chat_pane_view<S: 'static>(
                 cb_text(s, BotPaneText::Composer(value));
             })
             .on_key_preview(move |s: &mut S, ev: &KeyEvent, _tx: &mut Tx| {
-                if (ev.mods.cmd || ev.mods.ctrl) && !ev.mods.alt && !ev.mods.shift {
+                if let Some(on_key) = &composer_key
+                    && on_key(s, ev, _tx)
+                {
+                    return true;
+                }
+                if shortcut_offered && (ev.mods.cmd || ev.mods.ctrl) && !ev.mods.alt && !ev.mods.shift {
                     match ev.key {
                         Key::Enter => {
                             cb_shortcut(s, BotChatPaneAction::ApprovalShortcutAllow);
@@ -2021,14 +2219,47 @@ pub fn bot_chat_pane_view<S: 'static>(
                     false
                 }
             });
+        if let Some(palette) = composer_palette {
+            footer = footer.child(palette);
+        }
         footer = footer.child(input);
-        if state.attached_photos > 0 {
-            let label = if state.attached_photos == 1 {
+        if state.attached_photos > 0 || !state.attachments.is_empty() {
+            let count = state.attached_photos.max(state.attachments.len());
+            let label = if count == 1 {
                 "1 attachment is ready.".to_owned()
             } else {
-                format!("{} attachments are ready.", state.attached_photos)
+                format!("{count} attachments are ready.")
             };
-            footer = footer.child(el().key("bcp-attachments").child(text(label, t.small, p.text2)));
+            let mut strip = col().key("bcp-attachments").gap(4.0).child(text(label, t.small, p.text2));
+            if !state.attachments.is_empty() {
+                let mut chips = row().key("bcp-attachment-chips").gap(6.0).items_center();
+                for att in &state.attachments {
+                    let cb_remove = on_action.clone();
+                    let att_id = att.id.clone();
+                    let remove_label = format!("Remove {}", att.name);
+                    let remove_btn =
+                        Button::<S>::new(format!("bcp-attachment-remove-{}", att.id), remove_label.clone())
+                            .aria_label(remove_label)
+                            .icon(&aiden_icons::lucide::X)
+                            .icon_only()
+                            .size(Size::Small)
+                            .variant(Variant::Transparent)
+                            .on_press(move |s: &mut S, _tx: &mut Tx| {
+                                cb_remove(s, BotChatPaneAction::RemoveAttachment { id: att_id.clone() });
+                            })
+                            .build(p, t);
+                    chips = chips.child(
+                        row()
+                            .key(format!("bcp-attachment-{}", att.id))
+                            .items_center()
+                            .gap(4.0)
+                            .child(text(att.name.clone(), t.small, p.text))
+                            .child(remove_btn),
+                    );
+                }
+                strip = strip.child(chips);
+            }
+            footer = footer.child(strip);
         }
         let mut actions = row().key("bcp-composer-actions").gap(6.0).items_center();
         if running && !has_handoff {
@@ -2111,20 +2342,33 @@ pub fn bot_chat_pane_view<S: 'static>(
                     .build(p, t),
             );
         } else {
+            let cb_attach = on_action.clone();
             actions = actions.child(
                 Button::<S>::new("bcp-attach", "Attach files or images")
+                    .aria_label("Attach files or images")
                     .icon(&aiden_icons::lucide::PAPERCLIP)
                     .icon_only()
                     .size(Size::Small)
                     .variant(Variant::Transparent)
+                    .disabled(blocked)
+                    .on_press(move |s: &mut S, _tx: &mut Tx| cb_attach(s, BotChatPaneAction::OpenAttachmentPicker))
                     .build(p, t),
             );
+            let cb_voice = on_action.clone();
+            let (voice_label, voice_variant, voice_disabled) = match state.voice_state {
+                BotVoiceInputState::Idle => ("Start voice input", Variant::Transparent, blocked),
+                BotVoiceInputState::Recording => ("Stop voice input", Variant::Accent, blocked),
+                BotVoiceInputState::Transcribing => ("Transcribing voice…", Variant::Filled, true),
+            };
             actions = actions.child(
-                Button::<S>::new("bcp-voice", "Start voice input")
+                Button::<S>::new("bcp-voice", voice_label)
+                    .aria_label(voice_label)
                     .icon(&aiden_icons::lucide::MIC)
                     .icon_only()
                     .size(Size::Small)
-                    .variant(Variant::Transparent)
+                    .variant(voice_variant)
+                    .disabled(voice_disabled)
+                    .on_press(move |s: &mut S, _tx: &mut Tx| cb_voice(s, BotChatPaneAction::ToggleVoiceInput))
                     .build(p, t),
             );
             let cb_send = on_action.clone();
@@ -2189,28 +2433,315 @@ pub fn bot_chat_pane_view<S: 'static>(
     root
 }
 
+/// `BotUsageLimitCard`: when the waiting reply tries again, and Retry now.
+fn usage_limit_card<S: 'static>(
+    state: &BotChatPaneState,
+    wait: &BotUsageLimitWait,
+    cb: &Cb<S>,
+    p: &Pal,
+    t: &Type,
+) -> El {
+    let name = &state.bot_name;
+    let provider = Some(wait.provider_label.trim()).filter(|label| !label.is_empty()).unwrap_or("the provider");
+    let trying = wait.trying || wait.next_try_at <= state.now_ms;
+    let mut children = Vec::new();
+    if trying {
+        children.push(text(format!("Trying {provider} again…"), t.strong, p.text));
+    } else {
+        children.push(text(format!("Waiting for {provider}’s usage limit"), t.strong, p.text));
+        let line =
+            format!("Next try {}. {name} keeps the same model and carries on when the limit clears.", wait.next_try);
+        children.push(text(line, t.small, p.text2));
+        let retry = BotChatPaneAction::RetryUsageLimit;
+        children.push(button(
+            "bcp-usage-limit-retry",
+            "Retry now",
+            Variant::Transparent,
+            Size::Small,
+            false,
+            cb.clone(),
+            retry,
+            p,
+            t,
+        ));
+    }
+    card_group("bcp-usage-limit", format!("{name} is waiting for a usage limit"), children, p, t)
+}
+
+/// A quiet receipt line with at most one action.
+fn receipt_row(key: String, line: String, action: Option<El>, p: &Pal, t: &Type) -> El {
+    row().key(key).gap(6.0).items_center().child(text(line, t.small, p.text2)).children(action)
+}
+
+#[allow(clippy::too_many_arguments, reason = "view helper mirroring the React component props")]
+fn card_button<S: 'static>(
+    key: String,
+    label: &str,
+    variant: Variant,
+    disabled: bool,
+    card: &BotCard,
+    decision: &str,
+    cb: &Cb<S>,
+    p: &Pal,
+    t: &Type,
+) -> El {
+    let action = BotChatPaneAction::AnswerCard { card: card.clone(), decision: decision.to_owned() };
+    button(key, label, variant, Size::Small, disabled, cb.clone(), action, p, t)
+}
+
+/// `LearnedLine`: "Learned: … · Undo" or "Tidied memory · Undo".
+#[allow(clippy::too_many_arguments, reason = "view helper mirroring the React component props")]
+fn undo_line<S: 'static>(
+    state: &BotChatPaneState,
+    id: &str,
+    line: &str,
+    undone: bool,
+    card: BotCard,
+    cb: &Cb<S>,
+    p: &Pal,
+    t: &Type,
+) -> El {
+    let undone = undone || state.card_receipt(&card).is_some();
+    let shown = if undone { format!("{line} (undone)") } else { line.to_owned() };
+    let busy = state.card_busy(&card).is_some();
+    let undo = (!undone)
+        .then(|| card_button(format!("bcp-undo-{id}"), "Undo", Variant::Transparent, busy, &card, "undo", cb, p, t));
+    receipt_row(format!("bcp-learned-{id}"), shown, undo, p, t)
+}
+
+/// `LessonProposalCard`.
+fn lesson_card<S: 'static>(
+    state: &BotChatPaneState,
+    id: &str,
+    lesson: &Value,
+    status: &str,
+    cb: &Cb<S>,
+    p: &Pal,
+    t: &Type,
+) -> El {
+    let words = json_str(lesson, "lesson").unwrap_or_default();
+    let card = BotCard::Lesson { lesson_id: json_str(lesson, "lessonId").unwrap_or_default() };
+    match if status == "pending" { state.card_receipt(&card).unwrap_or(status) } else { status } {
+        "pending" => {}
+        "active" => {
+            return receipt_row(format!("bcp-lesson-{id}"), format!("Added lesson: {words}"), None, p, t);
+        }
+        _ => return receipt_row(format!("bcp-lesson-{id}"), format!("Not added: {words}"), None, p, t),
+    }
+    let title = match json_str(lesson, "routineName") {
+        Some(name) if !name.is_empty() => format!("I learned something about {name}"),
+        _ => "I learned something".to_owned(),
+    };
+    let busy = state.card_busy(&card).is_some();
+    let mut children = vec![text(title, t.strong, p.text), text(words.clone(), t.small, p.text)];
+    if let Some(runs) = lesson.get("runs").and_then(Value::as_u64).filter(|runs| *runs > 0) {
+        let line = format!("Based on {runs} recent run{}", if runs == 1 { "" } else { "s" });
+        children.push(text(line, t.small, p.text2));
+    }
+    let not_now = card_button(
+        format!("bcp-lesson-not-now-{id}"),
+        "Not now",
+        Variant::Transparent,
+        busy,
+        &card,
+        "dismiss",
+        cb,
+        p,
+        t,
+    );
+    let add = card_button(format!("bcp-lesson-add-{id}"), "Add", Variant::Accent, busy, &card, "keep", cb, p, t);
+    children.push(row().gap(8.0).child(not_now).child(add));
+    card_group(format!("bcp-lesson-{id}"), format!("Lesson: {words}"), children, p, t)
+}
+
+fn string_list(value: &Value, key: &str) -> Vec<String> {
+    let items = value.get(key).and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+    items.iter().filter_map(Value::as_str).map(str::to_owned).collect()
+}
+
+/// `SettingsChangeReceipt`: "Settings updated · … · Undo".
+fn settings_receipt<S: 'static>(
+    state: &BotChatPaneState,
+    id: &str,
+    change: &Value,
+    status: &str,
+    cb: &Cb<S>,
+    p: &Pal,
+    t: &Type,
+) -> El {
+    let card = BotCard::Settings { change_id: json_str(change, "changeId").unwrap_or_else(|| id.to_owned()) };
+    let applied_here = json_str(change, "mode").as_deref() == Some("applied");
+    let settled = match status {
+        "pending" if !applied_here => "applied",
+        "pending" => state.card_receipt(&card).unwrap_or("pending"),
+        settled => settled,
+    };
+    let only_instructions = string_list(change, "fields") == ["instructions"];
+    let label = if only_instructions { "Instructions updated" } else { "Settings updated" };
+    let mut line = label.to_owned();
+    if !only_instructions {
+        line.push_str(&format!(" · {}", string_list(change, "lines").join(", ")));
+    }
+    match settled {
+        "restored" => line.push_str(" · Restored"),
+        "undo_refused" => line.push_str(" · Changed again since, so not undone"),
+        _ => {}
+    }
+    let undoable = settled == "pending" && change.get("undoable").and_then(Value::as_bool) != Some(false);
+    let undo = undoable.then(|| {
+        let busy = state.card_busy(&card).is_some();
+        let words = if busy { "Undoing…" } else { "Undo" };
+        card_button(format!("bcp-settings-undo-{id}"), words, Variant::Transparent, busy, &card, "undo", cb, p, t)
+            .label(format!("Undo: {label}"))
+    });
+    receipt_row(format!("bcp-settings-change-{id}"), line, undo, p, t)
+}
+
+/// `HeldSettingsCard`: a change the Bot asked for that waits for the person.
+fn held_settings_card<S: 'static>(
+    state: &BotChatPaneState,
+    change_id: &str,
+    change: &Value,
+    cb: &Cb<S>,
+    p: &Pal,
+    t: &Type,
+) -> El {
+    let name = &state.bot_name;
+    let card = BotCard::Settings { change_id: change_id.to_owned() };
+    let sending = state.card_busy(&card);
+    let busy = sending.is_some();
+    let fields = string_list(change, "fields");
+    let title =
+        if fields.iter().any(|field| field == "instructions") { "Update instructions?" } else { "Update settings?" };
+    let reason = match json_str(change, "heldReason").as_deref() {
+        Some("outside_content") => format!(
+            "{name} asked to change its settings after this chat read content from outside it, like a web page or an app's data."
+        ),
+        Some("widens") => format!("{name} asked to reach out to you more on its own."),
+        _ => format!("{name} asked to change its settings in a run you didn't start."),
+    };
+    let mut children = vec![text(title.to_owned(), t.strong, p.text), text(reason, t.small, p.text2)];
+    let other: Vec<String> = string_list(change, "lines").into_iter().filter(|line| line != "Instructions").collect();
+    if !other.is_empty() {
+        children.push(text(other.join(" · "), t.small, p.text2));
+    }
+    let instructions = json_str(change, "instructions");
+    if let Some(proposed) = &instructions {
+        // The whole proposed text shows before Apply can replace the Bot's instructions with it.
+        children.push(text(format!("Apply replaces {name}'s instructions with this text."), t.small, p.text2));
+        children.push(text(proposed.clone(), t.small, p.text).key("bcp-held-instructions"));
+    }
+    let mut actions = row().gap(8.0).child(card_button(
+        "bcp-held-dismiss".to_owned(),
+        "Dismiss",
+        Variant::Transparent,
+        busy,
+        &card,
+        "dismiss",
+        cb,
+        p,
+        t,
+    ));
+    if let Some(instructions) = instructions {
+        actions = actions.child(button(
+            "bcp-held-edit",
+            "Edit",
+            Variant::Filled,
+            Size::Small,
+            busy,
+            cb.clone(),
+            BotChatPaneAction::EditHeldInstructions { change_id: change_id.to_owned(), instructions },
+            p,
+            t,
+        ));
+    }
+    let apply = if sending == Some("apply") { "Applying…" } else { "Apply" };
+    actions =
+        actions.child(card_button("bcp-held-apply".to_owned(), apply, Variant::Accent, busy, &card, "apply", cb, p, t));
+    children.push(actions);
+    card_group("bcp-held-settings", title, children, p, t)
+}
+
+/// `BotIssueCard`: what happened and every action the host offers for it.
+fn issue_card<S: 'static>(
+    state: &BotChatPaneState,
+    issue_id: &str,
+    issue: &Value,
+    cb: &Cb<S>,
+    p: &Pal,
+    t: &Type,
+) -> El {
+    let title = json_str(issue, "title").unwrap_or_default();
+    let mut children = vec![text(title.clone(), t.strong, p.text)];
+    if let Some(body) = json_str(issue, "body").filter(|body| !body.is_empty()) {
+        children.push(text(body, t.small, p.text2));
+    }
+    let busy = state.card_busy(&BotCard::Issue { issue_id: issue_id.to_owned() }).is_some();
+    let offered = issue.get("actions").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+    let mut actions = row().gap(8.0);
+    for (index, action) in offered.iter().enumerate() {
+        actions = actions.child(button(
+            format!("bcp-issue-act-{issue_id}-{index}"),
+            bot_issue_action_label(action),
+            if index + 1 == offered.len() { Variant::Accent } else { Variant::Transparent },
+            Size::Small,
+            busy,
+            cb.clone(),
+            BotChatPaneAction::AnswerIssue { issue_id: issue_id.to_owned(), action: action.clone() },
+            p,
+            t,
+        ));
+    }
+    children.push(actions);
+    card_group("bcp-issue-card", title, children, p, t)
+}
+
+/// One routine of `RoutinesSkippedCard`: Run now runs it once, now.
+fn skipped_routine_row<S: 'static>(
+    state: &BotChatPaneState,
+    id: &str,
+    routine: &BotSkippedRoutineEntry,
+    cb: &Cb<S>,
+    p: &Pal,
+    t: &Type,
+) -> El {
+    let card = BotCard::SkippedRoutine { routine_id: routine.routine_id.clone() };
+    let key = format!("bcp-skipped-{id}-{}", routine.routine_id);
+    if state.card_receipt(&card).is_some() {
+        return receipt_row(key, format!("Started: {}", routine.name), None, p, t).role("status");
+    }
+    let times = if routine.count == 1 { "once".to_owned() } else { format!("{} times", routine.count) };
+    let busy = state.card_busy(&card).is_some();
+    let words = if busy { "Starting…" } else { "Run now" };
+    let run = card_button(format!("{key}-run"), words, Variant::Transparent, busy, &card, "run_now", cb, p, t)
+        .label(format!("Run now: {}", routine.name));
+    receipt_row(key, format!("Skipped while paused ({times}): {}", routine.name), Some(run), p, t)
+}
+
+/// `WakeUpChip`: Cancel shows only while the wake-up still waits.
 fn wake_up_row<S: 'static>(
     state: &BotChatPaneState,
     id: &str,
-    _wake_up_id: &str,
+    wake_up_id: &str,
     fire_at: i64,
-    _cb: &Cb<S>,
+    cb: &Cb<S>,
     p: &Pal,
     t: &Type,
 ) -> El {
     let when = crate::wake_ups::bot_wake_up_when(fire_at, state.now_ms);
-    row().key(format!("bcp-wakeup-{id}")).gap(6.0).items_center().child(text(
-        format!("Wake-up {when}"),
-        t.small,
-        p.text2,
-    ))
+    let card = BotCard::WakeUp { wake_up_id: wake_up_id.to_owned() };
+    // Shown at once; the line comes back when the cancel fails.
+    let cancelled = state.card_busy(&card).is_some() || state.card_receipt(&card).is_some();
+    let line = if cancelled { format!("Wake-up {when} (cancelled)") } else { format!("Wake-up {when}") };
+    let offered = !cancelled && fire_at > state.now_ms && state.waiting_wake_ups.contains(wake_up_id);
+    let cancel = offered.then(|| {
+        card_button(format!("bcp-wakeup-cancel-{id}"), "Cancel", Variant::Transparent, false, &card, "cancel", cb, p, t)
+            .label(format!("Cancel wake-up {when}"))
+    });
+    receipt_row(format!("bcp-wakeup-{id}"), line, cancel, p, t)
 }
 
 fn saved_resume_callout<S: 'static>(state: &BotChatPaneState, cb: &Cb<S>, p: &Pal, t: &Type) -> El {
-    saved_resume_callout_existing(state, cb, p, t)
-}
-
-fn saved_resume_callout_existing<S: 'static>(state: &BotChatPaneState, cb: &Cb<S>, p: &Pal, t: &Type) -> El {
     let mut row_el = row().key("bcp-saved-resume").role("status").gap(8.0).items_center();
     row_el = row_el.child(text(
         "A saved Resume request is awaiting confirmation. Retry keeps its original request and cost acknowledgement."

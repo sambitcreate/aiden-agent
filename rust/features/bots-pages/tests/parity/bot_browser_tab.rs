@@ -20,6 +20,9 @@ fn tab(id: &str, title: &str, agent_controlling: bool, held: bool) -> BotBrowser
         title: title.to_owned(),
         agent_controlling,
         held_for_person: if held { Some(BrowserTabHold { reason: "sign_in".to_owned() }) } else { None },
+        can_go_back: false,
+        can_go_forward: false,
+        loading: false,
     }
 }
 
@@ -184,6 +187,20 @@ fn a_sign_in_opened_from_a_phone_shows_its_held_tab_once_the_chat_opens_and_only
     assert_eq!(s.active_tab, BotPanelTab::Browser);
 }
 
+/// rust-only: a tab held again for another sign-in, after the first one ended, shows again
+#[test]
+fn a_tab_held_again_after_its_first_hold_ended_shows_again() {
+    let mut s = BotBrowserTabState::new("Planner", WORKSPACE, false, BotPanelTab::Activity);
+    let held = |held: bool| vec![tab("tab-1", "Sign in", false, held)];
+    s.on_browser_state(WORKSPACE, held(true), None);
+    s.back_to_activity();
+    s.on_browser_state(WORKSPACE, held(true), None);
+    assert_eq!(s.active_tab, BotPanelTab::Activity, "one hold shows once");
+    s.on_browser_state(WORKSPACE, held(false), None);
+    s.on_browser_state(WORKSPACE, held(true), None);
+    assert_eq!(s.active_tab, BotPanelTab::Browser);
+}
+
 /// ts: Open sign-in on the Mac moves the person into the Bot's Browser tab, where the held sign-in page is
 #[test]
 fn open_sign_in_on_the_mac_moves_the_person_into_the_bots_browser_tab_where_the_held_sign_in_page_is() {
@@ -195,4 +212,87 @@ fn open_sign_in_on_the_mac_moves_the_person_into_the_bots_browser_tab_where_the_
     let h = mount_with(State { browser: s, variant: BrowserPanelVariant::Bot }, view);
     assert!(all_text(&h).contains("This tab is yours: sign in, then choose I’m done on Planner’s card"));
     assert!(has_role_name(&h, "button", "Back to Planner"));
+}
+
+/// rust-only: Bot browser toolbar actions dispatch navigation, menu open and reload, tab switch, and close; taking control stays on the Bot's card
+#[test]
+fn browser_toolbar_actions_dispatch_navigation_menu_and_tab_close() {
+    use aiden_feature_bots_pages::browser_tab::{BotBrowserToolbarAction, bot_browser_panel_with_actions};
+
+    struct ToolbarState {
+        browser: BotBrowserTabState,
+        actions: Vec<BotBrowserToolbarAction>,
+    }
+
+    fn toolbar_view(s: &ToolbarState, _: &mut Cx<ToolbarState>) -> El {
+        let (p, t, _) = kit();
+        bot_browser_panel_with_actions(
+            &s.browser,
+            BrowserPanelVariant::Bot,
+            Rc::new(|st: &mut ToolbarState, action: BotBrowserToolbarAction| {
+                st.browser.apply_toolbar_action(&action);
+                st.actions.push(action);
+            }),
+            &p,
+            &t,
+        )
+    }
+
+    let mut s = BotBrowserTabState::new("Planner", WORKSPACE, true, BotPanelTab::Browser);
+    let first = BotBrowserTabInfo {
+        can_go_back: true,
+        can_go_forward: true,
+        ..tab("tab-1", "Sign in to GitHub", false, false)
+    };
+    let second = BotBrowserTabInfo { loading: true, ..tab("tab-2", "Docs", false, false) };
+    s.on_browser_state(WORKSPACE, vec![first, second], Some("tab-1".to_owned()));
+    let mut h = mount_with(ToolbarState { browser: s, actions: Vec::new() }, toolbar_view);
+
+    assert!(super::click_role(&mut h, "button", "Back"));
+    assert!(super::click_role(&mut h, "button", "Forward"));
+    assert!(super::click_role(&mut h, "button", "Reload"));
+    assert!(!has_role_name(&h, "button", "Take control"), "the hand-off card owns it");
+    assert!(super::click_role(&mut h, "button", "Browser menu"));
+    h.settle();
+    assert!(super::click_role(&mut h, "menuitem", "Open in system browser"));
+    h.settle();
+    assert!(super::click_role(&mut h, "button", "Browser menu"));
+    h.settle();
+    assert!(super::click_role(&mut h, "menuitem", "Hard reload"));
+    h.settle();
+    assert!(!h.state().browser.menu_open);
+
+    assert!(super::click_role(&mut h, "tab", "Docs"));
+    h.settle();
+    assert_eq!(h.state().browser.active_browser_tab_id.as_deref(), Some("tab-2"));
+
+    let disabled = |h: &aiden_rune_test::Harness<ToolbarState>, name: &str| {
+        super::states(h, "button", name).iter().any(|state| state == "disabled")
+    };
+    assert!(disabled(&h, "Back") && disabled(&h, "Forward"), "this tab has nowhere to go");
+    assert!(super::click_role(&mut h, "button", "Stop loading"));
+
+    assert!(super::click_role(&mut h, "button", "Close Docs"));
+    h.settle();
+    assert_eq!(h.state().browser.tabs.len(), 1);
+    assert_eq!(h.state().browser.active_browser_tab_id.as_deref(), Some("tab-1"));
+
+    assert_eq!(
+        h.state().actions,
+        vec![
+            BotBrowserToolbarAction::GoBack { tab_id: "tab-1".to_owned() },
+            BotBrowserToolbarAction::GoForward { tab_id: "tab-1".to_owned() },
+            BotBrowserToolbarAction::Reload { tab_id: "tab-1".to_owned(), ignore_cache: false },
+            BotBrowserToolbarAction::ToggleMenu,
+            BotBrowserToolbarAction::OpenExternal {
+                tab_id: "tab-1".to_owned(),
+                url: "https://github.com/login".to_owned(),
+            },
+            BotBrowserToolbarAction::ToggleMenu,
+            BotBrowserToolbarAction::Reload { tab_id: "tab-1".to_owned(), ignore_cache: true },
+            BotBrowserToolbarAction::SelectTab { tab_id: "tab-2".to_owned() },
+            BotBrowserToolbarAction::Stop { tab_id: "tab-2".to_owned() },
+            BotBrowserToolbarAction::CloseTab { tab_id: "tab-2".to_owned() },
+        ]
+    );
 }

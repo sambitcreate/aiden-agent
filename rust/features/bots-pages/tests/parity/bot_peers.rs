@@ -58,6 +58,7 @@ fn make_exchange(state: &str, last_stop: Option<BotPeerStopReceipt>) -> BotPeerE
         request_text: "Find Q3 numbers".to_owned(),
         can_stop: state == "running",
         last_stop,
+        result: None,
     }
 }
 

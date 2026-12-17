@@ -1228,12 +1228,12 @@ impl LoopbackTestServer {
     }
 }
 
-/// ts: browserDeviceStreamRuntime survives refused WebSocket upgrades and stop() during handshake on Node WebSocket
-#[test]
 #[expect(
     clippy::disallowed_methods,
     reason = "real elapsed time while pumping the loopback runtime against a local server"
 )]
+/// ts: browserDeviceStreamRuntime survives refused WebSocket upgrades and stop() during handshake on Node WebSocket
+#[test]
 fn browser_runtime_survives_refused_upgrades_and_stop_during_handshake() {
     let server = LoopbackTestServer::start();
     let runtime = LoopbackStreamRuntime::new();

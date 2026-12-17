@@ -170,6 +170,13 @@ pub enum ProfileFile {
     RemotePairingRequestSettings,
     /// `subagent-runs-v2/**` (v0.4 subagent V2 run store). Desktop only.
     SubagentRunsV2,
+    /// Bots (v0.5): `bots.json`, `bots/**` (sessions, memory, rules, routines), `bot-service/**`
+    /// (access policy, key, journal, managed folders, pauses; `BOT_SERVICE_DIRECTORY`),
+    /// `bot-avatar-store/**` and the per-feature `bot-*.json` files. Desktop only.
+    BotState,
+    /// Telegram (v0.5): `telegram.json`, `telegram-runtime.json`, `telegram-threads.json`,
+    /// `telegram-bot-bindings.json` and `telegram-bot-outbox/**`. Desktop only.
+    TelegramState,
     /// A workspace file changed by an approved tool call.
     WorkspaceFile,
 }
@@ -310,7 +317,10 @@ impl WriteAllowlist {
             | F::PeerHosts
             | F::PeerIntents
             | F::RemotePairingRequestSettings
-            | F::SubagentRunsV2 => {
+            | F::SubagentRunsV2
+            // v0.5 desktop-only stores: Bots and Telegram.
+            | F::BotState
+            | F::TelegramState => {
                 if desktop {
                     Allowed
                 } else {
@@ -451,6 +461,22 @@ pub fn classify(path: &Path, user_data: &Path, config_dir: &Path) -> Classified 
         ["peer-pending-requests.json" | "peer-intents.json"] => F::PeerIntents,
         ["aiden-remote-pairing-requests-v1.json"] => F::RemotePairingRequestSettings,
         ["subagent-runs-v2", _, ..] => F::SubagentRunsV2,
+        ["bots" | "bot-service" | "bot-avatar-store", _, ..]
+        | [
+            "bots.json"
+            | "bot-bubbles.json"
+            | "bot-chat-places.json"
+            | "bot-connection-dismissals.json"
+            | "bot-creation-keys.json"
+            | "bot-folder-grants.json"
+            | "bot-legacy-transcripts-wiped.json"
+            | "bot-resume-journal.json"
+            | "bot-run-meta.json",
+        ] => F::BotState,
+        ["telegram-bot-outbox", _, ..]
+        | ["telegram.json" | "telegram-runtime.json" | "telegram-threads.json" | "telegram-bot-bindings.json"] => {
+            F::TelegramState
+        }
         [name] if is_prompt_section_key_name(name) => F::PromptSectionKey,
         _ => return Classified::UnknownProfileFile,
     };
@@ -566,6 +592,9 @@ mod tests {
         (F::VoiceModels, Allowed, Denied),
         (F::ManagedWorktrees, Allowed, Denied),
         (F::GenerativeUiArtifacts, Allowed, Denied),
+        // Plan 4.7 v0.5 desktop-only stores.
+        (F::BotState, Allowed, Denied),
+        (F::TelegramState, Allowed, Denied),
         (F::WorkspaceFile, PerApproval, PerApproval),
     ];
 
@@ -601,6 +630,14 @@ mod tests {
             (ud.join("schedule-runs.json"), Classified::Known(F::ScheduledRuns)),
             (ud.join("aiden-mcp-chat-provenance.json"), Classified::Known(F::McpChatProvenance)),
             (ud.join("schedules.json.bak"), Classified::UnknownProfileFile),
+            (ud.join("bots.json"), Classified::Known(F::BotState)),
+            (ud.join("bots/runtime.lock"), Classified::Known(F::BotState)),
+            (ud.join("bot-service/bot-capabilities.json"), Classified::Known(F::BotState)),
+            (ud.join("bot-run-meta.json"), Classified::Known(F::BotState)),
+            (ud.join("bot-unknown.json"), Classified::UnknownProfileFile),
+            (cfg.join("bots.json"), Classified::UnknownProfileFile),
+            (ud.join("telegram.json"), Classified::Known(F::TelegramState)),
+            (ud.join("telegram-bot-outbox/o1.json"), Classified::Known(F::TelegramState)),
             (cfg.join("schedules.json"), Classified::UnknownProfileFile),
             (ud.join("SingletonLock"), Classified::UnknownProfileFile),
             (ud.join("rust-runs/r1/log.jsonl"), Classified::Known(F::RustRuns)),

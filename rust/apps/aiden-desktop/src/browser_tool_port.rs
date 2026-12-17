@@ -24,6 +24,8 @@ pub struct DesktopBrowserToolPort {
     files: Option<Arc<BrowserFileService>>,
     workspace_id: String,
     chat_id: String,
+    credential_boundary: bool,
+    source: BrowserActionSource,
 }
 
 impl DesktopBrowserToolPort {
@@ -34,7 +36,20 @@ impl DesktopBrowserToolPort {
         workspace_id: String,
         chat_id: String,
     ) -> Self {
-        Self { service, files, workspace_id, chat_id }
+        Self { service, files, workspace_id, chat_id, credential_boundary: false, source: BrowserActionSource::Agent }
+    }
+
+    /// `credentialBoundary: true`: the port a Bot's own agent drives its browser through.
+    /// Snapshots are masked, secret fields refuse typing, and boundary-refused actions fail.
+    pub fn with_credential_boundary(mut self) -> Self {
+        self.credential_boundary = true;
+        self
+    }
+
+    /// The person's own commands (`source: "user"`): never refused for a tab they hold.
+    pub fn for_person(mut self) -> Self {
+        self.source = BrowserActionSource::User;
+        self
     }
 
     /// `browserService.getState(workspace.id, params.chatId)`: only this chat's own tabs and the
@@ -130,7 +145,7 @@ impl DesktopBrowserToolPort {
         let queue = self.service.action_queue(tab_id);
         let (service, lease_tab) = (Arc::clone(&self.service), tab_id.to_owned());
         queue
-            .run(BrowserActionSource::Agent, Some(signal.clone()), |check, interrupted| async move {
+            .run(self.source, Some(signal.clone()), |check, interrupted| async move {
                 check()?;
                 // "Playwright actionability waits use animation frames, including user initiated
                 // automation. Acquire only after the action leaves the queue."
@@ -239,11 +254,16 @@ impl DesktopBrowserToolPort {
     ) -> Result<BrowserToolCommandResult, String> {
         browser_abort(Some(signal))?;
         let action = str_of(&command, "action").ok_or("Invalid browser command.")?.to_owned();
-        if !self.state().agent_access_allowed {
+        if self.source == BrowserActionSource::Agent && !self.state().agent_access_allowed {
             return Err("Agent browser access is disabled in Browser settings.".to_owned());
         }
-        if !ACTIONS_AGENT.contains(&action.as_str()) {
+        if self.source == BrowserActionSource::Agent && !ACTIONS_AGENT.contains(&action.as_str()) {
             return Err("This browser command is available only to the user.".to_owned());
+        }
+        if self.credential_boundary
+            || aiden_browser::bot_workspaces::bot_id_for_browser_workspace(&self.workspace_id).is_some()
+        {
+            self.service.check_bot_command(&self.workspace_id, &command, self.source, self.credential_boundary)?;
         }
         // `beforeEffect`: an approved page action runs only on the page the person approved.
         check_browser_action_approval(&self.service, &self.chat_id, call_id, str_of(&command, "tabId"))?;
@@ -255,7 +275,7 @@ impl DesktopBrowserToolPort {
         let timeout_ms = command.get("timeoutMs").and_then(Value::as_u64);
         let readiness_none = str_of(&command, "readiness") == Some("none");
         match action.as_str() {
-            "create" => {
+            "create" | "open_link" => {
                 let show = command.get("show").and_then(Value::as_bool).unwrap_or(true);
                 let res = self
                     .service
@@ -290,7 +310,7 @@ impl DesktopBrowserToolPort {
                         &id,
                         &url,
                         aiden_browser::engine::NavigateOptions {
-                            source: BrowserActionSource::Agent,
+                            source: self.source,
                             readiness,
                             timeout_ms: Some(timeout_ms.unwrap_or(BROWSER_LOAD_TIMEOUT_MS)),
                             signal: Some(signal.clone()),
@@ -363,8 +383,15 @@ impl DesktopBrowserToolPort {
                 let include_image = command.get("includeImage").and_then(Value::as_bool).unwrap_or(false);
                 let service = Arc::clone(&self.service);
                 let (ws2, id2) = (ws.clone(), id.clone());
+                let boundary = self.credential_boundary;
                 let snapshot = self
-                    .queued(&id, signal, None, move |_| service.snapshot_tab(&ws2, &id2, include_image).map_err(err))
+                    .queued(&id, signal, None, move |_| {
+                        if boundary {
+                            service.snapshot_bot_tab(&ws2, &id2, include_image).map_err(err)
+                        } else {
+                            service.snapshot_tab(&ws2, &id2, include_image).map_err(err)
+                        }
+                    })
                     .await?;
                 // `browserRedactPreviewUrls(snapshot)`: nested accessibility and diagnostic URLs
                 // never carry a preview capability.
@@ -381,13 +408,18 @@ impl DesktopBrowserToolPort {
                     obj.remove("action");
                     obj.remove("tabId");
                 }
-                let engine = self.service.engine();
-                let (id2, action2) = (id.clone(), action.clone());
+                let service = Arc::clone(&self.service);
+                let boundary = self.credential_boundary;
+                let agent = self.source == BrowserActionSource::Agent;
+                let (ws2, id2, action2) = (ws.clone(), id.clone(), action.clone());
                 // NOTE O-browser12: `press` is a trusted keyDown/keyUp pair like TS `press`, and an
                 // agent action shows (and always removes) the agent cursor.
                 let value = self
                     .queued(&id, signal, None, move |check| {
-                        page_actions::run_page_action(&engine, &id2, &action2, params, &check, true)
+                        if boundary {
+                            return service.run_bot_page_action(&ws2, &id2, &action2, params, &check, agent);
+                        }
+                        page_actions::run_page_action(&service.engine(), &id2, &action2, params, &check, agent)
                     })
                     .await?;
                 // `result.value = browserResult(...)`: an evaluate result over 256 KB fails the call.

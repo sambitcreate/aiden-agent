@@ -985,9 +985,7 @@ pub fn attachment_image(app: &App, attachment: &aiden_protocol::Attachment) -> O
         .clone();
     Some(match image {
         None => AttachmentImage::Failed,
-        Some(image) if !image.is_ready() => AttachmentImage::Pending,
-        Some(image) if image.error().is_some() => AttachmentImage::Failed,
-        Some(image) => AttachmentImage::Ready(image),
+        Some(image) => app.shell_cores.picture(image),
     })
 }
 
