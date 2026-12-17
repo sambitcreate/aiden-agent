@@ -285,14 +285,54 @@ function terminalId(): string {
   return `term-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
-function daemonSessionId(daemonPtyId: number): string {
-  return `pty-${daemonPtyId}`;
+function daemonSessionId(instanceId: string, daemonPtyId: number): string {
+  return `pty-${instanceId}:${daemonPtyId}`;
 }
 
-function parseDaemonSessionId(id: string): number | undefined {
+export function parseDaemonSessionId(
+  id: string,
+): { readonly instanceId: string; readonly daemonPtyId: number } | undefined {
   if (!id.startsWith("pty-")) return undefined;
-  const parsed = Number(id.slice("pty-".length));
-  return Number.isSafeInteger(parsed) && parsed >= 1 ? parsed : undefined;
+  const body = id.slice("pty-".length);
+  const sep = body.lastIndexOf(":");
+  if (sep <= 0) return undefined;
+  const instanceId = body.slice(0, sep);
+  const ptyPart = body.slice(sep + 1);
+  if (!/^[1-9]\d*$/u.test(ptyPart)) return undefined;
+  const daemonPtyId = Number(ptyPart);
+  return Number.isSafeInteger(daemonPtyId) && daemonPtyId >= 1
+    ? { instanceId, daemonPtyId }
+    : undefined;
+}
+
+const MAX_SCROLLBACK_OVERLAP_CHARS = 4_096;
+
+/**
+ * Merge persisted workspace scrollback ahead of a daemon VT checkpoint without
+ * erasing scrollback (`CSI 3 J`) or duplicating overlapping boundary text.
+ */
+export function mergeRestoredScrollback(restoredHistory: string, checkpointText: string): string {
+  if (!restoredHistory) return checkpointText;
+  if (!checkpointText) return restoredHistory;
+  const sanitizedCheckpoint = checkpointText.split("\x1b[3J").join("");
+  if (!sanitizedCheckpoint) return restoredHistory;
+  if (sanitizedCheckpoint.includes(restoredHistory)) return sanitizedCheckpoint;
+  if (restoredHistory.endsWith(sanitizedCheckpoint)) return restoredHistory;
+
+  const maxOverlap = Math.min(
+    restoredHistory.length,
+    sanitizedCheckpoint.length,
+    MAX_SCROLLBACK_OVERLAP_CHARS,
+  );
+  let overlap = 0;
+  for (let len = maxOverlap; len > 0; len -= 1) {
+    if (restoredHistory.endsWith(sanitizedCheckpoint.slice(0, len))) {
+      overlap = len;
+      break;
+    }
+  }
+  const merged = `${restoredHistory.slice(0, restoredHistory.length - overlap)}${sanitizedCheckpoint}`;
+  return merged.length > MAX_BUFFER_CHARS ? merged.slice(-MAX_BUFFER_CHARS) : merged;
 }
 
 function isDaemonFallbackError(error: unknown): boolean {
@@ -490,6 +530,7 @@ export class TerminalService {
   private historyStore: TerminalHistoryStoreLike | undefined;
   private daemon: OpencodePtyDaemonClient | undefined;
   private onDaemonFallback: ((error: unknown) => void) | undefined;
+  private readonly fallbackDaemonInstanceId = randomUUID();
   private foregroundTimer: ReturnType<typeof setInterval> | undefined;
 
   constructor(private readonly options: TerminalServiceOptions = {}) {
@@ -847,7 +888,7 @@ export class TerminalService {
       throw new Error("The workspace changed before the terminal could start.");
     }
 
-    const id = daemonSessionId(created.id);
+    const id = daemonSessionId(this.resolveDaemonInstanceId(daemon), created.id);
     const attachmentId = randomUUID();
     let settleExit!: () => void;
     const exited = new Promise<void>((resolve) => {
@@ -883,6 +924,10 @@ export class TerminalService {
     await this.bindDaemonSubscription(daemon, id, session, 0, owner);
     reportAnalyticsEvent("terminal_opened", {});
     return { id, workspaceId, cwd, resolvedShell, preferredShellSkipped };
+  }
+
+  private resolveDaemonInstanceId(daemon: OpencodePtyDaemonClient): string {
+    return daemon.getInstanceId() || this.fallbackDaemonInstanceId;
   }
 
   private async bindDaemonSubscription(
@@ -929,6 +974,14 @@ export class TerminalService {
       },
     });
 
+    if (owner.isDestroyed()) {
+      attachment.detach();
+      if (this.sessions.get(id) === session) {
+        this.detachSession(id, session);
+      }
+      throw new Error("The renderer document is no longer active.");
+    }
+
     session.daemonAttachment = attachment;
     session.owner = owner;
     session.ownerWebContentsId = owner.id;
@@ -944,6 +997,13 @@ export class TerminalService {
         this.detachSession(id, session);
       }
     });
+
+    // Forward any bytes emitted between createPty/snapshot and subscribe
+    // strictly before activating live output streaming so ordering is exact.
+    const replayText = attachment.replay.data.toString("utf8");
+    if (replayText) {
+      this.handleSessionOutput(id, session, replayText);
+    }
     attachment.activate();
     return attachment;
   }
@@ -952,6 +1012,7 @@ export class TerminalService {
   async listForWorkspace(workspaceId: string): Promise<TerminalSessionInfo[]> {
     if (!this.daemon) return [];
     const processes = await this.daemon.listPtys(workspaceId);
+    const instanceId = this.resolveDaemonInstanceId(this.daemon);
     const result: TerminalSessionInfo[] = [];
     for (const proc of processes) {
       if (proc.lifecycle.status !== "running") continue;
@@ -959,7 +1020,7 @@ export class TerminalService {
         this.recordWorkspaceSessionPid(workspaceId, proc.pid);
       }
       result.push({
-        id: daemonSessionId(proc.id),
+        id: daemonSessionId(instanceId, proc.id),
         workspaceId: proc.group_id,
         cwd: proc.cwd,
         resolvedShell: proc.command[0] ?? "",
@@ -970,8 +1031,9 @@ export class TerminalService {
   }
 
   /**
-   * Reattach a renderer owner to a surviving daemon PTY using its authoritative
-   * `libghostty-vt` checkpoint and a replay-to-live `subscribe` stream.
+   * Reattach a renderer owner to a surviving daemon PTY using persisted
+   * workspace scrollback merged ahead of its authoritative `libghostty-vt`
+   * checkpoint and a replay-to-live `subscribe` stream.
    */
   async attach(
     id: string,
@@ -981,12 +1043,17 @@ export class TerminalService {
     if (!this.daemon) {
       throw new Error("Persistent terminal daemon is unavailable.");
     }
-    const daemonPtyId = parseDaemonSessionId(id);
-    if (daemonPtyId === undefined) {
+    const parsed = parseDaemonSessionId(id);
+    if (!parsed) {
       throw new Error("Terminal session is unavailable.");
     }
-    const proc = await this.daemon.getPty(daemonPtyId);
-    if (!proc || proc.group_id !== workspaceId || proc.lifecycle.status !== "running") {
+    const proc = await this.daemon.getPty(parsed.daemonPtyId);
+    if (
+      !proc ||
+      proc.group_id !== workspaceId ||
+      proc.lifecycle.status !== "running" ||
+      this.resolveDaemonInstanceId(this.daemon) !== parsed.instanceId
+    ) {
       throw new Error("Terminal session is unavailable.");
     }
     if (owner.isDestroyed()) {
@@ -1007,7 +1074,10 @@ export class TerminalService {
       this.detachSession(id, existing);
     }
 
-    const snap = await this.daemon.snapshot(daemonPtyId);
+    const [snap, restoredHistory] = await Promise.all([
+      this.daemon.snapshot(parsed.daemonPtyId),
+      this.historyStore?.read(workspaceId) ?? Promise.resolve(""),
+    ]);
     if (owner.isDestroyed()) {
       throw new Error("The renderer document is no longer active.");
     }
@@ -1021,7 +1091,10 @@ export class TerminalService {
     const exited = new Promise<void>((resolve) => {
       settleExit = resolve;
     });
-    const checkpointText = snap.checkpoint.toString("utf8");
+    const initialBuffer = mergeRestoredScrollback(
+      restoredHistory ?? "",
+      snap.checkpoint.toString("utf8"),
+    );
     const session: TerminalSession = existing ?? {
       id,
       workspaceId,
@@ -1029,7 +1102,7 @@ export class TerminalService {
       resolvedShell,
       preferredShellSkipped: false,
       pid,
-      daemonPtyId,
+      daemonPtyId: parsed.daemonPtyId,
       cols: snap.process.pty?.cols ?? 120,
       rows: snap.process.pty?.rows ?? 30,
       exited,
@@ -1038,8 +1111,8 @@ export class TerminalService {
       ownerDocumentId: owner.documentId,
       owner,
       removeOwnerInvalidation: noop,
-      buffer: checkpointText,
-      sequence: checkpointText ? 1 : 0,
+      buffer: initialBuffer,
+      sequence: initialBuffer ? 1 : 0,
       historyWorkspaceId: workspaceId,
       pendingOutput: "",
       foregroundCommand: foregroundCommandName(snap.process.pty?.foreground_process, resolvedShell),
@@ -1050,8 +1123,8 @@ export class TerminalService {
     session.cwd = snap.process.cwd;
     session.cols = snap.process.pty?.cols ?? session.cols;
     session.rows = snap.process.pty?.rows ?? session.rows;
-    session.buffer = checkpointText;
-    session.sequence = checkpointText ? 1 : 0;
+    session.buffer = initialBuffer;
+    session.sequence = initialBuffer ? 1 : 0;
     session.pendingOutput = "";
     session.foregroundCommand = foregroundCommandName(
       snap.process.pty?.foreground_process,
@@ -1059,18 +1132,9 @@ export class TerminalService {
     );
     this.sessions.set(id, session);
 
-    const attachment = await this.bindDaemonSubscription(
-      this.daemon,
-      id,
-      session,
-      snap.process.output_tail,
-      owner,
-    );
-    const replayDelta = attachment.replay.data.toString("utf8");
-    if (replayDelta) {
-      session.buffer += replayDelta;
-      session.sequence = Math.max(1, session.sequence);
-    }
+    await this.bindDaemonSubscription(this.daemon, id, session, snap.process.output_tail, owner);
+    // Flush any replay delta so the returned snapshot sequence covers it.
+    this.flushOutput(id, session);
 
     const info: TerminalSessionInfo = {
       id: session.id,
@@ -1089,6 +1153,29 @@ export class TerminalService {
         sequence: session.sequence,
       },
     };
+  }
+
+  /**
+   * Detach a renderer from one session (for example on workspace switch):
+   * daemon PTYs stay alive in the background and free their session-cap slot,
+   * while in-process node-pty fallback sessions are terminated because they
+   * cannot be re-listed or re-attached.
+   */
+  detach(id: string, owner: RendererDocumentOwner): void {
+    const session = this.sessions.get(id);
+    if (
+      !session ||
+      session.ownerWebContentsId !== owner.id ||
+      session.ownerDocumentId !== owner.documentId ||
+      owner.isDestroyed()
+    ) {
+      return;
+    }
+    if (session.daemonPtyId !== undefined) {
+      this.detachSession(id, session);
+    } else {
+      this.terminate(id, session);
+    }
   }
 
   private detachSession(id: string, session: TerminalSession): void {

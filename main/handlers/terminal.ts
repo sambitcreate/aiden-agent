@@ -216,6 +216,9 @@ export function registerTerminalHandlers(): void {
       return withSessionAccess(owner, id, () => terminalService.resize(id, cols, rows, owner));
     },
   );
+  ipcMain.handle("terminal:detach", (event, sessionId: unknown) =>
+    terminalService.detach(asSessionId(sessionId), terminalOwner(event)),
+  );
   ipcMain.handle("terminal:close", (event, sessionId: unknown) =>
     terminalService.close(asSessionId(sessionId), terminalOwner(event)),
   );

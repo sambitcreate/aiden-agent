@@ -528,6 +528,7 @@ export const terminalApi = {
       workspaceId,
       sessionId,
     ),
+  detach: (sessionId: string) => invoke<void>("terminal:detach", sessionId),
   snapshot: (sessionId: string) => invoke<TerminalSnapshot>("terminal:snapshot", sessionId),
   write: (sessionId: string, data: string) => invoke<void>("terminal:write", sessionId, data),
   resize: (sessionId: string, cols: number, rows: number) =>

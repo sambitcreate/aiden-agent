@@ -27,6 +27,7 @@ import {
   validateRegistry,
 } from "./ci-test-registry.mjs";
 import { REQUIRED_HELPERS } from "./verify-linux-package.mjs";
+import { assertOpencodePtyArtifactManifest } from "./opencode-pty-pins.mjs";
 
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
 const packageJsonUrl = new URL("../package.json", import.meta.url);
@@ -4652,4 +4653,32 @@ test("workflow failure receipts require explicit details argument and gate relea
       name,
     );
   }
+});
+
+test("opencode-pty manifest matches build script pins and every CI/release packaging path runs terminal:vendor", async () => {
+  const [manifestRaw, ciWorkflow, releaseWorkflow, pkg] = await Promise.all([
+    readFile(new URL("../resources/terminal/opencode-pty-artifact.json", import.meta.url), "utf8"),
+    readFile(workflowUrl, "utf8"),
+    readFile(releaseWorkflowUrl, "utf8"),
+    readPackageManifest(),
+  ]);
+
+  // 1. Artifact manifest matches scripts/opencode-pty-pins.mjs.
+  const manifest = JSON.parse(manifestRaw);
+  assertOpencodePtyArtifactManifest(manifest);
+
+  // 2. Every packaging path vendors opencode-pty before electron-builder.
+  const ciLinuxStep = workflowStep(ciWorkflow, "Build, install, and verify Linux distributions");
+  const vendorIndex = ciLinuxStep.indexOf("npm run terminal:vendor");
+  const builderIndex = ciLinuxStep.indexOf("electron-builder --linux");
+  assert.ok(
+    vendorIndex !== -1 && builderIndex !== -1 && vendorIndex < builderIndex,
+    "CI Linux x64 packaging must run npm run terminal:vendor before electron-builder",
+  );
+  assert.match(ciLinuxStep, /npm run dist:linux/u);
+  assert.match(releaseWorkflow, /npm run dist:linux/u);
+  assert.match(releaseWorkflow, /npm run dist\b/u);
+  assert.match(pkg.scripts["dist:linux"], /npm run terminal:vendor/u);
+  assert.match(pkg.scripts["package:linux"], /npm run terminal:vendor/u);
+  assert.match(pkg.scripts.package, /npm run terminal:vendor/u);
 });

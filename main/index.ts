@@ -15,7 +15,7 @@ import {
 import { Menu, Tray, nativeImage, nativeTheme, session, type IpcMainInvokeEvent } from "electron";
 import { claimDefaultSessionWebRequest } from "./services/default-session-web-request.js";
 import { claimDefaultSessionPermissions } from "./services/default-session-permissions.js";
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import path from "node:path";
 
 import {
@@ -3082,11 +3082,19 @@ if (!ownsSingleInstanceLock) {
       if (runtimeProfile.id === "development" && process.platform === "darwin") {
         app.dock?.setBadge("DEV");
       }
-      // Claim any pending restart-handoff PTY daemon ticket immediately so
-      // surviving shells are adopted well inside the 120 s handoff window.
-      if (existsSync(path.join(app.getPath("userData"), "pty", "handoff.json"))) {
+      // Claim any pending restart-handoff PTY daemon ticket immediately (well
+      // inside the 120 s handoff window) or reap leftover daemon state from a
+      // prior crash, SIGKILL, or expired handoff.
+      const ptyRuntimeRoot = path.join(app.getPath("userData"), "pty");
+      let hasPendingPtyState = false;
+      try {
+        hasPendingPtyState = existsSync(ptyRuntimeRoot) && readdirSync(ptyRuntimeRoot).length > 0;
+      } catch {
+        hasPendingPtyState = false;
+      }
+      if (hasPendingPtyState) {
         void terminalModule.load().catch((error: unknown) => {
-          logger.warn("terminal", "Could not adopt pending terminal restart handoff.", error);
+          logger.warn("terminal", "Could not adopt or reap terminal daemon state.", error);
         });
       }
       // Inbox snoozes: one timer for the next wake, plus the early wake when

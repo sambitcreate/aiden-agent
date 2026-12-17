@@ -16,10 +16,16 @@ const executeFile = promisify(execFile);
 export const OPENCODE_PTY_PROTOCOL_VERSION = 9;
 export const OPENCODE_PTY_EXECUTABLE = "opencode-pty";
 export const OPENCODE_PTY_HANDOFF_TTL_MS = 120_000;
+export const OPENCODE_PTY_MACOS_SIGNING_TEAM_ID = "5WP229CBB8";
+export const OPENCODE_PTY_MACOS_SIGNING_REQUIREMENT = `anchor apple generic and identifier "${OPENCODE_PTY_EXECUTABLE}" and certificate leaf[subject.OU] = "${OPENCODE_PTY_MACOS_SIGNING_TEAM_ID}"`;
 const MAX_FRAME_BYTES = 8 * 1024 * 1024;
 const REQUEST_TIMEOUT_MS = 5_000;
 const STARTUP_TIMEOUT_MS = 5_000;
 const SHUTDOWN_TIMEOUT_MS = 5_000;
+const REAP_PING_TIMEOUT_MS = 500;
+const REAP_SHUTDOWN_TIMEOUT_MS = 1_500;
+const REAP_KILL_GRACE_MS = 500;
+const ADOPTION_RETRY_DELAYS_MS = [100, 250] as const;
 const HANDOFF_FILENAME = "handoff.json";
 
 const ELF_MACHINE: Readonly<Record<string, number>> = {
@@ -193,6 +199,7 @@ export interface CreateDaemonPtyInput {
 }
 
 export interface OpencodePtyDaemonClient {
+  getInstanceId(): string | null;
   adoptHandoffIfPresent(): Promise<boolean>;
   createPty(input: CreateDaemonPtyInput): Promise<DaemonProcessInfo>;
   listPtys(groupId?: string): Promise<DaemonProcessInfo[]>;
@@ -240,6 +247,24 @@ export interface OpencodePtyDaemonOptions {
   readonly isPackaged?: boolean;
   /** Optional diagnostic logger. */
   readonly log?: OpencodePtyDaemonLogger;
+  /** Test seam for spawning a fake protocol-faithful daemon process. */
+  readonly spawnDaemonProcess?: (
+    executable: string,
+    args: readonly string[],
+    options: { detached: boolean; windowsHide: boolean; stdio: "ignore" },
+  ) => ReturnType<typeof spawn>;
+  /** Test seam for process liveness probes during shutdown/reaping. */
+  readonly isProcessAlive?: (pid: number) => boolean;
+  /** Test seam for process termination signals during shutdown/reaping. */
+  readonly signalProcess?: (pid: number, signal: NodeJS.Signals) => void;
+  /** Test seam for verifying a PID belongs to this daemon's runtime directory. */
+  readonly verifyDaemonProcess?: (pid: number, runtimeDir: string) => Promise<boolean>;
+  /** Override shutdown exit-wait timeout (ms) for tests. */
+  readonly shutdownTimeoutMs?: number;
+  /** Override SIGTERM -> SIGKILL escalation grace (ms) for tests. */
+  readonly reapKillGraceMs?: number;
+  /** Override transient handoff adoption retry delays (ms) for tests. */
+  readonly adoptionRetryDelaysMs?: readonly number[];
 }
 
 function readHeaderBytes(file: string, length: number): Buffer {
@@ -329,6 +354,11 @@ export async function verifyOpencodePtyBinary(
     readonly arch?: string;
     readonly skipChecksum?: boolean;
     readonly isPackaged?: boolean;
+    readonly executeCodesign?: (
+      file: string,
+      args: readonly string[],
+      execOptions: { encoding: "utf8"; timeout: number },
+    ) => Promise<unknown>;
   } = {},
 ): Promise<string> {
   const platform = options.platform ?? process.platform;
@@ -377,12 +407,24 @@ export async function verifyOpencodePtyBinary(
 
   // Packaged macOS builds sign Contents/Helpers/opencode-pty with Aiden's
   // Developer ID and hardened runtime, which modifies Mach-O LC_CODE_SIGNATURE.
+  // Require both Aiden's Team ID and the exact `opencode-pty` identifier.
   if (packaged && platform === "darwin") {
     try {
-      await executeFile("/usr/bin/codesign", ["--verify", "--strict", binaryPath], {
-        encoding: "utf8",
-        timeout: 5_000,
-      });
+      const runCodesign = options.executeCodesign ?? executeFile;
+      await runCodesign(
+        "/usr/bin/codesign",
+        [
+          "--verify",
+          "--strict",
+          "--verbose=2",
+          `-R=${OPENCODE_PTY_MACOS_SIGNING_REQUIREMENT}`,
+          binaryPath,
+        ],
+        {
+          encoding: "utf8",
+          timeout: 5_000,
+        },
+      );
       return binaryPath;
     } catch (error) {
       throw new OpencodePtyDaemonError(
@@ -539,6 +581,106 @@ async function ensurePrivateDir(dir: string): Promise<void> {
   await fs.mkdir(dir, { recursive: true, mode: 0o700 });
   if (process.platform !== "win32") {
     await fs.chmod(dir, 0o700);
+  }
+}
+
+async function assertPrivatePath(
+  targetPath: string,
+  expectedKind: "dir" | "file" | "socket",
+  label: string,
+): Promise<void> {
+  let stat;
+  try {
+    stat = await fs.lstat(targetPath);
+  } catch (error) {
+    throw asDaemonError("connect", error);
+  }
+  if (stat.isSymbolicLink()) {
+    throw new OpencodePtyDaemonError(
+      "registration",
+      `${label} must not be a symlink: ${targetPath}`,
+    );
+  }
+  const kindMatches =
+    expectedKind === "dir"
+      ? stat.isDirectory()
+      : expectedKind === "file"
+        ? stat.isFile()
+        : stat.isSocket();
+  if (!kindMatches) {
+    throw new OpencodePtyDaemonError(
+      "registration",
+      `${label} is not a ${expectedKind}: ${targetPath}`,
+    );
+  }
+  if (process.platform !== "win32") {
+    if (typeof process.getuid === "function" && stat.uid !== process.getuid()) {
+      throw new OpencodePtyDaemonError(
+        "registration",
+        `${label} is not owned by the current user: ${targetPath}`,
+      );
+    }
+    if ((stat.mode & 0o077) !== 0) {
+      throw new OpencodePtyDaemonError(
+        "registration",
+        `${label} has insecure permissions (${(stat.mode & 0o777).toString(8)}): ${targetPath}`,
+      );
+    }
+  }
+}
+
+async function isContainedPrivateDir(rootDir: string, candidateDir: string): Promise<boolean> {
+  const resolvedRoot = path.resolve(rootDir);
+  const resolvedCandidate = path.resolve(candidateDir);
+  if (!resolvedCandidate.startsWith(`${resolvedRoot}${path.sep}`)) return false;
+  try {
+    const stat = await fs.lstat(resolvedCandidate);
+    if (!stat.isDirectory() || stat.isSymbolicLink()) return false;
+    const [realRoot, realCandidate] = await Promise.all([
+      fs.realpath(resolvedRoot),
+      fs.realpath(resolvedCandidate),
+    ]);
+    return realCandidate.startsWith(`${realRoot}${path.sep}`);
+  } catch {
+    return false;
+  }
+}
+
+function defaultIsProcessAlive(pid: number): boolean {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+function defaultSignalProcess(pid: number, signal: NodeJS.Signals): void {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return;
+  try {
+    process.kill(pid, signal);
+  } catch {
+    // Process already exited.
+  }
+}
+
+async function defaultVerifyDaemonProcess(pid: number, runtimeDir: string): Promise<boolean> {
+  if (!Number.isSafeInteger(pid) || pid <= 0 || process.platform === "win32") return false;
+  try {
+    const { stdout } = await executeFile("ps", ["-p", String(pid), "-o", "command="], {
+      encoding: "utf8",
+      timeout: 1_000,
+    });
+    const command = stdout.trim();
+    if (!command) return false;
+    const runtimeName = path.basename(runtimeDir);
+    return (
+      command.includes(runtimeName) &&
+      (command.includes(OPENCODE_PTY_EXECUTABLE) || command.includes("--runtime-dir"))
+    );
+  } catch {
+    return false;
   }
 }
 
@@ -827,13 +969,22 @@ async function subscribeOnSocket(
   }
 }
 
+interface KnownDaemonRecord {
+  readonly directory: string;
+  readonly registration?: DaemonRegistration;
+  readonly pid?: number;
+  readonly pidTrusted: boolean;
+}
+
 export class OpencodePtyDaemon implements OpencodePtyDaemonClient {
   private readonly runtimeRoot: string;
   private runtimeId: string = randomUUID();
   private registration: DaemonRegistration | undefined;
+  private lastKnownDaemon: KnownDaemonRecord | undefined;
   private owner: OwnerConnection | undefined;
   private startupPromise: Promise<DaemonRegistration> | undefined;
   private adoptionPromise: Promise<boolean> | undefined;
+  private adopted = false;
   private incompatibleError: OpencodePtyDaemonError | undefined;
   private verifiedBinaryPromise: Promise<string> | undefined;
   private closed = false;
@@ -850,72 +1001,167 @@ export class OpencodePtyDaemon implements OpencodePtyDaemonClient {
     return defaultOpencodePtyHandoffPath(this.runtimeRoot);
   }
 
+  getInstanceId(): string | null {
+    return this.registration?.instance_id ?? null;
+  }
+
   /**
    * If a private handoff descriptor exists under `<userData>/pty/handoff.json`,
-   * delete it immediately and attempt to claim the handed-off daemon before its
-   * 120-second ticket expires. Never throws on expired or stale handoffs.
+   * attempt to claim the handed-off daemon before its 120-second ticket expires.
+   * Terminal failures (expired, malformed, unsafe permissions, rejected ticket)
+   * delete the descriptor and reap the stale daemon; transient failures leave
+   * an unexpired descriptor intact so a retry can still adopt it.
    */
   adoptHandoffIfPresent(): Promise<boolean> {
-    this.adoptionPromise ??= this.performAdoptHandoff();
-    return this.adoptionPromise;
+    if (this.closed) return Promise.resolve(false);
+    if (this.owner && this.registration) return Promise.resolve(this.adopted);
+    if (this.adoptionPromise) return this.adoptionPromise;
+    const pending = this.performAdoptHandoff().finally(() => {
+      if (this.adoptionPromise === pending) this.adoptionPromise = undefined;
+    });
+    this.adoptionPromise = pending;
+    return pending;
   }
 
   private async performAdoptHandoff(): Promise<boolean> {
     const handoffPath = this.getHandoffPath();
+    try {
+      await assertPrivatePath(this.runtimeRoot, "dir", "opencode-pty runtime root");
+      await assertPrivatePath(handoffPath, "file", "opencode-pty handoff descriptor");
+    } catch (error) {
+      const daemonErr = asDaemonError("connect", error);
+      if (daemonErr.kind === "connect") {
+        await this.reapStaleRuntimeDirs();
+        return false;
+      }
+      this.options.log?.warn("Refusing unsafe opencode-pty handoff descriptor.", daemonErr);
+      await fs.unlink(handoffPath).catch(() => undefined);
+      return false;
+    }
+
     let raw: string;
     try {
       raw = await fs.readFile(handoffPath, "utf8");
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+        await this.reapStaleRuntimeDirs();
+        return false;
+      }
       this.options.log?.warn("Could not read opencode-pty handoff descriptor.", error);
       return false;
     }
-    // Always delete the descriptor immediately after reading (adoption or expiry).
-    await fs.unlink(handoffPath).catch(() => undefined);
 
     const descriptor = parseHandoffDescriptor(raw);
     if (!descriptor) {
       this.options.log?.warn("Discarding malformed opencode-pty handoff descriptor.");
+      await fs.unlink(handoffPath).catch(() => undefined);
+      await this.reapStaleRuntimeDirs();
       return false;
     }
-    if (descriptor.expiresAt <= Date.now()) {
-      this.options.log?.info("Discarding expired opencode-pty restart handoff.");
-      return false;
-    }
+
     const resolvedRoot = path.resolve(this.runtimeRoot);
     const resolvedDir = path.resolve(descriptor.directory);
     if (!resolvedDir.startsWith(`${resolvedRoot}${path.sep}`)) {
       this.options.log?.warn("Refusing opencode-pty handoff outside runtime directory.");
+      await fs.unlink(handoffPath).catch(() => undefined);
+      await this.reapStaleRuntimeDirs();
       return false;
     }
 
-    let found: DaemonRegistration | undefined;
-    try {
-      this.runtimeId = path.basename(resolvedDir);
-      found = await this.discover(resolvedDir);
-      if (found.instance_id !== descriptor.instanceId) {
-        throw new OpencodePtyDaemonError(
-          "registration",
-          "opencode-pty restart daemon instance changed",
-        );
-      }
-      await this.claim(found, descriptor.ticket);
-      this.options.log?.info("Adopted opencode-pty daemon from restart handoff.", {
-        pid: found.pid,
-        instanceId: found.instance_id,
-      });
-      return true;
-    } catch (error) {
-      this.options.log?.warn(
-        "Discarding opencode-pty restart handoff; terminals will start fresh.",
-        error,
-      );
-      if (found) {
-        await oneShotRequest(found, { op: "shutdown" }).catch(() => undefined);
-      }
-      this.abandon();
+    if (descriptor.expiresAt <= Date.now()) {
+      this.options.log?.info("Discarding expired opencode-pty restart handoff.");
+      await fs.unlink(handoffPath).catch(() => undefined);
+      await this.reapRuntimeDirectory(resolvedDir);
+      await this.reapStaleRuntimeDirs();
       return false;
     }
+
+    if (!(await isContainedPrivateDir(this.runtimeRoot, resolvedDir))) {
+      this.options.log?.warn("Discarding opencode-pty handoff with missing or invalid directory.");
+      await fs.unlink(handoffPath).catch(() => undefined);
+      await this.reapStaleRuntimeDirs();
+      return false;
+    }
+
+    const retryDelays = [0, ...(this.options.adoptionRetryDelaysMs ?? ADOPTION_RETRY_DELAYS_MS)];
+    let found: DaemonRegistration | undefined;
+    let lastError: OpencodePtyDaemonError | undefined;
+
+    for (let attempt = 0; attempt < retryDelays.length; attempt += 1) {
+      const delayMs = retryDelays[attempt] ?? 0;
+      if (delayMs > 0) await sleep(delayMs);
+      if (this.closed) return false;
+      if (descriptor.expiresAt <= Date.now()) {
+        this.options.log?.info("opencode-pty restart handoff expired during adoption.");
+        await fs.unlink(handoffPath).catch(() => undefined);
+        await this.reapRuntimeDirectory(resolvedDir);
+        await this.reapStaleRuntimeDirs();
+        return false;
+      }
+
+      try {
+        found = await this.discover(resolvedDir);
+        if (found.instance_id !== descriptor.instanceId) {
+          throw new OpencodePtyDaemonError(
+            "registration",
+            "opencode-pty restart daemon instance changed",
+            found.pid,
+          );
+        }
+        await this.claim(found, descriptor.ticket, resolvedDir);
+        this.runtimeId = path.basename(resolvedDir);
+        this.adopted = true;
+        await fs.unlink(handoffPath).catch(() => undefined);
+        await this.reapStaleRuntimeDirs(new Set([this.runtimeId]));
+        this.options.log?.info("Adopted opencode-pty daemon from restart handoff.", {
+          pid: found.pid,
+          instanceId: found.instance_id,
+        });
+        return true;
+      } catch (error) {
+        const daemonErr = asDaemonError("connect", error);
+        lastError = daemonErr;
+        const isTerminal =
+          daemonErr.kind === "protocol" ||
+          daemonErr.kind === "registration" ||
+          daemonErr.kind === "request";
+        if (isTerminal) {
+          this.options.log?.warn(
+            "Discarding rejected opencode-pty restart handoff; terminals will start fresh.",
+            daemonErr,
+          );
+          await fs.unlink(handoffPath).catch(() => undefined);
+          if (found) {
+            await this.stopDaemonProcess({
+              directory: resolvedDir,
+              registration: found,
+              pid: found.pid,
+              pidTrusted: true,
+              timeoutMs: REAP_SHUTDOWN_TIMEOUT_MS,
+            });
+          } else {
+            await this.reapRuntimeDirectory(resolvedDir);
+          }
+          await this.reapStaleRuntimeDirs();
+          return false;
+        }
+      }
+    }
+
+    if (descriptor.expiresAt <= Date.now()) {
+      await fs.unlink(handoffPath).catch(() => undefined);
+      await this.reapRuntimeDirectory(resolvedDir);
+      await this.reapStaleRuntimeDirs();
+      return false;
+    }
+
+    // Transient connect/response failure before expiry: preserve handoff.json
+    // and keep the handed-off daemon alive so a subsequent call can retry.
+    this.options.log?.warn(
+      "Could not reach opencode-pty restart handoff yet; preserving handoff descriptor for retry.",
+      lastError,
+    );
+    return false;
   }
 
   private async resolveVerifiedBinary(): Promise<string> {
@@ -935,16 +1181,33 @@ export class OpencodePtyDaemon implements OpencodePtyDaemonClient {
     return this.verifiedBinaryPromise;
   }
 
-  private async discover(
-    directory = path.join(this.runtimeRoot, this.runtimeId),
-  ): Promise<DaemonRegistration> {
+  private async readValidatedRegistration(directory: string): Promise<DaemonRegistration> {
+    await assertPrivatePath(directory, "dir", "opencode-pty runtime directory");
+    const servicePath = path.join(directory, "service.json");
+    await assertPrivatePath(servicePath, "file", "opencode-pty service.json");
     let raw: string;
     try {
-      raw = await fs.readFile(path.join(directory, "service.json"), "utf8");
+      raw = await fs.readFile(servicePath, "utf8");
     } catch (error) {
       throw asDaemonError("connect", error);
     }
     const decoded = parseRegistration(raw);
+    if (!path.isAbsolute(decoded.socket)) {
+      throw new OpencodePtyDaemonError(
+        "registration",
+        `opencode-pty socket path must be absolute: ${decoded.socket}`,
+      );
+    }
+    await assertPrivatePath(path.dirname(decoded.socket), "dir", "opencode-pty socket directory");
+    await assertPrivatePath(decoded.socket, "socket", "opencode-pty socket");
+    return decoded;
+  }
+
+  private async discover(
+    directory = path.join(this.runtimeRoot, this.runtimeId),
+    timeoutMs = REQUEST_TIMEOUT_MS,
+  ): Promise<DaemonRegistration> {
+    const decoded = await this.readValidatedRegistration(directory);
     if (decoded.protocol !== OPENCODE_PTY_PROTOCOL_VERSION) {
       throw new OpencodePtyDaemonError(
         "protocol",
@@ -952,7 +1215,7 @@ export class OpencodePtyDaemon implements OpencodePtyDaemonClient {
         decoded.pid,
       );
     }
-    const pong = await oneShotRequest(decoded, { op: "ping" });
+    const pong = await oneShotRequest(decoded, { op: "ping" }, timeoutMs);
     if (
       pong.type !== "pong" ||
       pong.instance_id !== decoded.instance_id ||
@@ -964,7 +1227,11 @@ export class OpencodePtyDaemon implements OpencodePtyDaemonClient {
     return decoded;
   }
 
-  private async claim(current: DaemonRegistration, ticket?: string): Promise<void> {
+  private async claim(
+    current: DaemonRegistration,
+    ticket?: string,
+    directory = path.join(this.runtimeRoot, this.runtimeId),
+  ): Promise<void> {
     const connection = await openOwnerConnection(current, ticket);
     if (this.closed) {
       connection.socket.destroy();
@@ -972,6 +1239,12 @@ export class OpencodePtyDaemon implements OpencodePtyDaemonClient {
     }
     this.owner = connection;
     this.registration = current;
+    this.lastKnownDaemon = {
+      directory,
+      registration: current,
+      pid: current.pid,
+      pidTrusted: true,
+    };
     connection.socket.once("close", () => {
       if (this.owner !== connection) return;
       this.owner = undefined;
@@ -979,19 +1252,191 @@ export class OpencodePtyDaemon implements OpencodePtyDaemonClient {
     });
   }
 
-  private abandon(): void {
+  private async abandon(): Promise<void> {
+    const previous = this.lastKnownDaemon ?? {
+      directory: path.join(this.runtimeRoot, this.runtimeId),
+      registration: this.registration,
+      pid: this.registration?.pid,
+      pidTrusted: Boolean(this.registration),
+    };
     this.owner?.socket.destroy();
     this.owner = undefined;
     this.registration = undefined;
+    this.lastKnownDaemon = undefined;
+    this.adopted = false;
     this.runtimeId = randomUUID();
+    if (await isContainedPrivateDir(this.runtimeRoot, previous.directory)) {
+      await this.stopDaemonProcess({
+        directory: previous.directory,
+        registration: previous.registration,
+        pid: previous.pid,
+        pidTrusted: previous.pidTrusted,
+        timeoutMs: REAP_SHUTDOWN_TIMEOUT_MS,
+      });
+    }
+  }
+
+  private isPidAlive(pid: number | undefined): boolean {
+    if (pid === undefined || !Number.isSafeInteger(pid) || pid <= 0) return false;
+    return (this.options.isProcessAlive ?? defaultIsProcessAlive)(pid);
+  }
+
+  private signalPid(pid: number, signal: NodeJS.Signals): void {
+    (this.options.signalProcess ?? defaultSignalProcess)(pid, signal);
+  }
+
+  private async verifyPidForDir(pid: number, directory: string): Promise<boolean> {
+    return await (this.options.verifyDaemonProcess ?? defaultVerifyDaemonProcess)(pid, directory);
+  }
+
+  private async waitForPidExit(pid: number, waitMs: number): Promise<boolean> {
+    const deadline = Date.now() + waitMs;
+    while (Date.now() < deadline) {
+      if (!this.isPidAlive(pid)) return true;
+      await sleep(25);
+    }
+    return !this.isPidAlive(pid);
+  }
+
+  private async stopDaemonProcess(params: {
+    readonly directory: string;
+    readonly registration?: DaemonRegistration;
+    readonly pid?: number;
+    readonly pidTrusted: boolean;
+    readonly timeoutMs: number;
+    readonly onAfterShutdownRequest?: () => void;
+  }): Promise<void> {
+    const { directory, timeoutMs } = params;
+    let registration = params.registration;
+    if (!registration) {
+      try {
+        registration = await this.readValidatedRegistration(directory);
+      } catch {
+        registration = undefined;
+      }
+    }
+
+    const targetPid = registration?.pid ?? params.pid;
+    let pidTrusted = params.pidTrusted;
+
+    if (registration) {
+      try {
+        const pong = await oneShotRequest(registration, { op: "ping" }, REAP_PING_TIMEOUT_MS);
+        if (
+          pong.type === "pong" &&
+          pong.instance_id === registration.instance_id &&
+          pong.pid === registration.pid
+        ) {
+          pidTrusted = true;
+        }
+      } catch {
+        // Ping failed; still attempt shutdown if socket responds.
+      }
+      try {
+        await oneShotRequest(
+          registration,
+          { op: "shutdown" },
+          Math.min(timeoutMs, REAP_SHUTDOWN_TIMEOUT_MS),
+        );
+      } catch {
+        // Best-effort protocol shutdown; escalate below if still alive.
+      }
+      params.onAfterShutdownRequest?.();
+      const deadline = Date.now() + Math.min(timeoutMs, REAP_SHUTDOWN_TIMEOUT_MS);
+      while (Date.now() < deadline) {
+        if (targetPid !== undefined && !this.isPidAlive(targetPid)) break;
+        try {
+          await oneShotRequest(registration, { op: "ping" }, REAP_PING_TIMEOUT_MS);
+        } catch {
+          if (targetPid === undefined || !this.isPidAlive(targetPid)) break;
+        }
+        await sleep(50);
+      }
+    } else {
+      params.onAfterShutdownRequest?.();
+    }
+
+    const killGraceMs = this.options.reapKillGraceMs ?? REAP_KILL_GRACE_MS;
+    if (targetPid !== undefined && this.isPidAlive(targetPid)) {
+      const canSignal = pidTrusted || (await this.verifyPidForDir(targetPid, directory));
+      if (canSignal) {
+        this.signalPid(targetPid, "SIGTERM");
+        const exitedAfterTerm = await this.waitForPidExit(targetPid, killGraceMs);
+        if (!exitedAfterTerm) {
+          this.signalPid(targetPid, "SIGKILL");
+          await this.waitForPidExit(targetPid, killGraceMs);
+        }
+      }
+    }
+
+    if (targetPid === undefined || !this.isPidAlive(targetPid)) {
+      if (await isContainedPrivateDir(this.runtimeRoot, directory)) {
+        await fs.rm(directory, { recursive: true, force: true }).catch(() => undefined);
+      }
+    }
+  }
+
+  private async reapRuntimeDirectory(directory: string): Promise<void> {
+    if (!(await isContainedPrivateDir(this.runtimeRoot, directory))) return;
+    await this.stopDaemonProcess({
+      directory,
+      pidTrusted: false,
+      timeoutMs: REAP_SHUTDOWN_TIMEOUT_MS,
+    });
+  }
+
+  /**
+   * Reap orphaned daemon processes and stale runtime directories left behind
+   * by crashes, SIGKILL, shutdown ceilings, timed-out owner exchanges, or
+   * expired handoffs under `runtimeRoot`.
+   */
+  async reapStaleRuntimeDirs(keepRuntimeIds: ReadonlySet<string> = new Set()): Promise<void> {
+    try {
+      await assertPrivatePath(this.runtimeRoot, "dir", "opencode-pty runtime root");
+    } catch {
+      return;
+    }
+
+    const keep = new Set(keepRuntimeIds);
+    // Never reap a directory referenced by a still-unexpired handoff descriptor.
+    try {
+      await assertPrivatePath(this.getHandoffPath(), "file", "opencode-pty handoff descriptor");
+      const raw = await fs.readFile(this.getHandoffPath(), "utf8");
+      const descriptor = parseHandoffDescriptor(raw);
+      if (
+        descriptor &&
+        descriptor.expiresAt > Date.now() &&
+        (await isContainedPrivateDir(this.runtimeRoot, descriptor.directory))
+      ) {
+        keep.add(path.basename(path.resolve(descriptor.directory)));
+      }
+    } catch {
+      // No valid pending handoff descriptor.
+    }
+
+    let entries;
+    try {
+      entries = await fs.readdir(this.runtimeRoot, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (entry.name === HANDOFF_FILENAME) continue;
+      if (keep.has(entry.name)) continue;
+      if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
+      await this.reapRuntimeDirectory(path.join(this.runtimeRoot, entry.name));
+    }
   }
 
   private async spawnDaemon(): Promise<DaemonRegistration> {
     const executable = await this.resolveVerifiedBinary();
     await ensurePrivateDir(this.runtimeRoot);
+    const daemonDir = path.join(this.runtimeRoot, this.runtimeId);
+    const spawnFn = this.options.spawnDaemonProcess ?? spawn;
 
+    let childExited = false;
     const child = await new Promise<ReturnType<typeof spawn>>((resolve, reject) => {
-      const spawned = spawn(
+      const spawned = spawnFn(
         executable,
         ["daemon", "--runtime-dir", this.runtimeRoot, "--name", this.runtimeId],
         {
@@ -1000,6 +1445,9 @@ export class OpencodePtyDaemon implements OpencodePtyDaemonClient {
           stdio: "ignore",
         },
       );
+      spawned.once("exit", () => {
+        childExited = true;
+      });
       spawned.once("spawn", () => {
         spawned.unref();
         resolve(spawned);
@@ -1007,13 +1455,21 @@ export class OpencodePtyDaemon implements OpencodePtyDaemonClient {
       spawned.once("error", (error) => reject(asDaemonError("spawn", error)));
     });
 
+    if (typeof child.pid === "number" && child.pid > 0) {
+      this.lastKnownDaemon = {
+        directory: daemonDir,
+        pid: child.pid,
+        pidTrusted: true,
+      };
+    }
+
     const deadline = Date.now() + STARTUP_TIMEOUT_MS;
     let lastError: OpencodePtyDaemonError | undefined;
     try {
       while (Date.now() < deadline && child.exitCode === null && child.signalCode === null) {
         try {
-          const found = await this.discover();
-          await this.claim(found);
+          const found = await this.discover(daemonDir);
+          await this.claim(found, undefined, daemonDir);
           return found;
         } catch (error) {
           const daemonErr = asDaemonError("connect", error);
@@ -1034,10 +1490,18 @@ export class OpencodePtyDaemon implements OpencodePtyDaemonClient {
         new OpencodePtyDaemonError("connect", "opencode-pty daemon did not become ready in time")
       );
     } catch (error) {
-      try {
-        child.kill("SIGTERM");
-      } catch {
-        // Already exited.
+      if (!childExited && typeof child.pid === "number" && child.pid > 0) {
+        const killGraceMs = this.options.reapKillGraceMs ?? REAP_KILL_GRACE_MS;
+        this.signalPid(child.pid, "SIGTERM");
+        const exitedAfterTerm = await this.waitForPidExit(child.pid, killGraceMs);
+        if (!exitedAfterTerm) {
+          this.signalPid(child.pid, "SIGKILL");
+          await this.waitForPidExit(child.pid, killGraceMs);
+        }
+      }
+      await fs.rm(daemonDir, { recursive: true, force: true }).catch(() => undefined);
+      if (this.lastKnownDaemon?.directory === daemonDir) {
+        this.lastKnownDaemon = undefined;
       }
       throw error;
     }
@@ -1056,7 +1520,7 @@ export class OpencodePtyDaemon implements OpencodePtyDaemonClient {
         throw daemonErr;
       }
       this.options.log?.warn("Starting opencode-pty in a fresh runtime directory.", daemonErr);
-      this.abandon();
+      await this.abandon();
       return await this.spawnDaemon();
     }
   }
@@ -1313,30 +1777,34 @@ export class OpencodePtyDaemon implements OpencodePtyDaemonClient {
 
   /**
    * Full user quit: remove any pending handoff file, send `shutdown` to the
-   * daemon if running, and wait until the daemon exits so no orphaned shells linger.
+   * daemon (even if the owner socket already dropped), escalate to verified
+   * SIGTERM/SIGKILL if it refuses to exit, and reap all runtime directories.
    */
   async shutdown(): Promise<void> {
     this.closed = true;
     await fs.unlink(this.getHandoffPath()).catch(() => undefined);
-    const current = this.registration;
+    const current = this.registration ?? this.lastKnownDaemon?.registration;
+    const activeDir =
+      this.lastKnownDaemon?.directory ?? path.join(this.runtimeRoot, this.runtimeId);
+    const knownPid = current?.pid ?? this.lastKnownDaemon?.pid;
+    const pidTrusted = Boolean(current || this.lastKnownDaemon?.pidTrusted);
     this.registration = undefined;
-    if (current) {
-      try {
-        await oneShotRequest(current, { op: "shutdown" });
-      } catch {
-        // Best-effort shutdown; owner socket close below also stops the daemon.
-      }
-      const deadline = Date.now() + SHUTDOWN_TIMEOUT_MS;
-      while (Date.now() < deadline) {
-        try {
-          await this.discover();
-        } catch {
-          break;
-        }
-        await sleep(50);
-      }
-    }
-    this.owner?.socket.destroy();
+    this.lastKnownDaemon = undefined;
+    const ownerConnection = this.owner;
     this.owner = undefined;
+
+    if (current || knownPid !== undefined) {
+      await this.stopDaemonProcess({
+        directory: activeDir,
+        registration: current,
+        pid: knownPid,
+        pidTrusted,
+        timeoutMs: this.options.shutdownTimeoutMs ?? SHUTDOWN_TIMEOUT_MS,
+        onAfterShutdownRequest: () => ownerConnection?.socket.destroy(),
+      });
+    } else {
+      ownerConnection?.socket.destroy();
+    }
+    await this.reapStaleRuntimeDirs();
   }
 }

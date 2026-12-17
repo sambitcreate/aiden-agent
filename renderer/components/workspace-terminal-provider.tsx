@@ -66,16 +66,21 @@ export function WorkspaceTerminalProvider({ children }: { children: React.ReactN
   sessionsRef.current = sessions;
 
   const clearSessions = React.useCallback(() => {
+    const previous = sessionsRef.current;
     sessionsRef.current = [];
+    for (const session of previous) {
+      void terminalApi.detach(session.id).catch(() => undefined);
+    }
     setSessions([]);
     setActiveId(undefined);
     setLayout({ direction: "single", ids: [] });
     setForegroundCommands({});
   }, []);
 
-  // A terminal belongs to its workspace. Switching folders clears the local
-  // drawer view without terminating persistent daemon-backed PTYs so dev
-  // servers and shells survive workspace switches, reloads, and restarts.
+  // A terminal belongs to its workspace. Switching folders detaches persistent
+  // daemon-backed PTYs (keeping dev servers and shells alive without consuming
+  // the renderer's active session cap) and closes in-process node-pty fallback
+  // sessions that have no list/reattach path.
   React.useLayoutEffect(() => {
     if (workspaceRef.current !== active?.id) {
       workspaceRef.current = active?.id;
@@ -97,16 +102,41 @@ export function WorkspaceTerminalProvider({ children }: { children: React.ReactN
         const surviving = await terminalApi.list(workspaceId);
         if (cancelled || workspaceRef.current !== workspaceId || surviving.length === 0) return;
         const attached: TerminalSession[] = [];
+        const attachErrors: string[] = [];
+        const detachAttached = (items: readonly TerminalSession[]) => {
+          for (const session of items) {
+            void terminalApi.detach(session.id).catch(() => undefined);
+          }
+        };
         for (const item of surviving) {
-          if (cancelled || workspaceRef.current !== workspaceId) return;
+          if (cancelled || workspaceRef.current !== workspaceId) {
+            detachAttached(attached);
+            return;
+          }
           try {
             const result = await terminalApi.attach(workspaceId, item.id);
+            if (cancelled || workspaceRef.current !== workspaceId) {
+              detachAttached([...attached, result.session]);
+              return;
+            }
             attached.push(result.session);
-          } catch {
-            // Skip sessions that exited before reattachment completed.
+          } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            // Skip sessions that exited before reattachment completed; surface
+            // all other failures (session-cap limit, daemon errors, etc.).
+            if (!/unavailable/iu.test(message)) {
+              attachErrors.push(message);
+            }
           }
         }
-        if (cancelled || workspaceRef.current !== workspaceId || attached.length === 0) return;
+        if (cancelled || workspaceRef.current !== workspaceId) {
+          detachAttached(attached);
+          return;
+        }
+        if (attachErrors.length > 0) {
+          toast.error(attachErrors[0]!);
+        }
+        if (attached.length === 0) return;
         setSessions((previous) => {
           const existingIds = new Set(previous.map((s) => s.id));
           const merged = [...attached.filter((s) => !existingIds.has(s.id)), ...previous];
