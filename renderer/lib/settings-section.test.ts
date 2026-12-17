@@ -275,6 +275,8 @@ test("Web Search navigation advertises provider routing and privacy controls", (
     "fixed",
     "privacy",
     "exa",
+    "searches",
+    "reads",
   ]);
 });
 
@@ -302,6 +304,12 @@ function searchIds(search: string, descriptions: Partial<Record<string, string>>
     matchesSettingsSearch(destination, search, descriptions[destination.id]),
   ).map((destination) => destination.id);
 }
+
+test("settings search keeps the load, chats and reads terms from the shared descriptions", () => {
+  assert.ok(searchIds("load").includes("skills"));
+  assert.ok(searchIds("chats").includes("skills"));
+  assert.ok(searchIds("reads").includes("websearch"));
+});
 
 test("settings search matches every term in any order across title and keywords", () => {
   assert.deepEqual(searchIds("phone connect"), searchIds("connect phone"));
