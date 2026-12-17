@@ -88,6 +88,9 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+          filter: blob:none
       - name: Use Node.js 22
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
         with:
@@ -327,6 +330,8 @@ jobs:
       - name: Verify CLI TypeScript
         if: ${{ needs.changes.outputs.cli == 'true' }}
         run: npm --prefix packages/cli run type-check
+      - name: Verify Rust static checks
+        run: npm run check:rust
       - name: Verify lint
         run: npm run lint
       - name: Verify Aiden design rules
@@ -428,6 +433,9 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+          filter: blob:none
       - name: Use Node.js 22
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
         with:

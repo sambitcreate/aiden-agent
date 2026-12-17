@@ -7,6 +7,9 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import {
   Badge,
   Button,
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
   Command,
   CommandInput,
   DropdownMenu,
@@ -186,6 +189,39 @@ test("Disclosure toggles its content and reports its state", () => {
   fireEvent.click(trigger);
   assert.equal(trigger.getAttribute("aria-expanded"), "true");
   assert.ok(screen.getByText("secret body"));
+});
+
+test("Collapsible reports toggles to its controller and follows controlled open", () => {
+  const changes: boolean[] = [];
+  const onOpenChange = (next: boolean) => changes.push(next);
+  const tree = (open: boolean) => (
+    <Collapsible open={open} onOpenChange={onOpenChange}>
+      <CollapsibleTrigger asChild>
+        <button type="button">Show more</button>
+      </CollapsibleTrigger>
+      <CollapsibleContent>
+        <p>More details</p>
+      </CollapsibleContent>
+    </Collapsible>
+  );
+  const view = render(tree(false));
+  const trigger = screen.getByRole("button", { name: "Show more" });
+  assert.equal(trigger.getAttribute("aria-expanded"), "false");
+  assert.equal(screen.queryByText("More details"), null);
+  fireEvent.click(trigger);
+  assert.deepEqual(changes, [true]);
+  assert.equal(
+    screen.queryByText("More details"),
+    null,
+    "stays closed until the controller updates open",
+  );
+
+  view.rerender(tree(true));
+  const openTrigger = screen.getByRole("button", { name: "Show more" });
+  assert.equal(openTrigger.getAttribute("aria-expanded"), "true");
+  assert.ok(screen.getByText("More details"));
+  fireEvent.click(openTrigger);
+  assert.deepEqual(changes, [true, false]);
 });
 
 test("DataTable renders column headers and rows as a real table", () => {
