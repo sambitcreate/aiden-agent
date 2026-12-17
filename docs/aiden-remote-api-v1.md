@@ -788,14 +788,25 @@ LAN is preferred; failed read-only connection establishment may try the next rou
 A mutation is never replayed during failover. Revocation/authentication or protocol
 failure stops the host; an invalid learned route does not block another trusted
 route. A dead active route is exempt from preference cooldown. While using a
-fallback, a better LAN route is preflighted at most once per 30 seconds; failed
-preflights leave the working connection intact. Removed learned routes remain
-suppressed across refresh/restart until the user restores them or re-pairs.
+fallback, a better LAN route is preflighted subject to a 30-second minimum probe
+floor, exponential backoff from 60 seconds to 30 minutes for unreachable LAN
+checks (reset on wake), and a 5-minute cooldown after a LAN switch attempt falls
+back to Tailscale. Failed preflights leave the working connection intact; aborted
+probes and wake-triggered reset checks do not count as LAN failures. Removed
+learned routes remain suppressed across refresh/restart until the user restores
+them or re-pairs.
 
-Unlock/network wakeups perform a bounded authenticated health check and retain
-healthy feeds/run streams. A failure retires the connection and resumes existing
-journal cursors on reconnect. Settings receives only route kind/origin/active
-state, last synchronized time, and a sanitized failure category.
+Unlock/network wakeups perform a bounded authenticated health check and then
+recycle only SSE streams that record no frame or heartbeat during a grace window
+covering at least one 15-second heartbeat interval (20 seconds on LAN, 30 seconds
+on Tailscale). Healthy feeds and run streams stay open, and a stream that opens
+during the window records activity. A failed probe retires the connection and
+resumes existing journal cursors on reconnect. Transient host-feed failures retry
+locally on a 250 ms to 30 s backoff up to a bounded retry ceiling; a feed that
+stays dead transitions the host offline, marks its rows stale, reports one
+sanitized failure diagnostic, and retries on the host-level backoff schedule.
+Settings receives only route kind/origin/active state, last synchronized time,
+and a sanitized failure category.
 
 Progress SSE additionally accepts the optional `Aiden-Progress-Epoch` header
 (the snapshot's bounded opaque epoch, `[A-Za-z0-9._:-]{1,64}`). The cursor is used

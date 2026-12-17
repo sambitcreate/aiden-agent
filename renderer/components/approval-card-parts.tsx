@@ -219,7 +219,7 @@ export function AskCard({
         role="group"
         aria-label={label}
         className={cn(
-          "approval-shell composer-shell min-h-0 overflow-y-auto overscroll-contain bg-popover p-4 shadow-composer [overflow-wrap:anywhere]",
+          "approval-shell composer-shell min-h-[min(11rem,35dvh)] overflow-y-auto overscroll-contain bg-popover p-4 shadow-composer [overflow-wrap:anywhere]",
           className,
         )}
       >
