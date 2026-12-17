@@ -73,6 +73,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { ServerResponse } from "node:http";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { Conversation, ConversationView, EntryRecord } from "@earendil-works/pi-durable";
+import { redactText } from "../shared/redaction.js";
 import {
   connectionSuggestionFor,
   type ConnectCardEntry,
@@ -2482,13 +2483,18 @@ export function redactRemoteError(message: string): string {
  * `maximum` code points. May be empty.
  */
 export function redactRemoteText(text: string, maximum: number): string {
-  const redacted = text
+  const withoutPaths = text
     .replace(
       /(?:file:\/\/)?(?:~|\/(?:Users|home|private|var|tmp|Volumes|Library|opt))(?:\/[^\s'"`)\]]*)+/gu,
       "[path]",
     )
-    .replace(/\b[A-Za-z]:\\[^\s'"`)\]]+/gu, "[path]")
-    .replace(/\b(?:sk|pk|rk|xox[abpr]|gh[pousr]|AIza)[-_A-Za-z0-9]{12,}/gu, "[redacted]");
+    .replace(/\b[A-Za-z]:\\[^\s'"`)\]]+/gu, "[path]");
+  const redacted = redactText(withoutPaths, {
+    placeholder: "[redacted]",
+    urlPlaceholder: "[redacted]",
+    redactUrls: true,
+    includeRegisteredSecrets: true,
+  });
   return wireText(redacted.trim(), maximum).trim();
 }
 
