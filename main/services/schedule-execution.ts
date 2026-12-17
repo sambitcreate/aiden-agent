@@ -336,7 +336,7 @@ export function createScheduleExecution(store: ScheduleStore = scheduleStore) {
       store,
       ports: async () => (await import("./scheduled-bot-routines-main.js")).botRoutinePorts(),
       // Everything a Bot says to the person leaves through one funnel: the
-      // delivery log, the Mac banner, Telegram and the phone feed.
+      // delivery log, the Mac banner and the phone feed.
       deliver: async (input) =>
         (await import("./bot-delivery/funnel-main.js")).botDeliveryFunnel().deliver(input),
       broadcast: (payload) => ipcMain.broadcast("bots:changed", payload),

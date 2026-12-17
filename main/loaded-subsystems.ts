@@ -26,7 +26,6 @@ import type {
 } from "./services/aiden-remote-service-main.js";
 import type { geminiLiveService } from "./services/gemini-live/service-main.js";
 import type { geminiLiveTranscription } from "./services/gemini-live-transcription.js";
-import type { telegramService } from "./services/telegram/telegram-service.js";
 import type {
   closeDeviceSessionsForChat,
   shutdownDevices,
@@ -122,7 +121,6 @@ export interface LoadedSubsystemMap {
   };
   geminiLiveService: typeof geminiLiveService;
   geminiLiveTranscription: typeof geminiLiveTranscription;
-  telegramService: typeof telegramService;
   devices: {
     closeDeviceSessionsForChat: typeof closeDeviceSessionsForChat;
     shutdownDevices: typeof shutdownDevices;

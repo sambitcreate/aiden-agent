@@ -59,7 +59,7 @@ One mini chat is open at a time, and opening it clears that Bot's unread count.
 
 ## Settings
 
-**Settings → Bots → Bubbles**:
+**Settings → Bots → General** (the **Bubbles** group):
 
 - **Allow bubbles** (on by default). Off hides every head, the header button,
   the menu items and `⌥⌘B`.
@@ -89,8 +89,8 @@ Bot back to the window plays no grow.
 | Linux (X11 and Wayland)           | Heads stay inside the Aiden window. Electron can pass clicks through a see-through window only on macOS and Windows, so there is no floating overlay here |
 | `aiden serve` (CLI), iOS, Android | No                                                                                                                                                        |
 
-Bubbles are a view of Bots on this computer. Bots on a paired Mac and Telegram
-chats can't be bubbled.
+Bubbles are a view of Bots on this computer. Bots on a paired Mac
+can't be bubbled.
 
 ## Privacy
 

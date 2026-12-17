@@ -19,7 +19,6 @@ import {
   botCostApprovalFacts,
   createBotExecutionRegistry,
   reconcileBotExecutionResponses,
-  stampBotExecutionTask,
   withBotExecutionAdmission,
   type BotExecutionPort,
 } from "./bot-execution.js";
@@ -28,7 +27,6 @@ import {
   botConnectorExecutionRestriction,
   botConnectorInventoryServer,
 } from "../bot-connector-inventory-scope.js";
-import { randomUUID } from "node:crypto";
 import { botResponseDigest } from "./bot-response-digest.js";
 import { botCostReceiptScope, consumeBotResumeOperation } from "./bot-resume-operations.js";
 import type {
@@ -40,7 +38,7 @@ export type BotResumeOptions = BotResumeAcknowledgement & { automatic?: true };
 import { reportChatMessageSent } from "../analytics/analytics-feature-reports.js";
 import { botMessageTurnOf, isBotMessageRequestId } from "../../../renderer/shared/bot-messages.js";
 import { BOT_MESSAGE_INPUT_KIND, type BotMessageInputMetadata } from "./bot-input-entry.js";
-// The Bot turn path: every ingress (desktop, Remote, Telegram, routines)
+// The Bot turn path: every ingress (desktop, Remote, routines)
 // reaches a Bot's one durable conversation through this service.
 //
 // - `send` admits input with the caller's stable `requestId`; a repeat of the
@@ -72,7 +70,6 @@ import {
   type Conversation,
   type Cursor,
   GenerationTask,
-  CompactionTask,
   LiveDoc,
   type Harness,
   HarnessInspection,
@@ -266,6 +263,22 @@ function defaultMessage(reason: BotSessionErrorReason): string {
 /** Remove's outcome: withdrawn before it ran, already started, or no longer waiting. */
 export type BotWithdrawResult = "withdrawn" | "started" | "gone";
 
+export type BotStopOptions =
+  | { expectedSubmissionId?: string; preserveQueued?: false }
+  | { expectedSubmissionId: string; preserveQueued: true };
+
+export type BotStopOutcome =
+  | "stopped"
+  | "not_running"
+  | "submission_mismatch"
+  | "mixed_inputs"
+  | "uncertain";
+
+export interface BotStopResult {
+  state: BotSessionState;
+  outcome: BotStopOutcome;
+}
+
 export interface BotSessionService {
   canRetryRoutineRequest(botId: string, requestId: string): Promise<boolean>;
   submissionForRequest(botId: string, requestId: string): Promise<string | undefined>;
@@ -280,11 +293,23 @@ export interface BotSessionService {
   dismiss(botId: string, requestId: string): Promise<BotSessionState>;
   /**
    * Stop the reply that is running now (the composer's Stop). What was already
-   * written stays in the transcript and queued follow-ups are withdrawn. A
-   * paused (interrupted) turn is left for Resume or Dismiss. When
+   * written stays in the transcript and queued follow-ups are withdrawn unless
+   * `preserveQueued` is set (used by the stall watchdog to abort only a
+   * single-input stalled turn while letting queued messages run). A paused
+   * (interrupted) turn is left for Resume or Dismiss. When
    * `expectedSubmissionId` is set, a different running submission is spared.
+   * `preserveQueued` requires `expectedSubmissionId` so it can only target the
+   * exact single-input turn it was fenced to, never whichever run is current.
    */
-  stop(botId: string, options?: { expectedSubmissionId?: string }): Promise<BotSessionState>;
+  stop(botId: string, options?: BotStopOptions): Promise<BotSessionState>;
+  /**
+   * Same as `stop`, with whether this serialized call actually stopped the
+   * target turn. A no-op because the person's Stop won the queue, the expected
+   * submission changed, or a preserved turn had several inputs is distinct
+   * from a committed stop that may immediately leave a preserved follow-up
+   * running under a new submission id.
+   */
+  stopWithOutcome(botId: string, options?: BotStopOptions): Promise<BotStopResult>;
   inspectLinkedWork(botId: string, submissionId: string): Promise<BotLinkedWorkInspection>;
   readLinkedWorkEvidence(
     botId: string,
@@ -370,12 +395,6 @@ export interface BotSessionRuntime extends BotSessionService {
    */
   placedSubmissions(botId: string): Promise<ReadonlyMap<string, string>>;
   /**
-   * Compact the Bot's one conversation now (Telegram `/new`), focused on what
-   * the person shared and what the Bot promised (`compactionInstructions`).
-   * Resolves once the compaction is admitted; it summarizes in the background.
-   */
-  compact(botId: string): Promise<void>;
-  /**
    * Append an entry to the Bot's conversation without starting its scheduler:
    * safe while the Bot is paused or interrupted, unlike a write submission.
    */
@@ -391,6 +410,13 @@ export interface BotSessionServiceDeps {
     claim: BotExecutionClaim,
     message: string,
     kind: "spending_unknown" | "unavailable",
+    details?: { settingsSection?: "providers" | "model" },
+  ): Promise<void>;
+  /** Surface a settled provider error (e.g. 401/403/429) to the person. */
+  executionProviderError?(
+    botId: string,
+    claim: BotExecutionClaim,
+    message: AssistantMessage,
   ): Promise<void>;
   leaseHelperPath?: string;
   profileDir: string;
@@ -409,7 +435,7 @@ export interface BotSessionServiceDeps {
   knownBotIds(): Promise<ReadonlySet<string>>;
   /**
    * Erase everything else a Bot owns, in order (routines, dismissals,
-   * Telegram binding, then photo, home, access, chat rows and finally the Bot
+   * then photo, home, access, chat rows and finally the Bot
    * record). Runs after the session is aborted and removed. Each effect must
    * be idempotent: a failed or interrupted delete is retried from the start.
    */
@@ -420,8 +446,6 @@ export interface BotSessionServiceDeps {
    * session starts, so per-session state such as the memory snapshot resets.
    */
   onSessionOpen?(botId: string): void;
-  /** The focus a manual compaction (`compact`) asks the summary to keep. */
-  compactionInstructions?: string;
   settings?: HarnessSettings;
   idleCloseMs?: number;
   now?: () => number;
@@ -540,6 +564,12 @@ export async function createBotSessionService(
       if (!deps.execution) return registry;
       const execution = createBotExecutionRegistry(botId, registry, deps.execution, {
         onBlocked: executionBlocked,
+        ...(deps.executionProviderError
+          ? {
+              onProviderError: (claim, message) =>
+                deps.executionProviderError!(botId, claim, message),
+            }
+          : {}),
         prepareRegistry: async () => {
           const owned = registry.fork();
           await owned.refresh();
@@ -575,9 +605,10 @@ export async function createBotSessionService(
     claim: BotExecutionClaim,
     message: string,
     kind: "spending_unknown" | "unavailable",
+    details?: { settingsSection?: "providers" | "model" },
   ): Promise<void> {
     const botId = claim.botId;
-    await deps.executionBlocked?.(botId, claim, message, kind);
+    await deps.executionBlocked?.(botId, claim, message, kind, details);
     if (executionSuspends.has(botId)) return;
     executionSuspends.add(botId);
     // Do not join close from the invocation close must join. Let this phase
@@ -973,6 +1004,102 @@ export async function createBotSessionService(
     return conversation.commit((tx) => tx.submissionByRequest(conversation.id, requestId), ctx);
   }
 
+  async function stopWithOutcome(botId: string, options?: BotStopOptions): Promise<BotStopResult> {
+    if (options?.preserveQueued && options.expectedSubmissionId === undefined) {
+      return Promise.reject(new TypeError("preserveQueued requires expectedSubmissionId."));
+    }
+    return serialize(botId, async () => {
+      const before = await currentState(botId);
+      if (before.kind !== "running") return { state: before, outcome: "not_running" };
+      if (
+        options?.expectedSubmissionId !== undefined &&
+        before.submissionId !== options.expectedSubmissionId
+      ) {
+        return { state: before, outcome: "submission_mismatch" };
+      }
+      const { conversation } = await openBot(botId),
+        host = await requireHost().open(botId),
+        live = await host.harness.snapshot(LiveDoc, conversation.id, ctx);
+      if (options?.preserveQueued) {
+        if (!live?.run) return { state: await currentState(botId), outcome: "not_running" };
+        if (live.run.inputs.length !== 1)
+          return { state: await currentState(botId), outcome: "mixed_inputs" };
+        if (String(live.run.inputs[0]) !== options.expectedSubmissionId)
+          return { state: await currentState(botId), outcome: "submission_mismatch" };
+      }
+      const sources = await Promise.all(
+        (live?.run?.inputs ?? []).map(
+          async (id) => (await (await host.harness.submission(id, ctx))?.status(ctx))?.requestId,
+        ),
+      );
+      const requestIds = sources.filter((id): id is string => id !== undefined);
+      if (
+        live?.run &&
+        live.run.inputs.length !== 1 &&
+        (await deps.hasPeerSource?.(botId, requestIds))
+      )
+        throw new BotSessionError(
+          "access_changed",
+          "This peer task shares inputs. Use its linked exchange Stop to preserve the other work.",
+        );
+      const mayContinue = async () =>
+        !shuttingDown &&
+        !(await pauses.get(botId)) &&
+        !deleted.has(botId) &&
+        !suspending.has(botId);
+      const peer = await deps.onSourceStop?.(botId, requestIds);
+      if (peer) {
+        if (live?.run?.inputs.length !== 1)
+          throw new BotSessionError(
+            "access_changed",
+            "This peer task shares inputs. Use its linked exchange Stop to preserve the other work.",
+          );
+        const outcome = await stopLinkedBotWork(
+          host.harness,
+          conversation.id,
+          String(live.run.inputs[0]),
+          {
+            intentId: `peer-source-stop:${live.run.taskId}`,
+            mayContinue,
+          },
+        );
+        if (options?.preserveQueued && outcome !== "stopped")
+          return {
+            state: await currentState(botId),
+            outcome:
+              outcome === "mixed_inputs"
+                ? "mixed_inputs"
+                : outcome === "uncertain"
+                  ? "uncertain"
+                  : "not_running",
+          };
+      } else if (options?.preserveQueued) {
+        const run = live!.run!;
+        const outcome = await stopLinkedBotWork(
+          host.harness,
+          conversation.id,
+          String(run.inputs[0]),
+          {
+            intentId: `stall-stop:${run.taskId}`,
+            mayContinue,
+          },
+        );
+        if (outcome !== "stopped")
+          return {
+            state: await currentState(botId),
+            outcome:
+              outcome === "mixed_inputs"
+                ? "mixed_inputs"
+                : outcome === "uncertain"
+                  ? "uncertain"
+                  : "not_running",
+          };
+      } else await conversation.abort(ctx);
+      deps.onStopped?.(botId);
+      return { state: publish(botId, await currentState(botId)), outcome: "stopped" };
+    });
+  }
+
   const service: BotSessionRuntime = {
     async initialize() {
       if (host === null) return { removedOrphans: [], interrupted: [] };
@@ -1347,7 +1474,6 @@ export async function createBotSessionService(
           input.botMessage === undefined &&
           !routineOrigin &&
           !peer &&
-          !input.requestId.startsWith("tg:") &&
           !joinsRunningTurn
         ) {
           reportChatMessageSent({
@@ -1749,55 +1875,9 @@ export async function createBotSessionService(
       });
     },
 
-    stop(botId, options) {
-      return serialize(botId, async () => {
-        const before = await currentState(botId);
-        if (before.kind !== "running") return before;
-        if (
-          options?.expectedSubmissionId !== undefined &&
-          before.submissionId !== options.expectedSubmissionId
-        ) {
-          return before;
-        }
-        const { conversation } = await openBot(botId),
-          host = await requireHost().open(botId),
-          live = await host.harness.snapshot(LiveDoc, conversation.id, ctx),
-          sources = await Promise.all(
-            (live?.run?.inputs ?? []).map(
-              async (id) =>
-                (await (await host.harness.submission(id, ctx))?.status(ctx))?.requestId,
-            ),
-          );
-        const requestIds = sources.filter((id): id is string => id !== undefined);
-        if (
-          live?.run &&
-          live.run.inputs.length !== 1 &&
-          (await deps.hasPeerSource?.(botId, requestIds))
-        )
-          throw new BotSessionError(
-            "access_changed",
-            "This peer task shares inputs. Use its linked exchange Stop to preserve the other work.",
-          );
-        const peer = await deps.onSourceStop?.(botId, requestIds);
-        if (peer) {
-          if (live?.run?.inputs.length !== 1)
-            throw new BotSessionError(
-              "access_changed",
-              "This peer task shares inputs. Use its linked exchange Stop to preserve the other work.",
-            );
-          await stopLinkedBotWork(host.harness, conversation.id, String(live.run.inputs[0]), {
-            intentId: `peer-source-stop:${live.run.taskId}`,
-            mayContinue: async () =>
-              !shuttingDown &&
-              !(await pauses.get(botId)) &&
-              !deleted.has(botId) &&
-              !suspending.has(botId),
-          });
-        } else await conversation.abort(ctx);
-        deps.onStopped?.(botId);
-        return publish(botId, await currentState(botId));
-      });
-    },
+    stop: (botId, options) => stopWithOutcome(botId, options).then((result) => result.state),
+
+    stopWithOutcome,
 
     async inspectLinkedWork(botId, submissionId) {
       const opened = await openBot(botId);
@@ -1993,45 +2073,6 @@ export async function createBotSessionService(
         if (!(error instanceof SessionFailed)) throw error;
         return await replyAfterFailedWait(botId, id, opened.harness);
       }
-    },
-
-    compact(botId) {
-      return serialize(botId, async () => {
-        // Compaction starts the scheduler, which would run an interrupted turn.
-        await assertNotPaused(botId);
-        const { conversation, registry } = await openBot(botId);
-        if (deps.execution) {
-          const execution = await deps.execution.claim(botId, {
-            requestId: `compaction:${randomUUID()}`,
-          });
-          await withBotExecutionAdmission(botId, execution, deps.execution, () =>
-            registry.refresh(),
-          );
-          await conversation.commit(async (tx) => {
-            const taskId = await tx.createTask(
-              CompactionTask,
-              {
-                reason: "manual" as const,
-                ...(deps.compactionInstructions
-                  ? { instructions: deps.compactionInstructions }
-                  : {}),
-              },
-              { ownership: { kind: "conversation" }, conversationId: conversation.id },
-            );
-            await stampBotExecutionTask(tx, taskId, execution);
-            const live = await tx.doc(LiveDoc, conversation.id);
-            live.compactions = [
-              ...(live.compactions ?? []),
-              { taskId, trigger: "manual" as const, blocking: false, attempt: 1 },
-            ].sort((a, b) => a.taskId - b.taskId);
-          }, ctx);
-          (await requireHost().open(botId)).harness.resume();
-        } else {
-          await prepareToRun(botId, conversation, registry);
-          await conversation.compact(deps.compactionInstructions, ctx);
-        }
-        requireHost().touch(botId);
-      });
     },
 
     async markSilent(botId, submissionId) {

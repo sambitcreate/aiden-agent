@@ -36,7 +36,7 @@ import { botExecutionScope } from "./bot-execution.js";
 //   Each request and each
 //   call reads which inputs its run serves (`pi.live.run`, durable, so a
 //   queued or restarted input keeps its own sender) and withholds what those
-//   inputs may not use (routine and Telegram turns get no question card), so a
+//   inputs may not use (routine turns get no question card), so a
 //   turn never inherits the tools of whoever sent last.
 // - Images: a model without image input gets text references in place of the
 //   person's images, for that request only (see `bot-images.ts`).
@@ -2158,8 +2158,8 @@ export function createBotRegistry(botId: string, deps: BotExtensionDeps): BotReg
             ? withoutTools(request.messages, () => true)
             : request.messages;
         // Ingress (`turnAllows`) does not filter the offer: a refused tool
-        // stays declared and its call is blocked with the reason, so routine,
-        // Telegram and person turns share one cached tool list.
+        // stays declared and its call is blocked with the reason, so routine
+        // and person turns share one cached tool list.
         messages = withoutTools(messages, withheldUntilDisclosed(messages));
         if (onDemandNames.size > 0)
           messages = withoutTools(messages, withheldUntilLoaded(messages, onDemandNames));

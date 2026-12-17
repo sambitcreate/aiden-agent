@@ -42,6 +42,7 @@ test("Live audio selectors keep long labels and chevrons inside their bounds", a
     .getByRole("button", { name: "Voice & Speech", exact: true })
     .click();
   await page.getByRole("tab", { name: "Aiden Live", exact: true }).click();
+  await page.locator("summary", { hasText: "Audio devices" }).click();
   for (const width of [1280, 600, 390]) {
     await aiden.app.evaluate(
       ({ BrowserWindow }, size) => BrowserWindow.getAllWindows()[0].setSize(size, 900),
@@ -110,7 +111,7 @@ test("disabling Skills removes hidden instructions from the next provider reques
   await page.getByRole("button", { name: "Settings", exact: true }).click();
   await page
     .getByRole("navigation", { name: "Settings" })
-    .getByRole("button", { name: "Skills", exact: true })
+    .getByRole("button", { name: "Skills & Connectors", exact: true })
     .click();
   await page.getByRole("switch", { name: "Use skills globally" }).click();
   await expect(page.getByRole("switch", { name: "Use skills globally" })).not.toBeChecked();
@@ -142,7 +143,7 @@ test("workspace paths default hidden, change live, and survive relaunch", async 
     await page.getByRole("button", { name: "Settings", exact: true }).click();
     await page
       .getByRole("navigation", { name: "Settings" })
-      .getByRole("button", { name: "Appearance", exact: true })
+      .getByRole("button", { name: "Preferences", exact: true })
       .click();
   };
   await openAppearance();
@@ -219,7 +220,7 @@ test("theme tiles select a preset for both schemes, persist it, and reflow to th
     await page.getByRole("button", { name: "Settings", exact: true }).click();
     await page
       .getByRole("navigation", { name: "Settings" })
-      .getByRole("button", { name: "Appearance", exact: true })
+      .getByRole("button", { name: "Preferences", exact: true })
       .click();
   };
   // settings:getAppearance reports the live preview, which leads the
@@ -370,7 +371,7 @@ test("chat width setting resizes the transcript and composer together and persis
     await page.getByRole("button", { name: "Settings", exact: true }).click();
     await page
       .getByRole("navigation", { name: "Settings" })
-      .getByRole("button", { name: "Appearance", exact: true })
+      .getByRole("button", { name: "Preferences", exact: true })
       .click();
     const option = page
       .getByRole("radiogroup", { name: "Chat width", exact: true })
@@ -470,6 +471,7 @@ test("text fields rest on a fill and deepen it on focus without an accent edge",
     .getByRole("navigation", { name: "Settings" })
     .getByRole("button", { name: "Voice & Speech", exact: true })
     .click();
+  await page.locator("summary", { hasText: "Vocabulary" }).click();
   const field = page.getByRole("textbox", { name: "Heard as" });
   await expect(field).toBeVisible();
   const look = () =>
@@ -493,9 +495,7 @@ test("text fields rest on a fill and deepen it on focus without an accent edge",
   expect(focused.shadow).toBe(rest.shadow);
 });
 
-test("all Settings pages fit narrow and wide windows; Telegram toggles stay on the right", async ({
-  aiden,
-}) => {
+test("all Settings pages fit narrow and wide windows", async ({ aiden }) => {
   test.setTimeout(180_000);
   const { page, app } = aiden;
   await finishLmStudioOnboarding(page);
@@ -534,9 +534,6 @@ test("all Settings pages fit narrow and wide windows; Telegram toggles stay on t
     for (const tab of tabs.length > 0 ? tabs : [destination.trim()]) {
       await resizeWindow(1280, 800);
       if (tabs.length > 0) await page.getByRole("tab", { name: tab, exact: true }).click();
-      if (tab === "Telegram") {
-        await page.getByRole("button", { name: "Advanced Telegram settings", exact: true }).click();
-      }
       for (const width of [1280, 600, 390]) {
         await resizeWindow(width, 650);
         await expect
@@ -553,19 +550,6 @@ test("all Settings pages fit narrow and wide windows; Telegram toggles stay on t
             { message: `${destination} / ${tab} at ${width}px` },
           )
           .toBeLessThanOrEqual(2);
-        if (tab === "Telegram") {
-          for (const name of ["Live answer drafts", "Private-chat threads"]) {
-            const toggle = page.getByRole("switch", { name, exact: true });
-            await toggle.scrollIntoViewIfNeeded();
-            expect(
-              await toggle.evaluate((element) => {
-                const row = element.closest('[role="group"]')!;
-                const label = row.firstElementChild!;
-                return element.getBoundingClientRect().left >= label.getBoundingClientRect().right;
-              }),
-            ).toBe(true);
-          }
-        }
       }
     }
   }
@@ -580,8 +564,9 @@ test("model compaction budgets validate, survive relaunch and reset to defaults"
     await page.getByRole("button", { name: "Settings", exact: true }).click();
     await page
       .getByRole("navigation", { name: "Settings" })
-      .getByRole("button", { name: "Context & Limits", exact: true })
+      .getByRole("button", { name: "Models & Providers", exact: true })
       .click();
+    await page.getByRole("tab", { name: "Context & Limits", exact: true }).click();
   };
   await openContextAndLimits();
   await page.getByText("Model compaction budgets", { exact: true }).click();
@@ -645,8 +630,9 @@ test("paid cache warming stays off until explicitly enabled and can be disabled 
     await page.getByRole("button", { name: "Settings", exact: true }).click();
     await page
       .getByRole("navigation", { name: "Settings" })
-      .getByRole("button", { name: "Context & Limits", exact: true })
+      .getByRole("button", { name: "Models & Providers", exact: true })
       .click();
+    await page.getByRole("tab", { name: "Context & Limits", exact: true }).click();
   };
   await openContextAndLimits();
   const toggle = () => page.getByRole("switch", { name: "Warm prompt caches during active chats" });
@@ -675,7 +661,7 @@ test("inline visuals preference is chosen in Appearance and survives relaunch", 
     await page.getByRole("button", { name: "Settings", exact: true }).click();
     await page
       .getByRole("navigation", { name: "Settings" })
-      .getByRole("button", { name: "Appearance", exact: true })
+      .getByRole("button", { name: "Preferences", exact: true })
       .click();
   };
   await openAppearance();
@@ -717,7 +703,7 @@ test("composer context usage visibility updates immediately from Appearance", as
     await page.getByRole("button", { name: "Settings", exact: true }).click();
     await page
       .getByRole("navigation", { name: "Settings" })
-      .getByRole("button", { name: "Appearance", exact: true })
+      .getByRole("button", { name: "Preferences", exact: true })
       .click();
     const preference = page.getByRole("switch", { name: "Show context usage in composer" });
     await preference.click();
@@ -737,7 +723,7 @@ test("chat detail, collapse, busy-send and shared link preferences persist witho
     await page.getByRole("button", { name: "Settings", exact: true }).click();
     await page
       .getByRole("navigation", { name: "Settings" })
-      .getByRole("button", { name: "Appearance", exact: true })
+      .getByRole("button", { name: "Preferences", exact: true })
       .click();
   };
   await openAppearance();
@@ -807,11 +793,18 @@ test("chat detail, collapse, busy-send and shared link preferences persist witho
 test("the Bot messaging switch persists through the real settings handler", async ({ aiden }) => {
   let page = aiden.page;
   await finishLmStudioOnboarding(page);
-  await page.getByRole("button", { name: "Settings", exact: true }).click();
-  await page
-    .getByRole("navigation", { name: "Settings" })
-    .getByRole("button", { name: "Approvals", exact: true })
-    .click();
+  const openBotsSettings = async () => {
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    const navigation = page.getByRole("navigation", { name: "Settings" });
+    const devicesBots = navigation.getByRole("button", { name: "Devices & Bots", exact: true });
+    if (await devicesBots.isVisible()) {
+      await devicesBots.click();
+      await page.getByRole("tab", { name: "Bots", exact: true }).click();
+    } else {
+      await navigation.getByRole("button", { name: "Bots", exact: true }).click();
+    }
+  };
+  await openBotsSettings();
   const toggle = () => page.getByRole("switch", { name: "Bot messaging", exact: true });
   await expect(toggle()).toBeChecked();
   await toggle().click();
@@ -826,11 +819,7 @@ test("the Bot messaging switch persists through the real settings handler", asyn
     )
     .toBe(false);
   page = await aiden.relaunch();
-  await page.getByRole("button", { name: "Settings", exact: true }).click();
-  await page
-    .getByRole("navigation", { name: "Settings" })
-    .getByRole("button", { name: "Approvals", exact: true })
-    .click();
+  await openBotsSettings();
   await expect(toggle()).not.toBeChecked();
   const invalid = await page.evaluate(async () => {
     try {
@@ -906,9 +895,9 @@ test("a Settings page or tab opens at the top, not at the last page's offset", a
     await expect.poll(() => content.evaluate((element) => element.scrollTop)).toBeGreaterThan(200);
   };
 
-  await navigation.getByRole("button", { name: "Appearance", exact: true }).click();
+  await navigation.getByRole("button", { name: "Preferences", exact: true }).click();
   await expect(
-    page.getByRole("heading", { level: 1, name: "Appearance", exact: true }),
+    page.getByRole("heading", { level: 1, name: "Preferences", exact: true }),
   ).toBeVisible();
   await scrollDown();
   await navigation.getByRole("button", { name: "Voice & Speech", exact: true }).click();
@@ -925,23 +914,23 @@ test("a Settings page or tab opens at the top, not at the last page's offset", a
   await expect.poll(() => content.evaluate((element) => element.scrollTop)).toBe(0);
   await expect(tts).toBeFocused();
 
-  // Going from a spot on a page (the Links row on Appearance) to the page itself starts at the top as well.
+  // Going from a spot on a page (the Links row on Preferences) to the page itself starts at the top as well.
   const search = page.getByRole("searchbox", { name: "Search settings" });
   await search.fill("open links");
-  await navigation.getByRole("button", { name: "Appearance", exact: true }).click();
+  await navigation.getByRole("button", { name: "Preferences", exact: true }).click();
   await expect(
     page.getByRole("combobox", { name: "Open chat links in", exact: true }),
   ).toBeInViewport();
   await expect.poll(() => content.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
   await search.fill("");
-  await navigation.getByRole("button", { name: "Appearance", exact: true }).click();
+  await navigation.getByRole("button", { name: "Preferences", exact: true }).click();
   await expect.poll(() => content.evaluate((element) => element.scrollTop)).toBe(0);
   await expect(
-    page.getByRole("heading", { level: 1, name: "Appearance", exact: true }),
+    page.getByRole("heading", { level: 1, name: "Preferences", exact: true }),
   ).toBeInViewport();
 });
 
-test("settings search opens the tab that matched, the Links row on Appearance and Bot messaging on Approvals", async ({
+test("settings search opens the tab that matched, the Links row on Appearance and Bot messaging on Bots", async ({
   aiden,
 }) => {
   const { page } = aiden;
@@ -958,27 +947,32 @@ test("settings search opens the tab that matched, the Links row on Appearance an
   );
 
   await search.fill("open links");
-  await navigation.getByRole("button", { name: "Appearance", exact: true }).click();
+  await navigation.getByRole("button", { name: "Preferences", exact: true }).click();
   const links = page.getByRole("combobox", { name: "Open chat links in", exact: true });
   await expect(links).toBeInViewport();
   await expect(
-    page.getByRole("heading", { level: 1, name: "Appearance", exact: true }),
+    page.getByRole("heading", { level: 1, name: "Preferences", exact: true }),
   ).toHaveCount(1);
 
   // Asking again brings the row back after the page was scrolled away from it.
   await page
-    .getByRole("heading", { level: 1, name: "Appearance", exact: true })
+    .getByRole("heading", { level: 1, name: "Preferences", exact: true })
     .scrollIntoViewIfNeeded();
   await expect(links).not.toBeInViewport();
-  await navigation.getByRole("button", { name: "Appearance", exact: true }).click();
+  await navigation.getByRole("button", { name: "Preferences", exact: true }).click();
   await expect(links).toBeInViewport();
 
-  // Bot messaging is a spot on Approvals: its tab shows and the switch scrolls into view.
+  // Bot messaging lives on the Bots tab of Devices & Bots (or Bots on Linux).
   await search.fill("message each other");
-  await navigation.getByRole("button", { name: "Approvals", exact: true }).click();
-  await expect(page.getByRole("tab", { name: "Approvals", exact: true })).toHaveAttribute(
-    "aria-selected",
-    "true",
-  );
+  const devicesBots = navigation.getByRole("button", { name: "Devices & Bots", exact: true });
+  if (await devicesBots.isVisible()) {
+    await devicesBots.click();
+    await expect(page.getByRole("tab", { name: "Bots", exact: true })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+  } else {
+    await navigation.getByRole("button", { name: "Bots", exact: true }).click();
+  }
   await expect(page.getByRole("switch", { name: "Bot messaging", exact: true })).toBeInViewport();
 });

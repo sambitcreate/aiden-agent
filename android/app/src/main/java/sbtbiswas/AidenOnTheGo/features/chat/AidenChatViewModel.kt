@@ -1457,7 +1457,7 @@ class AidenChatViewModel(
     }
 
     /** The player closed: its video leaves the cache. */
-    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @OptIn(kotlinx.coroutines.DelicateCoroutinesApi::class)
     fun releaseBrowserRecording(recording: AidenBrowserRecordingFile) {
         // onDispose can follow ViewModel clearing. This finite, non-suspending
         // cleanup must start even when that scope has already been cancelled.
@@ -2888,7 +2888,7 @@ class AidenChatViewModel(
         }
     }
 
-    // --- Contract revision 24: runs started on the Mac, in Telegram or by the scheduler ---
+    // --- Contract revision 24: runs started on the Mac or by the scheduler ---
 
     private class ForeignRunSuperseded : Exception()
 
@@ -3354,7 +3354,7 @@ class AidenChatViewModel(
         val button = approval.card?.let { it.button(decision, scope) ?: return }
         val client = activeClient() ?: return
         _isRespondingToApproval.value = true
-        _answeredApproval.value = button?.let { AidenApprovalAnsweredLine(approval.id, approval.card?.title.orEmpty(), it.answered) }
+        _answeredApproval.value = button?.let { AidenApprovalAnsweredLine(approval.id, approval.card.title, it.answered) }
         foreignTranscript?.flush()
         liveReveal.flush()
         projection.markAnsweredLocally(approvalId)
@@ -3459,7 +3459,7 @@ class AidenChatViewModel(
         val client = activeClient() ?: return
         val streamId = activeStreamId ?: return
         _isRespondingToApproval.value = true
-        _answeredApproval.value = button?.let { AidenApprovalAnsweredLine(approval.id, approval.card?.title.orEmpty(), it.answered) }
+        _answeredApproval.value = button?.let { AidenApprovalAnsweredLine(approval.id, approval.card.title, it.answered) }
         _pendingApproval.value = null
         _streamState.value = AidenStreamState.RUNNING
 

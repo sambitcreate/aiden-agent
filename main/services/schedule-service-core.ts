@@ -1144,8 +1144,7 @@ export function createScheduleServiceCore(dependencies: ScheduleServiceDependenc
         for (const task of tasks) {
           if (task.pendingRoutineFires?.length) hasAnyPending = true;
           if (!task.enabled && !task.pendingRoutineFires?.length) continue;
-          let latest: ScheduledTask | undefined;
-          latest = await withTaskLifecycle(task.id, async () => {
+          const latest: ScheduledTask | undefined = await withTaskLifecycle(task.id, async () => {
             if (!isCurrent()) return undefined;
             try {
               // A restart must not lose its catch-up to the cancelled predecessor

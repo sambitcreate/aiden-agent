@@ -101,7 +101,6 @@ function settingsIpc(
       };
       return access;
     },
-    "bots:getTelegramBinding": () => null,
   });
   return { calls, updates, accessUpdates, current: () => bot };
 }
@@ -152,7 +151,6 @@ test("the settings read top to bottom in one order, and nothing waits to be save
       "Model",
       "Health",
       "Permissions",
-      "Replies",
       "Instructions",
       "How other Bots see it",
       "Tools",
@@ -457,9 +455,7 @@ test("with Bot messaging off for every Bot, the switch is off-limits and says wh
       true,
     ),
   );
-  assert.ok(
-    screen.getByText("Bot messaging is off for every Bot in Settings → Approvals → Advanced."),
-  );
+  assert.ok(screen.getByText("Bot messaging is off for every Bot in Settings → Bots."));
 });
 
 test("Default look in the look popover puts the default colour and shape back at once", async () => {

@@ -22,8 +22,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import sbtbiswas.AidenOnTheGo.features.remote.aidenProgressCapabilitiesToRequest
-import sbtbiswas.AidenOnTheGo.features.remote.aidenRequestChatJobs
-import sbtbiswas.AidenOnTheGo.features.remote.aidenShouldRequestChatJobs
 import sbtbiswas.AidenOnTheGo.models.AidenBackgroundJob
 import sbtbiswas.AidenOnTheGo.models.AidenBackgroundJobCopy
 import sbtbiswas.AidenOnTheGo.models.AidenBackgroundJobTransport
@@ -219,21 +217,21 @@ class AidenBackgroundJobsTest {
     fun theJobsGrantIsAskedForAloneOnlyFromAMacThatOffersIt() = runBlocking {
         val offering = mac(base, offers = listOf(AidenRemoteCapability.CHAT_JOBS))
         assertFalse("offered is not held", offering.supportsBackgroundJobs)
-        assertTrue(aidenShouldRequestChatJobs(offering, installationHolding(base)))
+        assertTrue(aidenTestWouldRequest(offering, installationHolding(base), AidenRemoteCapability.CHAT_JOBS))
         assertFalse(
             "it never rides along with the progress grants",
             aidenProgressCapabilitiesToRequest(offering, installationHolding(base)).contains(AidenRemoteCapability.CHAT_JOBS)
         )
-        assertFalse("not offered", aidenShouldRequestChatJobs(mac(base, emptyList()), installationHolding(base)))
+        assertFalse("not offered", aidenTestWouldRequest(mac(base, emptyList()), installationHolding(base), AidenRemoteCapability.CHAT_JOBS))
         assertFalse(
             "already held",
-            aidenShouldRequestChatJobs(offering, installationHolding(base + AidenRemoteCapability.CHAT_JOBS))
+            aidenTestWouldRequest(offering, installationHolding(base + AidenRemoteCapability.CHAT_JOBS), AidenRemoteCapability.CHAT_JOBS)
         )
 
         val names = base.map { it.rawValue }
         server.enqueue(MockResponse().setResponseCode(200).setBody("""{"capabilities":${JsonArray((names + "chat:jobs").map(::JsonPrimitive))}}"""))
         server.enqueue(MockResponse().setResponseCode(200).setBody(serverBody(names + "chat:jobs")))
-        val granted = requireNotNull(aidenRequestChatJobs(client, offering, installationHolding(base)))
+        val granted = requireNotNull(aidenNegotiateForTest(client, offering, installationHolding(base)))
         val ask = server.takeRequest(5, TimeUnit.SECONDS)!!
         assertEquals("/api/aiden/v1/device/capabilities", ask.path)
         assertEquals(
@@ -249,7 +247,7 @@ class AidenBackgroundJobsTest {
             server.enqueue(MockResponse().setResponseCode(status).setBody(
                 """{"error":{"code":"${if (status == 404) "not_found" else "invalid_request"}","message":"Nope.","requestId":"req_1","retryable":false}}"""
             ))
-            assertNull("$status leaves the pairing as it was", aidenRequestChatJobs(client, offering, installationHolding(base)))
+            assertNull("$status leaves the pairing as it was", aidenNegotiateForTest(client, offering, installationHolding(base)))
             server.takeRequest(5, TimeUnit.SECONDS)
         }
     }

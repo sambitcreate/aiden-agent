@@ -1,4 +1,3 @@
-/* global console, process */
 /**
  * Builds every native C helper concurrently. Each builder skips its compile
  * when the output's fingerprint stamp still matches (see native-c-build-core),
@@ -18,7 +17,6 @@ export const NATIVE_C_HELPER_BUILDERS = Object.freeze([
   "build-worktree-remover.mjs",
   "build-worktree-file-io.mjs",
   "build-imcp-launcher.mjs",
-  "build-bot-inbox-writer.mjs",
   "build-lease-flock.mjs",
   "build-subagent-run-store.mjs",
   "build-subagent-file-mutator.mjs",
