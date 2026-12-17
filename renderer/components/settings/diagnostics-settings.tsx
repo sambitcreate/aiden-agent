@@ -213,7 +213,7 @@ export function DiagnosticsSettings() {
         open={confirmation === "delete"}
         onOpenChange={(open) => setConfirmation(open ? "delete" : null)}
         title="Delete local diagnostic data?"
-        description="Permanently removes local journals, health aggregates, and crash dumps. Chats, settings, credentials, and models stay."
+        description="Removes local journals, health aggregates, and crash dumps. It does not delete chats, settings, credentials, or models."
         confirmLabel={action === "delete" ? "Deleting…" : "Delete diagnostic data"}
         confirmVariant="destructive"
         busy={action === "delete"}
@@ -236,7 +236,7 @@ export function DiagnosticsSettings() {
         open={confirmation === "mode"}
         onOpenChange={(open) => setConfirmation(open ? "mode" : null)}
         title="Enable local crash capture?"
-        description="Crash memory may include sensitive data. Dumps stay local (3 max, 7 days), never auto-upload, and turn off on restart."
+        description="May contain sensitive data. Dumps stay local (3 max, 7 days), are never uploaded automatically, and stop on restart."
         confirmLabel={action === "mode" ? "Enabling…" : "Enable until restart"}
         busy={action === "mode"}
         keepOpenOnConfirm
