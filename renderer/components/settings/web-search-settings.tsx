@@ -53,6 +53,7 @@ import {
 } from "../ui";
 import { InfoHint } from "../ui-info-hint";
 import { ProviderIcon } from "../provider-icon";
+import { SETTINGS_DESCRIPTIONS } from "../../shared/settings-descriptions";
 import { webSearchApi } from "../../lib/ipc-settings";
 import { errorMessage } from "../../lib/ipc-error";
 import { queryKeys } from "../../lib/queries";
@@ -1680,8 +1681,7 @@ export function WebSearchSettings() {
             color="secondary"
             className="mt-1 max-w-xl leading-relaxed"
           >
-            Search current information in attended conversations. No startup or background search
-            occurs.
+            {SETTINGS_DESCRIPTIONS.websearch}
           </Text>
         </div>
         <div className="flex shrink-0 items-center gap-2">
