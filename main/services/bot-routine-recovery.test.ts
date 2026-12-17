@@ -140,16 +140,20 @@ function harness(checkRetrySafety?: (requestId: string) => Promise<boolean>) {
   const replies: BotRoutineSubmissionOutcome[] = [];
   const sends: string[] = [];
   const submissions = new Map<string, string>();
-  const stalled = new Set<string>();
+  const stalled = new Map<string, string>();
   const claims: Array<{ stepIds: string[]; toolNames: string[] } | undefined> = [];
   const session: BotRoutinePorts & {
     canRetryRoutineRequest(botId: string, requestId: string): Promise<boolean>;
-    consumeStall(botId: string): boolean;
+    consumeStall(botId: string, submissionId: string): boolean;
     checkClaims(botId: string): Promise<{ stepIds: string[]; toolNames: string[] } | undefined>;
   } = {
     canRetryRoutineRequest: async (_botId, requestId) =>
       submissions.has(requestId) && (checkRetrySafety ? await checkRetrySafety(requestId) : true),
-    consumeStall: (botId) => stalled.delete(botId),
+    consumeStall: (botId, submissionId) => {
+      if (stalled.get(botId) !== submissionId) return false;
+      stalled.delete(botId);
+      return true;
+    },
     checkClaims: async () => claims.shift(),
     async state() {
       return { kind: "idle" };
@@ -171,11 +175,12 @@ function harness(checkRetrySafety?: (requestId: string) => Promise<boolean>) {
     async markSilent() {},
   };
   const { open, resolved, issues } = fakeIssues();
-  let scheduler: ReturnType<typeof createScheduleServiceCore>;
+  const schedulerRef: { current?: ReturnType<typeof createScheduleServiceCore> } = {};
   const recovery = createBotRoutineRecovery({
     store,
     canRetryRoutineRequest: session.canRetryRoutineRequest,
-    pauseAfterFailedRun: (id, activeRunId) => scheduler.pauseAfterFailedRun(id, activeRunId),
+    pauseAfterFailedRun: (id, activeRunId) =>
+      schedulerRef.current!.pauseAfterFailedRun(id, activeRunId),
     issues,
     now: () => Date.now(),
   });
@@ -192,7 +197,7 @@ function harness(checkRetrySafety?: (requestId: string) => Promise<boolean>) {
     broadcast: () => undefined,
     afterRun: (task, recorded, trigger) => recovery.afterRun(task, recorded, trigger),
   });
-  scheduler = createScheduleServiceCore({
+  const scheduler = createScheduleServiceCore({
     store,
     execution: {
       run: (task: ScheduledTask, runId?: string, trigger?: ScheduledRunTrigger) =>
@@ -207,6 +212,7 @@ function harness(checkRetrySafety?: (requestId: string) => Promise<boolean>) {
     pendingRetryIntervalMs: 5,
     catchUp: { staggerMs: 0 },
   });
+  schedulerRef.current = scheduler;
   const routines = createBotRoutineService({
     store,
     service: scheduler,
@@ -539,7 +545,7 @@ test("a stalled routine records stalled and gets a retry", async () => {
     prompt: "Brief me.",
   });
   h.replies.push({ kind: "interrupted", settled: true });
-  h.stalled.add("bot-1");
+  h.stalled.set("bot-1", "sub-1");
   const failed = await fire(h, routine.id, Date.now() - 1_000);
   assert.equal(failed.result, "error");
   assert.deepEqual(failed.failure, { kind: "stalled", code: "no_progress" });
@@ -547,6 +553,55 @@ test("a stalled routine records stalled and gets a retry", async () => {
     (await h.store.get(routine.id))?.pendingRoutineFires?.filter((entry) => entry.retry).length,
     1,
   );
+});
+
+test("a stalled routine fire records stalled and gets a retry outside the recovery path", async () => {
+  const h = harness();
+  const routine = await h.routines.create({
+    botId: "bot-1",
+    name: "Briefing",
+    schedule: { kind: "daily", time: "09:00" },
+    prompt: "Brief me.",
+  });
+  h.replies.push({ kind: "interrupted", settled: true });
+  h.stalled.set("bot-1", "sub-1");
+  const task = await h.store.get(routine.id);
+  assert.ok(task);
+  const at = Date.now() - 1_000;
+  await h.store.updateRuntime(routine.id, { nextRunAt: at });
+  const claimed = await h.store.claimRoutineFire(routine.id, at, at + 86_400_000);
+  const failed = await h.executor.run(claimed, {
+    runId: "live-admission-not-recovered",
+    trigger: { kind: "automatic", fireTime: at },
+    signal: new AbortController().signal,
+  });
+  assert.equal(failed.result, "error");
+  assert.deepEqual(failed.failure, { kind: "stalled", code: "no_progress" });
+  assert.equal(
+    (await h.store.get(routine.id))?.pendingRoutineFires?.filter((entry) => entry.retry).length,
+    1,
+  );
+});
+
+test("a stale stall mark for an earlier submission does not mark a later routine run as stalled", async () => {
+  const h = harness();
+  const routine = await h.routines.create({
+    botId: "bot-1",
+    name: "Briefing",
+    schedule: { kind: "daily", time: "09:00" },
+    prompt: "Brief me.",
+  });
+  h.replies.push({ kind: "interrupted", settled: true });
+  h.stalled.set("bot-1", "sub-stale");
+  const run = await fire(h, routine.id, Date.now() - 1_000);
+  assert.equal(run.result, "skipped");
+  assert.equal(run.failure, undefined);
+  assert.equal(
+    (await h.store.get(routine.id))?.pendingRoutineFires?.filter((entry) => entry.retry).length ??
+      0,
+    0,
+  );
+  assert.equal(h.stalled.get("bot-1"), "sub-stale", "unmatched mark is not consumed");
 });
 
 test("a flagged routine result stays success, records tool_error and adds the fixed line once", async () => {

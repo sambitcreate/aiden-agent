@@ -8,6 +8,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.heading
@@ -106,7 +107,7 @@ fun AidenBotWatchesScreen(botId: String, coordinator: AidenRemoteCoordinator, on
                             }))
                             if (error == AidenBotWatchError.CONFLICT && draft?.id != null) {
                                 ui.view?.watches?.find { it.id == draft.id }?.let { current ->
-                                    Text(stringResource(R.string.bot_watch_current_config, current.name,
+                                    Text(pluralStringResource(R.plurals.bot_watch_current_config, current.everyMinutes, current.name,
                                         current.source.accountLabel, current.source.resourceLabel, current.everyMinutes, current.prompt),
                                         style = MaterialTheme.typography.bodySmall)
                                 }
@@ -145,7 +146,7 @@ fun AidenBotWatchesScreen(botId: String, coordinator: AidenRemoteCoordinator, on
                                 Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Text(watch.name, style = MaterialTheme.typography.titleMedium, modifier = Modifier.semantics { heading() })
                                     Text("${watch.source.providerLabel} · ${watch.source.accountLabel}\n${watch.source.resourceLabel}", style = MaterialTheme.typography.bodyMedium, color = palette.secondary)
-                                    Text(stringResource(R.string.bot_watch_interval_state, watch.everyMinutes, watchStateLabel(watch.state)), style = MaterialTheme.typography.bodyMedium)
+                                    Text(pluralStringResource(R.plurals.bot_watch_interval_state, watch.everyMinutes, watch.everyMinutes, watchStateLabel(watch.state)), style = MaterialTheme.typography.bodyMedium)
                                     Text(watch.lastCheckAt?.let { stringResource(R.string.bot_watch_last_check, watchTime(it)) } ?: stringResource(R.string.bot_watch_never_checked), style = MaterialTheme.typography.bodySmall, color = palette.secondary)
                                     watch.lastError?.let { Text(it, color = aidenBotErrorTextColor(), style = MaterialTheme.typography.bodySmall) }
                                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -164,7 +165,12 @@ fun AidenBotWatchesScreen(botId: String, coordinator: AidenRemoteCoordinator, on
                     ui.testResult?.let { result ->
                         Surface(color = palette.raised, shape = MaterialTheme.shapes.large) {
                             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text(stringResource(R.string.bot_watch_test_result, watchCheckLabel(result.result), result.itemCount, result.changeCount))
+                                Text(stringResource(
+                                    R.string.bot_watch_test_result,
+                                    watchCheckLabel(result.result),
+                                    pluralStringResource(R.plurals.bot_watch_test_items, result.itemCount, result.itemCount),
+                                    pluralStringResource(R.plurals.bot_watch_test_changes, result.changeCount, result.changeCount)
+                                ))
                                 Text(stringResource(R.string.bot_watch_test_no_run), style = MaterialTheme.typography.bodySmall, color = palette.secondary)
                                 result.preview.forEach { Text(it, style = MaterialTheme.typography.bodyMedium) }
                             }
@@ -224,7 +230,7 @@ internal fun AidenBotWatchEditor(draft: AidenBotWatchDraft, view: AidenBotWatchL
                 is AidenBotWatchCondition.Calendar -> {
                     TextField(draft.calendarTimezone ?: condition.timezone, { text -> onChange { it.copy(calendarTimezone = AidenBotWatchWire.clamp(text, 100)) } },
                         enabled = enabled, label = { Text(stringResource(R.string.bot_watch_timezone)) }, singleLine = true, colors = aidenTextFieldColors(), shape = MaterialTheme.shapes.large, modifier = Modifier.fillMaxWidth())
-                    val windowLabel = stringResource(R.string.bot_watch_window, condition.lookAheadMinutes)
+                    val windowLabel = pluralStringResource(R.plurals.bot_watch_window, condition.lookAheadMinutes, condition.lookAheadMinutes)
                     Text(windowLabel, style = MaterialTheme.typography.bodyMedium)
                     Slider(value = condition.lookAheadMinutes.toFloat(), onValueChange = { minutes -> onChange { it.copy(condition = condition.copy(lookAheadMinutes = minutes.toInt())) } },
                         valueRange = 15f..1440f, enabled = enabled, modifier = Modifier.semantics { contentDescription = windowLabel })
@@ -233,7 +239,7 @@ internal fun AidenBotWatchEditor(draft: AidenBotWatchDraft, view: AidenBotWatchL
             Text(stringResource(R.string.bot_watch_frequency), style = MaterialTheme.typography.labelLarge)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 (view.templates.find { it.id == draft.condition.templateId }?.intervals ?: emptyList()).forEach { minutes ->
-                    AidenTonalButton(stringResource(if (minutes == draft.everyMinutes) R.string.bot_watch_minutes_selected else R.string.bot_watch_minutes, minutes),
+                    AidenTonalButton(pluralStringResource(if (minutes == draft.everyMinutes) R.plurals.bot_watch_minutes_selected else R.plurals.bot_watch_minutes, minutes, minutes),
                         enabled = enabled, modifier = Modifier.semantics { selected = minutes == draft.everyMinutes }, onClick = { onChange { it.copy(everyMinutes = minutes) } })
                 }
             }

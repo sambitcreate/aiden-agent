@@ -6,6 +6,7 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { installBotTestIpc } from "../main/bots/test-dom";
 import { createBotTestQueryClient, mountWithBotRouter } from "../main/bots/test-providers";
 import { useCommandSystem } from "../lib/command-system";
+import { DISABLED_APP_CAPABILITIES } from "../lib/app-capabilities";
 import { NewChatActionsProvider, type NewChatActions } from "../lib/new-chat-actions";
 import { WorkspaceProvider } from "../lib/workspace-context";
 import { useProvidersModelInfo } from "../lib/queries";
@@ -230,6 +231,54 @@ test("command palette gates chat and model-info fetches until the matching mode 
     paletteCtrl.setOpen(false);
   });
   assert.equal(document.querySelector("[data-command-palette-content]"), null);
+});
+
+test("⌘K Settings names the Bots rows by their settings and finds their keywords", async () => {
+  let paletteCtrl!: ReturnType<typeof useCommandSystem>["palette"];
+  installBotTestIpc({
+    "workspaces:list": () => [workspace],
+    "chats:list": () => [],
+    "providers:list": () => [],
+    "settings:get": () => ({}),
+    "models:info": () => ({}),
+  });
+
+  await mountWithBotRouter(
+    <WorkspaceProvider>
+      <NewChatActionsProvider value={newChatActions}>
+        <PaletteBridge
+          onPalette={(palette) => {
+            paletteCtrl = palette;
+          }}
+        />
+        <AppCommandPalette navigationBlockedReason={null} />
+      </NewChatActionsProvider>
+    </WorkspaceProvider>,
+    {
+      capabilities: {
+        ...DISABLED_APP_CAPABILITIES,
+        platform: "darwin",
+        bots: true,
+        botComputers: true,
+      },
+    },
+  );
+
+  await act(async () => {
+    paletteCtrl.openMode("settings");
+  });
+  const input = await screen.findByLabelText("Search settings");
+
+  fireEvent.change(input, { target: { value: "message each other" } });
+  await waitFor(() => assert.equal(optionNames().length, 1));
+  assert.match(optionNames()[0], /^Bot messaging/u);
+
+  fireEvent.change(input, { target: { value: "bot computers" } });
+  await waitFor(() => assert.ok(optionNames().some((name) => /^Bot computers/u.test(name))));
+
+  fireEvent.change(input, { target: { value: "chat heads" } });
+  await waitFor(() => assert.equal(optionNames().length, 1));
+  assert.match(optionNames()[0], /^Bot bubbles/u);
 });
 
 test("a long model list paginates at 50 rows and reveals the rest via Show more", async () => {

@@ -12,6 +12,7 @@ import {
   SelectItem,
   SelectTrigger,
   SelectValue,
+  SettingsDisclosure,
   Switch,
   Text,
 } from "../ui";
@@ -95,10 +96,11 @@ export function CustomModelOptionsEditor({
           ...overrides,
         };
         return (
-          <details key={id} className="settings-card @container min-w-0 rounded-card bg-well">
-            <summary className="break-words px-4 py-3 text-small-strong text-primary">
-              {metadata[id]?.name ?? info?.[id]?.name ?? id}
-              <Text as="span" variant="small" color="tertiary" className="mt-1 block font-normal">
+          <SettingsDisclosure
+            key={id}
+            title={metadata[id]?.name ?? info?.[id]?.name ?? id}
+            summary={
+              <>
                 {effective.vision === true && overrides.maxImages !== 0
                   ? "Images enabled"
                   : "Text only"}
@@ -106,8 +108,10 @@ export function CustomModelOptionsEditor({
                 {overrides.contextLength
                   ? ` · ${new Intl.NumberFormat().format(overrides.contextLength)} tokens`
                   : ""}
-              </Text>
-            </summary>
+              </>
+            }
+            className="mb-0 min-w-0"
+          >
             <div className="min-w-0">
               {(
                 [
@@ -257,7 +261,7 @@ export function CustomModelOptionsEditor({
                 </Button>
               </div>
             </div>
-          </details>
+          </SettingsDisclosure>
         );
       })}
     </div>

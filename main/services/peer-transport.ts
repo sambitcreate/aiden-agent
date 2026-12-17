@@ -43,6 +43,11 @@ export interface PeerRequest {
    * A resumed feed may legitimately send nothing until something changes.
    */
   onOpen?(): void;
+  /**
+   * Streams only: called inside `frameBoundary` on every completed SSE frame
+   * and heartbeat comment.
+   */
+  onActivity?(): void;
 }
 
 /** A picture upload's bytes (revision 50). */
@@ -546,7 +551,9 @@ export class PeerTransport {
               ),
             );
             response.on("error", () => finish(peerStatusError(status, undefined)));
-            response.on("aborted", () => finish(peerStatusError(status, undefined)));
+            response.once("close", () => {
+              if (!response.complete) finish(peerStatusError(status, undefined));
+            });
             return;
           }
           const binaryMime = mime === "image/png" || mime === "image/jpeg";
@@ -560,14 +567,22 @@ export class PeerTransport {
             return;
           }
           const frames = streaming ? new PeerEventFrames() : undefined;
-          const frameBoundary = () => {
+          const resetDeadline = () => {
             clearTimeout(deadline);
             deadline = setTimeout(timedOut, DEADLINE_MS);
+          };
+          const frameBoundary = () => {
+            resetDeadline();
+            try {
+              input.onActivity?.();
+            } catch {
+              // An observer must not break the stream.
+            }
           };
           if (streaming) {
             // The quiet time before the first frame starts once the stream is accepted,
             // so a slow connect does not shorten it.
-            frameBoundary();
+            resetDeadline();
             try {
               input.onOpen?.();
             } catch {
@@ -618,7 +633,9 @@ export class PeerTransport {
             }
           });
           response.on("error", () => finish(new PeerTransportError("unavailable")));
-          response.on("aborted", () => finish(new PeerTransportError("unavailable")));
+          response.once("close", () => {
+            if (!response.complete) finish(new PeerTransportError("unavailable"));
+          });
         },
       );
       const abort = () => {
