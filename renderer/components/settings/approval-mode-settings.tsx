@@ -11,6 +11,7 @@ import {
   SelectItem,
   SelectTrigger,
   SelectValue,
+  SettingsDisclosure,
   Switch,
   Text,
 } from "../ui";
@@ -69,9 +70,39 @@ export function ApprovalModeSettings({
     settings.data?.approvalModeOrigin === "upgrade" && settings.data.approvalChangesSeen !== true;
   const legacyRoutines = botRoutinesGoAhead(settings.data);
   const approvalModel = parseApprovalModel(settings.data?.approvalModel);
+  const approvalModelAvailable = Boolean(
+    approvalModel &&
+    usable.some(
+      (provider) =>
+        provider.id === approvalModel.providerId && provider.models.includes(approvalModel.model),
+    ),
+  );
   const modelChoice = approvalModel
     ? modelValue(approvalModel.providerId, approvalModel.model)
     : CHAT_MODEL;
+  const settingsLoaded = settings.data !== undefined;
+  const childChats = childChatsEnabled(settings.data);
+  const approvalModelSummary = !approvalModel
+    ? "The chat's model"
+    : approvalModelAvailable
+      ? approvalModel.model
+      : `${approvalModel.model} (unavailable)`;
+  const advancedSummary = !settingsLoaded
+    ? settings.isLoading
+      ? "Loading…"
+      : "Settings unavailable"
+    : [
+        approvalModelSummary,
+        ...(offersChildChats
+          ? [childChats ? "Chats can start other chats on" : "Chats can start other chats off"]
+          : []),
+        ...(legacyRoutines ? ["Routines go ahead on"] : []),
+      ].join(" · ");
+  const [advancedOpen, setAdvancedOpen] = React.useState(legacyRoutines);
+  const [advancedTouched, setAdvancedTouched] = React.useState(false);
+  if (legacyRoutines && !advancedOpen && !advancedTouched) {
+    setAdvancedOpen(true);
+  }
 
   const choose = (next: ApprovalMode) => {
     if (next === mode && settings.data?.approvalMode !== undefined) return;
@@ -147,17 +178,36 @@ export function ApprovalModeSettings({
             />
           ))}
         </RadioGroup>
-        {!usableModel && !providers.isLoading ? (
-          <Text as="p" variant="small" color="secondary" className="px-4 pb-4 text-pretty">
-            Auto appears once a model is connected in Providers.
+        <div className="flex flex-col gap-1.5 px-4 pb-4">
+          <Text as="p" variant="small" color="secondary" className="text-pretty">
+            In Auto, each action it reviews is sent to the approval model, with typed text,
+            passwords and card details left out.
           </Text>
-        ) : null}
+          {!usableModel && !providers.isLoading ? (
+            <Text as="p" variant="small" color="secondary" className="text-pretty">
+              Auto appears once a model is connected in Providers.
+            </Text>
+          ) : null}
+        </div>
       </FieldSet>
       {children}
-      <FieldSet title="Advanced">
+      <SettingsDisclosure
+        title="Advanced"
+        summary={advancedSummary}
+        open={advancedOpen}
+        onOpenChange={(next) => {
+          setAdvancedTouched(true);
+          setAdvancedOpen(next);
+        }}
+      >
         <Field
           label="Approval model"
-          description="The model Auto asks before an action runs. By default it's the chat's own model, or for a Bot the Bot's own model, so nothing goes anywhere the chat or Bot wasn't already using. Each action it reviews is sent to this model, with typed text, passwords and card details left out."
+          hint={
+            <InfoHint topic="approval model">
+              The model Auto asks before an action runs. By default it uses the chat's or Bot's own
+              model so nothing goes elsewhere.
+            </InfoHint>
+          }
         >
           <Select
             value={modelChoice}
@@ -190,12 +240,7 @@ export function ApprovalModeSettings({
                   </SelectItem>
                 )),
               )}
-              {approvalModel &&
-              !usable.some(
-                (provider) =>
-                  provider.id === approvalModel.providerId &&
-                  provider.models.includes(approvalModel.model),
-              ) ? (
+              {approvalModel && !approvalModelAvailable ? (
                 <SelectItem
                   value={modelChoice}
                 >{`${approvalModel.model} (unavailable)`}</SelectItem>
@@ -206,11 +251,16 @@ export function ApprovalModeSettings({
         {offersChildChats ? (
           <Field
             label="Chats can start other chats"
-            description="A chat can hand parts of a task to new chats in its workspace and follow them. Started chats can't do more than the chat that started them, and their approvals still come to you."
+            hint={
+              <InfoHint topic="chats starting other chats">
+                Started chats can't do more than the chat that started them.
+              </InfoHint>
+            }
+            description="A chat can start follow-up chats in its workspace; their approvals still come to you."
           >
             <Switch
               aria-label="Chats can start other chats"
-              checked={childChatsEnabled(settings.data)}
+              checked={childChats}
               disabled={settings.isLoading}
               aria-busy={saving}
               onCheckedChange={(next) =>
@@ -225,7 +275,13 @@ export function ApprovalModeSettings({
         {legacyRoutines ? (
           <Field
             label="Routines go ahead without asking"
-            description="An older setting you turned on: routines run Ask first steps and connected-app changes without your OK. Once off, it can't be turned back on; use Never ask instead."
+            hint={
+              <InfoHint topic="routines going ahead">
+                An older setting you turned on. Once off, it can't be turned back on; use Never ask
+                instead.
+              </InfoHint>
+            }
+            description="Routines run Ask first steps and connected-app changes without asking."
           >
             <Switch
               aria-label="Let routines go ahead without asking"
@@ -241,7 +297,7 @@ export function ApprovalModeSettings({
             />
           </Field>
         ) : null}
-      </FieldSet>
+      </SettingsDisclosure>
     </>
   );
 }
