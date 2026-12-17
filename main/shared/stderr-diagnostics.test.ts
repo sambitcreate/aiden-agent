@@ -81,3 +81,82 @@ test("stderr framer enforces the 64 KiB buffer bound and recovers cleanly for su
   assert.ok(records.includes("recovered line"));
   assert.ok(records.includes("after block overflow"));
 });
+
+test("stderr framer groups multiline PEM blocks and redacts before truncating oversized records", (t) => {
+  const group = "test:stderr-framer-pem";
+  const opaque = "stderr-framer-oversized-secret-7742";
+  t.after(() => replaceSecretGroup(group, []));
+  replaceSecretGroup(group, [opaque]);
+
+  const records: string[] = [];
+  const framer = createStderrDiagnosticFramer({
+    onRecord: (record) => records.push(record),
+    maxBufferBytes: 512,
+  });
+  framer.push("-----BEGIN RSA PRIVATE KEY-----\n");
+  framer.push("MIIEowIBAAKCAQEAprivatekeybody\n");
+  framer.push("-----END RSA PRIVATE KEY-----\n");
+  framer.push(`${"x".repeat(500)} ${opaque} tail\n`);
+  framer.flush();
+
+  assert.equal(records.length, 2);
+  assert.equal(records[0]!.includes("MIIEowIBAAKCAQEAprivatekeybody"), false);
+  assert.equal(records[0]!.includes("BEGIN RSA PRIVATE KEY"), false);
+  assert.ok(records[0]!.includes("[redacted]"));
+  assert.equal(records[1]!.includes("stderr-fram"), false);
+  assert.ok(records[1]!.includes("[redacted]"));
+  assert.ok(Buffer.byteLength(records[1]!, "utf8") <= 512);
+});
+
+test("stderr framer drops oversized PEM key bodies until the END line", () => {
+  const records: string[] = [];
+  const framer = createStderrDiagnosticFramer({
+    onRecord: (record) => records.push(record),
+    maxBufferBytes: 256,
+  });
+  framer.push("-----BEGIN PRIVATE KEY-----\n");
+  framer.push(`${"MIIEowIBAAKCAQEA".repeat(30)}\n`);
+  framer.push("MOREKEYMATERIAL\n");
+  framer.push("-----END PRIVATE KEY-----\n");
+  framer.push("after pem\n");
+  framer.flush();
+
+  assert.equal(
+    records.some((record) => record.includes("MIIE")),
+    false,
+  );
+  assert.equal(
+    records.some((record) => record.includes("MOREKEY")),
+    false,
+  );
+  assert.ok(records.includes("after pem"));
+});
+
+test("stderr framer survives lone-surrogate registered secrets and throwing redactors", (t) => {
+  const group = "test:stderr-framer-lone-surrogate";
+  t.after(() => replaceSecretGroup(group, []));
+  replaceSecretGroup(group, ["lone-\uD800-surrogate-secret"]);
+
+  const records: string[] = [];
+  const framer = createStderrDiagnosticFramer({ onRecord: (record) => records.push(record) });
+  assert.doesNotThrow(() => {
+    framer.push("line with lone-\uD800-surrogate-secret\n");
+    framer.push("next line\n");
+    framer.flush();
+  });
+  assert.equal(records.length, 2);
+  assert.equal(records.join("\n").includes("surrogate-secret"), false);
+  assert.ok(records.includes("next line"));
+
+  const throwing = createStderrDiagnosticFramer({
+    onRecord: (record) => records.push(record),
+    redact: () => {
+      throw new Error("redaction failed");
+    },
+  });
+  assert.doesNotThrow(() => {
+    throwing.push("dropped record\n");
+    throwing.push("dropped again\n");
+    throwing.flush();
+  });
+});

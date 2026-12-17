@@ -272,7 +272,11 @@ export class AcpProcess {
   }
 
   private consumeStderr(chunk: string, onRawLine?: (line: string) => void): void {
-    this.stderrFramer.push(chunk);
+    try {
+      this.stderrFramer.push(chunk);
+    } catch {
+      // Diagnostic framing/redaction must never break stderr I/O or exit settlement.
+    }
     if (!onRawLine) return;
     this.rawStderrPartial += chunk;
     let index: number;
@@ -286,7 +290,11 @@ export class AcpProcess {
   }
 
   private flushStderr(onRawLine?: (line: string) => void): void {
-    this.stderrFramer.flush();
+    try {
+      this.stderrFramer.flush();
+    } catch {
+      // Diagnostic framing/redaction must never break exit settlement.
+    }
     if (onRawLine && this.rawStderrPartial) {
       const trailing = this.rawStderrPartial.replace(/\r$/u, "");
       safely(() => onRawLine(trailing));

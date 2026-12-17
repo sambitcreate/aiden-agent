@@ -136,3 +136,46 @@ test("runtime secret registry ignores short values and common config literals", 
   const prose = "flag=true mode=false empty=null opt=none short=abc";
   assert.equal(redactModelText(prose), prose);
 });
+
+test("runtime secret registry covers base64/base64url forms and rejects common words", (t) => {
+  const group = "test:redaction-forms";
+  const secret = 'tok/a+b "quoted"-7788';
+  t.after(() => {
+    replaceSecretGroup(group, []);
+  });
+  replaceSecretGroup(group, [secret, "production", "automatically", "short"]);
+
+  const base64 = Buffer.from(secret, "utf8").toString("base64");
+  const base64url = base64.replace(/\+/gu, "-").replace(/\//gu, "_").replace(/=+$/gu, "");
+  const sample = `b64=${base64} url=${base64url} prose=production automatically short`;
+  const redacted = redactModelText(sample);
+  assert.equal(redacted.includes(base64), false);
+  assert.equal(redacted.includes(base64url), false);
+  assert.ok(redacted.includes("production automatically short"));
+});
+
+test("registered lone-surrogate secrets never break redaction", (t) => {
+  const group = "test:redaction-lone-surrogate";
+  const secret = "surrogate-\uD800-secret-9911";
+  t.after(() => {
+    replaceSecretGroup(group, []);
+  });
+  assert.doesNotThrow(() => replaceSecretGroup(group, [secret]));
+  assert.equal(redactModelText(`value ${secret}`).includes(secret), false);
+});
+
+test("unquoted keyed values keep ampersands unless a new query parameter starts", () => {
+  assert.equal(redactCredentialTokens("password=p@ss&word", MARK), `password=${MARK}`);
+  assert.equal(
+    redactCredentialTokens("https://host/path?token=abc12345&page=2", MARK),
+    `https://host/path?token=${MARK}&page=2`,
+  );
+});
+
+test("unterminated PEM blocks are redacted through the last line", () => {
+  const input = "error:\n-----BEGIN PRIVATE KEY-----\nMIIEprivatekeybody\n";
+  const output = redactCredentialTokens(input, MARK);
+  assert.equal(output.includes("BEGIN PRIVATE KEY"), false);
+  assert.equal(output.includes("MIIEprivatekeybody"), false);
+  assert.ok(output.includes(MARK));
+});

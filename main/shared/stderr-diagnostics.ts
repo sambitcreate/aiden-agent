@@ -101,6 +101,9 @@ function opensMultilineBlock(line: string): number {
   return delta > 0 ? delta : 0;
 }
 
+const PEM_BEGIN_LINE = /^\s*-----BEGIN (?:[^-\n]+ )?PRIVATE KEY-----/iu;
+const PEM_END_LINE = /-----END (?:[^-\n]+ )?PRIVATE KEY-----/iu;
+
 export class StderrDiagnosticFramer {
   private readonly onRecord: (record: string) => void;
   private readonly maxBufferBytes: number;
@@ -110,6 +113,9 @@ export class StderrDiagnosticFramer {
   private blockLines: string[] = [];
   private blockBytes = 0;
   private blockDepth = 0;
+  private pemLines: string[] = [];
+  private pemBytes = 0;
+  private discardingPem = false;
 
   constructor(options: StderrDiagnosticFramerOptions) {
     this.onRecord = options.onRecord;
@@ -119,33 +125,63 @@ export class StderrDiagnosticFramer {
 
   /** Feed a raw stderr chunk into the framer. */
   push(chunk: string | Buffer): void {
-    const text = typeof chunk === "string" ? chunk : chunk.toString("utf8");
-    if (!text) return;
+    try {
+      const text = typeof chunk === "string" ? chunk : chunk.toString("utf8");
+      if (!text) return;
 
-    this.partial += text;
+      this.partial += text;
 
-    let newlineIndex: number;
-    while ((newlineIndex = this.partial.indexOf("\n")) >= 0) {
-      const rawLine = this.partial.slice(0, newlineIndex).replace(/\r$/u, "");
-      this.partial = this.partial.slice(newlineIndex + 1);
-      this.handleLine(rawLine);
+      let newlineIndex: number;
+      while ((newlineIndex = this.partial.indexOf("\n")) >= 0) {
+        const rawLine = this.partial.slice(0, newlineIndex).replace(/\r$/u, "");
+        this.partial = this.partial.slice(newlineIndex + 1);
+        this.handleLine(rawLine);
+      }
+
+      this.enforceBufferBound();
+    } catch {
+      // Framing or redaction failures must never break child-process I/O.
     }
-
-    this.enforceBufferBound();
   }
 
   /** Flush any buffered multiline block and trailing incomplete line. */
   flush(): void {
-    if (this.partial.length > 0) {
-      const trailing = this.partial.replace(/\r$/u, "");
-      this.partial = "";
-      this.handleLine(trailing);
+    try {
+      if (this.partial.length > 0) {
+        const trailing = this.partial.replace(/\r$/u, "");
+        this.partial = "";
+        this.handleLine(trailing);
+      }
+      this.emitPemBlock();
+      this.discardingPem = false;
+      this.emitBlock();
+    } catch {
+      // Framing or redaction failures must never break child-process I/O.
     }
-    this.emitBlock();
   }
 
   private handleLine(rawLine: string): void {
     const clean = stripAnsi(rawLine);
+
+    if (this.discardingPem) {
+      if (PEM_END_LINE.test(clean)) this.discardingPem = false;
+      return;
+    }
+
+    if (this.pemLines.length > 0) {
+      const lineBytes = utf8Bytes(clean) + 1;
+      if (this.pemBytes + lineBytes > this.maxBufferBytes) {
+        // Overflow inside a PEM block: emit the redacted prefix and drop the
+        // remaining key material until the END line.
+        this.emitPemBlock();
+        this.discardingPem = !PEM_END_LINE.test(clean);
+        return;
+      }
+      this.pemLines.push(clean);
+      this.pemBytes += lineBytes;
+      if (PEM_END_LINE.test(clean)) this.emitPemBlock();
+      return;
+    }
 
     if (this.blockLines.length > 0) {
       const lineBytes = utf8Bytes(clean) + 1;
@@ -169,11 +205,26 @@ export class StderrDiagnosticFramer {
 
   private processStandaloneLine(clean: string): void {
     if (!clean.trim()) return;
+    if (PEM_BEGIN_LINE.test(clean)) {
+      if (PEM_END_LINE.test(clean)) {
+        this.emitRecord(clean);
+        return;
+      }
+      const lineBytes = utf8Bytes(clean) + 1;
+      if (lineBytes > this.maxBufferBytes) {
+        this.emitRecord(clean);
+        this.discardingPem = true;
+        return;
+      }
+      this.pemLines = [clean];
+      this.pemBytes = lineBytes;
+      return;
+    }
     const openingDepth = opensMultilineBlock(clean);
     if (openingDepth > 0) {
       const lineBytes = utf8Bytes(clean);
       if (lineBytes >= this.maxBufferBytes) {
-        this.emitRecord(truncateUtf8(clean, this.maxBufferBytes));
+        this.emitRecord(clean);
         return;
       }
       this.blockLines = [clean];
@@ -181,14 +232,19 @@ export class StderrDiagnosticFramer {
       this.blockDepth = openingDepth;
       return;
     }
-    this.emitRecord(
-      utf8Bytes(clean) > this.maxBufferBytes ? truncateUtf8(clean, this.maxBufferBytes) : clean,
-    );
+    this.emitRecord(clean);
   }
 
   private enforceBufferBound(): void {
     const partialBytes = utf8Bytes(this.partial);
-    if (this.blockBytes + partialBytes <= this.maxBufferBytes) return;
+    if (this.blockBytes + this.pemBytes + partialBytes <= this.maxBufferBytes) return;
+
+    if (this.pemLines.length > 0) {
+      this.emitPemBlock();
+      this.discardingPem = true;
+      this.partial = "";
+      return;
+    }
 
     // First flush any open multiline block to reclaim space.
     if (this.blockLines.length > 0) {
@@ -200,9 +256,17 @@ export class StderrDiagnosticFramer {
       const clean = stripAnsi(this.partial.replace(/\r$/u, ""));
       this.partial = "";
       if (clean.trim()) {
-        this.emitRecord(truncateUtf8(clean, this.maxBufferBytes));
+        this.emitRecord(clean);
       }
     }
+  }
+
+  private emitPemBlock(): void {
+    if (this.pemLines.length === 0) return;
+    const combined = this.pemLines.join("\n");
+    this.pemLines = [];
+    this.pemBytes = 0;
+    this.emitRecord(combined);
   }
 
   private emitBlock(): void {
@@ -215,13 +279,18 @@ export class StderrDiagnosticFramer {
   }
 
   private emitRecord(record: string): void {
-    const trimmed = record.trim();
-    if (!trimmed) return;
-    const redacted = this.redact(record);
+    if (!record.trim()) return;
     try {
-      this.onRecord(redacted);
+      // Redact the whole record before enforcing the byte bound so truncation
+      // can never cut a secret in half and leak its prefix.
+      const redacted = this.redact(record);
+      const bounded =
+        utf8Bytes(redacted) > this.maxBufferBytes
+          ? truncateUtf8(redacted, this.maxBufferBytes)
+          : redacted;
+      this.onRecord(bounded);
     } catch {
-      // Diagnostic observers must never break child-process I/O.
+      // Redaction or observer failures must never leak raw text or break child I/O.
     }
   }
 }

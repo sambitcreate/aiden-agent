@@ -13,9 +13,12 @@ import { BARE_CREDENTIAL_TOKEN } from "../../renderer/shared/credential-tokens.j
 
 const PRIVATE_KEY_BLOCK =
   /-----BEGIN (?:[^-\n]+ )?PRIVATE KEY-----[\s\S]*?-----END (?:[^-\n]+ )?PRIVATE KEY-----/giu;
+// A key block whose tail was cut off (e.g. a bounded diagnostic record) still
+// starts with a BEGIN marker: redact the remainder rather than leaking key material.
+const UNTERMINATED_PRIVATE_KEY_BLOCK = /-----BEGIN (?:[^-\n]+ )?PRIVATE KEY-----[\s\S]*$/giu;
 
 const KEYED_CREDENTIAL_ASSIGNMENT =
-  /((?<![A-Za-z0-9_-])(?:access[._ -]?token|api[._ -]?key|authorization|aws[._ -]?(?:access[._ -]?key[._ -]?id|secret[._ -]?access[._ -]?key|session[._ -]?token)|client[._ -]?secret|connection[._ -]?string|cookie|credential(?:s)?|database[._ -]?url|db[._ -]?url|encryption[._ -]?key|github[._ -]?token|id[._ -]?token|passwd|password|private[._ -]?token|pwd|refresh[._ -]?token|secret(?:[._ -]?(?:key|token))?|session[._ -]?id|set[._ -]?cookie|signing[._ -]?key|token)\s*(?:["']?\s*:\s*|=\s*))((?:Basic|Bearer)\s*[:=]?\s*[^\s,;&<>]+|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;&<>]+)/giu;
+  /((?<![A-Za-z0-9_-])(?:access[._ -]?token|api[._ -]?key|authorization|aws[._ -]?(?:access[._ -]?key[._ -]?id|secret[._ -]?access[._ -]?key|session[._ -]?token)|client[._ -]?secret|connection[._ -]?string|cookie|credential(?:s)?|database[._ -]?url|db[._ -]?url|encryption[._ -]?key|github[._ -]?token|id[._ -]?token|passwd|password|private[._ -]?token|pwd|refresh[._ -]?token|secret(?:[._ -]?(?:key|token))?|session[._ -]?id|set[._ -]?cookie|signing[._ -]?key|token)\s*(?:["']?\s*:\s*|=\s*))((?:Basic|Bearer)\s*[:=]?\s*(?:(?!&[A-Za-z0-9_.%+-]+=)[^\s,;<>])+|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|(?:(?!&[A-Za-z0-9_.%+-]+=)[^\s,;<>])+)/giu;
 
 const AUTHORIZATION_SCHEME_VALUE =
   /(?<![A-Za-z0-9])(Basic|Bearer)(\s*[:=]?\s+)([A-Za-z0-9._~+/=-]{4,})/giu;
@@ -29,8 +32,28 @@ const URL_SECRET_QUERY =
 
 const ALREADY_MASKED_VALUE = /^["']?(?:\*{3,}|\[(?:redacted|withheld|credential redacted)\])/iu;
 
-const MIN_REGISTERED_SECRET_LENGTH = 4;
-const IGNORED_SECRET_LITERALS = new Set(["true", "false", "null", "none", "undefined"]);
+const MIN_REGISTERED_SECRET_LENGTH = 8;
+const MIN_DICTIONARY_WORD_LENGTH = 16;
+const IGNORED_SECRET_LITERALS = new Set([
+  "true",
+  "false",
+  "null",
+  "none",
+  "undefined",
+  "auto",
+  "automatic",
+  "automatically",
+  "bearer",
+  "basic",
+  "default",
+  "development",
+  "disabled",
+  "enabled",
+  "oauth",
+  "production",
+  "staging",
+  "testing",
+]);
 const DEFAULT_SECRET_GROUP = "__default__";
 
 interface CompiledSecretEntry {
@@ -75,17 +98,98 @@ function normalizeRegisterableSecret(value: unknown): string | undefined {
   const trimmed = value.trim();
   if (trimmed.length < MIN_REGISTERED_SECRET_LENGTH) return undefined;
   if (IGNORED_SECRET_LITERALS.has(trimmed.toLowerCase())) return undefined;
+  // A short dictionary-like word would replace that word everywhere it appears
+  // in prose; keep only opaque values or long passphrases in the registry.
+  if (/^\p{L}+$/u.test(trimmed) && trimmed.length < MIN_DICTIONARY_WORD_LENGTH) return undefined;
+  if (new Set(trimmed).size <= 1) return undefined;
   return trimmed;
+}
+
+function utf8BytesOf(value: string): number[] {
+  const bytes: number[] = [];
+  for (let index = 0; index < value.length; index += 1) {
+    let codePoint = value.charCodeAt(index);
+    if (codePoint >= 0xd800 && codePoint <= 0xdbff && index + 1 < value.length) {
+      const next = value.charCodeAt(index + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        codePoint = 0x10000 + ((codePoint - 0xd800) << 10) + (next - 0xdc00);
+        index += 1;
+      } else {
+        codePoint = 0xfffd;
+      }
+    } else if (codePoint >= 0xd800 && codePoint <= 0xdfff) {
+      codePoint = 0xfffd;
+    }
+    if (codePoint < 0x80) {
+      bytes.push(codePoint);
+    } else if (codePoint < 0x800) {
+      bytes.push(0xc0 | (codePoint >> 6), 0x80 | (codePoint & 0x3f));
+    } else if (codePoint < 0x10000) {
+      bytes.push(
+        0xe0 | (codePoint >> 12),
+        0x80 | ((codePoint >> 6) & 0x3f),
+        0x80 | (codePoint & 0x3f),
+      );
+    } else {
+      bytes.push(
+        0xf0 | (codePoint >> 18),
+        0x80 | ((codePoint >> 12) & 0x3f),
+        0x80 | ((codePoint >> 6) & 0x3f),
+        0x80 | (codePoint & 0x3f),
+      );
+    }
+  }
+  return bytes;
+}
+
+const BASE64_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+function base64Encode(value: string): string {
+  const bytes = utf8BytesOf(value);
+  let output = "";
+  for (let index = 0; index < bytes.length; index += 3) {
+    const first = bytes[index]!;
+    const second = bytes[index + 1];
+    const third = bytes[index + 2];
+    output += BASE64_ALPHABET.charAt(first >> 2);
+    output += BASE64_ALPHABET.charAt(((first & 3) << 4) | ((second ?? 0) >> 4));
+    output +=
+      second === undefined
+        ? "="
+        : BASE64_ALPHABET.charAt(((second & 15) << 2) | ((third ?? 0) >> 6));
+    output += third === undefined ? "=" : BASE64_ALPHABET.charAt(third & 63);
+  }
+  return output;
 }
 
 function expandSecretForms(raw: string): string[] {
   const forms = new Set<string>([raw]);
   const jsonEscaped = JSON.stringify(raw).slice(1, -1);
   if (jsonEscaped.length >= MIN_REGISTERED_SECRET_LENGTH) forms.add(jsonEscaped);
-  const uriEncoded = encodeURIComponent(raw);
-  if (uriEncoded.length >= MIN_REGISTERED_SECRET_LENGTH) forms.add(uriEncoded);
-  const queryEncoded = new URLSearchParams([["v", raw]]).toString().slice(2);
-  if (queryEncoded.length >= MIN_REGISTERED_SECRET_LENGTH) forms.add(queryEncoded);
+  let uriEncoded: string | undefined;
+  try {
+    uriEncoded = encodeURIComponent(raw);
+  } catch {
+    // Lone surrogates cannot be URI-encoded; the raw form still matches.
+  }
+  if (uriEncoded !== undefined && uriEncoded.length >= MIN_REGISTERED_SECRET_LENGTH) {
+    forms.add(uriEncoded);
+  }
+  let queryEncoded: string | undefined;
+  try {
+    queryEncoded = new URLSearchParams([["v", raw]]).toString().slice(2);
+  } catch {
+    queryEncoded = undefined;
+  }
+  if (queryEncoded !== undefined && queryEncoded.length >= MIN_REGISTERED_SECRET_LENGTH) {
+    forms.add(queryEncoded);
+  }
+  const base64 = base64Encode(raw);
+  if (base64.length >= MIN_REGISTERED_SECRET_LENGTH) {
+    forms.add(base64);
+    const base64url = base64.replace(/\+/gu, "-").replace(/\//gu, "_").replace(/=+$/gu, "");
+    if (base64url.length >= MIN_REGISTERED_SECRET_LENGTH) forms.add(base64url);
+  }
   return [...forms];
 }
 
@@ -111,7 +215,7 @@ function getCompiledSecretEntries(): readonly CompiledSecretEntry[] {
 
 /**
  * Append opaque runtime secret values to a registry group (defaulting to the
- * shared default group). Short values (< 4 chars) and common literals are skipped.
+ * shared default group). Short/low-entropy values and common literals are skipped.
  */
 export function registerSecretValues(
   values: Iterable<string | null | undefined>,
@@ -180,6 +284,7 @@ export function redactRegisteredSecrets(text: string, placeholder: string): stri
 /** Credential shapes that are unambiguous wherever they appear. */
 export const CREDENTIAL_TOKEN_PATTERNS: readonly RegExp[] = [
   PRIVATE_KEY_BLOCK,
+  UNTERMINATED_PRIVATE_KEY_BLOCK,
   KEYED_CREDENTIAL_ASSIGNMENT,
   AUTHORIZATION_SCHEME_VALUE,
   GOOGLE_OAUTH_TOKEN,
@@ -226,8 +331,9 @@ export function redactText(text: string, options: RedactTextOptions = {}): strin
 
   let output = text;
 
-  // 1. Whole private-key blocks first (multiline).
+  // 1. Whole private-key blocks first (multiline), then any truncated BEGIN tail.
   output = output.replace(PRIVATE_KEY_BLOCK, () => placeholder);
+  output = output.replace(UNTERMINATED_PRIVATE_KEY_BLOCK, () => placeholder);
 
   // 2. Registered opaque runtime secrets (longest-first across raw, JSON-escaped, URI-encoded).
   if (includeRegisteredSecrets) {

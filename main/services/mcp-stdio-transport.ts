@@ -276,6 +276,7 @@ class AidenStdioTransport extends StdioTransport {
   private readonly customGroupProbe: boolean;
   private readonly groupStillRuns: (pid: number) => Promise<boolean>;
   private readonly stderrFramer?: StderrDiagnosticFramer;
+  private stderrDecoder?: TextDecoder;
   private framedStderrTail = "";
   /** Pending pre-exit observation started on startup, first stdout chunk, or close. */
   private preExitObservation?: Promise<void>;
@@ -297,7 +298,11 @@ class AidenStdioTransport extends StdioTransport {
       ? {
           ...options,
           onStderr: (chunk) => {
-            framer?.push(chunk);
+            try {
+              framer?.push(chunk);
+            } catch {
+              // Diagnostic framing must never break stderr I/O.
+            }
           },
         }
       : options;
@@ -316,13 +321,29 @@ class AidenStdioTransport extends StdioTransport {
         },
       });
       this.stderrFramer = framer;
+      // Pi decodes each stderr chunk separately, so a multi-byte code point split
+      // across chunks becomes replacement characters and defeats secret matching.
+      // Replace its chunk reader with one streaming UTF-8 decoder.
+      const lines = (this as unknown as { lines?: { readStderr?: (chunk: Buffer) => void } }).lines;
+      if (lines && typeof lines.readStderr === "function") {
+        const decoder = new TextDecoder("utf-8");
+        this.stderrDecoder = decoder;
+        lines.readStderr = (chunk: Buffer) => {
+          try {
+            const text = decoder.decode(chunk, { stream: true });
+            if (text) framer?.push(text);
+          } catch {
+            // Diagnostic framing must never break stderr I/O.
+          }
+        };
+      }
     }
     this.customGroupProbe = groupStillRuns !== undefined;
     this.groupStillRuns = groupStillRuns ?? processGroupStillRuns;
     // Every pipe is closed, so nothing left in the group can reach Aiden. A
     // wrapper that exited on its own may still have left its server there.
     this.onClose(() => {
-      this.stderrFramer?.flush();
+      this.flushStderrFramer();
       void this.reapGroup();
     });
     // Pi drops an oversized line but keeps the connection, so a request it
@@ -335,6 +356,20 @@ class AidenStdioTransport extends StdioTransport {
 
   override get stderr(): string {
     return this.stderrFramer ? this.framedStderrTail : super.stderr;
+  }
+
+  private flushStderrFramer(): void {
+    try {
+      const remaining = this.stderrDecoder?.decode();
+      if (remaining) this.stderrFramer?.push(remaining);
+    } catch {
+      // Incomplete UTF-8 at stream end is dropped rather than leaking raw bytes.
+    }
+    try {
+      this.stderrFramer?.flush();
+    } catch {
+      // Diagnostic framing must never break transport I/O.
+    }
   }
 
   private observePreExitMembersAsync(): Promise<void> {
@@ -365,8 +400,8 @@ class AidenStdioTransport extends StdioTransport {
     await super.start();
     const child = (this as unknown as { child?: ChildProcess }).child;
     if (this.stderrFramer && child?.stderr) {
-      child.stderr.once("end", () => this.stderrFramer?.flush());
-      child.stderr.once("close", () => this.stderrFramer?.flush());
+      child.stderr.once("end", () => this.flushStderrFramer());
+      child.stderr.once("close", () => this.flushStderrFramer());
     }
     const pid = this.pid;
     if (pid === undefined || !this.processGroups) return;
@@ -500,7 +535,7 @@ class AidenStdioTransport extends StdioTransport {
     await this.exitCapture;
     // A wrapper that already exited while its server holds the pipes never
     // reports a pipe close; the group is still reaped here.
-    this.stderrFramer?.flush();
+    this.flushStderrFramer();
     await this.reapGroup();
   }
 
@@ -617,6 +652,32 @@ class AidenStdioTransport extends StdioTransport {
  * Pi's transport runs `.cmd` shims through cross-spawn and ends the tree with
  * `taskkill /T`.
  */
+/** The redacted stderr tail captured by a piped stdio transport, when available. */
+export function mcpTransportStderrTail(transport: unknown): string | undefined {
+  if (!transport || typeof transport !== "object") return undefined;
+  try {
+    const value = (transport as { stderr?: unknown }).stderr;
+    return typeof value === "string" && value.trim() ? value.trim() : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Attach a bounded, already-redacted stderr tail to a connection error for the failure path. */
+export function attachMcpTransportStderr<T>(error: T, transport: unknown, maxChars = 2048): T {
+  if (!(error instanceof Error)) return error;
+  const tail = mcpTransportStderrTail(transport);
+  if (!tail) return error;
+  const bounded = tail.length > maxChars ? tail.slice(-maxChars) : tail;
+  if (error.message.includes(bounded)) return error;
+  try {
+    error.message = `${error.message}\nMCP server stderr:\n${bounded}`;
+  } catch {
+    // A non-writable error message keeps the original classified error.
+  }
+  return error;
+}
+
 export function createMcpStdioTransport(options: McpStdioTransportOptions): McpTransport {
   const graceMs = options.closeGraceMs ?? DEFAULT_CLOSE_GRACE_MS;
   const transportOptions: StdioTransportOptions = {

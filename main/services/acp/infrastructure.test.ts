@@ -106,6 +106,23 @@ test("AcpProcess frames multiline ANSI stderr and redacts onStderrLine/stderrTai
   assert.ok(rawLines.includes(authLine), "raw observer receives intact OAuth sign-in URL");
 });
 
+test("AcpProcess settles exited when a redaction error occurs on stderr", async (t) => {
+  const group = "test:acp-process-redaction-error";
+  t.after(() => replaceSecretGroup(group, []));
+  replaceSecretGroup(group, ["lone-\uD800-acp-secret-4411"]);
+  const lines: string[] = [];
+  const child = new AcpProcess({
+    command: process.execPath,
+    args: ["-e", `process.stderr.write("ordinary stderr line\\n");`],
+    cwd: tempDir(),
+    env: { PATH: process.env.PATH ?? "" },
+    onStderrLine: (line) => lines.push(line),
+  });
+  const exit = await child.exited;
+  assert.equal(exit.code, 0);
+  assert.ok(lines.includes("ordinary stderr line"));
+});
+
 test("the process wrapper keeps protocol lines, drops stdout noise, and reports stderr lines", async () => {
   const lines: string[] = [];
   const noise: string[] = [];

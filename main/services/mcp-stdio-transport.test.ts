@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { McpClient } from "@earendil-works/pi-mcp";
 import {
+  attachMcpTransportStderr,
   createMcpStdioTransport,
   watchMcpProcessGroupRecords,
   watchMcpProcessGroups,
@@ -551,6 +552,99 @@ process.stdin.on("end", () => process.exit(0));
     const tail = (transport as unknown as { stderr?: string }).stderr ?? "";
     assert.equal(tail.includes(opaqueSecret), false);
     assert.equal(tail.includes("supersecrettoken12345"), false);
+  },
+);
+
+test(
+  "stdio stderr uses a streaming UTF-8 decoder for secrets split across chunks",
+  { timeout: 15_000 },
+  async (t) => {
+    const group = "test:stdio-streaming-stderr";
+    const secret = "clé-secret-mcp-7788";
+    t.after(() => replaceSecretGroup(group, []));
+    replaceSecretGroup(group, [secret]);
+
+    const server = `
+const secret = Buffer.from(${JSON.stringify(secret)}, "utf8");
+const split = secret.indexOf(0xc3);
+process.stderr.write(secret.subarray(0, split + 1));
+setTimeout(() => {
+  process.stderr.write(secret.subarray(split + 1));
+  process.stderr.write("\\n");
+}, 75);
+serverLoop();
+function serverLoop() {
+  let buffer = "";
+  process.stdin.on("data", (chunk) => {
+    buffer += chunk;
+    let index;
+    while ((index = buffer.indexOf("\\n")) >= 0) {
+      const message = JSON.parse(buffer.slice(0, index));
+      buffer = buffer.slice(index + 1);
+      if (message.method === "initialize") {
+        process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: message.id, result: {
+          protocolVersion: message.params.protocolVersion, capabilities: {}, serverInfo: { name: "streaming-stderr", version: "1" },
+        } }) + "\\n");
+      }
+    }
+  });
+  process.stdin.on("end", () => process.exit(0));
+}
+`;
+    const records: string[] = [];
+    const transport = createMcpStdioTransport({
+      command: process.execPath,
+      args: ["-e", server],
+      closeGraceMs: 300,
+      onStderrRecord: (record) => records.push(record),
+    });
+    const client = new McpClient({ name: "stdio-streaming-stderr", version: "1" });
+    await client.connect(transport);
+    await delay(200);
+    await client.close();
+    const joined = records.join("\n");
+    assert.equal(joined.includes(secret), false);
+    assert.equal(joined.includes("secret-mcp-7788"), false);
+    assert.ok(joined.includes("[redacted]"));
+  },
+);
+
+test(
+  "a failed stdio connection carries its redacted stderr tail on the error",
+  { timeout: 15_000 },
+  async (t) => {
+    const group = "test:stdio-failure-tail";
+    const secret = "stdio-failure-tail-secret-8899";
+    t.after(() => replaceSecretGroup(group, []));
+    replaceSecretGroup(group, [secret]);
+
+    const records: string[] = [];
+    const transport = createMcpStdioTransport({
+      command: process.execPath,
+      args: [
+        "-e",
+        `process.stderr.write(${JSON.stringify(`fatal ${secret}\n`)}, () => process.exit(1));`,
+      ],
+      closeGraceMs: 200,
+      onStderrRecord: (record) => records.push(record),
+    });
+    const client = new McpClient({ name: "stdio-failure-tail", version: "1" });
+    let caught: unknown;
+    try {
+      await client.connect(transport);
+    } catch (error) {
+      caught = error;
+    }
+    assert.ok(caught instanceof Error);
+    assert.equal(
+      (transport as unknown as { stderr?: string }).stderr?.includes(secret) ?? false,
+      false,
+    );
+    const attached = attachMcpTransportStderr(caught, transport);
+    assert.match(attached.message, /MCP server stderr:/u);
+    assert.equal(attached.message.includes(secret), false);
+    assert.ok(attached.message.includes("[redacted]"));
+    assert.equal(records.join("\n").includes(secret), false);
   },
 );
 

@@ -196,6 +196,7 @@
         "main/services/mcp-apps-bot.test.ts",
         "main/services/mcp-apps-server-port.test.ts",
         "main/services/mcp-apps-store.test.ts",
+        "main/services/mcp-secret-groups.test.ts",
         "main/services/mcp-server-instructions.test.ts",
         "main/services/mcp-status.test.ts",
         "main/services/mcp-stdio-transport.test.ts",
