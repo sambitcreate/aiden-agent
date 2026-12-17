@@ -9378,7 +9378,17 @@ test("workspace daemon and scheduled file tools refuse outside paths and credent
 });
 
 test("generation watchdog resets only on model and tool activity and releases both deadlines", (t) => {
-  t.mock.timers.enable({ apis: ["setTimeout"] });
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
+  // Both clocks follow the mocked clock so the awake-time timer never depends
+  // on unmocked real time while timers fire virtually.
+  const timerOptions = { now: () => Date.now(), monotonicNow: () => Date.now() };
+  // Node's MockTimers advances the clock to `epoch + ms` before invoking callbacks,
+  // so chained awake-timer slices must be stepped in increments that divide the slice.
+  const tick = (ms) => {
+    for (let left = ms; left > 0; left -= 5_000) {
+      t.mock.timers.tick(Math.min(left, 5_000));
+    }
+  };
   const expired = [];
   for (const type of [
     "message_update",
@@ -9386,44 +9396,194 @@ test("generation watchdog resets only on model and tool activity and releases bo
     "tool_execution_update",
     "tool_execution_end",
   ]) {
-    const watchdog = api.createGenerationWatchdog((reason) => expired.push(reason));
-    t.mock.timers.tick(290_000);
+    const watchdog = api.createGenerationWatchdog((reason) => expired.push(reason), {
+      timerOptions,
+    });
+    tick(290_000);
     watchdog.activity({ type });
-    t.mock.timers.tick(290_000);
+    tick(290_000);
     assert.equal(expired.length, 0, type);
     watchdog.dispose();
   }
-  const idle = api.createGenerationWatchdog((reason) => expired.push(reason));
-  t.mock.timers.tick(290_000);
+  const idle = api.createGenerationWatchdog((reason) => expired.push(reason), { timerOptions });
+  tick(290_000);
   idle.activity({ type: "turn_start" });
-  t.mock.timers.tick(10_000);
+  tick(10_000);
   assert.deepEqual(expired, ["inactive"]);
   idle.activity({ type: "message_update" });
-  t.mock.timers.tick(300_000);
+  tick(300_000);
   assert.deepEqual(expired, ["inactive"]);
 
-  const bounded = api.createGenerationWatchdog((reason) => expired.push(reason));
+  const bounded = api.createGenerationWatchdog((reason) => expired.push(reason), {
+    timerOptions,
+  });
   for (let beat = 0; beat < 89; beat += 1) {
-    t.mock.timers.tick(240_000);
+    tick(240_000);
     bounded.activity({ type: "message_update" });
   }
-  t.mock.timers.tick(240_000);
+  tick(240_000);
   assert.deepEqual(expired, ["inactive", "deadline"]);
   bounded.dispose();
   t.mock.timers.tick(24 * 60 * 60 * 1000);
   assert.deepEqual(expired, ["inactive", "deadline"]);
 
   const heldExpired = [];
-  const held = api.createGenerationWatchdog((reason) => heldExpired.push(reason));
+  const held = api.createGenerationWatchdog((reason) => heldExpired.push(reason), {
+    timerOptions,
+  });
   const release = held.hold();
-  t.mock.timers.tick(900_000);
+  tick(900_000);
   assert.deepEqual(heldExpired, [], "an approval card holds the inactivity deadline");
   release();
-  t.mock.timers.tick(299_000);
+  tick(299_000);
   assert.deepEqual(heldExpired, [], "the inactivity deadline re-arms from the release");
-  t.mock.timers.tick(1_000);
+  tick(1_000);
   assert.deepEqual(heldExpired, ["inactive"]);
   held.dispose();
+});
+
+test("generation watchdog excludes OS sleep from inactivity while sustaining late timers and keeps the six-hour wall-clock backstop", () => {
+  const createClock = () => {
+    let wall = 1_000;
+    let monotonic = 1_000;
+    const timers = [];
+    const live = () => timers.filter((entry) => !entry.cancelled);
+    const due = () =>
+      live()
+        .filter((entry) => entry.due <= wall)
+        .sort((a, b) => a.due - b.due)[0];
+    const fireDue = () => {
+      for (let entry = due(); entry; entry = due()) {
+        entry.cancelled = true;
+        entry.fn();
+      }
+    };
+    return {
+      now: () => wall,
+      monotonicNow: () => monotonic,
+      setTimeout: (fn, ms) => {
+        const entry = { fn, ms, cancelled: false, due: wall + ms };
+        timers.push(entry);
+        return {
+          cancel() {
+            entry.cancelled = true;
+          },
+        };
+      },
+      /** Simulate OS sleep: wall clock jumps, monotonic clock pauses, due timers fire on wake. */
+      sleep(sleepMs) {
+        wall += sleepMs;
+        fireDue();
+      },
+      /** Advance awake time by firing scheduled timers normally while both clocks advance. */
+      advanceAwake(ms) {
+        const target = wall + ms;
+        for (;;) {
+          const next = live().sort((a, b) => a.due - b.due)[0];
+          if (!next || next.due > target) break;
+          const delta = next.due - wall;
+          wall = next.due;
+          monotonic += delta;
+          next.cancelled = true;
+          next.fn();
+        }
+        const remaining = target - wall;
+        wall = target;
+        monotonic += remaining;
+      },
+      /** Fire the earliest timer 5s after its due time while the process stays awake. */
+      fireLate(lateMs) {
+        const next = live().sort((a, b) => a.due - b.due)[0];
+        assert.ok(next, "expected a scheduled timer");
+        const target = next.due + lateMs;
+        const delta = target - wall;
+        wall = target;
+        monotonic += delta;
+        next.cancelled = true;
+        next.fn();
+      },
+      liveCount: () => live().length,
+    };
+  };
+
+  // 1. Sleep jump does not expire the 5-minute awake-time inactivity budget,
+  //    while the remaining awake time is preserved exactly.
+  const idleClock = createClock();
+  const idleExpired = [];
+  const idle = api.createGenerationWatchdog((reason) => idleExpired.push(reason), {
+    timerOptions: {
+      now: idleClock.now,
+      monotonicNow: idleClock.monotonicNow,
+      setTimeout: idleClock.setTimeout,
+    },
+  });
+  idleClock.advanceAwake(2 * 60_000);
+  idleClock.sleep(10 * 60_000);
+  assert.deepEqual(idleExpired, [], "10-minute sleep must not expire 5-minute inactivity timer");
+  idleClock.advanceAwake(2 * 60_000 + 59_000);
+  assert.deepEqual(idleExpired, [], "remaining 3 awake minutes are preserved after wake");
+  idleClock.advanceAwake(1_000);
+  assert.deepEqual(idleExpired, ["inactive"]);
+  idle.dispose();
+
+  // 2. Sustained late timer firing (5s late on every slice) still consumes the
+  //    5-minute inactivity budget instead of stalling it.
+  const lateClock = createClock();
+  const lateExpired = [];
+  const late = api.createGenerationWatchdog((reason) => lateExpired.push(reason), {
+    timerOptions: {
+      now: lateClock.now,
+      monotonicNow: lateClock.monotonicNow,
+      setTimeout: lateClock.setTimeout,
+    },
+  });
+  let slices = 0;
+  while (lateExpired.length === 0 && slices < 30) {
+    lateClock.fireLate(5_000);
+    slices += 1;
+  }
+  assert.deepEqual(lateExpired, ["inactive"], "late slices must not stall inactivity");
+  assert.equal(slices, 15, "300s / 20s late-awake slices expires on the fifteenth slice");
+  late.dispose();
+
+  // 3. The six-hour ceiling is an independent absolute wall-clock backstop:
+  //    an 8-hour suspend still expires it on wake even though inactivity is
+  //    awake-time based.
+  const sleepDeadlineClock = createClock();
+  const sleepDeadlineExpired = [];
+  const sleepBounded = api.createGenerationWatchdog((reason) => sleepDeadlineExpired.push(reason), {
+    timerOptions: {
+      now: sleepDeadlineClock.now,
+      monotonicNow: sleepDeadlineClock.monotonicNow,
+      setTimeout: sleepDeadlineClock.setTimeout,
+    },
+  });
+  sleepDeadlineClock.sleep(8 * 60 * 60 * 1000);
+  assert.deepEqual(
+    sleepDeadlineExpired,
+    ["deadline"],
+    "8-hour wall-clock sleep expires the absolute six-hour backstop on wake",
+  );
+  sleepBounded.dispose();
+
+  // 4. An active run producing events still meets the six-hour wall deadline.
+  const activeClock = createClock();
+  const activeExpired = [];
+  const bounded = api.createGenerationWatchdog((reason) => activeExpired.push(reason), {
+    timerOptions: {
+      now: activeClock.now,
+      monotonicNow: activeClock.monotonicNow,
+      setTimeout: activeClock.setTimeout,
+    },
+  });
+  for (let beat = 0; beat < 89; beat += 1) {
+    activeClock.advanceAwake(240_000);
+    bounded.activity({ type: "message_update" });
+  }
+  assert.deepEqual(activeExpired, []);
+  activeClock.advanceAwake(240_000);
+  assert.deepEqual(activeExpired, ["deadline"]);
+  bounded.dispose();
 });
 
 test(

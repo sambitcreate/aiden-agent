@@ -6,23 +6,41 @@
 import { BrowserWindow, app } from "electron";
 import { isAuxiliaryWindow } from "../windows/auxiliary-windows.js";
 import { logger } from "../platform.js";
+import { isShutdownCommitted } from "../process-quit-fence.js";
+import { registerTeardownStep, TEARDOWN_ORDER } from "../teardown-registry.js";
 import { connectionSuggestionFor } from "../../renderer/shared/bot-connections.js";
-import { connectionSetupTarget, createFocusHistory } from "./bot-connection-setup-core.js";
+import {
+  connectionSetupTarget,
+  createConnectionSetupFocusTracker,
+  createFocusHistory,
+} from "./bot-connection-setup-core.js";
 
 export const BOT_CONNECTION_SETUP_CHANNEL = "bots:connections:setup";
 
 const focusHistory = createFocusHistory();
-let tracking = false;
+const focusTracker = createConnectionSetupFocusTracker(app, focusHistory, isShutdownCommitted);
+let teardownRegistered = false;
 
-/** Start following window focus. Called once the app is ready. */
-export function trackConnectionSetupFocus(): void {
-  if (tracking) return;
-  tracking = true;
-  app.on("browser-window-focus", (_event, window) => {
-    const id = window.id;
-    focusHistory.focused(id);
-    window.once("closed", () => focusHistory.closed(id));
-  });
+/** Stop following window focus and remove the `browser-window-focus` listener. */
+export function disposeConnectionSetupFocusTracking(): void {
+  focusTracker.dispose();
+}
+
+/** Start following window focus. Called once the app is ready. Returns an idempotent disposer. */
+export function trackConnectionSetupFocus(): () => void {
+  const dispose = focusTracker.track();
+  if (focusTracker.isTracking() && !teardownRegistered) {
+    teardownRegistered = true;
+    registerTeardownStep({
+      order: TEARDOWN_ORDER.LISTENERS,
+      scope: "bots",
+      label: "Bot connection setup focus tracking",
+      run: () => {
+        disposeConnectionSetupFocusTracking();
+      },
+    });
+  }
+  return dispose;
 }
 
 /**
