@@ -598,9 +598,10 @@ function ApprovalCardBody({
       }
       aria-describedby={workspaceGrantNoteId ? `${summaryId} ${workspaceGrantNoteId}` : summaryId}
       className={cn(
-        // The chat's footer gives the card only the room the composer leaves. A
-        // schedule review shrinks first; past that, the card scrolls from its question.
-        "approval-shell composer-shell min-h-0 overflow-y-auto overscroll-contain bg-popover p-4 shadow-composer",
+        // The chat's footer gives the card only the room the composer leaves. Keep a
+        // usable floor so secondary banners above it cannot crush the approval; a
+        // schedule review shrinks first, and past that the card scrolls from its question.
+        "approval-shell composer-shell min-h-[min(11rem,35dvh)] overflow-y-auto overscroll-contain bg-popover p-4 shadow-composer",
         "outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring",
         schedule && pendingCanAllow && "flex flex-col",
       )}
