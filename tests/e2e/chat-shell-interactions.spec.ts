@@ -1006,8 +1006,8 @@ async function seedPaletteChats({ app, page }: AidenE2e): Promise<void> {
       reconciliation: null,
     }));
     ipcMain.removeHandler("chats:getWindow");
-    ipcMain.handle("chats:getWindow", (_event, req) => {
-      const matched = chats.find((chat) => chat.id === req?.chatId) ?? null;
+    ipcMain.handle("chats:getWindow", (_event, id) => {
+      const matched = chats.find((chat) => chat.id === id) ?? null;
       return {
         chat: matched,
         hasOlder: false,
@@ -1347,8 +1347,8 @@ test("the chat list searches by typing, selects a run with Shift+arrows and dele
       reconciliation: null,
     }));
     ipcMain.removeHandler("chats:getWindow");
-    ipcMain.handle("chats:getWindow", (_event, req) => {
-      const matched = chats.find((chat) => chat.id === req?.chatId) ?? null;
+    ipcMain.handle("chats:getWindow", (_event, id) => {
+      const matched = chats.find((chat) => chat.id === id) ?? null;
       return {
         chat: matched,
         hasOlder: false,
@@ -2434,8 +2434,8 @@ test("↑ in an empty composer shows message history with each previous reply an
       reconciliation: null,
     }));
     ipcMain.removeHandler("chats:getWindow");
-    ipcMain.handle("chats:getWindow", (_event, req) => {
-      const matched = req?.chatId === seededChat.id ? seededChat : null;
+    ipcMain.handle("chats:getWindow", (_event, id) => {
+      const matched = id === seededChat.id ? seededChat : null;
       return {
         chat: matched,
         hasOlder: false,

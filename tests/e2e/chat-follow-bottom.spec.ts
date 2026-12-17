@@ -204,22 +204,19 @@ test("older transcript content remains findable, copyable and keyboard reachable
   await page.mouse.move(box!.x + box!.width / 2, box!.y + box!.height / 2);
   await page.mouse.wheel(0, -500);
   await expect(viewport).toHaveAttribute("data-follow", "false");
-  // Find must reach the oldest row from wherever the caret is: startup can
-  // leave one in the composer, below the transcript, so wrap like Find does.
-  const found = await page.evaluate(() =>
-    (
-      window as unknown as {
-        find(
-          text: string,
-          caseSensitive: boolean,
-          backwards: boolean,
-          wrapAround: boolean,
-        ): boolean;
-      }
-    ).find("History marker 0.", false, false, true),
+  // Find in chat reaches the oldest row across windowed/virtualized history
+  // and scrolls it into view without mounting the entire transcript upfront.
+  const primaryModifier = process.platform === "darwin" ? "Meta" : "Control";
+  await page.keyboard.press(`${primaryModifier}+f`);
+  const find = page.getByRole("searchbox", { name: "Find in chat" });
+  await expect(find).toBeFocused();
+  await find.fill("History marker 0.");
+  await expect(page.getByRole("search", { name: "Find in chat" }).getByRole("status")).toHaveText(
+    "1 of 1",
   );
-  expect(found).toBe(true);
-  expect(await page.evaluate(() => window.getSelection()?.toString())).toBe("History marker 0.");
+  await expect(page.getByText("History marker 0.", { exact: false })).toBeInViewport();
+  await page.keyboard.press("Escape");
+  await expect(find).toBeHidden();
   const copy = page.getByRole("button", { name: "Copy message", exact: true }).first();
   await copy.focus();
   await expect(copy).toBeFocused();

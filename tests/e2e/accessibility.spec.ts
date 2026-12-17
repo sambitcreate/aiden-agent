@@ -45,8 +45,8 @@ async function seedChat({ app, page }: AidenE2e): Promise<void> {
       reconciliation: null,
     }));
     ipcMain.removeHandler("chats:getWindow");
-    ipcMain.handle("chats:getWindow", (_event, req) => {
-      const matched = req?.chatId === chat.id ? chat : null;
+    ipcMain.handle("chats:getWindow", (_event, id) => {
+      const matched = id === chat.id ? chat : null;
       return {
         chat: matched,
         hasOlder: false,
