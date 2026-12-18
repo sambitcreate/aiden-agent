@@ -577,6 +577,7 @@ async function cancellationHost() {
     },
     "./chat-owed-turns.js": await import("./chat-owed-turns.js"),
     "./chat-owed-turn-prompts.js": await import("./chat-owed-turn-prompts.js"),
+    "./post-turn-settlement-queue.js": await import("./post-turn-settlement-queue.js"),
     "./chat-prompt-cache-state.js": {
       chatPromptCacheTelemetry: createPromptCacheTelemetry(),
       chatPromptGenerationStopped() {},

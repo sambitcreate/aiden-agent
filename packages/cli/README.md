@@ -190,6 +190,8 @@ CLI Bots also omit `propose_plan` and `plan_step`. The CLI supplies no plan cove
 
 Server chats have no schedule tool, so the model can't create or change schedules. Manage them with the `aiden schedule` commands or from a paired app.
 
+Schedule storage in `<agentDir>` uses `{ version: 1, ... }` envelopes with sibling `.last-good` recovery backups (restored only on missing or parse-corrupt primaries, never on `EFBIG` size-cap or I/O errors) and `.v{N}` downgrade isolation for `schedules.json` (16 MiB cap) and `schedule-codemode-state.json` (4 MiB cap). Run history lives in `schedule-runs-v1.sqlite` (migrated once from `schedule-runs.json`, which is preserved aside as `schedule-runs.json.migrated-v1-<timestamp>`), enforcing 50 settled runs per task plus unsettled pending Bot fires and global 5,000-row / 16 MiB caps; corrupt SQLite or legacy JSON files are quarantined aside (`.corrupt-*`) and recreated cleanly, while a future SQLite `user_version` stays untouched.
+
 ## Hooks
 
 Hooks run your own shell commands at points in an agent's work, in the Claude Code format; see [docs/hooks.md](../../docs/hooks.md). The server runs them on macOS and Linux, from its own store in `<agent dir>/hooks/` plus each registered workspace's `.aiden/hooks.json`. It does not share the desktop's store.

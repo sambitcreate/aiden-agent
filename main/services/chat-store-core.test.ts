@@ -2815,3 +2815,55 @@ test("removeTrailingUserMessage rolls back auto-seeded and auto-generated titles
   assert.equal(multiRolledBack?.title, "Original question");
   assert.equal(multiRolledBack?.messages.length, 2);
 });
+
+test("coalesced index.json writes batch rapid appendMessage calls, retain pending markers until flush, and recover on crash", async (t) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-coalesced-index-"));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+
+  const store = createChatStore(async () => directory, undefined, { indexFlushDelayMs: 500 });
+  const chat = await store.create({ title: "Coalesced chat" });
+
+  // Rapid appends coalesce index.json writes while keeping per-chat files durable.
+  await store.appendMessage(chat.id, { role: "user", content: "First prompt" });
+  await store.appendMessage(chat.id, { role: "assistant", content: "First reply" });
+  await store.appendMessage(chat.id, { role: "user", content: "Second prompt" });
+
+  // Pending transaction marker must still be on disk until the coalesced index flush commits.
+  const entriesBeforeFlush = await fs.readdir(directory);
+  assert.ok(
+    entriesBeforeFlush.includes(`.chat-transaction.${chat.id}.pending`),
+    "pending marker must stay on disk before index.json is flushed",
+  );
+
+  // In-memory metadata queries must still reflect the latest appended messages immediately.
+  const metasBeforeFlush = await store.list();
+  assert.equal(metasBeforeFlush.length, 1);
+  assert.equal(metasBeforeFlush[0]?.id, chat.id);
+  assert.equal(metasBeforeFlush[0]?.lastAssistantSequence, 1);
+
+  // Simulate crash recovery before the coalesced flush runs: a fresh store reconciles the
+  // pending marker and rebuilds index.json from the durable per-chat JSON file.
+  const crashedCopy = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-coalesced-crash-"));
+  t.after(() => fs.rm(crashedCopy, { recursive: true, force: true }));
+  await fs.cp(directory, crashedCopy, { recursive: true });
+  const recoveredStore = createChatStore(async () => crashedCopy);
+  const recoveredMetas = await recoveredStore.list();
+  assert.equal(recoveredMetas.length, 1);
+  assert.equal(recoveredMetas[0]?.lastAssistantSequence, 1);
+  const recoveredEntries = await fs.readdir(crashedCopy);
+  assert.equal(recoveredEntries.includes(`.chat-transaction.${chat.id}.pending`), false);
+  const recoveredIndex = JSON.parse(
+    await fs.readFile(path.join(crashedCopy, "index.json"), "utf8"),
+  ) as Array<{ id: string; lastAssistantSequence?: number }>;
+  assert.equal(recoveredIndex.length, 1);
+  assert.equal(recoveredIndex[0]?.lastAssistantSequence, 1);
+
+  // Explicit flushIndex() writes index.json and clears the pending marker immediately.
+  await store.flushIndex();
+  const entriesAfterFlush = await fs.readdir(directory);
+  assert.equal(entriesAfterFlush.includes(`.chat-transaction.${chat.id}.pending`), false);
+  const flushedIndex = JSON.parse(
+    await fs.readFile(path.join(directory, "index.json"), "utf8"),
+  ) as Array<{ id: string; lastAssistantSequence?: number }>;
+  assert.equal(flushedIndex[0]?.lastAssistantSequence, 1);
+});
