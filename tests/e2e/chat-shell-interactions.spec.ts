@@ -1490,6 +1490,8 @@ test("command palette selects each chat with identical labels independently", as
   await palette.getByRole("option", { name: "Search chats" }).click();
   const search = palette.getByRole("combobox", { name: "Search chats" });
   await search.fill("palette-chat");
+  await expect(palette.getByRole("option")).toHaveCount(2);
+  await search.fill("chat-first");
   await expect(palette.getByRole("option")).toHaveCount(0);
   await search.fill("Repeated palette title");
   const rows = palette.getByRole("option");
@@ -1522,11 +1524,15 @@ test("command palette selects each chat with identical labels independently", as
   await expect(rows).toHaveCount(1);
   await expect(rows.first()).toHaveText(/Zebra orchard renamed/u);
   await expect(rows.first()).toHaveAttribute("aria-selected", "true");
-  // Chats match on title only: a date string finds nothing.
+  // Chats match on title, workspace, or exact/4+-char ID prefix: dates and
+  // non-prefix ID substrings find nothing.
   await search.fill(await page.evaluate((time) => new Date(time).toLocaleString(), updatedAt));
   await expect(rows).toHaveCount(0);
-  await search.fill("palette-chat");
+  await search.fill("chat-second");
   await expect(rows).toHaveCount(0);
+  await search.fill("palette-chat-second");
+  await expect(rows).toHaveCount(1);
+  await expect(rows.first()).toHaveText(/Zebra orchard renamed/u);
   await search.fill("Zebra orchard renamed");
   await expect(rows).toHaveCount(1);
   await search.fill("");

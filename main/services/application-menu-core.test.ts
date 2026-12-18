@@ -86,6 +86,7 @@ test("macOS gets View, Go and Chat menus, and Help lists Keyboard Shortcuts", ()
   assert.equal(item(submenu(menu, "help"), "Keyboard Shortcuts").accelerator, "Command+/");
   assert.equal(item(submenu(menu, "View"), "Toggle Sidebar").accelerator, "Command+B");
   assert.equal(item(submenu(menu, "Chat"), "Find in Chat").accelerator, "Command+F");
+  assert.ok(item(submenu(menu, "Chat"), "Copy Chat Link"));
   assert.ok(item(submenu(menu, "Go"), "Back"));
 });
 
