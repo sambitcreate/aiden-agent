@@ -32,6 +32,7 @@ export interface AcpLauncherOptions {
 
 export interface AcpLaunchObservers {
   onStderrLine?(line: string): void;
+  onRawStderrLine?(line: string): void;
 }
 
 /**
@@ -131,6 +132,7 @@ export class AcpRuntimeLauncher implements AcpProcessLauncher {
         cwd,
         env: { ...spec.env, [ACP_RUN_MARKER_ENV]: marker },
         ...(observers.onStderrLine ? { onStderrLine: observers.onStderrLine } : {}),
+        ...(observers.onRawStderrLine ? { onRawStderrLine: observers.onRawStderrLine } : {}),
         onStdoutNoise: (line) => this.options.definition.observeStdoutNoise?.(line),
         onSpawn: (pid) => ledger.record(pid, spec.command, marker),
         onExit: (pid) => ledger.release(pid),
