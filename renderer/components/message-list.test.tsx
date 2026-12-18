@@ -570,14 +570,10 @@ test("MessageList windowed paging loads older/newer pages, preserves PrependScro
     "shortcut:get": () => null,
   });
   const all1000 = longChat(1000);
-  const {
-    LOCAL_CHAT_MAX_WINDOW_MESSAGES,
-    LOCAL_CHAT_WINDOW_PAGE_SIZE,
-    mergeNewerLocalWindow,
-    mergeOlderLocalWindow,
-    replaceLocalWindow,
-    trimChatToTailWindow,
-  } = await import("../lib/chat-window");
+  const { LOCAL_CHAT_MAX_WINDOW_MESSAGES, LOCAL_CHAT_WINDOW_PAGE_SIZE, trimChatToTailWindow } =
+    await import("../lib/chat-window");
+  const { mergeNewerLocalWindow, mergeOlderLocalWindow, replaceLocalWindow } =
+    await import("../lib/chat-window-paging");
 
   // Verify sliding window eviction at 150-message cap (3 pages of 50).
   let chatState = replaceLocalWindow({
@@ -842,12 +838,11 @@ test("window reducers reject mismatched edge cursors, stale revisions, and unkno
   const {
     LOCAL_CHAT_MAX_WINDOW_MESSAGES,
     LOCAL_CHAT_WINDOW_PAGE_SIZE,
-    mergeNewerLocalWindow,
-    mergeOlderLocalWindow,
     mergeRefreshedLocalWindow,
     mergeSettledLocalChatSnapshot,
-    replaceLocalWindow,
   } = await import("../lib/chat-window");
+  const { mergeNewerLocalWindow, mergeOlderLocalWindow, replaceLocalWindow } =
+    await import("../lib/chat-window-paging");
   const all1000 = longChat(1000);
 
   // Active 150-message window connected to newest edge (850..999).
