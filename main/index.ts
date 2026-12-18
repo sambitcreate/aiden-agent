@@ -130,6 +130,12 @@ import { isPackagedRuntime } from "./runtime-mode.js";
 import { configureLinuxMainStartup } from "./linux-wayland-vulkan-core.js";
 import { currentRuntimeProfile } from "./runtime-profile.js";
 import { appUpdateService } from "./services/app-updater.js";
+import { listRegularDesktopChats } from "./services/chat-read-main.js";
+import {
+  AIDEN_PROTOCOL_SCHEME,
+  createDeepLinkCoordinator,
+  shouldRegisterDeepLinkProtocol,
+} from "./services/deep-link.js";
 import type {
   AppUpdateCheckResult,
   AppUpdateRestartResult,
@@ -2871,7 +2877,41 @@ if (!ownsSingleInstanceLock) {
     logger.error("electron-lifecycle", "Electron child process exited unexpectedly", details);
   });
 
-  app.on("second-instance", () => showMainWindow());
+  const deepLinkCoordinator = createDeepLinkCoordinator({
+    listRegularChats: () => listRegularDesktopChats(),
+    listWorkspaces: () => configStore.listWorkspaces(),
+    navigateToPath: (targetPath) =>
+      deliverMainWindowNotification("app:navigate", { path: targetPath }),
+    logWarn: (message, details) => logger.warn("deep-link", message, details),
+  });
+
+  if (shouldRegisterDeepLinkProtocol(isPackagedRuntime(), process.env)) {
+    try {
+      if (process.defaultApp && process.argv.length >= 2) {
+        app.setAsDefaultProtocolClient(AIDEN_PROTOCOL_SCHEME, process.execPath, [
+          path.resolve(process.argv[1]!),
+        ]);
+      } else {
+        app.setAsDefaultProtocolClient(AIDEN_PROTOCOL_SCHEME);
+      }
+    } catch (error) {
+      logger.warn("deep-link", "Could not register the aiden:// protocol handler.", error);
+    }
+  }
+
+  app.on("open-url", (event, url) => {
+    event.preventDefault();
+    if (deepLinkCoordinator.handleIncomingUrl(url) === "rejected") showMainWindow();
+  });
+
+  deepLinkCoordinator.handleArgv(process.argv.slice(1));
+
+  app.on("second-instance", (_event, commandLine) => {
+    const outcome = deepLinkCoordinator.handleArgv(commandLine.slice(1));
+    // A dispatched deep link focuses the window through its navigation
+    // delivery; a rejected/malformed link must still bring Aiden forward.
+    if (outcome !== "dispatched") showMainWindow();
+  });
   // A hidden snapshot window must not keep a closing app alive.
   app.on("browser-window-created", (_event, created) => {
     created.on("closed", () => {
@@ -3717,7 +3757,9 @@ if (!ownsSingleInstanceLock) {
           // has already closed MCP, so nothing may spawn a server after it.
           void mcpModule
             .load()
-            .then(({ prewarmMcpServers }) => {
+            .then(async ({ hydrateMcpCatalogFromCache, prewarmMcpServers }) => {
+              if (shutdownHasBegun()) return;
+              await hydrateMcpCatalogFromCache(configuredMcpServers);
               if (!shutdownHasBegun()) prewarmMcpServers();
             })
             .catch((error: unknown) =>
@@ -3949,6 +3991,7 @@ if (!ownsSingleInstanceLock) {
       });
       await initialMainWindow;
       if (shutdownHasBegun()) return;
+      void deepLinkCoordinator.markReadyAndFlush();
       void startDeferredHandlerBackgroundServices().catch((error: unknown) => {
         logger.warn(
           "handlers",
