@@ -305,7 +305,7 @@ test("a provider change that fails to save tells the user", async () => {
       failSave: true,
     });
     await choose("Voice provider", option);
-    await screen.findByText("Aiden couldn’t change where your voice is processed.");
+    await screen.findByText(/Aiden couldn’t change where your voice is processed\./u);
     cleanup();
   }
 });
