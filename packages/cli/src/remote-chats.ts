@@ -101,6 +101,7 @@ export async function createCliRemoteChats(
         await daemon.llmClient.cancelChat(id);
         await daemon.llmClient.waitForChatIdle(id);
       },
+      drainPostTurnSettlement: async () => {},
     },
     displayImageArtifactStore: artifacts,
     generativeUiArtifactStore: artifacts,
