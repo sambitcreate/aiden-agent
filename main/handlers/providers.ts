@@ -39,6 +39,7 @@ import {
   appearanceEvents,
   applySettingsEffects,
 } from "../services/settings-application-effects.js";
+import { settingsEffectsFailureError } from "../../renderer/shared/settings-save-errors.js";
 import {
   removeProviderWithCredentialCleanup,
   saveProviderWithCredentialRotation,
@@ -432,7 +433,14 @@ export function registerProviderHandlers(): void {
         pendingLastWorkspace.settleWrite(pendingWorkspaceToken);
       }
     }
-    await applySettingsEffects(saved, next);
+    try {
+      await applySettingsEffects(saved, next);
+    } catch (error) {
+      // The write is already durable. Mark the rejection so the renderer keeps
+      // the persisted value and reports a partially-applied save instead of
+      // rolling the control back as if nothing was stored.
+      throw settingsEffectsFailureError(error);
+    }
     if (next.quickChatKeepOpenOnBlur !== undefined) {
       peekLoadedSubsystem("quickChatWindow")?.syncQuickChatSettings(saved);
     }
