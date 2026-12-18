@@ -154,6 +154,9 @@ const CHAT_GENERATION_CHANNELS = [
   "chat:approve",
   "chat:answerQuestionnaire",
   "chat:claimHandoff",
+  "chat:command-output:subscribe",
+  "chat:command-output:unsubscribe",
+  "chat:timeline:snapshot",
 ] as const;
 
 const WORKSPACE_READ_CHANNELS = ["workspaces:list"] as const;

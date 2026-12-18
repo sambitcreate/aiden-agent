@@ -15,10 +15,13 @@ import type { ChatUiVisualV1 } from "../shared/aiden-ui/types";
 import { reduceUiVisuals } from "./ui-visual-transcript";
 import { parseChatContextPressureNotification } from "../shared/context-pressure";
 import { parseModelCallRetryView } from "../shared/model-call-retry";
-import type {
-  ChatTimelineNotification,
-  GenerationCancellationOrigin,
-  GenerationTimeline,
+import {
+  applyGenerationTimelineStep,
+  parseGenerationTimelineStep,
+  type ChatTimelineNotification,
+  type ChatTimelineStepNotification,
+  type GenerationCancellationOrigin,
+  type GenerationTimeline,
 } from "../shared/generation-timeline";
 import { parseSubagentRunSnapshot, type SubagentRunSnapshot } from "../shared/subagent-runs";
 import {
@@ -41,7 +44,7 @@ import type {
   StreamDoneMeta,
   ToolPhase,
 } from "./ipc";
-import { onNotification } from "./ipc-bridge";
+import { invoke, onNotification } from "./ipc-bridge";
 import { mergeSubagentSnapshots } from "./subagent-view-state";
 import type { Chat, ChatTurnSettlement } from "./types";
 
@@ -159,6 +162,7 @@ export type GenerationStreamChannel =
   | "chat:done"
   | "chat:error"
   | "chat:timeline"
+  | "chat:timeline-step"
   | "chat:artifact"
   | "chat:subagents"
   | "chat:subagent-transcript"
@@ -203,6 +207,7 @@ export function createGenerationStreamBuffer(): GenerationStreamBuffer {
     onNotification<unknown>("chat:done", capture("chat:done")),
     onNotification<unknown>("chat:error", capture("chat:error")),
     onNotification<unknown>("chat:timeline", capture("chat:timeline")),
+    onNotification<unknown>("chat:timeline-step", capture("chat:timeline-step")),
     onNotification<unknown>("chat:artifact", capture("chat:artifact")),
     onNotification<unknown>("chat:subagents", capture("chat:subagents")),
     onNotification<unknown>("chat:subagent-transcript", capture("chat:subagent-transcript")),
@@ -364,9 +369,34 @@ export function subscribeGenerationStream(
   };
   register("chat:error", onError, onNotification<ChatError>("chat:error", onError));
 
+  let lastTimelineRevision: number | null = null;
+  let timelineSnapshotInFlight = false;
+  const requestTimelineSnapshot = () => {
+    if (timelineSnapshotInFlight || disposed || terminalSeen) return;
+    timelineSnapshotInFlight = true;
+    void invoke<{ timeline: GenerationTimeline; revision: number } | null>(
+      "chat:timeline:snapshot",
+      streamId,
+    )
+      .then((result) => {
+        if (disposed || terminalSeen || !result?.timeline) return;
+        if (lastTimelineRevision !== null && result.revision < lastTimelineRevision) return;
+        projectedTimeline = result.timeline;
+        lastTimelineRevision = result.revision;
+        callbacks.onTimeline?.(result.timeline);
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        timelineSnapshotInFlight = false;
+      });
+  };
+
   const onTimeline = (p: ChatTimelineNotification) => {
     if (p.streamId === streamId) {
       projectedTimeline = p.timeline;
+      if (typeof p.revision === "number" && Number.isSafeInteger(p.revision)) {
+        lastTimelineRevision = p.revision;
+      }
       callbacks.onTimeline?.(p.timeline);
     }
   };
@@ -374,6 +404,34 @@ export function subscribeGenerationStream(
     "chat:timeline",
     onTimeline,
     onNotification<ChatTimelineNotification>("chat:timeline", onTimeline),
+  );
+
+  const onTimelineStep = (p: ChatTimelineStepNotification) => {
+    if (p.streamId !== streamId) return;
+    if (typeof p.revision !== "number" || !Number.isSafeInteger(p.revision)) return;
+    const step = parseGenerationTimelineStep(p.step);
+    if (!step) return;
+    if (lastTimelineRevision !== null && p.revision <= lastTimelineRevision) return;
+    if (
+      projectedTimeline === null ||
+      (lastTimelineRevision !== null && p.revision !== lastTimelineRevision + 1)
+    ) {
+      requestTimelineSnapshot();
+      return;
+    }
+    const patched = applyGenerationTimelineStep(projectedTimeline, step);
+    if (!patched) {
+      requestTimelineSnapshot();
+      return;
+    }
+    projectedTimeline = patched;
+    lastTimelineRevision = p.revision;
+    callbacks.onTimeline?.(patched);
+  };
+  register(
+    "chat:timeline-step",
+    onTimelineStep,
+    onNotification<ChatTimelineStepNotification>("chat:timeline-step", onTimelineStep),
   );
 
   if (callbacks.onArtifactEvent) {

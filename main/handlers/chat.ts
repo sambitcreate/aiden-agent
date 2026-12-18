@@ -271,4 +271,51 @@ export function registerChatGenerationHandlers(): void {
       return null;
     },
   );
+
+  ipcMain.handle(
+    "chat:command-output:subscribe",
+    async (event, streamId: unknown, toolCallId: unknown, subscriptionId: unknown) => {
+      if (!isSafeSubagentIdentifier(streamId)) {
+        throw new Error("Invalid chat stream identifier.");
+      }
+      if (typeof toolCallId !== "string" || !/^call-[1-9]\d*$/u.test(toolCallId)) {
+        throw new Error("Invalid command tool call identifier.");
+      }
+      if (!isSafeSubagentIdentifier(subscriptionId)) {
+        throw new Error("Invalid command output subscription identifier.");
+      }
+      const owner = chatGenerationOwner(event);
+      return llmClient.subscribeCommandOutput(streamId, toolCallId, owner, subscriptionId);
+    },
+  );
+
+  ipcMain.handle(
+    "chat:command-output:unsubscribe",
+    async (event, streamId: unknown, toolCallId: unknown, subscriptionId: unknown) => {
+      if (!isSafeSubagentIdentifier(streamId)) {
+        throw new Error("Invalid chat stream identifier.");
+      }
+      if (typeof toolCallId !== "string" || !/^call-[1-9]\d*$/u.test(toolCallId)) {
+        throw new Error("Invalid command tool call identifier.");
+      }
+      if (!isSafeSubagentIdentifier(subscriptionId)) {
+        throw new Error("Invalid command output subscription identifier.");
+      }
+      const owner = chatGenerationOwner(event);
+      return llmClient.unsubscribeCommandOutput(
+        streamId,
+        toolCallId,
+        owner.documentId,
+        subscriptionId,
+      );
+    },
+  );
+
+  ipcMain.handle("chat:timeline:snapshot", async (event, streamId: unknown) => {
+    if (!isSafeSubagentIdentifier(streamId)) {
+      throw new Error("Invalid chat stream identifier.");
+    }
+    const owner = chatGenerationOwner(event);
+    return llmClient.timelineSnapshot(streamId, owner.documentId);
+  });
 }
