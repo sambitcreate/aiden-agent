@@ -616,6 +616,8 @@
         "main/services/mcp-oauth-flow.test.ts",
         "main/services/mcp-failure-diagnostics.test.ts",
         "main/services/mcp-status-events.test.ts",
+        "main/services/mcp-tool-catalog-cache.test.ts",
+        "main/services/mcp-manager-catalog.test.ts",
         "main/handlers/peer-host-live.test.ts",
         "main/handlers/peer-intents.test.ts",
         "main/handlers/peer-pairing.test.ts",
