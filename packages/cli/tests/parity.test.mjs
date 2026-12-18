@@ -10062,8 +10062,7 @@ test("standalone offline schedules protect the CLI hook store from write_file an
   const existingProtectedRoot = join(workspaceRoot, "existing-protected");
   const initialStore = JSON.stringify({ version: 1, hooks: [] }, null, 2) + "\n";
   const markerStore = JSON.stringify({ version: 1, hooks: ["overwritten"] }, null, 2) + "\n";
-  mkdirSync(hooksDir, { recursive: true });
-  chmodSync(agentDir, 0o700);
+  mkdirSync(hooksDir, { recursive: true, mode: 0o700 });
   writeFileSync(hooksFile, initialStore);
 
   api.setProtectedAgentConfigRoots([existingProtectedRoot]);
@@ -10199,7 +10198,7 @@ test("runScheduledInference protects the CLI hook store for direct callers and c
   const hooksFile = join(hooksDir, "hooks.json");
   const initialStore = JSON.stringify({ version: 1, hooks: [] }, null, 2) + "\n";
   const markerStore = JSON.stringify({ version: 1, hooks: ["overwritten"] }, null, 2) + "\n";
-  mkdirSync(hooksDir, { recursive: true });
+  mkdirSync(hooksDir, { recursive: true, mode: 0o700 });
   writeFileSync(hooksFile, initialStore);
 
   api.setProtectedAgentConfigRoots([]);
