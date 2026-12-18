@@ -2,6 +2,7 @@ import { readFile, realpath } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { GrabbedElementSourceLocation } from "../../../renderer/shared/browser-element-grab.js";
+import { cancelResponseBody, readBoundedText } from "../../shared/bounded-body.js";
 import type { RawGrabSourceHint } from "./grab-runtime/inspect-react.js";
 
 const MAX_SOURCE_MAP_BYTES = 10 * 1024 * 1024;
@@ -419,33 +420,31 @@ export interface SourceMapFetcherDeps {
   realpathImpl?: (filePath: string) => Promise<string>;
 }
 
-async function readBoundedResponseText(response: Response): Promise<string | null> {
-  if (!response.ok) return null;
-  const contentLength = Number(response.headers.get("content-length"));
-  if (Number.isFinite(contentLength) && contentLength > MAX_SOURCE_MAP_BYTES) return null;
+async function readBoundedResponseText(
+  response: Response,
+  signal: AbortSignal,
+): Promise<string | null> {
+  if (!response.ok) {
+    cancelResponseBody(response.body);
+    return null;
+  }
   if (!response.body) {
+    const contentLength = Number(response.headers.get("content-length"));
+    if (Number.isFinite(contentLength) && contentLength > MAX_SOURCE_MAP_BYTES) return null;
     const text = await response.text();
     return Buffer.byteLength(text, "utf8") <= MAX_SOURCE_MAP_BYTES ? text : null;
   }
-  const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
   try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (!value) continue;
-      total += value.byteLength;
-      if (total > MAX_SOURCE_MAP_BYTES) {
-        await reader.cancel();
-        return null;
-      }
-      chunks.push(value);
-    }
-  } finally {
-    reader.releaseLock();
+    return await readBoundedText(response, {
+      maxBytes: MAX_SOURCE_MAP_BYTES,
+      signal,
+      errors: {
+        tooLarge: () => new Error("Source map exceeded byte limit."),
+      },
+    });
+  } catch {
+    return null;
   }
-  return Buffer.concat(chunks, total).toString("utf8");
 }
 
 /**
@@ -516,12 +515,13 @@ export class LocalGrabSourceMapResolver {
         if (buf.byteLength > MAX_SOURCE_MAP_BYTES) return null;
         return buf.toString("utf8");
       }
+      const signal = AbortSignal.timeout(SOURCE_MAP_TIMEOUT_MS);
       const response = await this.fetchImpl(url, {
         method: "GET",
         redirect: "error",
-        signal: AbortSignal.timeout(SOURCE_MAP_TIMEOUT_MS),
+        signal,
       });
-      return await readBoundedResponseText(response);
+      return await readBoundedResponseText(response, signal);
     } catch {
       return null;
     }

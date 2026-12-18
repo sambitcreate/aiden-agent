@@ -105,3 +105,19 @@ test("two-sided publication invalidates a lease acquired while commit awaits", a
   assert.throws(() => duringCommit.assertCurrent(), /configuration changed/u);
   registry.acquire("server-1").assertCurrent();
 });
+
+test("onInvalidate notifies listeners synchronously, supports unsubscribe, and isolates listener errors", () => {
+  const registry = new McpConfigurationLeaseRegistry();
+  const seen: string[] = [];
+  registry.onInvalidate(() => {
+    throw new Error("broken listener");
+  });
+  const unsubscribe = registry.onInvalidate((serverId) => seen.push(serverId));
+
+  registry.invalidate("server-1");
+  assert.deepEqual(seen, ["server-1"]);
+
+  unsubscribe();
+  registry.invalidate("server-1");
+  assert.deepEqual(seen, ["server-1"]);
+});

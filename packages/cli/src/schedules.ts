@@ -24,6 +24,7 @@ import {
   createBotRoutineExecutor,
   type BotRoutineExecutorPorts,
 } from "../../../main/services/scheduled-bot-routines.js";
+import { addProtectedAgentConfigRoots } from "../../../main/services/protected-agent-config-paths.js";
 import {
   assertScheduledMcpServerBindings,
   scheduledMcpServerBinding,
@@ -58,6 +59,7 @@ import type {
   ScheduledTaskInput,
 } from "../../../main/services/types.js";
 import { remoteDaemonCommand } from "./daemon-control.ts";
+import { cliHooksRoot } from "./hooks.ts";
 import { createCliMcpPool, storeFor } from "./mcp.ts";
 import { createCliModelRuntime } from "./providers.ts";
 import { runScheduledInference } from "./scheduled-inference.ts";
@@ -547,6 +549,7 @@ const SCHEDULE_USAGE =
   "Usage: schedule list|status | save <json-file> | validate <json-file> | preview <cron> [timezone] | runs|notifications [since-ms]|test|run|pause|resume|remove <id>";
 
 export function createCliScheduler(agentDir: string) {
+  addProtectedAgentConfigRoots([cliHooksRoot(agentDir)]);
   const persistence = new JsonStore<ScheduleTasksEnvelope>(
     join(agentDir, "schedules.json"),
     defaultScheduleTasksEnvelope(),
