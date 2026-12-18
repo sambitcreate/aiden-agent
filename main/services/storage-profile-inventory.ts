@@ -65,6 +65,9 @@ export const STORAGE_PROFILE_LAYOUT: Readonly<Record<string, StorageCategoryId>>
   "form-fill-model": "models",
   "bot-computers": "bot-computers",
 
+  // Regenerable app caches kept under "Other app data".
+  "mcp-tool-catalog-cache.json": "other",
+
   // Scheduled tasks, versioned envelope backup, and SQLite run ledger.
   "schedules.json": "other",
   "schedules.json.last-good": "other",
