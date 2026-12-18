@@ -48,6 +48,7 @@ function fakeProjection() {
     observeRun: async () => ({ queued: 0, unsubscribe: () => false }),
     notifyState: () => undefined,
     refresh: async () => undefined,
+    refreshConnectCards: async () => undefined,
     refreshQuestion: async () => undefined,
     refreshHandoff: async () => undefined,
     refreshAccessRequest: async () => undefined,

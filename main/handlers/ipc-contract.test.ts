@@ -119,7 +119,10 @@ import { OPENAI_CODEX_PROVIDER_ID as SharedCodexProviderId } from "../../rendere
 import type { SubagentSnapshotRole } from "../../renderer/shared/subagent-runs.js";
 import { createLazyModule } from "../lazy-module.js";
 import { createLoadedSubsystemRegistry } from "../loaded-subsystems.js";
-import { createLazyLlmLifecycleClient } from "../services/llm-turn-gates.js";
+import {
+  createLazyLlmLifecycleClient,
+  type LoadedLlmLifecyclePort,
+} from "../services/llm-turn-gates.js";
 import {
   closeLazyIpcGroups,
   createIpcCaptureScope,
@@ -2431,6 +2434,41 @@ test("lazy LLM lifecycle client serializes chat export against concurrent export
   const secondExport = lifecycle.beginChatExport(chatId);
   assert.notEqual(secondExport, null);
   secondExport?.();
+});
+
+test("lazy LLM lifecycle client forwards drainPostTurnSettlement once llmClient is loaded", async () => {
+  const drainedChats: string[] = [];
+  let isLoaded = false;
+  const loadedClient: LoadedLlmLifecyclePort = {
+    isChatBusy: () => false,
+    isChatOwnedByInactiveRenderer: () => false,
+    waitForChatIdle: async () => true,
+    cancelChat: async () => undefined,
+    drainPostTurnSettlement: async (id) => {
+      drainedChats.push(id);
+    },
+    cancelWorkspaceAndSettle: async () => undefined,
+    forgetDeletedChat: async () => undefined,
+    resetChatWorkspaceSession: async () => undefined,
+    beginChatDeletion: () => () => undefined,
+    beginChatWorkspaceChange: () => () => undefined,
+    beginChatCopy: () => () => undefined,
+    beginChatExport: () => () => undefined,
+    beginChatTurn: () => null,
+    abandonChatTurn: () => false,
+  };
+  const lifecycle = createLazyLlmLifecycleClient({
+    peekLlmClient: () => (isLoaded ? loadedClient : undefined),
+    forgetScratch: async () => undefined,
+  });
+
+  // Unloaded: resolves cleanly without loading llmClient.
+  await lifecycle.drainPostTurnSettlement("chat-before-load");
+  assert.equal(drainedChats.length, 0);
+
+  isLoaded = true;
+  await lifecycle.drainPostTurnSettlement("chat-after-load");
+  assert.deepEqual(drainedChats, ["chat-after-load"]);
 });
 
 test("every desktop IPC client and preload method has an active renderer caller or valid allowlist exemption", () => {
