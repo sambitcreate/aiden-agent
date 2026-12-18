@@ -299,6 +299,11 @@ import {
   type StreamCallbacks,
 } from "../lib/ipc";
 import { aidenRemoteApi } from "../lib/ipc-remote";
+import {
+  applyChatTurnSettlement,
+  chatIncludesSettlementTarget,
+  type PendingSettlementResyncTarget,
+} from "../lib/chat-settlement";
 import { consumePendingChatHandoff, subscribePendingChatHandoff } from "../lib/chat-handoff-bridge";
 import { isNoWorkspace, NO_WORKSPACE_LABEL, noWorkspaceHome } from "../lib/no-workspace";
 import { continueInWorkspaceChoices } from "../lib/new-chat-workspaces";
@@ -415,6 +420,7 @@ import {
   detachedLifecycleChatProjection,
   detachedProjectionStreamComplete,
   isDetachedLifecycleChatDraining,
+  rememberChatReadReconciliation,
   subscribeDetachedLifecycleStreams,
   visibleDetachedLifecycleProjection,
 } from "../lib/chat-terminal-sync";
@@ -1069,11 +1075,13 @@ export function ChatPane({ chatId }: { chatId: string }) {
   const {
     hasStreamingText,
     hasUnpersistedResponse,
+    settlementResyncPending,
     isStartingGeneration,
     isStoppingGeneration,
     canStopGeneration,
     timelineCompacting: liveTimelineCompacting,
   } = useLiveTurnPhase(liveTurnStore);
+  const pendingSettlementResyncRef = React.useRef<PendingSettlementResyncTarget | null>(null);
   // Closes busy admission in the same tick as Stop, before React re-renders.
   const stopRequestedRef = React.useRef(false);
   React.useLayoutEffect(() => {
@@ -1269,6 +1277,7 @@ export function ChatPane({ chatId }: { chatId: string }) {
   // the incoming chatId never paints a frame carrying the outgoing chat's
   // stream, timeline, or approvals.
   React.useLayoutEffect(() => {
+    pendingSettlementResyncRef.current = null;
     todoSnapshotReadFence.reset(chatId);
     liveTurnStore.resetForChat();
     streamingArtifactsRef.current = [];
@@ -1408,7 +1417,7 @@ export function ChatPane({ chatId }: { chatId: string }) {
   const imageArtifactRecoveryPending =
     hasUnpersistedResponse || chat.data?.imageArtifactRecoveryPending === true;
   const imageArtifactRecoveryUnavailable = chat.data?.imageArtifactRecoveryUnavailable === true;
-  const isGenerating = hasStreamingText && !hasUnpersistedResponse;
+  const isGenerating = hasStreamingText && !hasUnpersistedResponse && !settlementResyncPending;
   const contextLiveGeneration = isGenerating || isStartingGeneration;
   // Aiden Live reads which chat is on screen (title, workspace, busy, stream).
   const liveOpenChatOwner = React.useMemo(() => Symbol("chat-pane"), []);
@@ -1431,6 +1440,31 @@ export function ChatPane({ chatId }: { chatId: string }) {
     liveOpenChatTitle,
   ]);
   React.useEffect(() => () => liveOpenChat.clear(liveOpenChatOwner), [liveOpenChatOwner]);
+  // Once a background resync read catches up with a turn whose optimistic delta
+  // merge and immediate fallback read both failed, clear the retained live reply.
+  React.useEffect(() => {
+    if (!settlementResyncPending) return;
+    if (!chatIncludesSettlementTarget(chat.data, pendingSettlementResyncRef.current)) return;
+    pendingSettlementResyncRef.current = null;
+    streamingArtifactsRef.current = [];
+    streamedTextRef.current = "";
+    streamedReasoningRef.current = "";
+    generationTimelineRef.current = null;
+    liveTurnStore.update({
+      liveSubagents: NO_LIVE_SUBAGENTS,
+      liveSubagentTranscripts: NO_LIVE_SUBAGENT_TRANSCRIPTS,
+      streamingText: null,
+      streamingReasoning: null,
+      streamingArtifacts: NO_STREAMING_ARTIFACTS,
+      visualDrafts: NO_VISUAL_DRAFTS,
+      streamingUiVisuals: NO_UI_VISUALS,
+      uiDrafts: NO_UI_DRAFTS,
+      streamComplete: false,
+      persistedHandoffMessageId: null,
+      settlementResyncPending: false,
+      generationTimeline: null,
+    });
+  }, [chat.data, liveTurnStore, settlementResyncPending]);
   // A run this pane did not start (a paired phone's turn) streams in live
   // once main reports the chat busy, and stays until its saved reply lands.
   // A draft or this pane's own turn stops it; an idle chat holds nothing.
@@ -2230,7 +2264,7 @@ export function ChatPane({ chatId }: { chatId: string }) {
             setTodoSnapshot(snapshot);
           }
         },
-        onDone: async (full, finalTimeline, updatedChat, finalReasoning) => {
+        onDone: async (full, finalTimeline, updatedChat, finalReasoning, settlement) => {
           if (generationIntentRef.current !== generationIntent) return;
           generationRef.current = null;
           generationChatIdRef.current = null;
@@ -2240,7 +2274,8 @@ export function ChatPane({ chatId }: { chatId: string }) {
           pendingReasoningDeltaRef.current = "";
           streamedTextRef.current = full;
           streamedReasoningRef.current = finalReasoning ?? "";
-          const persistedAssistant = updatedChat?.messages[updatedChat.messages.length - 1];
+          const persistedAssistant =
+            settlement?.message ?? updatedChat?.messages[updatedChat.messages.length - 1];
           const handoffId =
             persistedAssistant?.role === "assistant" && persistedAssistant.content === full
               ? persistedAssistant.id
@@ -2256,41 +2291,107 @@ export function ChatPane({ chatId }: { chatId: string }) {
             streamComplete: true,
             ...(finalTimeline ? { generationTimeline: finalTimeline } : {}),
           });
-          if (updatedChat) {
+          let settledChat: Chat | null | undefined = updatedChat;
+          if (!settledChat && settlement) {
+            const cached = qc.getQueryData<Chat | null>(queryKeys.chat(chatId));
+            const merged = applyChatTurnSettlement(cached, settlement);
+            if (merged.ok) {
+              settledChat = merged.chat;
+            } else {
+              try {
+                settledChat = await chatsApi.get(chatId);
+              } catch {
+                settledChat = undefined;
+              }
+              if (generationIntentRef.current !== generationIntent) return;
+            }
+          }
+          if (settledChat) {
             await qc.cancelQueries({ queryKey: queryKeys.chat(chatId), exact: true });
-            qc.setQueryData(queryKeys.chat(chatId), updatedChat);
+            qc.setQueryData(queryKeys.chat(chatId), settledChat);
             void qc.invalidateQueries({ queryKey: queryKeys.chats });
           }
           await waitForStreamHandoff(Boolean(full.trim()));
           if (generationIntentRef.current !== generationIntent) return;
           if (mountedRef.current) {
-            streamingArtifactsRef.current = [];
-            streamedTextRef.current = "";
-            streamedReasoningRef.current = "";
-            generationTimelineRef.current = null;
-            liveTurnStore.update({
-              liveSubagents: NO_LIVE_SUBAGENTS,
-              liveSubagentTranscripts: NO_LIVE_SUBAGENT_TRANSCRIPTS,
-              streamingText: null,
-              streamingReasoning: null,
-              streamingArtifacts: NO_STREAMING_ARTIFACTS,
-              visualDrafts: NO_VISUAL_DRAFTS,
-              streamingUiVisuals: NO_UI_VISUALS,
-              uiDrafts: NO_UI_DRAFTS,
-              streamComplete: false,
-              persistedHandoffMessageId: null,
-              isStoppingGeneration: false,
-              isModelLoading: false,
-              modelCallRetry: null,
-              generationTimeline: null,
-            });
+            const resyncPending = Boolean(
+              !settledChat &&
+              settlement &&
+              (settlement.message ||
+                full.trim() ||
+                (finalReasoning ?? "").trim() ||
+                streamingArtifactsRef.current.length > 0),
+            );
+            if (resyncPending && settlement) {
+              // Delta merge rejected and immediate chatsApi.get failed: keep the
+              // completed reply visible and schedule authoritative resync instead
+              // of wiping it before the cache catches up.
+              pendingSettlementResyncRef.current = {
+                chatId,
+                messageId: settlement.message?.id,
+                summaryRevision: settlement.summaryRevision,
+                messageCount: settlement.messageCount,
+              };
+              liveTurnStore.update({
+                liveSubagents: NO_LIVE_SUBAGENTS,
+                liveSubagentTranscripts: NO_LIVE_SUBAGENT_TRANSCRIPTS,
+                streamingText: full,
+                streamingReasoning: finalReasoning?.trim() ? finalReasoning : null,
+                streamComplete: true,
+                persistedHandoffMessageId: null,
+                settlementResyncPending: true,
+                isStoppingGeneration: false,
+                isModelLoading: false,
+                modelCallRetry: null,
+                ...(finalTimeline ? { generationTimeline: finalTimeline } : {}),
+              });
+              rememberChatReadReconciliation(
+                {
+                  chatId,
+                  workspaceId: persistedChatWorkspaceId(settlement.meta.workspaceId),
+                },
+                chatId,
+              );
+              void qc.invalidateQueries({ queryKey: queryKeys.chat(chatId), exact: true });
+              void qc.invalidateQueries({ queryKey: queryKeys.chats });
+            } else {
+              pendingSettlementResyncRef.current = null;
+              streamingArtifactsRef.current = [];
+              streamedTextRef.current = "";
+              streamedReasoningRef.current = "";
+              generationTimelineRef.current = null;
+              liveTurnStore.update({
+                liveSubagents: NO_LIVE_SUBAGENTS,
+                liveSubagentTranscripts: NO_LIVE_SUBAGENT_TRANSCRIPTS,
+                streamingText: null,
+                streamingReasoning: null,
+                streamingArtifacts: NO_STREAMING_ARTIFACTS,
+                visualDrafts: NO_VISUAL_DRAFTS,
+                streamingUiVisuals: NO_UI_VISUALS,
+                uiDrafts: NO_UI_DRAFTS,
+                streamComplete: false,
+                persistedHandoffMessageId: null,
+                settlementResyncPending: false,
+                isStoppingGeneration: false,
+                isModelLoading: false,
+                modelCallRetry: null,
+                generationTimeline: null,
+              });
+            }
             setApprovals(NO_APPROVALS);
             // Timed-out prompts remain answerable after the agent continues with its default.
             setQuestionnaire((current) => retainExpiredAskUserQuestionForLateAnswer(current));
             setQuestionnaireSubmitting(false);
           }
         },
-        onError: (message, partialContent, finalTimeline, updatedChat, finalReasoning) => {
+        onError: (
+          message,
+          partialContent,
+          finalTimeline,
+          updatedChat,
+          finalReasoning,
+          settlement,
+        ) => {
           chatMessageQueue(chatId).pause();
           void (async () => {
             if (generationIntentRef.current !== generationIntent) return;
@@ -2309,7 +2410,8 @@ export function ChatPane({ chatId }: { chatId: string }) {
             const resolvedReasoning = finalReasoning ?? bufferedReasoning;
             streamedTextRef.current = resolvedPartialContent;
             streamedReasoningRef.current = resolvedReasoning;
-            const persistedAssistant = updatedChat?.messages[updatedChat.messages.length - 1];
+            const persistedAssistant =
+              settlement?.message ?? updatedChat?.messages[updatedChat.messages.length - 1];
             const handoffId =
               persistedAssistant?.role === "assistant" &&
               persistedAssistant.content === resolvedPartialContent
@@ -2325,14 +2427,30 @@ export function ChatPane({ chatId }: { chatId: string }) {
               streamComplete: true,
               ...(finalTimeline ? { generationTimeline: finalTimeline } : {}),
             });
-            const resolvedProviderId = options.providerId ?? updatedChat?.providerId;
+            const resolvedProviderId =
+              options.providerId ?? updatedChat?.providerId ?? settlement?.meta.providerId;
             if (resolvedProviderId === OPENAI_CODEX_PROVIDER_ID) {
               void refreshCodexProviderState(qc);
             }
             const partial = resolvedPartialContent.trim();
-            if (updatedChat) {
+            let settledChat: Chat | null | undefined = updatedChat;
+            if (!settledChat && settlement) {
+              const cached = qc.getQueryData<Chat | null>(queryKeys.chat(chatId));
+              const merged = applyChatTurnSettlement(cached, settlement);
+              if (merged.ok) {
+                settledChat = merged.chat;
+              } else {
+                try {
+                  settledChat = await chatsApi.get(chatId);
+                } catch {
+                  settledChat = undefined;
+                }
+                if (generationIntentRef.current !== generationIntent) return;
+              }
+            }
+            if (settledChat) {
               await qc.cancelQueries({ queryKey: queryKeys.chat(chatId), exact: true });
-              qc.setQueryData(queryKeys.chat(chatId), updatedChat);
+              qc.setQueryData(queryKeys.chat(chatId), settledChat);
               void qc.invalidateQueries({ queryKey: queryKeys.chats });
             }
             if (partial) {
@@ -2344,21 +2462,47 @@ export function ChatPane({ chatId }: { chatId: string }) {
               if (generationIntentRef.current !== generationIntent) return;
             }
             if (mountedRef.current) {
-              const clearStreaming = !partial || Boolean(updatedChat);
+              const settledInCache = Boolean(settledChat);
+              const resyncPending = Boolean(
+                !settledInCache &&
+                settlement &&
+                (settlement.message || partial || streamingArtifactsRef.current.length > 0),
+              );
+              const hasPersistedChat = Boolean(settledInCache || settlement?.message);
+              const clearStreaming = (!partial && !resyncPending) || settledInCache;
               if (clearStreaming) {
+                pendingSettlementResyncRef.current = null;
                 streamedTextRef.current = "";
                 streamedReasoningRef.current = "";
                 generationTimelineRef.current = null;
               }
-              if (updatedChat) {
+              if (settledInCache) {
                 streamingArtifactsRef.current = [];
               }
+              if (resyncPending && settlement) {
+                pendingSettlementResyncRef.current = {
+                  chatId,
+                  messageId: settlement.message?.id,
+                  summaryRevision: settlement.summaryRevision,
+                  messageCount: settlement.messageCount,
+                };
+                rememberChatReadReconciliation(
+                  {
+                    chatId,
+                    workspaceId: persistedChatWorkspaceId(settlement.meta.workspaceId),
+                  },
+                  chatId,
+                );
+                void qc.invalidateQueries({ queryKey: queryKeys.chat(chatId), exact: true });
+                void qc.invalidateQueries({ queryKey: queryKeys.chats });
+              }
               const hasUnpersistedArtifact = streamingArtifactsRef.current.length > 0;
+              const settledAssistant =
+                settlement?.message ?? settledChat?.messages[settledChat.messages.length - 1];
               const persistedFailure =
-                updatedChat?.messages[updatedChat.messages.length - 1]?.role === "assistant" &&
-                updatedChat.messages[updatedChat.messages.length - 1]?.providerFailure;
+                settledAssistant?.role === "assistant" && settledAssistant.providerFailure;
               liveTurnStore.update({
-                ...(updatedChat || !partial
+                ...(hasPersistedChat || !partial
                   ? {
                       liveSubagents: NO_LIVE_SUBAGENTS,
                       liveSubagentTranscripts: NO_LIVE_SUBAGENT_TRANSCRIPTS,
@@ -2373,10 +2517,11 @@ export function ChatPane({ chatId }: { chatId: string }) {
                       generationTimeline: null,
                     }
                   : {}),
+                settlementResyncPending: resyncPending,
                 hasUnpersistedResponse: Boolean(
-                  (partial || hasUnpersistedArtifact) && !updatedChat,
+                  (partial || hasUnpersistedArtifact) && !hasPersistedChat,
                 ),
-                ...(updatedChat
+                ...(settledInCache
                   ? {
                       streamingArtifacts: NO_STREAMING_ARTIFACTS,
                       visualDrafts: NO_VISUAL_DRAFTS,
@@ -2407,11 +2552,13 @@ export function ChatPane({ chatId }: { chatId: string }) {
   const runGeneration = React.useCallback(
     (messageTurnId: string) => {
       const generationIntent = generationIntentRef.current;
+      pendingSettlementResyncRef.current = null;
       liveTurnStore.clearTextStreamingTimer();
       liveTurnStore.update({
         error: null,
         canStopGeneration: true,
         hasUnpersistedResponse: false,
+        settlementResyncPending: false,
         textStreaming: false,
         persistedHandoffMessageId: null,
       });
@@ -3688,9 +3835,11 @@ export function ChatPane({ chatId }: { chatId: string }) {
           streamHandoffRef.current?.();
           streamHandoffRef.current = null;
 
+          pendingSettlementResyncRef.current = null;
           liveTurnStore.update({
             error: null,
             hasUnpersistedResponse: false,
+            settlementResyncPending: false,
             isStoppingGeneration: false,
             isModelLoading: false,
             modelCallRetry: null,
