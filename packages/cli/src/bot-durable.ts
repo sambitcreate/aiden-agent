@@ -28,6 +28,7 @@ import { cliBotProtectedRoots } from "../../../main/services/bot-protected-setti
 import { ModelRegistry } from "@earendil-works/pi-coding-agent";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { createBotSessionService } from "../../../main/services/bot-runtime/bot-session-service.js";
+import { DEFAULT_BOT_IDLE_COMPACTION } from "../../../main/services/bot-runtime/session-compaction.js";
 import { createBotRuntimeModels } from "../../../main/services/bot-runtime/bot-models.js";
 import { createBotApprovals } from "../../../main/services/bot-runtime/bot-approvals.js";
 import { createBotMemoryService } from "../../../main/services/bot-memory/service.js";
@@ -244,6 +245,7 @@ export async function createCliDurableBots(profileDir: string, ports: CliDurable
   }
   const runtime = await createBotSessionService({
     profileDir,
+    idleCompaction: DEFAULT_BOT_IDLE_COMPACTION,
     leaseHelperPath: cliLeaseHelperPath(),
     models: models.modelsFor,
     pauses: ports.pauses,
