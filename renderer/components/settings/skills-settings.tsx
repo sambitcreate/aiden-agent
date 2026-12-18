@@ -18,6 +18,7 @@ import {
   toast,
 } from "../ui";
 import { InfoHint } from "../ui-info-hint";
+import { SettingsSaveBanner } from "./settings-save-banner";
 import { LIST_SEARCH_THRESHOLD, ListSearchField } from "../list-search-field";
 import { FolderGit2, Plus, Trash2 } from "lucide-react";
 import { skillsApi } from "../../lib/ipc-settings";
@@ -50,7 +51,7 @@ export function SkillsSettings() {
   const qc = useQueryClient();
   const skills = useSkills();
   const settings = useSettings();
-  const { saving: globalSaving, save: saveGlobal } = useSettingsSave({ guard: "state" });
+  const globalSave = useSettingsSave();
   const globallyEnabled = settings.data?.skillsEnabled !== false;
   const [editing, setEditing] = React.useState<Skill | null>(null);
   const [removing, setRemoving] = React.useState<Skill | null>(null);
@@ -66,7 +67,7 @@ export function SkillsSettings() {
     ]);
 
   const setGlobalEnabled = (enabled: boolean) =>
-    saveGlobal({ skillsEnabled: enabled }, "Couldn’t update skills settings.", {
+    globalSave.save({ skillsEnabled: enabled }, "Couldn’t update skills settings.", {
       afterSave: invalidate,
     });
 
@@ -110,6 +111,8 @@ export function SkillsSettings() {
         </Button>
       </div>
 
+      <SettingsSaveBanner save={globalSave} className="mb-4" />
+
       <FieldSet>
         <Field
           label="Use skills globally"
@@ -119,7 +122,8 @@ export function SkillsSettings() {
           <Switch
             aria-label="Use skills globally"
             checked={globallyEnabled}
-            disabled={globalSaving || !settings.data}
+            disabled={!settings.data}
+            aria-busy={globalSave.saving}
             onCheckedChange={setGlobalEnabled}
           />
         </Field>
