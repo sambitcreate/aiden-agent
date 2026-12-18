@@ -13,6 +13,16 @@ T3 Code adapter: Copyright (c) 2026 T3 Tools Inc.
 MIT License. See `renderer/lib/ghostty-terminal/GHOSTTY-LICENSE` and
 https://github.com/pingdotgg/t3code/blob/main/LICENSE
 
+## opencode-pty
+
+Aiden's persistent integrated terminal daemon bundles the prebuilt `opencode-pty`
+v0.6.1 binary from https://github.com/anomalyco/opencode/releases/tag/process-daemon-v0.6.1.
+
+Copyright (c) 2026 James Long
+
+MIT License. See `resources/terminal/LICENSE.opencode-pty.md` and
+https://github.com/anomalyco/opencode/blob/dev/packages/process-daemon/LICENSE
+
 ## Symbols Nerd Font Mono
 
 Vendored as `renderer/lib/ghostty-terminal/fonts/SymbolsNerdFontMono-Regular.woff2`
