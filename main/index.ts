@@ -3006,6 +3006,9 @@ if (!ownsSingleInstanceLock) {
           logger.warn("mcp", "Could not move MCP env and header values into the keychain.", error),
         )
         .finally(() => {
+          // Covers initial repair from an unsafe config (when no prior safe
+          // snapshot existed to diff) as well as post-seal external reloads.
+          void peekLoadedSubsystem("botSessionRuntime")?.refreshConnectCards?.();
           ipcMain.broadcast("app:config-externally-changed", {});
           void configStore
             .getSettings()
