@@ -22,7 +22,7 @@ npm run verify:static     # runs test:ci-policy, format:check, type-check, type-
 npm test
 ```
 
-Individual static and policy gates can also be run directly (`npm run test:ci-policy`, `npm run format:check`, `npm run type-check`, `npm run type-check:e2e`, `npm run type-check:cli`, `npm run check:rust`, `npm run lint`, `npm run check:aiden-rules`, `npm run check:knip`). For faster scoped test runs, you can use `npm run test:ci:core-git`, `npm run test:ci:runtime-subagents`, or `npm run test:ci:renderer-other` (see [docs/development.md](docs/development.md)).
+Individual static and policy gates can also be run directly (`npm run test:ci-policy`, `npm run format:check`, `npm run type-check`, `npm run type-check:e2e`, `npm run type-check:cli`, `npm run check:rust`, `npm run lint`, `npm run check:aiden-rules`, `npm run check:knip`). For faster local iteration, you can run incremental split typechecks (`npm run type-check:main`, `npm run type-check:renderer`) and scoped tests (`npm run test:changed`, `npm run test:related -- <paths>`, `npm run test:ci:core-git`, `npm run test:ci:runtime-subagents`, or `npm run test:ci:renderer-other`; see [docs/development.md](docs/development.md)).
 
 For Android changes, run `cd android && ./gradlew :app:testDebugUnitTest :app:lintDebug :app:lintRelease :app:assembleRelease :app:compileDebugAndroidTestKotlin`. Kotlin compiler warnings and deterministic Android Lint warnings fail the build; see [android/README.md](android/README.md) for the `aidenAllWarningsAsErrors` property default, temporary bypass, and suppression policy.
 

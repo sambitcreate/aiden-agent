@@ -196,6 +196,7 @@
         "main/services/mcp-apps-bot.test.ts",
         "main/services/mcp-apps-server-port.test.ts",
         "main/services/mcp-apps-store.test.ts",
+        "main/services/mcp-secret-groups.test.ts",
         "main/services/mcp-server-instructions.test.ts",
         "main/services/mcp-status.test.ts",
         "main/services/mcp-stdio-transport.test.ts",
@@ -371,6 +372,7 @@
         "main/shared/plain-record.test.ts",
         "main/shared/path-containment.test.ts",
         "main/shared/redaction.test.ts",
+        "main/shared/stderr-diagnostics.test.ts",
         "main/shared/process-group.test.ts",
         "main/shared/strict-json.test.ts",
         "main/windows/pill-window-security.test.ts",
@@ -426,6 +428,7 @@
         "scripts/safe-test-reporter.test.mjs",
         "scripts/ci-test-registry.test.mjs",
         "scripts/run-ci-tests.test.mjs",
+        "scripts/run-local-related-tests.test.mjs",
         "scripts/ci-timings.test.mjs",
         "scripts/check-aiden-rules.test.mjs",
         "scripts/docs-contract.test.mjs",
@@ -908,7 +911,9 @@
         "main/services/peer-remote-chat-context.test.ts",
         "main/services/peer-remote-chat-view.test.ts",
         "main/services/peer-remote-new-chat.test.ts",
+        "main/services/peer-route-policy.test.ts",
         "main/services/peer-run-subscriptions.test.ts",
+        "main/services/peer-stream-liveness.test.ts",
         "main/services/peer-transport.test.ts",
         "main/services/pi-cache-warming.test.ts",
         "main/services/pi-cache-telemetry.test.ts",
@@ -1198,6 +1203,7 @@
         "renderer/components/composer-mentions.test.tsx",
         "renderer/lib/composer-mentions.test.ts",
         "renderer/components/composer.test.tsx",
+        "renderer/components/composer-banner-stack.test.tsx",
         "renderer/components/context-meter.test.tsx",
         "renderer/components/device-host-diagnostics.test.tsx",
         "renderer/components/device-tools-panel.test.tsx",
@@ -2239,6 +2245,10 @@
       "reason": "Requires a locally packaged macOS app and Apple Virtualization Lume VM restore image."
     },
     {
+      "script": "test:changed",
+      "reason": "Local developer runner for git working-tree changed files; its logic is covered in CI by scripts/run-local-related-tests.test.mjs."
+    },
+    {
       "script": "test:compaction:evaluate",
       "reason": "Manual Pi upgrade replay evaluation harness."
     },
@@ -2257,6 +2267,10 @@
     {
       "script": "test:e2e",
       "reason": "Local full-suite Electron E2E command; both ci.yml and release.yml shard the deterministic E2E gate via scripts/ci-e2e-shards.mjs."
+    },
+    {
+      "script": "test:related",
+      "reason": "Local developer runner for explicit file paths; its logic is covered in CI by scripts/run-local-related-tests.test.mjs."
     },
     {
       "script": "test:e2e:follow-through",

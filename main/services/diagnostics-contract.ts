@@ -1,7 +1,7 @@
-import { BARE_CREDENTIAL_TOKEN } from "../../renderer/shared/credential-tokens.js";
 import { createHash, randomUUID } from "node:crypto";
 import { types as utilTypes } from "node:util";
 import { normalizeDiagnosticErrorType } from "../../renderer/shared/diagnostics.js";
+import { redactText } from "../shared/redaction.js";
 
 export const DIAGNOSTIC_EVENT_VERSION = 1 as const;
 export const MAX_DIAGNOSTIC_EVENT_BYTES = 4_096;
@@ -233,10 +233,6 @@ export interface DiagnosticErrorProjection {
   fingerprint?: string;
 }
 
-const CREDENTIAL_ASSIGNMENT =
-  /((?<![A-Za-z0-9_-])(?:access[._ -]?token|api[._ -]?key|authorization|aws[._ -]?(?:access[._ -]?key[._ -]?id|secret[._ -]?access[._ -]?key|session[._ -]?token)|client[._ -]?secret|connection[._ -]?string|cookie|credential(?:s)?|database[._ -]?url|db[._ -]?url|encryption[._ -]?key|github[._ -]?token|id[._ -]?token|passwd|password|private[._ -]?token|pwd|refresh[._ -]?token|secret(?:[._ -]?(?:key|token))?|session[._ -]?id|set[._ -]?cookie|signing[._ -]?key|token)\s*(?:["']?\s*:\s*|=\s*))(?:(?:Basic|Bearer)\s+[^\s,;]+|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;]+)/giu;
-const AUTHORIZATION_VALUE = /(?<![A-Za-z0-9])(?:Basic|Bearer)\s+[A-Za-z0-9._~+/=-]+/giu;
-const CREDENTIAL_URL = /([a-z][a-z0-9+.-]*:\/\/)[^/@\s]+@/giu;
 const URL_VALUE = /\b(?:https?|wss?|file):\/\/[^\s"'`<>]+/giu;
 const WINDOWS_PATH = /(?<![A-Za-z0-9])[A-Za-z]:[\\/][^\r\n"'`<>;,]+/gu;
 const UNC_PATH = /(?<![A-Za-z0-9])\\\\[^\r\n"'`<>;,]+/gu;
@@ -518,29 +514,32 @@ function boundedNumber(value: number): number {
 }
 
 /**
- * Credentials in free text, and nothing else: `password=…` and `api_key: …`
- * assignments, Basic/Bearer values, self-identifying tokens and URL userinfo.
- * Unlike `sanitizeDiagnosticText` it keeps URLs and paths.
+ * Credentials in free text, and nothing else: private-key blocks,
+ * `password=…` and `api_key: …` assignments, Basic/Bearer values,
+ * self-identifying tokens, URL userinfo/query secrets, and registered runtime
+ * secrets. Unlike `sanitizeDiagnosticText` it keeps URLs and paths.
  */
 export function redactCredentialText(value: string, replacement = "[withheld]"): string {
-  return value
-    .replace(CREDENTIAL_ASSIGNMENT, `$1${replacement}`)
-    .replace(AUTHORIZATION_VALUE, replacement)
-    .replace(BARE_CREDENTIAL_TOKEN, replacement)
-    .replace(CREDENTIAL_URL, `$1${replacement}@`);
+  return redactText(value, {
+    placeholder: replacement,
+    urlPlaceholder: replacement,
+    redactUrls: true,
+    includeRegisteredSecrets: true,
+  });
 }
 
 export function sanitizeDiagnosticText(
   value: string,
   maxLength = MAX_DIAGNOSTIC_FIELD_LENGTH,
 ): string {
-  return value
-    .normalize("NFKC")
-    .replace(CONTROL_CHARACTERS, " ")
-    .replace(CREDENTIAL_ASSIGNMENT, "$1[REDACTED]")
-    .replace(AUTHORIZATION_VALUE, "[REDACTED AUTHORIZATION]")
-    .replace(BARE_CREDENTIAL_TOKEN, "[REDACTED TOKEN]")
-    .replace(CREDENTIAL_URL, "$1[REDACTED]@")
+  return redactText(value.normalize("NFKC").replace(CONTROL_CHARACTERS, " "), {
+    placeholder: "[REDACTED TOKEN]",
+    assignmentPlaceholder: "[REDACTED]",
+    authorizationPlaceholder: "[REDACTED AUTHORIZATION]",
+    urlPlaceholder: "[REDACTED]",
+    redactUrls: true,
+    includeRegisteredSecrets: true,
+  })
     .replace(URL_VALUE, "[REDACTED URL]")
     .replace(WINDOWS_PATH, "[REDACTED PATH]")
     .replace(UNC_PATH, "[REDACTED PATH]")
