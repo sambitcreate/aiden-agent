@@ -46,9 +46,11 @@ export function runCliTypeCheck({
   cwd = process.cwd(),
   env = process.env,
   spawnSync = defaultSpawnSync,
+  stderr = (line) => console.error(line),
 } = {}) {
   const resolvedCwd = path.resolve(cwd);
   const commonRoot = resolveCommonRoot(resolvedCwd, env);
+  const localRootNodeModules = path.join(resolvedCwd, "node_modules");
   const localCliNodeModules = path.join(resolvedCwd, "packages", "cli", "node_modules");
   const commonCliNodeModules = path.join(commonRoot, "packages", "cli", "node_modules");
   const isLinkedWorktree = commonRoot !== resolvedCwd;
@@ -61,30 +63,28 @@ export function runCliTypeCheck({
   let cliNodeModules = null;
   if (!worktreeLoaderActive && existsSync(localCliNodeModules)) {
     cliNodeModules = localCliNodeModules;
-  } else if (isLinkedWorktree && existsSync(commonCliNodeModules)) {
+  } else if (
+    isLinkedWorktree &&
+    (worktreeLoaderActive || !existsSync(localRootNodeModules)) &&
+    existsSync(commonCliNodeModules)
+  ) {
     cliNodeModules = commonCliNodeModules;
   } else if (existsSync(localCliNodeModules)) {
     cliNodeModules = localCliNodeModules;
   } else {
-    const installRoot = isLinkedWorktree ? commonRoot : resolvedCwd;
-    const npmCommand = process.platform === "win32" ? "npm.cmd" : "npm";
-    const installResult = spawnSync(npmCommand, ["--prefix", "packages/cli", "ci"], {
-      cwd: installRoot,
-      env,
-      stdio: "inherit",
-    });
-    if (installResult.error) {
-      throw installResult.error;
-    }
-    if (installResult.status !== 0) {
-      return installResult.status ?? 1;
-    }
-    cliNodeModules = path.join(installRoot, "packages", "cli", "node_modules");
+    const installHint =
+      isLinkedWorktree && !existsSync(localRootNodeModules)
+        ? `Run \`npm --prefix packages/cli ci\` in ${resolvedCwd} (or ${commonRoot}) first.`
+        : "Run `npm --prefix packages/cli ci` first.";
+    stderr(
+      `Missing packages/cli/node_modules; static type-check will not run \`npm ci\`. ${installHint}`,
+    );
+    return 1;
   }
 
   const rootNodeModules =
-    !worktreeLoaderActive && existsSync(path.join(resolvedCwd, "node_modules"))
-      ? path.join(resolvedCwd, "node_modules")
+    !worktreeLoaderActive && existsSync(localRootNodeModules)
+      ? localRootNodeModules
       : path.join(commonRoot, "node_modules");
 
   const tscCandidates = [
@@ -93,9 +93,7 @@ export function runCliTypeCheck({
   ];
   const rawTscBin = tscCandidates.find((candidate) => existsSync(candidate));
   if (!rawTscBin) {
-    console.error(
-      `Could not locate TypeScript compiler in ${cliNodeModules} or ${rootNodeModules}.`,
-    );
+    stderr(`Could not locate TypeScript compiler in ${cliNodeModules} or ${rootNodeModules}.`);
     return 1;
   }
   const tscBin = realpathSync(rawTscBin);
