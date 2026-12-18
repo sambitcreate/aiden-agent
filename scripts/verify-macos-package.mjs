@@ -194,6 +194,7 @@ const LEASE_FLOCK_EXECUTABLE = "aiden-lease-flock";
 const SUBAGENT_RUN_STORE_EXECUTABLE = "aiden-subagent-run-store";
 const SUBAGENT_FILE_MUTATOR_EXECUTABLE = "aiden-subagent-file-mutator";
 const SUBAGENT_SHELL_RUNNER_EXECUTABLE = "aiden-subagent-shell-runner";
+const OPENCODE_PTY_EXECUTABLE = "opencode-pty";
 const FOUNDATION_MODELS_HELPER_APP = "Aiden Foundation Models Helper.app";
 const FOUNDATION_MODELS_HELPER_EXECUTABLE = "aiden-foundation-models-helper";
 const FOUNDATION_MODELS_HELPER_BUNDLE_ID = "com.sambitcreate.aiden-agent.foundation-models-helper";
@@ -332,7 +333,10 @@ export async function verifyPackagedDesignBoardRunnerResources(resourcesDirector
       'Packaged design board runner package.json must set "name": "aiden-design-board-runner".',
     );
   }
-  const deps = { ...(pkg?.dependencies ?? {}), ...(pkg?.devDependencies ?? {}) };
+  const deps = {
+    ...(pkg?.dependencies ?? {}),
+    ...(pkg?.devDependencies ?? {}),
+  };
   if (deps.vite !== "8.3.5" || deps["@vitejs/plugin-react"] !== "6.0.3") {
     throw new Error(
       "Packaged design board runner package.json must pin exact vite 8.3.5 and @vitejs/plugin-react 6.0.3.",
@@ -1061,7 +1065,12 @@ export function findBareExternalImports(source) {
             continue;
           }
           if (tc === 96) {
-            stack.push({ braceDepth: 0, canStartRegex: true, lastWord: "", parenStack: [] });
+            stack.push({
+              braceDepth: 0,
+              canStartRegex: true,
+              lastWord: "",
+              parenStack: [],
+            });
             frame.lastWord = "";
             frame.canStartRegex = false;
             i += 1;
@@ -1821,6 +1830,21 @@ export async function verifyMacPackage(appPath) {
     "Helpers",
     SUBAGENT_SHELL_RUNNER_EXECUTABLE,
   );
+  const opencodePty = path.join(paths.app, "Contents", "Helpers", OPENCODE_PTY_EXECUTABLE);
+  const opencodePtyProvenance = path.join(
+    paths.app,
+    "Contents",
+    "Resources",
+    "terminal",
+    "opencode-pty-artifact.json",
+  );
+  const opencodePtyLicense = path.join(
+    paths.app,
+    "Contents",
+    "Resources",
+    "terminal",
+    "LICENSE.opencode-pty.md",
+  );
   const electronHelpers = ELECTRON_HELPER_SUFFIXES.map((suffix) =>
     path.join(
       paths.app,
@@ -1857,6 +1881,9 @@ export async function verifyMacPackage(appPath) {
     subagentRunStore,
     subagentFileMutator,
     subagentShellRunner,
+    opencodePty,
+    opencodePtyProvenance,
+    opencodePtyLicense,
     foundationModelsInfoPlist,
     foundationModelsExecutable,
     appAsar,
@@ -1890,6 +1917,7 @@ export async function verifyMacPackage(appPath) {
   assertComputerUseExecutableMode((await lstat(leaseFlock)).mode, leaseFlock);
   assertComputerUseExecutableMode((await lstat(subagentRunStore)).mode, subagentRunStore);
   assertComputerUseExecutableMode((await lstat(subagentFileMutator)).mode, subagentFileMutator);
+  assertComputerUseExecutableMode((await lstat(opencodePty)).mode, opencodePty);
   assertComputerUseExecutableMode((await lstat(subagentShellRunner)).mode, subagentShellRunner);
   assertComputerUseExecutableMode(
     (await lstat(foundationModelsExecutable)).mode,
@@ -1988,6 +2016,10 @@ export async function verifyMacPackage(appPath) {
   });
   await verifySignature(subagentShellRunner, {
     identifier: SUBAGENT_SHELL_RUNNER_EXECUTABLE,
+    teamId: AIDEN_SIGNING_TEAM_ID,
+  });
+  await verifySignature(opencodePty, {
+    identifier: OPENCODE_PTY_EXECUTABLE,
     teamId: AIDEN_SIGNING_TEAM_ID,
   });
   await verifySignature(foundationModelsHelper, {
@@ -2091,7 +2123,9 @@ export async function discoverPackagedApp(
   releaseDirectory = path.join(repositoryRoot, "release", "development"),
 ) {
   const candidates = [];
-  for (const entry of await readdir(releaseDirectory, { withFileTypes: true })) {
+  for (const entry of await readdir(releaseDirectory, {
+    withFileTypes: true,
+  })) {
     if (!entry.isDirectory() || !entry.name.startsWith("mac")) continue;
     const candidate = path.join(releaseDirectory, entry.name, "Aiden Agent.app");
     try {

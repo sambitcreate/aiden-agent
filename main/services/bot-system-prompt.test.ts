@@ -3,10 +3,12 @@ import test from "node:test";
 import { createBotRoutinesTool } from "./schedule-tool.js";
 import {
   botRoutineGuidance,
+  composeBotSystemSections,
   resolveBotForGeneration,
   withBotPersona,
   withBotRuntimeInstructions,
 } from "./bot-system-prompt.js";
+import { replaceSecretGroup } from "../shared/redaction.js";
 
 const bot = {
   id: "bot-1",
@@ -219,4 +221,48 @@ test("managed-home rules describe scoped, home-disabled, and file-off authority 
       /unsafe approved file root/u,
     );
   }
+});
+
+test("bot persona and system sections redact static and registered opaque secrets while preserving XML tags", (t) => {
+  const group = "test:bot-system-prompt-secrets";
+  const opaqueSecret = "bot-prompt-opaque-secret-3131";
+  t.after(() => replaceSecretGroup(group, []));
+  replaceSecretGroup(group, [opaqueSecret]);
+
+  const sections = composeBotSystemSections({
+    base: "Base host prompt.",
+    bot: {
+      ...bot,
+      name: `Bot ${opaqueSecret} <Alpha>`,
+      description: "Uses sk-proj-abcdefghijklmnopqrstuvwxyz1234 & helpers",
+      instructions: `Use https://alice:pw99@example.com?token=tok1 and ${opaqueSecret}`,
+    },
+    workspace: {
+      botId: bot.id,
+      workspaceId: "8604cafe-0648-4b86-bdaa-fc6f27cc4781",
+      homePath: "/Users/private/bot-home",
+      createdAt: 4,
+      incarnation: { device: "1", inode: "2" },
+    },
+    fileAuthority: { mode: "off", botHome: false },
+    rules: `<bot_rules>Never leak ${opaqueSecret} or ghp_1234567890abcdefghijklmnopqrst</bot_rules>`,
+    offeredToolNames: new Set(),
+    toolGuidance: `<tool_guidance>Header Authorization: Bearer supersecrettoken12345</tool_guidance>`,
+    lessons: `<lessons>Remember ${opaqueSecret} was rotated</lessons>`,
+  });
+
+  const combined = sections.join("\n\n");
+  assert.equal(combined.includes(opaqueSecret), false);
+  assert.equal(combined.includes("sk-proj-abcdefghijklmnopqrstuvwxyz1234"), false);
+  assert.equal(combined.includes("ghp_1234567890abcdefghijklmnopqrst"), false);
+  assert.equal(combined.includes("supersecrettoken12345"), false);
+  assert.equal(combined.includes("pw99"), false);
+  assert.equal(combined.includes("tok1"), false);
+  assert.ok(combined.includes("[REDACTED]"));
+  assert.equal(combined.match(/<bot_persona/gu)?.length, 1);
+  assert.equal(combined.match(/<\/bot_persona>/gu)?.length, 1);
+  assert.ok(combined.includes("&lt;Alpha&gt;"));
+  assert.ok(combined.includes("<bot_rules>") && combined.includes("</bot_rules>"));
+  assert.ok(combined.includes("<tool_guidance>") && combined.includes("</tool_guidance>"));
+  assert.ok(combined.includes("<lessons>") && combined.includes("</lessons>"));
 });

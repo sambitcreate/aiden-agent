@@ -73,7 +73,7 @@ Native builds discover the newest compatible full Xcode without changing the mac
 ## Verify changes
 
 ```bash
-npm run verify:static              # runs test:ci-policy, format:check, type-check, type-check:e2e, type-check:cli, check:rust, lint, and check:aiden-rules
+npm run verify:static              # runs test:ci-policy, format:check, type-check, type-check:e2e, type-check:cli, check:rust, lint, check:aiden-rules, and check:frozen-migrations
 npm test                           # full CI suite (includes lanes needing Ruby, Cargo, Playwright Chromium)
 npm run test:ci-policy             # multi-ecosystem CI manifest inventory, routing, and workflow policy checks
 npm run build:native               # macOS + Xcode only (Apple Foundation Models and CUA-S1 Swift helpers)
@@ -89,7 +89,7 @@ npm run lint
 npm run build
 ```
 
-`npm run verify:static` runs every portable CI policy and static gate with bounded parallelism: `npm run test:ci-policy`, `npm run format:check`, `npm run type-check`, `npm run type-check:e2e`, `npm run type-check:cli`, `npm run check:rust`, `npm run lint`, and `npm run check:aiden-rules`. Running `npm install` configures repository-local `core.hooksPath` to `.githooks` (when no effective `core.hooksPath` is already configured), where `.githooks/pre-commit` checks staged index contents (`oxfmt`, `cargo fmt`, `eslint`, `check:aiden-rules`, and `test:ci-policy` when policy surfaces are staged) and `.githooks/pre-push` runs `npm run verify:static` for non-delete pushes with repository-scoped Git variables such as `GIT_DIR` cleared (Git exports `GIT_DIR` to hooks in linked worktrees, and a test's scratch `git init` would otherwise re-initialize the shared repository as bare). Tests that create throwaway repositories should still strip those variables from the environment they pass to `git`.
+`npm run verify:static` runs every portable CI policy and static gate with bounded parallelism: `npm run test:ci-policy`, `npm run format:check`, `npm run type-check`, `npm run type-check:e2e`, `npm run type-check:cli`, `npm run check:rust`, `npm run lint`, `npm run check:aiden-rules`, and `npm run check:frozen-migrations`. Running `npm install` configures repository-local `core.hooksPath` to `.githooks` (when no effective `core.hooksPath` is already configured), where `.githooks/pre-commit` checks staged index contents (`oxfmt`, `cargo fmt`, `eslint`, `check:aiden-rules`, and `test:ci-policy` when policy surfaces are staged) and `.githooks/pre-push` runs `npm run verify:static` for non-delete pushes with repository-scoped Git variables such as `GIT_DIR` cleared (Git exports `GIT_DIR` to hooks in linked worktrees, and a test's scratch `git init` would otherwise re-initialize the shared repository as bare). Tests that create throwaway repositories should still strip those variables from the environment they pass to `git`.
 
 For Android changes, run from `android/`:
 
@@ -101,7 +101,7 @@ Kotlin compiler warnings and deterministic Android Lint warnings fail the build.
 
 Configure `git config blame.ignoreRevsFile .git-blame-ignore-revs` once per clone so local `git blame` ignores bulk formatting commits. When updating an open PR branch across `main`, merge `origin/main` rather than rebasing, then run `npm run format`.
 
-For faster local iteration, run a scoped lane (`npm run test:ci:core-git`, `npm run test:ci:runtime-subagents`, or `npm run test:ci:renderer-other`).
+For faster local iteration, run incremental split typechecks (`npm run type-check:main`, `npm run type-check:renderer`), related tests (`npm run test:changed`, `npm run test:changed -- --base origin/main`, `npm run test:related -- <paths>`), or a scoped lane (`npm run test:ci:core-git`, `npm run test:ci:runtime-subagents`, or `npm run test:ci:renderer-other`).
 
 For Playwright Electron E2E runs:
 

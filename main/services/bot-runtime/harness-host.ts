@@ -28,6 +28,7 @@ import { SqliteStorage } from "@earendil-works/pi-durable/storage/sqlite";
 import { openNodeSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { DatabaseSync } from "node:sqlite";
 import { initializeSqliteReclamation, reclaimSqlitePages } from "../sqlite-reclamation.js";
+import { runSessionCompaction, type SessionCompactionRunOptions } from "./session-compaction.js";
 import {
   BOT_SQLITE_PREFLIGHT_CONCURRENCY,
   runSqlitePreflightCheck,
@@ -81,6 +82,11 @@ export interface BotHarnessHostOptions {
   models: Models | ((botId: string) => Models);
   settings?: HarnessSettings;
   idleCloseMs?: number;
+  /**
+   * Opt-in configuration for throttled idle `session.sqlite` compaction.
+   * Disabled by default when omitted or `false`.
+   */
+  idleCompaction?: Omit<SessionCompactionRunOptions, "signal"> | boolean;
   now?: () => number;
   /** Receives extension failures that do not fail an operation. */
   onReport?(botId: string, error: unknown): void;
@@ -292,10 +298,44 @@ export async function createBotHarnessHost(
   const deleted = new Set<string>();
   /** Per-Bot serialization of open/close/destroy. */
   const lifecycle = new Map<string, Promise<unknown>>();
+  const activeCompactions = new Map<
+    string,
+    { controller: AbortController; promise: Promise<void> }
+  >();
   const admittedOperations = new Set<Promise<unknown>>();
   const shutdownController = new AbortController();
   let shutDown = false;
   let shutdownPromise: Promise<void> | null = null;
+
+  async function stopCompaction(botId: string): Promise<void> {
+    const running = activeCompactions.get(botId);
+    if (!running) return;
+    running.controller.abort();
+    await running.promise.catch(() => undefined);
+  }
+
+  function startIdleCompaction(botId: string): void {
+    if (shutDown || deleted.has(botId) || open.has(botId) || !opts.idleCompaction) return;
+    if (activeCompactions.has(botId)) return;
+    const compactionOptions = opts.idleCompaction === true ? {} : opts.idleCompaction;
+    const controller = new AbortController();
+    const promise = runSessionCompaction(sessionFile(botId), {
+      ...compactionOptions,
+      signal: controller.signal,
+    })
+      .then(() => undefined)
+      .catch((error: unknown) => {
+        if (!controller.signal.aborted) {
+          opts.onReport?.(botId, error);
+        }
+      })
+      .finally(() => {
+        if (activeCompactions.get(botId)?.controller === controller) {
+          activeCompactions.delete(botId);
+        }
+      });
+    activeCompactions.set(botId, { controller, promise });
+  }
 
   function admit<T>(action: () => Promise<T>): Promise<T> {
     if (shutDown) return Promise.reject(new BotHarnessHostClosedError());
@@ -450,9 +490,16 @@ export async function createBotHarnessHost(
       // A harness that cannot be inspected is closed below.
     }
     if (!shutDown) {
-      await serialize(botId, () =>
-        open.get(botId) === entry ? closeEntry(botId) : Promise.resolve(),
-      ).catch(() => undefined);
+      let closedIdle = false;
+      await serialize(botId, async () => {
+        if (open.get(botId) === entry) {
+          await closeEntry(botId);
+          closedIdle = true;
+        }
+      }).catch(() => undefined);
+      if (closedIdle && !shutDown && !deleted.has(botId) && !open.has(botId)) {
+        startIdleCompaction(botId);
+      }
     }
   }
 
@@ -474,6 +521,7 @@ export async function createBotHarnessHost(
           return already;
         }
       }
+      await stopCompaction(botId);
       await fs.mkdir(botDir(botId), { recursive: true, mode: 0o700 });
       let opened: { harness: Harness; conversation: Conversation };
       let notice: string | undefined;
@@ -722,6 +770,7 @@ export async function createBotHarnessHost(
             }
             await closeEntry(botId).catch(() => undefined);
           }
+          await stopCompaction(botId);
           await fs.rm(botDir(botId), { recursive: true, force: true });
         });
       });
@@ -735,6 +784,7 @@ export async function createBotHarnessHost(
           if (botId !== null && knownBotIds.has(botId)) continue;
           if (botId !== null) {
             await serialize(botId, () => closeEntry(botId)).catch(() => undefined);
+            await stopCompaction(botId);
           }
           await fs.rm(path.join(botsDir, name), { recursive: true, force: true });
           removed.push(name);
@@ -761,6 +811,10 @@ export async function createBotHarnessHost(
           );
           if (failed) throw failed.reason;
           await Promise.all([...lifecycle.values()]);
+          for (const running of activeCompactions.values()) {
+            running.controller.abort();
+          }
+          await Promise.allSettled([...activeCompactions.values()].map((entry) => entry.promise));
           await lock.release();
         })();
       }
