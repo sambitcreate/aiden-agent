@@ -121,18 +121,19 @@ export function assertCustomModelImageLimit(
     role: string;
     attachments?: ReadonlyArray<{ kind: string }>;
   }>,
+  fallbackMaxImages?: number,
 ): void {
-  if (options?.maxImages === undefined) return;
+  const maxImages = options?.maxImages ?? fallbackMaxImages;
+  if (maxImages === undefined) return;
   if (
     messages.some(
       (message) =>
         message.role === "user" &&
-        (message.attachments?.filter((item) => item.kind === "image").length ?? 0) >
-          options.maxImages!,
+        (message.attachments?.filter((item) => item.kind === "image").length ?? 0) > maxImages,
     )
   ) {
     throw new Error(
-      `This model supports at most ${options.maxImages} images per message. Remove images or choose another model.`,
+      `This model supports at most ${maxImages} images per message. Remove images or choose another model.`,
     );
   }
 }
