@@ -18,11 +18,13 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { AssistantEntry, createRegistry, LiveDoc } from "@earendil-works/pi-durable";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai/providers/faux";
 import {
+  BOT_ROUTINES_DIR,
   BOT_SESSION_FILE,
   BOT_SQLITE_MAX_PAGE_COUNT,
   botDirectoryName,
   createBotHarnessHost,
   isBotHarnessHostUnavailable,
+  routineDirectoryName,
   type BotHarnessHost,
   type BotHarnessHostOptions,
 } from "./harness-host.js";
@@ -1178,4 +1180,58 @@ parentPort?.postMessage({ ok: true });
     { ok: true },
     "a healthy check can acquire the pool after wedged timeouts",
   );
+});
+
+test("openRoutine isolates each routine's SQLite database, closes idle routines, and cleans up on destroy", async () => {
+  const profile = tempProfile();
+  const host = await hostFor(profile, createFauxModels(), { idleCloseMs: 60 });
+  try {
+    const main = await host.open("bot:iso");
+    const r1 = await host.openRoutine("bot:iso", "routine-1");
+    const r2 = await host.openRoutine("bot:iso", "routine-2");
+
+    const mainDb = path.join(profile, "bots", botDirectoryName("bot:iso"), BOT_SESSION_FILE);
+    const r1Db = path.join(
+      profile,
+      "bots",
+      botDirectoryName("bot:iso"),
+      BOT_ROUTINES_DIR,
+      routineDirectoryName("routine-1"),
+      BOT_SESSION_FILE,
+    );
+    const r2Db = path.join(
+      profile,
+      "bots",
+      botDirectoryName("bot:iso"),
+      BOT_ROUTINES_DIR,
+      routineDirectoryName("routine-2"),
+      BOT_SESSION_FILE,
+    );
+    assert.equal(existsSync(mainDb), true);
+    assert.equal(existsSync(r1Db), true);
+    assert.equal(existsSync(r2Db), true);
+    assert.notEqual(main.conversation, r1.conversation);
+    assert.notEqual(r1.conversation, r2.conversation);
+    assert.deepEqual(host.openRoutineIds("bot:iso").sort(), ["routine-1", "routine-2"]);
+
+    // Idle timeout closes routine harnesses automatically.
+    await waitFor(
+      () =>
+        !host.isRoutineOpen("bot:iso", "routine-1") && !host.isRoutineOpen("bot:iso", "routine-2"),
+      { what: "idle routine harnesses to close" },
+    );
+
+    // destroyRoutine removes only that routine's directory.
+    await host.destroyRoutine("bot:iso", "routine-1");
+    assert.equal(existsSync(r1Db), false);
+    assert.equal(existsSync(r2Db), true);
+    assert.equal(existsSync(mainDb), true);
+
+    // destroy(botId) removes main and all remaining nested routine DBs.
+    await host.destroy("bot:iso");
+    assert.equal(existsSync(mainDb), false);
+    assert.equal(existsSync(r2Db), false);
+  } finally {
+    await host.shutdown();
+  }
 });

@@ -37,6 +37,7 @@ import type {
 export type BotResumeOptions = BotResumeAcknowledgement & { automatic?: true };
 import { reportChatMessageSent } from "../analytics/analytics-feature-reports.js";
 import { botMessageTurnOf, isBotMessageRequestId } from "../../../renderer/shared/bot-messages.js";
+import type { BotActiveRoutine } from "../../../renderer/shared/bot-live.js";
 import { BOT_MESSAGE_INPUT_KIND, type BotMessageInputMetadata } from "./bot-input-entry.js";
 // The Bot turn path: every ingress (desktop, Remote, routines)
 // reaches a Bot's one durable conversation through this service.
@@ -149,6 +150,18 @@ export type BotNotice =
       notice: "routines_skipped";
       since: number;
       routines: { routineId: string; name: string; count: number }[];
+    }
+  /** Bounded report posted to main chat when an isolated routine completes with non-silent output. */
+  | {
+      notice: "routine_report";
+      effectId: string;
+      routineId: string;
+      routineName: string;
+      runId: string;
+      text: string;
+      truncated?: boolean;
+      unverifiedTools?: string[];
+      at: number;
     };
 
 export type BotReplyOutcome =
@@ -187,6 +200,8 @@ export interface BotSendInput {
   ifNotInterrupted?: boolean;
   /** Internal host-issued accepted routine provenance; never accepted from IPC or Remote. */
   routineOrigin?: BotRoutineInputOrigin;
+  /** Target isolated routine harness (`<profile>/bots/<botDir>/routines/<routineDir>/session.sqlite`). */
+  routineId?: string;
   /** Internal peer host token; IPC/Remote never accept this field. */
   peerOrigin?: BotPeerInputOrigin;
   /** Internal immutable occurrence facts from the admitted scheduler fire. */
@@ -282,8 +297,12 @@ export interface BotStopResult {
 }
 
 export interface BotSessionService {
-  canRetryRoutineRequest(botId: string, requestId: string): Promise<boolean>;
-  submissionForRequest(botId: string, requestId: string): Promise<string | undefined>;
+  canRetryRoutineRequest(botId: string, requestId: string, routineId?: string): Promise<boolean>;
+  submissionForRequest(
+    botId: string,
+    requestId: string,
+    routineId?: string,
+  ): Promise<string | undefined>;
   send(botId: string, input: BotSendInput): Promise<{ submissionId: string; deduped: boolean }>;
   /**
    * Resume an interrupted reply. `automatic` marks a quiet retry made with no
@@ -345,9 +364,14 @@ export interface BotSessionService {
    * wait cut short any other way (a storage failure) reports `failed`.
    * Aborting `signal` stops waiting only.
    */
-  awaitReply(botId: string, submissionId: string, signal: AbortSignal): Promise<BotReplyOutcome>;
+  awaitReply(
+    botId: string,
+    submissionId: string,
+    signal: AbortSignal,
+    routineId?: string,
+  ): Promise<BotReplyOutcome>;
   /** Keep the submission's answer for audit but hide it from the chat, preview and unread. */
-  markSilent(botId: string, submissionId: string): Promise<void>;
+  markSilent(botId: string, submissionId: string, routineId?: string): Promise<void>;
   /**
    * Pause the Bot (idempotent: the first pause's time and origin stay). A
    * running turn is closed and left interrupted, so its questions, hand-offs
@@ -360,7 +384,15 @@ export interface BotSessionService {
 
 export interface BotSessionRuntime extends BotSessionService {
   /** Routine admission inspects lifecycle without resolving an unrelated default model. */
-  routineState(botId: string): Promise<BotSessionState>;
+  routineState(botId: string, routineId?: string): Promise<BotSessionState>;
+  /** Stop a running routine in its isolated harness without affecting the main chat. */
+  stopRoutine(botId: string, routineId: string): Promise<BotSessionState>;
+  /** Abort, close, and delete a routine's isolated SQLite harness directory. */
+  destroyRoutine(botId: string, routineId: string): Promise<void>;
+  /** Open a routine's isolated conversation (for claim checks or inspection). */
+  routineConversation(botId: string, routineId: string): Promise<Conversation>;
+  /** Routines currently running in their own isolated harnesses for this Bot. */
+  activeRoutines(botId: string): BotActiveRoutine[];
   /** Passive exact peer receipt; never resumes, resolves a model or admits work. */
   peerReceipt(
     botId: string,
@@ -454,6 +486,8 @@ export interface BotSessionServiceDeps {
   idleCompaction?: BotHarnessHostOptions["idleCompaction"];
   now?: () => number;
   onStateChange?(botId: string, state: BotSessionState): void;
+  /** Called whenever the set of active background routines for a Bot changes. */
+  onActiveRoutinesChange?(botId: string, active: BotActiveRoutine[]): void;
   /** `resume` restarted an interrupted turn (not called for replays, blocked or no-op resumes). */
   onResumed?(botId: string): void;
   /** Close only this accepted peer source/branch before its exact task is stopped. */
@@ -558,18 +592,23 @@ export async function createBotSessionService(
   deps: BotSessionServiceDeps,
 ): Promise<BotSessionRuntime> {
   const registries = new Map<string, BotRegistry>();
+  const slotKey = (botId: string, routineId?: string) =>
+    routineId === undefined ? `main:${botId}` : `routine:${botId}\0${routineId}`;
+  const routineQueueKey = (botId: string, routineId: string) => `routine:${botId}\0${routineId}`;
+  const now = deps.now ?? Date.now;
   let shuttingDown = false;
   const hostOrUnavailable = await createBotHarnessHost({
     profileDir: deps.profileDir,
     leaseHelperPath: deps.leaseHelperPath,
     models: deps.models,
-    buildRegistry: (botId) => {
+    buildRegistry: (botId, routineId) => {
       const registry = createBotRegistry(botId, deps.extension);
-      registries.set(botId, registry);
-      deps.onSessionOpen?.(botId);
+      registries.set(slotKey(botId, routineId), registry);
+      if (routineId === undefined) deps.onSessionOpen?.(botId);
       if (!deps.execution) return registry;
       const execution = createBotExecutionRegistry(botId, registry, deps.execution, {
-        onBlocked: executionBlocked,
+        onBlocked: (claim, message, kind, details) =>
+          executionBlocked(claim, message, kind, details, routineId),
         ...(deps.executionProviderError
           ? {
               onProviderError: (claim, message) =>
@@ -609,29 +648,78 @@ export async function createBotSessionService(
   const blocked = new Map<string, "access_changed" | "bot_missing">();
   const deleted = new Set<string>();
   const executionSuspends = new Set<string>();
+  const activeRoutineRuns = new Map<string, Map<string, BotActiveRoutine>>();
+
+  function listActiveRoutines(botId: string): BotActiveRoutine[] {
+    const byRoutine = activeRoutineRuns.get(botId);
+    if (!byRoutine || byRoutine.size === 0) return [];
+    return [...byRoutine.values()].sort((left, right) => left.startedAt - right.startedAt);
+  }
+
+  function noteRoutineStarted(
+    botId: string,
+    routineId: string,
+    name: string,
+    submissionId: string,
+  ): void {
+    let byRoutine = activeRoutineRuns.get(botId);
+    if (!byRoutine) {
+      byRoutine = new Map();
+      activeRoutineRuns.set(botId, byRoutine);
+    }
+    byRoutine.set(routineId, { routineId, name, submissionId, startedAt: now() });
+    deps.onActiveRoutinesChange?.(botId, listActiveRoutines(botId));
+  }
+
+  function noteRoutineEnded(botId: string, routineId: string, submissionId?: string): void {
+    const byRoutine = activeRoutineRuns.get(botId);
+    if (!byRoutine) return;
+    const current = byRoutine.get(routineId);
+    if (!current) return;
+    if (submissionId !== undefined && current.submissionId !== submissionId) return;
+    byRoutine.delete(routineId);
+    if (byRoutine.size === 0) activeRoutineRuns.delete(botId);
+    deps.onActiveRoutinesChange?.(botId, listActiveRoutines(botId));
+  }
+
+  function clearActiveRoutines(botId: string): void {
+    if (!activeRoutineRuns.has(botId)) return;
+    activeRoutineRuns.delete(botId);
+    deps.onActiveRoutinesChange?.(botId, []);
+  }
+
   async function executionBlocked(
     claim: BotExecutionClaim,
     message: string,
     kind: "spending_unknown" | "unavailable",
     details?: { settingsSection?: "providers" | "model" },
+    routineId?: string,
   ): Promise<void> {
     const botId = claim.botId;
     await deps.executionBlocked?.(botId, claim, message, kind, details);
-    if (executionSuspends.has(botId)) return;
-    executionSuspends.add(botId);
+    const key = slotKey(botId, routineId);
+    if (executionSuspends.has(key)) return;
+    executionSuspends.add(key);
     // Do not join close from the invocation close must join. Let this phase
     // wait on its signal while the host independently suspends the Bot.
     queueMicrotask(() => {
-      void requireHost()
-        .suspend(botId)
+      const suspendOp =
+        routineId === undefined
+          ? requireHost().suspend(botId)
+          : requireHost().suspendRoutine(botId, routineId);
+      void suspendOp
         .then(async () => {
           if (!deleted.has(botId) && !shuttingDown) {
-            await requireHost().open(botId);
-            publish(botId, await currentState(botId, false));
+            if (routineId === undefined) {
+              await requireHost().open(botId);
+              publish(botId, await currentState(botId, false));
+            } else {
+              noteRoutineEnded(botId, routineId);
+            }
           }
         })
         .catch((error: unknown) => deps.onReport?.(botId, error))
-        .finally(() => executionSuspends.delete(botId));
+        .finally(() => executionSuspends.delete(key));
     });
   }
   const pauses =
@@ -705,9 +793,21 @@ export async function createBotSessionService(
         movedTo: opened.recoveredCorruptFile,
       });
     }
-    const registry = registries.get(botId);
+    const registry = registries.get(slotKey(botId));
     if (registry === undefined) throw new Error(`Bot ${botId} has no registry`);
     return { conversation: opened.conversation, registry };
+  }
+
+  async function openRoutine(
+    botId: string,
+    routineId: string,
+  ): Promise<{ harness: Harness; conversation: Conversation; registry: BotRegistry }> {
+    if (deleted.has(botId)) throw new BotSessionError("bot_deleted");
+    const opened = await requireHost().openRoutine(botId, routineId);
+    const registry = registries.get(slotKey(botId, routineId));
+    if (registry === undefined)
+      throw new Error(`Bot ${botId} routine ${routineId} has no registry`);
+    return { harness: opened.harness, conversation: opened.conversation, registry };
   }
 
   async function executionSourceClaim(
@@ -781,6 +881,38 @@ export async function createBotSessionService(
     if (host === null || suspending.has(botId) || !host.isOpen(botId)) return undefined;
     const unfinished = unfinishedInput(await host.inspect(botId));
     return unfinished === undefined ? undefined : String(unfinished.id);
+  }
+
+  /** Current state of a specific routine harness without touching the main Bot conversation. */
+  async function currentRoutineState(botId: string, routineId: string): Promise<BotSessionState> {
+    if (host === null) return { kind: "unavailable", reason: "held_by_live_process" };
+    if (deleted.has(botId)) return { kind: "idle" };
+    const pause = await pauseOf(botId);
+    if (pause !== undefined) {
+      let interrupted: string | undefined;
+      if (!suspending.has(botId) && (await host.hasRoutineSession(botId, routineId))) {
+        const unfinished = unfinishedInput(await host.inspectRoutine(botId, routineId));
+        if (unfinished !== undefined) interrupted = String(unfinished.id);
+      }
+      return {
+        kind: "paused",
+        since: pause.since,
+        by: pause.by,
+        ...(interrupted === undefined ? {} : { interrupted }),
+      };
+    }
+    if (!suspending.has(botId) && (await host.hasRoutineSession(botId, routineId))) {
+      const inspection = await host.inspectRoutine(botId, routineId);
+      const unfinished = unfinishedInput(inspection);
+      if (unfinished !== undefined) {
+        const submissionId = String(unfinished.id);
+        if (inspection.scheduling === "paused") {
+          return { kind: "interrupted", submissionId };
+        }
+        return { kind: "running", submissionId };
+      }
+    }
+    return { kind: "idle" };
   }
 
   /** Current state without taking the per-Bot queue. */
@@ -914,6 +1046,7 @@ export async function createBotSessionService(
     botId: string,
     id: SubmissionId,
     harness: Harness,
+    routineId?: string,
   ): Promise<BotReplyOutcome> {
     let inspection: HarnessInspection;
     try {
@@ -923,7 +1056,10 @@ export async function createBotSessionService(
       await harness.closed;
       if (deleted.has(botId)) return { kind: "interrupted", settled: true };
       try {
-        inspection = await requireHost().inspect(botId);
+        inspection =
+          routineId === undefined
+            ? await requireHost().inspect(botId)
+            : await requireHost().inspectRoutine(botId, routineId);
       } catch (error) {
         // A runtime shut down by a quit re-checks the reply at the next start.
         if (error instanceof BotHarnessHostClosedError) return { kind: "interrupted" };
@@ -940,7 +1076,10 @@ export async function createBotSessionService(
     // longer lists: read it back from the reopened session before calling the reply lost.
     if (!inspection.submissions.some((record) => record.id === id)) {
       try {
-        const reopened = await requireHost().open(botId);
+        const reopened =
+          routineId === undefined
+            ? await requireHost().open(botId)
+            : await requireHost().openRoutine(botId, routineId);
         const record = await (await reopened.harness.submission(id, ctx))?.status(ctx);
         if (record?.status === "done" || record?.status === "unanswered") {
           return await settledOutcome(reopened.conversation, record as SettledSubmissionRecord);
@@ -980,13 +1119,27 @@ export async function createBotSessionService(
     };
   }
 
-  /** Whether the Bot's harness has work its scheduler is running now. */
+  /** Whether the Bot's harness (main or any open routine) has work its scheduler is running now. */
   async function hasLiveWork(owner: BotHarnessHost, botId: string): Promise<boolean> {
-    const inspection = await owner.inspect(botId);
-    return (
-      inspection.scheduling === "running" &&
-      (inspection.tasks.length > 0 || inspection.submissions.length > 0)
-    );
+    if (owner.isOpen(botId)) {
+      const inspection = await owner.inspect(botId);
+      if (
+        inspection.scheduling === "running" &&
+        (inspection.tasks.length > 0 || inspection.submissions.length > 0)
+      ) {
+        return true;
+      }
+    }
+    for (const routineId of owner.openRoutineIds(botId)) {
+      const inspection = await owner.inspectRoutine(botId, routineId);
+      if (
+        inspection.scheduling === "running" &&
+        (inspection.tasks.length > 0 || inspection.submissions.length > 0)
+      ) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /**
@@ -1187,6 +1340,36 @@ export async function createBotSessionService(
       return (await openBot(botId)).conversation;
     },
 
+    async routineConversation(botId, routineId) {
+      return (await openRoutine(botId, routineId)).conversation;
+    },
+
+    activeRoutines(botId) {
+      return listActiveRoutines(botId);
+    },
+
+    stopRoutine(botId, routineId) {
+      return serialize(routineQueueKey(botId, routineId), async () => {
+        const before = await currentRoutineState(botId, routineId);
+        if (before.kind !== "running") {
+          noteRoutineEnded(botId, routineId);
+          return before;
+        }
+        const { conversation } = await openRoutine(botId, routineId);
+        await conversation.abort(ctx);
+        noteRoutineEnded(botId, routineId);
+        return currentRoutineState(botId, routineId);
+      });
+    },
+
+    destroyRoutine(botId, routineId) {
+      return serialize(routineQueueKey(botId, routineId), async () => {
+        await requireHost().destroyRoutine(botId, routineId);
+        registries.delete(slotKey(botId, routineId));
+        noteRoutineEnded(botId, routineId);
+      });
+    },
+
     async quietInputs(botId, submissionIds) {
       const answers = new Map<string, boolean>();
       if (submissionIds.length === 0 || deleted.has(botId)) return answers;
@@ -1216,13 +1399,17 @@ export async function createBotSessionService(
       return currentState(botId);
     },
 
-    routineState(botId) {
-      return currentState(botId, false);
+    routineState(botId, routineId) {
+      return routineId === undefined
+        ? currentState(botId, false)
+        : currentRoutineState(botId, routineId);
     },
 
-    canRetryRoutineRequest(botId, requestId) {
-      return serialize(botId, async () => {
-        const { conversation } = await openBot(botId);
+    canRetryRoutineRequest(botId, requestId, routineId) {
+      const queueKey = routineId === undefined ? botId : routineQueueKey(botId, routineId);
+      return serialize(queueKey, async () => {
+        const { conversation } =
+          routineId === undefined ? await openBot(botId) : await openRoutine(botId, routineId);
         return conversation.commit(async (tx) => {
           const record = await tx.submissionByRequest(conversation.id, requestId);
           if (record?.type !== "input" || record.status !== "unanswered") return false;
@@ -1258,9 +1445,18 @@ export async function createBotSessionService(
       });
     },
 
-    submissionForRequest(botId, requestId) {
-      return serialize(botId, async () => {
-        const { conversation } = await openBot(botId);
+    submissionForRequest(botId, requestId, routineId) {
+      const queueKey = routineId === undefined ? botId : routineQueueKey(botId, routineId);
+      return serialize(queueKey, async () => {
+        if (
+          routineId !== undefined &&
+          host !== null &&
+          !(await host.hasRoutineSession(botId, routineId))
+        ) {
+          return undefined;
+        }
+        const { conversation } =
+          routineId === undefined ? await openBot(botId) : await openRoutine(botId, routineId);
         const existing = await lookupRequest(conversation, requestId);
         return existing === undefined ? undefined : String(existing.id);
       });
@@ -1341,8 +1537,26 @@ export async function createBotSessionService(
             !Number.isFinite(input.botMessage.deadline)))
       )
         return Promise.reject(new TypeError("Bot message provenance does not match the request."));
-      return serialize(botId, async () => {
-        const { conversation, registry } = await openBot(botId);
+      if (
+        input.routineId !== undefined &&
+        routineOrigin &&
+        routineOrigin.routineId !== input.routineId
+      ) {
+        return Promise.reject(
+          new BotSessionError(
+            "access_changed",
+            "The routine harness target does not match origin.",
+          ),
+        );
+      }
+      const targetRoutineId = input.routineId;
+      const queueKey =
+        targetRoutineId === undefined ? botId : routineQueueKey(botId, targetRoutineId);
+      return serialize(queueKey, async () => {
+        const { conversation, registry } =
+          targetRoutineId === undefined
+            ? await openBot(botId)
+            : await openRoutine(botId, targetRoutineId);
         const existing = await lookupRequest(conversation, input.requestId);
         if (existing !== undefined) return { submissionId: String(existing.id), deduped: true };
         if (input.botMessage && input.botMessage.deadline <= Date.now())
@@ -1354,7 +1568,10 @@ export async function createBotSessionService(
         if (spendingRefusal !== undefined)
           throw new BotSessionError("spending_limit", spendingRefusal);
 
-        const before = await currentState(botId, !deps.execution);
+        const before =
+          targetRoutineId === undefined
+            ? await currentState(botId, !deps.execution)
+            : await currentRoutineState(botId, targetRoutineId);
         if (before.kind === "interrupted" && (input.ifNotInterrupted || peer))
           throw new BotSessionError("bot_paused");
         if (input.ifIdle && before.kind !== "idle") throw new BotSessionError("bot_busy");
@@ -1410,8 +1627,16 @@ export async function createBotSessionService(
           );
         });
         if (before.kind === "interrupted") {
-          await dismissPaused(botId, conversation, before.submissionId);
-          blocked.delete(botId);
+          if (targetRoutineId === undefined) {
+            await dismissPaused(botId, conversation, before.submissionId);
+            blocked.delete(botId);
+          } else {
+            await conversation.abort(ctx);
+            await writeNotice(conversation, {
+              notice: "interrupted",
+              submissionId: before.submissionId,
+            });
+          }
         }
         if (input.label !== undefined && !peer) {
           await writeNotice(conversation, {
@@ -1497,8 +1722,18 @@ export async function createBotSessionService(
             inWorkspace: () => false,
           });
         }
-        requireHost().touch(botId);
-        publish(botId, await currentState(botId));
+        if (targetRoutineId === undefined) {
+          requireHost().touch(botId);
+          publish(botId, await currentState(botId));
+        } else {
+          requireHost().touchRoutine(botId, targetRoutineId);
+          noteRoutineStarted(
+            botId,
+            targetRoutineId,
+            input.label ?? targetRoutineId,
+            String(submission.id),
+          );
+        }
         return { submissionId: String(submission.id), deduped: false };
       });
     },
@@ -1983,7 +2218,11 @@ export async function createBotSessionService(
         await recordPendingDelete(botId, true);
         await deps.beforeDelete?.(botId);
         await owner.destroy(botId);
-        registries.delete(botId);
+        registries.delete(slotKey(botId));
+        for (const key of [...registries.keys()]) {
+          if (key.startsWith(`routine:${botId}\0`)) registries.delete(key);
+        }
+        clearActiveRoutines(botId);
         for (const effect of deps.deleteEffects ?? []) await effect(botId);
         await recordPendingDelete(botId, false);
       });
@@ -2048,21 +2287,29 @@ export async function createBotSessionService(
       }
     },
 
-    async awaitReply(botId, submissionId, signal) {
+    async awaitReply(botId, submissionId, signal, routineId) {
       if (deleted.has(botId)) return { kind: "interrupted", settled: true };
-      const opened = await requireHost().open(botId);
+      const opened =
+        routineId === undefined
+          ? await requireHost().open(botId)
+          : await requireHost().openRoutine(botId, routineId);
       const id = Number(submissionId) as SubmissionId;
-      if (!Number.isSafeInteger(id))
+      if (!Number.isSafeInteger(id)) {
+        if (routineId !== undefined) noteRoutineEnded(botId, routineId, submissionId);
         return { kind: "failed", error: "This reply is no longer tracked." };
+      }
       const submission = await opened.harness.submission(id, ctx);
-      if (submission === undefined)
+      if (submission === undefined) {
+        if (routineId !== undefined) noteRoutineEnded(botId, routineId, submissionId);
         return { kind: "failed", error: "This reply is no longer tracked." };
+      }
       // `wait()` would start a paused scheduler, which is Resume's decision.
       const inspection = await opened.harness.inspect(ctx);
       if (
         inspection.scheduling === "paused" &&
         inspection.submissions.some((record) => record.id === id)
       ) {
+        if (routineId !== undefined) noteRoutineEnded(botId, routineId, submissionId);
         return { kind: "interrupted" };
       }
       const { context, cancel } = withCancel(ctx);
@@ -2074,25 +2321,43 @@ export async function createBotSessionService(
         settled = await submission.wait(context);
       } catch (error) {
         if (signal.aborted) throw error;
-        return await replyAfterFailedWait(botId, id, opened.harness);
+        const outcome = await replyAfterFailedWait(botId, id, opened.harness, routineId);
+        if (routineId !== undefined) noteRoutineEnded(botId, routineId, submissionId);
+        return outcome;
       } finally {
         signal.removeEventListener("abort", onAbort);
       }
       try {
-        return await settledOutcome(opened.conversation, settled);
+        const outcome = await settledOutcome(opened.conversation, settled);
+        if (routineId !== undefined) noteRoutineEnded(botId, routineId, submissionId);
+        return outcome;
       } catch (error) {
         // Pi Durable 1.5 settles a wait from the adopted commit while it is still
         // being stored, so the store can fail after the wait returned: read the
         // answer back from the reopened session, as for a wait the failure ended.
         if (!(error instanceof SessionFailed)) throw error;
-        return await replyAfterFailedWait(botId, id, opened.harness);
+        const outcome = await replyAfterFailedWait(botId, id, opened.harness, routineId);
+        if (routineId !== undefined) noteRoutineEnded(botId, routineId, submissionId);
+        return outcome;
       }
     },
 
-    async markSilent(botId, submissionId) {
+    async markSilent(botId, submissionId, routineId) {
       // Appended, not submitted: the Bot may have been paused or interrupted
       // since this reply settled, and a write submission would resume it.
-      await service.appendEntry(botId, BOT_NOTICE_ENTRY_KIND, { notice: "silent", submissionId });
+      if (routineId === undefined) {
+        await service.appendEntry(botId, BOT_NOTICE_ENTRY_KIND, { notice: "silent", submissionId });
+        return;
+      }
+      const { conversation } = await openRoutine(botId, routineId);
+      await conversation.commit(async (tx) => {
+        if (deleted.has(botId)) throw new BotSessionError("bot_deleted");
+        if (shuttingDown) throw new Error("The Bot runtime is shutting down.");
+        await tx.appendEntry(conversation.id, {
+          kind: BOT_NOTICE_ENTRY_KIND,
+          data: { notice: "silent", submissionId },
+        });
+      }, ctx);
     },
 
     async appendEntry(botId, kind, data) {
@@ -2140,12 +2405,15 @@ export async function createBotSessionService(
         }
         // A close or reopen that fails is reported, never raised: the pause is
         // already durable, so the Bot's other work still stops and every window hears it.
+        clearActiveRoutines(botId);
         try {
-          if (owner.isOpen(botId) && !suspending.has(botId) && (await hasLiveWork(owner, botId))) {
+          const hadMainOpen = owner.isOpen(botId);
+          const hadAnyOpen = hadMainOpen || owner.openRoutineIds(botId).length > 0;
+          if (hadAnyOpen && !suspending.has(botId) && (await hasLiveWork(owner, botId))) {
             const outcome = await owner.suspend(botId, deps.suspendTimeoutMs);
-            if (outcome === "timed_out") reopenAfterSuspend(owner, botId);
+            if (outcome === "timed_out" && hadMainOpen) reopenAfterSuspend(owner, botId);
             // Reopen: the closed turn is read back as interrupted and nothing is scheduled.
-            else if (outcome === "closed") await owner.inspect(botId);
+            else if (outcome === "closed" && hadMainOpen) await owner.inspect(botId);
           }
         } catch (error) {
           deps.onReport?.(botId, error);

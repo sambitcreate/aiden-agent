@@ -35,6 +35,12 @@ export function registerBotRoutineHandlers(): void {
   ipcMain.handle("bots:routines:runNow", (_event, input: unknown) =>
     botRoutineService.runNow(parseBotRoutineRunNow(input)),
   );
+  // Stop one running isolated routine without stopping the Bot's main chat or other routines.
+  ipcMain.handle("bots:routines:stop", async (_event, input: unknown) => {
+    const { botId, routineId } = parseBotRoutineRunNow(input);
+    const { botSessionRuntime } = await import("../services/bot-runtime/bot-session-main.js");
+    return (await botSessionRuntime()).stopRoutine(botId, routineId);
+  });
   // Add routine / Not now on a card the Bot showed. A repeat returns the settled answer.
   // Accepting a link routine shows its link once, here only: the token never
   // reaches the Bot, the conversation or a phone.

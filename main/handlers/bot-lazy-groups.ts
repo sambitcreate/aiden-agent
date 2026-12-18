@@ -7,6 +7,7 @@ export const BOT_ROUTINE_CHANNELS = [
   "bots:routines:update",
   "bots:routines:delete",
   "bots:routines:runNow",
+  "bots:routines:stop",
   "bots:routineProposals:respond",
 ] as const;
 

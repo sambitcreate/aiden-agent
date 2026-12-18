@@ -273,6 +273,18 @@ export type BotTranscriptEntry =
       since: number;
       routines: { routineId: string; name: string; count: number }[];
       at?: number;
+    }
+  /** Bounded report posted to main chat when an isolated routine finishes with actionable output. */
+  | {
+      id: string;
+      type: "routine_report";
+      routineId: string;
+      routineName: string;
+      runId: string;
+      text: string;
+      truncated?: boolean;
+      unverifiedTools?: string[];
+      at?: number;
     };
 
 /** What a failed turn says, on every client. */
@@ -336,6 +348,14 @@ export interface BotQueuedMessage {
   imageCount: number;
 }
 
+/** A background routine currently executing in its isolated harness. */
+export interface BotActiveRoutine {
+  routineId: string;
+  name: string;
+  submissionId: string;
+  startedAt: number;
+}
+
 export interface BotLiveSnapshot {
   botId: string;
   epoch: string;
@@ -359,6 +379,8 @@ export interface BotLiveSnapshot {
   activity: BotLiveActivity | null;
   /** Messages waiting for the running turn, oldest first. */
   queued: BotQueuedMessage[];
+  /** Routines currently running in their own isolated harnesses. */
+  activeRoutines?: BotActiveRoutine[];
 }
 
 export type BotLiveEventBody =
@@ -371,6 +393,7 @@ export type BotLiveEventBody =
   | { type: "plan"; plan: BotPlanView | null }
   | { type: "activity"; activity: BotLiveActivity | null }
   | { type: "queued"; queued: BotQueuedMessage[] }
+  | { type: "active_routines"; activeRoutines: BotActiveRoutine[] }
   /** Replaces everything: after an overflow, a reopen, or a retroactive change. */
   | { type: "snapshot"; snapshot: BotLiveSnapshot };
 
@@ -468,6 +491,8 @@ export function botLastReplyAt(entries: readonly BotTranscriptEntry[]): number |
     const entry = entries[index]!,
       final = attention.finals.get(entry.id);
     if (final?.at !== undefined) return final.at;
+    if (entry.type === "routine_report" && entry.text.trim() && entry.at !== undefined)
+      return entry.at;
     if (
       entry.type === "assistant" &&
       !attention.quiet.has(entry.id) &&
@@ -489,6 +514,8 @@ export function botRecentReplyTimes(
     const entry = entries[index]!,
       final = attention.finals.get(entry.id);
     if (final?.at !== undefined) times.push(final.at);
+    else if (entry.type === "routine_report" && entry.text.trim() && entry.at !== undefined)
+      times.push(entry.at);
     else if (
       entry.type === "assistant" &&
       !attention.quiet.has(entry.id) &&
@@ -523,6 +550,11 @@ export function botTranscriptPreview(
     if (entry.type === "handoff_result")
       return {
         text: oneLine(botHandoffResultLine(entry)),
+        ...(entry.at === undefined ? {} : { at: entry.at }),
+      };
+    if (entry.type === "routine_report" && entry.text.trim())
+      return {
+        text: oneLine(`${entry.routineName}: ${entry.text}`),
         ...(entry.at === undefined ? {} : { at: entry.at }),
       };
     if (entry.type === "routine")
@@ -571,5 +603,7 @@ export function applyBotLiveEvent(
       return { ...snapshot, seq: event.seq, activity: event.activity };
     case "queued":
       return { ...snapshot, seq: event.seq, queued: event.queued };
+    case "active_routines":
+      return { ...snapshot, seq: event.seq, activeRoutines: event.activeRoutines };
   }
 }
