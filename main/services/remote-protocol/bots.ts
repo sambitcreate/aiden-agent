@@ -26,6 +26,10 @@ import {
 } from "../../../renderer/shared/bot-issues.js";
 import type { BotIssueAction } from "../../../renderer/shared/bot-issues.js";
 import { isRecord } from "../../shared/guards.js";
+import {
+  normalizePrivateWireKey,
+  REMOTE_PRIVATE_BOT_WIRE_KEYS,
+} from "../../shared/private-wire-keys.js";
 import { BOT_STARTER_INSTRUCTIONS } from "../../../renderer/shared/bot-presets.js";
 import { parseBotPeerId } from "../../../renderer/shared/bot-peers.js";
 import { parseAskUserQuestions } from "../../../renderer/shared/ask-user-question.js";
@@ -42,8 +46,6 @@ import {
   AIDEN_REMOTE_BOT_HANDOFF_CAPABILITIES,
   AIDEN_REMOTE_BOT_ISSUE_CAPABILITIES,
   AIDEN_REMOTE_PROTOCOL_VERSION,
-  normalizedPrivateWireKey,
-  AIDEN_REMOTE_FORBIDDEN_WIRE_KEYS,
   walkJsonEntries,
   assertExactKeys,
   hasOwn,
@@ -1073,36 +1075,6 @@ export interface AidenRemoteBotPresetCreateResult {
   bot: AidenRemoteBotSummary;
 }
 
-const AIDEN_REMOTE_PRIVATE_BOT_WIRE_KEYS = new Set([
-  "credential",
-  "credentials",
-  "secret",
-  "secrets",
-  "apikey",
-  "token",
-  "accesstoken",
-  "refreshtoken",
-  "header",
-  "headers",
-  "endpoint",
-  "path",
-  "prompt",
-  "instructions",
-  "openinggreeting",
-  "argument",
-  "arguments",
-  "args",
-  "toolargument",
-  "toolarguments",
-  "toolargs",
-  "result",
-  "results",
-  "toolresult",
-  "toolresults",
-  "reasoning",
-  "reasoningcontent",
-]);
-
 const AIDEN_REMOTE_PRIVATE_BOT_FIXTURE_ROOTS = new Set([
   "chat",
   "botSummary",
@@ -1142,13 +1114,7 @@ const AIDEN_REMOTE_PRIVATE_BOT_FIXTURE_ROOTS = new Set([
 ]);
 
 export function isPrivateBotWireKey(key: string): boolean {
-  const normalized = normalizedPrivateWireKey(key);
-  return (
-    AIDEN_REMOTE_PRIVATE_BOT_WIRE_KEYS.has(normalized) ||
-    [...AIDEN_REMOTE_FORBIDDEN_WIRE_KEYS].some(
-      (forbidden) => normalizedPrivateWireKey(forbidden) === normalized,
-    )
-  );
+  return REMOTE_PRIVATE_BOT_WIRE_KEYS.has(normalizePrivateWireKey(key));
 }
 
 function isAllowedBotIdentityField(root: string, path: readonly string[]): boolean {

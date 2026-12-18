@@ -35,9 +35,9 @@ import {
   AGENT_SLIDER_LABEL_MAX,
 } from "../../../renderer/shared/agent-slider.js";
 import { normalizeSubagentModelText } from "../subagents/model-text.js";
+import { normalizePrivateWireKey } from "../../shared/private-wire-keys.js";
 import {
   walkJsonEntries,
-  normalizedPrivateWireKey,
   isPrivateChildProjectionKey,
   assertExactKeys,
   hasOwn,
@@ -437,7 +437,7 @@ const AIDEN_REMOTE_PRIVATE_CHAT_SUMMARY_KEYS = new Set([
 function assertNoPrivateSummaryProjectionFields(value: unknown, label: string): void {
   walkJsonEntries(value, (key, childPath) => {
     if (
-      AIDEN_REMOTE_PRIVATE_CHAT_SUMMARY_KEYS.has(normalizedPrivateWireKey(key)) ||
+      AIDEN_REMOTE_PRIVATE_CHAT_SUMMARY_KEYS.has(normalizePrivateWireKey(key)) ||
       isPrivateBotWireKey(key) ||
       isPrivateChildProjectionKey(key)
     ) {

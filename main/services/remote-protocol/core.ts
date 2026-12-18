@@ -1,5 +1,9 @@
 import type { ChatRunInputMode } from "../../../renderer/shared/chat-run-input.js";
 import { isRecord, hasExactKeys } from "../../shared/guards.js";
+import {
+  AIDEN_REMOTE_FORBIDDEN_WIRE_KEYS,
+  normalizePrivateWireKey,
+} from "../../shared/private-wire-keys.js";
 import { isValidJsonString, scanStrictJson } from "../../shared/strict-json.js";
 import type { AidenRemoteChatSummaryProjection } from "../aiden-remote-chats.js";
 import { isInboxBucket } from "../../../renderer/shared/inbox-state.js";
@@ -1448,68 +1452,7 @@ export interface AidenRemoteHostHealth {
   pairingRequests: boolean;
 }
 
-export const AIDEN_REMOTE_FORBIDDEN_WIRE_KEYS = new Set([
-  "authorization",
-  "credentialDigest",
-  "providerFingerprint",
-  "mcpServerBindings",
-  "folderPath",
-  "repositoryPath",
-  "worktreePath",
-  "worktreeGitDir",
-  "ownershipToken",
-  "worktreeDevice",
-  "worktreeInode",
-  "createdFromHead",
-  "canonicalPath",
-  "absolutePath",
-  "scriptPath",
-  "managedHomePath",
-  "managedWorkspacePath",
-  "workspacePath",
-  "botHomePath",
-  "systemPrompt",
-  "skillContent",
-  "skillContents",
-  "skillPath",
-  "skillPaths",
-  "providerCredential",
-  "mcpCredential",
-  "connectionCredential",
-  "authorizationHeader",
-  "providerHeaders",
-  "mcpHeaders",
-  "connectionHeaders",
-  "providerApiKey",
-  "mcpApiKey",
-  "connectionApiKey",
-  "credentialMaterial",
-  "assetFilename",
-  "avatarAssetFilename",
-  "temporaryAssetURL",
-  "temporaryURL",
-  "environment",
-  "stdout",
-  "stderr",
-  "modelResponseAliases",
-  "modelScope",
-  "watchdogGuidance",
-  "watchdogFindings",
-  "watchdogDigest",
-  "watchdogPrompt",
-  "watchdogReason",
-  "skipReason",
-  "stageHandoff",
-  "handoffText",
-  "workflowHandoff",
-  "replaySummary",
-  "replayStructuredOutputJson",
-  "definitionDigest",
-  "worktreeHeadSha",
-  "activeClaim",
-  "sanitizedPayloadJson",
-  "reusableAuthority",
-]);
+export { AIDEN_REMOTE_FORBIDDEN_WIRE_KEYS };
 
 const AIDEN_REMOTE_PRIVATE_CHILD_PROJECTION_BASES = [
   "children",
@@ -1610,12 +1553,8 @@ const AIDEN_REMOTE_PRIVATE_CHILD_PROJECTION_PARTS = [
   "id",
 ] as const;
 
-export function normalizedPrivateWireKey(key: string): string {
-  return key.replace(/[-_.\s]/gu, "").toLocaleLowerCase("en-US");
-}
-
 export function isPrivateChildProjectionKey(key: string): boolean {
-  const normalized = normalizedPrivateWireKey(key);
+  const normalized = normalizePrivateWireKey(key);
   // A subagent run is never a public mobile resource. Reject all of its
   // obvious flattened variants without turning generic "agent" substrings
   // into a privacy signal.
