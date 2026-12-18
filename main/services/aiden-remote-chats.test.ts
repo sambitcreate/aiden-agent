@@ -37,6 +37,8 @@ import { ChatForkError, ForkSummaryStateError } from "./chat-fork-error.js";
 import { createChatForkService, type ChatForkRequest } from "./chat-fork-service.js";
 import { createChatImageStore, imageSha256 } from "./chat-image-store.js";
 import { createChatStore } from "./chat-store-core.js";
+import { newChatSummaryRevision } from "./chat-summary-revision.js";
+import { chatForRenderer } from "./visible-chat-projection.js";
 import type { RegisteredSkill } from "./skill-registry.js";
 import type { VisualViewerAppearance, VisualViewerSource } from "./visual-viewer-document.js";
 import { HostRunRegistry } from "./host-run-registry.js";
@@ -1405,8 +1407,7 @@ test("New worktree moves an empty chat into the worktree made for it, once per c
 test("a worktree made for a chat that then can't move into it is removed again, and a failed removal still answers", async () => {
   for (const discardFails of [false, true]) {
     const discarded: string[] = [];
-    let app!: ReturnType<typeof fixture>;
-    app = fixture(chat({ messages: [] }), {
+    const app: ReturnType<typeof fixture> = fixture(chat({ messages: [] }), {
       newWorktrees: {
         // The chat is deleted on another device while its worktree is being made.
         create: async () => {
@@ -2424,12 +2425,11 @@ test("a phone's move out of a No workspace folder still answers when the folder 
 
 test("two phones starting No workspace chats at once never share a hidden folder (revision 51)", async () => {
   let fresh = 0;
-  let app: ReturnType<typeof fixture> | undefined;
-  app = fixture(chat({ workspaceId: "project" }), {
+  const app = fixture(chat({ workspaceId: "project" }), {
     noWorkspace: {
       // Like the host: the folder is free only while no saved chat is in it.
       target: async (workspaceId) => {
-        const used = (await app!.service.listSummaries()).summaries.some(
+        const used = (await app.service.listSummaries()).summaries.some(
           (entry) => entry.workspaceId === workspaceId,
         );
         await new Promise((resolve) => setImmediate(resolve));
@@ -2926,7 +2926,7 @@ test("a pause that lands while a phone turn is being admitted refuses it before 
 });
 
 test("remote turns reject images for text-only models without consuming the attachment", async () => {
-  let supportsImages = false;
+  const supportsImages = false;
   let supportsCompanionImages = false;
   const attachments = new AidenRemoteAttachmentStore({
     now: () => 10_000,
@@ -3491,12 +3491,14 @@ test("an outside MCP app's turns are never offered child_chats; a phone's are", 
     (remote.lastGenerationOptions()?.excludeToolNames as Set<string>).has("child_chats"),
     true,
   );
+  assert.equal(remote.lastGenerationOptions()?.approvalsUnavailable, true);
 
   const phone = fixture(chat(), { deviceIsOutsideApp: async (deviceId) => apps.has(deviceId) });
   await phone.service.startTurn("device-1", "chat-1", "phone-turn-00001", {
     text: "start some chats",
   });
   assert.equal(phone.lastGenerationOptions()?.excludeToolNames, undefined);
+  assert.equal(phone.lastGenerationOptions()?.approvalsUnavailable, undefined);
 });
 
 test("chat skill catalog revalidates the workspace projection and narrows Bot chats", async () => {
@@ -3936,7 +3938,7 @@ function forkFixture(
 ) {
   const requests: ChatForkRequest[] = [];
   const admitted: string[] = [];
-  let source!: () => Chat | null;
+  const sourceRef: { current?: () => Chat | null } = {};
   const app = fixture(options.initial ?? forkSource(), {
     ...(options.attachments ? { attachments: options.attachments } : {}),
     forks: {
@@ -3945,7 +3947,7 @@ function forkFixture(
         async fork(request, caller) {
           requests.push(structuredClone(request));
           if (options.fail) throw options.fail;
-          const chat = source();
+          const chat = sourceRef.current!();
           if (!chat) throw new ChatForkError("not_found", "The chat is no longer available.");
           caller.assertSource?.(chat);
           const admission = caller.admitWorkspace(chat.workspaceId!);
@@ -3998,7 +4000,7 @@ function forkFixture(
       },
     },
   });
-  source = app.current;
+  sourceRef.current = app.current;
   return { ...app, requests, admitted };
 }
 
@@ -5599,4 +5601,439 @@ test("chat cache handles >64-chat LRU eviction, in-place mutations, summary row 
     feedAfterTitlePending.summaries.find((row) => row.id === "lru-chat-3"),
     feedFirst.summaries.find((row) => row.id === "lru-chat-3"),
   );
+});
+
+test("persisted chats validate projection cache in O(1) via summaryRevision, share it with requireRevision, and evict on remove", async () => {
+  let earlierMessageFieldReads = 0;
+  let earlierContent = "Earlier persisted prompt";
+  const makeEarlierMessage = (
+    id: string,
+    role: "user" | "assistant",
+    createdAt: number,
+    getContent: () => string,
+    setContent?: (next: string) => void,
+  ): ChatMessage => {
+    const msg: ChatMessage = { id, role, content: getContent(), createdAt };
+    Object.defineProperty(msg, "id", {
+      enumerable: true,
+      configurable: true,
+      get() {
+        earlierMessageFieldReads += 1;
+        return id;
+      },
+    });
+    Object.defineProperty(msg, "createdAt", {
+      enumerable: true,
+      configurable: true,
+      get() {
+        earlierMessageFieldReads += 1;
+        return createdAt;
+      },
+    });
+    Object.defineProperty(msg, "content", {
+      enumerable: true,
+      configurable: true,
+      get() {
+        earlierMessageFieldReads += 1;
+        return getContent();
+      },
+      set(next: string) {
+        setContent?.(next);
+      },
+    });
+    return msg;
+  };
+
+  let currentSummaryRevision: string | undefined = newChatSummaryRevision();
+  let currentTitle = "Persisted chat";
+  const currentMessages: ChatMessage[] = [
+    makeEarlierMessage(
+      "msg-0",
+      "user",
+      1_000,
+      () => earlierContent,
+      (next) => {
+        earlierContent = next;
+      },
+    ),
+    makeEarlierMessage("msg-1", "assistant", 1_001, () => "Reply 1"),
+    makeEarlierMessage("msg-2", "user", 1_002, () => "Prompt 2"),
+    { id: "msg-3", role: "assistant", content: "Reply 2", createdAt: 1_003 },
+  ];
+  let removed = false;
+  let chatRemovedListener: ((chatId: string) => void) | undefined;
+
+  const snapshotChat = (): Chat => ({
+    id: "persisted-1",
+    workspaceId: "workspace-1",
+    title: currentTitle,
+    providerId: "openai",
+    model: "gpt-4o",
+    createdAt: 1_000,
+    updatedAt: 1_003,
+    ...(currentSummaryRevision !== undefined ? { summaryRevision: currentSummaryRevision } : {}),
+    messages: currentMessages,
+  });
+
+  const snapshotMeta = (): ChatMeta[] =>
+    removed
+      ? []
+      : [
+          {
+            id: "persisted-1",
+            workspaceId: "workspace-1",
+            title: currentTitle,
+            providerId: "openai",
+            model: "gpt-4o",
+            createdAt: 1_000,
+            updatedAt: 1_003,
+            ...(currentSummaryRevision !== undefined
+              ? { summaryRevision: currentSummaryRevision }
+              : {}),
+          },
+        ];
+
+  const service = new AidenRemoteChatService({
+    application: {
+      list: async () => snapshotMeta(),
+      listRegular: async () => snapshotMeta(),
+      listSummaryMetadata: async () => snapshotMeta(),
+      get: async (id) => ({
+        chat: id === "persisted-1" && !removed ? snapshotChat() : null,
+        imageArtifactRecoveryPending: false,
+        imageArtifactRecoveryUnavailable: false,
+        reconciliation: null,
+      }),
+      create: async () => {
+        throw new Error("unused");
+      },
+      rename: async (_id, title, opts) => {
+        const current = snapshotChat();
+        opts?.assertCurrent?.(current);
+        currentTitle = title;
+        currentSummaryRevision = newChatSummaryRevision();
+        return snapshotChat();
+      },
+      moveEmptyToWorkspace: async () => {
+        throw new Error("unused");
+      },
+      remove: async (_id, opts) => {
+        const current = snapshotChat();
+        opts?.assertCurrent?.(current);
+        removed = true;
+      },
+    },
+    chatStore: {
+      get: async (id) => (id === "persisted-1" && !removed ? snapshotChat() : null),
+      onChatRemoved: (listener) => {
+        chatRemovedListener = listener;
+        return () => undefined;
+      },
+      appendMessage: async () => {
+        throw new Error("unused");
+      },
+    },
+    generation: {
+      beginChatTurn: () => {
+        throw new Error("unused");
+      },
+      start: async () => false,
+    },
+    streams: new AidenRemoteStreamService({
+      now: () => 10_000,
+      cancel: () => true,
+      approve: () => true,
+    }),
+    models: {
+      resolve: async () => ({
+        providerId: "openai",
+        modelId: "gpt-4o",
+        thinkingLevels: [],
+        supportsImages: true,
+      }),
+    },
+    bots: { get: async () => null },
+    botMutations: new BotMutationGate(),
+    now: () => 10_000,
+    notifyChanged: () => undefined,
+  });
+
+  // Cold read projects and caches the persisted chat.
+  const firstWindow = await service.messagesWindow("persisted-1", { limit: 2 });
+  assert.ok(earlierMessageFieldReads > 0, "cold projection should read message history");
+  assert.deepEqual(
+    firstWindow.messages.map((m) => m.id),
+    ["msg-2", "msg-3"],
+  );
+
+  // Warm messagesWindow and conditional 304 hit in O(1) without scanning earlier messages.
+  earlierMessageFieldReads = 0;
+  const secondWindow = await service.messagesWindow("persisted-1", {
+    before: "msg-2",
+    limit: 2,
+  });
+  assert.equal(earlierMessageFieldReads, 0);
+  assert.equal(secondWindow.revision, firstWindow.revision);
+  assert.deepEqual(
+    secondWindow.messages.map((m) => m.id),
+    ["msg-0", "msg-1"],
+  );
+
+  const condFirst = await service.messagesWindowConditional(
+    "persisted-1",
+    { limit: 2 },
+    { appControls: false },
+  );
+  assert.equal(condFirst.notModified, false);
+  assert.equal(earlierMessageFieldReads, 0);
+
+  const condHit = await service.messagesWindowConditional(
+    "persisted-1",
+    { limit: 2 },
+    { ifNoneMatch: condFirst.etag, appControls: false },
+  );
+  assert.equal(condHit.notModified, true);
+  assert.equal(condHit.etag, condFirst.etag);
+  assert.equal(earlierMessageFieldReads, 0);
+
+  // requireRevision reuses cachedProjection on conflict without rescanning history.
+  await assert.rejects(
+    service.rename("persisted-1", "rev_0000000000000000000000000000000000000000000", {
+      title: "Conflict title",
+    }),
+    (error: unknown) =>
+      error instanceof AidenRemoteServiceError &&
+      error.code === "revision_conflict" &&
+      error.status === 409 &&
+      error.details?.currentRevision === firstWindow.revision,
+  );
+  assert.equal(earlierMessageFieldReads, 0);
+
+  // Rotating summaryRevision invalidates the cached projection and ETag.
+  earlierContent = "Earlier persisted prompt (updated)";
+  currentSummaryRevision = newChatSummaryRevision();
+  const afterRotation = await service.messagesWindowConditional(
+    "persisted-1",
+    { before: "msg-2", limit: 2 },
+    { ifNoneMatch: condFirst.etag, appControls: false },
+  );
+  assert.equal(afterRotation.notModified, false);
+  assert.notEqual(afterRotation.etag, condFirst.etag);
+  assert.equal(afterRotation.value.messages[0]!.text, "Earlier persisted prompt (updated)");
+  assert.ok(earlierMessageFieldReads > 0, "summaryRevision rotation must re-project");
+
+  // remove reuses cachedProjection for If-Match and evicts the chatCache entry on success.
+  earlierMessageFieldReads = 0;
+  const savedRevisionBeforeRemove = currentSummaryRevision;
+  await service.remove("persisted-1", afterRotation.value.revision);
+  assert.equal(earlierMessageFieldReads, 0);
+
+  // Re-reading a chat with the same id & summaryRevision after remove must miss cache and re-project.
+  removed = false;
+  currentSummaryRevision = savedRevisionBeforeRemove;
+  await service.messagesWindow("persisted-1", { limit: 2 });
+  assert.ok(earlierMessageFieldReads > 0, "remove must evict the cached projection");
+
+  // A delete through another surface notifies the store removal observer, which also evicts.
+  assert.ok(chatRemovedListener, "service should subscribe to store removals");
+  chatRemovedListener!("persisted-1");
+  earlierMessageFieldReads = 0;
+  await service.messagesWindow("persisted-1", { limit: 2 });
+  assert.ok(earlierMessageFieldReads > 0, "non-route delete must evict the cached projection");
+
+  // Missing or invalid summaryRevision falls back to full fingerprint and catches in-place edits.
+  for (const invalidSummaryRevision of [undefined, "not-a-valid-summary-revision"]) {
+    currentSummaryRevision = invalidSummaryRevision;
+    const baseline = await service.messagesWindowConditional(
+      "persisted-1",
+      { before: "msg-2", limit: 2 },
+      { appControls: false },
+    );
+    assert.equal(baseline.notModified, false);
+
+    earlierContent = `In-place edit (${String(invalidSummaryRevision)})`;
+    earlierMessageFieldReads = 0;
+    const afterInPlaceEdit = await service.messagesWindowConditional(
+      "persisted-1",
+      { before: "msg-2", limit: 2 },
+      { ifNoneMatch: baseline.etag, appControls: false },
+    );
+    assert.equal(afterInPlaceEdit.notModified, false);
+    assert.notEqual(afterInPlaceEdit.etag, baseline.etag);
+    assert.equal(
+      afterInPlaceEdit.value.messages[0]!.text,
+      `In-place edit (${String(invalidSummaryRevision)})`,
+    );
+  }
+});
+
+test("real chat store rotation validates the O(1) cache across append, rename, stale retry, clear and no-op writes", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "aiden-remote-store-rotation-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const store = createChatStore(async () => directory);
+  const created = await store.create({
+    id: "rotation-chat",
+    title: "Rotation",
+    workspaceId: "workspace-1",
+    providerId: "openai",
+    model: "gpt-4o",
+  });
+  const seeded = await store.appendMessage(created.id, { role: "user", content: "First prompt" });
+  const initialToken = seeded.summaryRevision;
+  assert.match(initialToken ?? "", /^rev_[A-Za-z0-9_-]{43}$/u);
+  const diskToken = async () =>
+    (await createChatStore(async () => directory).get(created.id))?.summaryRevision;
+  const indexToken = async (id: string) =>
+    (await store.listSummaryMetadata()).find((meta) => meta.id === id)?.summaryRevision;
+  assert.equal(await diskToken(), initialToken);
+  assert.equal(await indexToken(created.id), initialToken);
+
+  const service = new AidenRemoteChatService({
+    application: {
+      list: async () => store.list(),
+      listRegular: async (workspaceId) => store.listRegular(workspaceId),
+      listSummaryMetadata: async () => store.listSummaryMetadata(),
+      get: async (id) => ({
+        chat: chatForRenderer(await store.getWithImageReferences(id)),
+        imageArtifactRecoveryPending: false,
+        imageArtifactRecoveryUnavailable: false,
+        reconciliation: null,
+      }),
+      create: async (input) => store.create(input),
+      rename: async (id, title, options) => store.rename(id, title, options?.assertCurrent),
+      moveEmptyToWorkspace: async (id, workspaceId, options) =>
+        store.moveEmptyChatToWorkspace(id, workspaceId, options?.assertCurrent),
+      remove: async (id, options) =>
+        store.remove(id, async (chat) => {
+          if (!chat) throw new Error(`Chat ${id} not found`);
+          await options?.assertCurrent?.(chat);
+        }),
+    },
+    chatStore: {
+      get: (id) => store.getWithImageReferences(id),
+      onChatRemoved: (listener) => store.onChatRemoved(listener),
+      readImage: (sha256, size) => store.readImage(sha256, size),
+      appendMessage: (id, message, meta) => store.appendMessage(id, message, meta),
+    },
+    generation: {
+      beginChatTurn: () => {
+        throw new Error("unused");
+      },
+      start: async () => false,
+    },
+    streams: new AidenRemoteStreamService({
+      now: () => 10_000,
+      cancel: () => true,
+      approve: () => true,
+    }),
+    models: {
+      resolve: async (providerId, modelId) => ({
+        providerId: providerId ?? "openai",
+        modelId: modelId ?? "gpt-4o",
+        thinkingLevels: ["low", "high"],
+        supportsImages: true,
+      }),
+    },
+    bots: { get: async () => null },
+    botMutations: new BotMutationGate(),
+    now: () => 10_000,
+    notifyChanged: () => undefined,
+  });
+
+  const cold = await service.messagesWindowConditional(
+    created.id,
+    { limit: 10 },
+    { appControls: false },
+  );
+  assert.equal(cold.notModified, false);
+  assert.deepEqual(
+    cold.value.messages.map((message) => message.text),
+    ["First prompt"],
+  );
+  const warm = await service.messagesWindowConditional(
+    created.id,
+    { limit: 10 },
+    { ifNoneMatch: cold.etag, appControls: false },
+  );
+  assert.equal(warm.notModified, true);
+
+  // A real append rotates the payload and index token and rejects the old ETag.
+  const appended = await store.appendMessage(created.id, {
+    role: "assistant",
+    content: "Second reply",
+  });
+  assert.notEqual(appended.summaryRevision, initialToken);
+  assert.equal(await diskToken(), appended.summaryRevision);
+  assert.equal(await indexToken(created.id), appended.summaryRevision);
+  const afterAppend = await service.messagesWindowConditional(
+    created.id,
+    { limit: 10 },
+    { ifNoneMatch: cold.etag, appControls: false },
+  );
+  assert.equal(afterAppend.notModified, false);
+  assert.notEqual(afterAppend.etag, cold.etag);
+  assert.notEqual(afterAppend.value.revision, cold.value.revision);
+  assert.deepEqual(
+    afterAppend.value.messages.map((message) => message.text),
+    ["First prompt", "Second reply"],
+  );
+
+  // A stale rename is rejected with the current revision; retrying with it succeeds and rotates again.
+  const beforeRenameToken = appended.summaryRevision;
+  const renamed = await service.rename(created.id, afterAppend.value.revision, {
+    title: "Renamed",
+  });
+  assert.equal(renamed.title, "Renamed");
+  const afterRenameToken = await diskToken();
+  assert.notEqual(afterRenameToken, beforeRenameToken);
+  assert.equal(await indexToken(created.id), afterRenameToken);
+  const renamedWindow = await service.messagesWindowConditional(
+    created.id,
+    { limit: 10 },
+    { ifNoneMatch: afterAppend.etag, appControls: false },
+  );
+  assert.equal(renamedWindow.notModified, false);
+  assert.equal(renamedWindow.value.title, "Renamed");
+  await assert.rejects(
+    service.rename(created.id, afterAppend.value.revision, { title: "Stale" }),
+    (error: unknown) =>
+      error instanceof AidenRemoteServiceError &&
+      error.code === "revision_conflict" &&
+      error.status === 409 &&
+      error.details?.currentRevision === renamedWindow.value.revision,
+  );
+  const retried = await service.rename(created.id, renamedWindow.value.revision, {
+    title: "Retried",
+  });
+  assert.equal(retried.title, "Retried");
+
+  // Clearing the transcript rotates too, and a second empty clear writes nothing.
+  const beforeClear = await service.messagesWindowConditional(
+    created.id,
+    { limit: 10 },
+    { appControls: false },
+  );
+  const beforeClearToken = (await store.getWithImageReferences(created.id))?.summaryRevision;
+  assert.equal(await store.clearMessages(created.id), true);
+  const clearedToken = await diskToken();
+  assert.notEqual(clearedToken, beforeClearToken);
+  assert.equal(await indexToken(created.id), clearedToken);
+  const afterClear = await service.messagesWindowConditional(
+    created.id,
+    { limit: 10 },
+    { ifNoneMatch: beforeClear.etag, appControls: false },
+  );
+  assert.equal(afterClear.notModified, false);
+  assert.deepEqual(afterClear.value.messages, []);
+  assert.equal(await store.clearMessages(created.id), false);
+  assert.equal(await diskToken(), clearedToken);
+
+  // A repeated no-op preference write leaves both tokens unchanged.
+  const designOn = await store.setDesignMode(created.id, true);
+  const afterDesignOn = await diskToken();
+  assert.equal(afterDesignOn, designOn.summaryRevision);
+  const designAgain = await store.setDesignMode(created.id, true);
+  assert.equal(designAgain.summaryRevision, afterDesignOn);
+  assert.equal(await diskToken(), afterDesignOn);
+  assert.equal(await indexToken(created.id), afterDesignOn);
 });

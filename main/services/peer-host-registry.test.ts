@@ -894,6 +894,16 @@ test("authenticated routes bootstrap LAN trust, fail over, suppress removal and 
       "preference cooldown prevents flapping",
     );
     now += 30_000;
+    const aborted = new AbortController();
+    aborted.abort();
+    const trafficBeforeAbort = traffic.length;
+    assert.equal(await store.preferReachableRoute("host_a", aborted.signal), false);
+    assert.equal(traffic.length, trafficBeforeAbort, "an aborted probe sends no request");
+    assert.equal(
+      store.routePolicy.nextCheckDelayMs("host_a", now),
+      60_000,
+      "an aborted probe does not count as a LAN failure",
+    );
     assert.equal(await store.preferReachableRoute("host_a"), true);
     assert.equal((await store.connect("host_a")).activeRouteKind, "lan");
     assert.deepEqual(await store.request("host_a", { path: "/chats" }), { reached: lan.endpoint });
@@ -955,6 +965,88 @@ test("authenticated routes bootstrap LAN trust, fail over, suppress removal and 
     );
     assert.equal(JSON.stringify(await store.list()).includes("192.168.1.50"), false);
     assert.equal(JSON.stringify(await store.list()).includes(fixture.caDerBase64), false);
+  } finally {
+    store.close();
+    await fixture.close();
+  }
+});
+
+test("an aborted preferred-route probe does not count as a LAN failure or block the next check", async () => {
+  const { startPeerTestHost } = await import("./peer-pairing-test-host.js");
+  const { peerRoute } = await import("./peer-routes.js");
+  const fixture = await startPeerTestHost({ lanHostname: "abort-route.local" });
+  let now = 100_000;
+  const lanTrust = {
+    endpoint: fixture.lanEndpoint,
+    serverSpkiSha256: fixture.serverSpkiSha256(),
+    caCertificateDerBase64: fixture.caDerBase64,
+  };
+  const tailnet = {
+    endpoint: "https://abort-route.example.ts.net/api/aiden/v1",
+    serverSpkiSha256: trust.serverSpkiSha256,
+  };
+  let stored: StoredPeerHost[] = [
+    {
+      ...saved("host_abort"),
+      ...tailnet,
+      routes: [peerRoute(lanTrust, "learned")],
+      features: ["peer-routes-v1"],
+    },
+  ];
+  let holdProbe = true;
+  const server = {
+    protocolVersion: 1,
+    instanceId: "host_abort",
+    capabilities: ["chat:read"],
+    features: ["peer-routes-v1"],
+  };
+  const store = new PeerHostRegistry({
+    storage: {
+      load: async () => structuredClone(stored),
+      save: async (next) => {
+        stored = structuredClone(next);
+      },
+    },
+    localInstanceId: async () => "self",
+    deviceName: "Desktop",
+    clientVersion: "1",
+    platform: "mac",
+    now: () => now,
+    client: (routeTrust) => ({
+      json: async (request) => {
+        if (request.path !== "/server") return { capabilities: ["chat:read"] };
+        if (routeTrust.endpoint !== lanTrust.endpoint) return server;
+        if (request.timeoutMs === 3_000) {
+          if (holdProbe) {
+            await new Promise<never>((_resolve, reject) => {
+              const rejectAborted = () => reject(new PeerTransportError("unavailable"));
+              if (request.signal?.aborted) rejectAborted();
+              request.signal?.addEventListener("abort", rejectAborted, { once: true });
+            });
+          }
+          return server;
+        }
+        throw new PeerTransportError("unavailable");
+      },
+      events: async () => {},
+    }),
+  });
+  try {
+    assert.equal((await store.connect("host_abort")).activeRouteKind, "tailscale");
+    assert.equal(store.routePolicy.nextCheckDelayMs("host_abort", now), 60_000);
+    now += 30_000;
+    const controller = new AbortController();
+    const probe = store.preferReachableRoute("host_abort", controller.signal);
+    controller.abort();
+    assert.equal(await probe, false);
+    assert.equal(
+      store.routePolicy.nextCheckDelayMs("host_abort", now),
+      60_000,
+      "aborted in-flight probe left the backoff untouched",
+    );
+    holdProbe = false;
+    now += 30_000;
+    assert.equal(await store.preferReachableRoute("host_abort"), true);
   } finally {
     store.close();
     await fixture.close();
@@ -1478,4 +1570,101 @@ test("route-aware recovery fails over on paired .local TLS collisions but keeps 
     store.close();
     await fixture.close();
   }
+});
+
+test("verification accepts hosts advertising more than 64 serverCapabilities and classifies malformed /server payloads as invalid_response", async () => {
+  const { AIDEN_REMOTE_CAPABILITIES } = await import("./aiden-remote-protocol.js");
+  const { PEER_MAX_CAPABILITIES } = await import("./peer-host-registry.js");
+  assert.ok(
+    PEER_MAX_CAPABILITIES > AIDEN_REMOTE_CAPABILITIES.length,
+    `client cap (${PEER_MAX_CAPABILITIES}) must exceed total capability vocabulary (${AIDEN_REMOTE_CAPABILITIES.length})`,
+  );
+
+  // Reproduces the v0.73.0 regression: a host advertising >64 serverCapabilities must connect and negotiate cleanly.
+  const fullVocabulary = [...AIDEN_REMOTE_CAPABILITIES];
+  assert.ok(fullVocabulary.length > 64);
+  const { store, requests, stored } = scripted(
+    {
+      capabilities: ["server:read", "chat:read"],
+      features: ["host-events-v1"],
+      serverCapabilities: fullVocabulary,
+    },
+    (input) =>
+      input.path === "/device/capabilities"
+        ? { capabilities: ["server:read", "chat:read", "host:events"] }
+        : { ok: true },
+  );
+  const view = await store.connect("host_a");
+  assert.equal(view.id, "host_a");
+  assert.ok(stored()[0]!.capabilities.includes("host:events"));
+  assert.deepEqual(
+    requests
+      .filter((request) => request.path === "/device/capabilities")
+      .map((request) => request.body),
+    [{ accepts: ["host:events"] }, { accepts: ["attachments:raw"] }],
+  );
+  store.close();
+
+  // Malformed /server responses surface as PeerTransportError("invalid_response"), not a generic Error that UIs blame on Tailscale.
+  for (const malformed of [
+    {
+      capabilities: ["server:read"],
+      serverCapabilities: Array.from(
+        { length: PEER_MAX_CAPABILITIES + 1 },
+        (_, index) => `cap:${index}`,
+      ),
+    },
+    { capabilities: "not-an-array" },
+  ]) {
+    const broken = scripted(malformed, () => ({ ok: true }));
+    await assert.rejects(broken.store.connect("host_a"), (error: unknown) => {
+      assert.ok(error instanceof PeerTransportError);
+      assert.equal(error.code, "invalid_response");
+      return true;
+    });
+    broken.store.close();
+  }
+
+  // probe() on an already-connected host also classifies malformed /server payloads as invalid_response.
+  let corruptProbe = false;
+  let hosts: StoredPeerHost[] = [
+    {
+      id: "host_a",
+      name: "Work",
+      deviceId: "device_1",
+      credential: "c".repeat(43),
+      enabled: true,
+      endpoint: "https://work.example/api/aiden/v1",
+      serverSpkiSha256: `sha256/${"A".repeat(43)}=`,
+      capabilities: ["server:read"],
+      features: [],
+    },
+  ];
+  const probeRegistry = new PeerHostRegistry({
+    storage: {
+      load: async () => hosts,
+      save: async (next) => {
+        hosts = next;
+      },
+    },
+    localInstanceId: async () => "self",
+    deviceName: "Desktop",
+    clientVersion: "1",
+    platform: "mac",
+    client: () => ({
+      json: async () =>
+        corruptProbe
+          ? { protocolVersion: 1, instanceId: "host_a", capabilities: "bad" }
+          : { protocolVersion: 1, instanceId: "host_a", capabilities: ["server:read"] },
+      events: async () => ({ reason: "eof" as const }),
+    }),
+  });
+  await probeRegistry.connect("host_a");
+  corruptProbe = true;
+  await assert.rejects(probeRegistry.probe("host_a"), (error: unknown) => {
+    assert.ok(error instanceof PeerTransportError);
+    assert.equal(error.code, "invalid_response");
+    return true;
+  });
+  probeRegistry.close();
 });

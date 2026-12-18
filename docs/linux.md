@@ -222,8 +222,8 @@ native subagents and [hooks](hooks.md) use the same contracts as macOS. Linux-sp
   plug or unplug events, so while one is due Aiden reads the power source
   again every 5 minutes.
 
-Bots use the same roster, definitions, access controls, conversations, schedules,
-and Telegram bindings as macOS. Their native authority helper requires an
+Bots use the same roster, definitions, access controls, conversations, and
+schedules as macOS. Their native authority helper requires an
 unlocked Secret Service collection (for example GNOME Keyring, or a KDE Wallet
 that exposes the Secret Service API). KWallet support for Electron credentials
 alone does not establish this requirement. Bot authority and rollback anchors
@@ -249,7 +249,7 @@ runs.
 Computer Use and Apple Foundation Models are not included in the Linux
 build. Their settings, navigation, onboarding promises, helper bundles, and
 chat controls are omitted. Bot computers (a Debian Linux VM per Bot) need a Mac with
-Apple silicon, so on Linux the Settings → Computers & VMs → Bot computers page, the Bot
+Apple silicon, so on Linux the Settings → Bots → Computers tab, the Bot
 settings Computer section, the Bot panel's Computer card and view and the
 Capabilities gallery's Bot computers tile do not appear, and no Lume code runs. Connectors
 served by a Mac app (iMCP) are not offered: Settings → Connectors leaves out
@@ -561,6 +561,6 @@ session type, package format, and the exact error shown by Aiden.
 
 On a Linux box with no display, build and run the headless server (`aiden serve`) from a clone and pair your phone or Mac with it; see [the server guide](../packages/cli/README.md). It has no interactive terminal UI. `aiden service install` runs it as a systemd user service that starts at boot, reachable on the local network, over Tailscale, or both.
 
-Server workspace chats and scheduled inference use Aiden's file tools, including workspace path checks and secret-read refusals. Full access also offers `run_command`, a bounded shell that starts in the workspace and retains the server user's OS filesystem access. These inference runs use a five-minute inactivity deadline refreshed by model and tool events, plus a six-hour absolute limit. See [workspace tools and generation limits](../packages/cli/README.md#workspace-tools-and-generation-limits).
+Server workspace chats and scheduled inference use Aiden's file tools, including workspace path checks and secret-read refusals. Full access also offers `run_command`, a bounded shell that starts in the workspace and retains the server user's OS filesystem access. These inference runs use a five-minute awake-time inactivity deadline refreshed by model and tool events (OS sleep does not count, and late timers still consume awake time), plus an independent six-hour absolute wall-clock limit. See [workspace tools and generation limits](../packages/cli/README.md#workspace-tools-and-generation-limits).
 
 The server supports an explicit `aiden bots enable-durable` migration followed by a daemon restart. It preserves legacy chats and journals, requires the existing profile/credential authority, and exposes only the supported Remote capabilities. See [migration, recovery and capability limits](cli-durable-bots.md).

@@ -507,7 +507,7 @@ test(
       ],
     });
     try {
-      // Settings → Computers & VMs → Bot computers → Set up, then the Bot profile's Give Ada a computer.
+      // Settings → Bots → Computers → Set up, then the Bot profile's Give Ada a computer.
       await context.host.setUp();
       assert.equal((await context.host.status()).setup.kind, "ready");
       await context.host.updateSettings({ defaultComputerMode: "dedicated" });

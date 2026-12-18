@@ -250,6 +250,7 @@ test("recall defers to base ingress except for unknown inputs and Bot-message pr
     assert.equal(withBotMemoryIngress(() => true)("bot_recall", requestIds), false);
     assert.equal(botMemoryAllowed(requestIds), false);
   }
+  assert.equal(botMemoryAllowed([undefined, "tg:1"]), false, "a retired-channel input");
   assert.equal(botMemoryAllowed([undefined]), true, "one unnamed person input is known provenance");
   assert.equal(withBotMemoryIngress(botIngressAllowsTool)("bot_recall", ["intro:hello"]), false);
 });

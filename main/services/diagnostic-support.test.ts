@@ -303,6 +303,35 @@ test("startup pruning enforces crash dump age and count without reading dump con
   });
 });
 
+test("an export keeps records from an area that newer versions no longer log", async () => {
+  await fixture(async (root, logs, dumps) => {
+    initDiagnosticJournal({ targetPath: path.join(logs, "aiden.log"), profile: "production" });
+    await flushDiagnosticJournal();
+    const record = {
+      version: 1,
+      at: new Date().toISOString(),
+      sessionId: "session-earlier",
+      level: "warn",
+      area: "telegram",
+      event: "telegram-degraded",
+    };
+    await fs.appendFile(path.join(logs, "aiden.log"), `${JSON.stringify(record)}\n`, "utf8");
+    const destination = path.join(root, "earlier.json.gz");
+    await createDiagnosticExport({
+      logsPath: logs,
+      crashDumpsPath: dumps,
+      destination,
+      includeCrashDumps: false,
+      app: app(),
+      tempRoot: root,
+    });
+    assert.match(
+      (await gunzipAsync(await fs.readFile(destination))).toString("utf8"),
+      /telegram-degraded/u,
+    );
+  });
+});
+
 test("unknown records and symlinked sources fail closed or stay excluded", async () => {
   await fixture(async (root, logs, dumps) => {
     initDiagnosticJournal({ targetPath: path.join(logs, "aiden.log"), profile: "production" });

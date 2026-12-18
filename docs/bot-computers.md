@@ -17,7 +17,7 @@ computer, and the tools a Bot uses inside it.
 ## Where they are available
 
 - **Mac with Apple silicon, macOS 14 or later.** On an older macOS, Settings →
-  Computers & VMs → Bot computers explains why and offers nothing to set up.
+  Bots → Computers explains why and offers nothing to set up.
 - **Not on Intel Macs or Linux hosts.** The `botComputers` platform capability
   (`main/services/host-platform-capabilities.ts`) is true only on darwin with
   arm64. Elsewhere the Settings page, its search entry and the Bot Settings tab's
@@ -41,7 +41,7 @@ computers:
 4. Each Bot keeps its "has a computer" setting and receives a one-line note in
    its memory explaining that its computer is now Linux and old Mac files are
    gone. Files saved in each Bot's shared `Computer` folder stay intact.
-5. Settings → Computers & VMs → Bot computers shows one dismissible notice:
+5. Settings → Bots → Computers shows one dismissible notice:
    _"Bot computers now run Linux. Your Mac computers were removed and freed N GB. Set up to continue."_
 
 Once you choose **Set up** in Settings, the next time any migrated Bot uses its
@@ -50,7 +50,7 @@ from the new base automatically.
 
 ## Setup
 
-1. Open **Settings → Computers & VMs → Bot computers** and choose **Set up**.
+1. Open **Settings → Bots → Computers** and choose **Set up**.
    Before that choice the page states what happens: Aiden downloads Debian 13
    (trixie) arm64 (~3 GB disk image plus desktop packages) and builds a base
    computer of about 8 GB. Nothing is downloaded until you choose Set up. Set up
@@ -90,7 +90,7 @@ from the new base automatically.
    - Shuts the base down cleanly, deletes the temporary seed ISO, and deletes
      the verified Debian download. No manual permission prompts are needed.
 4. **Give a Bot a computer.** In the Bot's Settings tab, **Computer → Give a
-   computer** assigns the Bot according to Settings → Computers & VMs → **Default
+   computer** assigns the Bot according to Settings → Bots → Computers → **Default
    for new Bots**: by default **Shared computer** (`aiden-vm-shared`, lazily
    cloned once from the base and shared across Bots through a FIFO queue), or a
    fresh dedicated APFS copy-on-write clone (`aiden-vm-<id>`) when set to **New
@@ -123,7 +123,7 @@ interrupted while it was being made is marked for **Reset**.
 - **The base** takes about 8 GB once Debian 13 and XFCE packages are installed
   (on a 24 GB sparse disk).
 - **Each Bot computer** starts as an APFS copy of the base and takes space only
-  as it changes. Settings → Computers & VMs → Bot computers shows the disk used
+  as it changes. Settings → Bots → Computers shows the disk used
   by the base, the Bot computers and any download in progress. Because APFS
   copies share blocks, that figure can count shared space more than once.
 - **Starting a computer** needs 4 GB of available memory (2 GB minimum for the
@@ -134,7 +134,7 @@ interrupted while it was being made is marked for **Reset**.
 
 ## Shared and selectable computers
 
-- **Shared by default.** Settings → Computers & VMs → Bot computers → **Default
+- **Shared by default.** Settings → Bots → Computers → **Default
   for new Bots** defaults to **Shared computer** (`defaultComputerMode: "shared"`),
   or can be switched to **New computer for each Bot** (`"dedicated"`). Multiple
   Bots assigned to **Shared computer** share a single running Linux VM (so five
@@ -143,11 +143,11 @@ interrupted while it was being made is marked for **Reset**.
   pick **Off**, **Shared computer**, any existing Linux VM, or **+ New computer**
   to clone a fresh dedicated VM from the base. Switching a Bot onto a VM that
   already has other Bots asks for confirmation first, and switching away from a
-  dedicated VM keeps the old VM in **Settings → Computers** until you delete it
+  dedicated VM keeps the old VM in **Settings → Bots → Computers** until you delete it
   there. A switch never deletes files: the Bot's `bots/<botDir>/` folder stays
   on the computer it left (switching back finds it again) until **Remove** or
   **Delete Bot** runs while the Bot is on that computer, or that computer is
-  deleted. Settings → Computers & VMs → **Computers** lists every Linux VM with
+  deleted. Settings → Bots → Computers lists every Linux VM with
   its Shared/Dedicated badge, run state, assigned Bots, disk usage, and **New
   computer**, **Rename**, **Reset**, and **Delete** actions (Reset and Delete
   are disabled while a VM is starting or stopping and show when a Bot holds the
@@ -355,7 +355,7 @@ Aiden's data folder for owner-Mac debugging. Delete recordings afterwards.
   the shared VM, while removing that Bot's `bots/<botDir>/` subfolder) or stops
   and deletes a dedicated VM (and its pool workspace folder) that only that Bot
   used, then erases the Bot's files, including its `<botHome>/Computer` folder.
-- **Remove everything** in Settings → Computers & VMs → Bot computers asks
+- **Remove everything** in Settings → Bots → Computers asks
   first, then stops and deletes every Bot computer (including one an earlier
   launch left running), the base, the Linux download and any partial download,
   Aiden's SSH key and pinned host key, the guest password, the Bot-computer
@@ -412,8 +412,8 @@ Everything lives under `bot-computers/` in Aiden's data folder
 - **Take over.** While the person has the computer, nothing the Bot asks for
   runs and nothing is captured: a `computer` call waits until they give it
   back, then tells the Bot "The person used the computer; take a fresh capture
-  first.", and a `computer_shell` command waits and then runs. On routine runs
-  and Telegram turns, where nobody may be there to give it back, the run waits
+  first.", and a `computer_shell` command waits and then runs. On routine
+  runs, where nobody may be there to give it back, the run waits
   at most 5 minutes in all, across both tools. Take over stops a `computer`
   action in progress and releases any key or button it held; for a running
   `computer_shell` command it ends the SSH connection.
@@ -424,9 +424,8 @@ Everything lives under `bot-computers/` in Aiden's data folder
   and, under element control, the AT-SPI element acted on (its app, window, role
   and label; password roles such as `password-text` read as credentials). Shell
   commands aren't classified by rules. See [Bot rules](bot-rules.md).
-- **Routines and Telegram.** Unlike the Bot's browser, which those turns never
-  get, the Bot may use its own computer on routine runs and Telegram turns. A
-  rule that would ask or hand off on those turns never waits: the call is
+- **Routines.** Unlike the Bot's browser, which routine turns never get, the
+  Bot may use its own computer on routine runs. A rule that would ask or hand off on those turns never waits: the call is
   blocked with what the person needs to do, and the Bot tells them in its reply.
 - **Activity.** The Bot's status line reads "Using its computer" for
   `computer` and "Running a command" for `computer_shell`, on the Mac and on

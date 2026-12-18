@@ -1,5 +1,5 @@
 // `/host/$hostId/bots/$botId/chat`: a Bot that lives on a paired host, in the
-// same one durable conversation the host's own app, its phones and Telegram
+// same one durable conversation the host's own app and its phones
 // show. The host runs every turn; this Mac reads the session, follows its live
 // stream and sends through the host's Bot session routes.
 
@@ -23,6 +23,7 @@ import {
   type NeedsYouItem,
 } from "../components/bots/needs-you-slot";
 import { Composer } from "../components/composer";
+import { ComposerBannerSlot, ComposerBannerStack } from "../components/composer-banner-stack";
 import { MessageAttachmentPreviewProvider } from "../components/message-attachments";
 import {
   Button,
@@ -1005,14 +1006,18 @@ export function RemoteBotChatView({ hostId, botId }: { hostId: string; botId: st
   const questionElsewhere = question !== null && !askingQuestion;
 
   const footer = (
-    <NeedsYouFocusScope currentKey={slot.current?.key} className="flex flex-col">
+    <NeedsYouFocusScope currentKey={slot.current?.key} className="flex min-h-0 flex-col">
       <NeedsYouAnnouncer slot={slot} />
-      <NeedsYouSlotBody
-        slot={slot}
-        fallback={
-          approvalStatus.status ? <ApprovalStatusLine status={approvalStatus.status} /> : null
-        }
-      />
+      <ComposerBannerStack>
+        <ComposerBannerSlot key="needs-you" group="attention">
+          <NeedsYouSlotBody
+            slot={slot}
+            fallback={
+              approvalStatus.status ? <ApprovalStatusLine status={approvalStatus.status} /> : null
+            }
+          />
+        </ComposerBannerSlot>
+      </ComposerBannerStack>
       {question && askingQuestion ? (
         <>
           <div className="contents" data-needs-you-card>

@@ -120,33 +120,29 @@ Traced end-to-end across `main/index.ts` (`requestApplicationQuit`, `runShutdown
 
 ### Shutdown order (`runShutdownAndQuit`)
 
-1. **Admission & pre-shutdown durability (outside ceiling):**
+`main/process-quit-fence.ts` owns the terminal process-wide quit fence. `commitProcessShutdownAfter(processQuitFence, prepare)` commits only after `prepareComputerUseForQuit()` succeeds; a cancelled quit leaves the fence uncommitted and every lazy subsystem/Bot startup path operational. Once committed, Bot lifecycle controllers (`bot-startup-core.ts`, `bot-session-lifecycle-core.ts`, `bot-connection-setup.ts`), the Bot session runtime, and new `createLazyModule` loads consult the fence (with explicit `allowLoadAfterShutdown` only for teardown diagnostics), and it never resets for the process lifetime. The fence is also the sole Bot-startup committed predicate; `shutdownHasBegun()` remains the broader "quit or cleanup started" startup guard for other paths.
+
+`main/teardown-registry.ts` executes steps in ascending numeric `TEARDOWN_ORDER` phases; each step's `SHUTDOWN_BUDGET_MS` budget (from `main/shutdown-budgets.ts`) is enforced via `withDeadline` or nested `settleShutdownStep`, and guarded hooks/outcomes never reject `runAll()`. Late registrations during `runAll()` insert by numeric order into the active queue (FIFO within an order); registrations after `runAll()` chain FIFO on the tail awaited by `whenDrained()`, which loops until the tail stops changing. `runShutdownAndQuit` arms the unref'd `SHUTDOWN_HARD_CEILING_MS`, derived above the worst-case sum of serial budgets + slowest parallel branch + final flush/abandoned-step wait + 5 s slack, and pairs `abort()` with an explicit fail-closed `app.exit(1)` plus an unexpected-error guard around `runAll()`/`whenDrained()`.
+
+1. **Admission & pre-shutdown durability (before fence commit):**
    - `createLifecycleCheck` serializes quit against close/reload/onboarding reset; `shutdownAndQuit` uses `joinInFlight` so concurrent callers join one run.
    - `shutdownStarted = true` and `llmClient.setQuitInProgress(true)` block new owed-turn launches (`P1`).
-   - `prepareComputerUseForQuit()` persists Computer Use state within `PRE_SHUTDOWN_BUDGET_MS.computerUseSettings` (5 s). Failure rolls back `shutdownStarted`, withdraws `updateInstall`, clears `quitInProgress`, and leaves Aiden open.
-   - `armShutdownCeiling()` arms the hard ceiling (`SHUTDOWN_HARD_CEILING_MS`, exiting with code `1` if any step escapes its per-step budget).
-2. **Serial drain of active producers (P1 → P5 → P2/P3):**
-   - `closeLazyIpcGroups()` fences all lazy IPC groups (refusing new invokes on untouched, in-flight, and already-loaded groups without importing untouched modules), and any already-in-flight lazy IPC module imports settle within `SHUTDOWN_BUDGET_MS.lazyIpcLoads` (2 s) without running their registrars or dispatching invokes, ensuring module-level subsystem registrations complete before teardown peeks.
-   - `stopKeepAwake()` and `shutdownGoalLoop()` halt new goal rounds synchronously.
-   - `storageUsageService.shutdown()` (6 s) stops storage sweeps before chats/worktrees tear down.
-   - `geminiLiveService.shutdown()` (3 s, Rank 13) closes Live sessions and flushes thread finalization.
-   - `llmClient.abortAll()` + `llmClient.shutdown()` (7 s, `P1` `M005`/`M006`/`M012`/`M177`) aborts active parent generations, drains settlement through `settleGeneration`, and prevents owed turns from starting.
-   - `shutdownFollowThrough()` (6 s, `P5` `M112`) stops background jobs and persists check/follow state.
-   - `modelPaceRecorder.flush()` (1 s).
-   - `subagentRuntimeRegistry.shutdown()` (7 s, `P1`/`P5` `M102`/`M103`/`subagent-shell.ts`) drains child runtimes and shell brokers.
-   - `spending.flush()`, `usageLimits.flush()`, `usageStore.flush()` (1 s); `analyticsService().shutdown()` (2 s, `M166`); optional packaged-soak receipt finalization (exiting `1` on receipt failure).
-   - `stopAidenRemoteServiceAndSettle()` (5 s, `P2`/`P3` `M056`/`M057`/`M178` + streams/idempotency) closes the Remote HTTP/SSE server, revokes/drains in-flight operations, and settles durable operation snapshots.
-3. **Synchronous cut (`cleanupApplication`, idempotent):**
-   - Disposes `appUpdateService`, global shortcuts, dictation (`M131`), quick chat, local speech (`M134`–`M137`), Foundation Models connection, `formFillRuntime`, `computerUseStatus` invalidation, `scheduleService.stop()` (`P6`), `stopScheduledTaskTriggers()`, `telegramService.stop()`, `llmClient.abortAll()`, `subagentRuntimeRegistry.abortAll()`, watchers, and triggers `mcpManager.closeAll({ final: true })`.
-4. **Parallel bounded teardown (P2, P4, P5, P6):**
-   - Provider OAuth sign-in (`2 s`, `M078`); Computer Use host (`5.5 s`, `M116`–`M118`).
-   - Bot ingress stop (`scheduleService.stopAndSettle()` + `telegramService.stopAndSettle()`, `5.5 s`) is requested before `shutdownBotSessionRuntime()` (`5 s`, `M023`/`M024`), reducing the chance of late harness opens while harnesses close and release profile locks. This ordering is **not** a strict ingress settlement fence (see the late-send / 5 s timeout gap below).
-   - `subagentRunStore.flush()` + `close()` (`3 s`); `terminalService.flushHistory()` (`2 s`, `M130`).
-   - `createImagesRuntime.shutdown("app-quit")` (`5 s`) **strictly before** `studioAssetStore.close()` (`2 s`).
-   - `browserService.shutdown()` (`3 s`, `M125`); `shutdownBotComputers(4_000)` (`5 s`, `M121`/`M122`); `shutdownDevices()` (`8 s`, `M126`, calling `terminateDeviceHelperCommands()` on timeout); `settleFoundationModelsHelperStops(1_500)` (`2 s`); `mcpManager.closeAllWithin(2_000)` (`3 s`); `shutdownAntigravity()` (`4 s`, `M089`/`M090`).
-5. **Final diagnostics & exit:**
-   - Flushes subagent diagnostics, diagnostic journal, and diagnostic health (`1 s` each).
-   - Sets `forceAppQuit = true`; if `updateInstall.take()` is armed, hands off to `appUpdateService.installDownloadedUpdateAndRestart()` (disarming ceiling on success), else calls `app.quit()`.
+   - `prepareComputerUseForQuit()` persists Computer Use state within `PRE_SHUTDOWN_BUDGET_MS.computerUseSettings` (5 s). Failure rolls back `shutdownStarted`, withdraws `updateInstall`, clears `quitInProgress`, leaves the process quit fence uncommitted, and leaves Aiden open.
+2. **Committed ordered teardown (`processTeardownRegistry` phases):**
+   - Order 0 `LISTENERS` (`lazyIpcLoads` 2 s): `closeLazyIpcGroups()` fences all lazy IPC groups and settles in-flight lazy IPC module imports without running untouched groups' registrars; stops keep-awake/goals and disposes Bot connection-setup focus tracking if registered.
+   - Order 10 `STORAGE_AND_VOICE`: `storageUsageService.shutdown()` (6 s) then `geminiLiveService.shutdown()` (3 s, Rank 13).
+   - Order 20 `GENERATIONS`: `llmClient.abortAll()` + `llmClient.shutdown()` (7 s, `P1` `M005`/`M006`/`M012`/`M177`) aborts active parent generations, drains settlement through `settleGeneration`, and prevents owed turns from starting.
+   - Order 30 `BACKGROUND_WORK`: `shutdownFollowThrough()` (6 s, `P5` `M112`), background subagent shutdown + coordinator (3 s), design canvas views flush (1 s).
+   - Order 40 `SUBAGENTS`: `subagentRuntimeRegistry.shutdown()` (7 s, `P1`/`P5` `M102`/`M103`/`subagent-shell.ts`), helper conversation transcript flush (1 s).
+   - Order 50 `ACCOUNTING_AND_ANALYTICS`: `spending`/`usageLimits`/`usageStore` flush (1 s), `analyticsService().shutdown()` (2 s, `M166`).
+   - Order 60 `SOAK_RECEIPT`: optional packaged-soak receipt finalization (exiting `1` on receipt failure/`abort()`).
+   - Order 70 `REMOTE_ACCESS`: `stopAidenRemoteServiceAndSettle()` (5 s, `P2`/`P3` `M056`/`M057`/`M178` + streams/idempotency) closes the Remote HTTP/SSE server, revokes/drains in-flight operations, and settles durable operation snapshots.
+   - Order 80 `SYNC_CLEANUP`: synchronous `cleanupApplication()` disposes updater state, shortcuts, dictation (`M131`), quick chat, local speech (`M134`–`M137`), Foundation Models connection, `formFillRuntime`, `computerUseStatus` invalidation, schedules, watchers, and triggers `mcpManager.closeAll({ final: true })`; this makes `scheduleService.stop()` (`P6`) intent explicit while `scheduleService.stopAndSettle()` still runs inside the order-90 Bot branch.
+   - Order 85 `BOT_STARTUP_DRAIN` (2 s): awaits any in-flight `botStartupBundleModule` load, disposes focus tracking, and drains the Bot startup lifecycle via `bot-startup-drain.ts` if the lazy Bot lifecycle was loaded, before parallel subsystem shutdown.
+   - Order 90 `PARALLEL_SUBSYSTEMS` (`parallelGroup: "subsystems"`): Provider OAuth sign-in (`2 s`, `M078`); Computer Use host (`5.5 s`, `M116`–`M118`); Bot teardown — Bot ingress stop `scheduleService.stopAndSettle()` (`5.5 s`, reducing late harness opens; not a strict ingress settlement fence, see gap below) → `shutdownBotSessionRuntime()` (`5 s`, `M023`/`M024`) → Bot helper transcript flush (`1 s`); `subagentRunStore.flush()` + `close()` (`3 s`); `terminalService.flushHistory()` (`2 s`, `M130`); `createImagesRuntime.shutdown("app-quit")` (`5 s`) **strictly before** `studioAssetStore.close()` (`2 s`); Pi runtime effect journal close (`2 s`, checkpoint/truncate WAL); `browserService.shutdown()` (`3 s`, `M125`); `shutdownBotComputers(4_000)` (`5 s`, `M121`/`M122`); `shutdownDevices()` (`8 s`, `M126`, calling `terminateDeviceHelperCommands()` on timeout); `settleFoundationModelsHelperStops(1_500)` (`2 s`); `mcpManager.closeAllWithin(2_000)` (`3 s`); `shutdownAntigravity()` (`4 s`, `M089`/`M090`).
+   - Order 100 `FINAL_FLUSH`: waits up to `SHUTDOWN_ABANDONED_STEP_WAIT_MS` (0.5 s) for abandoned timed-out steps to settle, flushes subagent diagnostics, diagnostic journal, and diagnostic health (`1 s` each), and clears the Pi credential cache.
+3. **Final exit:**
+   - `runShutdownAndQuit` awaits `whenDrained()` for late registrations, sets `forceAppQuit = true`; if `updateInstall.take()` is armed, hands off to `appUpdateService.installDownloadedUpdateAndRestart()` (disarming ceiling on success), else calls `app.quit()`. An `abort()` outcome or unexpected teardown rejection logs and calls `app.exit(1)`.
 
 ### Restart reconciliation order (`app.whenReady`, before `openProcessStartupIpcAdmission`)
 
@@ -161,11 +157,11 @@ All renderer invokes are held by `startup-ipc-admission.ts` until every recovery
 7. `migrateLegacyEmptyWorkspaceChats()` (throwing `EmptyChatMigrationSnapshotError` aborts startup rather than admitting writers after an uncertain snapshot), `reconcileChatScopedStores` (Pi effect & compaction stores against full unfiltered `chatStore.list()`), and `reconcilePendingManagedWorktreeDeletions()` (`P4` `git.ts`, blocking each pending workspace via `scheduleService.cancelWorkspace` + `backgroundJobs.stopWorkspace`).
 8. Credential reconciliation: `reconcilePendingProviderCredentialRotation()`, `reconcilePendingMcpCredentialCleanup()`, `cleanupRetiredMcpServerCredentials()`, `sealPlaintextMcpServerFields()`.
 9. Follow-through & goal restoration (`startFollowThrough()`, `startGoalLoop()` — active goals come back paused), `childChatCompletions.recoverOwed()`, `startKeepAwake()`, and `initializeAidenRemoteService()`.
-10. `openProcessStartupIpcAdmission()` — only now do renderer invokes, `scheduleService.start()` (with lock-screen catch-up deferral), `startScheduledTaskTriggers()`, `telegramService.start()`, and `appUpdateService.start()` activate, each guarded by `if (shutdownHasBegun()) return`.
+10. `openProcessStartupIpcAdmission()` — only now do renderer invokes, `scheduleService.start()` (with `powerMonitor` `suspend`/`resume`/`unlock-screen` wiring and lock-screen catch-up deferral), `startScheduledTaskTriggers()`, and `appUpdateService.start()` activate, each guarded by `if (shutdownHasBegun()) return`.
 
 ### Cross-lane gaps noted (none silently hidden)
 
-- Every step in `runShutdownAndQuit` is bounded by `settleShutdownStep` so a wedged step cannot hang quit, and `SHUTDOWN_HARD_CEILING_MS` forces `app.exit(1)` as a last resort. When a step times out (e.g., `parentGenerations`, `subagentRuntime`, `botRuntime`, or `mcpServers`), physical cleanup may still be finishing asynchronously or left to next-launch crash recovery (`reapPreviousLaunch()`, `reconcilePendingChatDeletions()`, `reconcilePendingManagedWorktreeDeletions()`, `pending-deletes.json`, `pi-durable` interrupted state).
+- Every step in `runShutdownAndQuit` is registered in the ordered teardown registry (or nested through `settleShutdownStep`) with a `SHUTDOWN_BUDGET_MS` deadline so a wedged step cannot hang quit, and `SHUTDOWN_HARD_CEILING_MS` (derived above the full worst-case budget sum) forces `app.exit(1)` as a last resort. When a step times out (e.g., `parentGenerations`, `subagentRuntime`, `botRuntime`, or `mcpServers`), physical cleanup may still be finishing asynchronously or left to next-launch crash recovery (`reapPreviousLaunch()`, `reconcilePendingChatDeletions()`, `reconcilePendingManagedWorktreeDeletions()`, `pending-deletes.json`, `pi-durable` interrupted state).
 - **Bot ingress stop vs. runtime shutdown late-send gap:** Running `scheduleService.stopAndSettle()` before `shutdownBotSessionRuntime()` requests stop first, rather than guaranteeing strict ingress settlement before harnesses close:
   - `scheduleService.stopAndSettle()` (`main/services/schedule-service-core.ts`) races `cancelAndSettle()` against a 5 s cap and returns with a warning even while `runningTasks` are still live.
   - In `main/services/scheduled-bot-routines.ts`, `abortable(ports.send(...), signal)` only races cancellation against an already-started `ports.send()` promise without cancelling the underlying `send()` call.

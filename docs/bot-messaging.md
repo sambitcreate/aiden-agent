@@ -8,7 +8,7 @@ A message shows who asked or replied. The message and final answer cross between
 
 Messaging starts on. You can change it on desktop, iOS and Android:
 
-- **Bot messaging** in **Settings → Approvals → Advanced** controls the profile. On a phone, use **Bots can message each other** on the Bots page; it is the same setting.
+- **Bot messaging** in **Settings → Bots** controls the profile. On a phone, use **Bots can message each other** on the Bots page; it is the same setting.
 - On the desktop, a Bot's **Settings → Permissions** has one **Can message other Bots** switch. It is on only when the Bot may both send and receive; turning it on allows both, turning it off stops both. The stored settings are still the two directions, so a phone's **Other Bots can message {name}** and **{name} can message other Bots** switches keep working, and a Bot with only one direction on shows the desktop switch off until someone turns it on. Nothing changes until someone flips a switch.
 - **Approved Bot pairs** under the same group opens the Bot's [approved pairs](bot-peers.md).
 - Turning messaging off for all Bots disables the per-Bot controls. Older paired hosts without messaging support show no messaging controls.
@@ -27,7 +27,7 @@ The normal final result and status notifications follow the Bot's configured del
 
 ## Nesting and limits
 
-A Bot you ask can message another Bot. That recipient can ask one more Bot, then the answer travels back through the same chain. The final recipient and reply turns cannot send more messages, and no Bot can message one already in the chain. Routine, Telegram and self-introduction turns cannot start an exchange.
+A Bot you ask can message another Bot. That recipient can ask one more Bot, then the answer travels back through the same chain. The final recipient and reply turns cannot send more messages, and no Bot can message one already in the chain. Routine and self-introduction turns cannot start an exchange.
 
 Each accepted exchange has a **30-minute window**, including approval waits. A nested request shares the earlier ancestor deadline. Busy Bots finish their current work first. Messaging never resumes, stops or dismisses a person's work, or removes their queued messages.
 

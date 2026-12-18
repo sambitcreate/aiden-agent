@@ -4,7 +4,7 @@ import { afterEach, test } from "node:test";
 import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { installBotTestIpc } from "../../main/bots/test-dom";
 import { mountWithBotRouter } from "../../main/bots/test-providers";
-import { LiveVoiceApprovalSettings } from "./live-voice-approval-settings";
+import { LiveVoiceApprovalField, LiveVoicePhraseList } from "./live-voice-approval-settings";
 
 afterEach(cleanup);
 
@@ -17,7 +17,13 @@ async function mount(settings: Record<string, unknown> = {}) {
       return stored;
     },
   });
-  await mountWithBotRouter(<LiveVoiceApprovalSettings />, { initialPath: "/settings" });
+  await mountWithBotRouter(
+    <>
+      <LiveVoiceApprovalField />
+      <LiveVoicePhraseList />
+    </>,
+    { initialPath: "/settings" },
+  );
   return { calls };
 }
 
@@ -36,7 +42,7 @@ test("the switch is on by default, names the languages and lists what to say in 
   assert.match(spanish.textContent ?? "", /Deny: “denegar”/u);
 });
 
-test("turning it off saves the setting and hides the phrase list", async () => {
+test("turning it off saves the setting", async () => {
   const { calls } = await mount();
   const row = await screen.findByRole("group", { name: "Answer approvals by voice" });
   fireEvent.click(within(row).getByRole("switch"));
@@ -46,5 +52,4 @@ test("turning it off saves the setting and hides the phrase list", async () => {
       [{ aidenLiveVoiceApprovals: false }],
     ),
   );
-  await waitFor(() => assert.ok(!screen.queryByText("What to say")));
 });

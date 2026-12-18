@@ -4,28 +4,37 @@
  * shared `~/.aiden/memory` root the desktop also uses, scoped to the
  * workspace's canonical folder hash — facts remembered here are recalled by
  * the desktop and vice versa. The legacy per-CLI store under
- * <agentDir>/memory is absorbed on first open. remember facts are
- * owner-approved by nature of the explicit tool call (provenance
- * "user_edit", source "aiden-cli").
+ * <agentDir>/memory is absorbed on first open. Model-proposed writes require
+ * explicit owner approval per call and record `model_proposal` provenance tied
+ * to the attended chat turn.
  *
  * Desktop parity note: the desktop injects the always-on memory prompt per
  * generation, gated by the memory settings. The CLI mirrors that by
  * re-checking the setting and re-reading facts at every turn boundary
  * (before_agent_start) instead of freezing a startup snapshot. Unattended
- * daemon chats (scheduled tasks, Telegram) run read-only — matching the
+ * daemon chats (scheduled tasks) run read-only — matching the
  * desktop rule that unattended generations get recall but no durable writes.
  */
 
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { ExtensionFactory } from "@earendil-works/pi-coding-agent";
-import { MemoryStore } from "../../../../main/services/memory-store.js";
 import {
+  MemoryStore,
+  type MemoryProvenance,
+  type MemoryScope,
+} from "../../../../main/services/memory-store.js";
+import {
+  FORGET_MEMORY_TOOL_NAME,
+  REMEMBER_MEMORY_TOOL_NAME,
   approvedMemoryFactLines,
+  authorizeMemoryProposal,
+  authorizeMemoryRemoval,
   createMemoryExtension,
   formatAlwaysOnMemory,
   formatMemoryFactLine,
 } from "../../../../main/services/memory-context.js";
+import type { ToolApprovalOutcome } from "../../../../main/services/tool-approval.js";
 import {
   aidenExtensionToInlineFactory,
   type AidenExtensionShape,
@@ -38,12 +47,23 @@ export async function createMemoryInlineExtension(options: {
   workspaceRoot: string;
   /** Recall-only: no remember/forget tools (unattended generations). */
   readOnly?: boolean;
+  /** Turn provenance for model-proposed writes; omitted means recall-only. */
+  provenance?: MemoryProvenance;
   /**
    * Gains every fact line the always-on prompt tells the chat. The prompt
    * is not part of the session, so a compaction learns from this which
    * facts its summary must not keep, removed ones included.
    */
   toldFacts?: Set<string>;
+  /** Ask the person to approve one proposed memory write or removal. */
+  requestApproval?: (input: {
+    toolCallId: string;
+    toolName: string;
+    summary: string;
+    signal?: AbortSignal;
+  }) => Promise<boolean | ToolApprovalOutcome>;
+  /** Recheck generation and workspace authority after approval, before the write. */
+  revalidateAfterApproval?: (input: { args: unknown; original: string }) => Promise<void>;
 }): Promise<{
   name: string;
   factory: ExtensionFactory;
@@ -59,10 +79,12 @@ export async function createMemoryInlineExtension(options: {
    * breakpoint extension splits at.
    */
   stableHead?: () => string | undefined;
+  /** Write tools actually offered this turn (none for recall-only turns). */
+  writeToolNames: ReadonlySet<string>;
 }> {
   // Memory disabled → never open the store (no migration writes either).
   if (!memoryEnabledFor(options.agentDir, options.workspaceRoot)) {
-    return { name: "aiden-memory", factory: () => undefined };
+    return { name: "aiden-memory", factory: () => undefined, writeToolNames: new Set() };
   }
   const root = sharedMemoryRoot(options.agentDir);
   mkdirSync(root, { recursive: true });
@@ -75,7 +97,7 @@ export async function createMemoryInlineExtension(options: {
       },
     ],
   });
-  const scope = { kind: "workspace" as const, id: workspaceScopeId(options.workspaceRoot) };
+  const scope: MemoryScope = { kind: "workspace", id: workspaceScopeId(options.workspaceRoot) };
   // A settings read failure must fail closed — never let it bubble a
   // handler rejection into the turn.
   const enabled = async (): Promise<boolean> => {
@@ -85,20 +107,87 @@ export async function createMemoryInlineExtension(options: {
       return false;
     }
   };
+  const writeProvenance =
+    options.readOnly || !options.requestApproval || !options.revalidateAfterApproval
+      ? undefined
+      : options.provenance;
   const extension = await createMemoryExtension({
     store,
     scope,
-    provenance: options.readOnly ? undefined : { kind: "user_edit", sourceId: "aiden-cli" },
+    ...(writeProvenance ? { provenance: writeProvenance } : {}),
     enabled,
   }).catch(async (error: unknown) => {
     await store.close();
     throw error;
   });
+  const resolveActiveFact = async (targetScope: MemoryScope, factId: string) => {
+    if (!(await enabled())) return undefined;
+    if (targetScope.kind !== scope.kind || targetScope.id !== scope.id) return undefined;
+    const now = Date.now();
+    return (await store.list(scope)).find(
+      (fact) =>
+        fact.id === factId &&
+        fact.state === "active" &&
+        (fact.expiresAt === undefined || fact.expiresAt > now),
+    );
+  };
+  // The memory tools own their approval gate here (not by tool name in the
+  // host): no write runs until its exact proposal or removal is allowed and
+  // authority is rechecked.
+  const tools = (extension.tools ?? []).map((tool) => {
+    if (
+      !writeProvenance ||
+      (tool.name !== REMEMBER_MEMORY_TOOL_NAME && tool.name !== FORGET_MEMORY_TOOL_NAME)
+    )
+      return tool;
+    const requestApproval = options.requestApproval!;
+    const revalidateAfterApproval = options.revalidateAfterApproval!;
+    const execute = tool.execute.bind(tool);
+    return {
+      ...tool,
+      execute: async (
+        toolCallId: string,
+        parameters: unknown,
+        signal?: AbortSignal,
+        onUpdate?: Parameters<typeof tool.execute>[3],
+      ) => {
+        const original = JSON.stringify(parameters);
+        const request = (summary: string, approvalSignal?: AbortSignal) =>
+          requestApproval({
+            toolCallId,
+            toolName: tool.name,
+            summary,
+            signal: approvalSignal ?? signal,
+          });
+        const approvalContext = { scope, provenance: writeProvenance };
+        const decision =
+          tool.name === FORGET_MEMORY_TOOL_NAME
+            ? await authorizeMemoryRemoval(
+                parameters,
+                approvalContext,
+                resolveActiveFact,
+                request,
+                signal,
+              )
+            : await authorizeMemoryProposal(parameters, approvalContext, request, signal);
+        if (!decision.allowed) throw new Error(decision.reason);
+        await revalidateAfterApproval({ args: parameters, original });
+        return execute(toolCallId, parameters as never, signal, onUpdate);
+      },
+    };
+  });
+  const writeToolNames = new Set(
+    tools
+      .filter(
+        (tool) => tool.name === REMEMBER_MEMORY_TOOL_NAME || tool.name === FORGET_MEMORY_TOOL_NAME,
+      )
+      .map((tool) => tool.name),
+  );
   // The desktop's createMemoryExtension freezes the always-on prompt at
   // construction; strip it here and inject it per turn instead.
   const { factory } = aidenExtensionToInlineFactory("aiden-memory", {
     id: extension.id,
-    tools: extension.tools,
+    tools,
   } as AidenExtensionShape);
   let stableHead: string | undefined;
   // Once the session ends, a later read (an idle cache warmer confirming its
@@ -147,5 +236,6 @@ export async function createMemoryInlineExtension(options: {
       }
     },
     stableHead: () => stableHead,
+    writeToolNames,
   };
 }

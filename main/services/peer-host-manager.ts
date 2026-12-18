@@ -35,6 +35,7 @@ import {
   peerRawUploadRequest,
   peerOperationResult,
 } from "./peer-operation.js";
+import { PeerRoutePolicy } from "./peer-route-policy.js";
 import {
   PeerRunStream,
   PeerRunSubscriptions,
@@ -42,6 +43,7 @@ import {
   type PeerRunTimers,
 } from "./peer-run-subscriptions.js";
 import { parsePeerSseFrame, parsePeerStreamEnvelope } from "./peer-sse.js";
+import { PeerStreamLiveness, peerStreamLivenessGraceMs } from "./peer-stream-liveness.js";
 import { PeerTransportError, type PeerRequest, type PeerStreamEnd } from "./peer-transport.js";
 
 export const PEER_HOST_FEED_CHANNEL = "remote:host-feed";
@@ -50,12 +52,24 @@ export const PEER_HOST_STATE_CHANNEL = "remote:peer-host-state";
 
 /** Reconnect delays after consecutive failures; the last step repeats. */
 export const PEER_BACKOFF_STEPS_MS = [3_000, 4_000, 8_000, 16_000, 30_000] as const;
+/** Local retry delays for transient host feed errors. */
+export const PEER_FEED_BACKOFF_STEPS_MS = [
+  250, 500, 1_000, 2_000, 4_000, 8_000, 16_000, 30_000,
+] as const;
+/**
+ * Local feed retries allowed before the host supervisor takes over: a feed
+ * that fails through this ladder (about 32 s of backoff) marks the host
+ * offline/stale and resumes through host-level backoff.
+ */
+export const PEER_FEED_RETRY_LIMIT = PEER_FEED_BACKOFF_STEPS_MS.length;
 /** Each delay varies by up to this fraction either way, so hosts do not reconnect in lockstep. */
 export const PEER_BACKOFF_JITTER = 0.2;
 /** A connection that lasts this long resets the backoff schedule. */
 export const PEER_STABLE_MS = 30_000;
 /** Resume, unlock and network changes within this window cause one reconnect. */
 export const PEER_WAKE_COALESCE_MS = 500;
+/** Maximum random spread before reopening streams recycled by a wake probe. */
+export const PEER_RECYCLE_RECONNECT_JITTER_MS = 500;
 
 /** The registry surface the manager drives; `PeerHostRegistry` satisfies it. */
 export interface PeerManagerRegistry {
@@ -63,7 +77,13 @@ export interface PeerManagerRegistry {
   connect(id: string, signal?: AbortSignal): Promise<PeerHostView>;
   /** Verify a live host without replacing its feed or run streams. */
   probe?(id: string, signal?: AbortSignal): Promise<void>;
-  preferReachableRoute?(id: string, signal?: AbortSignal): Promise<boolean>;
+  preferReachableRoute?(
+    id: string,
+    signal?: AbortSignal,
+    options?: { countUnreachable?: boolean },
+  ): Promise<boolean>;
+  /** Shared route policy owned by the registry; the manager reads delays and resets on wake. */
+  readonly routePolicy?: PeerRoutePolicy;
   request(
     id: string,
     input: Omit<PeerRequest, "credential">,
@@ -76,12 +96,34 @@ export interface PeerManagerRegistry {
   attachConnectionState(state: (id: string) => PeerConnectionState | undefined): void;
 }
 
+export type PeerHostFailurePhase =
+  | "peer-connect"
+  | "peer-feed"
+  | "peer-probe"
+  | "peer-request"
+  | "peer-stream";
+
+export type PeerHostRouteSummary = "lan" | "tailscale" | "mixed" | "unknown";
+
+/** Sanitized connection failure metadata for diagnostics; never contains host names, IDs, or keys. */
+export interface PeerHostFailureDiagnostic {
+  phase: PeerHostFailurePhase;
+  failure: PeerBlockedReason | NonNullable<PeerHostStatus["failure"]>;
+  blocked: boolean;
+  attempt: number;
+  route: PeerHostRouteSummary;
+  errorType: string;
+  httpStatus?: number;
+}
+
 export interface PeerHostManagerOptions {
   registry: PeerManagerRegistry;
   /** Sends one notification to every window. */
   broadcast(channel: string, payload: unknown): void;
   /** Called whenever the active supervisor count changes. */
   onSupervisingChange?(supervising: number): void;
+  /** Called once per distinct failure transition (and cleared after recovery) for diagnostics. */
+  onConnectionFailure?(info: PeerHostFailureDiagnostic): void;
   now?(): number;
   random?(): number;
   timers?: PeerRunTimers;
@@ -106,9 +148,11 @@ interface Supervisor {
   routeChecking?: number;
   discoveryTimer?: unknown;
   finalDiscoveryTimer?: unknown;
+  feedWaiter?: () => void;
   probing?: boolean;
   lastSyncedAt?: number;
   failure?: PeerHostStatus["failure"];
+  lastReportedFailureKey?: string;
 }
 
 const realTimers: PeerRunTimers = {
@@ -120,10 +164,46 @@ const realTimers: PeerRunTimers = {
   clear: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
 };
 
+/** Applies bounded symmetric jitter to a positive delay. */
+export function peerJitterDelay(base: number, random: () => number): number {
+  return Math.round(base * (1 + (random() * 2 - 1) * PEER_BACKOFF_JITTER));
+}
+
+function steppedBackoffDelay(
+  steps: readonly number[],
+  failures: number,
+  random: () => number,
+): number {
+  const step = steps[Math.min(Math.max(failures, 1), steps.length) - 1]!;
+  return peerJitterDelay(step, random);
+}
+
 export function peerBackoffDelay(failures: number, random: () => number): number {
-  const step =
-    PEER_BACKOFF_STEPS_MS[Math.min(Math.max(failures, 1), PEER_BACKOFF_STEPS_MS.length) - 1]!;
-  return Math.round(step * (1 + (random() * 2 - 1) * PEER_BACKOFF_JITTER));
+  return steppedBackoffDelay(PEER_BACKOFF_STEPS_MS, failures, random);
+}
+
+export function peerFeedBackoffDelay(failures: number, random: () => number): number {
+  return steppedBackoffDelay(PEER_FEED_BACKOFF_STEPS_MS, failures, random);
+}
+
+/** Spreads immediate wake-probe recycles across sibling streams and hosts. */
+export function peerRecycleReconnectDelay(random: () => number): number {
+  return Math.round(Math.max(0, Math.min(1, random())) * PEER_RECYCLE_RECONNECT_JITTER_MS);
+}
+
+function peerHostRouteSummary(view: PeerHostView): PeerHostRouteSummary {
+  if (view.activeRouteKind === "lan" || view.activeRouteKind === "tailscale")
+    return view.activeRouteKind;
+  const kinds = new Set((view.routes ?? []).map((route) => route.kind));
+  if (kinds.size === 1) return [...kinds][0]!;
+  if (kinds.size > 1) return "mixed";
+  return "unknown";
+}
+
+function peerFailureErrorType(error: unknown): string {
+  if (error instanceof PeerTransportError) return "PeerTransportError";
+  if (error instanceof Error && error.name) return error.name;
+  return "UnknownError";
 }
 
 function isLanOnlyView(view: PeerHostView | undefined): boolean {
@@ -222,6 +302,8 @@ export class PeerHostManager {
   private readonly generations = new Map<string, number>();
   private readonly runs: PeerRunSubscriptions;
   private readonly botSessions: PeerBotSessionStreams;
+  private readonly liveness: PeerStreamLiveness;
+  private readonly routePolicy: PeerRoutePolicy;
   private readonly waiters = new Map<PeerRunStream, () => void>();
   private readonly dropped = new WeakSet<PeerRunStream>();
   /** The newest run the feed announced for a chat stream, kept until it probes. */
@@ -240,6 +322,8 @@ export class PeerHostManager {
     this.now = options.now ?? Date.now;
     this.random = options.random ?? Math.random;
     this.timers = options.timers ?? realTimers;
+    this.routePolicy = options.registry.routePolicy ?? new PeerRoutePolicy();
+    this.liveness = new PeerStreamLiveness(this.timers);
     this.runs = new PeerRunSubscriptions({
       timers: this.timers,
       onDrop: (stream) => this.streamDropped(stream),
@@ -259,16 +343,29 @@ export class PeerHostManager {
           current: () => this.current(sup, generation),
           fail: (error) => {
             if (!blockedReason(error, sup.view)) return false;
-            this.fail(sup, generation, error);
+            this.fail(sup, generation, error, "peer-stream");
             return true;
           },
         };
+      },
+      unavailableReason: (hostId) => {
+        const sup = this.supervisors.get(hostId);
+        if (!sup) return "This device is disabled or unavailable.";
+        if (sup.state.kind === "blocked") {
+          return new PeerTransportError(BLOCKED_CODES[sup.state.reason]).message;
+        }
+        if (sup.state.kind === "backoff") {
+          return new PeerTransportError("unavailable").message;
+        }
+        return undefined;
       },
       request: (hostId, input, onFrame, requestOptions) =>
         this.options.registry.request(hostId, input, onFrame, requestOptions),
       broadcast: (channel, payload) => this.options.broadcast(channel, payload),
       backoff: (failures) => peerBackoffDelay(failures, this.random),
+      recycleDelay: () => peerRecycleReconnectDelay(this.random),
       timers: this.timers,
+      liveness: this.liveness,
     });
     options.registry.attachConnectionState((id) => this.connectionState(id));
     this.detach = options.registry.onChanged(() => void this.sync());
@@ -346,15 +443,36 @@ export class PeerHostManager {
           const generation = sup.generation;
           void this.options.registry
             .probe(sup.hostId, sup.controller.signal)
+            .then(() => {
+              if (!this.current(sup, generation)) return;
+              sup.feedWaiter?.();
+              this.liveness.checkHost(
+                sup.hostId,
+                peerStreamLivenessGraceMs(sup.view.activeRouteKind),
+                { shouldRecycle: () => this.current(sup, generation) },
+              );
+            })
             .catch((error: unknown) => {
-              if (this.current(sup, generation)) this.fail(sup, generation, error);
+              if (this.current(sup, generation)) this.fail(sup, generation, error, "peer-probe");
             })
             .finally(() => {
               sup.probing = false;
             });
-          void this.checkPreferredRoute(sup, generation);
+          this.routePolicy.resetBackoff(sup.hostId);
+          if (sup.routeChecking !== generation) {
+            if (sup.routeTimer !== undefined) {
+              this.timers.clear(sup.routeTimer);
+              sup.routeTimer = undefined;
+            }
+            sup.routeChecking = generation;
+            void this.checkPreferredRoute(sup, generation, { fromWake: true }).finally(() => {
+              if (sup.routeChecking === generation) sup.routeChecking = undefined;
+              if (this.current(sup, generation)) this.scheduleRouteCheck(sup, generation);
+            });
+          }
           continue;
         }
+        this.routePolicy.resetBackoff(sup.hostId);
         sup.failures = 0;
         this.start(sup);
       }
@@ -416,7 +534,7 @@ export class PeerHostManager {
         sup.controller === admitted &&
         !admitted.signal.aborted
       )
-        this.fail(sup, sup.generation, error);
+        this.fail(sup, sup.generation, error, "peer-request");
       const ambiguous =
         (request.method ?? "GET") !== "GET" &&
         error instanceof PeerTransportError &&
@@ -520,6 +638,8 @@ export class PeerHostManager {
       this.clearTimers(sup);
       sup.controller.abort();
     }
+    this.liveness.close();
+    this.routePolicy.clearAll();
     this.runs.close();
     this.botSessions.close();
     for (const wake of [...this.waiters.values()]) wake();
@@ -600,6 +720,8 @@ export class PeerHostManager {
     this.supervisors.delete(sup.hostId);
     this.options.onSupervisingChange?.(this.supervisors.size);
     this.clearTimers(sup);
+    this.liveness.cancelHost(sup.hostId);
+    this.routePolicy.clear(sup.hostId);
     sup.controller.abort();
     for (const stream of this.runs.forHost(sup.hostId)) this.setStreamState(stream, "gone");
     this.runs.dropHost(sup.hostId);
@@ -634,6 +756,9 @@ export class PeerHostManager {
     sup.routeTimer = undefined;
     sup.discoveryTimer = undefined;
     sup.finalDiscoveryTimer = undefined;
+    const feedWaiter = sup.feedWaiter;
+    sup.feedWaiter = undefined;
+    feedWaiter?.();
   }
 
   private start(sup: Supervisor): void {
@@ -653,25 +778,38 @@ export class PeerHostManager {
         const live = this.transition(sup, { kind: "connected", since: this.now() });
         sup.stableTimer = this.timers.set(() => {
           sup.stableTimer = undefined;
-          if (this.current(sup, live)) sup.failures = 0;
+          if (this.current(sup, live)) {
+            sup.failures = 0;
+            sup.lastReportedFailureKey = undefined;
+          }
         }, PEER_STABLE_MS);
         void this.runFeed(sup, live);
         this.scheduleRouteCheck(sup, live);
         this.scheduleRouteDiscovery(sup, live);
         this.wakeHost(sup.hostId);
       },
-      (error: unknown) => this.fail(sup, generation, error),
+      (error: unknown) => this.fail(sup, generation, error, "peer-connect"),
     );
   }
 
-  private async checkPreferredRoute(sup: Supervisor, generation: number): Promise<void> {
+  private async checkPreferredRoute(
+    sup: Supervisor,
+    generation: number,
+    options: { fromWake?: boolean } = {},
+  ): Promise<void> {
     if (!this.options.registry.preferReachableRoute || !this.current(sup, generation)) return;
+    if (!this.routePolicy.canCheck(sup.hostId, this.now())) return;
     try {
+      // The registry owns policy mutation: it records probe outcomes, switch
+      // attempts and connection routes once. A wake probe does not increase
+      // backoff, and aborted probes are ignored by the registry.
       const better = await this.options.registry.preferReachableRoute(
         sup.hostId,
         sup.controller.signal,
+        { countUnreachable: !options.fromWake },
       );
-      if (better && this.current(sup, generation)) this.start(sup);
+      if (!this.current(sup, generation)) return;
+      if (better) this.start(sup);
     } catch {
       /* Route preference must never interrupt a working fallback. */
     }
@@ -700,7 +838,7 @@ export class PeerHostManager {
         return;
       void this.options.registry.probe!(sup.hostId, sup.controller.signal).catch(
         (error: unknown) => {
-          if (this.current(sup, generation)) this.fail(sup, generation, error);
+          if (this.current(sup, generation)) this.fail(sup, generation, error, "peer-probe");
         },
       );
     };
@@ -723,6 +861,9 @@ export class PeerHostManager {
       return;
     // One chain per generation: a sync during an in-flight check must not start another.
     if (sup.routeTimer !== undefined || sup.routeChecking === generation) return;
+    const delay = this.routePolicy.nextCheckDelayMs(sup.hostId, this.now(), (base) =>
+      peerJitterDelay(base, this.random),
+    );
     sup.routeTimer = this.timers.set(() => {
       sup.routeTimer = undefined;
       sup.routeChecking = generation;
@@ -730,10 +871,15 @@ export class PeerHostManager {
         if (sup.routeChecking === generation) sup.routeChecking = undefined;
         if (this.current(sup, generation)) this.scheduleRouteCheck(sup, generation);
       });
-    }, 30_000);
+    }, delay);
   }
 
-  private fail(sup: Supervisor, generation: number, error: unknown): void {
+  private fail(
+    sup: Supervisor,
+    generation: number,
+    error: unknown,
+    phase: PeerHostFailurePhase = "peer-connect",
+  ): void {
     if (!this.current(sup, generation)) return;
     this.clearTimers(sup);
     sup.controller.abort();
@@ -763,11 +909,31 @@ export class PeerHostManager {
         if (this.current(sup, waiting)) this.start(sup);
       }, delay);
     }
+    const diagnosticFailure = reason ?? sup.failure;
+    const httpStatus = error instanceof PeerTransportError ? error.status : undefined;
+    const failureKey = `${phase}:${diagnosticFailure}:${httpStatus ?? ""}`;
+    if (this.options.onConnectionFailure && sup.lastReportedFailureKey !== failureKey) {
+      sup.lastReportedFailureKey = failureKey;
+      try {
+        this.options.onConnectionFailure({
+          phase,
+          failure: diagnosticFailure,
+          blocked: reason !== undefined,
+          attempt: reason ? sup.failures + 1 : sup.failures,
+          route: peerHostRouteSummary(sup.view),
+          errorType: peerFailureErrorType(error),
+          ...(httpStatus === undefined ? {} : { httpStatus }),
+        });
+      } catch {
+        // Diagnostics must never disturb supervision.
+      }
+    }
     this.wakeHost(sup.hostId);
   }
 
   /** Offline rows stay, marked stale. */
   private leaveConnected(sup: Supervisor): void {
+    this.liveness.cancelHost(sup.hostId);
     sup.feed = "off";
     for (const change of sup.cache.markStale(sup.cache.epoch !== null))
       this.broadcastFeed(sup, change);
@@ -832,8 +998,30 @@ export class PeerHostManager {
   private feedLive(sup: Supervisor): void {
     sup.lastSyncedAt = this.now();
     sup.failure = undefined;
+    sup.lastReportedFailureKey = undefined;
     for (const change of sup.cache.markStale(false)) this.broadcastFeed(sup, change);
     this.setFeed(sup, "live");
+  }
+
+  private waitFeed(sup: Supervisor, generation: number, ms: number): Promise<void> {
+    if (!this.current(sup, generation) || sup.controller.signal.aborted) return Promise.resolve();
+    return new Promise((resolve) => {
+      let timer: unknown;
+      const signal = sup.controller.signal;
+      const done = () => {
+        if (sup.feedWaiter === done) sup.feedWaiter = undefined;
+        if (timer !== undefined) {
+          const handle = timer;
+          timer = undefined;
+          this.timers.clear(handle);
+        }
+        signal.removeEventListener("abort", done);
+        resolve();
+      };
+      sup.feedWaiter = done;
+      signal.addEventListener("abort", done, { once: true });
+      timer = this.timers.set(done, ms);
+    });
   }
 
   private async runFeed(sup: Supervisor, generation: number): Promise<void> {
@@ -842,30 +1030,77 @@ export class PeerHostManager {
       return;
     }
     this.setFeed(sup, "syncing");
-    try {
-      while (this.current(sup, generation)) {
-        const end = await this.feedConnection(sup, generation);
-        if (!this.current(sup, generation)) return;
-        if (end === "unsupported") {
-          this.setFeed(sup, "unsupported");
-          return;
-        }
-        // The session cap is routine: resume from the cursor.
-        if (end !== "capped") throw new PeerTransportError("unavailable");
+    let failures = 0;
+    const retry = async (error: unknown): Promise<boolean> => {
+      if (!this.current(sup, generation)) return false;
+      if (blockedReason(error, sup.view)) {
+        this.fail(sup, generation, error, "peer-feed");
+        return false;
       }
-    } catch (error) {
-      this.fail(sup, generation, error);
+      this.setFeed(sup, "syncing");
+      failures += 1;
+      if (failures >= PEER_FEED_RETRY_LIMIT) {
+        // Sustained feed failure: retire the supervisor so the host goes
+        // offline/stale with diagnostics and retries on host backoff.
+        this.fail(sup, generation, error, "peer-feed");
+        return false;
+      }
+      await this.waitFeed(sup, generation, peerFeedBackoffDelay(failures, this.random));
+      return this.current(sup, generation);
+    };
+    while (this.current(sup, generation)) {
+      let end: PeerStreamEnd["reason"] | "unsupported" | "recycled";
+      try {
+        end = await this.feedConnection(sup, generation, () => {
+          failures = 0;
+        });
+      } catch (error) {
+        if (!(await retry(error))) return;
+        continue;
+      }
+      if (!this.current(sup, generation)) return;
+      if (end === "unsupported") {
+        this.setFeed(sup, "unsupported");
+        return;
+      }
+      // The session cap or a wake liveness recycle resumes from the cursor.
+      if (end === "capped") {
+        failures = 0;
+        continue;
+      }
+      if (end === "recycled") {
+        failures = 0;
+        this.setFeed(sup, "syncing");
+        await this.waitFeed(sup, generation, peerRecycleReconnectDelay(this.random));
+        continue;
+      }
+      // Non-capped EOF: retry locally with bounded backoff while keeping sibling streams live.
+      if (!(await retry(new PeerTransportError("unavailable")))) return;
     }
   }
 
   private async feedConnection(
     sup: Supervisor,
     generation: number,
-  ): Promise<PeerStreamEnd["reason"] | "unsupported"> {
+    onHealthy: () => void,
+  ): Promise<PeerStreamEnd["reason"] | "unsupported" | "recycled"> {
     // A snapshot cut off mid-delivery is resent whole.
     sup.cache.abandonPartial();
     const link = linkedController(sup.controller.signal);
     let failure: unknown;
+    let recycled = false;
+    let healthyTimer: unknown;
+    const markHealthy = () => {
+      if (healthyTimer !== undefined) {
+        this.timers.clear(healthyTimer);
+        healthyTimer = undefined;
+      }
+      onHealthy();
+    };
+    const liveness = this.liveness.register(sup.hostId, () => {
+      recycled = true;
+      link.controller.abort();
+    });
     const cursor = sup.cache.cursor();
     try {
       const end = (await this.options.registry.request(
@@ -875,16 +1110,30 @@ export class PeerHostManager {
           signal: link.controller.signal,
           ...(cursor === undefined ? {} : { lastEventId: cursor }),
           onOpen: () => {
+            liveness.recordActivity();
             // A resumed feed may stay silent until something changes.
             if (this.current(sup, generation) && sup.cache.epoch !== null) this.feedLive(sup);
+            // An accept-then-close connection is not healthy; only real
+            // activity or a sustained quiet connection resets the retry counter.
+            if (this.current(sup, generation) && healthyTimer === undefined) {
+              healthyTimer = this.timers.set(() => {
+                healthyTimer = undefined;
+                if (this.current(sup, generation)) onHealthy();
+              }, PEER_STABLE_MS);
+            }
+          },
+          onActivity: () => {
+            liveness.recordActivity();
           },
         },
         (frame) => {
+          liveness.recordActivity();
           if (failure !== undefined || !this.current(sup, generation)) return;
           try {
             const changes = sup.cache.apply(
               parsePeerStreamEnvelope(parsePeerSseFrame(frame), "host feed"),
             );
+            markHealthy();
             for (const change of changes) {
               this.broadcastFeed(sup, change);
               if (change.type === "run.state") this.feedRun(sup.hostId, change.run);
@@ -900,11 +1149,17 @@ export class PeerHostManager {
       if (failure !== undefined) throw failure;
       return end.reason;
     } catch (error) {
+      if (recycled && failure === undefined) return "recycled";
       if (failure !== undefined) throw failure;
       // An older host, or one that withdrew the grant, answers 403 or 404.
       if (answered(error, 403) || answered(error, 404)) return "unsupported";
       throw error;
     } finally {
+      if (healthyTimer !== undefined) {
+        this.timers.clear(healthyTimer);
+        healthyTimer = undefined;
+      }
+      liveness.unregister();
       link.detach();
     }
   }
@@ -1027,6 +1282,11 @@ export class PeerHostManager {
       const link = linkedController(sup.controller.signal);
       stream.controller = link.controller;
       let failure: unknown;
+      let recycled = false;
+      const liveness = this.liveness.register(stream.hostId, () => {
+        recycled = true;
+        link.controller.abort();
+      });
       try {
         const end = (await this.options.registry.request(
           stream.hostId,
@@ -1038,11 +1298,16 @@ export class PeerHostManager {
             runCheckpoint: true,
             ...(resume && stream.cursor > 0 ? { lastEventId: String(stream.cursor) } : {}),
             onOpen: () => {
+              liveness.recordActivity();
               if (alive() && this.current(sup, generation))
                 this.setStreamState(stream, "streaming");
             },
+            onActivity: () => {
+              liveness.recordActivity();
+            },
           },
           (frame) => {
+            liveness.recordActivity();
             if (failure !== undefined || !alive() || !this.current(sup, generation)) return;
             try {
               const event = parsePeerStreamEnvelope(parsePeerSseFrame(frame), "run stream");
@@ -1073,8 +1338,13 @@ export class PeerHostManager {
         const cause = failure ?? error;
         if (!alive()) return;
         if (!this.current(sup, generation)) continue;
+        if (recycled && failure === undefined) {
+          failures = 0;
+          await this.wait(stream, peerRecycleReconnectDelay(this.random));
+          continue;
+        }
         if (blockedReason(cause, sup.view)) {
-          this.fail(sup, generation, cause);
+          this.fail(sup, generation, cause, "peer-stream");
           continue;
         }
         if (answered(cause, 404) || answered(cause, 400)) {
@@ -1095,6 +1365,7 @@ export class PeerHostManager {
         failures += 1;
         await this.wait(stream, peerBackoffDelay(failures, this.random));
       } finally {
+        liveness.unregister();
         link.detach();
         if (stream.controller === link.controller) stream.controller = undefined;
       }

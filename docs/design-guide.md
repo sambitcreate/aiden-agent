@@ -138,6 +138,39 @@ authorizes the exact host scope; phones receive names only. A phone shows this
 review only when the host sends the revision 39 `schedule` card, and otherwise
 keeps the summary card.
 
+## Composer banner stack
+
+Notices and interactive cards above a composer mount through `ComposerBannerStack`
+and `ComposerBannerSlot` (`renderer/components/composer-banner-stack.tsx`) using
+`ComposerBanner` (`renderer/components/composer-banner.tsx`) for standard notices.
+Slots render in three fixed top-to-bottom priority groups regardless of JSX order:
+
+1. **`environment`** (top, farthest from the composer): workspace/folder missing
+   notices, remote host availability, spending limits, and onboarding strips.
+2. **`status`** (middle): the floating task/subagent row (`ComposerFloatingRow`),
+   goal bar, side questions (`BtwCard`), expiry/recovery notices, and consent prompts.
+3. **`attention`** (bottom, directly above the composer): pending approvals,
+   interactive handoffs, and composer-adjacent callouts.
+
+When `exclusivePrompt` is set (such as an active questionnaire replacing the
+composer), `environment` and `status` slots suppress automatically unless they
+pass `keepDuringExclusivePrompt`, while `attention` slots stay visible unless
+they pass `suppressDuringExclusivePrompt`. Every `ComposerBannerSlot` must be a
+direct child of `ComposerBannerStack` (or inside a `React.Fragment`); nesting a
+slot inside a wrapper element, custom component, or another slot throws instead
+of silently demoting it to `status`.
+
+Because `ComposerBannerStack` shares `ScrollAreaFooterStack`'s bottom-anchored
+`justify-end` flex layout and approval cards hold a `min-h-[min(11rem,35dvh)]`
+floor (with `flex-shrink: 0` on `attention` banners), cramped viewports overflow
+lower-priority `environment` and `status` banners out the top before squeezing
+an active approval. In `layout="attached"`, non-overlay siblings separate by
+`0.5rem` (using `~` so the out-of-flow `[data-composer-banner-overlay]` never
+collapses the gap) while consecutive attached `ComposerBanner`s join edge to
+edge along a `1px` `--border-separator` seam. `ComposerBannerNoticeText` reveals
+truncated copy through a shared `Button` trigger (`PopoverAnchor` with
+`onOpenAutoFocus` prevented) so hovering never steals focus from the composer.
+
 ## Untitled structure
 
 Aiden adopts the structural layer of the Untitled theme (`GUI.md`, `gui/`) while keeping its own radii and preset palettes:
@@ -245,7 +278,13 @@ destructive rows highlight with the danger fill rather than the accent.
 
 Preserve neutral `focus-visible` outlines on non-text controls (including native
 `range`, `color`, `checkbox`, and `radio` inputs), accessible labels
-for icon actions, disabled semantics, and existing hit-target sizes. Because the
+for icon actions, disabled semantics, and existing hit-target sizes. Icon-only
+controls smaller than 24 × 24 px grow their interactive box to at least 24 × 24 px
+to meet WCAG 2.2 AA SC 2.5.8 (Target Size (Minimum)), keeping the glyph centered
+and its visual weight unchanged — for example `InfoHint`'s `size-6` trigger with
+a `size-3.5` icon. The minimum gives pointer and touch users a forgiving target
+for small icon buttons; prefer the next standard size over invisible padding
+hacks, and accept the small layout footprint where a row has room. Because the
 global keyboard focus rule sets `outline-offset: var(--keyboard-focus-offset, 2px) !important`,
 adjust inset or outset rings by setting `--keyboard-focus-offset` (for example
 `[--keyboard-focus-offset:-2px]` on full-width card rows like `FieldRowButton`
@@ -410,8 +449,17 @@ elsewhere stays there. Candidates under `aria-hidden="true"` are skipped too.
   first, then whatever had focus when they opened, then the fallbacks.
 - Tooltips share one provider at the root: 300 ms before the first opens, then
   a 400 ms window in which the next opens at once. Set no per-tooltip delay.
+- `InfoHint` is a clickable popover rather than a `Tooltip`, so it keeps its own
+  timing instead of using `TooltipProvider`: 250 ms of pointer rest to open and a
+  300 ms grace to close, long enough for the pointer to cross its 6 px offset into
+  the hint text. Its pinned open state ignores pointer leave.
 - A tooltip does not open when `returnFocus` puts focus back on its trigger;
   Radix Tooltip would otherwise open on any focus, programmatic or not.
+- Use the shared `Tooltip` instead of a native `title` so keyboard and screen
+  reader users get the hint. A natively `disabled` button cannot open or focus
+  its tooltip, so keep its information in its `aria-label` or a static
+  `aria-describedby`. Control tooltips that carry an explanation or advice need
+  a persistent description in the DOM, not only the portaled tooltip content.
 
 ## Search and highlight
 
@@ -469,9 +517,11 @@ resetKey)` goes back to one page whenever the query, mode or opening
 `http://127.0.0.1:4143/component-sink.html`. It is a plain browser page with no
 preload, so only the shared primitives work there, not anything that calls IPC.
 It shows every shared primitive from `ui.tsx`, `ui-primitives.tsx`,
-`ui-info-hint.tsx` and `settings/settings-page.tsx` in its states: button
+`ui-info-hint.tsx`, `composer-banner.tsx`, `composer-banner-stack.tsx`, and
+`settings/settings-page.tsx` in its states: button
 variants at rest, disabled and loading; inputs empty, filled, disabled and
-invalid; switches, checkboxes, radios and sliders; badges and status fills;
+invalid; switches, checkboxes, radios and sliders; badges, status fills and
+composer banners;
 tooltips, menus, popovers and dialogs behind trigger buttons; and Settings
 groups, rows and folds. The toolbar picks a theme preset and Light or Dark and
 applies them with `applyAppearanceConfig`, as the app does, then puts the
@@ -480,7 +530,7 @@ app's cached appearance back.
 The page exists only in development. `vite.config.ts` does not list it as a
 build input, and nothing in the app links to it, so the packaged renderer
 contains none of it. `renderer/component-sink/component-sink.test.tsx` fails
-when one of those four modules exports a component that no case's `data-sink`
+when one of those six modules exports a component that no case's `data-sink`
 names. Add a case for a new primitive, or a reason in the test's `NOT_IN_SINK`.
 
 ## Reordering

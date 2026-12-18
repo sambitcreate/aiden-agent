@@ -147,7 +147,7 @@ export interface BotRoutineExecutorPorts extends BotRoutinePorts {
   /** The notes this routine kept from earlier runs, rendered; "" when none. */
   routineNotes?(botId: string, taskId: string): Promise<string>;
   /** True once when the stuck-run watchdog stopped this Bot's current run. */
-  consumeStall?(botId: string): boolean;
+  consumeStall?(botId: string, submissionId: string): boolean | Promise<boolean>;
   /** The Bot's behavior fingerprint now, recorded on the run. */
   fingerprint?(botId: string): Promise<string | undefined>;
   /** The newest turn's claim check: a reply that says a failed step worked. */
@@ -170,8 +170,8 @@ export interface BotRoutineExecutorDependencies {
   /** Late-bound so the Bot runtime can be swapped in after the scheduler is built. */
   ports(): BotRoutineExecutorPorts | Promise<BotRoutineExecutorPorts>;
   /**
-   * The Bot delivery funnel: one durable row, one Mac banner, one Telegram
-   * message. Delivery never needs the Bot runtime, so an unavailable runtime
+   * The Bot delivery funnel: one durable row and one Mac banner.
+   * Delivery never needs the Bot runtime, so an unavailable runtime
    * still reaches the person.
    */
   deliver?: BotDeliveryFunnel["deliver"];
@@ -286,8 +286,7 @@ function message(error: unknown): string {
 /**
  * The Bot session refusal behind a thrown error, if it is one. Duck-typed so
  * this module keeps only a type-level tie to the Bot runtime (the CLI bundles
- * these sources without it), matching `telegram-service-core` and
- * `bot-reply-outbox`.
+ * these sources without it).
  */
 function botSessionFailure(error: unknown): BotRoutineFailure | undefined {
   if (!(error instanceof Error)) return undefined;
@@ -534,7 +533,7 @@ export function createBotRoutineExecutor(dependencies: BotRoutineExecutorDepende
     }
     // The watchdog stopped a run that made no progress: a retryable stall,
     // not the person's Stop.
-    const stalled = ports.consumeStall?.(task.botId) === true;
+    const stalled = (await ports.consumeStall?.(task.botId, submission.submissionId)) === true;
     if (outcome.kind !== "completed" && stalled) {
       throw new RoutineFailure("The routine stopped making progress.", {
         kind: "stalled",
@@ -638,8 +637,8 @@ export function createBotRoutineExecutor(dependencies: BotRoutineExecutorDepende
                   class: "routine_result",
                   dedupeKey: requestId,
                   title: task.name?.trim() || "Routine",
-                  // The Mac banner keeps the (redacted) failure detail; Telegram
-                  // and phones swap in the fixed line for a failed row.
+                  // The Mac banner keeps the (redacted) failure detail;
+                  // phones swap in the fixed line for a failed row.
                   body:
                     prior.result === "error"
                       ? (prior.error ?? BOT_ROUTINE_FAILED_PREVIEW)
@@ -783,7 +782,7 @@ export function createBotRoutineExecutor(dependencies: BotRoutineExecutorDepende
             class: "routine_result",
             dedupeKey: requestId,
             title: task.name?.trim() || "Routine",
-            // The Mac banner keeps the (redacted) failure detail; Telegram and
+            // The Mac banner keeps the (redacted) failure detail;
             // phones swap in the fixed line for a failed row.
             body: outcome.error ?? outcome.output,
             status: outcome.result === "error" ? "failed" : "succeeded",

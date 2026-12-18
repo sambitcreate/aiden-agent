@@ -8,7 +8,6 @@ on:
       - "**/*.md"
       - "docs/**"
       - "marketing/**"
-      - ".github/workflows/release.yml"
       # models.dev refresh bot commits change only the bundled catalog.
       - "resources/model-capabilities.json"
   workflow_dispatch:
@@ -26,6 +25,10 @@ jobs:
   prepare:
     name: Resolve declared release version
     if: ${{ vars.RELEASES_ENABLED == 'true' && github.ref == 'refs/heads/main' }}
+    # Draft releases are only visible to tokens with push access. This cheap preflight job runs no
+    # build or secret-bearing steps and its publish output gates every builder.
+    permissions:
+      contents: write
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
@@ -44,6 +47,8 @@ jobs:
       - name: Resolve the declared release version
         id: version
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           base_version="$(node -p "require('./package.json').version")"
@@ -52,7 +57,7 @@ jobs:
           if [[ -n "$base_tag_match" ]]; then
             base_tag_exists=true
           fi
-          node scripts/prepare-ci-release.mjs "$base_tag_exists" --github-output --announce-existing
+          node scripts/prepare-ci-release.mjs "$base_tag_exists" --check-github-release --github-output --announce-existing
 
   # Build macOS production bundles and native helpers once to feed the sharded E2E jobs,
   # and run static, consumer, diagnostics, and branding verification in the same job.
@@ -113,6 +118,9 @@ jobs:
       - name: Verify branding, updater, and release policy
         run: npm run test:branding
 
+      - name: Verify model catalog contracts
+        run: npm run test:model-catalog
+
       - name: Build production bundles once
         run: npm run build
 
@@ -158,6 +166,9 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+          filter: blob:none
 
       - name: Use Node.js 22
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
@@ -349,6 +360,9 @@ jobs:
       - name: Verify subagent inference worker in pinned Electron
         run: npm run test:subagent-worker-smoke:run
 
+      - name: Verify workflow script worker sandbox
+        run: npm run test:workflow-script-worker-smoke:run
+
       - name: Verify production-profile diagnostics support workflow
         id: e2e_diagnostics
         run: npm run test:e2e:diagnostics:production
@@ -399,6 +413,8 @@ jobs:
       - name: Resolve the declared release version
         id: version
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           base_version="$(node -p "require('./package.json').version")"
@@ -407,7 +423,7 @@ jobs:
           if [[ -n "$base_tag_match" ]]; then
             base_tag_exists=true
           fi
-          node scripts/prepare-ci-release.mjs "$base_tag_exists" --github-output --announce-existing
+          node scripts/prepare-ci-release.mjs "$base_tag_exists" --check-github-release --github-output --announce-existing
 
       - name: Require the analytics project key
         if: ${{ steps.version.outputs.publish == 'true' }}
@@ -564,6 +580,8 @@ jobs:
       - name: Resolve the declared release version
         id: version
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           base_version="$(node -p "require('./package.json').version")"
@@ -572,7 +590,7 @@ jobs:
           if [[ -n "$base_tag_match" ]]; then
             base_tag_exists=true
           fi
-          node scripts/prepare-ci-release.mjs "$base_tag_exists" --github-output
+          node scripts/prepare-ci-release.mjs "$base_tag_exists" --check-github-release --github-output
 
       - name: Require the analytics project key
         if: ${{ steps.version.outputs.publish == 'true' }}
@@ -620,6 +638,7 @@ jobs:
           npm run format:check
           npm run lint
           npm run test:diagnostics
+          npm run test:model-catalog
           npm run test:linux-contracts
           npm run test:linux-native
 
@@ -643,7 +662,6 @@ jobs:
             "/opt/Aiden Agent/Helpers/aiden-global-shortcuts-portal" \
             "/opt/Aiden Agent/Helpers/aiden-secret-service-authority" \
             "/opt/Aiden Agent/Helpers/aiden-worktree-remover" \
-            "/opt/Aiden Agent/Helpers/aiden-bot-inbox-writer" \
             "/opt/Aiden Agent/Helpers/aiden-lease-flock" \
             "/opt/Aiden Agent/Helpers/aiden-subagent-run-store" \
             "/opt/Aiden Agent/Helpers/aiden-subagent-file-mutator" \
@@ -744,6 +762,7 @@ jobs:
         id: version
         shell: bash
         env:
+          GH_TOKEN: ${{ github.token }}
           MACOS_ARTIFACT: ${{ needs.release.outputs.artifact-name }}
         run: |
           set -euo pipefail
@@ -753,7 +772,7 @@ jobs:
           if [[ -n "$base_tag_match" ]]; then
             base_tag_exists=true
           fi
-          selection="$(node scripts/prepare-ci-release.mjs "$base_tag_exists")"
+          selection="$(node scripts/prepare-ci-release.mjs "$base_tag_exists" --check-github-release)"
           release_version="$(node -e 'process.stdout.write(JSON.parse(process.argv[1]).version)' "$selection")"
           release_tag="$(node -e 'process.stdout.write(JSON.parse(process.argv[1]).tag)' "$selection")"
           should_publish="$(node -e 'process.stdout.write(String(JSON.parse(process.argv[1]).publish))' "$selection")"
