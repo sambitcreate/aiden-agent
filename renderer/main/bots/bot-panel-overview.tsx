@@ -19,7 +19,7 @@ import { MemoryCardIcon } from "../../components/memory-card-icon";
 import { Button, Text } from "../../components/ui";
 import { returnFocus } from "../../lib/focus-return";
 import { cn } from "../../lib/ui-utils";
-import { useBotLive } from "../../lib/use-bot-live";
+import { useBotLiveCommitted } from "../../lib/use-bot-live";
 import type { BotComputerStatus } from "../../shared/bot-computers";
 import type { BotTranscriptEntry } from "../../shared/bot-live";
 import type { BotDefinition } from "../../shared/bots";
@@ -565,7 +565,7 @@ function RecentActivitySection({
   liveHere: boolean;
   fallbackFocus(): HTMLElement | null;
 }) {
-  const live = useBotLive(liveHere ? botId : undefined);
+  const live = useBotLiveCommitted(liveHere ? botId : undefined);
   const reload = live.reload;
   const headingId = React.useId();
   const handleRetry = React.useCallback(() => {

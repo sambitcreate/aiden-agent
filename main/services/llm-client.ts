@@ -1,4 +1,6 @@
 import { createWorkspaceFilesTouchedNotifier } from "./workspace-files-touched.js";
+import { commandOutputHub } from "./command-output-hub.js";
+import type { CommandOutputSnapshot } from "../../renderer/shared/command-output.js";
 import { aidenAppNavigation } from "./aiden-app-navigation.js";
 import type { AgentNoticeV1 } from "../../renderer/shared/agent-notices.js";
 import { botFullComputerLabel } from "../../renderer/shared/bot-capabilities.js";
@@ -385,7 +387,10 @@ import {
   chatStoreInitializationTerminalAppend,
   persistGenerationInitializationTerminal,
 } from "./generation-initialization-terminal.js";
-import type { GenerationCancellationOrigin } from "../../renderer/shared/generation-timeline.js";
+import type {
+  GenerationCancellationOrigin,
+  GenerationTimeline,
+} from "../../renderer/shared/generation-timeline.js";
 import {
   assertGenerationContextCapacity,
   updateGenerationContextOptions,
@@ -1026,6 +1031,8 @@ interface ActiveGeneration extends OwnerBoundGeneration {
   leadChatInput?: ChatRunInputGenerationRef["leadChatInput"];
   /** A notice quoting outside text was saved into the run. */
   outsideInput?: ChatRunInputGenerationRef["outsideInput"];
+  /** Full timeline snapshot getter for revision-gap fallback. */
+  timelineSnapshot?: () => { timeline: GenerationTimeline; revision: number };
 }
 
 const active = new Map<string, ActiveGeneration>();
@@ -1366,6 +1373,7 @@ function settleGeneration<Entry extends GenerationOwnershipEntry>(
   owners: Map<string, Entry>,
 ): void {
   desktopLiveAccumulator.delete(streamId);
+  commandOutputHub.releaseStream(streamId);
   if ("ownerInvalidationListeners" in entry && entry.ownerInvalidationListeners instanceof Set) {
     entry.ownerInvalidationListeners.clear();
   }
@@ -5479,12 +5487,24 @@ export const llmClient = {
     }
 
     const deniedToolCalls = new Set<string>();
-    const timeline = new GenerationTimelineProjector(streamId, (snapshot) => {
-      sendGeneration(streamId, "chat:timeline", {
-        streamId,
-        timeline: snapshot,
-      });
-    });
+    const timeline = new GenerationTimelineProjector(
+      streamId,
+      (snapshot, revision) => {
+        sendGeneration(streamId, "chat:timeline", {
+          streamId,
+          revision,
+          timeline: snapshot,
+        });
+      },
+      Date.now,
+      (delta) => {
+        sendGeneration(streamId, "chat:timeline-step", {
+          streamId,
+          revision: delta.revision,
+          step: delta.step,
+        });
+      },
+    );
     // One access card per chat, asked on the first computer_use call. A deny
     // holds for the rest of this stream.
     const computerUseAccess = computerUse
@@ -8222,6 +8242,12 @@ export const llmClient = {
           }
           case "tool_execution_start":
             timeline.toolStarted(event.toolCallId, event.toolName, event.args);
+            if (event.toolName === "run_command") {
+              const publicId = timeline.publicToolCallId(event.toolCallId);
+              if (publicId) {
+                commandOutputHub.begin(streamId, publicId, currentOwnerDocumentId());
+              }
+            }
             sendGeneration(streamId, "chat:tool", {
               streamId,
               phase: "call",
@@ -8230,8 +8256,42 @@ export const llmClient = {
             break;
           case "tool_execution_update":
             timeline.toolRunning(event.toolCallId);
+            if (event.toolName === "run_command") {
+              const details = event.partialResult?.details as
+                | { kind?: unknown; text?: unknown; replaceTailChars?: unknown }
+                | undefined;
+              if (
+                details &&
+                details.kind === "command_output_chunk" &&
+                typeof details.text === "string" &&
+                details.text.length > 0
+              ) {
+                const publicId = timeline.publicToolCallId(event.toolCallId);
+                if (publicId) {
+                  const replaceTailChars =
+                    typeof details.replaceTailChars === "number" &&
+                    Number.isSafeInteger(details.replaceTailChars) &&
+                    details.replaceTailChars > 0
+                      ? details.replaceTailChars
+                      : undefined;
+                  commandOutputHub.append(
+                    streamId,
+                    publicId,
+                    details.text,
+                    currentOwnerDocumentId(),
+                    replaceTailChars !== undefined ? { replaceTailChars } : undefined,
+                  );
+                }
+              }
+            }
             break;
           case "tool_execution_end": {
+            if (event.toolName === "run_command") {
+              const publicId = timeline.publicToolCallId(event.toolCallId);
+              if (publicId) {
+                commandOutputHub.finish(streamId, publicId);
+              }
+            }
             // Nested calls emit their own events; the enclosing codemode usage
             // includes these again, so only the actual paid operation counts.
             turnUsage = addTurnUsage(
@@ -8547,6 +8607,10 @@ export const llmClient = {
         runTaint?.markOutside();
       },
       outsideInput: () => runTaint?.markOutside(),
+      timelineSnapshot: () => ({
+        timeline: timeline.snapshot(),
+        revision: timeline.currentRevision(),
+      }),
       ...(chatHooks
         ? {
             inputHooks: {
@@ -9325,6 +9389,7 @@ export const llmClient = {
     );
     owedTurns.rebindOwner(streamId, fromDocumentId, newOwner.documentId);
     subagentControlMainV2.rebindChatOwner(chatId, fromDocumentId, newOwner.documentId);
+    commandOutputHub.rebindOwner(streamId, fromDocumentId, newOwner.documentId);
 
     const snapshot = desktopLiveAccumulator.snapshot(
       streamId,
@@ -9374,8 +9439,77 @@ export const llmClient = {
     if (!quitInProgress) pendingAttentionRecorder.runDetached(streamId);
     approvals.detachStream(streamId);
     questionnaires.detachStream(streamId);
+    commandOutputHub.unsubscribeStreamOwner(streamId, owner.documentId);
     logger.info("pi", `Renderer detached from generation ${streamId}; work remains main-owned.`);
     return true;
+  },
+
+  subscribeCommandOutput(
+    streamId: string,
+    toolCallId: string,
+    owner: ChatGenerationOwner,
+    subscriptionId: string,
+  ): CommandOutputSnapshot {
+    if (owner.isDestroyed()) {
+      return {
+        streamId,
+        toolCallId,
+        status: "unavailable",
+        text: "",
+        truncated: false,
+        finished: true,
+      };
+    }
+    const entry = active.get(streamId) ?? initializing.get(streamId);
+    if (entry && entry.owner.documentId !== owner.documentId) {
+      throw new Error("This renderer document does not own that generation.");
+    }
+    if (!entry) {
+      const recordedOwner = commandOutputHub.ownerDocumentIdFor(streamId, toolCallId);
+      if (recordedOwner !== undefined && recordedOwner !== owner.documentId) {
+        throw new Error("This renderer document does not own that command output.");
+      }
+    }
+    return commandOutputHub.subscribe(
+      streamId,
+      toolCallId,
+      {
+        id: `${owner.documentId}:${subscriptionId}`,
+        ownerDocumentId: owner.documentId,
+        subscriptionId,
+        send: (frame) => {
+          if (!owner.isDestroyed()) owner.send("chat:command-output", frame);
+        },
+        onInvalidated: (listener) => owner.onInvalidated(listener),
+      },
+      { allowWait: Boolean(entry) },
+    );
+  },
+
+  unsubscribeCommandOutput(
+    streamId: string,
+    toolCallId: string,
+    ownerDocumentId: string,
+    subscriptionId: string,
+  ): boolean {
+    return commandOutputHub.unsubscribe(
+      streamId,
+      toolCallId,
+      `${ownerDocumentId}:${subscriptionId}`,
+      ownerDocumentId,
+    );
+  },
+
+  timelineSnapshot(
+    streamId: string,
+    ownerDocumentId: string,
+  ): { timeline: GenerationTimeline; revision: number } | null {
+    const generation = active.get(streamId);
+    if (!generation) return null;
+    if (generation.owner.documentId !== ownerDocumentId) {
+      throw new Error("This renderer document does not own that generation.");
+    }
+    return generation.timelineSnapshot?.() ?? null;
   },
 
   cancel(
