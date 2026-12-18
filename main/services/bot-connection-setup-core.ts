@@ -51,3 +51,60 @@ export function createFocusHistory(limit = 32) {
     },
   };
 }
+
+export interface FocusTrackedWindow {
+  readonly id: number;
+  once(event: "closed", listener: () => void): unknown;
+}
+
+export interface FocusTrackingAppEvents {
+  on(
+    event: "browser-window-focus",
+    listener: (event: unknown, window: FocusTrackedWindow) => void,
+  ): unknown;
+  removeListener(
+    event: "browser-window-focus",
+    listener: (event: unknown, window: FocusTrackedWindow) => void,
+  ): unknown;
+}
+
+export interface ConnectionSetupFocusTracker {
+  /** Attach the `browser-window-focus` listener and return an idempotent disposer. */
+  track(): () => void;
+  /** Remove the `browser-window-focus` listener if attached. */
+  dispose(): void;
+  /** True while the listener is currently attached. */
+  isTracking(): boolean;
+}
+
+export function createConnectionSetupFocusTracker(
+  appEvents: FocusTrackingAppEvents,
+  focusHistory: ReturnType<typeof createFocusHistory>,
+  isShutdownCommitted: () => boolean = () => false,
+): ConnectionSetupFocusTracker {
+  let tracking = false;
+  const onFocus = (_event: unknown, window: FocusTrackedWindow): void => {
+    const id = window.id;
+    focusHistory.focused(id);
+    window.once("closed", () => focusHistory.closed(id));
+  };
+
+  const dispose = (): void => {
+    if (!tracking) return;
+    tracking = false;
+    appEvents.removeListener("browser-window-focus", onFocus);
+  };
+
+  return {
+    track(): () => void {
+      if (isShutdownCommitted()) return () => undefined;
+      if (!tracking) {
+        tracking = true;
+        appEvents.on("browser-window-focus", onFocus);
+      }
+      return dispose;
+    },
+    dispose,
+    isTracking: () => tracking,
+  };
+}

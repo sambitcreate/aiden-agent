@@ -26,7 +26,7 @@ Core technologies include Electron 43, React 19, TypeScript, Vite, Tailwind CSS,
 - macOS or a glibc 2.34+ x64/arm64 Linux desktop
 - Node.js 22.22 or newer and npm (CI pins `22.23.4`; use the newest release of your Node line)
 - A C17 compiler (`clang`/`gcc` or Xcode Command Line Tools), plus `pkg-config`, `libsecret-1` headers (`libsecret-1-dev`), and `gio-unix-2.0` headers (`libglib2.0-dev`) on Linux (`rpm` and `libselinux1-dev` for Linux packaging checks)
-- Rust and Cargo with the `rustfmt` and `clippy` components (`rustup`, in `~/.cargo/bin` or on `PATH`, or set `CARGO`; `cargo`, `rust`, `rustfmt`, and `clippy` on Fedora) for macOS Computer Use helper tests, packaged macOS builds, and Linux `native/linux-managed-payload` contract tests (`npm run test:linux-contracts`)
+- Rust and Cargo with the `rustfmt` and `clippy` components (`rustup`, in `~/.cargo/bin` or on `PATH`, or set `CARGO`; `cargo`, `rust`, `rustfmt`, and `clippy` on Fedora) for `npm run check:rust` (`npm run verify:static`), macOS Computer Use helper tests, packaged macOS builds, and Linux `native/linux-managed-payload` contract tests (`npm run test:linux-contracts`)
 - A full Xcode installation for macOS native helpers (`npm run build:native` / `npm run package`), with Xcode 26 or newer required for Apple Foundation Models builds
 - An Apple signing identity only for packaged macOS distribution builds
 
@@ -101,7 +101,7 @@ Kotlin compiler warnings and deterministic Android Lint warnings fail the build.
 
 Configure `git config blame.ignoreRevsFile .git-blame-ignore-revs` once per clone so local `git blame` ignores bulk formatting commits. When updating an open PR branch across `main`, merge `origin/main` rather than rebasing, then run `npm run format`.
 
-For faster local iteration, run a scoped lane (`npm run test:ci:core-git`, `npm run test:ci:runtime-subagents`, or `npm run test:ci:renderer-other`).
+For faster local iteration, run incremental split typechecks (`npm run type-check:main`, `npm run type-check:renderer`), related tests (`npm run test:changed`, `npm run test:changed -- --base origin/main`, `npm run test:related -- <paths>`), or a scoped lane (`npm run test:ci:core-git`, `npm run test:ci:runtime-subagents`, or `npm run test:ci:renderer-other`).
 
 For Playwright Electron E2E runs:
 

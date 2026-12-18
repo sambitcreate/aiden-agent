@@ -8,9 +8,11 @@ import {
   MAX_DIAGNOSTIC_EVENT_BYTES,
   normalizeDiagnosticFields,
   projectDiagnosticError,
+  redactCredentialText,
   rendererDiagnosticClassification,
   sanitizeDiagnosticText,
 } from "./diagnostics-contract.js";
+import { replaceSecretGroup } from "../shared/redaction.js";
 
 const sessionId = "session-test";
 
@@ -546,4 +548,26 @@ test("peer-host connection failure diagnostics keep closed fields and reject unt
     }),
     undefined,
   );
+});
+
+test("redactCredentialText masks PEM keys, URL credentials, query secrets, JWTs, and registered opaque secrets", (t) => {
+  const group = "test:diagnostics-contract-opaque";
+  const opaque = "diag-opaque-mcp-secret-9081";
+  t.after(() => replaceSecretGroup(group, []));
+  replaceSecretGroup(group, [opaque]);
+
+  const input = [
+    "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA1234\n-----END RSA PRIVATE KEY-----",
+    "https://user:pw123@api.example.com/v1?token=qtok99&page=2",
+    "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36",
+    opaque,
+  ].join(" ");
+  const redacted = redactCredentialText(input);
+  assert.equal(redacted.includes("MIIEowIBAAKCAQEA1234"), false);
+  assert.equal(redacted.includes("pw123"), false);
+  assert.equal(redacted.includes("qtok99"), false);
+  assert.equal(redacted.includes("SflKxwRJSMeKKF2QT4fwpMeJf36"), false);
+  assert.equal(redacted.includes(opaque), false);
+  assert.ok(redacted.includes("[withheld]"));
+  assert.ok(redacted.includes("page=2"), "non-secret query parameters remain intact");
 });
