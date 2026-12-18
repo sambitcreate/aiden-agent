@@ -27,7 +27,11 @@ import type { PiDiscoverableTool } from "./pi-tool-discovery.js";
 import type { PiRuntimeTool } from "./pi-runtime-tool.js";
 
 import { promptCacheTtlMs } from "./prompt-cache-lifetimes.js";
-import { trimScreenshots } from "./screenshot-trimming.js";
+import {
+  SCREENSHOT_TOOL_NOTES,
+  trimScreenshots,
+  type ScreenshotTrimLimits,
+} from "./screenshot-trimming.js";
 import { lookupPdfFilename } from "./generation-messages.js";
 import { extractPdfTextFromBase64ForPrompt } from "./pdf-extract.js";
 
@@ -73,6 +77,11 @@ export interface GenerationContextOptions {
    * messages it is given.
    */
   prepareMessages?: (messages: readonly AgentMessage[]) => AgentMessage[];
+  /**
+   * Rolling inline-media budget limits for outbound requests, or a resolver
+   * returning the latest learned limits for the active session and route.
+   */
+  mediaLimits?: ScreenshotTrimLimits | (() => ScreenshotTrimLimits);
 }
 
 /** Breakdown categories recorded as prompt text where the prompt is assembled. */
@@ -474,19 +483,33 @@ export function projectMessagesForModel(
 }
 
 /**
- * The request's Computer Use and browser screenshots, trimmed in batches
- * (`screenshot-trimming.ts`). This projection never edits the journal.
+ * The request's inline images across user attachments and tool results,
+ * trimmed in batches (`screenshot-trimming.ts`). This projection never edits
+ * the journal.
  */
-export function trimRequestScreenshots(messages: AgentMessage[]): AgentMessage[] {
-  return trimScreenshots(messages) as AgentMessage[];
+export function trimRequestScreenshots(
+  messages: AgentMessage[],
+  limits?: ScreenshotTrimLimits,
+): AgentMessage[] {
+  return trimScreenshots(messages, SCREENSHOT_TOOL_NOTES, limits) as AgentMessage[];
+}
+
+function resolveMediaLimits(
+  mediaLimits: GenerationContextOptions["mediaLimits"],
+): ScreenshotTrimLimits | undefined {
+  return typeof mediaLimits === "function" ? mediaLimits() : mediaLimits;
 }
 
 function projectRequestMessages(
   messages: readonly AgentMessage[],
   supportsImages: boolean,
   supportsPdf = false,
+  mediaLimits?: GenerationContextOptions["mediaLimits"],
 ): AgentMessage[] {
-  return trimRequestScreenshots(projectMessagesForModel(messages, supportsImages, supportsPdf));
+  return trimRequestScreenshots(
+    projectMessagesForModel(messages, supportsImages, supportsPdf),
+    resolveMediaLimits(mediaLimits),
+  );
 }
 
 const TOOL_OUTPUT_RECOVERY_NOTICE =
@@ -647,6 +670,7 @@ export function projectNextContextUsage(
     messages,
     options.supportsImages !== false,
     options.supportsPdf === true,
+    options.mediaLimits,
   );
   const draftExtraTokens = extraLastUserTextTokensDelta(projected, extraLastUserTextChars);
   const staticTokens = estimateStaticContextTokens(options);
@@ -1011,6 +1035,7 @@ export function compactGenerationContext(
     messages,
     options.supportsImages !== false,
     options.supportsPdf === true,
+    options.mediaLimits,
   );
   const { contextWindow, reserveTokens, staticTokens, inputBudgetTokens } = contextLimits(options);
   const estimatedMessageTokensBefore = transcriptMessageTokens(retained, options);

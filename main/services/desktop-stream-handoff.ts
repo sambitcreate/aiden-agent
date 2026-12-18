@@ -14,7 +14,11 @@ import {
   parseChatContextPressureNotification,
   type ChatContextPressureV1,
 } from "../../renderer/shared/context-pressure.js";
-import type { GenerationTimeline } from "../../renderer/shared/generation-timeline.js";
+import {
+  applyGenerationTimelineStep,
+  parseGenerationTimelineStep,
+  type GenerationTimeline,
+} from "../../renderer/shared/generation-timeline.js";
 import {
   parseSubagentRunSnapshot,
   type SubagentRunSnapshot,
@@ -161,6 +165,16 @@ export class DesktopLiveStreamAccumulator {
       case "chat:timeline": {
         if (data.timeline && typeof data.timeline === "object") {
           state.timeline = structuredClone(data.timeline as GenerationTimeline);
+        }
+        break;
+      }
+      case "chat:timeline-step": {
+        if (state.timeline) {
+          const step = parseGenerationTimelineStep(data.step);
+          if (step) {
+            const patched = applyGenerationTimelineStep(state.timeline, step);
+            if (patched) state.timeline = patched;
+          }
         }
         break;
       }
