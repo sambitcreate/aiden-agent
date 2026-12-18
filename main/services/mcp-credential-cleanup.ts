@@ -6,11 +6,10 @@ import { app, logger } from "../platform.js";
 import { peekLoadedSubsystem } from "../loaded-subsystems.js";
 import { configStore } from "./config-store.js";
 import {
-  externalMcpCredentialCleanupKind,
   mcpCredentialCleanupAfterConfig,
-  mcpCredentialCleanupSnapshot,
   mcpRuntimeConnectionSnapshot,
   parsePendingMcpCredentialCleanup,
+  reconcileExternalMcpTransition,
   sameMcpRuntimeConnection,
   type McpRuntimeConnectionSnapshot,
   type PendingMcpCredentialCleanupV1,
@@ -19,7 +18,6 @@ import { clearOAuth, invalidateMcpOAuthOperation, suspendMcpOAuthOperations } fr
 import { presetSecretId } from "./mcp-presets.js";
 import { secrets } from "./secrets.js";
 import { pruneStoredMcpFieldSecrets } from "./mcp-field-secrets.js";
-import { mcpFieldSecretReferencesChanged } from "./mcp-field-secrets-core.js";
 import { readRegularUtf8File } from "./regular-file-read.js";
 import { mutatePortableConfigAndSync } from "./portable-credential-snapshot.js";
 import type { McpServer } from "./types.js";
@@ -106,6 +104,7 @@ function assertCurrent(isCurrent: () => boolean): void {
 async function reconcileNow(
   isCurrent: () => boolean = () => true,
   reloadFromDisk = true,
+  notifyConnectCards = true,
 ): Promise<void> {
   const pending = await readPending();
   if (!pending) return;
@@ -146,7 +145,7 @@ async function reconcileNow(
     // successful saves prune to their published launch, and Remove forgets.
     assertCurrent(isCurrent);
     await clearPending();
-    if (cleanup.clearOAuth || cleanup.clearPresetKey) {
+    if (notifyConnectCards && (cleanup.clearOAuth || cleanup.clearPresetKey)) {
       void peekLoadedSubsystem("botSessionRuntime")?.refreshConnectCards?.();
     }
   } finally {
@@ -285,48 +284,18 @@ export function reconcileExternalMcpCredentialChanges(
   current: Awaited<ReturnType<typeof configStore.listMcpServers>>,
   disconnect: (serverId: string) => Promise<void>,
 ): Promise<void> {
-  return serialized(async () => {
-    // External reconciliation is bound to the snapshot selected by the
-    // watcher's authoritative reload. Do not consume a newer disk edit while
-    // applying or committing this transition.
-    await reconcileNow(() => true, false);
-    for (const before of previous) {
-      const after = current.find((server) => server.id === before.id);
-      const previousRuntime = mcpRuntimeConnectionSnapshot(before);
-      const targetRuntime = after ? mcpRuntimeConnectionSnapshot(after) : null;
-      if (sameMcpRuntimeConnection(previousRuntime, targetRuntime)) continue;
-      const previousSnapshot = mcpCredentialCleanupSnapshot(before);
-      const targetSnapshot = after ? mcpCredentialCleanupSnapshot(after) : null;
-      // Aiden's own move of unchanged values into the keychain is no credential change.
-      const cleanupKind = externalMcpCredentialCleanupKind(before, after);
-      // The DataStore cache-publication hook invalidates before the new
-      // snapshot becomes visible. Repeat at reconciliation admission so a
-      // lease acquired during the publication/reconciliation gap is fenced.
-      mcpConfigurationLeases.invalidate(before.id);
-      const release = suspendMcpOAuthOperations(before.id);
-      try {
-        await disconnect(before.id);
-        if (cleanupKind) {
-          await writePending({
-            version: 1,
-            kind: cleanupKind,
-            serverId: before.id,
-            previous: previousSnapshot,
-            target: targetSnapshot,
-          });
-          await reconcileNow(() => true, false);
-        }
-        // Independently of sign-in cleanup: an edit that drops or renames a
-        // stored env/header field (or removes the server) prunes its values
-        // against this authoritative config, so restoring the old marker later
-        // finds nothing. A failed prune rejects reconciliation, which keeps this
-        // transition pending so the next reload retries it.
-        if (mcpFieldSecretReferencesChanged(before, after)) {
-          await pruneStoredMcpFieldSecrets(before.id, after);
-        }
-      } finally {
-        release();
-      }
-    }
-  });
+  return serialized(() =>
+    reconcileExternalMcpTransition(previous, current, {
+      reconcilePending: (notifyConnectCards = true) =>
+        reconcileNow(() => true, false, notifyConnectCards),
+      invalidateLease: (serverId) => mcpConfigurationLeases.invalidate(serverId),
+      suspendOAuth: (serverId) => suspendMcpOAuthOperations(serverId),
+      disconnect,
+      writePending,
+      pruneFieldSecrets: (serverId, after) => pruneStoredMcpFieldSecrets(serverId, after),
+      refreshConnectCards: () => {
+        void peekLoadedSubsystem("botSessionRuntime")?.refreshConnectCards?.();
+      },
+    }),
+  );
 }

@@ -4713,3 +4713,239 @@ test("refreshConnectCards updates changed feeds without disk reads, emits nothin
     await projection.close();
   }
 });
+
+test("refreshConnectCards arriving while openFeed or ensureProjected is resolving cards does not lose the invalidation", async () => {
+  const closers: Array<() => void> = [];
+  let listenerA: ((change: unknown) => Promise<void>) | null = null;
+  const entries = [
+    {
+      id: 1,
+      kind: BOT_CONNECT_CARD_ENTRY_KIND,
+      data: { type: "connect_card", pluginId: "notion", reason: "Notes", status: "pending" },
+    },
+  ];
+  let liveStatusA: "pending" | "connected" = "pending";
+  let liveStatusB: "pending" | "connected" = "pending";
+  let lookupsA = 0;
+  let releaseFirstA!: (status: "pending" | "connected") => void;
+  let firstAStarted!: () => void;
+  const firstALookupStarted = new Promise<void>((resolve) => {
+    firstAStarted = resolve;
+  });
+  let releaseFirstB!: (status: "pending" | "connected") => void;
+  let firstBStarted!: () => void;
+  const firstBLookupStarted = new Promise<void>((resolve) => {
+    firstBStarted = resolve;
+  });
+
+  const projection = createBotLiveProjection({
+    conversation: async (botId) =>
+      ({
+        watch: async () => {
+          const closed = new Promise<void>((resolve) => closers.push(resolve));
+          return {
+            value: {
+              entries,
+              docs:
+                botId === "bot:b"
+                  ? { "pi.live": { run: { taskId: 1, inputs: [2] } } }
+                  : { "pi.live": { run: { taskId: 1, inputs: [1] } } },
+            },
+            start(next: (change: unknown) => Promise<void>) {
+              if (botId === "bot:a") listenerA = next;
+            },
+            stop: async () => {},
+            closed,
+          };
+        },
+        context: async () => ({ entries }),
+      }) as never,
+    state: async () => ({ kind: "running", submissionId: "sub_open" }),
+    quietInputs: async (_botId, ids) => new Map(ids.map((id) => [id, false])),
+    connectCardStatus: async (botId) => {
+      if (botId === "bot:a") {
+        lookupsA += 1;
+        if (lookupsA === 1) {
+          firstAStarted();
+          return new Promise<"pending" | "connected">((resolve) => {
+            releaseFirstA = resolve;
+          });
+        }
+        return liveStatusA;
+      }
+      if (!releaseFirstB) {
+        firstBStarted();
+        return new Promise<"pending" | "connected">((resolve) => {
+          releaseFirstB = resolve;
+        });
+      }
+      return liveStatusB;
+    },
+  });
+
+  const tapeA = recorder();
+  const tapeB = recorder();
+  // Case 1: invalidation arrives while openFeed is still awaiting initial projectFrame.
+  const subAPromise = projection.subscribe("bot:a", tapeA.sink);
+  await firstALookupStarted;
+  liveStatusA = "connected";
+  await projection.refreshConnectCards("bot:a");
+  releaseFirstA("pending");
+  const subA = await subAPromise;
+  tapeA.start(subA.snapshot);
+
+  // Case 2: feed already opened as deferred (observeRun), invalidation arrives while ensureProjected projects.
+  const runObs = await projection.observeRun("bot:b", () => {});
+  const subBPromise = projection.subscribe("bot:b", tapeB.sink);
+  await firstBLookupStarted;
+  liveStatusB = "connected";
+  await projection.refreshConnectCards();
+  releaseFirstB("pending");
+  const subB = await subBPromise;
+  tapeB.start(subB.snapshot);
+
+  try {
+    assert.equal(
+      subA.snapshot.entries[0]?.type === "connect_card"
+        ? subA.snapshot.entries[0].card.status
+        : null,
+      "connected",
+      "openFeed re-resolves connect cards invalidated while initial projection was in flight",
+    );
+    assert.equal(
+      subB.snapshot.entries[0]?.type === "connect_card"
+        ? subB.snapshot.entries[0].card.status
+        : null,
+      "connected",
+      "ensureProjected re-resolves connect cards invalidated while deferred projection was in flight",
+    );
+
+    // Once settled and registered, unchanged streaming frames remain memoized.
+    const lookupsBeforeStream = lookupsA;
+    await listenerA!({
+      kind: "value",
+      value: {
+        entries,
+        docs: {
+          "pi.live": {
+            run: { taskId: 1, inputs: [1] },
+            generation: { attempt: 1, message: { content: [{ type: "text", text: "chunk" }] } },
+          },
+        },
+      },
+      ops: [],
+    });
+    await waitFor(() => tapeA.view?.partial === "chunk", { what: "streamed chunk after open" });
+    assert.equal(lookupsA, lookupsBeforeStream);
+  } finally {
+    subA.unsubscribe();
+    subB.unsubscribe();
+    runObs.unsubscribe();
+    for (const close of closers) close();
+    await projection.close();
+  }
+});
+
+test("transient connectCardStatus lookup failure is not permanently memoized and retries on subsequent frames", async () => {
+  let listener: ((change: unknown) => Promise<void>) | null = null;
+  let resolveClosed!: () => void;
+  const closed = new Promise<void>((resolve) => {
+    resolveClosed = resolve;
+  });
+  const entries = [
+    {
+      id: 1,
+      kind: BOT_CONNECT_CARD_ENTRY_KIND,
+      data: { type: "connect_card", pluginId: "notion", reason: "Notes", status: "pending" },
+    },
+  ];
+  let failNext = true;
+  let liveStatus: "pending" | "connected" | "dismissed" = "connected";
+  let lookups = 0;
+
+  const projection = createBotLiveProjection({
+    conversation: async () =>
+      ({
+        watch: async () => ({
+          value: {
+            entries,
+            docs: { "pi.live": { run: { taskId: 1, inputs: [1] } } },
+          },
+          start(next: (change: unknown) => Promise<void>) {
+            listener = next;
+          },
+          stop: async () => {},
+          closed,
+        }),
+        context: async () => ({ entries }),
+      }) as never,
+    state: async () => ({ kind: "running", submissionId: "sub_retry" }),
+    quietInputs: async (_botId, ids) => new Map(ids.map((id) => [id, false])),
+    connectCardStatus: async () => {
+      lookups += 1;
+      if (failNext) {
+        failNext = false;
+        throw new Error("transient keychain read failure");
+      }
+      return liveStatus;
+    },
+  });
+
+  const tape = recorder();
+  const sub = await projection.subscribe("bot:a", tape.sink);
+  tape.start(sub.snapshot);
+  const cardStatus = () =>
+    tape.view?.entries[0]?.type === "connect_card" ? tape.view.entries[0].card.status : null;
+  const emitPartial = (text: string) =>
+    listener!({
+      kind: "value",
+      value: {
+        entries,
+        docs: {
+          "pi.live": {
+            run: { taskId: 1, inputs: [1] },
+            generation: { attempt: 1, message: { content: [{ type: "text", text }] } },
+          },
+        },
+      },
+      ops: [],
+    });
+
+  try {
+    // Initial lookup failed: fell back to pending without locking in projectedFrom.
+    assert.equal(cardStatus(), "pending");
+    assert.equal(lookups, 1);
+
+    // Next unchanged streaming frame retries lookup, recovers "connected", and memoizes it.
+    await emitPartial("chunk-1");
+    await waitFor(() => tape.view?.partial === "chunk-1" && cardStatus() === "connected", {
+      what: "card recovered from transient lookup failure",
+    });
+    assert.equal(lookups, 2);
+
+    // Subsequent unchanged frame skips connectCardStatus now that resolution succeeded.
+    await emitPartial("chunk-2");
+    await waitFor(() => tape.view?.partial === "chunk-2", { what: "memoized chunk" });
+    assert.equal(lookups, 2);
+
+    // Transient failure during refreshConnectCards also clears memoization so the next frame retries.
+    liveStatus = "dismissed";
+    failNext = true;
+    await projection.refreshConnectCards("bot:a");
+    assert.equal(lookups, 3);
+    await emitPartial("chunk-3");
+    await waitFor(() => tape.view?.partial === "chunk-3" && cardStatus() === "dismissed", {
+      what: "card recovered after failed refreshConnectCards",
+    });
+    assert.equal(lookups, 4);
+
+    // Once recovered again, unchanged streaming frames are memoized once more.
+    await emitPartial("chunk-4");
+    await waitFor(() => tape.view?.partial === "chunk-4", { what: "re-memoized chunk" });
+    assert.equal(lookups, 4);
+  } finally {
+    sub.unsubscribe();
+    resolveClosed();
+    await projection.close();
+  }
+});

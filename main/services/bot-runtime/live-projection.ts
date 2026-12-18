@@ -2015,6 +2015,26 @@ export function createBotLiveProjection(deps: BotLiveProjectionDeps): BotLivePro
     return summary;
   }
   const opening = new Map<string, Promise<Feed>>();
+  let connectCardVersion = 0;
+  let globalConnectCardVersion = 0;
+  const botConnectCardVersion = new Map<string, number>();
+
+  function currentConnectCardVersion(botId: string): number {
+    return Math.max(globalConnectCardVersion, botConnectCardVersion.get(botId) ?? 0);
+  }
+
+  function markConnectCardInvalidated(botId?: string): void {
+    connectCardVersion += 1;
+    if (botId === undefined) {
+      globalConnectCardVersion = connectCardVersion;
+      return;
+    }
+    if (opening.has(botId) || feeds.has(botId)) {
+      botConnectCardVersion.set(botId, connectCardVersion);
+    }
+  }
+
+  const MAX_CONNECT_CARD_REOPEN_PASSES = 8;
   const subscribers = new Map<string, Set<Subscriber>>();
   const attachingSubscribers = new Map<string, number>();
   const runObservers = new Map<string, Set<(update: { queued: number }) => void>>();
@@ -2178,11 +2198,13 @@ export function createBotLiveProjection(deps: BotLiveProjectionDeps): BotLivePro
     feed.resumedFrom = feed.resuming ? JSON.stringify(feed.frame.docs["pi.live"]) : undefined;
   }
 
+  interface ResolvedCards {
+    entries: BotTranscriptEntry[];
+    complete: boolean;
+  }
+
   /** Project frame entries and resolve any pending connect cards. */
-  async function projectFrame(
-    feed: Feed,
-    entries: readonly EntryRecord[],
-  ): Promise<BotTranscriptEntry[]> {
+  async function projectFrame(feed: Feed, entries: readonly EntryRecord[]): Promise<ResolvedCards> {
     let baseEntries: BotTranscriptEntry[];
     if (entries === feed.baseEntriesRef) {
       baseEntries = feed.baseEntries;
@@ -2194,12 +2216,40 @@ export function createBotLiveProjection(deps: BotLiveProjectionDeps): BotLivePro
     return resolveCards(feed, baseEntries);
   }
 
-  async function resolveCards(
+  /**
+   * Project initial entries for a feed not yet visible to `refreshConnectCards`
+   * (either still opening or transitioning from deferred to projected). Re-resolves
+   * connect cards when an invalidation arrives in flight so `projectedFrom` never
+   * locks in stale status.
+   */
+  async function projectUnregisteredEntries(
     feed: Feed,
-    entries: BotTranscriptEntry[],
-  ): Promise<BotTranscriptEntry[]> {
+    entries: readonly EntryRecord[],
+  ): Promise<ResolvedCards> {
+    let version = currentConnectCardVersion(feed.botId);
+    let projected = await projectFrame(feed, entries);
+    for (
+      let pass = 0;
+      pass < MAX_CONNECT_CARD_REOPEN_PASSES &&
+      !feed.ended &&
+      awaitsCardStatus(feed.baseEntries) &&
+      currentConnectCardVersion(feed.botId) !== version;
+      pass += 1
+    ) {
+      version = currentConnectCardVersion(feed.botId);
+      projected = await resolveCards(feed, feed.baseEntries);
+    }
+    const stale =
+      awaitsCardStatus(feed.baseEntries) && currentConnectCardVersion(feed.botId) !== version;
+    return {
+      entries: projected.entries,
+      complete: projected.complete && !stale,
+    };
+  }
+
+  async function resolveCards(feed: Feed, entries: BotTranscriptEntry[]): Promise<ResolvedCards> {
     const lookup = deps.connectCardStatus;
-    if (!lookup || !awaitsCardStatus(entries)) return entries;
+    if (!lookup || !awaitsCardStatus(entries)) return { entries, complete: true };
     const cardsByPlugin = new Map<string, ConnectCardEntry>();
     for (const entry of entries) {
       if (entry.type === "connect_card" && entry.card.status === "pending") {
@@ -2209,10 +2259,15 @@ export function createBotLiveProjection(deps: BotLiveProjectionDeps): BotLivePro
       }
     }
     const statusByPlugin = new Map<string, ConnectCardStatus>();
+    let complete = true;
     await Promise.all(
       [...cardsByPlugin.entries()].map(async ([pluginId, card]) => {
-        const status = await lookup(feed.botId, card).catch(() => card.status);
-        statusByPlugin.set(pluginId, status);
+        try {
+          statusByPlugin.set(pluginId, await lookup(feed.botId, card));
+        } catch {
+          complete = false;
+          statusByPlugin.set(pluginId, card.status);
+        }
       }),
     );
     const resolved: BotTranscriptEntry[] = [];
@@ -2241,7 +2296,7 @@ export function createBotLiveProjection(deps: BotLiveProjectionDeps): BotLivePro
       }
       resolved.push({ ...entry, card: { ...entry.card, status } });
     }
-    return resolved;
+    return { entries: resolved, complete };
   }
 
   /** Apply a re-projected transcript: append-only changes become entry events, anything else a snapshot. */
@@ -2303,8 +2358,8 @@ export function createBotLiveProjection(deps: BotLiveProjectionDeps): BotLivePro
     if (feed.projected) {
       if (entries !== feed.projectedFrom) {
         const projected = await projectFrame(feed, entries);
-        applyEntries(feed, projected);
-        feed.projectedFrom = entries;
+        applyEntries(feed, projected.entries);
+        feed.projectedFrom = projected.complete ? entries : undefined;
       }
     } else if (entries !== feed.observedEntries) {
       feed.observedEntries = entries;
@@ -2431,19 +2486,21 @@ export function createBotLiveProjection(deps: BotLiveProjectionDeps): BotLivePro
         ended: false,
         queue: Promise.resolve(),
       };
-      if (hasUiViewers(botId)) {
-        feed.entries = await projectFrame(feed, initial.entries);
-        feed.projected = true;
-        feed.projectedFrom = initial.entries;
-      }
       openedRef.current = feed;
       if (feed.state.kind === "running") startRun(feed);
       else runStarts.ended(botId);
       feed.activity = computeActivity(feed);
       feed.queued = await queuedFor(feed, initial.docs);
+      if (hasUiViewers(botId)) {
+        const projected = await projectUnregisteredEntries(feed, initial.entries);
+        feed.entries = projected.entries;
+        feed.projected = true;
+        feed.projectedFrom = projected.complete ? initial.entries : undefined;
+      }
       const end = () => {
         feed.ended = true;
         if (feeds.get(botId) === feed) feeds.delete(botId);
+        if (!opening.has(botId) && !feeds.has(botId)) botConnectCardVersion.delete(botId);
       };
       feeds.set(botId, feed);
       void watch.closed.then(end);
@@ -2474,6 +2531,7 @@ export function createBotLiveProjection(deps: BotLiveProjectionDeps): BotLivePro
       return feed;
     } finally {
       if (opening.get(botId) === promise) opening.delete(botId);
+      if (!opening.has(botId) && !feeds.has(botId)) botConnectCardVersion.delete(botId);
     }
   }
 
@@ -2486,7 +2544,7 @@ export function createBotLiveProjection(deps: BotLiveProjectionDeps): BotLivePro
       const baseEntries = projectBotTranscript(view.entries, feed.transcriptCheckpoint);
       feed.baseEntries = baseEntries;
       feed.baseEntriesRef = view.entries;
-      applyEntries(feed, await resolveCards(feed, baseEntries));
+      applyEntries(feed, (await resolveCards(feed, baseEntries)).entries);
       // These entries came from a fresh read, not the frame, so the next frame projects again.
       feed.projectedFrom = undefined;
     });
@@ -2498,13 +2556,18 @@ export function createBotLiveProjection(deps: BotLiveProjectionDeps): BotLivePro
       if (feed.ended || !feed.projected) return;
       if (!deps.connectCardStatus || !awaitsCardStatus(feed.baseEntries)) return;
       const resolved = await resolveCards(feed, feed.baseEntries);
+      if (!resolved.complete) {
+        feed.projectedFrom = undefined;
+      } else if (feed.frame.entries === feed.baseEntriesRef) {
+        feed.projectedFrom = feed.frame.entries;
+      }
       if (
-        resolved.length === feed.entries.length &&
-        resolved.every((entry, index) => sameEntry(entry, feed.entries[index]!))
+        resolved.entries.length === feed.entries.length &&
+        resolved.entries.every((entry, index) => sameEntry(entry, feed.entries[index]!))
       ) {
         return;
       }
-      applyEntries(feed, resolved);
+      applyEntries(feed, resolved.entries);
     });
   }
 
@@ -2513,9 +2576,11 @@ export function createBotLiveProjection(deps: BotLiveProjectionDeps): BotLivePro
     return enqueueWork(feed, async () => {
       if (feed.ended) return;
       if (!feed.projected) {
-        feed.entries = await projectFrame(feed, feed.frame.entries);
+        const projected = await projectUnregisteredEntries(feed, feed.frame.entries);
+        if (feed.ended) return;
+        feed.entries = projected.entries;
         feed.projected = true;
-        feed.projectedFrom = feed.frame.entries;
+        feed.projectedFrom = projected.complete ? feed.frame.entries : undefined;
         return;
       }
       if (!alreadyProjectedOnOpen) return;
@@ -2525,7 +2590,7 @@ export function createBotLiveProjection(deps: BotLiveProjectionDeps): BotLivePro
       const baseEntries = projectBotTranscript(view.entries, feed.transcriptCheckpoint);
       feed.baseEntries = baseEntries;
       feed.baseEntriesRef = view.entries;
-      applyEntries(feed, await resolveCards(feed, baseEntries));
+      applyEntries(feed, (await resolveCards(feed, baseEntries)).entries);
       feed.projectedFrom = undefined;
     });
   }
@@ -2534,6 +2599,9 @@ export function createBotLiveProjection(deps: BotLiveProjectionDeps): BotLivePro
     feed.ended = true;
     feed.classifier.close();
     if (feeds.get(feed.botId) === feed) feeds.delete(feed.botId);
+    if (!opening.has(feed.botId) && !feeds.has(feed.botId)) {
+      botConnectCardVersion.delete(feed.botId);
+    }
     await feed.watch.stop().catch(() => undefined);
     feed.cancel();
   }
@@ -2765,6 +2833,7 @@ export function createBotLiveProjection(deps: BotLiveProjectionDeps): BotLivePro
 
     async refreshConnectCards(botId) {
       if (!deps.connectCardStatus) return;
+      markConnectCardInvalidated(botId);
       const targets =
         botId === undefined
           ? [...feeds.values()]
