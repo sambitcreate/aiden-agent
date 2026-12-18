@@ -1,9 +1,5 @@
 import type { ChatMessage } from "./types";
-import {
-  BOT_FAILED_TURN_TEXT,
-  BOT_SILENT_REPLY,
-  type BotTranscriptEntry,
-} from "../shared/bot-live";
+import { BOT_FAILED_TURN_TEXT, isSilentReply, type BotTranscriptEntry } from "../shared/bot-live";
 import { withoutGrabbedElementThumbnails } from "../shared/browser-element-grab";
 import { providerFailurePresentation } from "../shared/provider-failure";
 import { boundedUnicodePrefix, clippedUnicode } from "../shared/unicode-prefix";
@@ -256,7 +252,7 @@ export function composerHistoryFromBotEntries(
         stopped = false;
       }
       const trimmed = next.text.trim();
-      if (trimmed.length > 0 && trimmed !== BOT_SILENT_REPLY) {
+      if (trimmed.length > 0 && !isSilentReply(trimmed)) {
         lastNonEmptyText = next.text;
       }
     }

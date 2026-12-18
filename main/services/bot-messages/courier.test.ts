@@ -1603,3 +1603,24 @@ test("restart preserves a completed silent child relay instead of displaying its
   assert.equal(f.deliveries.length, 0);
   assert.equal(f.sends.length, 3);
 });
+
+test("marker-shaped silent lookalikes resolve as silent while genuine short replies deliver", async (t) => {
+  const f = await setup(t);
+  const first = await f.post();
+  assert.equal(first.status, "sent");
+  await f.until(() => f.sends.length === 1);
+  f.finish(0, "[NO_UPDATE]");
+  await f.until(() => f.notices.length === 1);
+  assert.equal((f.notices[0] as { outcome: string }).outcome, "silent");
+  assert.equal(f.sends.length, 1);
+
+  const second = await f.post();
+  assert.equal(second.status, "sent");
+  await f.until(() => f.sends.length === 2);
+  f.finish(1, "No reply.");
+  await f.until(() => f.sends.length === 3);
+  assert.equal(
+    (await f.ledger.get(second.status === "sent" ? second.deliveryId : ""))!.outcome,
+    "replied",
+  );
+});

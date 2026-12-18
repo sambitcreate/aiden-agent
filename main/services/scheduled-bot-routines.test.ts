@@ -1043,6 +1043,43 @@ test("a [SILENT] reply is kept but produces no notification and is hidden from u
   assert.equal(h.notifications.length, 1);
 });
 
+test("marker-shaped silent lookalikes stay silent while genuine short reports surface", async () => {
+  const h = harness();
+  const routine = await h.routines.create({
+    botId: "bot-scout",
+    name: "Inbox sweep",
+    schedule: { kind: "weekdays", time: "07:30" },
+    prompt: "Tell me about urgent mail.",
+  });
+  const task = (await h.store.get(routine.id))!;
+
+  const lookalikes = [
+    "[silent]",
+    "[[SILENT]]",
+    "[NO_UPDATE]",
+    "(no update)",
+    "[[]]",
+    "<!-- routine_no_update -->",
+  ];
+  let fireTime = 1;
+  for (const text of lookalikes) {
+    h.session.replies.push({ kind: "completed", text });
+    const run = await h.run(task, undefined, { kind: "automatic", fireTime: fireTime++ });
+    assert.equal(run.result, "silent", `expected lookalike ${JSON.stringify(text)} to be silent`);
+  }
+  assert.equal(h.session.silenced.length, lookalikes.length);
+  assert.deepEqual(h.notifications, []);
+
+  const visibleReplies = ["No reply.", "No updates today.", "Silent mode is on."];
+  for (const text of visibleReplies) {
+    h.session.replies.push({ kind: "completed", text });
+    const run = await h.run(task, undefined, { kind: "automatic", fireTime: fireTime++ });
+    assert.equal(run.result, "success", `expected short reply ${JSON.stringify(text)} to surface`);
+  }
+  assert.equal(h.session.silenced.length, lookalikes.length);
+  assert.equal(h.notifications.length, visibleReplies.length);
+});
+
 test("failures always surface, even when the Bot would otherwise stay silent", async () => {
   const h = harness();
   const routine = await h.routines.create({

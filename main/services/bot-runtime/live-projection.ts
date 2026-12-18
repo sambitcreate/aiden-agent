@@ -86,6 +86,8 @@ import {
   botRecentReplyTimes,
   botLastTurnEnd,
   botTranscriptPreview,
+  isSilentReply,
+  mayBecomeSilentReply,
   type BotLiveActivity,
   type BotLiveEvent,
   type BotPendingQuestion,
@@ -279,12 +281,9 @@ function botMessageStatusOf(value: unknown): BotMessageStatusEntryData | null {
   };
 }
 
-function isSilentAnswer(entry: BotTranscriptEntry): boolean {
-  return (
-    entry.type === "assistant" &&
-    entry.toolCalls.length === 0 &&
-    entry.text.trim() === BOT_SILENT_REPLY
-  );
+function isSilentAnswer(entry: BotTranscriptEntry, quietCapable = false): boolean {
+  if (entry.type !== "assistant" || entry.toolCalls.length !== 0) return false;
+  return quietCapable ? isSilentReply(entry.text) : entry.text.trim() === BOT_SILENT_REPLY;
 }
 
 /** The tool whose successful saves show "Memory updated". */
@@ -449,7 +448,12 @@ export interface BotTranscriptCheckpoint {
 }
 
 /** `retryText`: the typed message Retry resends if this turn fails. */
-type ProjectedTurn = { start: number; silent: boolean; retryText: string | null };
+type ProjectedTurn = {
+  start: number;
+  silent: boolean;
+  quietCapable: boolean;
+  retryText: string | null;
+};
 
 interface ChangedStatusKeys {
   proposals: Set<string>;
@@ -1108,7 +1112,7 @@ function projectRange(
     const message = firstMessage(record);
     if (record.kind === BOT_PEER_MESSAGE_ENTRY_KIND || record.kind === BOT_PEER_INPUT_KIND) {
       if (record.kind === BOT_PEER_INPUT_KIND) {
-        turn = { start: mapped.length, silent: false, retryText: null };
+        turn = { start: mapped.length, silent: false, quietCapable: true, retryText: null };
         pendingHidden = false;
         pendingRoutine = undefined;
       }
@@ -1137,16 +1141,13 @@ function projectRange(
     if (isBotInputEntryKind(record.kind) && message?.role === "user") {
       const content = message.content as UserContent;
       const text = textOf(content);
+      const quietCapable =
+        pendingHidden || pendingRoutine !== undefined || record.kind === BOT_MESSAGE_INPUT_KIND;
       turn = {
         start: mapped.length,
         silent: false,
-        retryText:
-          pendingHidden ||
-          pendingRoutine !== undefined ||
-          record.kind === BOT_MESSAGE_INPUT_KIND ||
-          !text.trim()
-            ? null
-            : text,
+        quietCapable,
+        retryText: quietCapable || !text.trim() ? null : text,
       };
       if (record.kind === BOT_MESSAGE_INPUT_KIND) {
         const input = botMessageInputOf(record.data);
@@ -1228,7 +1229,7 @@ function projectRange(
         ...(message.errorMessage === undefined ? {} : { errorMessage: message.errorMessage }),
         at: message.timestamp,
       };
-      if (isSilentAnswer(entry) && turn) turn.silent = true;
+      if (isSilentAnswer(entry, turn?.quietCapable ?? false) && turn) turn.silent = true;
       mapped.push({ entry, turn });
       continue;
     }
@@ -1334,7 +1335,8 @@ function projectRange(
   const tail = mapped
     .filter(
       ({ entry, turn: owner }) =>
-        !(owner?.silent && !OUTLIVES_SILENT_TURN.has(entry.type)) && !isSilentAnswer(entry),
+        !(owner?.silent && !OUTLIVES_SILENT_TURN.has(entry.type)) &&
+        !isSilentAnswer(entry, owner?.quietCapable ?? false),
     )
     .map(({ entry }) => entry);
 
@@ -1482,7 +1484,7 @@ export function livePartialText(docs: Readonly<Record<string, unknown>>): string
   const text = textOf(content as TextContent[]);
   const trimmed = text.trim();
   if (!trimmed) return null;
-  if (BOT_SILENT_REPLY.startsWith(trimmed)) return null;
+  if (mayBecomeSilentReply(trimmed)) return null;
   return text;
 }
 

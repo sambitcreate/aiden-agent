@@ -14,6 +14,7 @@ import {
   type BotRoutineSchedule,
 } from "../../renderer/shared/bot-routine-schedule.js";
 import { isPathSafeBotCapabilityId } from "../../renderer/shared/bot-capabilities.js";
+import { isSilentReply } from "../../renderer/shared/bot-live.js";
 import { BOT_LIMITS } from "../../renderer/shared/bots.js";
 import { redactCredentialTokens } from "../shared/redaction.js";
 import { botRoutineRetryRequestId } from "./schedule-store-core.js";
@@ -117,7 +118,7 @@ export function botWakeUpPrompt(setAt: number, note: string, zone: string): stri
 }
 
 export function isSilentBotRoutineReply(text: string): boolean {
-  return text.trim() === BOT_ROUTINE_SILENT_TOKEN;
+  return isSilentReply(text);
 }
 
 // ---------------------------------------------------------------------------
