@@ -431,15 +431,19 @@ export function createSubagentRetryPreparationAdapterV2(
     let started = false;
     let reserved = false;
     let initialPersisted = false;
+    let initialPersistFailed = false;
     let persistenceTail: Promise<void> = Promise.resolve();
     let persistenceError: unknown;
 
     const ensureInitialPersisted = async (): Promise<void> => {
       if (initialPersisted) return;
-      await deps.store.reserveRun(request.runId);
-      reserved = true;
+      if (initialPersistFailed) {
+        throw persistenceError ?? new Error("Initial subagent retry persistence failed.");
+      }
       let overflowWritten = false;
       try {
+        await deps.store.reserveRun(request.runId);
+        reserved = true;
         if (
           prunedForkCapture &&
           prunedForkCapture.spilledEntries.length > 0 &&
@@ -458,6 +462,7 @@ export function createSubagentRetryPreparationAdapterV2(
         initialPersisted = true;
         deps.onSnapshot?.(structuredClone(queuedSnapshot));
       } catch (error) {
+        initialPersistFailed = true;
         if (overflowWritten && deps.forkOverflowProfileRoot) {
           await deleteForkOverflowRun(deps.forkOverflowProfileRoot, request.runId).catch(
             () => undefined,
@@ -473,8 +478,9 @@ export function createSubagentRetryPreparationAdapterV2(
 
     const persist = (next: SubagentRunSnapshotV2): void => {
       latestSnapshot = next;
-      if (!started) return;
+      if (!started || initialPersistFailed) return;
       const write = async () => {
+        if (initialPersistFailed) return;
         if (!initialPersisted) await ensureInitialPersisted();
         await deps.store.upsert(next, manifest);
         deps.onSnapshot?.(structuredClone(next));

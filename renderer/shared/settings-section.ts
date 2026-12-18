@@ -28,6 +28,7 @@ export const SETTINGS_SECTIONS = [
   "links",
   "shortcut",
   "appearance",
+  "notifications",
   "storage",
   "about",
 ] as const;
@@ -485,6 +486,20 @@ export const SETTINGS_DESTINATIONS: ReadonlyArray<{
     ],
   },
   {
+    id: "notifications",
+    title: "Notifications",
+    keywords: [
+      "notifications",
+      "previews",
+      "privacy",
+      "banners",
+      "alerts",
+      "screen share",
+      "lock screen",
+      "message previews",
+    ],
+  },
+  {
     id: "storage",
     title: "Storage",
     keywords: [
@@ -547,6 +562,7 @@ export type SettingsPageId =
   | "devicesBots"
   | "connections"
   | "preferences"
+  | "notifications"
   | "storageAbout";
 
 export type SettingsPageEntry = {
@@ -620,6 +636,12 @@ export const SETTINGS_PAGES: readonly SettingsPageEntry[] = [
     group: "App",
     tabs: ["appearance", "shortcut"],
     anchors: ["links"],
+  },
+  {
+    id: "notifications",
+    title: "Notifications",
+    group: "App",
+    tabs: ["notifications"],
   },
   {
     id: "storageAbout",

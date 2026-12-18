@@ -256,11 +256,21 @@ async function executionHarness(
       {
         name: "synthetic-execution-ports",
         setup(builder) {
-          builder.onResolve({ filter: /.*/ }, (args) =>
-            args.importer.endsWith("/schedule-execution.ts")
-              ? { path: args.path, external: true }
-              : undefined,
-          );
+          builder.onResolve({ filter: /.*/ }, (args) => {
+            if (
+              args.importer.endsWith("/schedule-execution.ts") &&
+              args.path !== "./os-notification-main.js"
+            ) {
+              return { path: args.path, external: true };
+            }
+            if (
+              args.importer.endsWith("/os-notification-main.ts") &&
+              (args.path === "../platform.js" || args.path === "./config-store.js")
+            ) {
+              return { path: args.path, external: true };
+            }
+            return undefined;
+          });
         },
       },
     ],

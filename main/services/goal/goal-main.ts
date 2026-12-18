@@ -6,10 +6,12 @@
  * comes back paused.
  */
 import { randomUUID } from "node:crypto";
-import { ipcMain, logger, Notification, powerMonitor } from "../../platform.js";
+import { ipcMain, logger, powerMonitor } from "../../platform.js";
 import { goalLoopEnabled, goalView, type GoalView } from "../../../renderer/shared/goal.js";
 import { settledGoalNotification } from "../../../renderer/lib/goal-notification.js";
 import { requestAppPath } from "../app-navigation.js";
+import type { NotificationEventCategory } from "../notification-preview.js";
+import { postOsNotification } from "../os-notification-main.js";
 import { reportAnalyticsEvent } from "../analytics/analytics-report.js";
 import {
   ATTENDED_TURN_PROMPT_LIFETIME_MS,
@@ -327,23 +329,39 @@ export const goalLoop = new GoalLoop({
   // Remote keeping the app alive) still says so.
   settled: (goal) => {
     if (goalWindowRounds.showsFocused(goal.chatId)) return;
-    const notice = settledGoalNotification(goalView(goal));
-    if (notice) showGoalNotification(goal.chatId, notice);
+    const view = goalView(goal);
+    const notice = settledGoalNotification(view);
+    if (notice) void showGoalNotification(goal.chatId, view.status, notice);
   },
   log: (message, error) => logger.warn("goal", message, error),
 });
 
-function showGoalNotification(chatId: string, notice: { title: string; body: string }): void {
-  try {
-    if (!Notification.isSupported()) return;
-    const notification = new Notification(notice);
-    notification.on("click", () => {
-      void requestAppPath(`/chat/${encodeURIComponent(chatId)}`).catch(() => undefined);
-    });
-    notification.show();
-  } catch {
-    logger.warn("goal", "The goal notification could not be shown.");
-  }
+function categoryForGoalStatus(status: GoalView["status"]): NotificationEventCategory {
+  if (status === "needs-you") return "needs_input";
+  if (status === "done") return "goal_done";
+  return "goal_paused";
+}
+
+async function showGoalNotification(
+  chatId: string,
+  status: GoalView["status"],
+  notice: { title: string; body: string },
+): Promise<void> {
+  await postOsNotification({
+    title: notice.title,
+    body: notice.body,
+    category: categoryForGoalStatus(status),
+    titleFallback: "Goal update",
+    isSuppressed: () => goalWindowRounds.showsFocused(chatId),
+    onClick: async () => {
+      await requestAppPath(`/chat/${encodeURIComponent(chatId)}`);
+    },
+    onError: (stage) => {
+      if (stage === "delivery") {
+        logger.warn("goal", "The goal notification could not be shown.");
+      }
+    },
+  });
 }
 
 /** Goals the agent suggested with `propose_goal`, waiting for Start or Not now. */

@@ -8,6 +8,7 @@ import { useLocation, useNavigate, useRouter, useRouterState } from "@tanstack/r
 import { ScrollArea, SplitView } from "../components/ui";
 import { ProvidersSettings } from "../components/settings/providers-settings";
 import { AppearanceSettings } from "../components/settings/appearance-settings";
+import { NotificationsSettingsPage } from "../components/settings/notifications-settings";
 import { SkillsSettings } from "../components/settings/skills-settings";
 import { McpSettings } from "../components/settings/mcp-settings";
 import { WebSearchSettings } from "../components/settings/web-search-settings";
@@ -110,6 +111,7 @@ const CONTENT: Record<SettingsSection, React.ComponentType> = {
   links: AppearanceSettings,
   shortcut: ShortcutSettings,
   appearance: AppearanceSettings,
+  notifications: NotificationsSettingsPage,
   storage: StorageSettingsPage,
   about: AboutSettings,
 };
@@ -146,6 +148,7 @@ const LIVE_USER_ONLY_SECTIONS = new Set<SettingsSection>([
   "subagents",
   "subagentWatchdog",
   "hooks",
+  "notifications",
   "storage",
 ]);
 

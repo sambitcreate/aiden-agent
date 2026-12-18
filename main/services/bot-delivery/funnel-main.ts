@@ -6,11 +6,16 @@
 // navigation seams. Plan B swaps `ALWAYS_NOW_GATE` for the real gate and
 // starts the deferred flush.
 
-import { Notification, app, logger } from "../../platform.js";
+import { app, logger } from "../../platform.js";
 import { isAidenAppWindowFocused } from "../../windows/bot-bubbles-overlay-registry.js";
 import { requestAppPath } from "../app-navigation.js";
-import { showScheduledNotification } from "../schedule-notification.js";
-import { createBotDeliveryFunnel, type BotDeliveryFunnel } from "./funnel.js";
+import type { NotificationEventCategory } from "../notification-preview.js";
+import { postOsNotification } from "../os-notification-main.js";
+import {
+  createBotDeliveryFunnel,
+  type BotDeliveryFunnel,
+  type BotDeliveryInput,
+} from "./funnel.js";
 import { countedToday, createBotDeliveryGate } from "./gate.js";
 import { botStore } from "../bot-store.js";
 import { resolveBotInterruptions } from "../../../renderer/shared/bots.js";
@@ -20,10 +25,11 @@ import { botChatInFront } from "./in-front.js";
 /** Every Bot's delivery rows, beside that Bot's session (`bots/<dir>/deliveries.json`). */
 export const botDeliveryLog = createBotDeliveryLog({ profileDir: () => app.getPath("userData") });
 
-/** The Mac banner's one line, at most 120 characters. */
-function bannerLine(text: string): string {
-  const line = [...text.replace(/\s+/gu, " ").trim()];
-  return line.length > 120 ? `${line.slice(0, 119).join("").trimEnd()}…` : line.join("");
+function categoryForBotDelivery(input: BotDeliveryInput): NotificationEventCategory {
+  if (input.requiredCapability === "bot:access-requests") return "needs_input";
+  if (input.class === "issue" || input.status === "failed") return "error";
+  if (input.class === "routine_result") return "scheduled_task";
+  return "bot_update";
 }
 
 let liveFunnel: BotDeliveryFunnel | undefined;
@@ -63,34 +69,32 @@ export function botDeliveryFunnel(): BotDeliveryFunnel {
       // Aiden window has focus, and clicking it opens the Bot's chat. A throw
       // is reported, never raised: the row is already durable.
       if (input.class !== "routine_result" || input.routineTask === undefined) {
-        try {
+        await postOsNotification({
+          title: input.title,
+          body: input.body,
+          category: categoryForBotDelivery(input),
+          titleFallback: "Your Bot",
           // A focused bubble mini chat isn't the app in front.
-          if (isAidenAppWindowFocused()) return;
-          if (!Notification.isSupported()) return;
-          const notification = new Notification({
-            title: input.title,
-            body: bannerLine(input.body),
-          });
-          notification.on("click", () => {
-            void Promise.resolve()
-              .then(() => requestAppPath(`/bots/${encodeURIComponent(input.botId)}/chat`))
-              .catch((error: unknown) =>
-                logger.warn("bots", "Bot issue notification navigation failed.", error),
-              );
-          });
-          notification.show();
-        } catch (error) {
-          logger.warn("bots", "Bot notification failed.", error);
-        }
+          isSuppressed: isAidenAppWindowFocused,
+          onClick: async () => {
+            await requestAppPath(`/bots/${encodeURIComponent(input.botId)}/chat`);
+          },
+          onError: (stage) => {
+            logger.warn("bots", `Bot notification ${stage} failed.`);
+          },
+        });
         return;
       }
-      // A routine result keeps the routine's own banner.
-      showScheduledNotification(input.routineTask, input.body, input.botId, {
-        isSupported: () => Notification.isSupported(),
-        create: (options) => new Notification(options),
-        openChat: async (botId) => {
+      // A routine result keeps the routine's own opt-out (`notify`) and opens the Bot's chat.
+      if (!input.routineTask.notify) return;
+      await postOsNotification({
+        title: input.routineTask.name,
+        body: input.body,
+        category: categoryForBotDelivery(input),
+        titleFallback: "Scheduled task",
+        onClick: async () => {
           // The routine posted into the Bot's chat, not its Profile.
-          await requestAppPath(`/bots/${encodeURIComponent(botId)}/chat`);
+          await requestAppPath(`/bots/${encodeURIComponent(input.botId)}/chat`);
         },
         onError: (stage) => logger.warn("bots", `Bot delivery notification ${stage} failed.`),
       });
