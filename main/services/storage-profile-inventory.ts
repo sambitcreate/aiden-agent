@@ -35,6 +35,7 @@ export const STORAGE_PROFILE_LAYOUT: Readonly<Record<string, StorageCategoryId>>
   "interrupted-waits.json": "threads",
   "chat-triage.json": "threads",
   "chat-read-markers.json": "threads",
+  "media-limits.json": "threads",
   "first-message-worktrees.json": "threads",
   bots: "threads",
   memory: "threads",
@@ -63,6 +64,9 @@ export const STORAGE_PROFILE_LAYOUT: Readonly<Record<string, StorageCategoryId>>
   "parakeet-models": "models",
   "form-fill-model": "models",
   "bot-computers": "bot-computers",
+
+  // Regenerable app caches kept under "Other app data".
+  "mcp-tool-catalog-cache.json": "other",
 
   // Scheduled tasks, versioned envelope backup, and SQLite run ledger.
   "schedules.json": "other",

@@ -121,7 +121,7 @@ test("lifecycle detachment releases subscriptions and notifies main exactly once
       callbacks(),
       "turn-1",
     );
-    assert.equal(listenerCount(bridge), 10);
+    assert.equal(listenerCount(bridge), 11);
     assert.equal(bridge.listeners.has("chat:subagents"), false);
     for (const listener of bridge.listeners.get("chat:delta") ?? []) {
       listener({
@@ -360,7 +360,7 @@ test("user Stop retains terminal delivery before releasing subscriptions", () =>
     );
 
     handle.cancel("user_stop");
-    assert.equal(listenerCount(bridge), 10);
+    assert.equal(listenerCount(bridge), 11);
     assert.equal(bridge.listeners.has("chat:subagents"), false);
     for (const handler of bridge.listeners.get("chat:error") ?? []) {
       handler({ streamId: handle.streamId, message: "Stopped" });
@@ -1043,6 +1043,118 @@ test("onNotification multiplexes concurrent subscribers per channel onto a singl
 
     stopB();
     assert.equal(bridge.listeners.get("subagent:delta")?.size, 0);
+  } finally {
+    restore();
+  }
+});
+
+test("chat:timeline-step patches projected timeline in place and falls back to snapshot on revision gap", async () => {
+  const { bridge, restore } = installFakeBridge();
+  const baseTimeline = {
+    version: 3 as const,
+    generationId: "turn-delta-1",
+    status: "running" as const,
+    startedAt: 1_000,
+    steps: [
+      {
+        id: "tool-1",
+        order: 0,
+        kind: "tool" as const,
+        toolCallId: "call-1",
+        toolName: "run_command",
+        label: "Run command",
+        status: "pending" as const,
+        startedAt: 1_000,
+        updatedAt: 1_000,
+      },
+    ],
+  };
+  const recoveredTimeline = {
+    ...baseTimeline,
+    steps: [
+      {
+        ...baseTimeline.steps[0]!,
+        status: "completed" as const,
+        updatedAt: 1_050,
+        finishedAt: 1_050,
+      },
+    ],
+  };
+  const originalInvoke = (
+    globalThis as unknown as {
+      window: { aidenAPI: { ipc: { invoke: (c: string, ...a: unknown[]) => Promise<unknown> } } };
+    }
+  ).window.aidenAPI.ipc.invoke;
+  (
+    globalThis as unknown as {
+      window: { aidenAPI: { ipc: { invoke: (c: string, ...a: unknown[]) => Promise<unknown> } } };
+    }
+  ).window.aidenAPI.ipc.invoke = async (channel: string, ...args: unknown[]) => {
+    if (channel === "chat:timeline:snapshot") {
+      bridge.invokes.push({ channel, args });
+      return { timeline: recoveredTimeline, revision: 5 };
+    }
+    return originalInvoke(channel, ...args);
+  };
+
+  try {
+    const receivedTimelines: Array<typeof baseTimeline> = [];
+    const handle = startGeneration(
+      {
+        chatId: "chat-delta",
+        workspaceId: "ws-1",
+        providerId: "p1",
+        model: "m1",
+      },
+      {
+        ...callbacks(),
+        onTimeline: (t) => receivedTimelines.push(t as typeof baseTimeline),
+      },
+      "turn-delta-1",
+    );
+
+    for (const listener of bridge.listeners.get("chat:timeline") ?? []) {
+      listener({ streamId: handle.streamId, revision: 1, timeline: baseTimeline });
+    }
+    assert.equal(receivedTimelines.length, 1);
+
+    // Consecutive revision (2) patches the step without requesting a snapshot.
+    for (const listener of bridge.listeners.get("chat:timeline-step") ?? []) {
+      listener({
+        streamId: handle.streamId,
+        revision: 2,
+        step: { ...baseTimeline.steps[0]!, status: "running", updatedAt: 1_020 },
+      });
+    }
+    assert.equal(receivedTimelines.length, 2);
+    assert.equal(receivedTimelines[1]!.steps[0]!.status, "running");
+    assert.equal(
+      bridge.invokes.filter((entry) => entry.channel === "chat:timeline:snapshot").length,
+      0,
+    );
+
+    // Revision gap (2 -> 5) triggers a full chat:timeline:snapshot fallback.
+    for (const listener of bridge.listeners.get("chat:timeline-step") ?? []) {
+      listener({
+        streamId: handle.streamId,
+        revision: 5,
+        step: {
+          ...baseTimeline.steps[0]!,
+          status: "completed",
+          updatedAt: 1_050,
+          finishedAt: 1_050,
+        },
+      });
+    }
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.equal(
+      bridge.invokes.filter((entry) => entry.channel === "chat:timeline:snapshot").length,
+      1,
+    );
+    assert.equal(receivedTimelines.length, 3);
+    assert.equal(receivedTimelines[2]!.steps[0]!.status, "completed");
+
+    handle.cancel("lifecycle");
   } finally {
     restore();
   }
