@@ -301,6 +301,12 @@ export class RemoteBotSessionFollower {
     this.pendingPartialView = null;
   }
 
+  private flushPendingPartial(): void {
+    const pending = this.pendingPartialView;
+    this.cancelPendingPartial();
+    if (pending !== null) this.publish({ view: pending });
+  }
+
   private schedulePartial(next: RemoteBotSessionView): void {
     this.latestView = next;
     if (!this.frame) {
@@ -510,7 +516,7 @@ export class RemoteBotSessionFollower {
       return;
     }
     if (message.kind === "resync") {
-      this.cancelPendingPartial();
+      this.flushPendingPartial();
       // One read at a time: a burst of unreadable frames becomes one follow-up read.
       if (this.inFlight) this.resyncPending = true;
       else void this.read();
@@ -543,7 +549,7 @@ export class RemoteBotSessionFollower {
     }
     const next = applyRemoteBotSessionEvent(current, event);
     if (next === null) {
-      this.cancelPendingPartial();
+      this.flushPendingPartial();
       void this.read();
       return;
     }

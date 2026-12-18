@@ -1534,6 +1534,66 @@ test("RemoteBotSessionFollower coalesces rapid partial events per frame and flus
   follower.stop();
 });
 
+test("RemoteBotSessionFollower flushes a pending frame-delayed partial before resync or gap recovery reads", async () => {
+  const outcomes: PeerOperationOutcome[] = [
+    { ok: true, value: session({ seq: 4, state: "running" }) },
+    { ok: false, error: { code: "unavailable", message: "Studio isn't reachable." } },
+    { ok: false, error: { code: "unavailable", message: "Still unreachable." } },
+  ];
+  const fake = fakeTransport((attempt) => outcomes[attempt]!);
+  let scheduled: (() => void) | null = null;
+  const frame = (flush: () => void) => {
+    scheduled = flush;
+    return () => {
+      if (scheduled === flush) scheduled = null;
+    };
+  };
+
+  const follower = new RemoteBotSessionFollower(fake.transport, "host_a", "bot_1", frame);
+  follower.start();
+  await settle();
+  assert.equal(follower.getState().view?.snapshot.seq, 4);
+  assert.equal(follower.getPartial(), null);
+
+  // Queue a partial waiting for the next animation frame, then trigger resync whose read() fails.
+  fake.push(event(5, { type: "partial", payload: { text: "Accepted before resync" } }));
+  assert.notEqual(scheduled, null, "partial is waiting for animation frame");
+  assert.equal(follower.getState().view?.snapshot.seq, 4, "not yet published before frame");
+
+  fake.resync();
+  assert.equal(scheduled, null, "resync cancels pending frame after flushing");
+  assert.equal(follower.getState().view?.snapshot.seq, 5);
+  assert.equal(follower.getPartial(), "Accepted before resync");
+
+  await settle();
+  assert.equal(fake.reads(), 2);
+  assert.equal(follower.getState().failed, "Studio isn't reachable.");
+  assert.equal(
+    follower.getState().view?.snapshot.seq,
+    5,
+    "accepted partial remains published when resync read fails",
+  );
+  assert.equal(follower.getPartial(), "Accepted before resync");
+
+  // Queue another frame-delayed partial, then hit a sequence gap whose recovery read() also fails.
+  fake.push(event(6, { type: "partial", payload: { text: "Accepted before gap" } }));
+  assert.notEqual(scheduled, null);
+  fake.push(event(9, { type: "partial", payload: { text: "Skipped ahead" } }));
+  assert.equal(scheduled, null, "gap recovery cancels pending frame after flushing");
+
+  await settle();
+  assert.equal(fake.reads(), 3);
+  assert.equal(follower.getState().failed, "Still unreachable.");
+  assert.equal(
+    follower.getState().view?.snapshot.seq,
+    6,
+    "accepted partial remains published when gap recovery read fails",
+  );
+  assert.equal(follower.getPartial(), "Accepted before gap");
+
+  follower.stop();
+});
+
 test("mounting a new Bot chat skips transport.read() when the stream starts waiting, and reads when joining a streaming stream", async () => {
   // 1. Newly created / waiting stream: opening SSE snapshot populates the view with zero HTTP reads.
   const waiting = fakeTransport([session()]);
