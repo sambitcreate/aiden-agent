@@ -179,3 +179,59 @@ test("secondary chat tuning and Quick Chat fold into SettingsDisclosure cards wi
   assert.equal(quickChatDetails.open, false);
   assert.match(quickChatSummary.textContent ?? "", /Temporary · Stays open/u);
 });
+
+async function mountForDebouncedSave(waitForSave?: Promise<void>) {
+  const patches: unknown[] = [];
+  installBotTestIpc({
+    "settings:getAppearanceState": () => ({
+      appearance: { ...createDefaultAppearanceConfig(), mode: "system" },
+      pending: false,
+    }),
+    "settings:previewAppearance": (appearance: unknown) => appearance,
+    "settings:set": async (patch: unknown) => {
+      patches.push(patch);
+      await waitForSave;
+      return patch;
+    },
+    "bots:list": () => [],
+  });
+  const api = window.aidenAPI as unknown as Record<string, unknown>;
+  api.nativeTheme = {
+    getInfo: async () => ({ themeSource: "system", shouldUseDarkColors: false }),
+    onChanged: () => () => undefined,
+    setThemeSource: async () => undefined,
+  };
+  render(
+    <TooltipProvider>
+      <QueryClientProvider client={createBotTestQueryClient()}>
+        <AppearanceSettings />
+      </QueryClientProvider>
+    </TooltipProvider>,
+  );
+  const toggle = await screen.findByRole("switch", { name: "Show tool activity" });
+  await waitFor(() => assert.equal(toggle.hasAttribute("aria-busy"), false));
+  return { patches, toggle };
+}
+
+test("unmounting while the debounce is still scheduled flushes the pending appearance save once", async () => {
+  const { patches, toggle } = await mountForDebouncedSave();
+  fireEvent.click(toggle);
+  cleanup();
+  await waitFor(() => assert.equal(patches.length, 1));
+  await new Promise((resolve) => setTimeout(resolve, 260));
+  assert.equal(patches.length, 1, "the unmount flush must not duplicate a scheduled write");
+});
+
+test("unmounting after the timer fired does not enqueue a duplicate in-flight appearance write", async () => {
+  let releaseSave!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    releaseSave = resolve;
+  });
+  const { patches, toggle } = await mountForDebouncedSave(gate);
+  fireEvent.click(toggle);
+  await waitFor(() => assert.equal(patches.length, 1));
+  cleanup();
+  releaseSave();
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(patches.length, 1, "an already-enqueued write must not be flushed twice on unmount");
+});
