@@ -13,38 +13,40 @@
 
 import type { BotHandoffOpened } from "../services/bot-runtime/bot-handoff-open.js";
 import type { BotHandoffs } from "../services/bot-runtime/bot-handoffs.js";
+import { singleArg } from "../trusted-ipc-core.js";
+import type { BotHandoffEndpoints } from "./bot-lazy-groups.js";
+import type { GroupHandlers } from "./define-ipc-group.js";
 import { parseBotHandoffAnswer, parseBotHandoffOpen } from "./bot-params.js";
 
 export const BOT_ANSWER_HANDOFF_CHANNEL = "bots:answerHandoff";
 export const BOT_OPEN_HANDOFF_CHANNEL = "bots:openHandoff";
 
-export interface BotHandoffHandlerDependencies<Event = unknown> {
-  handle(channel: string, handler: (event: Event, ...args: unknown[]) => unknown): void;
+export interface BotHandoffHandlerPorts<Event = unknown> {
   handoffs: Pick<BotHandoffs, "answer">;
   /** Open the card for the person; `event` is the asking window's request. */
   open(botId: string, waitId: string, event: Event): Promise<BotHandoffOpened>;
 }
 
-export function registerBotHandoffHandlers<Event = unknown>(
-  dependencies: BotHandoffHandlerDependencies<Event>,
-): void {
-  dependencies.handle(
-    BOT_ANSWER_HANDOFF_CHANNEL,
-    async (_event, input): Promise<{ answered: boolean }> => {
-      const { botId, waitId, outcome, note } = parseBotHandoffAnswer(input);
-      const result = dependencies.handoffs.answer(botId, waitId, {
-        outcome,
-        ...(note === undefined ? {} : { note }),
-      });
-      if (result === "invalid") throw new Error("That answer doesn’t match the card.");
-      return { answered: result === "answered" };
+export function createBotHandoffHandlers<Event = unknown>(
+  dependencies: BotHandoffHandlerPorts<Event>,
+): GroupHandlers<BotHandoffEndpoints, Event> {
+  return {
+    [BOT_ANSWER_HANDOFF_CHANNEL]: {
+      decode: singleArg(parseBotHandoffAnswer),
+      handle: async (_event, { botId, waitId, outcome, note }): Promise<{ answered: boolean }> => {
+        const result = dependencies.handoffs.answer(botId, waitId, {
+          outcome,
+          ...(note === undefined ? {} : { note }),
+        });
+        if (result === "invalid") throw new Error("That answer doesn’t match the card.");
+        return { answered: result === "answered" };
+      },
     },
-  );
-  dependencies.handle(
-    BOT_OPEN_HANDOFF_CHANNEL,
-    async (event, input): Promise<{ opened: BotHandoffOpened }> => {
-      const { botId, waitId } = parseBotHandoffOpen(input);
-      return { opened: await dependencies.open(botId, waitId, event) };
+    [BOT_OPEN_HANDOFF_CHANNEL]: {
+      decode: singleArg(parseBotHandoffOpen),
+      handle: async (event, { botId, waitId }): Promise<{ opened: BotHandoffOpened }> => ({
+        opened: await dependencies.open(botId, waitId, event),
+      }),
     },
-  );
+  };
 }

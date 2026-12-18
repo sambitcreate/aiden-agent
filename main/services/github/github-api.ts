@@ -3,6 +3,7 @@
 // or GitHub error prose themselves.
 
 import { normalizeGitHubHost } from "../../../renderer/shared/chat-pull-requests.js";
+import { readBoundedText } from "../../shared/bounded-body.js";
 import { isRecord } from "../../shared/guards.js";
 import type { GitHubCredential, GitHubCredentialResult } from "./github-credentials.js";
 
@@ -181,29 +182,6 @@ function abortError(): Error {
 }
 
 class ResponseTooLargeError extends Error {}
-
-async function readBounded(response: Response, maxBytes: number): Promise<string> {
-  const declared = Number(response.headers.get("content-length"));
-  if (Number.isFinite(declared) && declared > maxBytes) {
-    await response.body?.cancel().catch(() => undefined);
-    throw new ResponseTooLargeError();
-  }
-  if (!response.body) return "";
-  const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    total += value.byteLength;
-    if (total > maxBytes) {
-      await reader.cancel().catch(() => undefined);
-      throw new ResponseTooLargeError();
-    }
-    chunks.push(value);
-  }
-  return Buffer.concat(chunks).toString("utf8");
-}
 
 function parseJson(text: string): unknown {
   if (!text.trim()) return undefined;
@@ -511,7 +489,13 @@ export class GitHubApi {
         ...(body !== undefined ? { body } : {}),
         signal,
       });
-      const text = await readBounded(response, this.maxResponseBytes);
+      const text = await readBoundedText(response, {
+        maxBytes: this.maxResponseBytes,
+        signal,
+        errors: {
+          tooLarge: () => new ResponseTooLargeError(),
+        },
+      });
       const outcome = { status: response.status, headers: response.headers, text };
       const result = classify(outcome);
       if (result.kind === "unauthorized")
