@@ -798,3 +798,24 @@ test("STORAGE_PROFILE_LAYOUT explicitly classifies mcp-tool-catalog-cache.json u
   assert.equal(STORAGE_PROFILE_LAYOUT["mcp-tool-catalog-cache.json"], "other");
   assert.equal(storageCategoryForEntry("mcp-tool-catalog-cache.json"), "other");
 });
+
+test("STORAGE_PROFILE_LAYOUT and storageCategoryForEntry classify schedule-runs SQLite, .last-good, .v{N}, and migrated/corrupt companions", () => {
+  assert.equal(STORAGE_PROFILE_LAYOUT["schedules.json"], "other");
+  assert.equal(STORAGE_PROFILE_LAYOUT["schedules.json.last-good"], "other");
+  assert.equal(STORAGE_PROFILE_LAYOUT["schedule-runs-v1.sqlite"], "other");
+  assert.equal(STORAGE_PROFILE_LAYOUT["schedule-runs-v1.sqlite-wal"], "other");
+  assert.equal(STORAGE_PROFILE_LAYOUT["schedule-runs-v1.sqlite-shm"], "other");
+
+  assert.equal(storageCategoryForEntry("schedules.json.v1"), "other");
+  assert.equal(storageCategoryForEntry("schedules.json.v1.last-good"), "other");
+  assert.equal(storageCategoryForEntry("schedule-runs.json.migrated-v1-1700000000"), "other");
+  assert.equal(storageCategoryForEntry("schedule-runs.json.corrupt-1700000000-abcd1234"), "other");
+  assert.equal(
+    storageCategoryForEntry("schedule-runs-v1.sqlite.corrupt-1700000000-abcd1234"),
+    "other",
+  );
+  // Versioned backup/shadow companions of threads stores stay in threads.
+  assert.equal(storageCategoryForEntry("pi-runtime-effects.json.last-good"), "threads");
+  assert.equal(storageCategoryForEntry("pi-runtime-effects.json.v1"), "threads");
+  assert.equal(storageCategoryForEntry("pi-runtime-effects.json.v1.last-good"), "threads");
+});
