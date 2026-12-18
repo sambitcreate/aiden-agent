@@ -134,6 +134,12 @@ export interface ChatStoreDurability {
   imageSweepGraceMs?: number;
   /** Maximum total estimated bytes retained in `chatCache`. Defaults to 32 MiB. */
   chatReadCacheMaxBytes?: number;
+  /**
+   * When set (> 0), rapid `appendMessage` writes coalesce global `index.json`
+   * rewrites over this window while keeping `.chat-transaction.<id>.pending`
+   * markers on disk until the coalesced index write commits.
+   */
+  indexFlushDelayMs?: number;
 }
 
 /** Images read back at once when a chat is returned with its bytes. */
@@ -401,6 +407,13 @@ export function createChatStore(
   let oversizedCacheChatId: string | null = null;
   let quarantinedIds: Set<string> | null = null;
   let knownChatsDirStamp: string | null = null;
+  const indexFlushDelayMs =
+    durability.indexFlushDelayMs !== undefined ? Math.max(0, durability.indexFlushDelayMs) : 0;
+  let indexDirty = false;
+  let indexFlushTimer: ReturnType<typeof setTimeout> | undefined;
+  let inFlightIndexFlush: Promise<void> | null = null;
+  const coalescedTxGen = new Map<string, number>();
+  const inFlightTxClears = new Map<string, Promise<void>>();
 
   function invalidateIndexMemo(): void {
     memo = null;
@@ -518,6 +531,13 @@ export function createChatStore(
 
   async function runMaintenance(needsIndex: boolean): Promise<void> {
     await drained();
+    if (indexFlushTimer !== undefined) {
+      clearTimeout(indexFlushTimer);
+      indexFlushTimer = undefined;
+    }
+    if (inFlightIndexFlush) {
+      await inFlightIndexFlush.catch(() => undefined);
+    }
     exclusive = true;
     try {
       await retryPendingDirectorySync();
@@ -526,7 +546,9 @@ export function createChatStore(
         // nothing else is writing now, so no live writer's stage is touched.
         await removeCrashLeftStages(await resolveChatsDir());
       }
-      if (!initialized || reconcileNeeded) {
+      if (!initialized || reconcileNeeded || indexDirty || coalescedTxGen.size > 0) {
+        indexDirty = false;
+        coalescedTxGen.clear();
         await reconcileChatTransactions();
       }
       initialized = true;
@@ -567,6 +589,7 @@ export function createChatStore(
         stampChecked = true;
         const stamp = await currentIndexStamp().catch(() => "unreadable");
         if (memo !== null && stamp !== memoStamp) {
+          if (indexDirty || coalescedTxGen.size > 0) reconcileNeeded = true;
           invalidateIndexMemo();
           maintained = false;
         }
@@ -790,6 +813,16 @@ export function createChatStore(
   }
 
   async function beginChatTransaction(id: string): Promise<void> {
+    const pendingClear = inFlightTxClears.get(id);
+    if (pendingClear) await pendingClear.catch(() => undefined);
+    const existingGen = coalescedTxGen.get(id);
+    if (existingGen !== undefined) {
+      // A prior coalesced write in this process already created the durable
+      // transaction marker for this chat; bump its generation so an in-flight
+      // index flush does not clear it prematurely.
+      coalescedTxGen.set(id, existingGen + 1);
+      return;
+    }
     const target = await transactionPath(id);
     const directory = path.dirname(target);
     let handle: fs.FileHandle;
@@ -1763,6 +1796,78 @@ export function createChatStore(
     });
   }
 
+  function scheduleIndexFlush(): void {
+    if (indexFlushTimer !== undefined) return;
+    indexFlushTimer = setTimeout(() => {
+      indexFlushTimer = undefined;
+      void flushCoalescedIndex().catch(() => {
+        // Transaction markers remain on disk and reconcileNeeded is set on failure.
+      });
+    }, indexFlushDelayMs);
+    indexFlushTimer.unref?.();
+  }
+
+  async function clearTrackedTransaction(id: string): Promise<void> {
+    const clearPromise = clearChatTransaction(id).finally(() => {
+      if (inFlightTxClears.get(id) === clearPromise) {
+        inFlightTxClears.delete(id);
+      }
+    });
+    inFlightTxClears.set(id, clearPromise);
+    await clearPromise;
+  }
+
+  async function flushCoalescedIndex(): Promise<void> {
+    if (indexFlushTimer !== undefined) {
+      clearTimeout(indexFlushTimer);
+      indexFlushTimer = undefined;
+    }
+    while (inFlightIndexFlush) {
+      await inFlightIndexFlush.catch(() => undefined);
+    }
+    if (!indexDirty && coalescedTxGen.size === 0) return;
+    const run = withIndexLock(async () => {
+      if (!indexDirty && coalescedTxGen.size === 0) return;
+      const snapshot = [...coalescedTxGen.entries()];
+      const index = await loadIndex();
+      indexDirty = false;
+      try {
+        await writeIndex(index);
+      } catch (error) {
+        indexDirty = true;
+        reconcileNeeded = true;
+        throw error;
+      }
+      for (const [id, gen] of snapshot) {
+        if (coalescedTxGen.get(id) === gen) {
+          coalescedTxGen.delete(id);
+          await clearTrackedTransaction(id);
+        }
+      }
+    }).finally(() => {
+      if (inFlightIndexFlush === run) inFlightIndexFlush = null;
+    });
+    inFlightIndexFlush = run;
+    await run;
+    if (indexDirty) {
+      await flushCoalescedIndex();
+    }
+  }
+
+  /** Patch in-memory index and schedule a coalesced durable write to `index.json`. */
+  async function scheduleMetaUpdate(chat: Chat): Promise<void> {
+    await withIndexLock(async () => {
+      const index = await loadIndex();
+      const idx = index.findIndex((entry) => entry.id === chat.id);
+      if (idx >= 0) index[idx] = metaOf(chat);
+      else index.push(metaOf(chat));
+      memo = index;
+      coalescedTxGen.set(chat.id, (coalescedTxGen.get(chat.id) ?? 0) + 1);
+      indexDirty = true;
+      scheduleIndexFlush();
+    });
+  }
+
   /**
    * The only committed chat payload write path. It rotates `summaryRevision`
    * before serializing so every persisted change to a projected field changes
@@ -1773,15 +1878,22 @@ export function createChatStore(
   async function writeChatAndMeta(
     chat: Chat,
     beforeRename: () => void = () => undefined,
+    options: { coalesceIndex?: boolean } = {},
   ): Promise<void> {
     chat.summaryRevision = newChatSummaryRevision();
     try {
       await beginChatTransaction(chat.id);
       await writeChatPayload(chat, beforeRename);
-      await updateMeta(chat);
-      await clearChatTransaction(chat.id);
+      if (options.coalesceIndex && indexFlushDelayMs > 0) {
+        await scheduleMetaUpdate(chat);
+      } else {
+        await updateMeta(chat);
+        coalescedTxGen.delete(chat.id);
+        await clearTrackedTransaction(chat.id);
+      }
     } catch (error) {
       // A marker may remain; reconcile it before the next operation.
+      coalescedTxGen.delete(chat.id);
       reconcileNeeded = true;
       throw error;
     }
@@ -1942,8 +2054,14 @@ export function createChatStore(
       });
     },
 
+    /** Flush any pending coalesced `index.json` rewrite and clear its transaction markers. */
+    async flushIndex(): Promise<void> {
+      await flushCoalescedIndex();
+    },
+
     /** Transcript-free metadata read for bounded Remote summary pages. */
     async listSummaryMetadata(): Promise<ChatMeta[]> {
+      if (indexDirty) await flushCoalescedIndex();
       // Deliberately skips transaction reconciliation and payload binding.
       await enterShared(false, false);
       try {
@@ -2910,6 +3028,9 @@ export function createChatStore(
           await refreshKnownChatsDirStamp(directory);
         }
         await removeFromIndexDurably(id);
+        if (coalescedTxGen.delete(id)) {
+          await clearTrackedTransaction(id);
+        }
         notifyChatRemoved(id);
         await afterChatImagesDropped();
       });
@@ -3009,11 +3130,15 @@ export function createChatStore(
           if (meta?.autoTitle && isFirstUserMessage && isDefaultChatTitle(chat.title)) {
             chat.title = deriveChatTitleSeed(full);
           }
-          await writeChatAndMeta(chat, () => {
-            if (meta?.isCurrent && !meta.isCurrent()) {
-              throw new Error("The renderer document is no longer active.");
-            }
-          });
+          await writeChatAndMeta(
+            chat,
+            () => {
+              if (meta?.isCurrent && !meta.isCurrent()) {
+                throw new Error("The renderer document is no longer active.");
+              }
+            },
+            { coalesceIndex: indexFlushDelayMs > 0 },
+          );
           return chat;
         }),
       );

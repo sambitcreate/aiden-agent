@@ -60,11 +60,13 @@ import {
 import { LIVE_LAUNCH_IDLE, liveLauncher } from "../lib/live-launcher";
 import { liveSessionBus } from "../lib/live-session-bus";
 import {
+  isLocalChatActive,
   queryKeys,
   refreshLocalChatWindow,
   upsertCreatedWorkspaceInCache,
   useSettings,
 } from "../lib/queries";
+import { LOCAL_CHAT_MAX_WINDOW_MESSAGES, LOCAL_CHAT_WINDOW_PAGE_SIZE } from "../lib/chat-window";
 import { subscribeGitQuerySync } from "../lib/git-query-sync";
 import { subscribeWorkspaceFilesSync } from "../lib/workspace-files-sync";
 import {
@@ -110,6 +112,7 @@ import {
   subscribeDetachedTerminalChats,
 } from "../lib/chat-terminal-sync";
 import { parseChatActivitySnapshot } from "../shared/chat-activity";
+import { applyChatTurnSettlement } from "../lib/chat-settlement";
 import { isChatCacheDeleted } from "../lib/chat-deletion-cache";
 import type { Chat } from "../lib/types";
 import { useAppendReconciliationRequired } from "../lib/append-reconciliation";
@@ -659,6 +662,28 @@ function RootContent() {
           })();
         },
         (owner) => reconcileChatCacheAfterIdle(owner.chatId),
+        (settlement) => {
+          if (isChatCacheDeleted(settlement.chatId)) return true;
+          return (async () => {
+            if (isChatCacheDeleted(settlement.chatId)) return true;
+            const chatKey = queryKeys.chat(settlement.chatId);
+            await queryClient.cancelQueries({ queryKey: chatKey, exact: true });
+            if (isChatCacheDeleted(settlement.chatId)) return true;
+            const current = queryClient.getQueryData<Chat | null>(chatKey);
+            const maxMessages = isLocalChatActive(settlement.chatId)
+              ? LOCAL_CHAT_MAX_WINDOW_MESSAGES
+              : LOCAL_CHAT_WINDOW_PAGE_SIZE;
+            const merged = applyChatTurnSettlement(current, settlement, { maxMessages });
+            if (!merged.ok) return false;
+            queryClient.setQueryData<Chat | null>(chatKey, (latest) =>
+              isChatCacheDeleted(settlement.chatId)
+                ? latest
+                : preferLatestTerminalChat(latest, merged.chat),
+            );
+            await queryClient.invalidateQueries({ queryKey: queryKeys.chats });
+            return true;
+          })();
+        },
       ),
     [queryClient, reconcileChatCacheAfterIdle],
   );

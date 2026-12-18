@@ -83,6 +83,7 @@ import type {
   ChatSearchMatch,
   ChatSearchResponse,
   ChatStartParams,
+  ChatTurnSettlement,
   ChatWindowRequest,
   HookBlockedPromptV1,
   ModelCost,
@@ -257,6 +258,7 @@ export type {
   ScheduledTaskInput,
   ScheduledTaskSettings,
   ChatStartParams,
+  ChatTurnSettlement,
   ApprovalRequest,
   ApprovalDecision,
 };

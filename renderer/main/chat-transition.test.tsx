@@ -807,25 +807,20 @@ test("terminal chat snapshots reach cache before visual stream handoff awaits", 
     "const handleSend = React.useCallback(",
   );
   const done = between(generation, "onDone: async", "onError:");
-  assert.ok(
-    done.indexOf("qc.setQueryData(queryKeys.chat(chatId), updatedChat)") <
-      done.indexOf("await waitForStreamHandoff"),
-  );
+  const doneCacheIndex = done.indexOf("qc.setQueryData<Chat | null>(queryKeys.chat(chatId),");
+  assert.ok(doneCacheIndex >= 0 && doneCacheIndex < done.indexOf("await waitForStreamHandoff"));
   const error = generation.slice(generation.indexOf("onError:"));
-  assert.ok(
-    error.indexOf("qc.setQueryData(queryKeys.chat(chatId), updatedChat)") <
-      error.indexOf("await waitForStreamHandoff"),
-  );
+  const errorCacheIndex = error.indexOf("qc.setQueryData<Chat | null>(queryKeys.chat(chatId),");
+  assert.ok(errorCacheIndex >= 0 && errorCacheIndex < error.indexOf("await waitForStreamHandoff"));
 });
 
 test("a persisted provider failure replaces the transient stream error", () => {
   const pane = source("./chat-pane.tsx");
-  const terminal = between(
-    pane,
-    "onError: (message, partialContent, finalTimeline, updatedChat, finalReasoning) => {",
-    "messageTurnId,",
+  const terminal = between(pane, "onError: (", "messageTurnId,");
+  assert.match(
+    terminal,
+    /settlement\?\.message \?\? settledChat\?\.messages\[settledChat\.messages\.length - 1\]/u,
   );
-  assert.match(terminal, /updatedChat\?\.messages\[updatedChat\.messages\.length - 1\]/u);
   assert.match(terminal, /\.providerFailure/u);
   assert.match(terminal, /persistedFailure\s*\? null/u);
 });
@@ -1710,6 +1705,106 @@ test("ChatPane leaves Header, Composer, and settled rows untouched across multi-
       "Header, Composer, and settled transcript rows did not mutate across streaming frames",
     );
     assert.equal(composerBox.value, "Draft stays untouched");
+  } finally {
+    cleanup();
+    queryClient.clear();
+  }
+});
+
+test("ChatPane keeps completed reply visible without spurious recovery banner when delta merge and fallback chats:get fail", async () => {
+  notifyPendingChatHandoff("chat-resync-keep");
+  let failGet = false;
+  let getCalls = 0;
+  const { queryClient } = await mountRoutedChatPane("chat-resync-keep", {
+    "chats:get": () => {
+      getCalls += 1;
+      if (failGet) throw new Error("transient storage failure");
+      return {
+        chat: {
+          id: "chat-resync-keep",
+          workspaceId: "default",
+          title: "Resync chat",
+          providerId: "openai",
+          model: "gpt-4.1",
+          summaryRevision: "rev-1",
+          messages: [{ id: "u-1", role: "user", content: "Hello", createdAt: 1 }],
+          createdAt: 1,
+          updatedAt: 1,
+        },
+        imageArtifactRecoveryPending: false,
+        imageArtifactRecoveryUnavailable: false,
+        reconciliation: null,
+      };
+    },
+    "chat:claimHandoff": () => ({
+      kind: "chat",
+      chatId: "chat-resync-keep",
+      liveStream: {
+        streamId: "stream-resync-keep",
+        chatId: "chat-resync-keep",
+        workspaceId: "default",
+        content: "Persisted reply that must not vanish",
+        reasoning: "",
+        timeline: null,
+        artifacts: [],
+        uiVisuals: [],
+        subagents: [],
+        todoSnapshot: null,
+        contextPressure: null,
+        pendingApprovals: [],
+        pendingQuestions: [],
+      },
+    }),
+  });
+  try {
+    await waitFor(() => {
+      assert.ok((document.body.textContent ?? "").includes("Persisted reply that must not vanish"));
+    });
+    failGet = true;
+    const callsBeforeDone = getCalls;
+
+    await act(async () => {
+      emitBotTestNotification("chat:done", {
+        streamId: "stream-resync-keep",
+        content: "Persisted reply that must not vanish",
+        settlement: {
+          chatId: "chat-resync-keep",
+          message: {
+            id: "a-resync-1",
+            role: "assistant",
+            content: "Persisted reply that must not vanish",
+            createdAt: 2,
+          },
+          meta: {
+            id: "chat-resync-keep",
+            workspaceId: "default",
+            title: "Resync chat",
+            providerId: "openai",
+            model: "gpt-4.1",
+            lastAssistantAt: 2,
+            lastAssistantSequence: 1,
+            lastAssistantMessageId: "a-resync-1",
+            createdAt: 1,
+            updatedAt: 2,
+          },
+          summaryRevision: "rev-9",
+          previousSummaryRevision: "rev-diverged",
+          messageCount: 2,
+        },
+      });
+      await new Promise((resolve) => setTimeout(resolve, 40));
+    });
+
+    assert.ok(getCalls > callsBeforeDone, "diverged delta must trigger fallback chats:get");
+    const bodyText = document.body.textContent ?? "";
+    assert.ok(
+      bodyText.includes("Persisted reply that must not vanish"),
+      "completed reply must remain visible until cache resyncs",
+    );
+    assert.ok(
+      !bodyText.includes("Delete this chat to discard it"),
+      "completed turn awaiting cache resync must not show imageArtifactRecoveryPending banner",
+    );
   } finally {
     cleanup();
     queryClient.clear();

@@ -51,6 +51,7 @@ import type {
   ChatReadResponse,
   ChatTitleRenameResult,
   ChatStartParams,
+  ChatTurnSettlement,
   ExternalEditor,
   GitBranches,
   GitCommitInput,
@@ -1273,6 +1274,7 @@ export interface StreamCallbacks {
     timeline?: GenerationTimeline,
     chat?: Chat,
     reasoning?: string,
+    settlement?: ChatTurnSettlement,
   ) => void | Promise<void>;
   onError: (
     message: string,
@@ -1280,6 +1282,7 @@ export interface StreamCallbacks {
     timeline?: GenerationTimeline,
     chat?: Chat,
     reasoning?: string,
+    settlement?: ChatTurnSettlement,
   ) => void;
   onTimeline?: (timeline: GenerationTimeline) => void;
   onArtifactEvent?: (event: ChatArtifactEventV1) => void;

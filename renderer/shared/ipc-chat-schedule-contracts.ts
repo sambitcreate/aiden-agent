@@ -150,7 +150,7 @@ export interface ModelInfo {
   matched: boolean;
 }
 
-/** Renderer-safe chat metadata; list-projection `preview` and `summaryRevision` stay in main. */
+/** Renderer-safe chat metadata; list-projection `preview` stays in main. */
 export interface ChatMeta {
   id: string;
   title: string;
@@ -209,6 +209,11 @@ export interface ChatCore<TMessage = ChatMessage> extends ChatMeta {
 
 /** Renderer-projected chat; omits main-only `firstMessageCommit` and adds image recovery flags. */
 export interface Chat extends ChatCore<ChatMessage> {
+  /**
+   * Main-owned optimistic-concurrency token updated on each durable chat write.
+   * Used by renderer delta settlement to detect cache divergence.
+   */
+  summaryRevision?: string;
   /** Main-owned crash stage exists and must be recovered before another chat mutation. */
   imageArtifactRecoveryPending?: boolean;
   /** Main-owned image staging could not be opened or quarantined automatically. */
@@ -253,6 +258,25 @@ export interface ChatSearchResponse {
   totalMatches: number;
   truncated: boolean;
   matches: ChatSearchMatch[];
+}
+
+/**
+ * Constant-size terminal delta payload emitted on `chat:done` / `chat:error`
+ * so the renderer merges only the newly persisted assistant message instead of
+ * cloning and transferring the full conversation history over IPC.
+ */
+export interface ChatTurnSettlement {
+  chatId: string;
+  /** Projected assistant message persisted for this turn, if any. */
+  message?: ChatMessage;
+  /** Updated chat metadata (timestamps, model/provider, lastAssistant*, etc.). */
+  meta: ChatMeta;
+  /** New optimistic-concurrency revision after persisting this turn. */
+  summaryRevision?: string;
+  /** Revision prior to this turn's write, used to detect renderer cache drift. */
+  previousSummaryRevision?: string;
+  /** Total persisted message count in the chat after this turn. */
+  messageCount: number;
 }
 
 export type ScheduledTaskMode = "llm" | "script";
