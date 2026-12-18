@@ -4949,3 +4949,338 @@ test("transient connectCardStatus lookup failure is not permanently memoized and
     await projection.close();
   }
 });
+
+test("coalesces rapid partial and activity updates within one window with contiguous seq numbers", async () => {
+  let listener: ((change: unknown) => Promise<void>) | undefined;
+  let resolveClosed!: () => void;
+  const closed = new Promise<void>((resolve) => {
+    resolveClosed = resolve;
+  });
+  const baseEntries: unknown[] = [
+    {
+      id: 1,
+      kind: "pi.user",
+      model: [
+        { role: "user", content: [{ type: "text", text: "Write a poem" }], timestamp: 1_000 },
+      ],
+    },
+  ];
+  const conversation = {
+    id: "conv_coalesce",
+    async context() {
+      return { entries: baseEntries, docs: {} };
+    },
+    watch: async () => ({
+      value: {
+        entries: baseEntries,
+        docs: { "pi.live": { run: { taskId: 1, inputs: [1] } } },
+      },
+      start(onEvent: (change: unknown) => Promise<void>) {
+        listener = onEvent;
+      },
+      closed,
+      async stop() {
+        resolveClosed();
+      },
+    }),
+  } as never;
+
+  const projection = createBotLiveProjection({
+    conversation: async () => conversation,
+    state: async () => ({ kind: "running", submissionId: "sub_1" }),
+    quietInputs: async () => new Map(),
+    coalesceWindowMs: 40,
+    schedule: (flush) => flush(),
+  });
+
+  const tape = recorder();
+  const { snapshot, unsubscribe } = await projection.subscribe("bot:c", tape.sink);
+  tape.start(snapshot);
+
+  try {
+    // Emit 20 rapid partial updates and activity transitions within one 40 ms window.
+    for (let index = 1; index <= 20; index += 1) {
+      await listener!({
+        kind: "value",
+        value: {
+          entries: baseEntries,
+          docs: {
+            "pi.live": {
+              run: { taskId: 1, inputs: [1] },
+              generation: {
+                attempt: 1,
+                message: {
+                  content: [
+                    ...(index <= 10
+                      ? [
+                          {
+                            type: "toolCall",
+                            id: `call_${index}`,
+                            name: "read_file",
+                            arguments: { path: `file_${index}.ts` },
+                          },
+                        ]
+                      : []),
+                    { type: "text", text: `Chunk ${index}` },
+                  ],
+                },
+              },
+            },
+          },
+        },
+        ops: [],
+      });
+    }
+
+    // Nothing emitted yet while still inside the coalescing window.
+    assert.equal(
+      tape.events.length,
+      0,
+      "rapid partial/activity updates stay buffered during window",
+    );
+
+    // Wait for the coalescing window to flush.
+    await waitFor(() => tape.view?.partial === "Chunk 20", {
+      what: "coalesced partial to flush",
+    });
+
+    const partials = tape.events.filter((event) => event.type === "partial");
+    const activities = tape.events.filter((event) => event.type === "activity");
+    assert.equal(partials.length, 1, "20 rapid partial updates coalesce into one partial event");
+    assert.equal(partials[0]!.text, "Chunk 20");
+    assert.ok(activities.length <= 1, "rapid activity updates coalesce into at most one event");
+
+    // Every emitted event was applied by applyBotLiveEvent with contiguous seq numbers (no gaps).
+    assert.equal(tape.gaps, 0, "coalescing before seq assignment produces zero sequence gaps");
+    const seqs = tape.events.map((event) => event.seq);
+    assert.deepEqual(
+      seqs,
+      seqs.map((_, idx) => snapshot.seq + 1 + idx),
+    );
+  } finally {
+    unsubscribe();
+    resolveClosed();
+    await projection.close();
+  }
+});
+
+test("flushes pending partial before lifecycle events and flushes partial clear immediately", async () => {
+  let listener: ((change: unknown) => Promise<void>) | undefined;
+  let resolveClosed!: () => void;
+  const closed = new Promise<void>((resolve) => {
+    resolveClosed = resolve;
+  });
+  let currentState: { kind: "running"; submissionId: string } | { kind: "idle" } = {
+    kind: "running",
+    submissionId: "sub_1",
+  };
+  let currentEntries: unknown[] = [
+    {
+      id: 1,
+      kind: "pi.user",
+      model: [{ role: "user", content: [{ type: "text", text: "Hello" }], timestamp: 1_000 }],
+    },
+  ];
+  const conversation = {
+    id: "conv_barrier",
+    async context() {
+      return { entries: currentEntries, docs: {} };
+    },
+    watch: async () => ({
+      value: {
+        entries: currentEntries,
+        docs: { "pi.live": { run: { taskId: 1, inputs: [1] } } },
+      },
+      start(onEvent: (change: unknown) => Promise<void>) {
+        listener = onEvent;
+      },
+      closed,
+      async stop() {
+        resolveClosed();
+      },
+    }),
+  } as never;
+
+  const projection = createBotLiveProjection({
+    conversation: async () => conversation,
+    state: async () => currentState,
+    quietInputs: async () => new Map(),
+    coalesceWindowMs: 5_000, // Very long window so only barriers/clears can flush during this test.
+    schedule: (flush) => flush(),
+  });
+
+  const tape = recorder();
+  const { snapshot, unsubscribe } = await projection.subscribe("bot:b", tape.sink);
+  tape.start(snapshot);
+
+  try {
+    // Stage a partial update inside the long coalescing window.
+    await listener!({
+      kind: "value",
+      value: {
+        entries: currentEntries,
+        docs: {
+          "pi.live": {
+            run: { taskId: 1, inputs: [1] },
+            generation: {
+              attempt: 1,
+              message: { content: [{ type: "text", text: "Draft reply..." }] },
+            },
+          },
+        },
+      },
+      ops: [],
+    });
+    assert.equal(tape.events.length, 0, "partial stays buffered before lifecycle barrier");
+
+    // Turn ends: assistant entry arrives, partial clears to null, and state transitions to idle.
+    currentEntries = [
+      ...currentEntries,
+      {
+        id: 2,
+        kind: "pi.assistant",
+        model: [
+          {
+            role: "assistant",
+            stopReason: "stop",
+            timestamp: 2_000,
+            content: [{ type: "text", text: "Final reply." }],
+          },
+        ],
+      },
+    ];
+    currentState = { kind: "idle" };
+    await listener!({
+      kind: "value",
+      value: { entries: currentEntries, docs: {} },
+      ops: [],
+    });
+
+    // Wait for the feed queue to process the frame.
+    await waitFor(() => tape.view?.state.kind === "idle", { what: "idle state" });
+
+    const types = tape.events.map((event) => event.type);
+    const firstPartialIdx = types.indexOf("partial");
+    const entryIdx = types.indexOf("entry");
+    const clearPartialIdx = tape.events.findIndex(
+      (event) => event.type === "partial" && event.text === null,
+    );
+    const stateIdx = types.indexOf("state");
+
+    assert.ok(firstPartialIdx >= 0, "pending partial was flushed");
+    assert.ok(entryIdx > firstPartialIdx, "pending partial flushed BEFORE entry lifecycle event");
+    assert.ok(clearPartialIdx > entryIdx, "partial clear flushed immediately after entry");
+    assert.ok(stateIdx > clearPartialIdx, "state lifecycle event followed partial clear");
+    assert.equal(tape.view?.partial, null);
+    assert.equal(tape.gaps, 0, "contiguous seq across barrier flush and partial clear");
+  } finally {
+    unsubscribe();
+    resolveClosed();
+    await projection.close();
+  }
+});
+
+test("slow local IPC subscriber exceeding maxPendingBytes collapses to a single fresh snapshot", async () => {
+  let listener: ((change: unknown) => Promise<void>) | undefined;
+  let resolveClosed!: () => void;
+  const closed = new Promise<void>((resolve) => {
+    resolveClosed = resolve;
+  });
+  const currentEntries: unknown[] = [
+    {
+      id: 1,
+      kind: "pi.user",
+      model: [{ role: "user", content: [{ type: "text", text: "Start" }], timestamp: 1_000 }],
+    },
+  ];
+  const conversation = {
+    id: "conv_budget",
+    async context() {
+      return { entries: currentEntries, docs: {} };
+    },
+    watch: async () => ({
+      value: { entries: currentEntries, docs: {} },
+      start(onEvent: (change: unknown) => Promise<void>) {
+        listener = onEvent;
+      },
+      closed,
+      async stop() {
+        resolveClosed();
+      },
+    }),
+  } as never;
+
+  const flushes: Array<() => void> = [];
+  const projection = createBotLiveProjection({
+    conversation: async () => conversation,
+    state: async () => ({ kind: "running", submissionId: "sub_1" }),
+    quietInputs: async () => new Map(),
+    maxPending: 100, // Item cap is high; byte cap will trigger first.
+    maxPendingBytes: 1_024,
+    coalesceWindowMs: 0,
+    schedule: (flush) => flushes.push(flush),
+  });
+
+  const tape = recorder();
+  const { snapshot, unsubscribe } = await projection.subscribe("bot:bytes", tape.sink);
+  tape.start(snapshot);
+
+  try {
+    // Queue 3 large partial events (> 1 KiB total, well below 100 item cap) before flushing.
+    for (let index = 1; index <= 3; index += 1) {
+      await listener!({
+        kind: "value",
+        value: {
+          entries: currentEntries,
+          docs: {
+            "pi.live": {
+              run: { taskId: 1, inputs: [1] },
+              generation: {
+                attempt: 1,
+                message: { content: [{ type: "text", text: `${index}:${"a".repeat(600)}` }] },
+              },
+            },
+          },
+        },
+        ops: [],
+      });
+    }
+
+    assert.equal(flushes.length, 1, "one flush scheduled for queued events");
+    // Drain the scheduled flush: subscriber should receive a single snapshot event.
+    flushes.shift()!();
+
+    assert.equal(tape.events.length, 1, "overflowed byte budget collapses to one snapshot");
+    assert.equal(tape.events[0]!.type, "snapshot");
+    assert.equal(tape.view?.partial, `3:${"a".repeat(600)}`);
+    assert.equal(tape.gaps, 0);
+
+    // Subsequent small event after recovery applies contiguously.
+    await listener!({
+      kind: "value",
+      value: {
+        entries: currentEntries,
+        docs: {
+          "pi.live": {
+            run: { taskId: 1, inputs: [1] },
+            generation: {
+              attempt: 1,
+              message: { content: [{ type: "text", text: "Recovered" }] },
+            },
+          },
+        },
+      },
+      ops: [],
+    });
+    while (flushes.length > 0) flushes.shift()!();
+
+    assert.equal(tape.events.length, 2);
+    assert.equal(tape.events[1]!.type, "partial");
+    assert.equal(tape.view?.partial, "Recovered");
+    assert.equal(tape.gaps, 0, "post-snapshot events remain contiguous");
+  } finally {
+    unsubscribe();
+    resolveClosed();
+    await projection.close();
+  }
+});
