@@ -102,7 +102,9 @@ import {
   createBotHarnessHost,
   isBotHarnessHostUnavailable,
   type BotHarnessHost,
+  type BotHarnessHostOptions,
 } from "./harness-host.js";
+import type { SqlitePreflightOptions } from "./sqlite-preflight-client.js";
 
 import {
   inspectLinkedBotWork,
@@ -448,6 +450,8 @@ export interface BotSessionServiceDeps {
   onSessionOpen?(botId: string): void;
   settings?: HarnessSettings;
   idleCloseMs?: number;
+  /** Opt-in idle `session.sqlite` compaction policy forwarded to `BotHarnessHost`. */
+  idleCompaction?: BotHarnessHostOptions["idleCompaction"];
   now?: () => number;
   onStateChange?(botId: string, state: BotSessionState): void;
   /** `resume` restarted an interrupted turn (not called for replays, blocked or no-op resumes). */
@@ -474,6 +478,8 @@ export interface BotSessionServiceDeps {
   suspendTimeoutMs?: number;
   /** Why a new message may not start: the Bot's month is over its spending limit. */
   spendingRefusal?(botId: string): Promise<string | undefined>;
+  /** Off-thread SQLite startup preflight worker configuration. */
+  sqlitePreflight?: SqlitePreflightOptions;
 }
 
 const ctx = BACKGROUND_CONTEXT;
@@ -586,6 +592,8 @@ export async function createBotSessionService(
     },
     ...(deps.settings === undefined ? {} : { settings: deps.settings }),
     ...(deps.idleCloseMs === undefined ? {} : { idleCloseMs: deps.idleCloseMs }),
+    ...(deps.sqlitePreflight === undefined ? {} : { sqlitePreflight: deps.sqlitePreflight }),
+    ...(deps.idleCompaction === undefined ? {} : { idleCompaction: deps.idleCompaction }),
     ...(deps.now === undefined ? {} : { now: deps.now }),
     ...(deps.onReport === undefined ? {} : { onReport: deps.onReport }),
   });
@@ -1109,10 +1117,16 @@ export async function createBotSessionService(
       }
       const removedOrphans = await host.sweepOrphans(await deps.knownBotIds());
       const interrupted = await host.interruptedBots();
+      const publishedInterrupted: string[] = [];
       for (const { botId } of interrupted) {
-        publish(botId, await currentState(botId));
+        try {
+          publish(botId, await currentState(botId));
+          publishedInterrupted.push(botId);
+        } catch (error) {
+          deps.onReport?.(botId, error);
+        }
       }
-      return { removedOrphans, interrupted: interrupted.map(({ botId }) => botId) };
+      return { removedOrphans, interrupted: publishedInterrupted };
     },
 
     async peerReceipt(botId, requestId, publication) {
