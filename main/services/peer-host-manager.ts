@@ -348,6 +348,17 @@ export class PeerHostManager {
           },
         };
       },
+      unavailableReason: (hostId) => {
+        const sup = this.supervisors.get(hostId);
+        if (!sup) return "This device is disabled or unavailable.";
+        if (sup.state.kind === "blocked") {
+          return new PeerTransportError(BLOCKED_CODES[sup.state.reason]).message;
+        }
+        if (sup.state.kind === "backoff") {
+          return new PeerTransportError("unavailable").message;
+        }
+        return undefined;
+      },
       request: (hostId, input, onFrame, requestOptions) =>
         this.options.registry.request(hostId, input, onFrame, requestOptions),
       broadcast: (channel, payload) => this.options.broadcast(channel, payload),
