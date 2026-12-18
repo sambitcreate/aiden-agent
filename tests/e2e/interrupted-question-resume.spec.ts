@@ -213,12 +213,12 @@ for (const approved of [false, true]) {
     const taskCount = async () => {
       const file = await readFile(path.join(aiden.userDataDir, "schedules.json"), "utf8").catch(
         (error: NodeJS.ErrnoException) => {
-          if (error.code === "ENOENT") return "[]";
+          if (error.code === "ENOENT") return '{"version":1,"tasks":[]}';
           throw error;
         },
       );
-      return (JSON.parse(file) as Array<{ name: string }>).filter((task) => task.name === taskName)
-        .length;
+      const parsed = JSON.parse(file) as { version: number; tasks: Array<{ name: string }> };
+      return parsed.tasks.filter((task) => task.name === taskName).length;
     };
     await expect.poll(() => readFile(waitsFile, "utf8").catch(() => "")).toContain(taskName);
     const savedWait = await readFile(waitsFile, "utf8");

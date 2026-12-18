@@ -311,10 +311,14 @@ export function projectRunContentNotification(
   if (channel === "chat:done") {
     const cancelled = cancelledProjection(payload, context);
     if (cancelled) return cancelled;
+    const settlement = isRecord(payload.settlement) ? payload.settlement : null;
+    const settledMessage = isRecord(settlement?.message) ? settlement.message : null;
+    const settledMessageId = boundedText(settledMessage?.id, 128);
     const chat = isRecord(payload.chat) ? payload.chat : null;
     const messages = Array.isArray(chat?.messages) ? chat.messages : [];
     const assistant = lastAssistantMessage(messages);
     const messageId =
+      settledMessageId ||
       boundedText(isRecord(assistant) ? assistant.id : undefined, 128) ||
       `assistant_${context.turnId}`;
     return event("done", { messageId }, true, "done");
