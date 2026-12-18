@@ -7,6 +7,7 @@ import {
   firstMatchingSettingsSection,
   isSettingsAnchor,
   matchesSettingsSearch,
+  matchingSettingsSections,
   pageFor,
   parseSettingsSearch,
   parseSettingsSection,
@@ -680,4 +681,62 @@ test("settingsPathLabel formats single-tab pages, multi-tab pages, anchors, and 
     settingsPathLabel("providers", "  Manage ", "", "Advanced"),
     "Settings → Models & Providers → Providers → Manage → Advanced",
   );
+});
+
+test("matchingSettingsSections returns all matching tabs and anchors in priority order", () => {
+  const connections = pageFor("remoteAccess");
+  assert.deepEqual(matchingSettingsSections(connections, "connect"), [
+    "remoteAccess",
+    "otherApps",
+    "peerHosts",
+  ]);
+  assert.deepEqual(matchingSettingsSections(connections, "other devices"), ["peerHosts"]);
+  assert.deepEqual(matchingSettingsSections(connections, ""), ["remoteAccess"]);
+
+  const approvals = pageFor("approvals");
+  assert.deepEqual(matchingSettingsSections(approvals, "controls"), ["appControls"]);
+
+  const models = pageFor("providers");
+  assert.deepEqual(matchingSettingsSections(models, "providers"), [
+    "providers",
+    "agentSlider",
+    "limits",
+  ]);
+
+  const devicesBots = pageFor("bots");
+  assert.deepEqual(matchingSettingsSections(devicesBots, "bot"), [
+    "bots",
+    "botComputers",
+    "botBubbles",
+    "computerUse",
+    "simulator",
+  ]);
+  assert.deepEqual(matchingSettingsSections(devicesBots, "computers"), ["botComputers"]);
+
+  const skillsConnectors = pageFor("mcp");
+  assert.deepEqual(matchingSettingsSections(skillsConnectors, "connect"), [
+    "mcp",
+    "skills",
+    "hooks",
+  ]);
+
+  const preferences = pageFor("appearance");
+  assert.deepEqual(matchingSettingsSections(preferences, "open links"), ["links"]);
+
+  // Hidden capabilities never appear in matchingSettingsSections.
+  const intelDevicesBots = availableSettingsPages(INTEL_MAC).find(
+    (page) => page.id === "devicesBots",
+  )!;
+  assert.deepEqual(matchingSettingsSections(intelDevicesBots, "lume"), []);
+
+  // firstMatchingSettingsSection always agrees with the first element of matchingSettingsSections.
+  for (const query of ["", "bot", "connect", "open links", "chat controls", "voice & speech"]) {
+    for (const page of availableSettingsPages(APPLE_SILICON)) {
+      assert.equal(
+        firstMatchingSettingsSection(page, query),
+        matchingSettingsSections(page, query)[0],
+        `${page.id} (${query})`,
+      );
+    }
+  }
 });
