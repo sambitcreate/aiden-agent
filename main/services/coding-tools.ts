@@ -31,6 +31,7 @@ import {
 } from "./coding-tool-matcher.js";
 import { agentShellCommandEnvironment } from "./agent-command-environment.js";
 import { runBoundedShellCommand } from "./bounded-shell-command.js";
+import { CommandOutputRedactor } from "../shared/command-output-redaction.js";
 import {
   constants as fsConstants,
   realpathSync,
@@ -2518,6 +2519,12 @@ function makeRunCommand(workspace: WorkspaceRootGuard, options: CodingToolOption
       try {
         if (leftovers?.signal)
           signal = signal ? AbortSignal.any([signal, leftovers.signal]) : leftovers.signal;
+        const streamRedactors = onUpdate
+          ? {
+              stdout: new CommandOutputRedactor(),
+              stderr: new CommandOutputRedactor(),
+            }
+          : null;
         const result = await runBoundedShellCommand({
           command,
           cwd: root,
@@ -2525,7 +2532,26 @@ function makeRunCommand(workspace: WorkspaceRootGuard, options: CodingToolOption
           timeoutMs: options.commandTimeoutMs ?? COMMAND_TIMEOUT_MS,
           maxOutputBytes: MAX_COMMAND_OUTPUT_BYTES,
           signal,
-          ...(handleLiveOutput ? { onOutput: handleLiveOutput } : {}),
+          ...(onUpdate && streamRedactors
+            ? {
+                onChunk: ({ stream, text }) => {
+                  const redacted = streamRedactors[stream].push(text);
+                  if (redacted.kind === "noop") return;
+                  handleLiveOutput?.({ stream, text: redacted.text });
+                  onUpdate({
+                    content: [{ type: "text", text: redacted.text }],
+                    details: {
+                      kind: "command_output_chunk",
+                      stream,
+                      text: redacted.text,
+                      ...(redacted.kind === "rewrite_suffix"
+                        ? { replaceTailChars: redacted.removeChars }
+                        : {}),
+                    },
+                  });
+                },
+              }
+            : {}),
           ...(leftovers ? { releaseLeftoversAfterMs: LEFTOVER_RELEASE_MS } : {}),
         });
         if (result.aborted) {

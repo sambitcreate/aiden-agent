@@ -93,6 +93,8 @@ export const NOTIFICATION_CHANNEL_VALUES = [
   "chat:subagent-escalations",
   "chat:subagents",
   "chat:timeline",
+  "chat:timeline-step",
+  "chat:command-output",
   "chat:todo",
   "chat:tool",
   /** Ephemeral live shell output deltas for an active tool call: `{streamId, toolCallId, chunks | clear}`. */
