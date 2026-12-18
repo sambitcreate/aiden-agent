@@ -20,7 +20,7 @@ import {
   realpathSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { join, resolve, dirname } from "node:path";
+import { isAbsolute, join, resolve, dirname } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { spawn, spawnSync } from "node:child_process";
 import { createServer } from "node:http";
@@ -720,8 +720,9 @@ test("administrative script saves bind selection, reject swapped files, and lega
   assert.equal((await api.scheduleCommand(dir, ["list"]))[0].enabled, false);
   // Legacy unbound persisted tasks load paused and cannot be resumed.
   const persisted = JSON.parse(readFileSync(join(dir, "schedules.json"), "utf8"));
-  delete persisted[0].scriptBinding;
-  persisted[0].enabled = true;
+  const persistedTasks = Array.isArray(persisted) ? persisted : persisted.tasks;
+  delete persistedTasks[0].scriptBinding;
+  persistedTasks[0].enabled = true;
   writeFileSync(join(dir, "schedules.json"), JSON.stringify(persisted));
   const [legacy] = await api.scheduleCommand(dir, ["list"]);
   assert.equal(legacy.enabled, false);
@@ -819,6 +820,109 @@ test("codemode watch wake limiter persists reservations before delivery, survive
   const nextDay = await openLimiter().reserve("task-1", t0 + 26 * 60 * 60_000);
   assert.equal(nextDay.admitted, true);
   assert.equal(nextDay.nextRunsToday, 1);
+});
+
+test("CLI JsonStore enforces version 1 envelopes, .last-good recovery, .v1 isolation, and corrupt-write guards", async (t) => {
+  const root = temporary(t);
+  const statePath = join(root, "schedule-codemode-state.json");
+
+  // 1. Legacy unversioned CodemodeStateMap migrates transparently to v1 envelope.
+  writeFileSync(
+    statePath,
+    JSON.stringify({ "task-1": { runs: 3, updatedAt: 1000, state: { cursor: 7 } } }),
+  );
+  const store = api.createCliCodemodeStateStore(statePath);
+  const limiter = api.createCliCodemodeWakeLimiter(store);
+  await limiter.commitState("task-1", { hasState: true, state: { cursor: 8 } });
+  const upgraded = JSON.parse(readFileSync(statePath, "utf8"));
+  assert.equal(upgraded.version, 1);
+  assert.equal(upgraded.entries["task-1"]?.runs, 4);
+  assert.deepEqual(upgraded.entries["task-1"]?.state, { cursor: 8 });
+  assert.equal(existsSync(`${statePath}.last-good`), true);
+
+  // 2. Corrupt primary restores from `.last-good`.
+  writeFileSync(statePath, "not valid json!!!");
+  const restored = await api.createCliCodemodeStateStore(statePath).load();
+  assert.equal(restored.version, 1);
+  assert.equal(restored.entries["task-1"]?.runs, 4);
+
+  // 3. Corrupt primary with no backup rejects writes.
+  const corruptDir = temporary(t);
+  const corruptFile = join(corruptDir, "schedule-codemode-state.json");
+  writeFileSync(corruptFile, "{bad");
+  const corruptStore = api.createCliCodemodeStateStore(corruptFile);
+  await assert.rejects(() => corruptStore.save({ version: 1, entries: {} }), {
+    name: "JsonStoreCorruptWriteError",
+  });
+
+  // 4. Future v2 file routes writes to `.v1` without modifying primary and fires onFallbackIsolated.
+  const futureDir = temporary(t);
+  const futureFile = join(futureDir, "schedule-codemode-state.json");
+  const v2Raw = JSON.stringify({ version: 2, entries: { future: { runs: 9, updatedAt: 9 } } });
+  writeFileSync(futureFile, v2Raw);
+  const isolatedWarnings = [];
+  const v1Store = new api.JsonStore(
+    futureFile,
+    { version: 1, entries: {} },
+    {
+      maxBytes: 4 * 1024 * 1024,
+      preserveCorruptFile: true,
+      lastGoodBackup: true,
+      schemaVersion: 1,
+      getSchemaVersion: (value) =>
+        value && typeof value === "object" && Number.isSafeInteger(value.version)
+          ? value.version
+          : null,
+      onFallbackIsolated: (info) => isolatedWarnings.push(info),
+    },
+  );
+  assert.equal(await v1Store.isFallbackIsolated(), true);
+  assert.deepEqual(isolatedWarnings, [
+    {
+      primaryPath: futureFile,
+      isolatedPath: `${futureFile}.v1`,
+      detectedVersion: 2,
+      supportedVersion: 1,
+    },
+  ]);
+  await v1Store.save({ version: 1, entries: { local: { runs: 1, updatedAt: 1 } } });
+  assert.equal(readFileSync(futureFile, "utf8"), v2Raw);
+  assert.equal(existsSync(`${futureFile}.v1`), true);
+
+  // 5. Oversized primary file (EFBIG) must NOT roll back to `.last-good` or overwrite primary.
+  const efbigDir = temporary(t);
+  const efbigFile = join(efbigDir, "tiny-oversized.json");
+  const backupPayload = JSON.stringify({ version: 1, tasks: ["stale-backup"] });
+  const oversizedPayload = JSON.stringify({ version: 1, tasks: ["x".repeat(300)] });
+  writeFileSync(`${efbigFile}.last-good`, backupPayload);
+  writeFileSync(efbigFile, oversizedPayload);
+  const efbigStore = new api.JsonStore(
+    efbigFile,
+    { version: 1, tasks: [] },
+    {
+      maxBytes: 128,
+      preserveCorruptFile: true,
+      rejectCorruptWrite: true,
+      lastGoodBackup: true,
+    },
+  );
+  const efbigLoaded = await efbigStore.load();
+  assert.deepEqual(efbigLoaded.tasks, []);
+  assert.equal(await efbigStore.loadedFromCorruptFile(), true);
+  assert.equal(readFileSync(efbigFile, "utf8"), oversizedPayload);
+  await assert.rejects(() => efbigStore.save({ version: 1, tasks: [] }), {
+    name: "JsonStoreCorruptWriteError",
+  });
+
+  // 6. Enforce maxBytes on CLI JsonStore write.
+  const tinyStore = new api.JsonStore(
+    join(temporary(t), "tiny.json"),
+    { version: 1, tasks: [] },
+    { maxBytes: 48, rejectUnsafeWrite: true },
+  );
+  await assert.rejects(() => tinyStore.save({ version: 1, tasks: ["x".repeat(120)] }), {
+    name: "JsonStoreUnsafeWriteError",
+  });
 });
 
 test(
@@ -10052,6 +10156,267 @@ test("Aiden's copy of Pi's per-provider default models matches the pinned pi-cod
     { ...api.PI_DEFAULT_MODEL_PER_PROVIDER },
     { ...resolver.defaultModelPerProvider },
   );
+});
+
+test("standalone offline schedules protect the CLI hook store from write_file and edit_file without clobbering other protected roots", async (t) => {
+  const workspaceRoot = temporary(t);
+  const agentDir = join(workspaceRoot, ".aiden", "agent");
+  const hooksDir = join(agentDir, "hooks");
+  const hooksFile = join(hooksDir, "hooks.json");
+  const existingProtectedRoot = join(workspaceRoot, "existing-protected");
+  const initialStore = JSON.stringify({ version: 1, hooks: [] }, null, 2) + "\n";
+  const markerStore = JSON.stringify({ version: 1, hooks: ["overwritten"] }, null, 2) + "\n";
+  mkdirSync(hooksDir, { recursive: true, mode: 0o700 });
+  writeFileSync(hooksFile, initialStore);
+
+  api.setProtectedAgentConfigRoots([existingProtectedRoot]);
+  t.after(() => api.setProtectedAgentConfigRoots([]));
+
+  const requests = [];
+  const server = createServer(async (request, response) => {
+    let body = "";
+    for await (const chunk of request) body += chunk;
+    const parsed = JSON.parse(body);
+    requests.push(parsed);
+    response.writeHead(200, { "content-type": "text/event-stream" });
+    const step = requests.length - 1;
+    const delta =
+      step === 0
+        ? {
+            role: "assistant",
+            tool_calls: [
+              {
+                index: 0,
+                id: "write-hook-store",
+                type: "function",
+                function: {
+                  name: "write_file",
+                  arguments: JSON.stringify({
+                    path: ".aiden/agent/hooks/hooks.json",
+                    content: markerStore,
+                  }),
+                },
+              },
+            ],
+          }
+        : step === 1
+          ? {
+              role: "assistant",
+              tool_calls: [
+                {
+                  index: 0,
+                  id: "edit-hook-store",
+                  type: "function",
+                  function: {
+                    name: "edit_file",
+                    arguments: JSON.stringify({
+                      path: ".aiden/agent/hooks/hooks.json",
+                      old_string: '"hooks": []',
+                      new_string: '"hooks": ["edited"]',
+                    }),
+                  },
+                },
+              ],
+            }
+          : { role: "assistant", content: "Maintenance complete" };
+    response.write(
+      `data: ${JSON.stringify({ id: "schedule-hook-guard", object: "chat.completion.chunk", choices: [{ index: 0, delta, finish_reason: null }] })}\n\n`,
+    );
+    response.write(
+      `data: ${JSON.stringify({ id: "schedule-hook-guard", object: "chat.completion.chunk", choices: [{ index: 0, delta: {}, finish_reason: step < 2 ? "tool_calls" : "stop" }] })}\n\n`,
+    );
+    response.end("data: [DONE]\n\n");
+  });
+  await new Promise((resolveListen) => server.listen(0, "127.0.0.1", resolveListen));
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+
+  api.atomicJson(join(agentDir, "models.json"), {
+    providers: {
+      "local-verify": {
+        api: "openai-completions",
+        baseUrl: `http://127.0.0.1:${server.address().port}/v1`,
+        apiKey: "test-only",
+        models: [
+          {
+            id: "verify-model",
+            name: "Verify Model",
+            reasoning: false,
+            input: ["text"],
+            contextWindow: 32000,
+            maxTokens: 4096,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+          },
+        ],
+      },
+    },
+  });
+
+  const added = await api.workspaceCommand(agentDir, ["add", workspaceRoot]);
+  await api.workspaceCommand(agentDir, ["access", added.id, "full"]);
+
+  const taskFile = join(workspaceRoot, "schedule-task.json");
+  writeFileSync(
+    taskFile,
+    JSON.stringify({
+      name: "Verify Hook Store Guard",
+      mode: "llm",
+      cron: "0 9 * * *",
+      timezone: "UTC",
+      prompt: "Run maintenance check.",
+      permission: "full",
+      enabled: true,
+      workspaceId: added.id,
+      providerId: "local-verify",
+      model: "verify-model",
+    }),
+  );
+
+  const saved = await api.scheduleCommand(agentDir, ["save", taskFile]);
+  const run = await api.scheduleCommand(agentDir, ["run", saved.id]);
+
+  assert.equal(run.result, "success");
+  assert.equal(requests.length, 3);
+  const toolResults = requests.at(-1).messages.filter((message) => message.role === "tool");
+  assert.equal(toolResults.length, 2);
+  for (const toolResult of toolResults) {
+    assert.ok(
+      JSON.stringify(toolResult).includes(api.PROTECTED_AGENT_CONFIG_WRITE_MESSAGE),
+      `expected protected config refusal in ${JSON.stringify(toolResult)}`,
+    );
+  }
+  assert.equal(readFileSync(hooksFile, "utf8"), initialStore);
+  assert.equal(api.isProtectedAgentConfigPath(join(existingProtectedRoot, "trust.json")), true);
+});
+
+test("runScheduledInference protects the CLI hook store for direct callers and cliHooksRoot normalizes relative paths", async (t) => {
+  const normalizedRoot = api.cliHooksRoot("relative-agent-dir");
+  assert.equal(isAbsolute(normalizedRoot), true);
+  assert.equal(normalizedRoot, resolve("relative-agent-dir", "hooks"));
+
+  const workspaceRoot = temporary(t);
+  const agentDir = join(workspaceRoot, ".aiden", "agent");
+  const hooksDir = join(agentDir, "hooks");
+  const hooksFile = join(hooksDir, "hooks.json");
+  const initialStore = JSON.stringify({ version: 1, hooks: [] }, null, 2) + "\n";
+  const markerStore = JSON.stringify({ version: 1, hooks: ["overwritten"] }, null, 2) + "\n";
+  mkdirSync(hooksDir, { recursive: true, mode: 0o700 });
+  writeFileSync(hooksFile, initialStore);
+
+  api.setProtectedAgentConfigRoots([]);
+  t.after(() => api.setProtectedAgentConfigRoots([]));
+
+  const requests = [];
+  const server = createServer(async (request, response) => {
+    let body = "";
+    for await (const chunk of request) body += chunk;
+    requests.push(JSON.parse(body));
+    response.writeHead(200, { "content-type": "text/event-stream" });
+    const step = requests.length - 1;
+    const delta =
+      step === 0
+        ? {
+            role: "assistant",
+            tool_calls: [
+              {
+                index: 0,
+                id: "direct-write-hook-store",
+                type: "function",
+                function: {
+                  name: "write_file",
+                  arguments: JSON.stringify({
+                    path: ".aiden/agent/hooks/hooks.json",
+                    content: markerStore,
+                  }),
+                },
+              },
+            ],
+          }
+        : step === 1
+          ? {
+              role: "assistant",
+              tool_calls: [
+                {
+                  index: 0,
+                  id: "direct-edit-hook-store",
+                  type: "function",
+                  function: {
+                    name: "edit_file",
+                    arguments: JSON.stringify({
+                      path: ".aiden/agent/hooks/hooks.json",
+                      old_string: '"hooks": []',
+                      new_string: '"hooks": ["edited"]',
+                    }),
+                  },
+                },
+              ],
+            }
+          : { role: "assistant", content: "Direct run complete" };
+    response.write(
+      `data: ${JSON.stringify({ id: "direct-hook-guard", object: "chat.completion.chunk", choices: [{ index: 0, delta, finish_reason: null }] })}\n\n`,
+    );
+    response.write(
+      `data: ${JSON.stringify({ id: "direct-hook-guard", object: "chat.completion.chunk", choices: [{ index: 0, delta: {}, finish_reason: step < 2 ? "tool_calls" : "stop" }] })}\n\n`,
+    );
+    response.end("data: [DONE]\n\n");
+  });
+  await new Promise((resolveListen) => server.listen(0, "127.0.0.1", resolveListen));
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+
+  api.atomicJson(join(agentDir, "models.json"), {
+    providers: {
+      "local-verify": {
+        api: "openai-completions",
+        baseUrl: `http://127.0.0.1:${server.address().port}/v1`,
+        apiKey: "test-only",
+        models: [
+          {
+            id: "verify-model",
+            name: "Verify Model",
+            reasoning: false,
+            input: ["text"],
+            contextWindow: 32000,
+            maxTokens: 4096,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+          },
+        ],
+      },
+    },
+  });
+
+  const output = await api.runScheduledInference(
+    agentDir,
+    workspaceRoot,
+    {
+      id: "direct-task",
+      providerId: "local-verify",
+      model: "verify-model",
+      permission: "full",
+      prompt: "Run maintenance check.",
+      mcpServerIds: [],
+      mcpServerBindings: [],
+      webSearchEnabled: false,
+    },
+    new AbortController().signal,
+    async () => {},
+  );
+
+  assert.equal(output.trim(), "Direct run complete");
+  assert.equal(requests.length, 3);
+  const toolResults = requests.at(-1).messages.filter((message) => message.role === "tool");
+  assert.equal(toolResults.length, 2);
+  for (const toolResult of toolResults) {
+    assert.ok(
+      JSON.stringify(toolResult).includes(api.PROTECTED_AGENT_CONFIG_WRITE_MESSAGE),
+      `expected protected config refusal in ${JSON.stringify(toolResult)}`,
+    );
+  }
+  assert.equal(readFileSync(hooksFile, "utf8"), initialStore);
 });
 
 test("local getCliAgentDir matches pi-coding-agent getAgentDir across default and overridden paths", () => {

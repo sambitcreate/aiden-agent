@@ -28,6 +28,7 @@ import {
 } from "../lib/ipc";
 import { parseSettingsSection, settingsLocation } from "../lib/settings-section";
 import { isSafeSubagentIdentifier } from "../shared/subagent-runs";
+import { DEEP_LINK_CHAT_NOT_FOUND_PATH } from "../shared/deep-link";
 import { consumePendingChatHandoff, notifyPendingChatHandoff } from "../lib/chat-handoff-bridge";
 import { seedComposerAttachments } from "../lib/composer-draft-store";
 import type { Attachment } from "../lib/types";
@@ -105,6 +106,7 @@ import {
   subscribeDetachedTerminalChats,
 } from "../lib/chat-terminal-sync";
 import { parseChatActivitySnapshot } from "../shared/chat-activity";
+import { applyChatTurnSettlement } from "../lib/chat-settlement";
 import { isChatCacheDeleted } from "../lib/chat-deletion-cache";
 import type { Chat } from "../lib/types";
 import { useAppendReconciliationRequired } from "../lib/append-reconciliation";
@@ -657,6 +659,25 @@ function RootContent() {
           })();
         },
         (owner) => reconcileChatCacheAfterIdle(owner.chatId),
+        (settlement) => {
+          if (isChatCacheDeleted(settlement.chatId)) return true;
+          return (async () => {
+            if (isChatCacheDeleted(settlement.chatId)) return true;
+            const chatKey = queryKeys.chat(settlement.chatId);
+            await queryClient.cancelQueries({ queryKey: chatKey, exact: true });
+            if (isChatCacheDeleted(settlement.chatId)) return true;
+            const current = queryClient.getQueryData<Chat | null>(chatKey);
+            const merged = applyChatTurnSettlement(current, settlement);
+            if (!merged.ok) return false;
+            queryClient.setQueryData<Chat | null>(chatKey, (latest) =>
+              isChatCacheDeleted(settlement.chatId)
+                ? latest
+                : preferLatestTerminalChat(latest, merged.chat),
+            );
+            await queryClient.invalidateQueries({ queryKey: queryKeys.chats });
+            return true;
+          })();
+        },
       ),
     [queryClient, reconcileChatCacheAfterIdle],
   );
@@ -806,6 +827,13 @@ function RootContent() {
             acknowledge("blocked");
             return;
           }
+        }
+        if (payload.path === DEEP_LINK_CHAT_NOT_FOUND_PATH) {
+          toast.error(
+            "Chat not found. It may have been deleted or isn't available in the main window.",
+          );
+          acknowledge("opened");
+          return;
         }
         const current = latestNavRef.current;
         if (current.navigationBlockedReason) {

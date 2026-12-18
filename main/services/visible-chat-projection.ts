@@ -1,5 +1,11 @@
 import { persistedChatWorkspaceId } from "../../renderer/shared/chat-workspace.js";
-import type { Attachment, Chat } from "./types.js";
+import type { Attachment, Chat, ChatMessage, ChatTurnSettlement } from "./types.js";
+import type {
+  ChatMessage as SharedChatMessage,
+  ChatMeta as SharedChatMeta,
+} from "../../renderer/shared/ipc-chat-schedule-contracts.js";
+import { isFailedAssistantTurn } from "../../renderer/shared/chat-row-state.js";
+import { chatSummaryRevision } from "./chat-summary-revision.js";
 import type { SkillProvenanceV1 } from "../../renderer/shared/slash-commands.js";
 import { storedImageHashOf } from "./chat-image-store.js";
 import { imagePixelSize } from "../../renderer/shared/image-dimensions.js";
@@ -88,23 +94,90 @@ function attachmentsForRenderer(
   });
 }
 
+/** Strip private provider protocol and image bytes for a single message crossing into the renderer. */
+export function messageForRenderer(chatId: string, message: ChatMessage): SharedChatMessage {
+  const { pi: _privatePiProtocol, ...visible } = message;
+  return {
+    ...visible,
+    attachments: attachmentsForRenderer(chatId, message.attachments),
+    providerFailure:
+      message.role === "assistant" ? parseProviderFailureV1(message.providerFailure) : undefined,
+  };
+}
+
+/** Project updated renderer-safe chat metadata from a persisted Chat without cloning its messages. */
+export function chatMetaForRenderer(chat: Chat): SharedChatMeta {
+  let lastAssistant: ChatMessage | undefined;
+  let lastAssistantSequence = -1;
+  for (let i = chat.messages.length - 1; i >= 0; i--) {
+    const candidate = chat.messages[i]!;
+    if (
+      candidate.role === "assistant" &&
+      (candidate.content.trim().length > 0 ||
+        candidate.providerFailure !== undefined ||
+        (candidate.attachments?.length ?? 0) > 0 ||
+        (candidate.htmlArtifacts?.length ?? 0) > 0 ||
+        (candidate.uiVisuals?.length ?? 0) > 0 ||
+        (candidate.appPanels?.length ?? 0) > 0 ||
+        candidate.subagents !== undefined ||
+        candidate.timeline !== undefined)
+    ) {
+      lastAssistant = candidate;
+      lastAssistantSequence = i;
+      break;
+    }
+  }
+  return {
+    id: chat.id,
+    title: chat.title,
+    workspaceId: chat.workspaceId,
+    ...(chat.botId ? { botId: chat.botId } : {}),
+    ...(chat.owner ? { owner: chat.owner } : {}),
+    providerId: chat.providerId,
+    model: chat.model,
+    ...(chat.thinkingLevel ? { thinkingLevel: chat.thinkingLevel } : {}),
+    ...(lastAssistant !== undefined
+      ? {
+          lastAssistantAt: lastAssistant.createdAt,
+          lastAssistantSequence,
+          lastAssistantMessageId: lastAssistant.id,
+        }
+      : {}),
+    ...(lastAssistant && isFailedAssistantTurn(lastAssistant) ? { lastAssistantFailed: true } : {}),
+    ...(chat.forkedFrom ? { forkedFrom: chat.forkedFrom } : {}),
+    ...(chat.startedBy ? { startedBy: chat.startedBy } : {}),
+    ...(chat.ephemeral === true ? { ephemeral: true as const } : {}),
+    ...(chat.designMode === true ? { designMode: true as const } : {}),
+    createdAt: chat.createdAt,
+    updatedAt: chat.updatedAt,
+  };
+}
+
+/** Build a constant-size delta settlement payload for terminal `chat:done` / `chat:error` events. */
+export function chatTurnSettlementForRenderer(
+  chat: Chat | null | undefined,
+  message?: ChatMessage,
+  previousSummaryRevision?: string,
+): ChatTurnSettlement | undefined {
+  if (!chat) return undefined;
+  const meta = chatMetaForRenderer(chat);
+  return {
+    chatId: chat.id,
+    ...(message ? { message: messageForRenderer(chat.id, message) } : {}),
+    meta,
+    summaryRevision: chatSummaryRevision(chat),
+    ...(previousSummaryRevision !== undefined ? { previousSummaryRevision } : {}),
+    messageCount: chat.messages.length,
+  };
+}
+
 /** Strip private provider protocol and image bytes before a Chat crosses into the renderer. */
 export function chatForRenderer(chat: Chat | null): Chat | null {
   if (!chat) return null;
   const { firstMessageCommit: _privateFirstMessageCommit, ...visibleChat } = chat;
   return {
     ...visibleChat,
-    messages: chat.messages.map((message) => {
-      const { pi: _privatePiProtocol, ...visible } = message;
-      return {
-        ...visible,
-        attachments: attachmentsForRenderer(chat.id, message.attachments),
-        providerFailure:
-          message.role === "assistant"
-            ? parseProviderFailureV1(message.providerFailure)
-            : undefined,
-      };
-    }),
+    messages: chat.messages.map((message) => messageForRenderer(chat.id, message)),
   };
 }
 
