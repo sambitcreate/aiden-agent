@@ -198,15 +198,20 @@ test.describe("conversational scheduling", () => {
     await expect(recap.getByRole("listitem")).toContainText("When should the workspace brief run?");
     await expect(recap.getByRole("listitem")).toContainText("Weekdays");
     expect(scenario.error).toBeUndefined();
-    const tasks = JSON.parse(
+    const persisted = JSON.parse(
       await readFile(join(aiden.userDataDir, "schedules.json"), "utf8"),
-    ) as Array<{
-      name: string;
-      providerId?: string;
-      model?: string;
-      cron: string;
-      permission: string;
-    }>;
+    ) as {
+      version: number;
+      tasks: Array<{
+        name: string;
+        providerId?: string;
+        model?: string;
+        cron: string;
+        permission: string;
+      }>;
+    };
+    expect(persisted.version).toBe(1);
+    const tasks = persisted.tasks;
     expect(tasks).toHaveLength(1);
     expect(tasks[0]).toMatchObject({
       name: "Audit workspace brief",

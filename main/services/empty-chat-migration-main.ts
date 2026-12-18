@@ -2,6 +2,11 @@ import * as path from "node:path";
 import { app, logger } from "../platform.js";
 import { DataStore } from "./data-store.js";
 import { readRegularFile, decodeUtf8 } from "./regular-file-read.js";
+import { readScheduledRunChatIdsFromSqlite } from "./schedule-run-ledger.js";
+import {
+  extractScheduledChatIdsFromJson,
+  extractScheduledTaskRefsFromJson,
+} from "./schedule-store-envelope.js";
 import { chatStore } from "./chat-store.js";
 import { chatApplicationService } from "./chat-application-service-main.js";
 import { configStore } from "./config-store.js";
@@ -30,26 +35,37 @@ const migration = new DataStore<EmptyChatMigrationState>(
   },
 );
 
-/** Protect even disabled tasks and retained historical runs, without normalizing away invalid records. */
+/** Protect even disabled tasks and retained historical runs of live tasks, without normalizing away invalid records. */
 async function scheduledChatIds(): Promise<Set<string>> {
   const ids = new Set<string>();
-  for (const file of ["schedules.json", "schedule-runs.json"]) {
-    let bytes: Buffer;
-    try {
-      bytes = await readRegularFile(path.join(app.getPath("userData"), file), 16 * 1024 * 1024);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
-      throw error;
+  const activeTaskIds = new Set<string>();
+  const userData = app.getPath("userData");
+  try {
+    const taskBytes = await readRegularFile(
+      path.join(userData, "schedules.json"),
+      16 * 1024 * 1024,
+    );
+    const parsedTasks: unknown = JSON.parse(decodeUtf8(taskBytes));
+    const refs = extractScheduledTaskRefsFromJson(parsedTasks);
+    for (const taskId of refs.taskIds) activeTaskIds.add(taskId);
+    for (const chatId of refs.chatIds) ids.add(chatId);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+  try {
+    const legacyRunBytes = await readRegularFile(
+      path.join(userData, "schedule-runs.json"),
+      16 * 1024 * 1024,
+    );
+    const parsedRuns: unknown = JSON.parse(decodeUtf8(legacyRunBytes));
+    for (const chatId of extractScheduledChatIdsFromJson(parsedRuns, "runs", activeTaskIds)) {
+      ids.add(chatId);
     }
-    const records: unknown = JSON.parse(decodeUtf8(bytes));
-    if (!Array.isArray(records))
-      throw new Error("Scheduled chat references could not be read safely.");
-    for (const record of records) {
-      if (!record || typeof record !== "object" || Array.isArray(record)) {
-        throw new Error("Scheduled chat references could not be read safely.");
-      }
-      if (typeof record.chatId === "string") ids.add(record.chatId);
-    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+  for (const chatId of readScheduledRunChatIdsFromSqlite(userData, activeTaskIds)) {
+    ids.add(chatId);
   }
   return ids;
 }
