@@ -426,6 +426,15 @@ function createStatements(db: DatabaseSync) {
          AND recovery_recorded_at IS NULL
          AND state IN ('completed', 'remote_error', 'unknown', 'interrupted')`,
     ),
+    acknowledgeForegroundRunEffects: db.prepare(
+      `UPDATE effects
+       SET recovery_recorded_at = MAX(updated_at, ?)
+       WHERE chat_id = ?
+         AND run_id = ?
+         AND lane = 'foreground'
+         AND recovery_recorded_at IS NULL
+         AND state IN ('completed', 'remote_error', 'unknown', 'interrupted')`,
+    ),
     deleteEffectsByChat: db.prepare("DELETE FROM effects WHERE chat_id = ?"),
     recoverPreparedEffects: db.prepare(
       `UPDATE effects
@@ -1464,18 +1473,28 @@ export class PiRuntimeEffectStore {
 
   /**
    * A foreground visible-turn commit proves only foreground-lane effects have
-   * a durable Pi result. Child sessions are intentionally in-memory, so their
-   * effects remain pending until an explicit no-repeat recovery boundary is
-   * committed to the foreground journal.
+   * a durable Pi result. Passing `runId` scopes acknowledgement strictly to
+   * that turn so a late ack can never pre-acknowledge a subsequent turn's
+   * effects. Child sessions are intentionally in-memory, so their effects
+   * remain pending until an explicit no-repeat recovery boundary is committed
+   * to the foreground journal.
    */
-  async acknowledgeChatEffectsDurable(chatId: string): Promise<void> {
+  async acknowledgeChatEffectsDurable(chatId: string, runId?: string): Promise<void> {
     this.requireReady();
-    if (!isSafePiRuntimeIdentity(chatId)) {
+    if (
+      !isSafePiRuntimeIdentity(chatId) ||
+      (runId !== undefined && !isSafePiRuntimeIdentity(runId))
+    ) {
       throw new Error("Invalid Pi runtime effect chat acknowledgement.");
     }
     const recordedAt = this.currentTime();
     this.transaction((sql) => {
-      const changes = Number(sql.acknowledgeForegroundChatEffects.run(recordedAt, chatId).changes);
+      const changes = Number(
+        (runId !== undefined
+          ? sql.acknowledgeForegroundRunEffects.run(recordedAt, chatId, runId)
+          : sql.acknowledgeForegroundChatEffects.run(recordedAt, chatId)
+        ).changes,
+      );
       if (changes > 0) sql.bumpRevision.run();
     });
   }

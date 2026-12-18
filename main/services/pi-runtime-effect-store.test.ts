@@ -379,6 +379,66 @@ test("restart recovery installs one durable no-repeat boundary before releasing 
   });
 });
 
+test("turn-scoped acknowledgeChatEffectsDurable(chatId, runId) never pre-acknowledges a later turn's effects", async () => {
+  await withTempDirectory(async (directory) => {
+    const store = makeStore(directory, 1_000);
+    await store.initialize();
+
+    const turnOneOp = {
+      ...operation("operation-turn-1", "chat-scoped"),
+      runId: "stream-turn-1",
+    };
+    await store.startOperation(turnOneOp);
+    const turnOneEffect = effect(turnOneOp, "effect-turn-1", {
+      toolName: "write_file",
+      replay: "never",
+    });
+    await store.prepareEffect(turnOneEffect);
+    await store.markEffectDispatchStarted(effectOwner(turnOneEffect));
+    await store.finishEffect({
+      ...effectOwner(turnOneEffect),
+      state: "completed",
+      terminalDigest: piRuntimeTerminalDigest("turn-1-ok"),
+    });
+    await store.finishOperation(turnOneOp.operationId, "completed");
+
+    const turnTwoOp = {
+      ...operation("operation-turn-2", "chat-scoped"),
+      runId: "stream-turn-2",
+    };
+    await store.startOperation(turnTwoOp);
+    const turnTwoEffect = effect(turnTwoOp, "effect-turn-2", {
+      toolName: "write_file",
+      replay: "never",
+    });
+    await store.prepareEffect(turnTwoEffect);
+    await store.markEffectDispatchStarted(effectOwner(turnTwoEffect));
+    await store.finishEffect({
+      ...effectOwner(turnTwoEffect),
+      state: "completed",
+      terminalDigest: piRuntimeTerminalDigest("turn-2-ok"),
+    });
+    await store.finishOperation(turnTwoOp.operationId, "completed");
+
+    // Acknowledging turn 1 leaves turn 2's uncommitted effect needing recovery.
+    await store.acknowledgeChatEffectsDurable("chat-scoped", "stream-turn-1");
+    assert.deepEqual(
+      (await store.listEffectsNeedingRecoveryByChat("chat-scoped")).map(({ effectId }) => effectId),
+      ["effect-turn-2"],
+    );
+
+    // Invalid runId fails closed.
+    await assert.rejects(
+      () => store.acknowledgeChatEffectsDurable("chat-scoped", ""),
+      /Invalid Pi runtime effect chat acknowledgement/u,
+    );
+
+    // Once turn 2 commits its Pi turn, acknowledging turn 2 clears its effect too.
+    await store.acknowledgeChatEffectsDurable("chat-scoped", "stream-turn-2");
+    assert.deepEqual(await store.listEffectsNeedingRecoveryByChat("chat-scoped"), []);
+  });
+});
+
 test("prepare, dispatch, and terminal writes are durable, minimal, and idempotent", async () => {
   await withTempDirectory(async (directory) => {
     const store = makeStore(directory);
