@@ -467,6 +467,7 @@ test("a root manifest change skips the native jobs only when it touches host npm
   const manifest = (fields) =>
     JSON.stringify({ name: "aiden", version: "1.0.0", ...fields }, null, 2);
   const scripts = {
+    "lint:swift": "xcrun swift format lint --strict --recursive ios native",
     "test:foo": "tsx --test a.ts",
     "test:form-fill:native": "swift test --package-path native/cua-s1-forms",
     "test:ios-release": "ruby a.rb",
@@ -482,6 +483,10 @@ test("a root manifest change skips the native jobs only when it touches host npm
   for (const [name, head] of [
     ["a dependency", manifest({ dependencies: { left: "1.0.0" }, scripts })],
     ["the version", manifest({ scripts, version: "1.0.1" })],
+    [
+      "the Swift lint script",
+      manifest({ scripts: { ...scripts, "lint:swift": "xcrun swift format lint ios" } }),
+    ],
     [
       "the iOS job's script",
       manifest({ scripts: { ...scripts, "test:ios-release": "ruby b.rb" } }),
