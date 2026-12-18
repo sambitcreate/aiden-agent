@@ -983,11 +983,11 @@ test("terminal writes pause across workspace mutations and documents lose PTYs o
   const readyToShow = main.indexOf('createdWindow.once("ready-to-show"', renderProcessGone);
   assert.match(
     main.slice(didStartLoading, renderProcessGone),
-    /terminalService\.closeForWebContents\(createdWebContentsId\)/u,
+    /terminalService\.detachForWebContents\(createdWebContentsId\)/u,
   );
   assert.match(
     main.slice(renderProcessGone, readyToShow),
-    /terminalService\.closeForWebContents\(createdWebContentsId\)/u,
+    /terminalService\.detachForWebContents\(createdWebContentsId\)/u,
   );
 });
 

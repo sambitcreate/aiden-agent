@@ -2,20 +2,18 @@
 // docs/settings-design-system.md: FieldSets, Field rows, trailing Switches, and FieldRowButton links.
 
 import * as React from "react";
-import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { ChevronRight } from "lucide-react";
-import { Field, FieldRowButton, FieldSet, Switch, toast } from "../ui";
+import { Field, FieldRowButton, FieldSet, Switch } from "../ui";
 import { SettingsAnchorContext } from "./settings-page";
-import { settingsApi } from "../../lib/ipc";
-import { userFacingErrorMessage } from "../../lib/ipc-error";
-import { queryKeys, useProviders, useSettings } from "../../lib/queries";
+import { useProviders, useSettings } from "../../lib/queries";
+import { useSettingsSave } from "../../lib/use-settings-save";
+import { SettingsSaveBanner } from "./settings-save-banner";
 import { useBotBubbles } from "../../lib/bot-bubbles-api";
 import { isUsable } from "../../lib/model-picker-data";
 import { prefersReducedMotion } from "../../lib/appearance-runtime";
 import { glideIntoView } from "../../lib/scroll-into-view";
 import { settingsLocation, type SettingsSection } from "../../lib/settings-section";
-import type { AppSettings } from "../../lib/types";
 import { botMessagingEnabled } from "../../shared/bot-messages";
 import { APPROVAL_MODE_LABELS, effectiveApprovalMode } from "../../shared/approval-mode";
 import {
@@ -49,18 +47,17 @@ export function BotBubblesSettings({
 }: {
   onOpenSection?: (section: SettingsSection) => void;
 } = {}) {
-  const queryClient = useQueryClient();
   const settings = useSettings();
   const providers = useProviders();
   const bubbles = useBotBubbles();
-  const [savingBubbles, setSavingBubbles] = React.useState(false);
-  const [savingMessaging, setSavingMessaging] = React.useState(false);
+  const saveState = useSettingsSave();
+  const { saving } = saveState;
 
   const saved = settings.data as BotBubblesPatch | undefined;
   // Both bubble switches are on unless the person turned them off.
   const enabled = saved?.botBubblesEnabled !== false;
   const floatOverApps = saved?.botBubblesFloatOverApps !== false;
-  const bubblesDisabled = settings.isLoading || savingBubbles;
+  const bubblesDisabled = settings.isLoading;
 
   const usableModel = (providers.data ?? []).some(isUsable);
   const approvalMode = effectiveApprovalMode(settings.data, usableModel);
@@ -83,38 +80,24 @@ export function BotBubblesSettings({
     return glideIntoView(bubblesSectionRef.current, { animate: !prefersReducedMotion() });
   }, [scrollRequest]);
 
-  const saveBubbles = async (patch: BotBubblesPatch) => {
-    setSavingBubbles(true);
-    try {
-      const next = await settingsApi.set(patch);
-      queryClient.setQueryData(queryKeys.settings, next);
-    } catch (error) {
-      toast.error(userFacingErrorMessage(error, "Aiden couldn’t save the bubble setting."));
-    } finally {
-      setSavingBubbles(false);
-    }
+  const saveBubbles = (patch: BotBubblesPatch) => {
+    const failure =
+      patch.botBubblesEnabled !== undefined
+        ? "Aiden couldn’t change Allow bubbles."
+        : "Aiden couldn’t change Float over other apps.";
+    void saveState.save(patch, failure);
   };
 
-  const saveBotMessaging = async (next: boolean) => {
-    const previous = queryClient.getQueryData<AppSettings>(queryKeys.settings);
-    queryClient.setQueryData<AppSettings>(queryKeys.settings, (current) => ({
-      ...(current ?? {}),
-      botMessaging: next,
-    }));
-    setSavingMessaging(true);
-    try {
-      const updated = await settingsApi.set({ botMessaging: next });
-      queryClient.setQueryData<AppSettings>(queryKeys.settings, updated);
-    } catch {
-      queryClient.setQueryData(queryKeys.settings, previous);
-      toast.error("Couldn't change Bot messaging.");
-    } finally {
-      setSavingMessaging(false);
-    }
+  const saveBotMessaging = (next: boolean) => {
+    // Bot-to-bot messaging is a security setting: wait for main to confirm.
+    void saveState.save({ botMessaging: next }, "Couldn’t change Bot messaging.", {
+      optimistic: false,
+    });
   };
 
   return (
     <>
+      <SettingsSaveBanner save={saveState} className="mb-4" />
       <div ref={bubblesSectionRef}>
         <FieldSet title="Bubbles">
           <Field
@@ -124,7 +107,8 @@ export function BotBubblesSettings({
             <Switch
               checked={enabled}
               disabled={bubblesDisabled}
-              onCheckedChange={(checked) => void saveBubbles({ botBubblesEnabled: checked })}
+              aria-busy={saving}
+              onCheckedChange={(checked) => saveBubbles({ botBubblesEnabled: checked })}
               aria-label="Allow bubbles"
             />
           </Field>
@@ -136,9 +120,8 @@ export function BotBubblesSettings({
               <Switch
                 checked={floatOverApps}
                 disabled={bubblesDisabled || !enabled}
-                onCheckedChange={(checked) =>
-                  void saveBubbles({ botBubblesFloatOverApps: checked })
-                }
+                aria-busy={saving}
+                onCheckedChange={(checked) => saveBubbles({ botBubblesFloatOverApps: checked })}
                 aria-label="Float over other apps"
               />
             </Field>
@@ -159,8 +142,9 @@ export function BotBubblesSettings({
           <Switch
             aria-label="Bot messaging"
             checked={botMessagingEnabled(settings.data)}
-            disabled={settings.isLoading || savingMessaging}
-            onCheckedChange={(next) => void saveBotMessaging(next)}
+            disabled={settings.isLoading}
+            aria-busy={saving}
+            onCheckedChange={saveBotMessaging}
           />
         </Field>
       </FieldSet>

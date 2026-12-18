@@ -308,7 +308,7 @@ Every UI text step scales from the user's `--ui-font-size` (`12–18px`, default
 - **`text-regular-strong` does NOT exist** in `@theme inline` — always use `text-strong font-medium`.
 - **Never use `text-strong` as a color utility:** It sets `font-size`, not color (use `text-primary`).
 - **Use `tabular-nums`** on all changing counters, file sizes, diff totals (`+12 −4`), percentages, timers, and table numeric columns.
-- **Settings H1 scaling:** `.settings-page-heading h1` and `.appearance-heading h1` scale dynamically with `--ui-font-size` via `clamp(20px, calc(var(--ui-font-size) * 1.85), 32px)` at `line-height: 1.25` (`letter-spacing: -0.025em`, `renderer/styles.css:1229`).
+- **Settings H1 scaling:** `.settings-page-heading h1` scales dynamically with `--ui-font-size` via `clamp(20px, calc(var(--ui-font-size) * 1.85), 32px)` at `line-height: 1.25` (`letter-spacing: -0.025em`, `renderer/main/settings/settings.css:19`).
 
 ---
 
@@ -490,9 +490,15 @@ _(Note: `variant="glassAccent"` is a deprecated alias deduplicated with `accent`
 - **`Tooltip` (`ui-primitives.tsx:234-262`) & `TooltipProvider` (`ui.tsx:66-68`):** One root `TooltipProvider` (`delayDuration={300}`, `skipDelayDuration={400}`); content declares `data-slot="tooltip-content"` and `origin-[var(--radix-tooltip-content-transform-origin)]` (`rounded-menu bg-popover px-2.5 py-1.5 text-small text-primary shadow-popover`). Never nest extra `TooltipProvider`s or override `delayDuration`.
 - **Toasts (`Toaster`, `ui.tsx:59-61` & `styles.css:2039-2101`):** Sonner `position="top-center" offset={52}`, borderless `rounded-card bg-popover shadow-toast`. Action buttons (`Undo`, `Open`, `Retry`) are restyled to match `Button size="small" variant="filled"`.
 
-### 7.6 Domain Signatures: Approval Card, Composer & Inbox Rows
+### 7.6 Domain Signatures: Approval Card, Composer, Banner Stack & Inbox Rows
 
 - **Composer & Approval Card (`.composer-shell`):** Both share `--radius-composer: 40px` squircle + `bg-popover` + `shadow-composer` aligned to `.chat-content-column`. Focus deepens `.composer-shell` by 2% (`color-mix(in srgb, var(--surface-popover) 98%, var(--text-primary))`) with no outline. Approval wells use `.approval-well` (`calc(40px - 16px)` squircle, `bg-well`), `.approval-icon-tile` (`14px` squircle), `filled` Deny (initial focus) + `accent` Allow once (or `.squircle-action-group` split menu).
+- **Composer Banner Stack (`ComposerBannerStack` / `ComposerBanner` in `renderer/components/composer-banner-stack.tsx` & `composer-banner.tsx`):**
+  - **Fixed top-to-bottom priority order:** `environment` (workspace, host availability, spending, onboarding — farthest from the composer) → `status` (session progress, floating task/subagent row, side questions, expiry/recovery, consent prompts — middle) → `attention` (pending approvals, interactive handoffs, composer-adjacent cards — bottom, directly above the composer).
+  - **Exclusive prompts (`exclusivePrompt`):** When true (for example while an active questionnaire replaces the composer), `environment` and `status` slots are automatically suppressed unless opted in with `keepDuringExclusivePrompt`, while `attention` slots stay visible unless opted out with `suppressDuringExclusivePrompt`.
+  - **Shrink & overflow protection:** `ComposerBannerStack` uses `flex min-h-0 flex-col justify-end` (matching `ScrollAreaFooterStack`) without `position: relative` (preserving `ComposerFloatingRow` `bottom-full` anchoring), `attention` banners set `flex-shrink: 0`, and scrollable approval cards hold a `min-h-[min(11rem,35dvh)]` floor so lower-priority `environment`/`status` banners leave through the top first instead of crushing a pending approval.
+  - **Surface modes & slots:** `layout="attached"` aligns on `aiden-dock-inset chat-content-column`, spaces distinct cards by `0.5rem` (via `~` across any out-of-flow `[data-composer-banner-overlay]`), and joins consecutive attached `ComposerBanner`s edge-to-edge with a `1px` `--border-separator` seam; `layout="detached"` renders standalone `rounded-card shadow-control` cards with `gap-2` for floating windows. `ComposerBannerSlot` must be a direct child of `ComposerBannerStack` (or inside a `React.Fragment`); nested slots throw instead of silently demoting.
+  - **Motion & overflow details:** `ComposerBanner` reuses `aiden-agent-event-in` (`var(--motion-duration) var(--motion-easing)`) gated on `:root[data-reduce-motion="false"]`. `ComposerBannerNoticeText` uses a shared `Button` (`variant="transparent" size="small" iconOnly`) with `PopoverAnchor` and `onOpenAutoFocus` / `onCloseAutoFocus` prevented so hovering never steals composer focus.
 - **Inbox Rows (`data-chat-row-layout="inbox"`):** Two-line compact rows (meta + trailing status on line 1; title in medium weight when unread on line 2). "Needs you" uses a borderless soft `bg-status-warning-surface` or `bg-status-red-surface` pill — never a colored row border or stripe.
 
 ---
@@ -560,14 +566,14 @@ Authoring, reviewing, tuning, and subtracting motion are governed by four repo s
 
 ## 10. Settings Design System
 
-All Settings destinations (and Bot Advanced/settings surfaces) share the Appearance visual language (`docs/settings-design-system.md`, `renderer/styles.css:1211-1346`):
+All Settings destinations (and Bot Advanced/settings surfaces) share the Appearance visual language (`docs/settings-design-system.md`, `renderer/main/settings/settings.css`):
 
 - **Required container scope:** Wrap every Settings destination (and Bot settings tab/dialog using `FieldSet`) in **`.settings-responsive.settings-page`**. This activates:
   - `--settings-card-radius: 16px`, `--settings-card-fill: color-mix(in srgb, var(--surface-popover) 72%, transparent)`, `--settings-row-inset: 16px`, `--settings-row-gap: 18px`.
   - `.settings-group-card` / `.settings-card` borderless elevation (`shadow-control`) and `@container settings-content (max-width: 540px)` single-column stacking.
   - **Outside Settings:** Use `rounded-card bg-well` (as Onboarding does) rather than bare `.settings-card`, which is intentionally scoped to `.settings-page`.
 - **Composition primitives:**
-  - `SettingsPage`: owns the single page heading (`clamp(20px, calc(var(--ui-font-size) * 1.85), 32px)`) and description.
+  - `SettingsPage` / `SettingsPageHeading`: own the single `h1` page heading (`clamp(20px, calc(var(--ui-font-size) * 1.85), 32px)`) and description from the shared platform-noun-aware catalog (`renderer/shared/settings-descriptions.ts`); own-heading pages render `SettingsPageHeading` for actions or an `InfoHint`.
   - `FieldSet`: establishes `@container` with `overflow-visible`, owns `settings-group` (`mb-7`), optional `title`, `hint` (`InfoHint`), trailing group `action`, and `settings-group-card`. Never wrap sibling `FieldSet`s in `gap-6` (doubles vertical gaps) or nest `FieldSet` inside `<details className="settings-card">` (doubles card elevation).
   - `Field`: `min-h-16`, inset `after:bg-separator` (hidden on last child — never add redundant `border-t` or full-bleed `<Separator />`), `horizontal` (stacks via `@max-[540px]:`; `Switch` stays right-aligned even below `540px`) or `vertical` (editors/lists). Wires a single `Input`/`Textarea`/`SelectTrigger`/`Switch` via `FieldControlContext` to a generated `id` and native `<label htmlFor>` (when the label has no interactive/composite content and the control has no explicit `aria-label`/`aria-labelledby`), otherwise `aria-labelledby`; `aria-describedby` goes once on the control or once on the `role="group"` row, and explicit caller overrides win or merge. Interactive/composite labels stay outside `<label>`.
   - `RadioChoiceCard`, `FieldRowButton`, and `ListSearchField`: canonical Settings radio cards, full-width inset-focus rows, and filter search bars.
