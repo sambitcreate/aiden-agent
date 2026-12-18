@@ -15,6 +15,7 @@ import {
 import { Menu, Tray, nativeImage, nativeTheme, session, type IpcMainInvokeEvent } from "electron";
 import { claimDefaultSessionWebRequest } from "./services/default-session-web-request.js";
 import { claimDefaultSessionPermissions } from "./services/default-session-permissions.js";
+import { existsSync, readdirSync } from "node:fs";
 import path from "node:path";
 
 import {
@@ -271,6 +272,31 @@ const terminalModule = createLazyModule(async () => {
   mod.terminalService.setOutputObserver(observeTerminalOutputForBrowser);
   if (!shutdownHasBegun()) {
     try {
+      const { OpencodePtyDaemon } = await import("./services/opencode-pty-daemon.js");
+      const daemon = new OpencodePtyDaemon({
+        runtimeRoot: path.join(app.getPath("userData"), "pty"),
+        isPackaged: isPackagedRuntime(),
+        log: {
+          info: (message, details) => logger.info("terminal", message, details),
+          warn: (message, details) => logger.warn("terminal", message, details),
+        },
+      });
+      mod.terminalService.installDaemon(daemon, (error) => {
+        logger.warn(
+          "terminal",
+          "Persistent terminal daemon unavailable; falling back to in-process node-pty.",
+          error,
+        );
+      });
+      await mod.terminalService.adoptHandoff();
+    } catch (error) {
+      logger.warn(
+        "terminal",
+        "Could not initialize persistent terminal daemon; terminals will use in-process node-pty.",
+        error,
+      );
+    }
+    try {
       const { terminalService } = mod;
       const { TerminalHistoryStore } = await import("./services/terminal-history.js");
       terminalService.installHistoryStore(await TerminalHistoryStore.create());
@@ -394,7 +420,10 @@ app.commandLine.appendSwitch("blink-settings", "dnsPrefetchingEnabled=false");
 // until the person clicks into it (S75, K1; the iframes' policy asks for this).
 applyDesignLiveSwitches(app.commandLine, designLiveEnabled());
 
-registerCustomSchemes({ studioAssets: studioAssetsEnabled(), designMode: designModeEnabled() });
+registerCustomSchemes({
+  studioAssets: studioAssetsEnabled(),
+  designMode: designModeEnabled(),
+});
 
 // Commands behind a flag that is off claim no shortcut, so they never block a
 // person's own binding or leave a saved `disabled` override behind.
@@ -675,7 +704,9 @@ async function runShutdownAndQuit(settingsPrepared: boolean): Promise<void> {
   shutdownStarted = true;
   // The one record that says a quit got past its confirmations, so a quit that
   // never finishes shows whether shutdown work or a prompt held it.
-  logger.info("electron-lifecycle", "Application shutdown started", { settingsPrepared });
+  logger.info("electron-lifecycle", "Application shutdown started", {
+    settingsPrepared,
+  });
   peekLoadedSubsystem("llmClient")?.setQuitInProgress(true);
   // Pre-shutdown durability gates succeeded; commit the terminal quit fence so
   // lazy subsystems and background Bot startup paths refuse new initialization.
@@ -1086,13 +1117,33 @@ async function runShutdownAndQuit(settingsPrepared: boolean): Promise<void> {
     order: TEARDOWN_ORDER.PARALLEL_SUBSYSTEMS,
     parallelGroup: "subsystems",
     scope: "terminal",
-    label: "Terminal history",
-    budgetMs: SHUTDOWN_BUDGET_MS.terminalHistory,
+    label: "Terminal teardown",
     run: async () => {
       const terminalService =
         peekLoadedSubsystem("terminalService") ??
         (await terminalModule.peekOrAwaitInFlight())?.terminalService;
-      if (terminalService) await terminalService.flushHistory();
+      if (!terminalService) return;
+      await settleShutdownStep(
+        "terminal",
+        "Terminal history",
+        SHUTDOWN_BUDGET_MS.terminalHistory,
+        () => terminalService.flushHistory(),
+      );
+      if (updateInstall.armed) {
+        await settleShutdownStep(
+          "terminal",
+          "Terminal restart handoff",
+          SHUTDOWN_BUDGET_MS.terminalDaemon,
+          () => terminalService.prepareRestartHandoff(),
+        );
+      } else {
+        await settleShutdownStep(
+          "terminal",
+          "Terminal daemon",
+          SHUTDOWN_BUDGET_MS.terminalDaemon,
+          () => terminalService.shutdown(),
+        );
+      }
     },
   });
 
@@ -1275,6 +1326,15 @@ async function runShutdownAndQuit(settingsPrepared: boolean): Promise<void> {
       "updater",
       "The update installer did not start after shutdown; falling back to a normal quit.",
     );
+    const terminalService = peekLoadedSubsystem("terminalService");
+    if (terminalService) {
+      await settleShutdownStep(
+        "terminal",
+        "Terminal daemon",
+        SHUTDOWN_BUDGET_MS.terminalDaemon,
+        () => terminalService.shutdown(),
+      );
+    }
   }
   app.quit();
 }
@@ -1634,7 +1694,9 @@ async function requestWindowReload(
 
 /** A quit that ends without shutting down says why, so a quit that never finishes can be traced. */
 function quitNotStarted(reason: string): false {
-  logger.info("electron-lifecycle", "Application quit was not started", { reason });
+  logger.info("electron-lifecycle", "Application quit was not started", {
+    reason,
+  });
   return false;
 }
 
@@ -2200,7 +2262,7 @@ async function createMainWindow(
   createdWindow.webContents.on("did-start-loading", () => {
     resetRendererReadiness();
     const terminalService = peekLoadedSubsystem("terminalService");
-    if (terminalService) terminalService.closeForWebContents(createdWebContentsId);
+    if (terminalService) terminalService.detachForWebContents(createdWebContentsId);
     peekLoadedSubsystem("browserService")?.closeForWebContents(createdWebContentsId);
   });
   createdWindow.webContents.on("render-process-gone", (_event, details) => {
@@ -2227,7 +2289,7 @@ async function createMainWindow(
     });
     rendererReadiness.reset();
     const terminalService = peekLoadedSubsystem("terminalService");
-    if (terminalService) terminalService.closeForWebContents(createdWebContentsId);
+    if (terminalService) terminalService.detachForWebContents(createdWebContentsId);
     peekLoadedSubsystem("browserService")?.closeForWebContents(createdWebContentsId);
     if (windowGone()) return;
     const recoveryDecision = decideRendererRecovery(rendererCrashTimes, Date.now());
@@ -2281,7 +2343,10 @@ async function createMainWindow(
         event: "renderer-recovery",
         outcome: "failed",
         code: projected.code,
-        fields: { errorType: projected.errorType, fingerprint: projected.fingerprint ?? null },
+        fields: {
+          errorType: projected.errorType,
+          fingerprint: projected.fingerprint ?? null,
+        },
       });
       logger.error("main", "Could not recover the main renderer after it exited.", error);
       if (!createdWindow.isDestroyed()) createdWindow.destroy();
@@ -2339,7 +2404,10 @@ async function createMainWindow(
       event: "renderer-preload-failed",
       outcome: "failed",
       code: projected.code,
-      fields: { errorType: projected.errorType, fingerprint: projected.fingerprint ?? null },
+      fields: {
+        errorType: projected.errorType,
+        fingerprint: projected.fingerprint ?? null,
+      },
     });
     logger.error(
       "renderer-lifecycle",
@@ -2370,7 +2438,7 @@ async function createMainWindow(
     void requestWindowClose(createdWindow);
   });
   createdWindow.on("closed", () => {
-    peekLoadedSubsystem("terminalService")?.closeForWebContents(createdWebContentsId);
+    peekLoadedSubsystem("terminalService")?.detachForWebContents(createdWebContentsId);
     peekLoadedSubsystem("browserService")?.closeForWebContents(createdWebContentsId);
     if (mainWindow === createdWindow) {
       mainWindow = null;
@@ -2672,7 +2740,10 @@ registerAppPathOpener(async (path) => {
 
 // The last settings the menu was built from, and the commands the renderer
 // reports it can run now, so the menu can be rebuilt when either changes.
-let applicationMenuInputs: { settings: AppSettings; acceleratorsEnabled: boolean } | null = null;
+let applicationMenuInputs: {
+  settings: AppSettings;
+  acceleratorsEnabled: boolean;
+} | null = null;
 let applicationMenuAvailable: ReadonlySet<string> | null = null;
 
 registerWindowControlHandlers<BrowserWindow>({
@@ -2683,7 +2754,11 @@ registerWindowControlHandlers<BrowserWindow>({
     if (!menu) return false;
     // The renderer measures in CSS pixels; the menu wants window points.
     const zoom = window.webContents.getZoomFactor();
-    menu.popup({ window, x: Math.round(point.x * zoom), y: Math.round(point.y * zoom) });
+    menu.popup({
+      window,
+      x: Math.round(point.x * zoom),
+      y: Math.round(point.y * zoom),
+    });
     return true;
   },
 });
@@ -2761,7 +2836,11 @@ if (!ownsSingleInstanceLock) {
         event: "child-process-gone",
         outcome: "failed",
         code: "internal-error",
-        fields: { processType: details.type, reason: details.reason, exitCode: details.exitCode },
+        fields: {
+          processType: details.type,
+          reason: details.reason,
+          exitCode: details.exitCode,
+        },
       },
       { duringShutdown: cleanupStarted || shutdownStarted },
     );
@@ -3002,6 +3081,21 @@ if (!ownsSingleInstanceLock) {
       });
       if (runtimeProfile.id === "development" && process.platform === "darwin") {
         app.dock?.setBadge("DEV");
+      }
+      // Claim any pending restart-handoff PTY daemon ticket immediately (well
+      // inside the 120 s handoff window) or reap leftover daemon state from a
+      // prior crash, SIGKILL, or expired handoff.
+      const ptyRuntimeRoot = path.join(app.getPath("userData"), "pty");
+      let hasPendingPtyState = false;
+      try {
+        hasPendingPtyState = existsSync(ptyRuntimeRoot) && readdirSync(ptyRuntimeRoot).length > 0;
+      } catch {
+        hasPendingPtyState = false;
+      }
+      if (hasPendingPtyState) {
+        void terminalModule.load().catch((error: unknown) => {
+          logger.warn("terminal", "Could not adopt or reap terminal daemon state.", error);
+        });
       }
       // Inbox snoozes: one timer for the next wake, plus the early wake when
       // a run needs an approval, an answer, or fails. Local only.
@@ -3846,13 +3940,14 @@ if (!ownsSingleInstanceLock) {
           scheduleModule.load(),
           scheduledTaskTriggersModule.load(),
         ]);
-        // Hold the startup catch-up burst while the screen is locked, and
-        // re-check it whenever the machine wakes or unlocks.
+        // Pause timer arming across OS sleep, hold catch-up while the screen is
+        // locked, and reconcile due tasks immediately on wake or unlock.
         scheduleService.setCatchUpDeferPolicy(
           () => powerMonitor.getSystemIdleState(1) === "locked",
         );
-        powerMonitor.on("resume", () => scheduleService.reevaluateCatchUp());
-        powerMonitor.on("unlock-screen", () => scheduleService.reevaluateCatchUp());
+        powerMonitor.on("suspend", () => scheduleService.suspend());
+        powerMonitor.on("resume", () => scheduleService.resume());
+        powerMonitor.on("unlock-screen", () => scheduleService.resume());
         if (!shutdownHasBegun()) await scheduleService.start();
         // Chat tasks that run when something happens; never hold keep-awake.
         if (!shutdownHasBegun()) {
