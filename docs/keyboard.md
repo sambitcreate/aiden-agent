@@ -190,7 +190,8 @@ the ones you can change. `⌘/` also works from the message box.
 
 The menu bar has **View** (sidebar, terminal, Environment, the Focus commands),
 **Go** (back, forward, previous and next chat, Search chats, Bots, Scheduled,
-Profile), **Chat** (model, attach, find, stop and the open chat's actions) and
+Profile), **Chat** (model, attach, find, stop and the open chat's actions,
+including Copy Last Reply and Copy Chat Link) and
 **Help → Keyboard Shortcuts**, next to File, Edit and Window. Each item shows
 its current key, and items that can't run right now (no chat open, nothing to
 stop) are greyed out. These items only show their key: the key itself still
@@ -214,9 +215,19 @@ key. You can give any of them one in Settings.
 - **Workspace tools:** Open Changes, Files, Browser, Device, Context,
   Subagents and Artifacts.
 - **Chat actions:** Rename chat…, Duplicate chat, Delete chat…, Export chat,
-  Compact chat, Fork chat…, Move to workspace…, Copy last reply, Chat details,
-  Change folder access. These use the same rules as the matching slash
-  commands and appear only while the open chat can run them.
+  Compact chat, Fork chat…, Move to workspace…, Copy last reply, Copy chat
+  link, Chat details, Change folder access. These use the same rules as the
+  matching slash commands and appear only while the open chat can run them.
+  Copy chat link copies `aiden://chat/<id>` for saved ordinary chats; Temporary,
+  Assistant, Bot and feature-owned chats have no link.
+
+**Search chats** (`⇧⌘F`, or `⌘K` → **Chats**) searches chats across every
+workspace and shows each row's workspace name (No workspace chats are grouped
+as **Chats**). You can match a title, workspace name, exact or 4+ character
+chat ID prefix, or paste an `aiden://chat/<id>` link; dates aren't searched.
+See [Chat links and cross-workspace search](chat-links.md) for the link
+contract, the **Copy chat link** menu item, and how external `aiden://` links
+are validated.
 
 ## Menus on rows and messages
 

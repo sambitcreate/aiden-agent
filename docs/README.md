@@ -6,6 +6,7 @@
 - [Privacy and trust](privacy.md)
 - [Usage data and crash reports](analytics.md)
 - [Keyboard shortcuts and command palette](keyboard.md)
+- [Chat links and cross-workspace search](chat-links.md)
 - [Usage limits and spending limits](usage-limits-and-spending.md)
 - [Storage management](storage.md)
 
