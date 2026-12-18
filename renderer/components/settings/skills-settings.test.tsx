@@ -100,7 +100,9 @@ test("a failed save leaves skills on", async () => {
   await waitFor(() => assert.equal(toggle.hasAttribute("disabled"), false));
   assert.equal(toggle.getAttribute("aria-checked"), "true");
   assert.equal(screen.queryByText(/Skills are off\./u) === null, true);
-  await screen.findByText("Could not save");
+  const alert = await screen.findByRole("alert");
+  assert.match(alert.textContent ?? "", /Couldn’t update skills settings\./u);
+  assert.match(alert.textContent ?? "", /Could not save/u);
 });
 
 test("a skill switch that fails to save says why and stays as it was", async () => {
