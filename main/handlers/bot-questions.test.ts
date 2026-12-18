@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createBotQuestions } from "../services/bot-runtime/bot-questions.js";
-import { BOT_ANSWER_QUESTION_CHANNEL, registerBotQuestionHandlers } from "./bot-questions.js";
+import { BOT_IPC_GROUP } from "./bot-lazy-groups.js";
+import { BOT_ANSWER_QUESTION_CHANNEL, createBotQuestionHandlers } from "./bot-questions.js";
+import { bindTrustedIpcHandlersForTest } from "./test-support/trusted-ipc.js";
 
 const WAIT_ID = "5f0c1a2e-7b3d-4e9a-8c61-0d2e3f4a5b6c";
 const QUESTION = {
@@ -17,10 +19,13 @@ const QUESTION = {
 function setup() {
   const questions = createBotQuestions();
   const handlers = new Map<string, (event: unknown, ...args: unknown[]) => unknown>();
-  registerBotQuestionHandlers({
-    handle: (channel, handler) => handlers.set(channel, handler),
-    questions,
-  });
+  bindTrustedIpcHandlersForTest(
+    BOT_IPC_GROUP,
+    (channel, handler) => handlers.set(channel, handler),
+    createBotQuestionHandlers({
+      questions,
+    }),
+  );
   const invoke = (input: unknown) =>
     Promise.resolve(handlers.get(BOT_ANSWER_QUESTION_CHANNEL)!({}, input));
   const controller = new AbortController();
