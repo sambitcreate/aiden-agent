@@ -3285,6 +3285,7 @@ test("verify:static, type-check heap limits, and contributor docs stay in parity
     "check:rust",
     "lint",
     "check:aiden-rules",
+    "check:frozen-migrations",
   ]);
 
   const { STATIC_VERIFICATION_GATES } = await import("./run-verify-static.mjs");
