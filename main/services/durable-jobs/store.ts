@@ -1,4 +1,5 @@
-import { initializeSqliteReclamation, reclaimSqlitePages } from "../sqlite-reclamation.js";
+import { configureSqliteWalConnection } from "../sqlite-connection.js";
+import { reclaimSqlitePages } from "../sqlite-reclamation.js";
 import { randomUUID } from "node:crypto";
 import {
   chmodSync,
@@ -99,24 +100,26 @@ export class DurableJobStore {
     this.checkFiles();
     this.db = new DatabaseSync(this.file);
     try {
-      this.db.exec("PRAGMA busy_timeout=100;");
-      initializeSqliteReclamation(this.db);
-      this.db.exec("PRAGMA foreign_keys=ON;");
-      const version = Number(
-        (
-          this.db.prepare("PRAGMA user_version").get() as {
-            user_version: number;
-          }
-        ).user_version,
-      );
-      if (version !== 0 && version !== 1)
-        throw new JobError("unsafe", "Unsupported durable-job schema.");
-      if (
-        version === 0 &&
-        this.db.prepare("SELECT name FROM sqlite_master WHERE type='table'").get()
-      )
-        throw new JobError("unsafe", "Unversioned durable-job database.");
-      this.db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; BEGIN IMMEDIATE;");
+      let version = 0;
+      configureSqliteWalConnection(this.db, {
+        beforeWal: (db) => {
+          version = Number(
+            (
+              db.prepare("PRAGMA user_version").get() as {
+                user_version: number;
+              }
+            ).user_version,
+          );
+          if (version !== 0 && version !== 1)
+            throw new JobError("unsafe", "Unsupported durable-job schema.");
+          if (
+            version === 0 &&
+            db.prepare("SELECT name FROM sqlite_master WHERE type='table'").get()
+          )
+            throw new JobError("unsafe", "Unversioned durable-job database.");
+        },
+      });
+      this.db.exec("BEGIN IMMEDIATE;");
       try {
         if (version === 0)
           this.db.exec(`

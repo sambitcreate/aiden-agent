@@ -1349,7 +1349,7 @@ test("deleteSourceChat uses indexed SEARCH plans without full-table SCANs", asyn
   );
 });
 
-test("SQLite WAL uses FULL sync durability and caps main-process busy timeout at 100 ms while CLI stores keep 5,000 ms", async (t) => {
+test("SQLite WAL uses standardized NORMAL sync profile and caps main-process busy timeout at 100 ms while CLI stores keep 5,000 ms", async (t) => {
   const root = await mkdtemp(path.join(os.tmpdir(), "aiden-memory-pragmas-"));
   const legacyRoot = await mkdtemp(path.join(os.tmpdir(), "aiden-memory-legacy-"));
   const cliStore = new MemoryStore({ root: () => root });
@@ -1365,7 +1365,15 @@ test("SQLite WAL uses FULL sync durability and caps main-process busy timeout at
     await rm(legacyRoot, { recursive: true, force: true });
   });
 
-  const observed: Array<{ busyTimeout: number; synchronous: number; journalMode: string }> = [];
+  const observed: Array<{
+    busyTimeout: number;
+    foreignKeys: number;
+    synchronous: number;
+    journalMode: string;
+    checkpointFullfsync: number;
+    tempStore: number;
+    journalSizeLimit: number;
+  }> = [];
   const originalExec = DatabaseSync.prototype.exec;
   const spy = t.mock.method(
     DatabaseSync.prototype,
@@ -1376,13 +1384,41 @@ test("SQLite WAL uses FULL sync durability and caps main-process busy timeout at
         const busyTimeout = Number(
           (this.prepare("PRAGMA busy_timeout").get() as { timeout: number }).timeout,
         );
+        const foreignKeys = Number(
+          (this.prepare("PRAGMA foreign_keys").get() as { foreign_keys: number }).foreign_keys,
+        );
         const synchronous = Number(
           (this.prepare("PRAGMA synchronous").get() as { synchronous: number }).synchronous,
         );
         const journalMode = String(
           (this.prepare("PRAGMA journal_mode").get() as { journal_mode: string }).journal_mode,
         );
-        observed.push({ busyTimeout, synchronous, journalMode });
+        const checkpointFullfsync = Number(
+          (
+            this.prepare("PRAGMA checkpoint_fullfsync").get() as {
+              checkpoint_fullfsync: number;
+            }
+          ).checkpoint_fullfsync,
+        );
+        const tempStore = Number(
+          (this.prepare("PRAGMA temp_store").get() as { temp_store: number }).temp_store,
+        );
+        const journalSizeLimit = Number(
+          (
+            this.prepare("PRAGMA journal_size_limit").get() as {
+              journal_size_limit: number;
+            }
+          ).journal_size_limit,
+        );
+        observed.push({
+          busyTimeout,
+          foreignKeys,
+          synchronous,
+          journalMode,
+          checkpointFullfsync,
+          tempStore,
+          journalSizeLimit,
+        });
       }
       return out;
     },
@@ -1393,8 +1429,24 @@ test("SQLite WAL uses FULL sync durability and caps main-process busy timeout at
   spy.mock.restore();
 
   assert.deepEqual(observed, [
-    { busyTimeout: 5_000, synchronous: 2, journalMode: "wal" },
-    { busyTimeout: MAIN_MEMORY_BUSY_TIMEOUT_MS, synchronous: 2, journalMode: "wal" },
+    {
+      busyTimeout: 5_000,
+      foreignKeys: 1,
+      synchronous: 1,
+      journalMode: "wal",
+      checkpointFullfsync: 1,
+      tempStore: 2,
+      journalSizeLimit: 134_217_728,
+    },
+    {
+      busyTimeout: MAIN_MEMORY_BUSY_TIMEOUT_MS,
+      foreignKeys: 1,
+      synchronous: 1,
+      journalMode: "wal",
+      checkpointFullfsync: 1,
+      tempStore: 2,
+      journalSizeLimit: 134_217_728,
+    },
   ]);
 
   const acquireWriteLock = () =>

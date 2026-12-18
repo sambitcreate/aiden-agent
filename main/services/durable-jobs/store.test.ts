@@ -581,3 +581,71 @@ test("reconciliation lease does not authorize input admission or execution", (t)
   assert.throws(() => f.store.admitted(reconciliation.lease, checkpoint), code("unsafe"));
   assert.throws(() => f.store.beginExecution(reconciliation.lease, "start"), code("unsafe"));
 });
+
+test("SQLite connection configures the standardized WAL pragma profile", (t) => {
+  let observed:
+    | {
+        busyTimeout: number;
+        foreignKeys: number;
+        journalMode: string;
+        synchronous: number;
+        checkpointFullfsync: number;
+        tempStore: number;
+        journalSizeLimit: number;
+      }
+    | undefined;
+  const originalExec = DatabaseSync.prototype.exec;
+  const spy = t.mock.method(
+    DatabaseSync.prototype,
+    "exec",
+    function (this: DatabaseSync, sql: string) {
+      const out = originalExec.call(this, sql);
+      if (sql.includes("PRAGMA journal_size_limit")) {
+        observed = {
+          busyTimeout: Number(
+            (this.prepare("PRAGMA busy_timeout").get() as { timeout: number }).timeout,
+          ),
+          foreignKeys: Number(
+            (this.prepare("PRAGMA foreign_keys").get() as { foreign_keys: number }).foreign_keys,
+          ),
+          journalMode: String(
+            (this.prepare("PRAGMA journal_mode").get() as { journal_mode: string }).journal_mode,
+          ).toLowerCase(),
+          synchronous: Number(
+            (this.prepare("PRAGMA synchronous").get() as { synchronous: number }).synchronous,
+          ),
+          checkpointFullfsync: Number(
+            (
+              this.prepare("PRAGMA checkpoint_fullfsync").get() as {
+                checkpoint_fullfsync: number;
+              }
+            ).checkpoint_fullfsync,
+          ),
+          tempStore: Number(
+            (this.prepare("PRAGMA temp_store").get() as { temp_store: number }).temp_store,
+          ),
+          journalSizeLimit: Number(
+            (
+              this.prepare("PRAGMA journal_size_limit").get() as {
+                journal_size_limit: number;
+              }
+            ).journal_size_limit,
+          ),
+        };
+      }
+      return out;
+    },
+  );
+  fixture(t);
+  spy.mock.restore();
+
+  assert.deepEqual(observed, {
+    busyTimeout: 5_000,
+    foreignKeys: 1,
+    journalMode: "wal",
+    synchronous: 1,
+    checkpointFullfsync: 1,
+    tempStore: 2,
+    journalSizeLimit: 134_217_728,
+  });
+});

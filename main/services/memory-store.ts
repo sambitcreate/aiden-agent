@@ -1,4 +1,5 @@
-import { initializeSqliteReclamation, reclaimSqlitePages } from "./sqlite-reclamation.js";
+import { configureSqliteWalConnection } from "./sqlite-connection.js";
+import { reclaimSqlitePages } from "./sqlite-reclamation.js";
 import { randomUUID } from "node:crypto";
 import { chmodSync, realpathSync } from "node:fs";
 import { chmod, mkdir, open, stat } from "node:fs/promises";
@@ -80,7 +81,6 @@ const MAX_SCOPE_FACTS = 2_000;
 const MAX_SCOPE_DOCUMENTS = 5_000;
 const MAX_CHAT_DOCUMENTS = 1_000;
 const MAX_PREPARED_CHAT_CACHES = 64;
-const DEFAULT_BUSY_TIMEOUT_MS = 5_000;
 const SECRET_LIKE =
   /(?:-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:api[_ -]?key|secret|password)\s*[:=]|\bbearer(?:\s*[:=]\s*|\s+)[A-Za-z0-9._~+/-]{12,}|\bsk-[A-Za-z0-9_-]{16,}|\bgh[pousr]_[A-Za-z0-9]{20,}|\b(?:AKIA|ASIA)[A-Z0-9]{16}\b|\bAIza[A-Za-z0-9_-]{20,}|\bxox[baprs]-[A-Za-z0-9-]{10,}|\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|https?:\/\/[^\s/:@]+:[^\s@/]+@)/iu;
 const FORBIDDEN_MEMORY_CONTENT =
@@ -301,20 +301,9 @@ export class MemoryStore {
     await handle.close();
     await chmod(file, 0o600);
     const database = new DatabaseSync(file);
-    const configuredBusyTimeout = this.options.busyTimeoutMs;
-    const busyTimeoutMs =
-      configuredBusyTimeout !== undefined &&
-      Number.isSafeInteger(configuredBusyTimeout) &&
-      configuredBusyTimeout >= 0
-        ? configuredBusyTimeout
-        : DEFAULT_BUSY_TIMEOUT_MS;
     // Wait for a concurrent opener before the first write (auto_vacuum on a new file).
-    database.exec(`PRAGMA busy_timeout = ${busyTimeoutMs};`);
-    initializeSqliteReclamation(database);
+    configureSqliteWalConnection(database, { busyTimeoutMs: this.options.busyTimeoutMs });
     database.exec(`
-      PRAGMA foreign_keys = ON;
-      PRAGMA journal_mode = WAL;
-      PRAGMA synchronous = FULL;
       CREATE TABLE IF NOT EXISTS memory_facts (
         id TEXT PRIMARY KEY,
         scope_kind TEXT NOT NULL CHECK (scope_kind IN ('bot', 'workspace')),

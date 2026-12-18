@@ -1838,3 +1838,140 @@ test(
     });
   },
 );
+
+test("SQLite connection configures standardized WAL pragmas and preserves store-specific settings", async (t) => {
+  await withTempDirectory(async (directory) => {
+    let observed:
+      | {
+          busyTimeout: number;
+          foreignKeys: number;
+          journalMode: string;
+          synchronous: number;
+          checkpointFullfsync: number;
+          tempStore: number;
+          journalSizeLimit: number;
+          secureDelete: number;
+          walAutocheckpoint: number;
+        }
+      | undefined;
+    const originalExec = DatabaseSync.prototype.exec;
+    const spy = t.mock.method(
+      DatabaseSync.prototype,
+      "exec",
+      function (this: DatabaseSync, sql: string) {
+        const out = originalExec.call(this, sql);
+        if (sql.includes("PRAGMA secure_delete=ON; PRAGMA wal_autocheckpoint=256;")) {
+          observed = {
+            busyTimeout: Number(
+              (this.prepare("PRAGMA busy_timeout").get() as { timeout: number }).timeout,
+            ),
+            foreignKeys: Number(
+              (this.prepare("PRAGMA foreign_keys").get() as { foreign_keys: number }).foreign_keys,
+            ),
+            journalMode: String(
+              (this.prepare("PRAGMA journal_mode").get() as { journal_mode: string }).journal_mode,
+            ).toLowerCase(),
+            synchronous: Number(
+              (this.prepare("PRAGMA synchronous").get() as { synchronous: number }).synchronous,
+            ),
+            checkpointFullfsync: Number(
+              (
+                this.prepare("PRAGMA checkpoint_fullfsync").get() as {
+                  checkpoint_fullfsync: number;
+                }
+              ).checkpoint_fullfsync,
+            ),
+            tempStore: Number(
+              (this.prepare("PRAGMA temp_store").get() as { temp_store: number }).temp_store,
+            ),
+            journalSizeLimit: Number(
+              (
+                this.prepare("PRAGMA journal_size_limit").get() as {
+                  journal_size_limit: number;
+                }
+              ).journal_size_limit,
+            ),
+            secureDelete: Number(
+              (this.prepare("PRAGMA secure_delete").get() as { secure_delete: number })
+                .secure_delete,
+            ),
+            walAutocheckpoint: Number(
+              (
+                this.prepare("PRAGMA wal_autocheckpoint").get() as {
+                  wal_autocheckpoint: number;
+                }
+              ).wal_autocheckpoint,
+            ),
+          };
+        }
+        return out;
+      },
+    );
+    const store = makeStore(directory, 10);
+    t.after(() => store.close());
+    await store.initialize();
+    spy.mock.restore();
+
+    assert.deepEqual(observed, {
+      busyTimeout: 5_000,
+      foreignKeys: 1,
+      journalMode: "wal",
+      synchronous: 1,
+      checkpointFullfsync: 1,
+      tempStore: 2,
+      journalSizeLimit: 134_217_728,
+      secureDelete: 1,
+      walAutocheckpoint: 256,
+    });
+  });
+});
+
+test("deleteChat and reconcileChats run PASSIVE checkpoints without blocking readers while close runs TRUNCATE", async (t) => {
+  await withTempDirectory(async (directory) => {
+    const store = makeStore(directory, 10);
+    t.after(() => store.close());
+    await store.initialize();
+
+    const op1 = operation("op-delete-1", "chat-delete-1");
+    await store.startOperation(op1);
+    await store.finishOperation(op1.operationId, "completed");
+
+    const op2 = operation("op-orphan-1", "chat-orphan-1");
+    await store.startOperation(op2);
+    await store.finishOperation(op2.operationId, "completed");
+
+    const checkpoints: string[] = [];
+    const originalExec = DatabaseSync.prototype.exec;
+    const spy = t.mock.method(
+      DatabaseSync.prototype,
+      "exec",
+      function (this: DatabaseSync, sql: string) {
+        const match = /PRAGMA wal_checkpoint\((PASSIVE|TRUNCATE)\)/u.exec(sql);
+        if (match?.[1]) checkpoints.push(match[1]);
+        return originalExec.call(this, sql);
+      },
+    );
+
+    const dbPath = path.join(directory, SQLITE_STORE_NAME);
+    const reader = new DatabaseSync(dbPath, { readOnly: true });
+    try {
+      reader.exec("BEGIN");
+      const beforeCount = (
+        reader.prepare("SELECT COUNT(*) AS count FROM operations").get() as { count: number }
+      ).count;
+      assert.equal(beforeCount, 2);
+
+      await store.deleteChat("chat-delete-1");
+      await store.reconcileChats(new Set());
+      assert.deepEqual(checkpoints, ["PASSIVE", "PASSIVE"]);
+
+      reader.exec("COMMIT");
+    } finally {
+      reader.close();
+    }
+
+    store.close();
+    spy.mock.restore();
+    assert.deepEqual(checkpoints, ["PASSIVE", "PASSIVE", "TRUNCATE"]);
+  });
+});
