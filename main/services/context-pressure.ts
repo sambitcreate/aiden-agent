@@ -42,6 +42,7 @@ import { ambientRuntimeToolEstimate } from "./context-pressure-tools.js";
 import { mcpManager } from "./mcp.js";
 import { mcpServerOffersTools } from "../../renderer/shared/mcp-exposure.js";
 import { draftUserPiMessage } from "./generation-messages.js";
+import { runtimeSupportsPdf } from "./generation-runtime.js";
 import { RecentChatCache } from "./recent-chat-cache.js";
 import { chatPromptCacheTelemetry, forgetChatPromptCacheState } from "./chat-prompt-cache-state.js";
 
@@ -128,7 +129,7 @@ interface DraftContextPressureSelection {
   attachments?: {
     id: string;
     name: string;
-    kind: "image" | "text";
+    kind: "image" | "text" | "document";
     mimeType: string;
     textLength?: number;
   }[];
@@ -147,7 +148,8 @@ function draftAttachmentsForProjection(attachments: DraftContextPressureSelectio
   let extraTextChars = 0;
   const normalized = attachments?.map((attachment) => {
     const textLength = attachment.textLength ?? 0;
-    if (attachment.kind !== "image" && textLength > 1) {
+    const isBinary = attachment.kind === "image" || attachment.kind === "document";
+    if (!isBinary && textLength > 1) {
       extraTextChars += textLength - 1;
     }
     return {
@@ -156,7 +158,7 @@ function draftAttachmentsForProjection(attachments: DraftContextPressureSelectio
       mimeType: attachment.mimeType,
       kind: attachment.kind,
       size: textLength,
-      ...(attachment.kind === "image" ? { data: "x" } : { text: textLength > 0 ? "x" : "" }),
+      ...(isBinary ? { data: "x" } : { text: textLength > 0 ? "x" : "" }),
     };
   });
   return { attachments: normalized, extraTextChars };
@@ -332,6 +334,7 @@ export async function chatContextPressure(
   const messages = await journalMessages(chatId, chat.createdAt);
   if (!messages) return null;
   const supportsImages = model.input.includes("image");
+  const supportsPdf = runtimeSupportsPdf(model);
   const currentScope = await currentInstructionScope(chat.workspaceId);
   const overrides = await configStore
     .getProvider(providerId)
@@ -363,6 +366,7 @@ export async function chatContextPressure(
     retainsSystemUpdates: modelRetainsSystemUpdates(model),
     overrides,
   });
+  options.supportsPdf = supportsPdf;
   const settings = await configStore.getCompactionSettings();
   options.compactionReserveTokens = configuredCompactionReserveTokens(
     settings.compactionModelOverrides,
@@ -376,7 +380,13 @@ export async function chatContextPressure(
   const projected = hasDraft
     ? [
         ...messages,
-        draftUserPiMessage(draft?.draftText ?? "", projectedDraft?.attachments, supportsImages),
+        draftUserPiMessage(
+          draft?.draftText ?? "",
+          projectedDraft?.attachments,
+          supportsImages,
+          undefined,
+          supportsPdf,
+        ),
       ]
     : messages;
   const pressure = projectChatContextPressure(

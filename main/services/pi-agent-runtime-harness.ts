@@ -8,6 +8,7 @@ import { MODEL_CALL_RETRY_POLICY } from "./model-call-retry.js";
 import { mediaRouteForModel } from "./media-limit.js";
 import { createSideBySideToolPolicy } from "./side-by-side-tools.js";
 import { cutOffContinuationMessage, keptCutOffReply, type CutOffReason } from "./cut-off-reply.js";
+import { runtimeSupportsPdf } from "./generation-runtime.js";
 import { verificationIdentity } from "./pi-verification-store.js";
 import { hostCommandObservation } from "./pi-host-command-observation.js";
 import { toolOutputScope } from "./tool-output-store.js";
@@ -1196,6 +1197,7 @@ export class PiAgentRuntimeHarness {
           getCurrentSystemPrompt(initialState.messages ?? []) || initialState.systemPrompt || "",
         tools: initialState.tools ?? [],
         supportsImages: initialState.model.input.includes("image"),
+        supportsPdf: runtimeSupportsPdf(initialState.model),
         providerId: initialState.model.provider,
         modelId: initialState.model.id,
         retainsSystemUpdates: modelRetainsSystemUpdates(initialState.model),

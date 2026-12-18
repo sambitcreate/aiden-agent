@@ -892,6 +892,10 @@ export function ChatPane({ chatId }: { chatId: string }) {
   );
   const modelInfo = useModelInfo(providerId, providerModels, selectedProvider);
   const visionSupported = model ? modelInfo.data?.[model]?.vision : undefined;
+  const pdfSupported =
+    model && modelInfo.data?.[model]
+      ? Boolean(modelInfo.data[model].inputModalities?.includes("pdf"))
+      : undefined;
 
   // Composer context meter: the runtime's next-request projection, refreshed
   // on the ambient triggers (open, model change, settle, draft typing) and
@@ -5598,6 +5602,7 @@ export function ChatPane({ chatId }: { chatId: string }) {
                     : "Creates a separate workspace and opens a new chat. This conversation stays here."
                 }
                 visionSupported={visionSupported}
+                pdfSupported={pdfSupported}
                 currentChatTitle={chat.data?.title}
                 latestAssistantResponse={latestAssistantResponse}
                 slashNavigationBlockedReason={settingsBlockedReason}
