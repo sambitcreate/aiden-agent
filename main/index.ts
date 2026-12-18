@@ -3207,6 +3207,18 @@ if (!ownsSingleInstanceLock) {
           crashDumpsPath: runtimeProfile.crashDumpsPath,
         });
       }
+      // Hydrate learned route-level media bounds before any generation starts.
+      // Loaded lazily so the startup graph does not pull the media/projection
+      // modules and their tool dependencies into the main entry chunk.
+      await import("./services/media-limit.js")
+        .then(async ({ defaultMediaLimitStore }) => {
+          const { createMediaLimitPersistence } =
+            await import("./services/media-limit-persistence.js");
+          await defaultMediaLimitStore.attachPersistence(
+            createMediaLimitPersistence({ root: () => app.getPath("userData") }),
+          );
+        })
+        .catch(() => undefined);
       // Start the main window now so the renderer bundle loads in parallel
       // with the reconcile chain below. The startup IPC admission (installed in
       // bootstrap.ts) holds every renderer invoke until that chain finishes,

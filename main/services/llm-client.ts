@@ -398,6 +398,7 @@ import {
   createGenerationContextTransform,
   modelRetainsSystemUpdates,
 } from "./generation-context.js";
+import { defaultMediaLimitStore, mediaRouteForModel } from "./media-limit.js";
 import { chatTurnPromptCache, promptCacheTtlMs } from "./prompt-cache-lifetimes.js";
 import {
   chatPromptCacheTelemetry,
@@ -1937,10 +1938,25 @@ async function prepareGeneration(
   // The resolved runtime model is the connection-bound capability authority.
   // Display metadata must not re-enable an input that Pi or discovery rejected.
   const model = runtime.model;
-  assertCustomModelImageLimit(
-    runtime.provider.modelMetadata?.[model.id]?.overrides,
-    runtimeSupportsImages(model) ? chat.messages : chat.messages.slice(-1),
-  );
+  const supportsImages = runtimeSupportsImages(model);
+  const modelOverrides = runtime.provider.modelMetadata?.[model.id]?.overrides;
+  const mediaImageLimit = supportsImages
+    ? defaultMediaLimitStore.limitsFor(params.chatId, mediaRouteForModel(model)).maxImages
+    : undefined;
+  if (modelOverrides?.maxImages !== undefined) {
+    const effectiveMaxImages =
+      modelOverrides.maxImages === 0 || mediaImageLimit === undefined
+        ? modelOverrides.maxImages
+        : Math.min(modelOverrides.maxImages, mediaImageLimit);
+    assertCustomModelImageLimit(
+      { ...modelOverrides, maxImages: effectiveMaxImages },
+      supportsImages ? chat.messages : chat.messages.slice(-1),
+    );
+  } else if (supportsImages && mediaImageLimit !== undefined) {
+    // Refuse a single message whose own images exceed the media budget instead
+    // of silently dropping the person's attachments in the outbound request.
+    assertCustomModelImageLimit(undefined, chat.messages.slice(-1), mediaImageLimit);
+  }
   assertScheduledGenerationProvider(params.mode, runtime.provider, options.providerFingerprint);
   const assistantModelSelection = {
     providerId: runtime.provider.id,
@@ -1949,7 +1965,6 @@ async function prepareGeneration(
     modelName: model.name,
     providerFingerprint: scheduledProviderFingerprint(runtime.provider),
   };
-  const supportsImages = runtimeSupportsImages(model);
   try {
     options.onTurnSettings?.({
       agentSlider: settings.agentSlider,
@@ -6314,6 +6329,7 @@ export const llmClient = {
         model,
         compactionEngine,
       );
+      const mediaRoute = mediaRouteForModel(model);
       const generationContextOptions = {
         compactionReserveTokens: compactionInputReserveTokens,
         contextWindow: model.contextWindow,
@@ -6325,6 +6341,7 @@ export const llmClient = {
         retainsSystemUpdates: modelRetainsSystemUpdates(model),
         promptSections: contextPromptSections,
         deferredTools,
+        mediaLimits: () => defaultMediaLimitStore.limitsFor(params.chatId, mediaRoute),
         // Every request drops removed memory facts and, after a compaction
         // inside the turn, states the current state again.
         // While the chat has a goal (until it is done or cleared), its
@@ -6409,6 +6426,8 @@ export const llmClient = {
         }),
         model,
         thinkingLevel,
+        mediaLimits: defaultMediaLimitStore,
+        mediaSessionId: params.chatId,
         journalMemoryFacts: async () =>
           memoryFactLinesInBranch(await journalWithForgottenFacts.getBranch()),
         settings: {
