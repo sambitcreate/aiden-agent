@@ -324,6 +324,8 @@
         "main/services/schedule-service-core.test.ts",
         "main/services/schedule-chat-delivery.test.ts",
         "main/services/schedule-store.test.ts",
+        "main/services/schedule-run-ledger.test.ts",
+        "main/services/schema-upgrade-migration.test.ts",
         "main/services/scheduled-task-triggers.test.ts",
         "main/services/public-only-fetch.test.ts",
         "main/services/schedule-tool.test.ts",
@@ -345,6 +347,7 @@
         "main/services/studio-assets/startup-core.test.ts",
         "main/services/studio-assets/store.test.ts",
         "main/services/studio/feature-flags.test.ts",
+        "main/services/opencode-pty-daemon.test.ts",
         "main/services/terminal-history.test.ts",
         "main/services/tool-output-store.test.ts",
         "main/services/transcription-core.test.ts",
@@ -419,6 +422,7 @@
         "main/native-ipc-core.test.ts",
         "renderer/shared/images/ports.test.ts",
         "scripts/check-ci-policy.test.mjs",
+        "scripts/check-frozen-migrations.test.mjs",
         "scripts/pullfrog-locked-runtime.test.mjs",
         "scripts/ci-changes.test.mjs",
         "scripts/ci-e2e-shards.test.mjs",
@@ -429,6 +433,7 @@
         "scripts/safe-test-reporter.test.mjs",
         "scripts/ci-test-registry.test.mjs",
         "scripts/run-ci-tests.test.mjs",
+        "scripts/run-local-related-tests.test.mjs",
         "scripts/ci-timings.test.mjs",
         "scripts/check-aiden-rules.test.mjs",
         "scripts/docs-contract.test.mjs",
@@ -746,6 +751,7 @@
         "main/services/bot-runtime/bot-approval-judge.test.ts",
         "main/services/bot-runtime/bot-owner-request.test.ts",
         "main/services/bot-runtime/harness-host.test.ts",
+        "main/services/bot-runtime/session-compaction.test.ts",
         "main/services/bot-runtime/bot-pause.test.ts",
         "main/services/bot-pause-store.test.ts",
         "main/handlers/bot-pause.test.ts",
@@ -1233,6 +1239,7 @@
         "renderer/components/settings/mcp-preset-icons.test.ts",
         "renderer/components/settings/mcp-settings.test.tsx",
         "renderer/components/settings/limits-settings.test.tsx",
+        "renderer/lib/use-settings-save.test.tsx",
         "renderer/components/settings/chat-check-backs-settings.test.tsx",
         "renderer/components/settings/memory-settings.test.tsx",
         "renderer/components/settings/remote-access-settings.test.tsx",
@@ -1276,6 +1283,7 @@
         "renderer/lib/subagent-helper-chat-store.test.ts",
         "renderer/lib/subagent-transcript-reader.test.ts",
         "renderer/components/terminal-drawer.test.tsx",
+        "renderer/components/workspace-terminal-provider.test.tsx",
         "renderer/components/scroll-area-follow.test.tsx",
         "renderer/components/message-list-settle.test.tsx",
         "renderer/components/message-list.test.tsx",
@@ -1648,6 +1656,7 @@
         "scripts/subagent-run-store-packaged-acceptance.test.mjs",
         "scripts/update-model-capabilities.test.mjs",
         "scripts/vendor-cua-driver.test.mjs",
+        "scripts/vendor-opencode-pty.test.mjs",
         "main/handlers/bot-computers.test.ts",
         "renderer/components/settings/bot-computers-settings.test.tsx",
         "renderer/main/bots/bot-computer-section.test.tsx",
@@ -2242,6 +2251,10 @@
       "reason": "Requires a locally packaged macOS app and Apple Virtualization Lume VM restore image."
     },
     {
+      "script": "test:changed",
+      "reason": "Local developer runner for git working-tree changed files; its logic is covered in CI by scripts/run-local-related-tests.test.mjs."
+    },
+    {
       "script": "test:compaction:evaluate",
       "reason": "Manual Pi upgrade replay evaluation harness."
     },
@@ -2260,6 +2273,10 @@
     {
       "script": "test:e2e",
       "reason": "Local full-suite Electron E2E command; both ci.yml and release.yml shard the deterministic E2E gate via scripts/ci-e2e-shards.mjs."
+    },
+    {
+      "script": "test:related",
+      "reason": "Local developer runner for explicit file paths; its logic is covered in CI by scripts/run-local-related-tests.test.mjs."
     },
     {
       "script": "test:e2e:follow-through",

@@ -3,7 +3,9 @@
   "compilerOptions": {
     "target": "ES2022",
     "lib": ["ES2022", "DOM", "DOM.Iterable"],
-    "noEmit": true
+    "noEmit": true,
+    "incremental": true,
+    "tsBuildInfoFile": "../build/tsbuildinfo/tsconfig.scripts.tsbuildinfo"
   },
   "include": [
     "./**/*.ts",
