@@ -81,6 +81,7 @@ import type {
   ChatMeta,
   ChatRole,
   ChatStartParams,
+  ChatTurnSettlement,
   HookBlockedPromptV1,
   ModelCost,
   ModelInfo,
@@ -251,6 +252,7 @@ export type {
   ScheduledTaskInput,
   ScheduledTaskSettings,
   ChatStartParams,
+  ChatTurnSettlement,
   ApprovalRequest,
   ApprovalDecision,
 };
