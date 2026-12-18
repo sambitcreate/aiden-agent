@@ -245,6 +245,7 @@ export const MAC_DISTRIBUTION_NPM_STEPS = Object.freeze([
   "release:preflight",
   "computer-use:vendor",
   "bot-computers:vendor",
+  "terminal:vendor",
   "generative-ui:vendor",
   "build:native",
   "build",

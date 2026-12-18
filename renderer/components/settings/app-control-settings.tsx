@@ -1,8 +1,11 @@
 import * as React from "react";
+import { QueryClientContext } from "@tanstack/react-query";
 import { settingsApi } from "../../lib/ipc";
 import { appControlsApi } from "../../lib/ipc-settings";
+import { queryKeys } from "../../lib/queries";
+import { useSettingsSave } from "../../lib/use-settings-save";
+import type { AppSettings } from "../../lib/types";
 import {
-  Button,
   Field,
   FieldSet,
   Switch,
@@ -16,55 +19,105 @@ import {
 import { resolveAppControlPolicy, type AppControlPolicy } from "../../shared/app-controls";
 import { useAppCapabilities } from "../../lib/app-capabilities";
 import { localComputerNoun } from "../../shared/computer-noun";
+import { SettingsSaveBanner } from "./settings-save-banner";
+
 export function AppControlSettings() {
+  const queryClient = React.useContext(QueryClientContext);
   const { platform } = useAppCapabilities();
   const [policy, setPolicy] = React.useState<AppControlPolicy>("safe");
   const [remote, setRemote] = React.useState(false);
   const [ready, setReady] = React.useState(false);
-  const [busy, setBusy] = React.useState(false);
   const [confirm, setConfirm] = React.useState(false);
-  const [error, setError] = React.useState("");
+  const [loadError, setLoadError] = React.useState<string | null>(null);
+
+  const applySettings = React.useCallback(
+    (settings: AppSettings) => {
+      const nextPolicy = resolveAppControlPolicy(settings);
+      const nextRemote = settings.remoteAppControlsEnabled === true;
+      setPolicy(nextPolicy);
+      setRemote(nextRemote);
+      setReady(true);
+      // Merge only this page's keys so sibling settings writes stay intact.
+      queryClient?.setQueryData<AppSettings>(queryKeys.settings, (current) =>
+        current
+          ? {
+              ...current,
+              appControlPolicy: settings.appControlPolicy,
+              remoteAppControlsEnabled: settings.remoteAppControlsEnabled,
+            }
+          : settings,
+      );
+    },
+    [queryClient],
+  );
+
+  // App control policy and paired-device controls are security settings: wait
+  // for main to confirm the persisted value before showing the new state.
+  const settingsSave = useSettingsSave({ optimistic: false });
+
+  const refresh = React.useCallback(async () => {
+    try {
+      const settings = await settingsApi.get();
+      applySettings(settings);
+      setLoadError(null);
+    } catch {
+      setLoadError("App-control settings could not be loaded.");
+    }
+  }, [applySettings]);
+
   React.useEffect(() => {
     let current = true;
-    const refresh = async () => {
+    const load = async () => {
       try {
         const settings = await settingsApi.get();
         if (current) {
-          setPolicy(resolveAppControlPolicy(settings));
-          setRemote(settings.remoteAppControlsEnabled === true);
-          setReady(true);
+          applySettings(settings);
+          setLoadError(null);
         }
       } catch {
-        if (current) setError("App-control settings could not be loaded.");
+        if (current) setLoadError("App-control settings could not be loaded.");
       }
     };
-    void refresh();
+    void load();
     const unsubscribe = appControlsApi.onChanged(() => {
-      void refresh();
+      void load();
     });
     return () => {
       current = false;
       unsubscribe();
     };
-  }, []);
-  const save = async (patch: {
+  }, [applySettings]);
+
+  const save = (patch: {
     appControlPolicy?: AppControlPolicy;
     remoteAppControlsEnabled?: boolean;
   }) => {
-    setBusy(true);
-    setError("");
-    try {
-      const settings = await settingsApi.set(patch);
-      setPolicy(resolveAppControlPolicy(settings));
-      setRemote(settings.remoteAppControlsEnabled === true);
-    } catch {
-      setError("App-control settings could not be saved.");
-    } finally {
-      setBusy(false);
-    }
+    setLoadError(null);
+    const failure =
+      patch.appControlPolicy !== undefined
+        ? "Couldn’t change the Agent app actions policy."
+        : patch.remoteAppControlsEnabled
+          ? "Couldn’t allow paired-device chat controls."
+          : "Couldn’t turn off paired-device chat controls.";
+    void settingsSave.save(patch, failure, {
+      onSuccess: (saved) => {
+        if (saved) applySettings(saved);
+      },
+    });
   };
+
   return (
     <>
+      <SettingsSaveBanner
+        save={settingsSave}
+        error={loadError && !settingsSave.error ? loadError : undefined}
+        title={loadError && !settingsSave.error ? "Could not load settings" : undefined}
+        onRetry={loadError && !settingsSave.error ? refresh : undefined}
+        onDismiss={() => {
+          settingsSave.dismiss();
+          setLoadError(null);
+        }}
+      />
       <FieldSet>
         <Field
           label="Agent app actions"
@@ -72,9 +125,9 @@ export function AppControlSettings() {
         >
           <Select
             value={policy}
-            disabled={!ready || busy}
+            disabled={!ready}
             onValueChange={(value) => {
-              void save({ appControlPolicy: value as AppControlPolicy });
+              save({ appControlPolicy: value as AppControlPolicy });
             }}
           >
             <SelectTrigger size="small" aria-label="Agent app actions">
@@ -94,36 +147,14 @@ export function AppControlSettings() {
           <Switch
             aria-label="Paired-device chat controls"
             checked={remote}
-            disabled={!ready || busy}
+            disabled={!ready}
             onCheckedChange={(value) => {
               if (value) setConfirm(true);
-              else void save({ remoteAppControlsEnabled: false });
+              else save({ remoteAppControlsEnabled: false });
             }}
           />
         </Field>
       </FieldSet>
-      {error ? (
-        <div role="alert" className="mb-7 flex items-center gap-2 text-small text-status-red">
-          {error}
-          <Button
-            size="small"
-            variant="transparent"
-            onClick={() => {
-              void settingsApi.get().then(
-                (settings) => {
-                  setPolicy(resolveAppControlPolicy(settings));
-                  setRemote(settings.remoteAppControlsEnabled === true);
-                  setReady(true);
-                  setError("");
-                },
-                () => setError("App-control settings could not be loaded."),
-              );
-            }}
-          >
-            Retry
-          </Button>
-        </div>
-      ) : null}
       <Dialog
         open={confirm}
         onOpenChange={setConfirm}
@@ -132,7 +163,7 @@ export function AppControlSettings() {
         confirmLabel="Allow chat controls"
         onConfirm={() => {
           setConfirm(false);
-          void save({ remoteAppControlsEnabled: true });
+          save({ remoteAppControlsEnabled: true });
         }}
       />
     </>
