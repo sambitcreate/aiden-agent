@@ -66,6 +66,7 @@ import {
 import { animationFrame } from "../lib/hosts/frame-scheduler";
 import { queryKeys } from "../lib/query-keys";
 import { newChatUuid } from "../shared/chat-identity";
+import { applyChatTurnSettlement } from "../lib/chat-settlement";
 import { applyChatMetadataUpdate } from "../shared/chat-metadata-update";
 import type { GenerationThinkingLevel } from "../shared/generation-thinking";
 import { isNoWorkspace, noWorkspaceHome, workspaceChoices } from "../lib/no-workspace";
@@ -244,7 +245,7 @@ export function FloatingChatApp() {
   const chatRef = React.useRef<Chat | null>(null);
   chatRef.current = chat;
 
-  const isGenerating = livePhase.hasStreamingText;
+  const isGenerating = livePhase.hasStreamingText && !livePhase.settlementResyncPending;
   const liveTurnContext = React.useMemo(
     () => ({ pendingApproval: approvals.length > 0 }),
     [approvals.length],
@@ -548,7 +549,11 @@ export function FloatingChatApp() {
       setError(null);
       liveTurnStore.clearTextStreamingTimer();
       liveTurnStore.resetLiveTurnCore("");
-      liveTurnStore.update({ canStopGeneration: true, error: null });
+      liveTurnStore.update({
+        canStopGeneration: true,
+        error: null,
+        settlementResyncPending: false,
+      });
       setApprovals([]);
       setQuestionnaire(null);
 
@@ -633,31 +638,117 @@ export function FloatingChatApp() {
             setQuestionnaireSubmitting(false);
             setQuestionnaire(prompt);
           },
-          onDone: async (_full, _finalTimeline, updatedChat) => {
+          onDone: async (full, finalTimeline, updatedChat, finalReasoning, settlement) => {
             if (generationIntentRef.current !== intent) return;
             if (updatedChat) {
               setChat(updatedChat);
               clearStreamingState();
               return;
             }
+            if (settlement) {
+              const merged = applyChatTurnSettlement(chatRef.current, settlement);
+              if (merged.ok) {
+                setChat(merged.chat);
+                clearStreamingState();
+                return;
+              }
+            }
+            let refreshed = false;
             try {
               const fresh = await chatsApi.get(activeChat.id);
               if (generationIntentRef.current !== intent) return;
-              if (fresh && chatRef.current?.id === activeChat.id) setChat(fresh);
+              if (fresh && chatRef.current?.id === activeChat.id) {
+                setChat(fresh);
+                refreshed = true;
+              }
             } catch {
               // Keep existing chat state when refresh fails.
             }
-            if (generationIntentRef.current === intent) {
+            if (generationIntentRef.current !== intent) return;
+            if (refreshed || !settlement?.message) {
               clearStreamingState();
+            } else {
+              // Delta merge rejected and fallback read failed: retain visible
+              // reply text instead of wiping it from view.
+              cancelStreamFrame();
+              generationRef.current = null;
+              liveTurnStore.clearTextStreamingTimer();
+              liveTurnStore.update((prev) => ({
+                streamingText: full || prev.streamingText || streamedTextRef.current,
+                ...(finalReasoning?.trim() ? { streamingReasoning: finalReasoning } : {}),
+                ...(finalTimeline ? { generationTimeline: finalTimeline } : {}),
+                streamComplete: true,
+                settlementResyncPending: true,
+                canStopGeneration: false,
+                textStreaming: false,
+              }));
+              setError("The reply was saved, but Aiden could not refresh this chat.");
             }
           },
-          onError: (message, _partial, _finalTimeline, updatedChat) => {
+          onError: (message, partial, finalTimeline, updatedChat, finalReasoning, settlement) => {
             if (generationIntentRef.current !== intent) return;
-            clearStreamingState();
-            if (updatedChat) setChat(updatedChat);
+            let resolvedChat: Chat | undefined = updatedChat;
+            let resyncInFlight = false;
+            if (!resolvedChat && settlement) {
+              const merged = applyChatTurnSettlement(chatRef.current, settlement);
+              if (merged.ok) {
+                resolvedChat = merged.chat;
+              } else {
+                resyncInFlight = true;
+                cancelStreamFrame();
+                generationRef.current = null;
+                liveTurnStore.clearTextStreamingTimer();
+                liveTurnStore.update({
+                  canStopGeneration: false,
+                  textStreaming: false,
+                  streamComplete: true,
+                  ...(finalTimeline ? { generationTimeline: finalTimeline } : {}),
+                });
+                const retainFallbackPartial = () => {
+                  if (generationIntentRef.current !== intent) return;
+                  if (partial?.trim()) {
+                    liveTurnStore.clearTextStreamingTimer();
+                    liveTurnStore.update((prev) => ({
+                      settlementResyncPending: true,
+                      streamComplete: true,
+                      canStopGeneration: false,
+                      textStreaming: false,
+                      streamingText: partial || prev.streamingText || streamedTextRef.current,
+                      ...(finalReasoning?.trim() ? { streamingReasoning: finalReasoning } : {}),
+                    }));
+                  } else if (finalReasoning?.trim()) {
+                    liveTurnStore.clearTextStreamingTimer();
+                    liveTurnStore.update({
+                      settlementResyncPending: true,
+                      streamComplete: true,
+                      canStopGeneration: false,
+                      textStreaming: false,
+                      streamingReasoning: finalReasoning,
+                    });
+                  } else {
+                    clearStreamingState();
+                  }
+                };
+                void chatsApi
+                  .get(activeChat.id)
+                  .then((fresh) => {
+                    if (generationIntentRef.current !== intent) return;
+                    if (fresh && chatRef.current?.id === activeChat.id) {
+                      setChat(fresh);
+                      clearStreamingState();
+                    } else if (chatRef.current?.id === activeChat.id) {
+                      retainFallbackPartial();
+                    }
+                  })
+                  .catch(retainFallbackPartial);
+              }
+            }
+            if (!resyncInFlight) clearStreamingState();
+            if (resolvedChat) setChat(resolvedChat);
+            const settledAssistant =
+              settlement?.message ?? resolvedChat?.messages[resolvedChat.messages.length - 1];
             const persistedFailure =
-              updatedChat?.messages[updatedChat.messages.length - 1]?.role === "assistant" &&
-              updatedChat.messages[updatedChat.messages.length - 1]?.providerFailure;
+              settledAssistant?.role === "assistant" && settledAssistant.providerFailure;
             setError(persistedFailure ? null : message);
           },
         },
