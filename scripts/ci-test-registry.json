@@ -992,6 +992,7 @@
         "main/services/subagents/subagent-history-read-core.test.ts",
         "main/services/subagents/subagent-identifier-privacy.test.ts",
         "main/services/subagents/subagent-inference-process-core.test.ts",
+        "main/services/subagents/subagent-owned-process.test.ts",
         "main/services/subagents/subagent-mcp-bounded-fetch.test.ts",
         "main/services/subagents/subagent-mcp-client-core.test.ts",
         "main/services/subagents/subagent-mcp-credential-core.test.ts",
