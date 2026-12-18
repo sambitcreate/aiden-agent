@@ -75,6 +75,7 @@ import {
   mcpToolsOfferedToModel,
 } from "../../renderer/shared/mcp-exposure.js";
 import { resolveMcpConnectionCredentials } from "./mcp-connection-credentials.js";
+import { hasPlaintextMcpFields } from "./mcp-field-secrets-core.js";
 import { mcpStdioApprovals, resolveStoredMcpFieldSecrets } from "./mcp-field-secrets.js";
 import { markMcpToolExposure, planMcpServerExposure } from "./mcp-exposure.js";
 import { executeMcpAgentTool, mcpAgentToolPresentation } from "./mcp-tool-result.js";
@@ -121,6 +122,20 @@ import type {
   SubagentMcpRemoteTool,
 } from "./subagents/subagent-mcp-read.js";
 import { mcpConfigurationLeases } from "./mcp-config-lease.js";
+import {
+  mcpToolCatalogCache,
+  resolveMcpOAuthCatalogMarker,
+  resolveMcpToolCatalogFingerprint,
+} from "./mcp-tool-catalog-cache.js";
+import {
+  isMcpServerCatalogCacheable,
+  MCP_TOOL_CATALOG_REFRESH_MS,
+  McpRetainedCatalogs,
+  mcpToolCatalogFingerprint,
+  sameMcpToolCatalogContent,
+  sanitizeMcpToolCatalogEntry,
+  type McpToolCatalogEntry,
+} from "./mcp-tool-catalog-cache-core.js";
 import { createMcpRemoteTransport } from "./mcp-remote-transport.js";
 import { MCP_APP_CAPTURE_DETAIL, recordMcpAppCall } from "./mcp-apps-ledger.js";
 import { createMcpAppServerPort, type McpAppServerPortLike } from "./mcp-apps-server-port.js";
@@ -435,6 +450,8 @@ type McpToolCallOptions = Parameters<typeof callMcpTool>[2];
 
 interface McpAgentContext {
   tools: readonly AgentTool[];
+  /** True when built from a retained or persisted catalog without a live connection. */
+  fromCache?: boolean;
 }
 
 interface BuiltMcpTools {
@@ -466,6 +483,18 @@ class McpManager {
     ttlMs: MCP_TOOL_INVENTORY_TTL_MS,
   });
   private readonly built = new McpBuiltToolsMemo<BuiltMcpTools>();
+  private readonly retainedCatalogs = new McpRetainedCatalogs();
+  private readonly recordedCatalogs = new Map<
+    string,
+    {
+      fingerprint: string;
+      rawTools: readonly McpToolInfo[];
+      resources: boolean;
+      instructions: string | undefined;
+      updatedAt: number;
+      uncacheable?: true;
+    }
+  >();
   private readonly failures = new McpRecentFailures();
   private readonly prewarmer = new McpPrewarmer(() => this.closed);
   private readonly activity = new McpConnectionActivity();
@@ -476,6 +505,152 @@ class McpManager {
   private readonly disconnecting = new Set<Promise<void>>();
   private readonly connectedListeners = new Set<(id: string) => void>();
   private idleSweep: ReturnType<typeof setInterval> | undefined;
+
+  constructor() {
+    mcpConfigurationLeases.onInvalidate((id) => {
+      this.retainedCatalogs.evict(id);
+      this.recordedCatalogs.delete(id);
+      this.built.delete(id);
+    });
+  }
+
+  private evictCatalog(id: string): Promise<void> {
+    this.retainedCatalogs.evict(id);
+    this.recordedCatalogs.delete(id);
+    this.built.delete(id);
+    return mcpToolCatalogCache.evict(id);
+  }
+
+  private recordLiveCatalog(
+    server: McpServer,
+    tools: readonly McpToolInfo[],
+    resources: boolean,
+    instructions: string | undefined,
+  ): void {
+    if (!isMcpServerCatalogCacheable(server) || botConnectorInventoryServer()) return;
+    const generation = this.connectionGeneration(server.id);
+    const lease = mcpConfigurationLeases.acquire(server.id);
+    const publish = (fingerprint: string | undefined) => {
+      if (!fingerprint) return;
+      if (!leaseIsCurrent(lease) || this.connectionGeneration(server.id) !== generation) return;
+      const now = Date.now();
+      const last = this.recordedCatalogs.get(server.id);
+      if (
+        last &&
+        last.fingerprint === fingerprint &&
+        Object.is(last.rawTools, tools) &&
+        last.resources === resources &&
+        last.instructions === instructions &&
+        (last.uncacheable || now - last.updatedAt < MCP_TOOL_CATALOG_REFRESH_MS)
+      ) {
+        return;
+      }
+      const entry = sanitizeMcpToolCatalogEntry({
+        fingerprint,
+        updatedAt: now,
+        tools,
+        resources,
+        ...(instructions !== undefined ? { instructions } : {}),
+      });
+      if (!entry) {
+        void this.evictCatalog(server.id);
+        this.recordedCatalogs.set(server.id, {
+          fingerprint,
+          rawTools: tools,
+          resources,
+          instructions,
+          updatedAt: now,
+          uncacheable: true,
+        });
+        logger.warn(
+          "mcp",
+          `Skipped persisting MCP tool catalog for "${server.id}": inventory exceeded cache bounds.`,
+        );
+        return;
+      }
+      const existing = this.retainedCatalogs.peek(server.id);
+      if (
+        existing &&
+        sameMcpToolCatalogContent(existing, entry) &&
+        now - existing.updatedAt < MCP_TOOL_CATALOG_REFRESH_MS
+      ) {
+        this.recordedCatalogs.set(server.id, {
+          fingerprint,
+          rawTools: tools,
+          resources,
+          instructions,
+          updatedAt: existing.updatedAt,
+        });
+        return;
+      }
+      this.retainedCatalogs.setSanitized(server.id, entry);
+      this.recordedCatalogs.set(server.id, {
+        fingerprint,
+        rawTools: tools,
+        resources,
+        instructions,
+        updatedAt: entry.updatedAt,
+      });
+      void mcpToolCatalogCache.set(server.id, entry).then((written) => {
+        if (!written && this.recordedCatalogs.get(server.id)?.updatedAt === entry.updatedAt) {
+          this.recordedCatalogs.delete(server.id);
+        }
+      });
+    };
+    if (!server.oauth) {
+      publish(mcpToolCatalogFingerprint(server));
+      return;
+    }
+    void resolveMcpToolCatalogFingerprint(server)
+      .then(publish)
+      .catch((error: unknown) => {
+        logger.warn("mcp", `Could not persist MCP tool catalog for "${server.id}".`, {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      });
+  }
+
+  async resolveCachedCatalog(server: McpServer): Promise<McpToolCatalogEntry | undefined> {
+    if (!isMcpServerCatalogCacheable(server) || botConnectorInventoryServer()) return undefined;
+    if (server.transport === "stdio") {
+      if (hasPlaintextMcpFields(server) || !(await mcpStdioApprovals.isApproved(server))) {
+        this.retainedCatalogs.evict(server.id);
+        this.recordedCatalogs.delete(server.id);
+        this.built.delete(server.id);
+        return undefined;
+      }
+    }
+    const oauthMarker = server.oauth ? await resolveMcpOAuthCatalogMarker(server) : undefined;
+    if (server.oauth && !oauthMarker) return undefined;
+    const retained = this.retainedCatalogs.get(server, oauthMarker);
+    if (retained) return retained;
+    const persisted = await mcpToolCatalogCache.get(server, oauthMarker);
+    if (persisted) {
+      this.retainedCatalogs.setSanitized(server.id, persisted);
+      return persisted;
+    }
+    return undefined;
+  }
+
+  async hydrateCatalogFromCache(servers: readonly McpServer[]): Promise<void> {
+    if (this.closed) return;
+    await mcpToolCatalogCache.loadAndPrune();
+    for (const server of servers) {
+      if (this.closed) return;
+      if (!server.enabled || !isMcpServerCatalogCacheable(server) || !mcpServerOffersTools(server))
+        continue;
+      const entry = await this.resolveCachedCatalog(server);
+      if (!entry) continue;
+      const composio = isComposioServiceServer(server);
+      const publicInventory =
+        composio && entry.tools.length ? [composioServiceToolDescriptor()] : entry.tools;
+      mcpLiveStatus.hydrate(server.id, {
+        toolCount: publicInventory.length,
+        resources: !composio && entry.resources,
+        tools: publicInventory,
+      });
+    }
+  }
 
   /** Notify listeners whenever an MCP client finishes connecting (used by push-event triggers). */
   onConnected(listener: (id: string) => void): () => void {
@@ -548,14 +723,15 @@ class McpManager {
   private async withLiveClient<R>(
     server: McpServer,
     generation: number,
-    client: McpClient,
+    client: McpClient | undefined,
     request: (client: McpClient) => Promise<R>,
   ): Promise<R> {
     const end = this.activity.begin(server.id);
     try {
-      const live = this.clients.isConnected(server.id, client)
-        ? client
-        : await this.ensureConnected(server, generation);
+      const live =
+        client && this.clients.isConnected(server.id, client)
+          ? client
+          : await this.ensureConnected(server, generation);
       return await request(live);
     } finally {
       end();
@@ -828,8 +1004,8 @@ class McpManager {
     // Save, sign-in, key changes and external edits all disconnect: retry at once.
     clearMcpServerRegisteredSecrets(id);
     this.failures.clear(id);
-    this.built.delete(id);
     const closing = Promise.all([
+      this.evictCatalog(id),
       this.clients.disconnect(id),
       this.statusClients.disconnect(id),
     ]).then(() => undefined);
@@ -842,20 +1018,26 @@ class McpManager {
   async forget(id: string): Promise<void> {
     clearMcpServerRegisteredSecrets(id);
     this.failures.clear(id);
-    this.built.delete(id);
-    await Promise.all([this.clients.forget(id), this.statusClients.forget(id)]);
+    await Promise.all([
+      this.evictCatalog(id),
+      this.clients.forget(id),
+      this.statusClients.forget(id),
+    ]);
     this.activity.forget(id);
   }
 
   /**
    * Close every server in parallel, including closes already under way.
    * `final` (application shutdown) also refuses every later connection, so a
-   * discovery racing quit cannot spawn a server after its close.
+   * discovery racing quit cannot spawn a server after its close, while
+   * preserving persisted on-disk tool catalogs for the next launch.
    */
   async closeAll(options: { final?: boolean } = {}): Promise<void> {
     // Reset connections retries every server, including ones that never connected.
     this.failures.clearAll();
     this.built.clear();
+    this.retainedCatalogs.clear();
+    this.recordedCatalogs.clear();
     if (options.final) {
       this.closed = true;
       // Write pending repeat counts and stop the coalescing timers.
@@ -865,9 +1047,13 @@ class McpManager {
       );
       this.disconnecting.add(shutdown);
       void shutdown.finally(() => this.disconnecting.delete(shutdown)).catch(() => undefined);
-    }
-    for (const id of new Set([...this.clients.ids(), ...this.statusClients.ids()])) {
-      void this.disconnect(id);
+    } else {
+      const clearCache = mcpToolCatalogCache.evictAll();
+      this.disconnecting.add(clearCache);
+      void clearCache.finally(() => this.disconnecting.delete(clearCache)).catch(() => undefined);
+      for (const id of new Set([...this.clients.ids(), ...this.statusClients.ids()])) {
+        void this.disconnect(id);
+      }
     }
     this.stopIdleSweep();
     await Promise.allSettled([...this.disconnecting]);
@@ -1001,18 +1187,21 @@ class McpManager {
     }
   }
 
-  /** Build pi agent tools for a connected server. Tool names are prefixed with the server name. */
+  /** Build pi agent tools for a connected or cached server. Tool names are prefixed with the server name. */
   async agentContextFor(
     server: McpServer,
     generation: number,
     providerScope?: McpProviderExecutionScope,
     configured: readonly McpToolNamingServer[] = [server],
+    options: { allowCachedCatalog?: boolean } = {},
   ): Promise<McpAgentContext> {
     const connectorScope = botConnectorInventoryServer();
     if (this.closed) throw new Error("MCP connections are shut down.");
     const lease = mcpConfigurationLeases.acquire(server.id);
     if (server.authProvider && !providerScope)
       throw new Error("Provider-authenticated MCP requires a live attended operation.");
+    const canUseCachedCatalog =
+      options.allowCachedCatalog === true && isMcpServerCatalogCacheable(server) && !connectorScope;
     const scoped = async <R>(
       use: (client: McpClient, signal: AbortSignal) => Promise<R>,
       callerSignal?: AbortSignal,
@@ -1060,24 +1249,79 @@ class McpManager {
         secretScope.release();
       }
     };
-    const cachedClient = server.authProvider
-      ? undefined
-      : await this.ensureConnected(server, generation);
-    lease.assertCurrent();
     const assertGeneration = () => this.assertGeneration(server.id, generation);
     const describe = (client: McpClient) => ({
       resources: Boolean(client.serverCapabilities?.resources),
       instructions: client.instructions,
     });
-    const metadata = cachedClient
-      ? {
-          inventory: await this.cachedInventory(server, generation, cachedClient, lease.signal),
-          ...describe(cachedClient),
+    const metadataFromCachedEntry = (entry: McpToolCatalogEntry) => ({
+      inventory: {
+        tools: entry.tools,
+        guard: createMcpToolCallGuard(entry.tools, () => {
+          assertGeneration();
+          lease.assertCurrent();
+        }),
+      },
+      resources: entry.resources,
+      instructions: entry.instructions,
+    });
+
+    let liveClient: McpClient | undefined;
+    let cachedEntry: McpToolCatalogEntry | undefined;
+    let fromCache = false;
+    let metadata: { inventory: McpInventory; resources: boolean; instructions?: string };
+
+    if (server.authProvider) {
+      metadata = await scoped(async (client, signal) => ({
+        inventory: await this.cachedInventory(server, generation, client, signal, true),
+        ...describe(client),
+      }));
+    } else if (canUseCachedCatalog && !this.clients.peekConnected(server.id)) {
+      cachedEntry = await this.resolveCachedCatalog(server);
+      assertGeneration();
+      lease.assertCurrent();
+      if (cachedEntry) {
+        fromCache = true;
+        metadata = metadataFromCachedEntry(cachedEntry);
+      } else {
+        liveClient = await this.ensureConnected(server, generation);
+        lease.assertCurrent();
+        metadata = {
+          inventory: await this.cachedInventory(server, generation, liveClient, lease.signal),
+          ...describe(liveClient),
+        };
+      }
+    } else {
+      try {
+        liveClient = await this.ensureConnected(server, generation);
+        lease.assertCurrent();
+        metadata = {
+          inventory: await this.cachedInventory(server, generation, liveClient, lease.signal),
+          ...describe(liveClient),
+        };
+      } catch (error) {
+        if (
+          canUseCachedCatalog &&
+          leaseIsCurrent(lease) &&
+          this.connectionGeneration(server.id) === generation
+        ) {
+          cachedEntry = await this.resolveCachedCatalog(server);
+          if (
+            cachedEntry &&
+            leaseIsCurrent(lease) &&
+            this.connectionGeneration(server.id) === generation
+          ) {
+            liveClient = undefined;
+            fromCache = true;
+            metadata = metadataFromCachedEntry(cachedEntry);
+          } else {
+            throw error;
+          }
+        } else {
+          throw error;
         }
-      : await scoped(async (client, signal) => ({
-          inventory: await this.cachedInventory(server, generation, client, signal, true),
-          ...describe(client),
-        }));
+      }
+    }
     assertGeneration();
     lease.assertCurrent();
     const composio = isComposioServiceServer(server);
@@ -1086,11 +1330,25 @@ class McpManager {
       composio && metadata.inventory.tools.length
         ? [composioServiceToolDescriptor()]
         : metadata.inventory.tools;
-    mcpLiveStatus.inventory(server.id, {
-      toolCount: publicInventory.length,
-      resources: !composio && metadata.resources,
-      tools: publicInventory,
-    });
+    if (fromCache) {
+      mcpLiveStatus.hydrate(server.id, {
+        toolCount: publicInventory.length,
+        resources: !composio && metadata.resources,
+        tools: publicInventory,
+      });
+    } else {
+      mcpLiveStatus.inventory(server.id, {
+        toolCount: publicInventory.length,
+        resources: !composio && metadata.resources,
+        tools: publicInventory,
+      });
+      this.recordLiveCatalog(
+        server,
+        metadata.inventory.tools,
+        metadata.resources,
+        metadata.instructions,
+      );
+    }
     // Tool names depend on the configured servers only through this prefix.
     const toolPrefix = mcpServerToolPrefix(server, configured);
     const key = JSON.stringify([
@@ -1105,7 +1363,9 @@ class McpManager {
     // Hidden tools are never built; a server whose every tool is hidden (or
     // that is switched off for the model) offers nothing, resources included.
     const exposure = planMcpServerExposure(server, shownInventory);
-    if (!exposure || (composio && shownInventory.length === 0)) return { tools: [] };
+    if (!exposure || (composio && shownInventory.length === 0)) {
+      return { tools: [], ...(fromCache ? { fromCache: true } : {}) };
+    }
     const callLive = (
       live: McpClient,
       params: Parameters<typeof callMcpTool>[1],
@@ -1117,7 +1377,30 @@ class McpManager {
       return callMcpToolOnLiveClient(
         callGuard,
         live,
-        (client) => this.cachedInventory(server, generation, client, signal, needsFreshList),
+        async (client) => {
+          const liveInventory = await this.cachedInventory(
+            server,
+            generation,
+            client,
+            signal,
+            needsFreshList,
+          );
+          if (!server.authProvider && !botConnectorInventoryServer()) {
+            const liveResources = Boolean(client.serverCapabilities?.resources);
+            this.recordLiveCatalog(server, liveInventory.tools, liveResources, client.instructions);
+            const livePublic =
+              composio && liveInventory.tools.length
+                ? [composioServiceToolDescriptor()]
+                : liveInventory.tools;
+            mcpLiveStatus.inventory(server.id, {
+              toolCount: livePublic.length,
+              resources: !composio && liveResources,
+              tools: livePublic,
+            });
+            this.clearFailure(server.id);
+          }
+          return liveInventory;
+        },
         params,
         {
           ...options,
@@ -1132,25 +1415,25 @@ class McpManager {
         params: Parameters<typeof callMcpTool>[1],
         options?: McpToolCallOptions,
       ): ReturnType<typeof callMcpTool>;
-    } = cachedClient
+    } = !server.authProvider
       ? {
           callTool: bindMcpConnectorInventoryScope((params, options) =>
-            this.withLiveClient(server, generation, cachedClient, (live) =>
+            this.withLiveClient(server, generation, liveClient, (live) =>
               callLive(live, params, options),
             ),
           ),
           listResources: bindMcpConnectorInventoryScope((params, options) =>
-            this.withLiveClient(server, generation, cachedClient, (live) =>
+            this.withLiveClient(server, generation, liveClient, (live) =>
               listMcpResourcesPage(live, params, options),
             ),
           ),
           listResourceTemplates: bindMcpConnectorInventoryScope((params, options) =>
-            this.withLiveClient(server, generation, cachedClient, (live) =>
+            this.withLiveClient(server, generation, liveClient, (live) =>
               listMcpResourceTemplatesPage(live, params, options),
             ),
           ),
           readResource: bindMcpConnectorInventoryScope((params, options) =>
-            this.withLiveClient(server, generation, cachedClient, (live) =>
+            this.withLiveClient(server, generation, liveClient, (live) =>
               readMcpResource(live, params, options),
             ),
           ),
@@ -1184,20 +1467,23 @@ class McpManager {
       !composio && metadata.resources ? createMcpResourceTool(server, client, lease) : undefined;
     const withResources = (built: BuiltMcpTools): McpAgentContext => {
       if (resourceTool) markMcpToolExposure(resourceTool, built.discovery, exposure);
-      return { tools: resourceTool ? [...built.tools, resourceTool] : built.tools };
+      return {
+        tools: resourceTool ? [...built.tools, resourceTool] : built.tools,
+        ...(fromCache ? { fromCache: true } : {}),
+      };
     };
-    // Same client, same inventory, same server identity and a still-current
+    // Same client (or cached catalog), same inventory, same server identity and a still-current
     // lease: reuse the very same tool objects, so per-tool work (name hashing,
     // schema normalization, provider validator caches) is not redone.
     const dependencies = [
-      cachedClient,
-      metadata.inventory,
+      liveClient ?? cachedEntry,
+      fromCache ? cachedEntry : metadata.inventory,
       key,
       Boolean(resourceTool),
       connectorScope,
       botConnectorInventoryCacheOnly(),
     ];
-    const reused = cachedClient ? this.built.get(server.id, dependencies) : undefined;
+    const reused = !server.authProvider ? this.built.get(server.id, dependencies) : undefined;
     if (reused) return withResources(reused);
     // Named against the full inventory, so hiding one tool never renames another.
     const toolNames = mcpAgentToolNames(
@@ -1218,7 +1504,7 @@ class McpManager {
             inspect: bindMcpConnectorInventoryScope(async (signal) => {
               lease.assertCurrent();
               signal?.throwIfAborted();
-              return this.withLiveClient(server, generation, cachedClient!, async (live) => {
+              return this.withLiveClient(server, generation, liveClient, async (live) => {
                 const current = await this.cachedInventory(server, generation, live, signal, true);
                 lease.assertCurrent();
                 signal?.throwIfAborted();
@@ -1330,7 +1616,8 @@ class McpManager {
     });
     for (const tool of agentTools) markMcpToolExposure(tool, discovery, exposure);
     const built: BuiltMcpTools = Object.freeze({ tools: Object.freeze(agentTools), discovery });
-    if (cachedClient) this.built.set(server.id, dependencies, () => leaseIsCurrent(lease), built);
+    if (!server.authProvider)
+      this.built.set(server.id, dependencies, () => leaseIsCurrent(lease), built);
     return withResources(built);
   }
 
@@ -1418,18 +1705,31 @@ function writeMcpDegraded(
  * failures for the negative cache and clears them on success, including a
  * success that arrives after the caller's own deadline.
  */
-function discoverMcpServer(
+async function discoverMcpServer(
   server: McpServer,
   options: {
     strict?: boolean;
+    forceLive?: boolean;
     providerScope?: McpProviderExecutionScope;
     configured?: readonly McpToolNamingServer[];
   },
   generations: Map<string, number>,
 ): Promise<McpAgentContext> {
-  if (!options.strict) {
+  const allowCachedCatalog =
+    !options.strict &&
+    !options.forceLive &&
+    isMcpServerCatalogCacheable(server) &&
+    !botConnectorInventoryServer();
+  if (!options.strict && !options.forceLive) {
     const recent = mcpManager.recentFailure(server.id);
-    if (recent) return Promise.reject(new McpRecentFailureError(recent.error, recent.retryInMs));
+    if (recent) {
+      const hasFallback = allowCachedCatalog
+        ? (await mcpManager.resolveCachedCatalog(server)) !== undefined
+        : false;
+      if (!hasFallback) {
+        throw new McpRecentFailureError(recent.error, recent.retryInMs);
+      }
+    }
   }
   let generation = 0;
   const lease = mcpConfigurationLeases.acquire(server.id);
@@ -1472,12 +1772,22 @@ function discoverMcpServer(
         server.id,
         mcpRuntimeConnectionSnapshot(server),
         () =>
-          mcpManager.agentContextFor(server, generation, options.providerScope, options.configured),
+          mcpManager.agentContextFor(
+            server,
+            generation,
+            options.providerScope,
+            options.configured,
+            { allowCachedCatalog },
+          ),
         () => true,
         admit,
       ),
   }).then(
     (context) => {
+      if (context.fromCache) {
+        prewarmMcpServers([server]);
+        return context;
+      }
       mcpManager.clearFailure(server.id);
       mcpDiagnostics.recovered(server);
       return context;
@@ -1522,6 +1832,24 @@ function reportUnavailableMcpServer(
 }
 
 /**
+ * Load persisted MCP tool catalogs from disk on startup, pruning entries older
+ * than 30 days and hydrating `McpLiveStatusRegistry` with last-known tool
+ * summaries (keeping `closed`/`connecting` state until live discovery finishes).
+ */
+export async function hydrateMcpCatalogFromCache(servers?: readonly McpServer[]): Promise<void> {
+  if (mcpManager.isShutDown) return;
+  try {
+    const configured =
+      servers ?? (await configStore.listMcpServers().catch(() => [] as McpServer[]));
+    await mcpManager.hydrateCatalogFromCache(configured);
+  } catch (error) {
+    logger.warn("mcp", "Could not hydrate MCP tool catalog cache.", {
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
+/**
  * Start discovery in the background for enabled servers (app ready, a server
  * saved, enabled or reconnected), so the next turn finds a warm connection
  * and a cached inventory. Never blocks; failures reach diagnostics and the
@@ -1542,7 +1870,7 @@ export function prewarmMcpServers(servers?: readonly McpServer[]): void {
         server.id,
         () =>
           raceDeadline(
-            discoverMcpServer(server, { configured }, generations),
+            discoverMcpServer(server, { configured, forceLive: true }, generations),
             mcpServerDiscoveryBudgetMs(),
             `MCP server "${server.name}"`,
           ),
