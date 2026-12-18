@@ -4,6 +4,13 @@ import { useNavigate } from "@tanstack/react-router";
 import { TriangleAlert } from "lucide-react";
 import { Composer } from "../components/composer";
 import {
+  ComposerBanner,
+  ComposerBannerActions,
+  ComposerBannerContent,
+  ComposerBannerIcon,
+} from "../components/composer-banner";
+import { ComposerBannerSlot, ComposerBannerStack } from "../components/composer-banner-stack";
+import {
   RemoteMachinePicker,
   RemoteModelPicker,
   RemoteProjectPicker,
@@ -13,7 +20,6 @@ import {
 import { RemoteHostChip, RemoteHostStatusRow } from "../components/sidebar-remote";
 import {
   Button,
-  Callout,
   Dialog,
   EmptyState,
   ScrollArea,
@@ -143,69 +149,67 @@ export function RemoteNewChatPane(props: RemoteNewChatPaneProps) {
       footer={
         <ScrollAreaFooterStack>
           {/* The composer carries its own column inset, as in a local chat. */}
-          <div className="aiden-dock-inset chat-content-column flex flex-col gap-2 pb-2 empty:hidden">
-            {unresolved ? (
-              <Callout
-                color="warning"
-                role="alert"
-                data-remote-new-chat-unresolved="true"
-                className="flex-row items-start gap-2.5"
-              >
-                <TriangleAlert
-                  className="mt-0.5 size-4 shrink-0 text-status-warning"
-                  aria-hidden="true"
-                />
-                <div className="min-w-0 flex-1">
-                  <Text variant="small-strong" as="p">
-                    {unresolved.message}
-                  </Text>
-                  <Text
-                    variant="small"
-                    color="secondary"
-                    as="p"
-                    className="mt-0.5 line-clamp-3 break-words"
-                  >
-                    {unresolved.text}
-                  </Text>
-                  <Text variant="small" color="tertiary" as="p" className="mt-1">
-                    Retry checks with that computer and never sends it twice.
-                  </Text>
-                </div>
-                <div className="flex shrink-0 items-center gap-1.5">
-                  <Button
-                    variant="muted"
-                    size="small"
-                    disabled={unresolved.retrying}
-                    onClick={props.onDismiss}
-                  >
-                    Dismiss
-                  </Button>
-                  <Button
-                    variant="muted"
-                    size="small"
-                    onClick={() => props.onOpenChat(unresolved.chatId)}
-                  >
-                    Open chat
-                  </Button>
-                  <Button
-                    variant="accent"
-                    size="small"
-                    disabled={unresolved.retrying || unavailable}
-                    onClick={props.onRetry}
-                  >
-                    Retry
-                  </Button>
-                </div>
-              </Callout>
-            ) : null}
+          <ComposerBannerStack>
             {unavailable ? (
-              <RemoteHostStatusRow
-                host={host}
-                onReconnect={props.onReconnect}
-                onManage={props.onManage}
-              />
+              <ComposerBannerSlot key="remote-new-chat-unavailable" group="environment">
+                <RemoteHostStatusRow
+                  host={host}
+                  onReconnect={props.onReconnect}
+                  onManage={props.onManage}
+                />
+              </ComposerBannerSlot>
             ) : null}
-          </div>
+            {unresolved ? (
+              <ComposerBannerSlot key="remote-new-chat-unresolved" group="status">
+                <ComposerBanner tone="warning" role="alert" data-remote-new-chat-unresolved="true">
+                  <ComposerBannerIcon tone="warning">
+                    <TriangleAlert className="size-4" aria-hidden="true" />
+                  </ComposerBannerIcon>
+                  <ComposerBannerContent>
+                    <Text variant="small-strong" as="p">
+                      {unresolved.message}
+                    </Text>
+                    <Text
+                      variant="small"
+                      color="secondary"
+                      as="p"
+                      className="mt-0.5 line-clamp-3 break-words"
+                    >
+                      {unresolved.text}
+                    </Text>
+                    <Text variant="small" color="tertiary" as="p" className="mt-1">
+                      Retry checks with that computer and never sends it twice.
+                    </Text>
+                  </ComposerBannerContent>
+                  <ComposerBannerActions>
+                    <Button
+                      variant="muted"
+                      size="small"
+                      disabled={unresolved.retrying}
+                      onClick={props.onDismiss}
+                    >
+                      Dismiss
+                    </Button>
+                    <Button
+                      variant="muted"
+                      size="small"
+                      onClick={() => props.onOpenChat(unresolved.chatId)}
+                    >
+                      Open chat
+                    </Button>
+                    <Button
+                      variant="accent"
+                      size="small"
+                      disabled={unresolved.retrying || unavailable}
+                      onClick={props.onRetry}
+                    >
+                      Retry
+                    </Button>
+                  </ComposerBannerActions>
+                </ComposerBanner>
+              </ComposerBannerSlot>
+            ) : null}
+          </ComposerBannerStack>
           <Composer
             // Keyed by host, so a draft typed for one Mac never appears for another.
             key={draftKey}
