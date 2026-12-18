@@ -62,11 +62,15 @@ const DesignCommentTray = React.lazy(() =>
 const DesignElementChips = React.lazy(() =>
   import("../design/design-element-chips").then((m) => ({ default: m.DesignElementChips })),
 );
+const LazyFollowThroughChips = React.lazy(() =>
+  import("./follow-through-chips").then((m) => ({ default: m.FollowThroughChips })),
+);
+const LazyChatPullRequestsChip = React.lazy(() =>
+  import("./chat-pull-requests").then((m) => ({ default: m.ChatPullRequestsChip })),
+);
 import { useComposerContextChips } from "./use-composer-context-chips";
-import { FollowThroughChips } from "./follow-through-chips";
 import { StartedChatsChip } from "./started-chats-chip";
 import { ChatTaskChip } from "./chat-task-chips";
-import { ChatPullRequestsChip } from "./chat-pull-requests";
 import { GitBranchPicker, type GitBranchPickerDraft } from "./git-branch-picker";
 import { isWorktreeSendCancelled } from "../lib/draft-worktree-send";
 import { WorkspacePicker, type WorkspaceMenuRequest } from "./workspace-picker";
@@ -3625,7 +3629,9 @@ export const Composer = React.memo(function Composer({
                 ) : null}
                 {contextChips.pullRequest ? (
                   <span className="composer-context-chip-enter flex shrink-0">
-                    <ChatPullRequestsChip chatId={chatId} />
+                    <React.Suspense fallback={null}>
+                      <LazyChatPullRequestsChip chatId={chatId} />
+                    </React.Suspense>
                   </span>
                 ) : null}
                 {contextChips.startedChats ? (
@@ -3633,7 +3639,11 @@ export const Composer = React.memo(function Composer({
                     <StartedChatsChip leadChatId={chatId} views={startedChats} />
                   </span>
                 ) : null}
-                {contextChips.followThrough ? <FollowThroughChips chatId={chatId} /> : null}
+                {contextChips.followThrough ? (
+                  <React.Suspense fallback={null}>
+                    <LazyFollowThroughChips chatId={chatId} />
+                  </React.Suspense>
+                ) : null}
                 {contextChips.tasks ? (
                   <span className="composer-context-chip-enter flex shrink-0">
                     <ChatTaskChip tasks={postingTasks} />
