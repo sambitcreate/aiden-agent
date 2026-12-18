@@ -4862,3 +4862,296 @@ test("run_command redacts secrets and multiline PEM blocks from streaming onUpda
     await fs.rm(dir, { recursive: true, force: true });
   }
 });
+
+test("ForegroundReadOperations fences stalled owners, isolates other owners, and retains fence on cleanup error", async () => {
+  const scope = new ForegroundReadOperations(2);
+  const stuckA = deferred();
+  const startedA = deferred();
+
+  // 1. Timeout with throwing handler fences owner A while owner B proceeds.
+  await assert.rejects(
+    scope.run(
+      undefined,
+      25,
+      async () => {
+        startedA.resolve();
+        await stuckA.promise;
+        return "late";
+      },
+      () => {
+        throw new Error("Timed out reading file after 0 seconds; the file did not open in time.");
+      },
+      { ownerKey: "bot:a" },
+    ),
+    /Timed out reading file/u,
+  );
+  await startedA.promise;
+
+  // Owner A retries fail fast with stalled-read error.
+  await assert.rejects(
+    scope.run(
+      undefined,
+      1_000,
+      async () => "unused",
+      () => "timeout",
+      { ownerKey: "bot:a" },
+    ),
+    /still stalled/u,
+  );
+
+  // Owner B can still read normally on the remaining global slot.
+  assert.equal(
+    await scope.run(
+      undefined,
+      1_000,
+      async () => "ok-b",
+      () => "timeout",
+      { ownerKey: "bot:b" },
+    ),
+    "ok-b",
+  );
+
+  // Once owner A's detached operation settles, both slot and owner fence are released.
+  stuckA.resolve();
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(
+    await scope.run(
+      undefined,
+      1_000,
+      async () => "recovered-a",
+      () => "timeout",
+      { ownerKey: "bot:a" },
+    ),
+    "recovered-a",
+  );
+
+  // 2. ForegroundReadCleanupError retains both the global slot and the owner's fence.
+  const stuckCleanup = deferred();
+  const cleanupStarted = deferred();
+  const controller = new AbortController();
+  const abortedCall = scope.run(
+    controller.signal,
+    undefined,
+    async () => {
+      cleanupStarted.resolve();
+      await stuckCleanup.promise;
+      await closeForegroundResource({
+        close: async () => {
+          throw new Error("EBADF");
+        },
+      });
+    },
+    () => undefined,
+    { ownerKey: "bot:leak" },
+  );
+  await cleanupStarted.promise;
+  controller.abort(new Error("user clicked Stop"));
+  await assert.rejects(abortedCall, /user clicked Stop/u);
+
+  stuckCleanup.resolve();
+  await new Promise<void>((resolve) => setImmediate(resolve));
+
+  // Owner bot:leak stays fenced.
+  await assert.rejects(
+    scope.run(
+      undefined,
+      1_000,
+      async () => "unused",
+      () => "timeout",
+      { ownerKey: "bot:leak" },
+    ),
+    /still stalled/u,
+  );
+  // Only 1 of 2 global slots remains usable by other owners.
+  const holdOther = deferred();
+  const otherStarted = deferred();
+  const otherInFlight = scope.run(
+    undefined,
+    undefined,
+    async () => {
+      otherStarted.resolve();
+      await holdOther.promise;
+      return "held";
+    },
+    () => "timeout",
+    { ownerKey: "bot:other-1" },
+  );
+  await otherStarted.promise;
+  await assert.rejects(
+    scope.run(
+      undefined,
+      1_000,
+      async () => "unused",
+      () => "timeout",
+      { ownerKey: "bot:other-2" },
+    ),
+    /operations are busy/u,
+  );
+  holdOther.resolve();
+  assert.equal(await otherInFlight, "held");
+});
+
+test(
+  "parent and subagent read_file enforce read timeout, Stop abort, FD cleanup, and cross-owner isolation",
+  { timeout: 10_000 },
+  async (t) => {
+    const dirA = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-read-fence-a-"));
+    const dirB = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-read-fence-b-"));
+    const realA = await fs.realpath(dirA);
+    const fileA = path.join(realA, "stalled.txt");
+    const fileB = path.join(dirB, "healthy.txt");
+    await fs.writeFile(fileA, "from-a");
+    await fs.writeFile(fileB, "from-b");
+
+    const originalOpen = fsPromises.open;
+    const scope = new ForegroundReadOperations(4);
+
+    try {
+      for (const mode of ["parent", "subagent"] as const) {
+        const entered = deferred();
+        const release = deferred();
+        const closed = deferred();
+        let closes = 0;
+
+        t.mock.method(fsPromises, "open", async (...args: Parameters<typeof originalOpen>) => {
+          const openedPath = String(args[0]);
+          const handle = await originalOpen(...args);
+          const resolvedOpenedPath =
+            openedPath === fileA
+              ? openedPath
+              : await fs.realpath(openedPath).catch(() => path.resolve(openedPath));
+          if (resolvedOpenedPath === fileA) {
+            const origClose = handle.close.bind(handle);
+            handle.close = async () => {
+              closes++;
+              await origClose();
+              closed.resolve();
+            };
+            entered.resolve();
+            await release.promise;
+          }
+          return handle;
+        });
+        syncBuiltinESMExports();
+
+        const readA =
+          mode === "parent"
+            ? buildCodingTools(dirA, undefined, {
+                ownerKey: `owner:${mode}:a`,
+                foregroundReads: scope,
+                readTimeoutMs: 40,
+              }).find((tool) => tool.name === "read_file")!
+            : buildSubagentCodingTools(dirA, ["read_file"], undefined, {
+                ownerKey: `owner:${mode}:a`,
+                foregroundReads: scope,
+                readTimeoutMs: 40,
+              })[0]!;
+        const readB =
+          mode === "parent"
+            ? buildCodingTools(dirB, undefined, {
+                ownerKey: `owner:${mode}:b`,
+                foregroundReads: scope,
+                readTimeoutMs: 5_000,
+              }).find((tool) => tool.name === "read_file")!
+            : buildSubagentCodingTools(dirB, ["read_file"], undefined, {
+                ownerKey: `owner:${mode}:b`,
+                foregroundReads: scope,
+                readTimeoutMs: 5_000,
+              })[0]!;
+
+        try {
+          const callA = readA.execute(`${mode}-timeout`, { path: "stalled.txt" });
+          await entered.promise;
+          await assert.rejects(callA, /Timed out reading file/u);
+          assert.equal(closes, 0);
+
+          // Same owner is fenced while stalled read is pending.
+          await assert.rejects(
+            readA.execute(`${mode}-retry`, { path: "stalled.txt" }),
+            /still stalled/u,
+          );
+
+          // Different owner reads healthy folder without blocking.
+          const healthy = await readB.execute(`${mode}-healthy`, { path: "healthy.txt" });
+          const healthyText = healthy.content
+            .filter((item): item is { type: "text"; text: string } => item.type === "text")
+            .map((item) => item.text)
+            .join("");
+          assert.equal(healthyText, "from-b");
+
+          // Releasing the stalled open closes the FD in the background and lifts the fence.
+          release.resolve();
+          await closed.promise;
+          assert.equal(closes, 1);
+          await new Promise<void>((resolve) => setImmediate(resolve));
+
+          t.mock.restoreAll();
+          syncBuiltinESMExports();
+          const recovered = await readA.execute(`${mode}-recovered`, { path: "stalled.txt" });
+          const recoveredText = recovered.content
+            .filter((item): item is { type: "text"; text: string } => item.type === "text")
+            .map((item) => item.text)
+            .join("");
+          assert.equal(recoveredText, "from-a");
+        } finally {
+          release.resolve();
+          t.mock.restoreAll();
+          syncBuiltinESMExports();
+        }
+      }
+
+      // Subagent Stop abort settles immediately during blocked handle.read and closes FD on settle.
+      const readEntered = deferred();
+      const readRelease = deferred();
+      const readClosed = deferred();
+      let readCloses = 0;
+      t.mock.method(fsPromises, "open", async (...args: Parameters<typeof originalOpen>) => {
+        const handle = await originalOpen(...args);
+        const origRead = handle.read.bind(handle);
+        const origClose = handle.close.bind(handle);
+        handle.read = (async (...readArgs: Parameters<typeof origRead>) => {
+          readEntered.resolve();
+          await readRelease.promise;
+          return Reflect.apply(origRead, handle, readArgs);
+        }) as typeof handle.read;
+        handle.close = async () => {
+          readCloses++;
+          await origClose();
+          readClosed.resolve();
+        };
+        return handle;
+      });
+      syncBuiltinESMExports();
+
+      const subRead = buildSubagentCodingTools(dirA, ["read_file"], undefined, {
+        ownerKey: "subagent:abort-test",
+        foregroundReads: scope,
+        readTimeoutMs: 5_000,
+      })[0]!;
+      const stop = new AbortController();
+      try {
+        const call = subRead.execute("sub-stop", { path: "stalled.txt" }, stop.signal);
+        await readEntered.promise;
+        stop.abort(new Error("Stop clicked"));
+        await assert.rejects(call, /Stop clicked/u);
+        assert.equal(readCloses, 0);
+        await assert.rejects(
+          subRead.execute("sub-retry", { path: "stalled.txt" }),
+          /still stalled/u,
+        );
+        readRelease.resolve();
+        await readClosed.promise;
+        assert.equal(readCloses, 1);
+      } finally {
+        readRelease.resolve();
+        t.mock.restoreAll();
+        syncBuiltinESMExports();
+      }
+    } finally {
+      t.mock.restoreAll();
+      syncBuiltinESMExports();
+      await fs.rm(dirA, { recursive: true, force: true });
+      await fs.rm(dirB, { recursive: true, force: true });
+    }
+  },
+);

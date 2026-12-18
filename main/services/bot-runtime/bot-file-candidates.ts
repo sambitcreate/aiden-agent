@@ -5,6 +5,7 @@
 
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { buildBotFileTools, type BotFileToolLocation } from "../bot-file-tool-router.js";
+import type { ForegroundReadOperations } from "../foreground-read-scope.js";
 import type { BotToolCandidate } from "./bot-tool-assembly.js";
 import type { BotToolCall } from "./tool-adapter.js";
 import {
@@ -19,6 +20,12 @@ export interface BotFileCandidateInput {
   routine: boolean;
   /** Journals one file a routine run wrote with write_file or edit_file, as the write left it. */
   recordOwnWrite(absolutePath: string): void | Promise<void>;
+  /** Stable owner key (e.g. `bot:<botId>`) for per-owner stuck-read fencing. */
+  ownerKey?: string;
+  /** Optional test seam to inject an isolated ForegroundReadOperations instance. */
+  foregroundReads?: ForegroundReadOperations;
+  /** Optional test seam to shorten the 60-second read timeout. */
+  readTimeoutMs?: number;
   runAccess?: { resolve(call: BotToolCall): Promise<BotFileToolLocation | undefined> };
   savedAccess?: { resolve(call: BotToolCall): Promise<BotFileToolLocation | undefined> };
 }
@@ -54,6 +61,9 @@ export function botFileCandidates(
           }
         : {}),
       ...(routine ? { onWrite: input.recordOwnWrite } : {}),
+      ...(input.ownerKey !== undefined ? { ownerKey: input.ownerKey } : {}),
+      ...(input.foregroundReads !== undefined ? { foregroundReads: input.foregroundReads } : {}),
+      ...(input.readTimeoutMs !== undefined ? { readTimeoutMs: input.readTimeoutMs } : {}),
     });
   const offered = build(input.routine);
   let routineTools: AgentTool[] | undefined = input.routine ? offered : undefined;
