@@ -54,49 +54,74 @@ function installTestDom(): TestDom {
   const focusCalls: Array<FocusOptions | undefined> = [];
   const elementListeners = new WeakMap<object, Map<string, Set<EventListener>>>();
 
-  const elementPrototype = Object.getPrototypeOf(container) as Record<string, unknown>;
-  elementPrototype.addEventListener = function (type: string, listener: EventListener) {
-    let map = elementListeners.get(this);
-    if (!map) {
-      map = new Map();
-      elementListeners.set(this, map);
-    }
-    let set = map.get(type);
-    if (!set) {
-      set = new Set();
-      map.set(type, set);
-    }
-    set.add(listener);
+  const restoreCallbacks: Array<() => void> = [];
+  const patchProperty = (target: object, key: PropertyKey, descriptor: PropertyDescriptor) => {
+    const previous = Object.getOwnPropertyDescriptor(target, key);
+    Object.defineProperty(target, key, { configurable: true, ...descriptor });
+    restoreCallbacks.push(() => {
+      if (previous) Object.defineProperty(target, key, previous);
+      else Reflect.deleteProperty(target, key);
+    });
   };
-  elementPrototype.removeEventListener = function (type: string, listener: EventListener) {
-    elementListeners.get(this)?.get(type)?.delete(listener);
+  const patchMethod = (target: object, key: PropertyKey, value: unknown) => {
+    patchProperty(target, key, { writable: true, enumerable: true, value });
   };
-  elementPrototype.getBoundingClientRect = () => ({
+
+  const elementPrototype = Object.getPrototypeOf(container) as object;
+  patchMethod(
+    elementPrototype,
+    "addEventListener",
+    function (this: object, type: string, listener: EventListener) {
+      let map = elementListeners.get(this);
+      if (!map) {
+        map = new Map();
+        elementListeners.set(this, map);
+      }
+      let set = map.get(type);
+      if (!set) {
+        set = new Set();
+        map.set(type, set);
+      }
+      set.add(listener);
+    },
+  );
+  patchMethod(
+    elementPrototype,
+    "removeEventListener",
+    function (this: object, type: string, listener: EventListener) {
+      elementListeners.get(this)?.get(type)?.delete(listener);
+    },
+  );
+  patchMethod(elementPrototype, "getBoundingClientRect", () => ({
     ...rect,
     right: rect.left + rect.width,
     bottom: rect.top + rect.height,
     x: rect.left,
     y: rect.top,
     toJSON: () => rect,
-  });
-  elementPrototype.closest = function (selector: string) {
-    if (selector !== '[role="application"]') return null;
-    let node: { getAttribute?: (name: string) => string | null; parentNode?: unknown } | null =
-      this;
+  }));
+  const findApplicationAncestor = (start: unknown) => {
+    let node = start as {
+      getAttribute?: (name: string) => string | null;
+      parentNode?: unknown;
+    } | null;
     while (node) {
       if (node.getAttribute?.("role") === "application") return node;
       node = (node.parentNode as typeof node) ?? null;
     }
     return null;
   };
-  elementPrototype.focus = function (this: unknown, options?: FocusOptions) {
+  patchMethod(elementPrototype, "closest", function (this: unknown, selector: string) {
+    return selector === '[role="application"]' ? findApplicationAncestor(this) : null;
+  });
+  patchMethod(elementPrototype, "focus", function (this: unknown, options?: FocusOptions) {
     if (this === (appWrapper as unknown)) focusCalls.push(options);
-  };
-  Object.defineProperty(elementPrototype, "style", { configurable: true, get: () => ({}) });
+  });
+  patchProperty(elementPrototype, "style", { get: () => ({}) });
 
-  const documentPrototype = Object.getPrototypeOf(document) as Record<string, unknown>;
-  documentPrototype.addEventListener = () => undefined;
-  documentPrototype.removeEventListener = () => undefined;
+  const documentPrototype = Object.getPrototypeOf(document) as object;
+  patchMethod(documentPrototype, "addEventListener", () => undefined);
+  patchMethod(documentPrototype, "removeEventListener", () => undefined);
 
   const resizeObservers: Array<{
     callback: () => void;
@@ -240,6 +265,9 @@ function installTestDom(): TestDom {
         const descriptor = previous.get(key);
         if (descriptor) Object.defineProperty(globalThis, key, descriptor);
         else Reflect.deleteProperty(globalThis, key);
+      }
+      for (let i = restoreCallbacks.length - 1; i >= 0; i -= 1) {
+        restoreCallbacks[i]!();
       }
     },
   };
