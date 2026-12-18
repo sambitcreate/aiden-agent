@@ -497,3 +497,90 @@ test("background requests keep interactive headroom and yield queued priority to
   assert.equal(peakBackground, 6);
   assert.equal(peakTotal, 8);
 });
+
+test("oversized and stalled GitHub response bodies cancel non-blockingly, unlock streams, and release concurrency slots", async () => {
+  let finishOversizeCancel!: () => void;
+  let oversizeCancelCalls = 0;
+  const oversizeStream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new Uint8Array(64));
+    },
+    cancel() {
+      oversizeCancelCalls += 1;
+      return new Promise<void>((resolve) => {
+        finishOversizeCancel = resolve;
+      });
+    },
+  });
+  const client = new GitHubApi({
+    credentials: fixedCredentials({ "github.com": "t" }),
+    maxResponseBytes: 16,
+    concurrency: 1,
+    timeoutMs: 25,
+    fetch: async (url) => {
+      if (url.endsWith("/oversize")) return new Response(oversizeStream, { status: 200 });
+      if (url.endsWith("/stalled-timeout")) {
+        return new Response(stalledTimeoutStream, { status: 200 });
+      }
+      if (url.endsWith("/stalled-abort")) {
+        return new Response(stalledAbortStream, { status: 200 });
+      }
+      return jsonResponse({ ok: true });
+    },
+  });
+
+  let finishTimeoutCancel!: () => void;
+  let timeoutCancelCalls = 0;
+  const stalledTimeoutStream = new ReadableStream<Uint8Array>({
+    pull: () => new Promise(() => undefined),
+    cancel() {
+      timeoutCancelCalls += 1;
+      return new Promise<void>((resolve) => {
+        finishTimeoutCancel = resolve;
+      });
+    },
+  });
+
+  let finishAbortCancel!: () => void;
+  let abortCancelCalls = 0;
+  const stalledAbortStream = new ReadableStream<Uint8Array>({
+    pull: () => new Promise(() => undefined),
+    cancel() {
+      abortCancelCalls += 1;
+      return new Promise<void>((resolve) => {
+        finishAbortCancel = resolve;
+      });
+    },
+  });
+
+  const oversized = await client.rest({ ...read, host: "github.com", path: "/oversize" });
+  assert.equal(oversized.kind, "failed");
+  assert.match(oversized.kind === "failed" ? oversized.message : "", /larger than Aiden accepts/u);
+  assert.equal(oversizeCancelCalls, 1);
+  assert.equal(oversizeStream.locked, false);
+  finishOversizeCancel();
+
+  const timedOut = await client.rest({ ...read, host: "github.com", path: "/stalled-timeout" });
+  assert.equal(timedOut.kind, "failed");
+  assert.match(timedOut.kind === "failed" ? timedOut.message : "", /did not answer/u);
+  assert.equal(timeoutCancelCalls, 1);
+  assert.equal(stalledTimeoutStream.locked, false);
+  finishTimeoutCancel();
+
+  const callerAbort = new AbortController();
+  const pendingAbort = client.rest({
+    ...read,
+    host: "github.com",
+    path: "/stalled-abort",
+    signal: callerAbort.signal,
+  });
+  setTimeout(() => callerAbort.abort(), 5);
+  await assert.rejects(() => pendingAbort, /aborted/u);
+  assert.equal(abortCancelCalls, 1);
+  assert.equal(stalledAbortStream.locked, false);
+  finishAbortCancel();
+
+  // The single concurrency slot must still be free after all three failures.
+  const followUp = await client.rest({ ...read, host: "github.com", path: "/ok" });
+  assert.equal(followUp.kind, "ok");
+});
