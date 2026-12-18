@@ -105,6 +105,7 @@ import {
   subscribeDetachedTerminalChats,
 } from "../lib/chat-terminal-sync";
 import { parseChatActivitySnapshot } from "../shared/chat-activity";
+import { applyChatTurnSettlement } from "../lib/chat-settlement";
 import { isChatCacheDeleted } from "../lib/chat-deletion-cache";
 import type { Chat } from "../lib/types";
 import { useAppendReconciliationRequired } from "../lib/append-reconciliation";
@@ -657,6 +658,25 @@ function RootContent() {
           })();
         },
         (owner) => reconcileChatCacheAfterIdle(owner.chatId),
+        (settlement) => {
+          if (isChatCacheDeleted(settlement.chatId)) return true;
+          return (async () => {
+            if (isChatCacheDeleted(settlement.chatId)) return true;
+            const chatKey = queryKeys.chat(settlement.chatId);
+            await queryClient.cancelQueries({ queryKey: chatKey, exact: true });
+            if (isChatCacheDeleted(settlement.chatId)) return true;
+            const current = queryClient.getQueryData<Chat | null>(chatKey);
+            const merged = applyChatTurnSettlement(current, settlement);
+            if (!merged.ok) return false;
+            queryClient.setQueryData<Chat | null>(chatKey, (latest) =>
+              isChatCacheDeleted(settlement.chatId)
+                ? latest
+                : preferLatestTerminalChat(latest, merged.chat),
+            );
+            await queryClient.invalidateQueries({ queryKey: queryKeys.chats });
+            return true;
+          })();
+        },
       ),
     [queryClient, reconcileChatCacheAfterIdle],
   );
