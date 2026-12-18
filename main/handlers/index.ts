@@ -309,6 +309,9 @@ const LOCAL_VOICE_CHANNELS = [
 
 const TERMINAL_CHANNELS = [
   "terminal:create",
+  "terminal:list",
+  "terminal:attach",
+  "terminal:detach",
   "terminal:snapshot",
   "terminal:write",
   "terminal:resize",
@@ -901,7 +904,10 @@ export function registerHandlers(
             const message = chat.messages.find(
               (entry) => entry.id === messageId && entry.role === "assistant",
             );
-            return { chat, visual: message?.uiVisuals?.find((visual) => visual.id === visualId) };
+            return {
+              chat,
+              visual: message?.uiVisuals?.find((visual) => visual.id === visualId),
+            };
           },
           files: workspaceArtifactFiles,
           owner: (event) => {
@@ -1036,7 +1042,12 @@ export function registerHandlers(
           workspaces: async () =>
             (await workspaceApplicationService.list()).flatMap((workspace) =>
               workspace.folderPath && !workspace.noWorkspace
-                ? [{ workspaceRoot: workspace.folderPath, name: workspace.name }]
+                ? [
+                    {
+                      workspaceRoot: workspace.folderPath,
+                      name: workspace.name,
+                    },
+                  ]
                 : [],
             ),
           broadcast: (change) => ipcMain.broadcast(HOOKS_CHANGED_CHANNEL, change),
@@ -1184,7 +1195,9 @@ export function registerHandlers(
       return () =>
         registerAidenRemoteHandlers({
           beforeEnable: () =>
-            loadRemoteCompanionHandlerGroups(groups, { devicesEnabled: devicesEnabled() }),
+            loadRemoteCompanionHandlerGroups(groups, {
+              devicesEnabled: devicesEnabled(),
+            }),
         });
     }),
     registerLazyIpcGroup("mcp-provenance-read", MCP_PROVENANCE_READ_CHANNELS, async () => {

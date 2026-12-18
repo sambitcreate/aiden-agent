@@ -1088,18 +1088,18 @@ export class BrowserService {
       tab.committedNavigation += 1;
       publish();
     });
-    wc.on("did-start-navigation", (_event, url, inPlace, isMainFrame) => {
-      if (!inPlace) tab.heldFieldWatch?.invalidate();
-      if (isMainFrame && !inPlace) {
+    wc.on("did-start-navigation", (details) => {
+      if (!details.isSameDocument) tab.heldFieldWatch?.invalidate();
+      if (details.isMainFrame && !details.isSameDocument) {
         if (tab.grab) void this.stopGrab(tab, "navigation");
         // Capture native state before Electron delivers its queued crash event.
         // Loading alone cannot distinguish a replacement from a current crash.
         navigationSupersededCrash = wc.isCrashed();
-        tab.pendingNavigationUrl = url;
+        tab.pendingNavigationUrl = details.url;
         tab.pendingNavigationRequest = undefined;
         this.cancelCrashRecovery(tab);
         try {
-          this.beginPreviewNavigation(tab, url);
+          this.beginPreviewNavigation(tab, details.url);
         } catch (error) {
           tab.pendingNavigationUrl = undefined;
           tab.pendingNavigationRequest = undefined;
@@ -1112,7 +1112,7 @@ export class BrowserService {
         if (
           command &&
           command.sequence === undefined &&
-          command.url === url &&
+          command.url === details.url &&
           command.epoch === tab.queue.epoch
         )
           command.sequence = tab.navigationSequence;
@@ -1121,19 +1121,19 @@ export class BrowserService {
         tab.refs.clear();
       }
     });
-    wc.on("will-navigate", (event, url) => {
+    wc.on("will-navigate", (event) => {
       // Renderer-initiated starts (including the same URL) are not the pending
       // loadURL command. This event does not fire for programmatic loadURL.
       try {
-        browserUrl(url);
+        browserUrl(event.url);
         tab.navigationCommand = undefined;
       } catch {
         event.preventDefault();
       }
     });
-    wc.on("will-redirect", (event, url) => {
+    wc.on("will-redirect", (event) => {
       try {
-        browserUrl(url);
+        browserUrl(event.url);
       } catch {
         event.preventDefault();
       }
@@ -1417,10 +1417,10 @@ export class BrowserService {
         pending = undefined;
         value?.release();
       };
-      window.webContents.on("did-start-navigation", (_event, url, inPlace, mainFrame) => {
-        if (!mainFrame || inPlace) return;
+      window.webContents.on("did-start-navigation", (details) => {
+        if (!details.isMainFrame || details.isSameDocument) return;
         try {
-          const next = browserFileService.reserveUrl(tab.state.workspaceId, url);
+          const next = browserFileService.reserveUrl(tab.state.workspaceId, details.url);
           releasePending();
           pending = next;
         } catch {
@@ -1442,16 +1442,16 @@ export class BrowserService {
         browserFileService.releaseConsumer(consumerId);
       });
       window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
-      window.webContents.on("will-navigate", (event, url) => {
+      window.webContents.on("will-navigate", (event) => {
         try {
-          browserUrl(url);
+          browserUrl(event.url);
         } catch {
           event.preventDefault();
         }
       });
-      window.webContents.on("will-redirect", (event, url) => {
+      window.webContents.on("will-redirect", (event) => {
         try {
-          browserUrl(url);
+          browserUrl(event.url);
         } catch {
           event.preventDefault();
         }

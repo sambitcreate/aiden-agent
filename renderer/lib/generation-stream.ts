@@ -39,7 +39,7 @@ import {
 import type { ApprovalPrompt, ChatStatusPhase, StreamCallbacks, ToolPhase } from "./ipc";
 import { invoke, onNotification } from "./ipc-bridge";
 import { mergeSubagentSnapshots } from "./subagent-view-state";
-import type { Chat } from "./types";
+import type { Chat, ChatTurnSettlement } from "./types";
 
 interface ChatDelta {
   streamId: string;
@@ -86,6 +86,7 @@ interface ChatDone {
   reasoning?: string;
   timeline?: GenerationTimeline;
   chat?: Chat;
+  settlement?: ChatTurnSettlement;
   undeliveredGuidance?: string[];
 }
 interface ChatError {
@@ -95,6 +96,7 @@ interface ChatError {
   reasoning?: string;
   timeline?: GenerationTimeline;
   chat?: Chat;
+  settlement?: ChatTurnSettlement;
   undeliveredGuidance?: string[];
 }
 interface ChatTool {
@@ -326,7 +328,7 @@ export function subscribeGenerationStream(
     terminalSeen = true;
     restoreUndeliveredGuidance(scope.chatId, undeliveredGuidanceFromTerminal(p));
     void new Promise((resolve) => {
-      resolve(callbacks.onDone(p.content, p.timeline, p.chat, p.reasoning));
+      resolve(callbacks.onDone(p.content, p.timeline, p.chat, p.reasoning, p.settlement));
     })
       .catch((error: unknown) =>
         callbacks.onError(error instanceof Error ? error.message : String(error)),
@@ -340,7 +342,7 @@ export function subscribeGenerationStream(
     terminalSeen = true;
     restoreUndeliveredGuidance(scope.chatId, undeliveredGuidanceFromTerminal(p));
     try {
-      callbacks.onError(p.message, p.content, p.timeline, p.chat, p.reasoning);
+      callbacks.onError(p.message, p.content, p.timeline, p.chat, p.reasoning, p.settlement);
     } finally {
       dispose();
     }

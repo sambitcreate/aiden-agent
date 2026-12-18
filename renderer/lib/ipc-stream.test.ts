@@ -1159,3 +1159,82 @@ test("chat:timeline-step patches projected timeline in place and falls back to s
     restore();
   }
 });
+
+test("chat:done and chat:error forward constant-size settlement payloads to callbacks", async () => {
+  const doneFixture = installFakeBridge();
+  try {
+    let receivedDoneSettlement: unknown;
+    const handle = startGeneration(
+      {
+        chatId: "chat-settlement-done",
+        workspaceId: "workspace-1",
+        providerId: "provider-1",
+        model: "model-1",
+      },
+      {
+        ...callbacks(),
+        onDone: (_full, _timeline, _chat, _reasoning, settlement) => {
+          receivedDoneSettlement = settlement;
+        },
+      },
+      "turn-settlement-done",
+    );
+    await handle.started;
+    const streamId = handle.streamId;
+    const settlement = {
+      chatId: "chat-settlement-done",
+      message: { id: "assistant-1", role: "assistant" as const, content: "Hello", createdAt: 100 },
+      meta: { id: "chat-settlement-done", title: "T", createdAt: 1, updatedAt: 100 },
+      summaryRevision: "rev-2",
+      previousSummaryRevision: "rev-1",
+      messageCount: 2,
+    };
+    for (const listener of doneFixture.bridge.listeners.get("chat:done") ?? []) {
+      listener({ streamId, fullContent: "Hello", settlement });
+    }
+    assert.deepEqual(receivedDoneSettlement, settlement);
+  } finally {
+    doneFixture.restore();
+  }
+
+  const errorFixture = installFakeBridge();
+  try {
+    let receivedErrorSettlement: unknown;
+    const handle = startGeneration(
+      {
+        chatId: "chat-settlement-error",
+        workspaceId: "workspace-1",
+        providerId: "provider-1",
+        model: "model-1",
+      },
+      {
+        ...callbacks(),
+        onError: (_message, _partial, _timeline, _chat, _reasoning, settlement) => {
+          receivedErrorSettlement = settlement;
+        },
+      },
+      "turn-settlement-error",
+    );
+    await handle.started;
+    const streamId = handle.streamId;
+    const settlement = {
+      chatId: "chat-settlement-error",
+      message: { id: "assistant-err", role: "assistant" as const, content: "", createdAt: 200 },
+      meta: { id: "chat-settlement-error", title: "T", createdAt: 1, updatedAt: 200 },
+      summaryRevision: "rev-err",
+      previousSummaryRevision: "rev-1",
+      messageCount: 2,
+    };
+    for (const listener of errorFixture.bridge.listeners.get("chat:error") ?? []) {
+      listener({
+        streamId,
+        message: "Provider failed",
+        partialContent: "",
+        settlement,
+      });
+    }
+    assert.deepEqual(receivedErrorSettlement, settlement);
+  } finally {
+    errorFixture.restore();
+  }
+});

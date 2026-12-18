@@ -161,6 +161,7 @@ import { botOpenWorkPromptTail } from "../bot-open-work/prompt.js";
 import { createBotRuntimeModels, type BotModelRuntime } from "./bot-models.js";
 import type { BotReplySilenceOptions } from "./bot-reply-silence.js";
 import type { Models } from "@earendil-works/pi-ai";
+import { DEFAULT_BOT_IDLE_COMPACTION } from "./session-compaction.js";
 import {
   BOT_NOTICE_ENTRY_KIND,
   createBotSessionService,
@@ -1812,6 +1813,7 @@ const botSessionLifecycle = createBotSessionLifecycleController<BotSessionRuntim
       executionProviderError: (botId, claim, message) =>
         executionIssues.providerError(botId, claim, message),
       profileDir: profileDir(),
+      idleCompaction: DEFAULT_BOT_IDLE_COMPACTION,
       models: runtimeModels.modelsFor,
       extension,
       resolveModel,

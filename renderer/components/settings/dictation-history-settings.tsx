@@ -4,7 +4,6 @@
 // lives in main (services/dictation-history*.ts).
 
 import * as React from "react";
-import { useQueryClient } from "@tanstack/react-query";
 import { Copy, Pause, Play, RotateCcw, Star, Trash2 } from "lucide-react";
 import {
   AlertDialog,
@@ -23,10 +22,12 @@ import {
   toast,
 } from "../ui";
 import { Tooltip } from "../ui-primitives";
-import { dictationHistoryApi, settingsApi } from "../../lib/ipc";
-import { queryKeys, useSettings } from "../../lib/queries";
+import { dictationHistoryApi } from "../../lib/ipc";
+import { useSettings } from "../../lib/queries";
 import { useLocalModels } from "../../lib/queries-settings";
+import { useSettingsSave } from "../../lib/use-settings-save";
 import type { LocalVoiceModel } from "../../lib/types";
+import { SettingsSaveBanner } from "./settings-save-banner";
 import { cloudVoiceModelLabel } from "../../shared/voice-models";
 import { blobToMono16k } from "../../lib/voice-recorder-core";
 import { encodeMonoPcm16Wav } from "../../lib/wav-audio";
@@ -503,7 +504,7 @@ export function DictationHistoryControls({
         <Select
           value={retention}
           onValueChange={(value) => {
-            if (!saving && isDictationHistoryRetention(value)) onRetentionChange(value);
+            if (isDictationHistoryRetention(value)) onRetentionChange(value);
           }}
         >
           <SelectTrigger
@@ -532,7 +533,7 @@ export function DictationHistoryControls({
             <Select
               value={audio}
               onValueChange={(value) => {
-                if (!saving && isDictationHistoryAudioPolicy(value)) onAudioChange(value);
+                if (isDictationHistoryAudioPolicy(value)) onAudioChange(value);
               }}
             >
               <SelectTrigger
@@ -569,34 +570,29 @@ export function DictationHistoryControls({
 }
 
 export function DictationHistorySettings() {
-  const qc = useQueryClient();
   const settings = useSettings();
+  const settingsSave = useSettingsSave({ optimistic: false });
   const policy = resolveDictationHistoryPolicy(settings.data ?? {});
-  const [saving, setSaving] = React.useState(false);
   const [open, setOpen] = React.useState(false);
   const [confirmOff, setConfirmOff] = React.useState(false);
 
-  const patch = async (next: {
+  const patch = (next: {
     dictationHistoryRetention?: DictationHistoryRetention;
     dictationHistoryAudio?: DictationHistoryAudioPolicy;
-  }) => {
-    setSaving(true);
-    try {
-      await settingsApi.set(next);
-      await qc.invalidateQueries({ queryKey: queryKeys.settings });
-    } catch {
-      toast.error("Aiden couldn’t change dictation history settings.");
-    } finally {
-      setSaving(false);
-    }
-  };
+  }) => settingsSave.save(next, "Aiden couldn’t change dictation history settings.");
 
   return (
     <>
+      <SettingsSaveBanner
+        error={settingsSave.error}
+        onRetry={settingsSave.canRetry ? settingsSave.retry : undefined}
+        onDismiss={settingsSave.dismiss}
+        retrying={settingsSave.saving}
+      />
       <DictationHistoryControls
         retention={policy.retention}
         audio={policy.audio}
-        saving={saving}
+        saving={settingsSave.saving}
         onRetentionChange={(value) => {
           // Off deletes everything saved, so it asks first.
           if (value === "off") setConfirmOff(true);
@@ -613,8 +609,8 @@ export function DictationHistorySettings() {
         description="Every saved dictation and recording on this device is deleted, starred ones included, and new dictations aren’t saved."
         confirmLabel="Turn off and delete"
         confirmVariant="destructive"
-        busy={saving}
-        onConfirm={() => patch({ dictationHistoryRetention: "off" })}
+        busy={settingsSave.saving}
+        onConfirm={() => void patch({ dictationHistoryRetention: "off" })}
       />
     </>
   );

@@ -443,3 +443,51 @@ test("approval, questionnaire and unknown channels are left to the caller", () =
     );
   }
 });
+
+test("chat:done reads assistant messageId from settlement.message.id without needing full chat", () => {
+  const result = projectRunContentNotification(
+    createRunProjectionState(),
+    "chat:done",
+    {
+      settlement: {
+        chatId: "chat-1",
+        message: { id: "assistant-delta-9", role: "assistant", content: "Done", createdAt: 100 },
+        meta: { id: "chat-1", title: "T", createdAt: 1, updatedAt: 100 },
+        messageCount: 2,
+      },
+    },
+    context({ turnId: "turn-99" }),
+  );
+  assert.deepEqual(result, {
+    kind: "event",
+    type: "done",
+    payload: { messageId: "assistant-delta-9" },
+    terminal: true,
+    state: "done",
+  });
+});
+
+test("chat:done falls back to legacy chat.messages when settlement has no assistant message", () => {
+  const result = projectRunContentNotification(
+    createRunProjectionState(),
+    "chat:done",
+    {
+      settlement: {
+        chatId: "chat-1",
+        meta: { id: "chat-1", title: "T", createdAt: 1, updatedAt: 100 },
+        messageCount: 2,
+      },
+      chat: {
+        messages: [{ id: "assistant-legacy-7", role: "assistant" }],
+      },
+    },
+    context({ turnId: "turn-7" }),
+  );
+  assert.deepEqual(result, {
+    kind: "event",
+    type: "done",
+    payload: { messageId: "assistant-legacy-7" },
+    terminal: true,
+    state: "done",
+  });
+});
