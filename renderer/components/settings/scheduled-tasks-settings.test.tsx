@@ -95,6 +95,55 @@ test("a host that can't keep itself awake shows no keep-awake row", async () => 
   );
 });
 
+test("New task defaults folds with a live summary, preserves half-filled timezone, and opens automatically on Full permission", async () => {
+  await mount();
+  const summary = (await screen.findByText("New task defaults")).closest("summary");
+  assert.ok(summary);
+  const details = summary.closest("details") as HTMLDetailsElement | null;
+  assert.ok(details);
+  await waitFor(() => assert.match(summary.textContent ?? "", /Ask Aiden · Read-only · UTC/u));
+  assert.equal(details.open, false);
+
+  // Open, type a partial timezone, close and reopen — input stays mounted.
+  fireEvent.click(summary);
+  assert.equal(details.open, true);
+  const tzInput = screen.getByRole("textbox", { name: "Default timezone" }) as HTMLInputElement;
+  fireEvent.change(tzInput, { target: { value: "America/Los" } });
+  fireEvent.click(summary);
+  assert.equal(details.open, false);
+  fireEvent.click(summary);
+  assert.equal(
+    (screen.getByRole("textbox", { name: "Default timezone" }) as HTMLInputElement).value,
+    "America/Los",
+  );
+  cleanup();
+
+  // When defaultPermission is "full", New task defaults opens automatically.
+  installBotTestIpc({
+    "schedule:settings": () => ({
+      enabled: true,
+      defaultMode: "script",
+      defaultPermission: "full",
+      defaultMcpEnabled: false,
+      defaultNotify: true,
+      defaultTimezone: "America/New_York",
+      keepAwakeWhileWorking: true,
+    }),
+    "schedule:keepAwakeStatus": () => idle,
+    "schedule:list": () => [],
+    "mcp:list": () => [],
+  });
+  await mountWithBotRouter(<ScheduledTasksSettings />, { initialPath: "/settings" });
+  const fullSummary = (await screen.findByText("New task defaults")).closest("summary");
+  assert.ok(fullSummary);
+  const fullDetails = fullSummary.closest("details") as HTMLDetailsElement | null;
+  assert.ok(fullDetails);
+  await waitFor(() => {
+    assert.equal(fullDetails.open, true);
+    assert.match(fullSummary.textContent ?? "", /Run script · Full · America\/New_York/u);
+  });
+});
+
 test("clearing Default timezone shows inline validation feedback and valid changes save cleanly", async () => {
   const page = await mount();
   const input = await screen.findByRole("textbox", { name: "Default timezone" });

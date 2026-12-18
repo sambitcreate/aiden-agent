@@ -156,6 +156,30 @@ test("every theme tile previews the light or dark look the chosen mode gives it"
     assert.ok(tile.luminance > 0.5, `${tile.name} should preview light again`);
 });
 
+test("secondary chat tuning and Quick Chat fold into SettingsDisclosure cards with live summaries", async () => {
+  await mount();
+  const chatDetailsSummary = screen.getByText("Chat details").closest("summary");
+  assert.ok(chatDetailsSummary);
+  const chatDetails = chatDetailsSummary.closest("details") as HTMLDetailsElement | null;
+  assert.ok(chatDetails);
+  assert.equal(chatDetails.open, false);
+  assert.match(
+    chatDetailsSummary.textContent ?? "",
+    /On completion · Tool activity off · Context usage shown/u,
+  );
+
+  // Primary Chat controls remain outside the fold.
+  const workDetails = screen.getByRole("combobox", { name: "Work details" });
+  assert.equal(chatDetails.contains(workDetails), false);
+
+  const quickChatSummary = screen.getByText("Quick Chat").closest("summary");
+  assert.ok(quickChatSummary);
+  const quickChatDetails = quickChatSummary.closest("details") as HTMLDetailsElement | null;
+  assert.ok(quickChatDetails);
+  assert.equal(quickChatDetails.open, false);
+  assert.match(quickChatSummary.textContent ?? "", /Temporary · Stays open/u);
+});
+
 async function mountForDebouncedSave(waitForSave?: Promise<void>) {
   const patches: unknown[] = [];
   installBotTestIpc({

@@ -116,6 +116,7 @@ test("local Aiden Live, Scheduled, Profile, and About surfaces stay safe to expl
   ).toBeVisible();
   await expect(page.getByText(/^Version .+ Beta/u)).toBeVisible();
   await expect(page.getByText("Diagnostics", { exact: true })).toBeVisible();
+  await page.locator("summary", { hasText: "Diagnostics" }).click();
   await expect(page.getByText(/Nothing is uploaded automatically/u)).toBeVisible();
   await expect(page.getByRole("button", { name: "Reveal", exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "Export…", exact: true })).toBeVisible();

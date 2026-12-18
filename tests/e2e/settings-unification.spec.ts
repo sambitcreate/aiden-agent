@@ -705,6 +705,7 @@ test("composer context usage visibility updates immediately from Appearance", as
       .getByRole("navigation", { name: "Settings" })
       .getByRole("button", { name: "Preferences", exact: true })
       .click();
+    await page.locator("summary", { hasText: "Chat details" }).click();
     const preference = page.getByRole("switch", { name: "Show context usage in composer" });
     await preference.click();
     await expect(preference).toBeChecked({ checked: enabled });
@@ -727,6 +728,7 @@ test("chat detail, collapse, busy-send and shared link preferences persist witho
       .click();
   };
   await openAppearance();
+  await page.locator("summary", { hasText: "Chat details" }).click();
   for (const [name, value] of [
     ["Work details", "Verbose"],
     ["When to collapse work details", "On next message"],
@@ -776,6 +778,7 @@ test("chat detail, collapse, busy-send and shared link preferences persist witho
   );
   page = await aiden.relaunch();
   await openAppearance();
+  await page.locator("summary", { hasText: "Chat details" }).click();
   await expect(page.getByRole("combobox", { name: "Work details", exact: true })).toHaveText(
     "Verbose",
   );
