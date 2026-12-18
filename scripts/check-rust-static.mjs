@@ -104,11 +104,12 @@ export function runCheckRustStatic({
   const targetRoot = resolveCargoTargetRoot(resolvedCwd, env, spawnSync);
 
   for (const crate of crates) {
+    const crateDir = path.dirname(crate.manifestPath);
     const fmtResult = spawnSync(
       cargoCommand,
       ["fmt", "--manifest-path", crate.manifestPath, "--", "--check"],
       {
-        cwd: resolvedCwd,
+        cwd: crateDir,
         env,
         stdio: "inherit",
       },
@@ -136,7 +137,7 @@ export function runCheckRustStatic({
           "warnings",
         ],
         {
-          cwd: resolvedCwd,
+          cwd: crateDir,
           env: {
             ...env,
             CARGO_TARGET_DIR: targetDir,

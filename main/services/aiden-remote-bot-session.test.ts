@@ -1,4 +1,5 @@
 import { AidenRemoteServiceError } from "./aiden-remote-errors.js";
+import { replaceSecretGroup } from "../shared/redaction.js";
 import { AidenOperationContractError } from "./aiden-remote-operation-contract.js";
 import { BOT_PERSON_INPUT_KIND } from "./bot-runtime/bot-input-entry.js";
 import { BOT_PEER_MESSAGE_ENTRY_KIND } from "../../renderer/shared/bot-peers.js";
@@ -815,6 +816,16 @@ test("routine errors reach phones without local paths or key-shaped secrets", ()
   assert.ok(!redacted.includes("sk-abcdef"), redacted);
   assert.match(redacted, /^ENOENT: no such file/u);
   assert.equal(redactRemoteError("   "), "This routine failed.");
+});
+
+test("routine errors consult the shared runtime secret registry", (t) => {
+  const group = "test:remote-routine-registry";
+  const opaque = "remote-opaque-runtime-secret-5214";
+  t.after(() => replaceSecretGroup(group, []));
+  replaceSecretGroup(group, [opaque]);
+  const redacted = redactRemoteError(`failed with ${opaque}`);
+  assert.equal(redacted.includes(opaque), false);
+  assert.ok(redacted.includes("[redacted]"));
 });
 
 /**

@@ -13,6 +13,10 @@ import path from "node:path";
 import { Writable } from "node:stream";
 
 import { AcpHarnessError, redactSecrets } from "./errors.js";
+import {
+  createStderrDiagnosticFramer,
+  type StderrDiagnosticFramer,
+} from "../../shared/stderr-diagnostics.js";
 
 const STDERR_TAIL_BYTES = 16 * 1024;
 const MAX_LINE_BYTES = 16 * 1024 * 1024;
@@ -53,8 +57,13 @@ export interface AcpProcessOptions {
   args: readonly string[];
   cwd: string;
   env: Readonly<Record<string, string>>;
-  /** Sees each complete stderr line before it is redacted into the tail. */
+  /** Sees each ANSI-stripped, redacted, multiline-framed stderr record. */
   onStderrLine?: (line: string) => void;
+  /**
+   * Explicit raw stderr observer for interactive auth flows (such as OAuth
+   * sign-in URL extraction) that must inspect unredacted lines.
+   */
+  onRawStderrLine?: (line: string) => void;
   /** Sees each non-JSON stdout line; such lines never reach the protocol. */
   onStdoutNoise?: (line: string) => void;
   onSpawn?: (pid: number) => void;
@@ -71,14 +80,24 @@ export class AcpProcess {
   readonly exited: Promise<AcpProcessExit>;
   private readonly child: ChildProcessWithoutNullStreams;
   private readonly platform: NodeJS.Platform;
+  private readonly stderrFramer: StderrDiagnosticFramer;
   private stderr = "";
-  private stderrPartial = "";
+  private rawStderrPartial = "";
   private noiseLines = 0;
   private settled = false;
   private closing: Promise<void> | undefined;
 
   constructor(options: AcpProcessOptions) {
     this.platform = options.platform ?? process.platform;
+    this.stderrFramer = createStderrDiagnosticFramer({
+      redact: redactSecrets,
+      onRecord: (record) => {
+        this.stderr = (this.stderr ? `${this.stderr}\n${record}` : record).slice(
+          -STDERR_TAIL_BYTES * 2,
+        );
+        if (options.onStderrLine) safely(() => options.onStderrLine!(record));
+      },
+    });
     let resolveExit!: (exit: AcpProcessExit) => void;
     this.exited = new Promise((resolve) => {
       resolveExit = resolve;
@@ -114,16 +133,16 @@ export class AcpProcess {
           // ESRCH: nothing left in the group.
         }
       }
-      this.flushStderr(options.onStderrLine);
+      this.flushStderr(options.onRawStderrLine);
       options.onExit?.(child.pid);
-      const tail = note ? `${this.stderr}\n${note}` : this.stderr;
+      const tail = note ? (this.stderr ? `${this.stderr}\n${note}` : note) : this.stderr;
       resolveExit({ code, signal, stderrTail: redactSecrets(tail).slice(-STDERR_TAIL_BYTES) });
     };
     child.once("error", (cause) => finish(null, null, `spawn failed: ${cause.message}`));
     child.once("exit", (code, signal) => finish(code, signal));
 
     child.stderr.setEncoding("utf8");
-    child.stderr.on("data", (chunk: string) => this.consumeStderr(chunk, options.onStderrLine));
+    child.stderr.on("data", (chunk: string) => this.consumeStderr(chunk, options.onRawStderrLine));
     // A dead agent turns stdin writes into EPIPE; the exit promise reports it.
     child.stdin.on("error", () => undefined);
 
@@ -252,23 +271,35 @@ export class AcpProcess {
     }
   }
 
-  private consumeStderr(chunk: string, onLine?: (line: string) => void): void {
-    this.stderr = (this.stderr + chunk).slice(-STDERR_TAIL_BYTES * 2);
-    if (!onLine) return;
-    this.stderrPartial += chunk;
-    let index: number;
-    while ((index = this.stderrPartial.indexOf("\n")) >= 0) {
-      const line = this.stderrPartial.slice(0, index).replace(/\r$/u, "");
-      this.stderrPartial = this.stderrPartial.slice(index + 1);
-      safely(() => onLine(line));
+  private consumeStderr(chunk: string, onRawLine?: (line: string) => void): void {
+    try {
+      this.stderrFramer.push(chunk);
+    } catch {
+      // Diagnostic framing/redaction must never break stderr I/O or exit settlement.
     }
-    if (this.stderrPartial.length > 64 * 1024)
-      this.stderrPartial = this.stderrPartial.slice(-64 * 1024);
+    if (!onRawLine) return;
+    this.rawStderrPartial += chunk;
+    let index: number;
+    while ((index = this.rawStderrPartial.indexOf("\n")) >= 0) {
+      const line = this.rawStderrPartial.slice(0, index).replace(/\r$/u, "");
+      this.rawStderrPartial = this.rawStderrPartial.slice(index + 1);
+      safely(() => onRawLine(line));
+    }
+    if (this.rawStderrPartial.length > 64 * 1024)
+      this.rawStderrPartial = this.rawStderrPartial.slice(-64 * 1024);
   }
 
-  private flushStderr(onLine?: (line: string) => void): void {
-    if (onLine && this.stderrPartial) safely(() => onLine(this.stderrPartial));
-    this.stderrPartial = "";
+  private flushStderr(onRawLine?: (line: string) => void): void {
+    try {
+      this.stderrFramer.flush();
+    } catch {
+      // Diagnostic framing/redaction must never break exit settlement.
+    }
+    if (onRawLine && this.rawStderrPartial) {
+      const trailing = this.rawStderrPartial.replace(/\r$/u, "");
+      safely(() => onRawLine(trailing));
+    }
+    this.rawStderrPartial = "";
   }
 }
 

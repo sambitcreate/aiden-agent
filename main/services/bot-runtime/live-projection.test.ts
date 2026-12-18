@@ -1472,13 +1472,16 @@ test("connect cards carry their current status, and refresh re-sends a changed o
   }
 });
 
-test("a pending connect card picks up its new status from a frame that only streams reply text", async () => {
+test("a pending connect card ignores unchanged streaming frames and updates via refreshConnectCards mid-reply", async () => {
   const dismissed = new Set<string>();
+  let lookups = 0;
   const fauxModels = createFauxModels([slowAnswer()], { tokensPerSecond: 40 });
   const live = await start(fauxModels, {
     projection: {
-      connectCardStatus: async (_botId, card) =>
-        dismissed.has(card.pluginId) ? "dismissed" : card.status,
+      connectCardStatus: async (_botId, card) => {
+        lookups += 1;
+        return dismissed.has(card.pluginId) ? "dismissed" : card.status;
+      },
     },
   });
   try {
@@ -1504,9 +1507,21 @@ test("a pending connect card picks up its new status from a frame that only stre
     await waitFor(() => (tape.view?.partial ?? "").length > 0, { what: "a partial reply" });
     assert.equal(status(), "pending");
     const entriesMidReply = tape.view!.entries.length;
-    // The card's status changes outside the transcript, and nothing calls refresh:
-    // only the reply's streaming frames, which add no entry, can carry it.
+    const partialBefore = tape.view!.partial!;
+    const lookupsMidReply = lookups;
+    // The card's status changes outside the transcript: partial-text frames with
+    // unchanged entries skip card lookups, and refreshConnectCards pushes the update.
     dismissed.add("notion");
+    await waitFor(() => (tape.view?.partial?.length ?? 0) > partialBefore.length, {
+      what: "additional streamed reply text",
+    });
+    assert.equal(
+      lookups,
+      lookupsMidReply,
+      "unchanged streaming frames do not re-check card status",
+    );
+    assert.equal(status(), "pending");
+    await live.projection.refreshConnectCards("bot:a");
     await waitFor(() => status() === "dismissed", { what: "the dismissed status" });
     assert.equal(tape.view!.entries.length, entriesMidReply);
     assert.notEqual(tape.view!.partial, null);
@@ -1518,7 +1533,7 @@ test("a pending connect card picks up its new status from a frame that only stre
   }
 });
 
-test("a durable pending connect card that resolved to connected still re-resolves when status reverts on streaming frames or late subscribe", async () => {
+test("a durable pending connect card that resolved to connected still re-resolves on late subscribe and refreshConnectCards", async () => {
   let liveStatus: "pending" | "connected" | "needs_access" = "connected";
   const fauxModels = createFauxModels([slowAnswer()], { tokensPerSecond: 40 });
   const live = await start(fauxModels, {
@@ -1558,9 +1573,9 @@ test("a durable pending connect card that resolved to connected still re-resolve
     });
     second.unsubscribe();
 
-    // Restore to connected, then verify streaming frames (same entries array reference) still re-resolve back to pending.
+    // Restore to connected via refreshConnectCards, then verify reverting back to pending mid-stream works via refreshConnectCards.
     liveStatus = "connected";
-    await live.projection.refresh("bot:a");
+    await live.projection.refreshConnectCards("bot:a");
     await waitFor(() => cardStatusOf(tape.view?.entries) === "connected", {
       what: "connected status restored",
     });
@@ -1568,6 +1583,7 @@ test("a durable pending connect card that resolved to connected still re-resolve
     await live.service.send("bot:a", { text: "go", requestId: "desk-revert-1" });
     await waitFor(() => (tape.view?.partial ?? "").length > 0, { what: "a partial reply" });
     liveStatus = "pending";
+    await live.projection.refreshConnectCards();
     await waitFor(() => cardStatusOf(tape.view?.entries) === "pending", {
       what: "reverted pending status during streaming",
     });
@@ -4403,6 +4419,532 @@ test("an unwatched background run updates observeRun progress and fires onRunSet
     ui.unsubscribe();
   } finally {
     observed.unsubscribe();
+    resolveClosed();
+    await projection.close();
+  }
+});
+
+test("streaming frames with unchanged entries invoke connectCardStatus zero times even with connect cards present", async () => {
+  let listener: ((change: unknown) => Promise<void>) | null = null;
+  let resolveClosed!: () => void;
+  const closed = new Promise<void>((resolve) => {
+    resolveClosed = resolve;
+  });
+  const initialEntries = [
+    {
+      id: 1,
+      kind: BOT_CONNECT_CARD_ENTRY_KIND,
+      data: { type: "connect_card", pluginId: "notion", reason: "Notes", status: "pending" },
+    },
+    {
+      id: 2,
+      kind: BOT_CONNECT_CARD_ENTRY_KIND,
+      data: { type: "connect_card", pluginId: "linear", reason: "Issues", status: "pending" },
+    },
+  ];
+  let statusLookups = 0;
+
+  const projection = createBotLiveProjection({
+    conversation: async () =>
+      ({
+        watch: async () => ({
+          value: {
+            entries: initialEntries,
+            docs: { "pi.live": { run: { taskId: 1, inputs: [3] } } },
+          },
+          start(next: (change: unknown) => Promise<void>) {
+            listener = next;
+          },
+          stop: async () => {},
+          closed,
+        }),
+        context: async () => ({ entries: initialEntries }),
+      }) as never,
+    state: async () => ({ kind: "running", submissionId: "sub_stream" }),
+    quietInputs: async (_botId, ids) => new Map(ids.map((id) => [id, false])),
+    connectCardStatus: async () => {
+      statusLookups += 1;
+      return "connected";
+    },
+  });
+
+  const tape = recorder();
+  const sub = await projection.subscribe("bot:a", tape.sink);
+  tape.start(sub.snapshot);
+  try {
+    assert.equal(statusLookups, 2, "initial projection resolves each unique plugin once");
+    statusLookups = 0;
+
+    // Emit 25 partial-text streaming frames with the exact same entries array reference.
+    for (let i = 1; i <= 25; i += 1) {
+      await listener!({
+        kind: "value",
+        value: {
+          entries: initialEntries,
+          docs: {
+            "pi.live": {
+              run: { taskId: 1, inputs: [3] },
+              generation: {
+                attempt: 1,
+                message: { content: [{ type: "text", text: `chunk-${i}` }] },
+              },
+            },
+          },
+        },
+        ops: [],
+      });
+    }
+    await waitFor(() => tape.view?.partial === "chunk-25", { what: "final streamed partial" });
+    assert.equal(
+      statusLookups,
+      0,
+      "partial-text frames with unchanged entries must invoke connectCardStatus zero times",
+    );
+  } finally {
+    sub.unsubscribe();
+    resolveClosed();
+    await projection.close();
+  }
+});
+
+test("resolveCards deduplicates lookups by pluginId and resolves distinct plugins in parallel", async () => {
+  let resolveClosed!: () => void;
+  const closed = new Promise<void>((resolve) => {
+    resolveClosed = resolve;
+  });
+  const entries = [
+    {
+      id: 1,
+      kind: BOT_CONNECT_CARD_ENTRY_KIND,
+      data: { type: "connect_card", pluginId: "notion", reason: "First", status: "pending" },
+    },
+    {
+      id: 2,
+      kind: BOT_CONNECT_CARD_ENTRY_KIND,
+      data: { type: "connect_card", pluginId: "notion", reason: "Second", status: "pending" },
+    },
+    {
+      id: 3,
+      kind: BOT_CONNECT_CARD_ENTRY_KIND,
+      data: { type: "connect_card", pluginId: "linear", reason: "Issues", status: "pending" },
+    },
+    {
+      id: 4,
+      kind: BOT_CONNECT_CARD_ENTRY_KIND,
+      data: { type: "connect_card", pluginId: "slack", reason: "Chat", status: "pending" },
+    },
+  ];
+  const calls: string[] = [];
+  let inFlight = 0;
+  let maxInFlight = 0;
+
+  const projection = createBotLiveProjection({
+    conversation: async () =>
+      ({
+        watch: async () => ({
+          value: { entries, docs: {} },
+          start() {},
+          stop: async () => {},
+          closed,
+        }),
+        context: async () => ({ entries }),
+      }) as never,
+    state: async () => ({ kind: "idle" }),
+    quietInputs: async (_botId, ids) => new Map(ids.map((id) => [id, false])),
+    connectCardStatus: async (_botId, card) => {
+      calls.push(card.pluginId);
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      inFlight -= 1;
+      return card.pluginId === "slack" ? "dismissed" : "connected";
+    },
+  });
+
+  const sub = await projection.subscribe("bot:a", { send() {} });
+  try {
+    assert.deepEqual([...calls].sort(), ["linear", "notion", "slack"]);
+    assert.equal(calls.length, 3, "duplicate pluginId cards invoke connectCardStatus only once");
+    assert.equal(maxInFlight, 3, "distinct plugins resolve concurrently via Promise.all");
+    const statuses = sub.snapshot.entries
+      .filter((entry) => entry.type === "connect_card")
+      .map((entry) => [entry.card.pluginId, entry.card.status]);
+    assert.deepEqual(statuses, [
+      ["notion", "connected"],
+      ["notion", "connected"],
+      ["linear", "connected"],
+      ["slack", "dismissed"],
+    ]);
+  } finally {
+    sub.unsubscribe();
+    resolveClosed();
+    await projection.close();
+  }
+});
+
+test("refreshConnectCards updates changed feeds without disk reads, emits nothing when unchanged, and skips feeds without cards", async () => {
+  const closers: Array<() => void> = [];
+  const contextReads = new Map<string, number>();
+  const statusByBot = new Map<string, "pending" | "connected" | "dismissed">([
+    ["bot:cards", "pending"],
+    ["bot:other-cards", "pending"],
+  ]);
+  const lookupBots: string[] = [];
+
+  const entriesByBot = new Map<string, unknown[]>([
+    [
+      "bot:cards",
+      [
+        {
+          id: 1,
+          kind: BOT_CONNECT_CARD_ENTRY_KIND,
+          data: { type: "connect_card", pluginId: "notion", reason: "Notes", status: "pending" },
+        },
+      ],
+    ],
+    [
+      "bot:other-cards",
+      [
+        {
+          id: 1,
+          kind: BOT_CONNECT_CARD_ENTRY_KIND,
+          data: { type: "connect_card", pluginId: "linear", reason: "Issues", status: "pending" },
+        },
+      ],
+    ],
+    [
+      "bot:plain",
+      [
+        {
+          id: 1,
+          kind: "pi.user",
+          model: [{ role: "user", content: [{ type: "text", text: "Hello" }], timestamp: 1_000 }],
+        },
+      ],
+    ],
+  ]);
+
+  const projection = createBotLiveProjection({
+    conversation: async (botId) =>
+      ({
+        watch: async () => {
+          const closed = new Promise<void>((resolve) => closers.push(resolve));
+          return {
+            value: { entries: entriesByBot.get(botId) ?? [], docs: {} },
+            start() {},
+            stop: async () => {},
+            closed,
+          };
+        },
+        context: async () => {
+          contextReads.set(botId, (contextReads.get(botId) ?? 0) + 1);
+          return { entries: entriesByBot.get(botId) ?? [] };
+        },
+      }) as never,
+    state: async () => ({ kind: "idle" }),
+    quietInputs: async (_botId, ids) => new Map(ids.map((id) => [id, false])),
+    connectCardStatus: async (botId) => {
+      lookupBots.push(botId);
+      return statusByBot.get(botId) ?? "pending";
+    },
+  });
+
+  const tapeCards = recorder();
+  const tapeOther = recorder();
+  const tapePlain = recorder();
+  const subCards = await projection.subscribe("bot:cards", tapeCards.sink);
+  const subOther = await projection.subscribe("bot:other-cards", tapeOther.sink);
+  const subPlain = await projection.subscribe("bot:plain", tapePlain.sink);
+  tapeCards.start(subCards.snapshot);
+  tapeOther.start(subOther.snapshot);
+  tapePlain.start(subPlain.snapshot);
+  try {
+    lookupBots.length = 0;
+    contextReads.clear();
+    const seqBefore = tapeCards.view!.seq;
+    const otherSeqBefore = tapeOther.view!.seq;
+    const plainSeqBefore = tapePlain.view!.seq;
+
+    // Unchanged status: emits no events, reads no transcripts from disk, and skips bot:plain.
+    await projection.refreshConnectCards();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.deepEqual([...lookupBots].sort(), ["bot:cards", "bot:other-cards"]);
+    assert.equal(contextReads.size, 0, "refreshConnectCards never reads conversation.context");
+    assert.equal(tapeCards.view!.seq, seqBefore, "no event emitted when card status is unchanged");
+    assert.equal(tapeOther.view!.seq, otherSeqBefore);
+    assert.equal(tapePlain.view!.seq, plainSeqBefore);
+
+    // Targeted refreshConnectCards("bot:cards") updates only bot:cards.
+    lookupBots.length = 0;
+    statusByBot.set("bot:cards", "connected");
+    statusByBot.set("bot:other-cards", "dismissed");
+    await projection.refreshConnectCards("bot:cards");
+    await waitFor(
+      () =>
+        tapeCards.view?.entries[0]?.type === "connect_card" &&
+        tapeCards.view.entries[0].card.status === "connected",
+      { what: "targeted connect card update" },
+    );
+    assert.deepEqual(lookupBots, ["bot:cards"]);
+    assert.equal(
+      tapeOther.view?.entries[0]?.type === "connect_card"
+        ? tapeOther.view.entries[0].card.status
+        : null,
+      "pending",
+    );
+
+    // Global refreshConnectCards() picks up bot:other-cards while skipping bot:plain.
+    lookupBots.length = 0;
+    await projection.refreshConnectCards();
+    await waitFor(
+      () =>
+        tapeOther.view?.entries[0]?.type === "connect_card" &&
+        tapeOther.view.entries[0].card.status === "dismissed",
+      { what: "global connect card update" },
+    );
+    assert.deepEqual([...lookupBots].sort(), ["bot:cards", "bot:other-cards"]);
+    assert.equal(contextReads.size, 0);
+    assert.equal(tapePlain.view!.seq, plainSeqBefore);
+  } finally {
+    subCards.unsubscribe();
+    subOther.unsubscribe();
+    subPlain.unsubscribe();
+    for (const close of closers) close();
+    await projection.close();
+  }
+});
+
+test("refreshConnectCards arriving while openFeed or ensureProjected is resolving cards does not lose the invalidation", async () => {
+  const closers: Array<() => void> = [];
+  let listenerA: ((change: unknown) => Promise<void>) | null = null;
+  const entries = [
+    {
+      id: 1,
+      kind: BOT_CONNECT_CARD_ENTRY_KIND,
+      data: { type: "connect_card", pluginId: "notion", reason: "Notes", status: "pending" },
+    },
+  ];
+  let liveStatusA: "pending" | "connected" = "pending";
+  let liveStatusB: "pending" | "connected" = "pending";
+  let lookupsA = 0;
+  let releaseFirstA!: (status: "pending" | "connected") => void;
+  let firstAStarted!: () => void;
+  const firstALookupStarted = new Promise<void>((resolve) => {
+    firstAStarted = resolve;
+  });
+  let releaseFirstB!: (status: "pending" | "connected") => void;
+  let firstBStarted!: () => void;
+  const firstBLookupStarted = new Promise<void>((resolve) => {
+    firstBStarted = resolve;
+  });
+
+  const projection = createBotLiveProjection({
+    conversation: async (botId) =>
+      ({
+        watch: async () => {
+          const closed = new Promise<void>((resolve) => closers.push(resolve));
+          return {
+            value: {
+              entries,
+              docs:
+                botId === "bot:b"
+                  ? { "pi.live": { run: { taskId: 1, inputs: [2] } } }
+                  : { "pi.live": { run: { taskId: 1, inputs: [1] } } },
+            },
+            start(next: (change: unknown) => Promise<void>) {
+              if (botId === "bot:a") listenerA = next;
+            },
+            stop: async () => {},
+            closed,
+          };
+        },
+        context: async () => ({ entries }),
+      }) as never,
+    state: async () => ({ kind: "running", submissionId: "sub_open" }),
+    quietInputs: async (_botId, ids) => new Map(ids.map((id) => [id, false])),
+    connectCardStatus: async (botId) => {
+      if (botId === "bot:a") {
+        lookupsA += 1;
+        if (lookupsA === 1) {
+          firstAStarted();
+          return new Promise<"pending" | "connected">((resolve) => {
+            releaseFirstA = resolve;
+          });
+        }
+        return liveStatusA;
+      }
+      if (!releaseFirstB) {
+        firstBStarted();
+        return new Promise<"pending" | "connected">((resolve) => {
+          releaseFirstB = resolve;
+        });
+      }
+      return liveStatusB;
+    },
+  });
+
+  const tapeA = recorder();
+  const tapeB = recorder();
+  // Case 1: invalidation arrives while openFeed is still awaiting initial projectFrame.
+  const subAPromise = projection.subscribe("bot:a", tapeA.sink);
+  await firstALookupStarted;
+  liveStatusA = "connected";
+  await projection.refreshConnectCards("bot:a");
+  releaseFirstA("pending");
+  const subA = await subAPromise;
+  tapeA.start(subA.snapshot);
+
+  // Case 2: feed already opened as deferred (observeRun), invalidation arrives while ensureProjected projects.
+  const runObs = await projection.observeRun("bot:b", () => {});
+  const subBPromise = projection.subscribe("bot:b", tapeB.sink);
+  await firstBLookupStarted;
+  liveStatusB = "connected";
+  await projection.refreshConnectCards();
+  releaseFirstB("pending");
+  const subB = await subBPromise;
+  tapeB.start(subB.snapshot);
+
+  try {
+    assert.equal(
+      subA.snapshot.entries[0]?.type === "connect_card"
+        ? subA.snapshot.entries[0].card.status
+        : null,
+      "connected",
+      "openFeed re-resolves connect cards invalidated while initial projection was in flight",
+    );
+    assert.equal(
+      subB.snapshot.entries[0]?.type === "connect_card"
+        ? subB.snapshot.entries[0].card.status
+        : null,
+      "connected",
+      "ensureProjected re-resolves connect cards invalidated while deferred projection was in flight",
+    );
+
+    // Once settled and registered, unchanged streaming frames remain memoized.
+    const lookupsBeforeStream = lookupsA;
+    await listenerA!({
+      kind: "value",
+      value: {
+        entries,
+        docs: {
+          "pi.live": {
+            run: { taskId: 1, inputs: [1] },
+            generation: { attempt: 1, message: { content: [{ type: "text", text: "chunk" }] } },
+          },
+        },
+      },
+      ops: [],
+    });
+    await waitFor(() => tapeA.view?.partial === "chunk", { what: "streamed chunk after open" });
+    assert.equal(lookupsA, lookupsBeforeStream);
+  } finally {
+    subA.unsubscribe();
+    subB.unsubscribe();
+    runObs.unsubscribe();
+    for (const close of closers) close();
+    await projection.close();
+  }
+});
+
+test("transient connectCardStatus lookup failure is not permanently memoized and retries on subsequent frames", async () => {
+  let listener: ((change: unknown) => Promise<void>) | null = null;
+  let resolveClosed!: () => void;
+  const closed = new Promise<void>((resolve) => {
+    resolveClosed = resolve;
+  });
+  const entries = [
+    {
+      id: 1,
+      kind: BOT_CONNECT_CARD_ENTRY_KIND,
+      data: { type: "connect_card", pluginId: "notion", reason: "Notes", status: "pending" },
+    },
+  ];
+  let failNext = true;
+  let liveStatus: "pending" | "connected" | "dismissed" = "connected";
+  let lookups = 0;
+
+  const projection = createBotLiveProjection({
+    conversation: async () =>
+      ({
+        watch: async () => ({
+          value: {
+            entries,
+            docs: { "pi.live": { run: { taskId: 1, inputs: [1] } } },
+          },
+          start(next: (change: unknown) => Promise<void>) {
+            listener = next;
+          },
+          stop: async () => {},
+          closed,
+        }),
+        context: async () => ({ entries }),
+      }) as never,
+    state: async () => ({ kind: "running", submissionId: "sub_retry" }),
+    quietInputs: async (_botId, ids) => new Map(ids.map((id) => [id, false])),
+    connectCardStatus: async () => {
+      lookups += 1;
+      if (failNext) {
+        failNext = false;
+        throw new Error("transient keychain read failure");
+      }
+      return liveStatus;
+    },
+  });
+
+  const tape = recorder();
+  const sub = await projection.subscribe("bot:a", tape.sink);
+  tape.start(sub.snapshot);
+  const cardStatus = () =>
+    tape.view?.entries[0]?.type === "connect_card" ? tape.view.entries[0].card.status : null;
+  const emitPartial = (text: string) =>
+    listener!({
+      kind: "value",
+      value: {
+        entries,
+        docs: {
+          "pi.live": {
+            run: { taskId: 1, inputs: [1] },
+            generation: { attempt: 1, message: { content: [{ type: "text", text }] } },
+          },
+        },
+      },
+      ops: [],
+    });
+
+  try {
+    // Initial lookup failed: fell back to pending without locking in projectedFrom.
+    assert.equal(cardStatus(), "pending");
+    assert.equal(lookups, 1);
+
+    // Next unchanged streaming frame retries lookup, recovers "connected", and memoizes it.
+    await emitPartial("chunk-1");
+    await waitFor(() => tape.view?.partial === "chunk-1" && cardStatus() === "connected", {
+      what: "card recovered from transient lookup failure",
+    });
+    assert.equal(lookups, 2);
+
+    // Subsequent unchanged frame skips connectCardStatus now that resolution succeeded.
+    await emitPartial("chunk-2");
+    await waitFor(() => tape.view?.partial === "chunk-2", { what: "memoized chunk" });
+    assert.equal(lookups, 2);
+
+    // Transient failure during refreshConnectCards also clears memoization so the next frame retries.
+    liveStatus = "dismissed";
+    failNext = true;
+    await projection.refreshConnectCards("bot:a");
+    assert.equal(lookups, 3);
+    await emitPartial("chunk-3");
+    await waitFor(() => tape.view?.partial === "chunk-3" && cardStatus() === "dismissed", {
+      what: "card recovered after failed refreshConnectCards",
+    });
+    assert.equal(lookups, 4);
+
+    // Once recovered again, unchanged streaming frames are memoized once more.
+    await emitPartial("chunk-4");
+    await waitFor(() => tape.view?.partial === "chunk-4", { what: "re-memoized chunk" });
+    assert.equal(lookups, 4);
+  } finally {
+    sub.unsubscribe();
     resolveClosed();
     await projection.close();
   }

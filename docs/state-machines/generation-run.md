@@ -37,8 +37,10 @@ The owed turn's owner is headless (`id: 0`), like a phone's. Its `send` keeps th
 ## Commit points
 
 - **Ownership:** registration inside `chatTurnAdmission.handoff`.
-- **Durable reply:** `persistAssistant` returning without `error`, then `finalizePiTurnPersistence`.
-- **Visible terminal:** `chat:done` or `chat:error`, always after the save attempt.
+- **Durable reply:** `persistAssistant` (`subagentSupervisor.flush({ skipTranscripts: true })` and `chatStore.appendMessage`) returning without `error`, then `finalizePiTurnPersistence` (which writes any updated `aiden.on-demand-declared.v1` inside the turn envelope and calls `turnLease.commit`).
+- **Visible terminal:** `chat:done` or `chat:error` carrying a constant-size `ChatTurnSettlement` delta (`message`, `meta`, `summaryRevision`, `previousSummaryRevision`, `messageCount`), always emitted after the durable commit attempt.
+- **Post-terminal durability ack:** turn-scoped `piRuntimeEffectStore.acknowledgeChatEffectsDurable(chatId, streamId)` starts right after terminal IPC emission and is awaited before `settleRun` releases ownership, so a following or owed turn neither installs a false recovery boundary nor has its own effects pre-acknowledged.
+- **Deferred post-turn side effects:** staged image cleanup (`displayImageArtifactStore.remove`), staged HTML commit (`generativeUiArtifactStore.commit`), design-canvas artifact placement (`placeCanvasArtifacts`), and the bounded 250 ms helper-transcript save wait (`subagentSupervisor.flushTranscriptsOnly`) run after terminal emission in the per-chat FIFO `PostTurnSettlementQueue` (`main/services/post-turn-settlement-queue.ts`, up to 5 retries with exponential backoff and a 5 s default `drainChat` bound). Chat deletion (`cancelChat`/`remove`), workspace transfers (`moveEmptyToWorkspace`/`attachToWorkspace`), and staged-artifact recovery reads (`readChatForRenderer`) drain the chat's queue via `drainPostTurnSettlement`; app shutdown flushes it best-effort in a separate `TEARDOWN_ORDER.BACKGROUND_WORK` step (`SHUTDOWN_BUDGET_MS.postTurnSettlement`) without folding its outcome into `llmClient.shutdown()`'s `parentSettled` check.
 - **Physical release:** `settleGeneration`. Stop alone releases nothing.
 
 A terminal event is not proof of a durable save. `chat:error` says so when the save failed.

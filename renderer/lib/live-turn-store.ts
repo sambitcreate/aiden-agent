@@ -46,6 +46,7 @@ export interface LiveTurnState {
   readonly modelCallRetry: ModelCallRetryView | null;
   readonly canStopGeneration: boolean;
   readonly hasUnpersistedResponse: boolean;
+  readonly settlementResyncPending: boolean;
   readonly generationTimeline: GenerationTimeline | null;
   readonly liveSubagents: readonly SubagentRunSnapshot[];
   readonly liveSubagentTranscripts: LiveSubagentTranscripts;
@@ -56,6 +57,7 @@ export interface LiveTurnState {
 export interface LiveTurnPhaseSnapshot {
   readonly hasStreamingText: boolean;
   readonly hasUnpersistedResponse: boolean;
+  readonly settlementResyncPending: boolean;
   readonly isStartingGeneration: boolean;
   readonly isStoppingGeneration: boolean;
   readonly canStopGeneration: boolean;
@@ -95,6 +97,7 @@ const INITIAL_LIVE_TURN_STATE: LiveTurnState = {
   modelCallRetry: null,
   canStopGeneration: false,
   hasUnpersistedResponse: false,
+  settlementResyncPending: false,
   generationTimeline: null,
   liveSubagents: NO_LIVE_SUBAGENTS,
   liveSubagentTranscripts: NO_LIVE_SUBAGENT_TRANSCRIPTS,
@@ -117,6 +120,7 @@ function computePhaseSnapshot(state: LiveTurnState): LiveTurnPhaseSnapshot {
   return {
     hasStreamingText: state.streamingText !== null,
     hasUnpersistedResponse: state.hasUnpersistedResponse,
+    settlementResyncPending: state.settlementResyncPending,
     isStartingGeneration: state.isStartingGeneration,
     isStoppingGeneration: state.isStoppingGeneration,
     canStopGeneration: state.canStopGeneration,
@@ -128,6 +132,7 @@ function phaseSnapshotsEqual(a: LiveTurnPhaseSnapshot, b: LiveTurnPhaseSnapshot)
   return (
     a.hasStreamingText === b.hasStreamingText &&
     a.hasUnpersistedResponse === b.hasUnpersistedResponse &&
+    a.settlementResyncPending === b.settlementResyncPending &&
     a.isStartingGeneration === b.isStartingGeneration &&
     a.isStoppingGeneration === b.isStoppingGeneration &&
     a.canStopGeneration === b.canStopGeneration &&
