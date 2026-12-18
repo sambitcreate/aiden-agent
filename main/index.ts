@@ -3757,7 +3757,9 @@ if (!ownsSingleInstanceLock) {
           // has already closed MCP, so nothing may spawn a server after it.
           void mcpModule
             .load()
-            .then(({ prewarmMcpServers }) => {
+            .then(async ({ hydrateMcpCatalogFromCache, prewarmMcpServers }) => {
+              if (shutdownHasBegun()) return;
+              await hydrateMcpCatalogFromCache(configuredMcpServers);
               if (!shutdownHasBegun()) prewarmMcpServers();
             })
             .catch((error: unknown) =>
