@@ -1546,15 +1546,9 @@
   },
   {
     "rule": "no-unreasoned-state-sync",
-    "file": "renderer/components/subagent-detail.tsx",
-    "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
-    "max": 1
-  },
-  {
-    "rule": "no-unreasoned-state-sync",
     "file": "renderer/components/subagent-helper-chat.tsx",
     "reason": "Legacy synchronous state sync in effect; derive during render or document the external system inline.",
-    "max": 3
+    "max": 2
   },
   {
     "rule": "no-unreasoned-state-sync",
