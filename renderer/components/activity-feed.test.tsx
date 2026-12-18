@@ -7,6 +7,12 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { emitBotTestNotification, installBotTestIpc } from "../main/bots/test-dom";
 import { ActivityFeed } from "./activity-feed.js";
+import {
+  appendLiveToolOutput,
+  clearAllLiveToolOutputs,
+  clearLiveToolOutput,
+} from "../lib/chat-terminal-sync.js";
+import { MAX_LIVE_TOOL_OUTPUT_CHARS } from "../shared/tool-output.js";
 import { MAX_COMMAND_TAIL_BYTES, utf8ByteLength } from "../shared/command-output.js";
 import type {
   AgentStep,
@@ -409,6 +415,86 @@ test("successful produced files render explicit host provenance", () => {
   assert.match(markup, /File written/u);
   assert.match(markup, /report.txt/u);
   assert.match(markup, /title="out\/report.txt"/u);
+});
+
+test("ActivityFeed expands and collapses live shell output, pauses auto-scroll on user scroll, and clears after completion", () => {
+  installBotTestIpc({});
+  clearAllLiveToolOutputs();
+  try {
+    const runningTimeline = timeline("running", [
+      step(0, "read_file", "completed", { target: "coding-tools.ts" }),
+      step(1, "run_command", "running", { detail: "Runs the unit tests" }),
+    ]);
+
+    const view = render(<ActivityFeed timeline={runningTimeline} />);
+    assert.equal(view.container.querySelector("[data-live-output-well]"), null);
+
+    // Live output arrives for the active run_command step (call-2).
+    act(() => {
+      appendLiveToolOutput("generation-1", "call-2", [
+        { stream: "stdout", text: "PASS main/services/bounded-shell-command.test.ts\n" },
+      ]);
+    });
+    assert.ok(view.container.querySelector("[data-live-output-well]"));
+    assert.match(
+      view.container.textContent ?? "",
+      /PASS main\/services\/bounded-shell-command\.test\.ts/u,
+    );
+    assert.ok(screen.getByRole("button", { name: "Hide output" }));
+    assert.ok(screen.getByRole("button", { name: "Pause scroll" }));
+
+    // Collapsing and re-expanding via Hide output / Show output.
+    fireEvent.click(screen.getByRole("button", { name: "Hide output" }));
+    assert.equal(view.container.querySelector("[data-live-output-well]"), null);
+    fireEvent.click(screen.getByRole("button", { name: "Show output" }));
+    assert.ok(view.container.querySelector("[data-live-output-well]"));
+
+    // Scrolling up away from the bottom pauses auto-scroll (scroll-lock).
+    const scrollContainer = view.container.querySelector(
+      "[data-live-output-scroll]",
+    ) as HTMLDivElement;
+    assert.ok(scrollContainer);
+    Object.defineProperty(scrollContainer, "scrollHeight", { value: 600, configurable: true });
+    Object.defineProperty(scrollContainer, "clientHeight", { value: 200, configurable: true });
+    scrollContainer.scrollTop = 100;
+    fireEvent.scroll(scrollContainer);
+    assert.ok(screen.getByRole("button", { name: "Auto-scroll" }));
+
+    // Truncation notice appears when older output rolls off the 32 KiB ring buffer.
+    act(() => {
+      appendLiveToolOutput("generation-1", "call-2", [
+        { stream: "stdout", text: "z".repeat(MAX_LIVE_TOOL_OUTPUT_CHARS + 100) + "\nLAST_LINE\n" },
+      ]);
+    });
+    assert.match(view.container.textContent ?? "", /Earlier output omitted/u);
+    assert.match(view.container.textContent ?? "", /LAST_LINE/u);
+
+    // Clearing the buffer or completing the step removes the ephemeral output pane.
+    act(() => {
+      clearLiveToolOutput("generation-1", "call-2");
+    });
+    assert.equal(view.container.querySelector("[data-live-output-well]"), null);
+
+    // Re-populate and verify settling the timeline hides the pane cleanly.
+    act(() => {
+      appendLiveToolOutput("generation-1", "call-2", [
+        { stream: "stdout", text: "still running\n" },
+      ]);
+    });
+    assert.ok(view.container.querySelector("[data-live-output-well]"));
+    view.rerender(
+      <ActivityFeed
+        timeline={timeline("completed", [
+          step(0, "read_file", "completed", { target: "coding-tools.ts" }),
+          step(1, "run_command", "completed", { detail: "Runs the unit tests" }),
+        ])}
+      />,
+    );
+    assert.equal(view.container.querySelector("[data-live-output-well]"), null);
+  } finally {
+    cleanup();
+    clearAllLiveToolOutputs();
+  }
 });
 
 test("run_command rows stay collapsed by default with a non-details output toggle for valid call-N ids only", () => {

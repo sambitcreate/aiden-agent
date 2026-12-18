@@ -439,6 +439,8 @@ import {
   ComputerUseGenerationGate,
 } from "./computer-use/generation-gate.js";
 import type { NotificationChannel } from "../../renderer/preload-channels.js";
+import type { ToolOutputNotification } from "../../renderer/shared/tool-output.js";
+import { clearStreamedToolOutput, forwardToolExecutionUpdate } from "./tool-output-ipc.js";
 import { startLocalModelLoadMonitor, type LocalModelLoadMonitor } from "./local-runtime-status.js";
 import { isLocalProviderDeployment } from "../../renderer/shared/provider-deployment.js";
 import {
@@ -1405,6 +1407,22 @@ function sendSubagentTranscript(streamId: string, update: SubagentTranscriptUpda
     owner.send("chat:subagent-transcript", { streamId, update });
   } catch {
     // A closed window reads the saved copy when it opens the helper.
+  }
+}
+
+/**
+ * Live shell output deltas go only to the desktop window that owns the stream.
+ * They are strictly ephemeral: never journaled to Remote SSE, never stored in
+ * `GenerationTimeline`, and never persisted to chat storage.
+ */
+function sendToolOutput(streamId: string, payload: ToolOutputNotification): void {
+  const owner = ownerForStream(streamId);
+  if (!owner || owner.isDestroyed() || owner.kind === "remote") return;
+  deltaCoalescer.flush(streamId);
+  try {
+    owner.send("chat:tool-output", payload);
+  } catch {
+    // Ephemeral output is dropped if the owning window went away.
   }
 }
 
@@ -5502,6 +5520,7 @@ export const llmClient = {
     }
 
     const deniedToolCalls = new Set<string>();
+    const streamedToolOutputCalls = new Set<string>();
     const timeline = new GenerationTimelineProjector(
       streamId,
       (snapshot, revision) => {
@@ -8273,18 +8292,13 @@ export const llmClient = {
               toolName: event.toolName,
             });
             break;
-          case "tool_execution_update":
-            timeline.toolRunning(event.toolCallId);
-            if (event.toolName === "run_command") {
-              const details = event.partialResult?.details as
-                | { kind?: unknown; text?: unknown; replaceTailChars?: unknown }
-                | undefined;
-              if (
-                details &&
-                details.kind === "command_output_chunk" &&
-                typeof details.text === "string" &&
-                details.text.length > 0
-              ) {
+          case "tool_execution_update": {
+            const details = event.partialResult?.details as
+              | { kind?: unknown; text?: unknown; replaceTailChars?: unknown }
+              | undefined;
+            if (event.toolName === "run_command" && details?.kind === "command_output_chunk") {
+              timeline.toolRunning(event.toolCallId);
+              if (typeof details.text === "string" && details.text.length > 0) {
                 const publicId = timeline.publicToolCallId(event.toolCallId);
                 if (publicId) {
                   const replaceTailChars =
@@ -8302,9 +8316,25 @@ export const llmClient = {
                   );
                 }
               }
+            } else {
+              forwardToolExecutionUpdate({
+                streamId,
+                event,
+                timeline,
+                streamedToolOutputCalls,
+                sendToolOutput,
+              });
             }
             break;
+          }
           case "tool_execution_end": {
+            clearStreamedToolOutput({
+              streamId,
+              toolCallId: event.toolCallId,
+              timeline,
+              streamedToolOutputCalls,
+              sendToolOutput,
+            });
             if (event.toolName === "run_command") {
               const publicId = timeline.publicToolCallId(event.toolCallId);
               if (publicId) {

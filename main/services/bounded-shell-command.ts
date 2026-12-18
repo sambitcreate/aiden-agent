@@ -14,6 +14,8 @@ export interface BoundedShellCommandChunk {
   text: string;
 }
 
+export type BoundedShellOutputChunk = BoundedShellCommandChunk;
+
 export interface BoundedShellCommandOptions {
   command: string;
   cwd: string;
@@ -24,6 +26,11 @@ export interface BoundedShellCommandOptions {
   signal?: AbortSignal;
   /** Written to the command's stdin, which is then closed. Without it stdin is ignored. */
   input?: string;
+  /**
+   * Optional live output callback invoked with UTF-8 decoded stdout and stderr
+   * chunks as data arrives from the child process.
+   */
+  onOutput?: (chunk: BoundedShellOutputChunk) => void;
   /**
    * Optional streaming callback invoked with UTF-8 decoded stdout/stderr chunks
    * as data arrives, before process exit.
@@ -140,34 +147,53 @@ export async function runBoundedShellCommand(
   const stdout: Buffer[] = [];
   const stderr: Buffer[] = [];
   const onChunk = options.onChunk;
-  const stdoutDecoder = onChunk ? new StringDecoder("utf8") : null;
-  const stderrDecoder = onChunk ? new StringDecoder("utf8") : null;
-  let decodersFlushed = false;
+  const onOutput = options.onOutput;
+  const hasOutputListener = Boolean(onChunk || onOutput);
+  const stdoutDecoder = hasOutputListener ? new StringDecoder("utf8") : null;
+  const stderrDecoder = hasOutputListener ? new StringDecoder("utf8") : null;
+  let stdoutFlushed = false;
+  let stderrFlushed = false;
   let bytes = 0;
   let timedOut = false;
   let outputLimitExceeded = false;
   let aborted = false;
 
   const emitChunk = (stream: "stdout" | "stderr", text: string) => {
-    if (!onChunk || !text) return;
-    try {
-      onChunk({ stream, text });
-    } catch {
-      // Streaming observer failures must never break command execution or cleanup.
+    if (!hasOutputListener || !text) return;
+    if (onChunk) {
+      try {
+        onChunk({ stream, text });
+      } catch {
+        // Streaming observer failures must never break command execution or cleanup.
+      }
+    }
+    if (onOutput) {
+      try {
+        onOutput({ stream, text });
+      } catch {
+        // Streaming observer failures must never break command execution or cleanup.
+      }
     }
   };
 
+  const flushStream = (stream: "stdout" | "stderr") => {
+    if (!hasOutputListener || outputLimitExceeded) return;
+    if (stream === "stdout") {
+      if (stdoutFlushed || !stdoutDecoder) return;
+      stdoutFlushed = true;
+      const tail = stdoutDecoder.end();
+      if (tail) emitChunk("stdout", tail);
+      return;
+    }
+    if (stderrFlushed || !stderrDecoder) return;
+    stderrFlushed = true;
+    const tail = stderrDecoder.end();
+    if (tail) emitChunk("stderr", tail);
+  };
+
   const flushDecoders = () => {
-    if (decodersFlushed) return;
-    decodersFlushed = true;
-    if (stdoutDecoder) {
-      const trailing = stdoutDecoder.end();
-      if (trailing) emitChunk("stdout", trailing);
-    }
-    if (stderrDecoder) {
-      const trailing = stderrDecoder.end();
-      if (trailing) emitChunk("stderr", trailing);
-    }
+    flushStream("stdout");
+    flushStream("stderr");
   };
 
   const capture =
@@ -191,8 +217,12 @@ export async function runBoundedShellCommand(
     };
   const captureStdout = capture(stdout, "stdout", stdoutDecoder);
   const captureStderr = capture(stderr, "stderr", stderrDecoder);
+  const onStdoutEnd = () => flushStream("stdout");
+  const onStderrEnd = () => flushStream("stderr");
   child.stdout.on("data", captureStdout);
   child.stderr.on("data", captureStderr);
+  child.stdout.once("end", onStdoutEnd);
+  child.stderr.once("end", onStderrEnd);
   const abort = () => {
     aborted = true;
     terminator.terminate();
@@ -256,6 +286,8 @@ export async function runBoundedShellCommand(
       if (released.kind === "released") {
         child.stdout.off("data", captureStdout);
         child.stderr.off("data", captureStderr);
+        child.stdout.off("end", onStdoutEnd);
+        child.stderr.off("end", onStderrEnd);
         // Held until whoever takes the leftovers reads or drains them.
         child.stdout.pause();
         child.stderr.pause();
