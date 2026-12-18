@@ -3,7 +3,6 @@
 // when transcription is hosted.
 
 import * as React from "react";
-import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { settingsLocation } from "../../lib/settings-section";
 import {
@@ -22,8 +21,8 @@ import {
   Text,
   toast,
 } from "../ui";
-import { settingsApi } from "../../lib/ipc";
-import { queryKeys, useSettings, useShortcuts } from "../../lib/queries";
+import { useSettings, useShortcuts } from "../../lib/queries";
+import { useSettingsSave } from "../../lib/use-settings-save";
 import { prettyAccelerator } from "../../shared/keybindings";
 import { installAccessibilityRefresh } from "../../lib/accessibility-refresh";
 import {
@@ -33,6 +32,7 @@ import {
 } from "../../lib/accessibility-permission-core";
 import { useAppCapabilities } from "../../lib/app-capabilities";
 import { DictationLinuxPasteSettings } from "./dictation-linux-paste-settings";
+import { SettingsSaveBanner } from "./settings-save-banner";
 import {
   DICTATION_ACTIVATION_MODES,
   isDictationActivationMode,
@@ -247,10 +247,9 @@ function DictationHotkey() {
 }
 
 export function DictationShortcutSettings() {
-  const qc = useQueryClient();
   const capabilities = useAppCapabilities();
   const settings = useSettings();
-  const [holdBusy, setHoldBusy] = React.useState(false);
+  const { saving, error, canRetry, save, retry, dismiss } = useSettingsSave();
   const canChooseHold = capabilities.dictationHoldToTalk || capabilities.dictationHoldSetup;
   const setupOnly = capabilities.dictationHoldSetup && !capabilities.dictationHoldToTalk;
   const activationMode: DictationActivationMode = resolveDictationActivationMode(
@@ -261,31 +260,33 @@ export function DictationShortcutSettings() {
   const cleanup = settings.data?.dictationCleanup === true;
   const sounds = settings.data?.dictationSounds === true;
 
-  const patch = async (next: {
+  const patch = (next: {
     dictationActivationMode?: DictationActivationMode;
     dictationSilenceStop?: boolean;
     dictationCleanup?: boolean;
     dictationSounds?: boolean;
   }) => {
-    if (next.dictationActivationMode !== undefined) setHoldBusy(true);
-    try {
-      await settingsApi.set(next);
-      await qc.invalidateQueries({ queryKey: queryKeys.settings });
-    } catch {
-      toast.error(
-        next.dictationActivationMode !== undefined
-          ? "Aiden couldn’t change dictation settings. Your desktop may not support hold shortcuts or the request was cancelled."
-          : "Couldn’t change dictation settings.",
-      );
-    } finally {
-      setHoldBusy(false);
-    }
+    const failure =
+      next.dictationActivationMode !== undefined
+        ? "Aiden couldn’t change the dictation shortcut behavior. Your desktop may not support hold shortcuts or the request was cancelled."
+        : next.dictationSilenceStop !== undefined
+          ? "Couldn’t change Stop after silence."
+          : next.dictationCleanup !== undefined
+            ? "Couldn’t change transcript cleanup."
+            : "Couldn’t change dictation sounds.";
+    void save(next, failure);
   };
 
   const captureSummary = `Silence stop ${silenceStop ? "on" : "off"} · Sounds ${sounds ? "on" : "off"}`;
 
   return (
     <>
+      <SettingsSaveBanner
+        error={error}
+        onRetry={canRetry ? retry : undefined}
+        onDismiss={dismiss}
+        retrying={saving}
+      />
       <FieldSet title="Dictation shortcut">
         <DictationHotkey />
         {capabilities.accessibilityPaste ? (
@@ -318,16 +319,18 @@ export function DictationShortcutSettings() {
               value={activationMode}
               onValueChange={(value) => {
                 // Not `disabled`: the trigger gets focus back as the list closes, and a
-                // disabled trigger would drop it to the page while this saves.
-                if (!holdBusy && isDictationActivationMode(value))
-                  void patch({ dictationActivationMode: value });
+                // disabled trigger would drop it to the page while this saves. The shared
+                // FIFO queue keeps the newest choice instead of dropping it.
+                if (isDictationActivationMode(value)) {
+                  patch({ dictationActivationMode: value });
+                }
               }}
             >
               <SelectTrigger
                 size="small"
                 className="w-44 max-w-full"
                 aria-label="Dictation shortcut behavior"
-                aria-busy={holdBusy}
+                aria-busy={saving}
               >
                 <SelectValue />
               </SelectTrigger>
