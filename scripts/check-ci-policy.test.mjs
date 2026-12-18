@@ -1812,6 +1812,30 @@ test("release preflight checks drafts for every publishing job", async () => {
     !pathsIgnore.includes(".github/workflows/release.yml"),
     "release.yml must not ignore pushes to .github/workflows/release.yml",
   );
+  assert.ok(
+    !pathsIgnore.includes("resources/model-capabilities.json"),
+    "release.yml must not ignore pushes to resources/model-capabilities.json",
+  );
+  const packageJson = JSON.parse(
+    await readFile(new URL("../package.json", import.meta.url), "utf8"),
+  );
+  assert.equal(
+    packageJson.scripts?.["release:update-model-capabilities"],
+    undefined,
+    "package.json must not define release:update-model-capabilities",
+  );
+  for (const [label, workflowUrl] of [
+    ["release.yml", releaseWorkflowUrl],
+    ["linux-installers.yml", new URL("../.github/workflows/linux-installers.yml", import.meta.url)],
+    ["server-bundle.yml", new URL("../.github/workflows/server-bundle.yml", import.meta.url)],
+  ]) {
+    const rawWorkflow = await readFile(workflowUrl, "utf8");
+    assert.doesNotMatch(
+      rawWorkflow,
+      /models:refresh|release:update-model-capabilities|update-model-capabilities\.mjs/u,
+      `${label} must package the committed model catalog offline without live models.dev refreshes`,
+    );
+  }
   assert.deepEqual(
     jobs.prepare.permissions,
     { contents: "write" },

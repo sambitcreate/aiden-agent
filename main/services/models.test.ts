@@ -1201,9 +1201,10 @@ test("runtime metadata stays offline and only models.dev data is packaged", asyn
     "the packaged app should include the offline compact model snapshot",
   );
   assert.equal(packageJson.scripts?.["release:update-model-snapshots"], undefined);
+  assert.equal(packageJson.scripts?.["release:update-model-capabilities"], undefined);
   assert.equal(
-    packageJson.scripts?.["release:update-model-capabilities"],
-    "npm run models:refresh",
+    packageJson.scripts?.["models:refresh"],
+    "node scripts/update-model-capabilities.mjs",
   );
   // The release build's step order is checked by calling it in
   // scripts/run-macos-distribution.test.mjs.
