@@ -61,6 +61,36 @@
     "max": 1
   },
   {
+    "rule": "no-local-bounded-body",
+    "file": "main/services/bot-computers/restore-image-download.ts",
+    "reason": "Streams large Bot computer restore images directly to disk with stall detection and progress updates.",
+    "max": 1
+  },
+  {
+    "rule": "no-local-bounded-body",
+    "file": "main/services/form-fill/artifacts-core.ts",
+    "reason": "Streams downloaded form-fill artifacts chunk-by-chunk directly to disk with progress reporting.",
+    "max": 1
+  },
+  {
+    "rule": "no-local-bounded-body",
+    "file": "main/services/local-speech-downloads.ts",
+    "reason": "Streams resumable speech model downloads directly to disk with stall detection and progress updates.",
+    "max": 1
+  },
+  {
+    "rule": "no-local-bounded-body",
+    "file": "main/services/mcp-fetch-policy.ts",
+    "reason": "Buffers outbound Request bodies and wraps pass-through HTTP/SSE response streams with per-frame limits.",
+    "max": 2
+  },
+  {
+    "rule": "no-local-bounded-body",
+    "file": "main/services/subagents/subagent-mcp-bounded-fetch.ts",
+    "reason": "Wraps a pass-through ReadableStream with a subagent byte-budget cap rather than buffering the body.",
+    "max": 1
+  },
+  {
     "rule": "no-source-grep-test",
     "file": "main/handlers/aiden-remote.test.ts",
     "reason": "legacy; replace with behavioral test"
