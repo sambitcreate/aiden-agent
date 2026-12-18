@@ -12,7 +12,7 @@ This is Aiden's native remote protocol. It is not Hermes WebUI compatibility. Ai
 
 The URL major version changes only for an incompatible wire break. Additive fields are forward compatible only where the schema marks an envelope extensible; new capability-gated endpoints/events do not require a new major version. Clients must ignore unknown fields on the extensible SSE envelope and unknown nonterminal SSE events. Known v1 payload and mutation DTOs remain allowlisted. Clients must fail closed and fetch an authoritative snapshot for an unknown terminal state, missing required identity, invalid sequence, or mutation-precondition mismatch.
 
-All timestamps are RFC 3339 UTC strings. IDs are opaque strings and must not encode filesystem paths, credentials, provider details, or user names. JSON request bodies use UTF-8 and reject duplicate keys, non-finite numbers, and unknown mutation fields. Before writing headers, the server serializes and validates every JSON response as one UTF-8 document. A document above 1 MiB is not truncated or partially emitted; the server returns a `413 payload_too_large` error envelope instead.
+All timestamps are RFC 3339 UTC strings. IDs are opaque strings and must not encode filesystem paths, credentials, provider details, or user names. JSON request bodies use UTF-8 and reject duplicate keys, non-finite numbers, and unknown mutation fields. Before writing headers, the server serializes and validates every JSON response as one UTF-8 document. A document above 1 MiB is not truncated or partially emitted; the server returns a `413 payload_too_large` error envelope instead. Successful `GET` JSON responses carry a weak SHA-256 `ETag` and `Vary: accept-encoding` while keeping `Cache-Control: no-store`. Conditional revalidation and response compression are opt-in: a client sending `If-None-Match` receives a body-less `304 Not Modified` when unchanged, and a client sending `Accept-Encoding: gzip` receives chunked `Content-Encoding: gzip` for JSON bodies of at least 1 KiB (enforcing the 1 MiB JSON / 16 KiB error caps on decompressed output). SSE streams and binary downloads stay `identity`.
 
 ## 2. Authentication and capabilities
 
@@ -788,14 +788,25 @@ LAN is preferred; failed read-only connection establishment may try the next rou
 A mutation is never replayed during failover. Revocation/authentication or protocol
 failure stops the host; an invalid learned route does not block another trusted
 route. A dead active route is exempt from preference cooldown. While using a
-fallback, a better LAN route is preflighted at most once per 30 seconds; failed
-preflights leave the working connection intact. Removed learned routes remain
-suppressed across refresh/restart until the user restores them or re-pairs.
+fallback, a better LAN route is preflighted subject to a 30-second minimum probe
+floor, exponential backoff from 60 seconds to 30 minutes for unreachable LAN
+checks (reset on wake), and a 5-minute cooldown after a LAN switch attempt falls
+back to Tailscale. Failed preflights leave the working connection intact; aborted
+probes and wake-triggered reset checks do not count as LAN failures. Removed
+learned routes remain suppressed across refresh/restart until the user restores
+them or re-pairs.
 
-Unlock/network wakeups perform a bounded authenticated health check and retain
-healthy feeds/run streams. A failure retires the connection and resumes existing
-journal cursors on reconnect. Settings receives only route kind/origin/active
-state, last synchronized time, and a sanitized failure category.
+Unlock/network wakeups perform a bounded authenticated health check and then
+recycle only SSE streams that record no frame or heartbeat during a grace window
+covering at least one 15-second heartbeat interval (20 seconds on LAN, 30 seconds
+on Tailscale). Healthy feeds and run streams stay open, and a stream that opens
+during the window records activity. A failed probe retires the connection and
+resumes existing journal cursors on reconnect. Transient host-feed failures retry
+locally on a 250 ms to 30 s backoff up to a bounded retry ceiling; a feed that
+stays dead transitions the host offline, marks its rows stale, reports one
+sanitized failure diagnostic, and retries on the host-level backoff schedule.
+Settings receives only route kind/origin/active state, last synchronized time,
+and a sanitized failure category.
 
 Progress SSE additionally accepts the optional `Aiden-Progress-Epoch` header
 (the snapshot's bounded opaque epoch, `[A-Za-z0-9._:-]{1,64}`). The cursor is used
@@ -1901,6 +1912,6 @@ Adds incremental reconnect resume to `GET /bots/{botId}/session/events` without 
   - **Fallback:** any malformed cursor, foreign epoch, ahead-of-head sequence, audience change, journal overflow, history rewrite, or snapshot-barrier entry falls back transparently to a full `snapshot` frame.
 - **In-memory live cursor rule.** Clients must send `Last-Event-ID` **only** from a live snapshot already received in memory during the current model instance—never from a disk-hydrated transcript cache (which omits transient live fields such as approvals, questions, hand-offs, plans, issues, activity, queued messages, and partial replies). After a capability change that alters audience projection, clients suppress `Last-Event-ID` on the next stream open until a fresh frame arrives.
 
-**Clients.** On iOS, `AidenUnifiedInboxStore` opens one `GET /inbox/events` stream per foregrounded host granting `inbox:events`, triggering an immediate catch-up poll on `ready`, relaxing timer polling to a 120 s safety heartbeat while `ready` is live, and waking the host's existing conditional poller immediately on `chats`/`bots`/`workspaces`/`runs` hints; `AidenPendingPromptLoader` uses `GET /chats/{chatId}/runs/current/prompt` in one call when `runs:prompt-snapshot` is granted (falling back to `/runs/current/events` on revision ≤ 73 hosts or HTTP 413); and `AidenBotSessionModel` passes `Last-Event-ID` from its in-memory live cursor only. Android adds `INBOX_EVENTS` and `RUNS_PROMPT_SNAPSHOT` capabilities, `AidenCurrentRunPrompt` decoding and client support, `Last-Event-ID` header support on Bot session streams, and contract fixture tests.
+**Clients.** On iOS, `AidenUnifiedInboxStore` opens one `GET /inbox/events` stream per foregrounded host granting `inbox:events`, triggering an immediate catch-up poll on `ready`, relaxing timer polling to a 120 s safety heartbeat while `ready` is live, and waking the host's existing conditional poller immediately on `chats`/`bots`/`workspaces`/`runs` hints; `AidenPendingPromptLoader` uses `GET /chats/{chatId}/runs/current/prompt` in one call when `runs:prompt-snapshot` is granted (falling back to `/runs/current/events` on revision ≤ 73 hosts or HTTP 413); and `AidenBotSessionModel` passes `Last-Event-ID` from its in-memory live cursor only. Android adds `INBOX_EVENTS` and `RUNS_PROMPT_SNAPSHOT` capabilities, `AidenCurrentRunPrompt` decoding and client support, `Last-Event-ID` header support on Bot session streams, and contract fixture tests. Paired desktop clients also resume `GET /bots/{botId}/session/events` with `Last-Event-ID` from the stream's in-memory `<epoch>:<seq>` cursor across reconnects (including the 5-minute `PEER_STREAM_SESSION_MS` rotation), clearing it on `closed` frames, `409` refusals, and host disconnect/reconnect, while negotiating `Accept-Encoding: gzip` and conditional `If-None-Match`/`ETag` (`304`) caching on `GET` JSON reads.
 
 **Fixtures.** `seamlessSync` in `protocol/aiden-remote/v1/fixtures/contract.json` carries `capabilities` (`["inbox:events", "runs:prompt-snapshot"]`), `inboxEvents` (`ready` and `hint`), and `currentRunPrompt` (`waiting` and `idle`).

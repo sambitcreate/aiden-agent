@@ -27,6 +27,7 @@ import {
   validateRegistry,
 } from "./ci-test-registry.mjs";
 import { REQUIRED_HELPERS } from "./verify-linux-package.mjs";
+import { assertOpencodePtyArtifactManifest } from "./opencode-pty-pins.mjs";
 
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
 const packageJsonUrl = new URL("../package.json", import.meta.url);
@@ -46,6 +47,7 @@ const CI_CHECKED_TSCONFIGS = [
   "tests/e2e/tsconfig.json",
   "packages/cli/tsconfig.json",
 ];
+const LOCAL_SPLIT_TSCONFIGS = ["tsconfig.main.json", "tsconfig.renderer.json"];
 const TRACKED_TYPESCRIPT_PATH = /\.(?:tsx?|[cm]ts)$/u;
 const STANDALONE_FIXTURE_AND_TEMPLATE_TS_PREFIXES = [
   // Bundled Vite + React design-app starter copied into user workspaces (uses its own JSX runtime and Vite env).
@@ -976,7 +978,11 @@ test("every native Rust crate enforces cargo fmt -- --check and cargo clippy --l
     const parsed = extractJsCargoSurface(payloadFile, mutatedSource);
     return surfaces.map((surface) =>
       surface.id === payloadFile
-        ? { id: payloadFile, references: parsed.stringLiterals, invocations: parsed.invocations }
+        ? {
+            id: payloadFile,
+            references: parsed.stringLiterals,
+            invocations: parsed.invocations,
+          }
         : surface,
     );
   };
@@ -996,7 +1002,11 @@ test("every native Rust crate enforces cargo fmt -- --check and cargo clippy --l
     );
 
   assert.throws(
-    () => assertRustCrateGuardrails({ crates: [...crates, "unguarded-crate"], surfaces }),
+    () =>
+      assertRustCrateGuardrails({
+        crates: [...crates, "unguarded-crate"],
+        surfaces,
+      }),
     /native\/unguarded-crate\/Cargo\.toml is not covered/u,
   );
   assert.throws(
@@ -1639,21 +1649,34 @@ test("every darwin-divergent E2E spec appears in map.macos or map.hostOnly", () 
     if (file in syntheticFiles) return syntheticFiles[file];
     throw new Error(`missing ${file}`);
   };
-  assert.equal(isDarwinDivergentE2ESpec("skip-darwin.spec.ts", { readFile: readSynthetic }), true);
   assert.equal(
-    isDarwinDivergentE2ESpec("native-branch.spec.ts", { readFile: readSynthetic }),
+    isDarwinDivergentE2ESpec("skip-darwin.spec.ts", {
+      readFile: readSynthetic,
+    }),
     true,
   );
   assert.equal(
-    isDarwinDivergentE2ESpec("spread-darwin.spec.ts", { readFile: readSynthetic }),
+    isDarwinDivergentE2ESpec("native-branch.spec.ts", {
+      readFile: readSynthetic,
+    }),
     true,
   );
   assert.equal(
-    isDarwinDivergentE2ESpec("shared-modifier.spec.ts", { readFile: readSynthetic }),
+    isDarwinDivergentE2ESpec("spread-darwin.spec.ts", {
+      readFile: readSynthetic,
+    }),
+    true,
+  );
+  assert.equal(
+    isDarwinDivergentE2ESpec("shared-modifier.spec.ts", {
+      readFile: readSynthetic,
+    }),
     false,
   );
   assert.equal(
-    isDarwinDivergentE2ESpec("both-desktop.spec.ts", { readFile: readSynthetic }),
+    isDarwinDivergentE2ESpec("both-desktop.spec.ts", {
+      readFile: readSynthetic,
+    }),
     false,
   );
 });
@@ -2412,7 +2435,9 @@ test("publish Linux staging selects each architecture's highest attempt across p
 
     const dupWorkspace = path.join(errorRoot, "dup-ws");
     const dupTemp = path.join(errorRoot, "dup-temp");
-    await mkdir(path.join(dupWorkspace, "release", "distribution"), { recursive: true });
+    await mkdir(path.join(dupWorkspace, "release", "distribution"), {
+      recursive: true,
+    });
     await writeFile(
       path.join(dupWorkspace, "release", "distribution", "latest-linux.yml"),
       "preexisting",
@@ -3152,6 +3177,14 @@ test("CI supersedes older PR and merge-group runs, isolates main pushes and disp
   assert.match(packageJson.scripts["type-check"], /\btsc --noEmit\b/u);
   assert.match(packageJson.scripts["type-check"], /\bnpm run type-check:scripts\b/u);
   assert.match(
+    packageJson.scripts["type-check:main"],
+    /\btsc --noEmit --project tsconfig\.main\.json$/u,
+  );
+  assert.match(
+    packageJson.scripts["type-check:renderer"],
+    /\btsc --noEmit --project tsconfig\.renderer\.json$/u,
+  );
+  assert.match(
     packageJson.scripts["type-check:scripts"],
     /\btsc --noEmit --project scripts\/tsconfig\.json$/u,
   );
@@ -3229,19 +3262,28 @@ test("verify:static, type-check heap limits, and contributor docs stay in parity
     assert.equal(checkoutStep.with?.filter, "blob:none", `${label} must use blobless clone`);
   }
 
+  const prefixedCiGateMap = new Map([["packages/cli:type-check", "type-check:cli"]]);
   const extractNpmRunScripts = (job) =>
-    job.steps
-      .flatMap((step) =>
-        [...String(step.run ?? "").matchAll(/npm(?: --prefix ([^\s]+))? run ([\w:-]+)/gu)].map(
-          (match) => {
-            const [, prefix, scriptName] = match;
-            if (!prefix) return scriptName;
-            const prefixName = path.posix.basename(prefix.replaceAll("\\", "/"));
-            return `${scriptName}:${prefixName}`;
-          },
-        ),
-      )
-      .filter((name) => name !== "ci");
+    job.steps.flatMap((step) => {
+      const gates = [];
+      for (const rawLine of String(step.run ?? "").split(/\r?\n/u)) {
+        const line = rawLine.trim();
+        if (!line || line.startsWith("#")) continue;
+        for (const segment of line.split("&&")) {
+          const match = segment.trim().match(/^npm(?:\s+--prefix\s+([^\s]+))?\s+run\s+([\w:-]+)$/u);
+          if (!match) continue;
+          const [, prefix, scriptName] = match;
+          if (!prefix) {
+            gates.push(scriptName);
+            continue;
+          }
+          const normalizedPrefix = prefix.replaceAll("\\", "/").replace(/^\.\//u, "");
+          const key = `${normalizedPrefix}:${scriptName}`;
+          gates.push(prefixedCiGateMap.get(key) ?? key);
+        }
+      }
+      return gates;
+    });
 
   const ciStaticAndPolicyGates = [
     ...extractNpmRunScripts(workflow.jobs.policy),
@@ -3256,6 +3298,7 @@ test("verify:static, type-check heap limits, and contributor docs stay in parity
     "check:rust",
     "lint",
     "check:aiden-rules",
+    "check:frozen-migrations",
   ]);
 
   const { STATIC_VERIFICATION_GATES } = await import("./run-verify-static.mjs");
@@ -3282,7 +3325,12 @@ test("verify:static, type-check heap limits, and contributor docs stay in parity
     /--max-old-space-size=6144/u,
     "type-check must set 6144 MB heap limit",
   );
-  for (const scriptName of ["type-check:scripts", "type-check:e2e"]) {
+  for (const scriptName of [
+    "type-check:main",
+    "type-check:renderer",
+    "type-check:scripts",
+    "type-check:e2e",
+  ]) {
     assert.match(
       scripts[scriptName] ?? "",
       /--max-old-space-size=4096/u,
@@ -3294,6 +3342,14 @@ test("verify:static, type-check heap limits, and contributor docs stay in parity
     CLI_HEAP_FLAG,
     "--max-old-space-size=4096",
     "type-check:cli must set 4096 MB heap limit",
+  );
+  const cliManifest = JSON.parse(
+    await readFile(new URL("../packages/cli/package.json", import.meta.url), "utf8"),
+  );
+  assert.equal(
+    cliManifest.scripts?.["type-check"],
+    "tsc --noEmit",
+    "packages/cli type-check script must run tsc --noEmit",
   );
 
   const releaseTypeCheckStep = releaseWorkflow.jobs["macos-build"].steps.find(
@@ -3394,6 +3450,42 @@ test("every git-tracked TypeScript file belongs to a CI-checked tsconfig.json pr
   assertAllTrackedTypeScriptFilesCovered(repoRoot, trackedPaths);
 });
 
+test("local split tsconfig.main.json and tsconfig.renderer.json parse cleanly and cover root tsconfig.json", () => {
+  const rootCovered = [...collectCoveredTypeScriptFiles(repoRoot, ["tsconfig.json"])].sort();
+  const splitCovered = [...collectCoveredTypeScriptFiles(repoRoot, LOCAL_SPLIT_TSCONFIGS)].sort();
+  assert.deepEqual(
+    splitCovered,
+    rootCovered,
+    "tsconfig.main.json + tsconfig.renderer.json must cover the exact same files as root tsconfig.json",
+  );
+
+  const seenBuildInfo = new Set();
+  for (const relativeConfig of ["tsconfig.json", ...LOCAL_SPLIT_TSCONFIGS]) {
+    const configPath = path.resolve(repoRoot, relativeConfig);
+    const readResult = ts.readConfigFile(configPath, ts.sys.readFile);
+    assert.equal(readResult.error, undefined, `Failed to read ${relativeConfig}`);
+    const parsed = ts.parseJsonConfigFileContent(
+      readResult.config,
+      ts.sys,
+      path.dirname(configPath),
+      undefined,
+      configPath,
+    );
+    assert.equal(parsed.options.incremental, true, `${relativeConfig} must enable incremental`);
+    assert.ok(
+      typeof parsed.options.tsBuildInfoFile === "string" &&
+        parsed.options.tsBuildInfoFile.includes("build/tsbuildinfo/"),
+      `${relativeConfig} must write tsBuildInfoFile under build/tsbuildinfo/`,
+    );
+    assert.equal(
+      seenBuildInfo.has(parsed.options.tsBuildInfoFile),
+      false,
+      `${relativeConfig} must use a distinct tsBuildInfoFile`,
+    );
+    seenBuildInfo.add(parsed.options.tsBuildInfoFile);
+  }
+});
+
 test("orphan TypeScript policy rejects uncovered tracked .ts and .mts paths", async () => {
   const tempRoot = await mkdtemp(path.join(os.tmpdir(), "aiden-tsconfig-policy-"));
   try {
@@ -3405,6 +3497,7 @@ test("orphan TypeScript policy rejects uncovered tracked .ts and .mts paths", as
     }
     const baselineCovered = [
       "main/covered.ts",
+      "renderer/covered.ts",
       "scripts/covered.mts",
       "docs/research/covered.ts",
       "tests/generative-ui/covered.spec.ts",
@@ -4319,7 +4412,7 @@ test("workflows and repository shell scripts contain zero standalone ! commands 
   }
 });
 
-test("all five Linux packaging jobs verify aiden-agent and all 7 native ELF helpers fail-closed", async () => {
+test("all five Linux packaging jobs verify aiden-agent and all 8 native ELF helpers fail-closed", async () => {
   const [ciRaw, releaseRaw, installersRaw] = await Promise.all([
     readFile(workflowUrl, "utf8"),
     readFile(releaseWorkflowUrl, "utf8"),
@@ -4363,7 +4456,7 @@ test("all five Linux packaging jobs verify aiden-agent and all 7 native ELF help
     "/opt/Aiden Agent/aiden-agent",
     ...REQUIRED_HELPERS.map((helper) => `/opt/Aiden Agent/Helpers/${helper}`),
   ];
-  assert.equal(expectedBinaries.length, 8);
+  assert.equal(expectedBinaries.length, 9);
 
   for (const [label, runScript] of targets) {
     assert.equal(typeof runScript, "string", `${label}: missing packaging verification step`);
@@ -4435,7 +4528,9 @@ test("all five Linux packaging jobs verify aiden-agent and all 7 native ELF help
       );
 
       for (const missingTarget of ["aiden-agent", "Helpers/aiden-subagent-shell-runner"]) {
-        const missingRun = runHarness({ MOCK_LDD_MISSING_TARGET: missingTarget });
+        const missingRun = runHarness({
+          MOCK_LDD_MISSING_TARGET: missingTarget,
+        });
         assert.equal(missingRun.status, 1, `${label} missing library on ${missingTarget}`);
         assert.match(missingRun.stderr, /libmissing\.so\.1 => not found/u);
       }
@@ -4496,7 +4591,11 @@ test("iOS failure summary steps fail closed without || true while skipping absen
       const runStep = (extraEnv = {}) =>
         spawnSync("bash", [scriptPath], {
           encoding: "utf8",
-          env: { ...process.env, PATH: `${binDir}:${process.env.PATH}`, ...extraEnv },
+          env: {
+            ...process.env,
+            PATH: `${binDir}:${process.env.PATH}`,
+            ...extraEnv,
+          },
         });
 
       assert.equal(
@@ -4508,7 +4607,12 @@ test("iOS failure summary steps fail closed without || true while skipping absen
       await mkdir(path.join(bundlesDir, "AidenOnTheGoSimulator.xcresult"));
       const valid = runStep({
         MOCK_XCRUN_STDOUT: JSON.stringify({
-          testFailures: [{ testName: "AidenTests.testExample", failureText: "Expected 1\nGot 2" }],
+          testFailures: [
+            {
+              testName: "AidenTests.testExample",
+              failureText: "Expected 1\nGot 2",
+            },
+          ],
         }),
       });
       assert.equal(valid.status, 0, valid.stderr);
@@ -4638,4 +4742,32 @@ test("workflow failure receipts require explicit details argument and gate relea
       name,
     );
   }
+});
+
+test("opencode-pty manifest matches build script pins and every CI/release packaging path runs terminal:vendor", async () => {
+  const [manifestRaw, ciWorkflow, releaseWorkflow, pkg] = await Promise.all([
+    readFile(new URL("../resources/terminal/opencode-pty-artifact.json", import.meta.url), "utf8"),
+    readFile(workflowUrl, "utf8"),
+    readFile(releaseWorkflowUrl, "utf8"),
+    readPackageManifest(),
+  ]);
+
+  // 1. Artifact manifest matches scripts/opencode-pty-pins.mjs.
+  const manifest = JSON.parse(manifestRaw);
+  assertOpencodePtyArtifactManifest(manifest);
+
+  // 2. Every packaging path vendors opencode-pty before electron-builder.
+  const ciLinuxStep = workflowStep(ciWorkflow, "Build, install, and verify Linux distributions");
+  const vendorIndex = ciLinuxStep.indexOf("npm run terminal:vendor");
+  const builderIndex = ciLinuxStep.indexOf("electron-builder --linux");
+  assert.ok(
+    vendorIndex !== -1 && builderIndex !== -1 && vendorIndex < builderIndex,
+    "CI Linux x64 packaging must run npm run terminal:vendor before electron-builder",
+  );
+  assert.match(ciLinuxStep, /npm run dist:linux/u);
+  assert.match(releaseWorkflow, /npm run dist:linux/u);
+  assert.match(releaseWorkflow, /npm run dist\b/u);
+  assert.match(pkg.scripts["dist:linux"], /npm run terminal:vendor/u);
+  assert.match(pkg.scripts["package:linux"], /npm run terminal:vendor/u);
+  assert.match(pkg.scripts.package, /npm run terminal:vendor/u);
 });

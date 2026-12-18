@@ -102,6 +102,7 @@ import {
   createBotHarnessHost,
   isBotHarnessHostUnavailable,
   type BotHarnessHost,
+  type BotHarnessHostOptions,
 } from "./harness-host.js";
 
 import {
@@ -448,6 +449,8 @@ export interface BotSessionServiceDeps {
   onSessionOpen?(botId: string): void;
   settings?: HarnessSettings;
   idleCloseMs?: number;
+  /** Opt-in idle `session.sqlite` compaction policy forwarded to `BotHarnessHost`. */
+  idleCompaction?: BotHarnessHostOptions["idleCompaction"];
   now?: () => number;
   onStateChange?(botId: string, state: BotSessionState): void;
   /** `resume` restarted an interrupted turn (not called for replays, blocked or no-op resumes). */
@@ -586,6 +589,7 @@ export async function createBotSessionService(
     },
     ...(deps.settings === undefined ? {} : { settings: deps.settings }),
     ...(deps.idleCloseMs === undefined ? {} : { idleCloseMs: deps.idleCloseMs }),
+    ...(deps.idleCompaction === undefined ? {} : { idleCompaction: deps.idleCompaction }),
     ...(deps.now === undefined ? {} : { now: deps.now }),
     ...(deps.onReport === undefined ? {} : { onReport: deps.onReport }),
   });
