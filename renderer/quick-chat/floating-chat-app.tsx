@@ -30,6 +30,13 @@ import { toast } from "../components/ui-toast";
 import { cn } from "../lib/ui-utils";
 import { MessageList } from "../components/message-list";
 import { AskUserQuestionComposer } from "../components/ask-user-question-composer";
+import {
+  ComposerBanner,
+  ComposerBannerActions,
+  ComposerBannerContent,
+  ComposerBannerNoticeText,
+} from "../components/composer-banner";
+import { ComposerBannerSlot, ComposerBannerStack } from "../components/composer-banner-stack";
 import { persistedChatWorkspaceId } from "../shared/chat-workspace";
 
 const LazyChatApprovalCard = React.lazy(() =>
@@ -59,6 +66,7 @@ import {
 import { animationFrame } from "../lib/hosts/frame-scheduler";
 import { queryKeys } from "../lib/query-keys";
 import { newChatUuid } from "../shared/chat-identity";
+import { applyChatTurnSettlement } from "../lib/chat-settlement";
 import { applyChatMetadataUpdate } from "../shared/chat-metadata-update";
 import type { GenerationThinkingLevel } from "../shared/generation-thinking";
 import { isNoWorkspace, noWorkspaceHome, workspaceChoices } from "../lib/no-workspace";
@@ -199,6 +207,7 @@ export function FloatingChatApp() {
 
   // Live streaming state
   const [streamingText, setStreamingText] = React.useState<string | null>(null);
+  const [settlementResyncPending, setSettlementResyncPending] = React.useState(false);
   const [streamingReasoning, setStreamingReasoning] = React.useState<string | null>(null);
   const [timeline, setTimeline] = React.useState<GenerationTimeline | null>(null);
   const [streamingArtifacts, setStreamingArtifacts] = React.useState<ChatArtifactV1[]>([]);
@@ -244,7 +253,7 @@ export function FloatingChatApp() {
   const chatRef = React.useRef<Chat | null>(null);
   chatRef.current = chat;
 
-  const isGenerating = streamingText !== null;
+  const isGenerating = streamingText !== null && !settlementResyncPending;
 
   const clearPopoverShrinkTimer = React.useCallback(() => {
     if (popoverShrinkTimerRef.current !== null) {
@@ -274,6 +283,7 @@ export function FloatingChatApp() {
     streamedTextRef.current = "";
     streamedReasoningRef.current = "";
     setStreamingText(null);
+    setSettlementResyncPending(false);
     setStreamingReasoning(null);
     setTimeline(null);
     setStreamingArtifacts([]);
@@ -526,6 +536,7 @@ export function FloatingChatApp() {
       cancelStreamFrame();
       streamedTextRef.current = "";
       streamedReasoningRef.current = "";
+      setSettlementResyncPending(false);
       const scheduleStreamFlush = (part: "text" | "reasoning") => {
         const pending = streamFrameRef.current;
         if (pending) {
@@ -625,31 +636,83 @@ export function FloatingChatApp() {
             setQuestionnaireSubmitting(false);
             setQuestionnaire(prompt);
           },
-          onDone: async (_full, _finalTimeline, updatedChat) => {
+          onDone: async (full, _finalTimeline, updatedChat, finalReasoning, settlement) => {
             if (generationIntentRef.current !== intent) return;
             if (updatedChat) {
               setChat(updatedChat);
               clearStreamingState();
               return;
             }
+            if (settlement) {
+              const merged = applyChatTurnSettlement(chatRef.current, settlement);
+              if (merged.ok) {
+                setChat(merged.chat);
+                clearStreamingState();
+                return;
+              }
+            }
+            let refreshed = false;
             try {
               const fresh = await chatsApi.get(activeChat.id);
               if (generationIntentRef.current !== intent) return;
-              if (fresh && chatRef.current?.id === activeChat.id) setChat(fresh);
+              if (fresh && chatRef.current?.id === activeChat.id) {
+                setChat(fresh);
+                refreshed = true;
+              }
             } catch {
               // Keep existing chat state when refresh fails.
             }
-            if (generationIntentRef.current === intent) {
+            if (generationIntentRef.current !== intent) return;
+            if (refreshed || !settlement?.message) {
               clearStreamingState();
+            } else {
+              // Delta merge rejected and fallback read failed: retain visible
+              // reply text instead of wiping it from view.
+              cancelStreamFrame();
+              generationRef.current = null;
+              setSettlementResyncPending(true);
+              setStreamingText((prev) => prev || full);
+              if (finalReasoning?.trim()) setStreamingReasoning(finalReasoning);
+              setError("The reply was saved, but Aiden could not refresh this chat.");
             }
           },
-          onError: (message, _partial, _finalTimeline, updatedChat) => {
+          onError: (message, partial, _finalTimeline, updatedChat, finalReasoning, settlement) => {
             if (generationIntentRef.current !== intent) return;
-            clearStreamingState();
-            if (updatedChat) setChat(updatedChat);
+            let resolvedChat: Chat | undefined = updatedChat;
+            let resyncInFlight = false;
+            if (!resolvedChat && settlement) {
+              const merged = applyChatTurnSettlement(chatRef.current, settlement);
+              if (merged.ok) {
+                resolvedChat = merged.chat;
+              } else {
+                resyncInFlight = true;
+                cancelStreamFrame();
+                generationRef.current = null;
+                void chatsApi
+                  .get(activeChat.id)
+                  .then((fresh) => {
+                    if (generationIntentRef.current !== intent) return;
+                    if (fresh && chatRef.current?.id === activeChat.id) {
+                      setChat(fresh);
+                      clearStreamingState();
+                    }
+                  })
+                  .catch(() => {
+                    if (generationIntentRef.current !== intent) return;
+                    if (partial?.trim()) {
+                      setSettlementResyncPending(true);
+                      setStreamingText((prev) => prev || partial);
+                    }
+                    if (finalReasoning?.trim()) setStreamingReasoning(finalReasoning);
+                  });
+              }
+            }
+            if (!resyncInFlight) clearStreamingState();
+            if (resolvedChat) setChat(resolvedChat);
+            const settledAssistant =
+              settlement?.message ?? resolvedChat?.messages[resolvedChat.messages.length - 1];
             const persistedFailure =
-              updatedChat?.messages[updatedChat.messages.length - 1]?.role === "assistant" &&
-              updatedChat.messages[updatedChat.messages.length - 1]?.providerFailure;
+              settledAssistant?.role === "assistant" && settledAssistant.providerFailure;
             setError(persistedFailure ? null : message);
           },
         },
@@ -1289,6 +1352,7 @@ export function FloatingChatApp() {
             chatId={chat?.id ?? "quick-chat"}
             messages={chat?.messages ?? []}
             streamingText={streamingText}
+            streamComplete={settlementResyncPending}
             streamingReasoning={streamingReasoning}
             streamingArtifacts={streamingArtifacts}
             streamingVisualDrafts={visualDrafts}
@@ -1311,37 +1375,53 @@ export function FloatingChatApp() {
 
         {/* Footer stack: approvals, questions, queued indicator, docked composer */}
         <div className="flex shrink-0 flex-col gap-2 px-3 pb-3 pt-2">
-          {currentApproval ? (
-            <React.Suspense fallback={null}>
-              <LazyChatApprovalCard
-                pending={currentApproval}
-                deciding={approvalDeciding}
-                pendingCount={approvals.length}
-                onDecide={(decision, options) => void handleApprovalDecision(decision, options)}
-              />
-            </React.Suspense>
-          ) : null}
+          <ComposerBannerStack layout="detached">
+            {queuedMessages.length > 0 ? (
+              <ComposerBannerSlot key="queued-messages" group="status">
+                <ComposerBanner tone="neutral" role="status" className="items-center py-1.5">
+                  <ComposerBannerContent>
+                    <ComposerBannerNoticeText className="tabular-nums">
+                      {queuedMessages.length === 1
+                        ? "1 follow-up queued"
+                        : `${queuedMessages.length} follow-ups queued`}
+                    </ComposerBannerNoticeText>
+                  </ComposerBannerContent>
+                  <ComposerBannerActions>
+                    <Button
+                      variant="transparent"
+                      size="small"
+                      onClick={() => setQueuedMessages([])}
+                    >
+                      Clear
+                    </Button>
+                  </ComposerBannerActions>
+                </ComposerBanner>
+              </ComposerBannerSlot>
+            ) : null}
 
-          {questionnaire ? (
-            <AskUserQuestionComposer
-              prompt={questionnaire}
-              submitting={questionnaireSubmitting}
-              onRespond={(response) => void handleQuestionnaireRespond(response)}
-            />
-          ) : null}
+            {currentApproval ? (
+              <ComposerBannerSlot key="floating-approval" group="attention">
+                <React.Suspense fallback={null}>
+                  <LazyChatApprovalCard
+                    pending={currentApproval}
+                    deciding={approvalDeciding}
+                    pendingCount={approvals.length}
+                    onDecide={(decision, options) => void handleApprovalDecision(decision, options)}
+                  />
+                </React.Suspense>
+              </ComposerBannerSlot>
+            ) : null}
 
-          {queuedMessages.length > 0 ? (
-            <div className="flex items-center justify-between gap-2 rounded-control bg-well px-3 py-1.5 text-small text-secondary">
-              <span className="tabular-nums">
-                {queuedMessages.length === 1
-                  ? "1 follow-up queued"
-                  : `${queuedMessages.length} follow-ups queued`}
-              </span>
-              <Button variant="transparent" size="small" onClick={() => setQueuedMessages([])}>
-                Clear
-              </Button>
-            </div>
-          ) : null}
+            {questionnaire ? (
+              <ComposerBannerSlot key="floating-questionnaire" group="attention">
+                <AskUserQuestionComposer
+                  prompt={questionnaire}
+                  submitting={questionnaireSubmitting}
+                  onRespond={(response) => void handleQuestionnaireRespond(response)}
+                />
+              </ComposerBannerSlot>
+            ) : null}
+          </ComposerBannerStack>
 
           <FloatingComposer
             variant="modal"

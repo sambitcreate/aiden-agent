@@ -448,6 +448,186 @@ test("the side panel's chat closes the panel, shows a refresh problem with a ret
   );
 });
 
+test("SubagentHelperChat resets to bottom on runId change, honors OS reduced motion on jump to latest, and guards Stop", async () => {
+  const originalMatchMedia = window.matchMedia;
+  const originalResizeObserver = globalThis.ResizeObserver;
+  const originalReduceMotion = document.documentElement.dataset.reduceMotion;
+  const resizeCallbacks: Array<(entries: ResizeObserverEntry[]) => void> = [];
+  class FakeResizeObserver {
+    private readonly callback: (entries: ResizeObserverEntry[]) => void;
+    constructor(callback: (entries: ResizeObserverEntry[]) => void) {
+      this.callback = callback;
+      resizeCallbacks.push(callback);
+    }
+    observe() {}
+    unobserve() {}
+    disconnect() {
+      const index = resizeCallbacks.indexOf(this.callback);
+      if (index >= 0) resizeCallbacks.splice(index, 1);
+    }
+  }
+  let osReducedMotion = true;
+  Object.defineProperty(window, "matchMedia", {
+    configurable: true,
+    writable: true,
+    value: (query: string) => ({
+      matches: query === "(prefers-reduced-motion: reduce)" ? osReducedMotion : false,
+      media: query,
+      onchange: null,
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+      addListener: () => undefined,
+      removeListener: () => undefined,
+      dispatchEvent: () => false,
+    }),
+  });
+  Object.defineProperty(globalThis, "ResizeObserver", {
+    configurable: true,
+    writable: true,
+    value: FakeResizeObserver,
+  });
+
+  let unhandledRejection: unknown = null;
+  const onUnhandledRejection = (reason: unknown) => {
+    unhandledRejection = reason;
+  };
+  process.on("unhandledRejection", onUnhandledRejection);
+
+  try {
+    let scrollHeight = 900;
+    const clientHeight = 300;
+    const scrollToCalls: Array<{ top?: number; behavior?: ScrollBehavior }> = [];
+    const stopCalls: string[] = [];
+    const onStop = async (target: { runId: string }) => {
+      stopCalls.push(target.runId);
+      throw new Error("Helper stop rejected");
+    };
+
+    const { rerender } = render(
+      <SubagentHelperChat
+        run={helper({ runId: "helper-1", revision: 1 })}
+        transcript={conversation(1, [{ text: "First step." }])}
+        onStop={onStop}
+        now={4_000}
+      />,
+    );
+
+    const scrollRegion = document.querySelector<HTMLDivElement>("[data-subagent-scroll-region]");
+    assert.ok(scrollRegion);
+    Object.defineProperty(scrollRegion, "scrollHeight", {
+      configurable: true,
+      get: () => scrollHeight,
+    });
+    Object.defineProperty(scrollRegion, "clientHeight", {
+      configurable: true,
+      get: () => clientHeight,
+    });
+    scrollRegion.scrollTo = ((options: ScrollToOptions) => {
+      scrollToCalls.push({ top: options.top, behavior: options.behavior });
+      if (typeof options.top === "number") scrollRegion.scrollTop = options.top;
+    }) as typeof scrollRegion.scrollTo;
+
+    scrollHeight = 1_100;
+    act(() => {
+      for (const callback of resizeCallbacks) callback([]);
+    });
+    assert.equal(
+      scrollRegion.scrollTop,
+      1_100,
+      "bottom reset leaves followGrowth enabled on initial mount",
+    );
+
+    fireEvent.wheel(scrollRegion);
+    scrollRegion.scrollTop = 120;
+    fireEvent.scroll(scrollRegion);
+    const jumpButton = document.querySelector<HTMLButtonElement>("[data-subagent-jump-latest]");
+    assert.ok(jumpButton, "user scrolling away reveals Jump to latest");
+
+    delete document.documentElement.dataset.reduceMotion;
+    osReducedMotion = true;
+    fireEvent.click(jumpButton);
+    assert.deepEqual(
+      scrollToCalls[scrollToCalls.length - 1],
+      { top: 1_100, behavior: "auto" },
+      "OS reduced motion disables smooth scrolling when dataset.reduceMotion is unset",
+    );
+    assert.equal(document.querySelector("[data-subagent-jump-latest]"), null);
+
+    fireEvent.wheel(scrollRegion);
+    scrollRegion.scrollTop = 120;
+    fireEvent.scroll(scrollRegion);
+    const secondJumpButton = document.querySelector<HTMLButtonElement>(
+      "[data-subagent-jump-latest]",
+    );
+    assert.ok(secondJumpButton);
+    document.documentElement.dataset.reduceMotion = "false";
+    fireEvent.click(secondJumpButton);
+    assert.deepEqual(
+      scrollToCalls[scrollToCalls.length - 1],
+      { top: 1_100, behavior: "smooth" },
+      "explicit dataset.reduceMotion='false' keeps smooth scrolling",
+    );
+
+    fireEvent.wheel(scrollRegion);
+    scrollRegion.scrollTop = 120;
+    fireEvent.scroll(scrollRegion);
+    assert.ok(document.querySelector("[data-subagent-jump-latest]"));
+
+    rerender(
+      <SubagentHelperChat
+        run={helper({ runId: "helper-2", revision: 1 })}
+        transcript={conversation(1, [{ text: "Second helper." }])}
+        onStop={onStop}
+        stopPending
+        now={4_000}
+      />,
+    );
+    assert.equal(
+      scrollRegion.scrollTop,
+      1_100,
+      "switching runId resets SubagentHelperChat to the bottom",
+    );
+    assert.equal(document.querySelector("[data-subagent-jump-latest]"), null);
+
+    const pendingStop = screen.getByRole("button", { name: "Stopping Code scout" });
+    assert.equal((pendingStop as HTMLButtonElement).disabled, true);
+    fireEvent.click(pendingStop);
+    assert.deepEqual(stopCalls, [], "Stop ignores clicks while stopPending is true");
+
+    rerender(
+      <SubagentHelperChat
+        run={helper({ runId: "helper-2", revision: 1 })}
+        transcript={conversation(1, [{ text: "Second helper." }])}
+        onStop={onStop}
+        stopPending={false}
+        stopError="Process gone"
+        now={4_000}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Stop Code scout" }));
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.deepEqual(stopCalls, ["helper-2"]);
+    assert.equal(unhandledRejection, null, "guarded Stop swallows rejected onStop promises");
+    const controlError = document.querySelector("[data-subagent-control-error]");
+    assert.ok(controlError);
+    assert.match(controlError.textContent ?? "", /Couldn't stop this helper\. Process gone/u);
+  } finally {
+    process.off("unhandledRejection", onUnhandledRejection);
+    Object.defineProperty(window, "matchMedia", {
+      configurable: true,
+      writable: true,
+      value: originalMatchMedia,
+    });
+    Object.defineProperty(globalThis, "ResizeObserver", {
+      configurable: true,
+      writable: true,
+      value: originalResizeObserver,
+    });
+    if (originalReduceMotion === undefined) delete document.documentElement.dataset.reduceMotion;
+    else document.documentElement.dataset.reduceMotion = originalReduceMotion;
+  }
+});
+
 function ExpandedHarness({
   store,
   snapshot,
