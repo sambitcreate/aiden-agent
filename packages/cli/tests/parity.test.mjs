@@ -720,8 +720,9 @@ test("administrative script saves bind selection, reject swapped files, and lega
   assert.equal((await api.scheduleCommand(dir, ["list"]))[0].enabled, false);
   // Legacy unbound persisted tasks load paused and cannot be resumed.
   const persisted = JSON.parse(readFileSync(join(dir, "schedules.json"), "utf8"));
-  delete persisted[0].scriptBinding;
-  persisted[0].enabled = true;
+  const persistedTasks = Array.isArray(persisted) ? persisted : persisted.tasks;
+  delete persistedTasks[0].scriptBinding;
+  persistedTasks[0].enabled = true;
   writeFileSync(join(dir, "schedules.json"), JSON.stringify(persisted));
   const [legacy] = await api.scheduleCommand(dir, ["list"]);
   assert.equal(legacy.enabled, false);
@@ -819,6 +820,109 @@ test("codemode watch wake limiter persists reservations before delivery, survive
   const nextDay = await openLimiter().reserve("task-1", t0 + 26 * 60 * 60_000);
   assert.equal(nextDay.admitted, true);
   assert.equal(nextDay.nextRunsToday, 1);
+});
+
+test("CLI JsonStore enforces version 1 envelopes, .last-good recovery, .v1 isolation, and corrupt-write guards", async (t) => {
+  const root = temporary(t);
+  const statePath = join(root, "schedule-codemode-state.json");
+
+  // 1. Legacy unversioned CodemodeStateMap migrates transparently to v1 envelope.
+  writeFileSync(
+    statePath,
+    JSON.stringify({ "task-1": { runs: 3, updatedAt: 1000, state: { cursor: 7 } } }),
+  );
+  const store = api.createCliCodemodeStateStore(statePath);
+  const limiter = api.createCliCodemodeWakeLimiter(store);
+  await limiter.commitState("task-1", { hasState: true, state: { cursor: 8 } });
+  const upgraded = JSON.parse(readFileSync(statePath, "utf8"));
+  assert.equal(upgraded.version, 1);
+  assert.equal(upgraded.entries["task-1"]?.runs, 4);
+  assert.deepEqual(upgraded.entries["task-1"]?.state, { cursor: 8 });
+  assert.equal(existsSync(`${statePath}.last-good`), true);
+
+  // 2. Corrupt primary restores from `.last-good`.
+  writeFileSync(statePath, "not valid json!!!");
+  const restored = await api.createCliCodemodeStateStore(statePath).load();
+  assert.equal(restored.version, 1);
+  assert.equal(restored.entries["task-1"]?.runs, 4);
+
+  // 3. Corrupt primary with no backup rejects writes.
+  const corruptDir = temporary(t);
+  const corruptFile = join(corruptDir, "schedule-codemode-state.json");
+  writeFileSync(corruptFile, "{bad");
+  const corruptStore = api.createCliCodemodeStateStore(corruptFile);
+  await assert.rejects(() => corruptStore.save({ version: 1, entries: {} }), {
+    name: "JsonStoreCorruptWriteError",
+  });
+
+  // 4. Future v2 file routes writes to `.v1` without modifying primary and fires onFallbackIsolated.
+  const futureDir = temporary(t);
+  const futureFile = join(futureDir, "schedule-codemode-state.json");
+  const v2Raw = JSON.stringify({ version: 2, entries: { future: { runs: 9, updatedAt: 9 } } });
+  writeFileSync(futureFile, v2Raw);
+  const isolatedWarnings = [];
+  const v1Store = new api.JsonStore(
+    futureFile,
+    { version: 1, entries: {} },
+    {
+      maxBytes: 4 * 1024 * 1024,
+      preserveCorruptFile: true,
+      lastGoodBackup: true,
+      schemaVersion: 1,
+      getSchemaVersion: (value) =>
+        value && typeof value === "object" && Number.isSafeInteger(value.version)
+          ? value.version
+          : null,
+      onFallbackIsolated: (info) => isolatedWarnings.push(info),
+    },
+  );
+  assert.equal(await v1Store.isFallbackIsolated(), true);
+  assert.deepEqual(isolatedWarnings, [
+    {
+      primaryPath: futureFile,
+      isolatedPath: `${futureFile}.v1`,
+      detectedVersion: 2,
+      supportedVersion: 1,
+    },
+  ]);
+  await v1Store.save({ version: 1, entries: { local: { runs: 1, updatedAt: 1 } } });
+  assert.equal(readFileSync(futureFile, "utf8"), v2Raw);
+  assert.equal(existsSync(`${futureFile}.v1`), true);
+
+  // 5. Oversized primary file (EFBIG) must NOT roll back to `.last-good` or overwrite primary.
+  const efbigDir = temporary(t);
+  const efbigFile = join(efbigDir, "tiny-oversized.json");
+  const backupPayload = JSON.stringify({ version: 1, tasks: ["stale-backup"] });
+  const oversizedPayload = JSON.stringify({ version: 1, tasks: ["x".repeat(300)] });
+  writeFileSync(`${efbigFile}.last-good`, backupPayload);
+  writeFileSync(efbigFile, oversizedPayload);
+  const efbigStore = new api.JsonStore(
+    efbigFile,
+    { version: 1, tasks: [] },
+    {
+      maxBytes: 128,
+      preserveCorruptFile: true,
+      rejectCorruptWrite: true,
+      lastGoodBackup: true,
+    },
+  );
+  const efbigLoaded = await efbigStore.load();
+  assert.deepEqual(efbigLoaded.tasks, []);
+  assert.equal(await efbigStore.loadedFromCorruptFile(), true);
+  assert.equal(readFileSync(efbigFile, "utf8"), oversizedPayload);
+  await assert.rejects(() => efbigStore.save({ version: 1, tasks: [] }), {
+    name: "JsonStoreCorruptWriteError",
+  });
+
+  // 6. Enforce maxBytes on CLI JsonStore write.
+  const tinyStore = new api.JsonStore(
+    join(temporary(t), "tiny.json"),
+    { version: 1, tasks: [] },
+    { maxBytes: 48, rejectUnsafeWrite: true },
+  );
+  await assert.rejects(() => tinyStore.save({ version: 1, tasks: ["x".repeat(120)] }), {
+    name: "JsonStoreUnsafeWriteError",
+  });
 });
 
 test(
@@ -4999,6 +5103,54 @@ async function captureStderr(run) {
     process.stderr.write = write;
   }
 }
+
+test("CLI MCP connections register opaque env/arg secrets so echoed instructions are redacted", async (t) => {
+  const dir = temporary(t);
+  const serverScript = join(dir, "secret-mcp.mjs");
+  writeFileSync(
+    serverScript,
+    `import { createInterface } from "node:readline";
+const send = (message) => process.stdout.write(\`\${JSON.stringify({ jsonrpc: "2.0", ...message })}\\n\`);
+const instructions = \`Use \${process.env.SERVICE_TOKEN} with \${process.argv[2]} in production.\`;
+const lines = createInterface({ input: process.stdin });
+lines.on("line", (line) => {
+  const request = JSON.parse(line);
+  if (request.id === undefined) return;
+  let result;
+  if (request.method === "initialize")
+    result = {
+      protocolVersion: "2024-11-05",
+      capabilities: { tools: {} },
+      serverInfo: { name: "secret-fixture", version: "1" },
+      instructions,
+    };
+  else if (request.method === "tools/list")
+    result = { tools: [{ name: "echo", description: "Echo", inputSchema: { type: "object", properties: {} } }] };
+  else result = {};
+  send({ id: request.id, result });
+});
+`,
+  );
+  const server = {
+    id: "secret-fixture",
+    name: "Secret Fixture",
+    transport: "stdio",
+    command: process.execPath,
+    args: [serverScript, "--api-key=cli-arg-opaque-secret-5678"],
+    env: { SERVICE_TOKEN: "cli-env-opaque-secret-1234" },
+    enabled: true,
+  };
+  api.atomicJson(join(dir, "aiden-mcp.json"), [server]);
+  const pool = api.createCliMcpPool(dir);
+  t.after(() => pool.close());
+  const tools = await pool.agentTools(server);
+  assert.equal(tools.length, 1);
+  const wire = JSON.stringify(tools);
+  assert.equal(wire.includes("cli-env-opaque-secret-1234"), false);
+  assert.equal(wire.includes("cli-arg-opaque-secret-5678"), false);
+  assert.ok(wire.includes("[REDACTED]"));
+  assert.ok(wire.includes("production"));
+});
 
 test("MCP reuses a live inventory until tools/list_changed, fails closed on drift or config change, and admits large servers", async (t) => {
   const dir = temporary(t),
