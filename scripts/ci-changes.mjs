@@ -314,9 +314,8 @@ function validPathList(paths) {
 }
 
 // Forced runs (main pushes and merge groups) are always full, even for a
-// catalog-only models.dev refresh: CI cancels an older main run when a newer
-// push lands, so a narrower run on the newest commit would leave main without
-// a full baseline.
+// catalog-only models.dev refresh, so every main commit and merge-queue batch
+// runs the full baseline.
 export function decideChangedAreas(paths, options = {}) {
   if (forceFullRequested(options)) {
     return fullAreas();

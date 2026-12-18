@@ -2,6 +2,7 @@ name: CI
 
 on:
   pull_request:
+  merge_group:
   workflow_dispatch:
   push:
     branches:
@@ -10,15 +11,12 @@ on:
 permissions:
   contents: read
 
-# One group per PR and one for main pushes: a run that joins the group cancels
-# the older queued or running CI for the same ref, so a burst of merges runs the
-# macOS suite about once instead of once per merge. GitHub orders the group by
-# when each run starts waiting and does not guarantee that order, so in a burst
-# seconds apart the surviving run may be for an earlier commit; re-run CI on the
-# tip by hand if that happens. Manual dispatches keep their own group.
+# Cancel superseded runs for pull requests and merge-queue batches on the same
+# ref. Give each main push and manual dispatch its own run-scoped group so
+# rapid merges on main finish independently without out-of-order cancellation.
 concurrency:
-  group: ci-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
-  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
+  group: ci-${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}
 
 jobs:
   changes:
@@ -48,8 +46,8 @@ jobs:
       - name: Detect shared and platform changes
         id: filter
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
           FORCE_FULL: ${{ (github.event_name == 'push' || github.event_name == 'merge_group') && 'true' || 'false' }}
         run: node scripts/ci-changes.mjs
       - name: Restore recorded E2E spec timings
@@ -65,8 +63,8 @@ jobs:
       - name: Select reachable tests
         id: selection
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
           FORCE_FULL: ${{ (github.event_name == 'push' || github.event_name == 'merge_group') && 'true' || 'false' }}
           AIDEN_E2E_TIMINGS: test-results/e2e-spec-timings.json
           AIDEN_E2E_TIMINGS_PLATFORM: darwin
@@ -1015,7 +1013,7 @@ jobs:
 
   required:
     name: CI required
-    if: ${{ always() }}
+    if: ${{ always() && !cancelled() }}
     needs:
       [
         changes,
@@ -1051,7 +1049,7 @@ jobs:
   timings:
     name: CI timing report
     needs: [required, linux-required, ios-27]
-    if: ${{ always() }}
+    if: ${{ always() && !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     continue-on-error: true
@@ -1074,7 +1072,7 @@ jobs:
   # Both contexts fail closed if detection or any selected Linux build fails.
   linux-required:
     name: Linux ${{ matrix.arch }}
-    if: ${{ always() }}
+    if: ${{ always() && !cancelled() }}
     needs: [changes, linux-build, linux, linux-e2e]
     strategy:
       fail-fast: false
