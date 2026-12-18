@@ -1,7 +1,7 @@
 import "../../main/bots/test-dom";
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { installBotTestIpc } from "../../main/bots/test-dom";
 import { createBotTestQueryClient } from "../../main/bots/test-providers";
@@ -210,4 +210,42 @@ test("Engine performance rows expose accessible InfoHint triggers", async () => 
     assert.ok((tooltip.textContent ?? "").trim().length > 0);
     fireEvent.click(trigger);
   }
+});
+
+test("a failed missing-model cleanup reports once and Retry clears it without looping", async () => {
+  let current: Partial<AppSettings> = { localVoiceModel: "gone-model" };
+  let failNext = true;
+  const patches: Partial<AppSettings>[] = [];
+  installBotTestIpc({
+    "settings:get": () => current,
+    "settings:set": (patch: unknown) => {
+      const next = patch as Partial<AppSettings>;
+      patches.push(next);
+      if (failNext) {
+        failNext = false;
+        throw new Error("Disk full");
+      }
+      current = { ...current, ...next };
+      return current;
+    },
+    "localModels:list": () => localModelsTestCatalog(["whisper-turbo"]),
+    "localVoice:status": () => ({ ready: true, error: null }),
+  });
+  render(
+    <QueryClientProvider client={createBotTestQueryClient()}>
+      <LocalVoiceSettings />
+    </QueryClientProvider>,
+  );
+
+  const alert = await screen.findByRole("alert");
+  assert.match(alert.textContent ?? "", /missing speech model selection/u);
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  assert.deepEqual(patches, [{ localVoiceModel: "" }], "the automatic cleanup runs once");
+
+  fireEvent.click(within(alert).getByRole("button", { name: "Retry" }));
+  await waitFor(() => assert.equal(patches.length, 2));
+  await waitFor(() => assert.ok(screen.queryByRole("alert") === null));
+  assert.equal(current.localVoiceModel, "");
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  assert.equal(patches.length, 2);
 });

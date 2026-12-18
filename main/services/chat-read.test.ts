@@ -41,6 +41,7 @@ function makeDeps(chat: Chat | null): ChatReadDependencies {
       isChatOwnedByInactiveRenderer: () => false,
       isChatBusy: () => false,
       waitForChatIdle: async () => true,
+      drainPostTurnSettlement: async () => {},
     },
     displayImageArtifactStore: {
       availability: () => ({ available: true }),

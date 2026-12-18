@@ -308,6 +308,9 @@ const LOCAL_VOICE_CHANNELS = [
 
 const TERMINAL_CHANNELS = [
   "terminal:create",
+  "terminal:list",
+  "terminal:attach",
+  "terminal:detach",
   "terminal:snapshot",
   "terminal:write",
   "terminal:resize",

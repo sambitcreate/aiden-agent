@@ -54,6 +54,7 @@ import type {
   ChatWindowReadResponse,
   ChatWindowRequest,
   ChatStartParams,
+  ChatTurnSettlement,
   ExternalEditor,
   GitBranches,
   GitCommitInput,
@@ -525,6 +526,14 @@ export const browserApi = {
 
 export const terminalApi = {
   create: (workspaceId: string) => invoke<TerminalSession>("terminal:create", workspaceId),
+  list: (workspaceId: string) => invoke<TerminalSession[]>("terminal:list", workspaceId),
+  attach: (workspaceId: string, sessionId: string) =>
+    invoke<{ session: TerminalSession; snapshot: TerminalSnapshot }>(
+      "terminal:attach",
+      workspaceId,
+      sessionId,
+    ),
+  detach: (sessionId: string) => invoke<void>("terminal:detach", sessionId),
   snapshot: (sessionId: string) => invoke<TerminalSnapshot>("terminal:snapshot", sessionId),
   write: (sessionId: string, data: string) => invoke<void>("terminal:write", sessionId, data),
   resize: (sessionId: string, cols: number, rows: number) =>
@@ -1281,6 +1290,7 @@ export interface StreamCallbacks {
     timeline?: GenerationTimeline,
     chat?: Chat,
     reasoning?: string,
+    settlement?: ChatTurnSettlement,
   ) => void | Promise<void>;
   onError: (
     message: string,
@@ -1288,6 +1298,7 @@ export interface StreamCallbacks {
     timeline?: GenerationTimeline,
     chat?: Chat,
     reasoning?: string,
+    settlement?: ChatTurnSettlement,
   ) => void;
   onTimeline?: (timeline: GenerationTimeline) => void;
   onArtifactEvent?: (event: ChatArtifactEventV1) => void;
