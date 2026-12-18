@@ -29,6 +29,7 @@ import { botMemoryToolEntry, withBotMemoryIngress } from "../bot-memory/tool.js"
 import { botTranscriptRows } from "../../../renderer/main/bots/bot-transcript-rows.js";
 import { BOT_HANDOFF_RESULT_ENTRY_KIND } from "../../../renderer/shared/bot-handoffs.js";
 import { MAX_STOP_HOOK_CONTINUATIONS } from "../agent-surface-hooks.js";
+import { OLDER_TOOL_IMAGE_NOTE, OLDER_USER_IMAGE_NOTE } from "../screenshot-trimming.js";
 import type {
   HookDispatcher,
   HookEvent,
@@ -3632,6 +3633,136 @@ test("runInputIds incremental cache skips rescanning prior entries via minEntryI
     assert.equal(recordedCalls, 2);
     assert.equal(minEntryIds[0], undefined);
     assert.ok(typeof minEntryIds[1] === "number" && minEntryIds[1] > 0);
+  } finally {
+    await harness.close(ctx);
+  }
+});
+
+test("bot beforeRequest applies unified media trimming across user attachments and non-screenshot tool images", async () => {
+  const seenRequests: Array<readonly Message[]> = [];
+  let imageCounter = 0;
+  const designTool = {
+    name: "canvas_read",
+    label: "canvas_read",
+    description: "Read a design canvas image",
+    parameters: { type: "object" as const, properties: {} },
+    execute: async () => {
+      imageCounter += 1;
+      return {
+        content: [
+          { type: "text" as const, text: `frame-${imageCounter}` },
+          { type: "image" as const, data: `canvas-${imageCounter}`, mimeType: "image/png" },
+        ],
+        details: null,
+      };
+    },
+  };
+  const responses: Parameters<typeof createFauxModels>[0] = [];
+  for (let index = 0; index < 8; index += 1) {
+    responses.push((context) => {
+      seenRequests.push(context.messages);
+      return fauxAssistantMessage([fauxToolCall("canvas_read", {})], { stopReason: "toolUse" });
+    });
+  }
+  responses.push((context) => {
+    seenRequests.push(context.messages);
+    return fauxAssistantMessage("All frames checked.");
+  });
+  const fauxModels = createFauxModels(responses);
+  const deps = recordingDeps({ tools: [{ tool: designTool, replay: "safe" }] });
+  const { harness, root } = await memoryHarness(deps, fauxModels);
+  try {
+    await (
+      await root.submit(
+        {
+          type: "input",
+          content: [
+            { type: "text", text: "Compare my mockup with the canvas" },
+            { type: "image", data: "user-mockup", mimeType: "image/png" },
+          ],
+        },
+        ctx,
+      )
+    ).wait(ctx);
+    const lastRequest = seenRequests[seenRequests.length - 1]!;
+    assert.ok(lastRequest);
+    const keptImages = lastRequest.flatMap((message) =>
+      (message.role === "user" || message.role === "toolResult") && Array.isArray(message.content)
+        ? message.content.flatMap((part) => (part.type === "image" ? [part.data] : []))
+        : [],
+    );
+    // 1 user image + 8 canvas_read images = 9 -> cut to newest 3.
+    assert.deepEqual(keptImages, ["canvas-6", "canvas-7", "canvas-8"]);
+    assert.match(JSON.stringify(lastRequest), new RegExp(OLDER_USER_IMAGE_NOTE));
+    assert.match(JSON.stringify(lastRequest), new RegExp(OLDER_TOOL_IMAGE_NOTE));
+  } finally {
+    await harness.close(ctx);
+  }
+});
+
+test("bot beforeRequest still trims inline tool images for a Bot switched to a text-only model", async () => {
+  const seenRequests: Array<readonly Message[]> = [];
+  let imageCounter = 0;
+  const designTool = {
+    name: "canvas_read",
+    label: "canvas_read",
+    description: "Read a design canvas image",
+    parameters: { type: "object" as const, properties: {} },
+    execute: async () => {
+      imageCounter += 1;
+      return {
+        content: [
+          { type: "text" as const, text: `frame-${imageCounter}` },
+          { type: "image" as const, data: `canvas-${imageCounter}`, mimeType: "image/png" },
+        ],
+        details: null,
+      };
+    },
+  };
+  const responses: Parameters<typeof createFauxModels>[0] = [];
+  for (let index = 0; index < 9; index += 1) {
+    responses.push((context) => {
+      seenRequests.push(context.messages);
+      return fauxAssistantMessage([fauxToolCall("canvas_read", {})], { stopReason: "toolUse" });
+    });
+  }
+  responses.push((context) => {
+    seenRequests.push(context.messages);
+    return fauxAssistantMessage("All frames checked.");
+  });
+  const fauxModels = createFauxModels(responses);
+  const deps = {
+    ...recordingDeps({ tools: [{ tool: designTool, replay: "safe" }] }),
+    imageInput: async () => false,
+  };
+  const { harness, root } = await memoryHarness(deps, fauxModels);
+  try {
+    await (
+      await root.submit(
+        {
+          type: "input",
+          content: [
+            { type: "text", text: "Compare my mockup with the canvas" },
+            { type: "image", data: "user-mockup", mimeType: "image/png" },
+          ],
+        },
+        ctx,
+      )
+    ).wait(ctx);
+    const lastRequest = seenRequests[seenRequests.length - 1]!;
+    assert.ok(lastRequest);
+    const keptImages = lastRequest.flatMap((message) =>
+      (message.role === "user" || message.role === "toolResult") && Array.isArray(message.content)
+        ? message.content.flatMap((part) => (part.type === "image" ? [part.data] : []))
+        : [],
+    );
+    assert.deepEqual(
+      keptImages,
+      ["canvas-7", "canvas-8", "canvas-9"],
+      "nine tool images still cut to the newest three without image input",
+    );
+    assert.match(JSON.stringify(lastRequest), /Attached image reference: image_img-/u);
+    assert.doesNotMatch(JSON.stringify(lastRequest), /user-mockup/u);
   } finally {
     await harness.close(ctx);
   }
