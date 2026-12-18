@@ -138,6 +138,29 @@ export class McpLiveStatusRegistry {
     });
   }
 
+  /**
+   * Populate last-known tool summaries from the persisted catalog cache before
+   * live initialization finishes. Keeps `closed` or `connecting` state and
+   * never claims `connected` or overwrites an existing live inventory.
+   */
+  hydrate(
+    serverId: string,
+    inventory: { toolCount: number; resources: boolean; tools?: readonly InventoryTool[] },
+  ): void {
+    const previous = this.statuses.get(serverId);
+    if (previous?.state === "connected" || this.toolLists.has(serverId)) return;
+    if (inventory.tools) this.toolLists.set(serverId, toolSummaries(inventory.tools));
+    const tools = this.toolLists.get(serverId);
+    this.publish({
+      serverId,
+      state: previous?.state ?? "closed",
+      ...(previous?.error ? { error: previous.error } : {}),
+      toolCount: inventory.toolCount,
+      ...(tools ? { toolsRevision: toolsRevision(tools) } : {}),
+      ...(inventory.resources ? { resources: true } : {}),
+    });
+  }
+
   failed(serverId: string, error: unknown): void {
     this.publish({ serverId, state: "failed", error: errorText(error) });
   }
