@@ -1317,6 +1317,7 @@ jobs:
         run: |
           set -euo pipefail
           if [[ "${{ matrix.arch }}" == "x64" ]]; then
+            AIDEN_DISTRIBUTION_BUILD=1 npm run terminal:vendor
             AIDEN_DISTRIBUTION_BUILD=1 npm run build:electron:production
             npm run package:model-catalog
             ./node_modules/.bin/electron-builder --linux AppImage deb rpm --config.forceCodeSigning=false --config.directories.output=release/linux-distribution --publish never
@@ -1335,7 +1336,8 @@ jobs:
             "/opt/Aiden Agent/Helpers/aiden-lease-flock" \
             "/opt/Aiden Agent/Helpers/aiden-subagent-run-store" \
             "/opt/Aiden Agent/Helpers/aiden-subagent-file-mutator" \
-            "/opt/Aiden Agent/Helpers/aiden-subagent-shell-runner"; do
+            "/opt/Aiden Agent/Helpers/aiden-subagent-shell-runner" \
+            "/opt/Aiden Agent/Helpers/opencode-pty"; do
             ldd_output="$(ldd "$binary")" || {
               printf '%s\n' "$binary" "$ldd_output" >&2
               exit 1
@@ -1691,7 +1693,8 @@ jobs:
             "/opt/Aiden Agent/Helpers/aiden-lease-flock" \
             "/opt/Aiden Agent/Helpers/aiden-subagent-run-store" \
             "/opt/Aiden Agent/Helpers/aiden-subagent-file-mutator" \
-            "/opt/Aiden Agent/Helpers/aiden-subagent-shell-runner"; do
+            "/opt/Aiden Agent/Helpers/aiden-subagent-shell-runner" \
+            "/opt/Aiden Agent/Helpers/opencode-pty"; do
             ldd_output="$(ldd "$binary")" || {
               printf '%s\n' "$binary" "$ldd_output" >&2
               exit 1
@@ -1791,7 +1794,8 @@ jobs:
             "/opt/Aiden Agent/Helpers/aiden-lease-flock" \
             "/opt/Aiden Agent/Helpers/aiden-subagent-run-store" \
             "/opt/Aiden Agent/Helpers/aiden-subagent-file-mutator" \
-            "/opt/Aiden Agent/Helpers/aiden-subagent-shell-runner"; do
+            "/opt/Aiden Agent/Helpers/aiden-subagent-shell-runner" \
+            "/opt/Aiden Agent/Helpers/opencode-pty"; do
             ldd_output="$(ldd "$binary")" || {
               printf '%s\n' "$binary" "$ldd_output" >&2
               exit 1
