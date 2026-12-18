@@ -1,5 +1,3 @@
-import * as React from "react";
-import { useQueryClient } from "@tanstack/react-query";
 import {
   Callout,
   Field,
@@ -9,12 +7,10 @@ import {
   SelectItem,
   SelectTrigger,
   SelectValue,
-  toast,
 } from "../ui";
 import { InfoHint } from "../ui-info-hint";
-import { settingsApi } from "../../lib/ipc";
-import { queryKeys, useProviders, useSettings } from "../../lib/queries";
-import type { AppSettings } from "../../lib/types";
+import { useProviders, useSettings } from "../../lib/queries";
+import { combineSettingsSaveControllers, useSettingsSave } from "../../lib/use-settings-save";
 import {
   anySpendingLimitSet,
   DEFAULT_SPENDING_MONTH_START_DAY,
@@ -32,6 +28,7 @@ import {
   CompactionBudgetGroup,
   PromptCacheGroup,
 } from "./context-settings";
+import { SettingsSaveBanner } from "./settings-save-banner";
 import {
   DEFAULT_USAGE_LIMIT_WAIT_HOURS,
   isUsageLimitWaitHours,
@@ -51,60 +48,29 @@ const MONTH_DAYS = Array.from({ length: SPENDING_MONTH_START_DAY_MAX }, (_, inde
 
 /** Settings → Context & Limits: how long chats stay in context, how replies wait out usage limits, and what they may spend. */
 export function LimitsSettings() {
-  const queryClient = useQueryClient();
   const settings = useSettings();
   const providers = useProviders();
   const { platform } = useAppCapabilities();
-  const saves = React.useRef({
-    queue: Promise.resolve(),
-    pending: 0,
-    confirmed: undefined as AppSettings | undefined,
-    changed: new Set<keyof AppSettings>(),
-  });
+  const saveState = useSettingsSave();
+  const { save } = saveState;
+  const compactionSave = useSettingsSave();
+  const warmingSave = useSettingsSave();
+  const hourSave = useSettingsSave();
+  const pageSave = combineSettingsSaveControllers([
+    saveState,
+    compactionSave,
+    warmingSave,
+    hourSave,
+  ]);
   const stored = settings.data?.usageLimitWaitHours;
   const waitHours = isUsageLimitWaitHours(stored) ? stored : DEFAULT_USAGE_LIMIT_WAIT_HOURS;
   const limits: SpendingLimitsSettings =
     parseSpendingLimitsSettings(settings.data?.spendingLimits) ?? {};
   const monthStartDay = limits.monthStartDay ?? DEFAULT_SPENDING_MONTH_START_DAY;
 
-  // Instant: a choice shows at once. Saves run one at a time, so a quick second change is kept and the controls
-  // never have to disable, which would drop keyboard focus. When the last save ends the page settles on what was stored.
-  const save = (patch: Partial<AppSettings>, failure: string) => {
-    const run = saves.current;
-    const previous = queryClient.getQueryData<AppSettings>(queryKeys.settings);
-    if (run.pending === 0) {
-      run.confirmed = previous;
-      run.changed.clear();
-    }
-    run.pending += 1;
-    for (const key of Object.keys(patch)) run.changed.add(key as keyof AppSettings);
-    if (previous)
-      queryClient.setQueryData<AppSettings>(queryKeys.settings, { ...previous, ...patch });
-    run.queue = run.queue.then(async () => {
-      try {
-        const saved = await settingsApi.set(patch);
-        run.confirmed = saved;
-        if (run.pending === 1) queryClient.setQueryData<AppSettings>(queryKeys.settings, saved);
-      } catch {
-        const confirmed = run.confirmed;
-        // Put back only what these saves changed: another group on the page may have saved meanwhile.
-        if (run.pending === 1 && confirmed) {
-          const restored = Object.fromEntries([...run.changed].map((key) => [key, confirmed[key]]));
-          queryClient.setQueryData<AppSettings>(queryKeys.settings, (current) => ({
-            ...(current ?? confirmed),
-            ...restored,
-          }));
-        }
-        toast.error(failure);
-      } finally {
-        run.pending -= 1;
-      }
-    });
-  };
-
   const setWaitHours = (hours: UsageLimitWaitHours) => {
     if (hours !== waitHours)
-      save({ usageLimitWaitHours: hours }, "Couldn’t change how long Aiden waits.");
+      void save({ usageLimitWaitHours: hours }, "Couldn’t change how long Aiden waits.");
   };
 
   const setLimit = (key: "chatUsd" | "botMonthUsd" | "routineRunUsd", value: string) => {
@@ -112,13 +78,19 @@ export function LimitsSettings() {
     const amount = Number(value);
     if (value === "none" || !Number.isFinite(amount) || amount <= 0) delete next[key];
     else next[key] = amount;
-    save({ spendingLimits: next }, "Couldn’t change the spending limit.");
+    const label =
+      key === "chatUsd"
+        ? "the spending limit for each chat"
+        : key === "botMonthUsd"
+          ? "the spending limit for each Bot per month"
+          : "the spending limit for each routine run";
+    void save({ spendingLimits: next }, `Couldn’t change ${label}.`);
   };
 
   const setMonthStartDay = (day: number) => {
     const next: SpendingLimitsSettings = { ...limits, monthStartDay: day };
     if (day === DEFAULT_SPENDING_MONTH_START_DAY) delete next.monthStartDay;
-    save({ spendingLimits: next }, "Couldn’t change when a Bot’s month starts.");
+    void save({ spendingLimits: next }, "Couldn’t change when a Bot’s month starts.");
   };
   // Spending limits save as a whole, so nothing can change until they've loaded.
   const locked = !settings.data;
@@ -136,8 +108,9 @@ export function LimitsSettings() {
 
   return (
     <div>
-      <AutomaticCompactionGroup />
-      <PromptCacheGroup />
+      <SettingsSaveBanner save={pageSave} />
+      <AutomaticCompactionGroup saveState={compactionSave} />
+      <PromptCacheGroup saveState={warmingSave} secondSaveState={hourSave} />
       <CompactionBudgetGroup />
       {settings.isError ? (
         <Callout color="red" role="alert" className="mb-7">
