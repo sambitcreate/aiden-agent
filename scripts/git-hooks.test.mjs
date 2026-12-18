@@ -19,7 +19,9 @@ import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+import { runCheckRustStatic } from "./check-rust-static.mjs";
 import { DEFAULT_HOOKS_PATH, installGitHooks } from "./install-git-hooks.mjs";
+import { CLI_HEAP_FLAG, runCliTypeCheck } from "./run-cli-type-check.mjs";
 import { runVerifyStatic } from "./run-verify-static.mjs";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -1515,5 +1517,139 @@ test("pre-commit enforces cross-file shared-ipc-contracts against Git index blob
   assert.match(
     dupTransitiveSourceCommit.stderr,
     /renderer\/lib\/types\.ts:2 shared-ipc-contracts/u,
+  );
+});
+
+test("runCliTypeCheck fails clearly without running npm ci when packages/cli/node_modules is missing", (t) => {
+  const workspace = createTempWorkspace(t);
+  const mainRoot = path.join(workspace, "main-checkout");
+  const worktreeRoot = path.join(workspace, "linked-worktree");
+  mkdirSync(path.join(mainRoot, "packages", "cli"), { recursive: true });
+  mkdirSync(path.join(worktreeRoot, "packages", "cli"), { recursive: true });
+
+  const calls = [];
+  const errors = [];
+  const status = runCliTypeCheck({
+    cwd: worktreeRoot,
+    env: { ...sanitizedEnv(), AIDEN_COMMON_ROOT: mainRoot },
+    stderr: (line) => errors.push(line),
+    spawnSync: (cmd, args, options) => {
+      calls.push({ cmd, args, options });
+      return { status: 0 };
+    },
+  });
+
+  assert.equal(status, 1);
+  assert.deepEqual(calls, [], "runCliTypeCheck must never invoke npm ci when deps are missing");
+  assert.match(errors.join("\n"), /Missing packages\/cli\/node_modules/u);
+  assert.match(errors.join("\n"), /npm --prefix packages\/cli ci/u);
+  assert.equal(existsSync(path.join(mainRoot, "packages", "cli", "node_modules")), false);
+
+  // When a linked worktree has its own root node_modules, do not mix it with commonRoot's packages/cli/node_modules.
+  mkdirSync(path.join(worktreeRoot, "node_modules"), { recursive: true });
+  mkdirSync(path.join(mainRoot, "packages", "cli", "node_modules", "typescript", "bin"), {
+    recursive: true,
+  });
+  writeFileSync(
+    path.join(mainRoot, "packages", "cli", "node_modules", "typescript", "bin", "tsc"),
+    "#!/usr/bin/env node\n",
+    "utf8",
+  );
+  const skewedErrors = [];
+  const skewedStatus = runCliTypeCheck({
+    cwd: worktreeRoot,
+    env: { ...sanitizedEnv(), AIDEN_COMMON_ROOT: mainRoot },
+    stderr: (line) => skewedErrors.push(line),
+    spawnSync: (cmd, args, options) => {
+      calls.push({ cmd, args, options });
+      return { status: 0 };
+    },
+  });
+  assert.equal(skewedStatus, 1);
+  assert.deepEqual(calls, []);
+  assert.match(skewedErrors.join("\n"), /Missing packages\/cli\/node_modules/u);
+
+  // When local packages/cli/node_modules exists, tsc runs with the 4096 MB heap flag.
+  const localTsc = path.join(
+    worktreeRoot,
+    "packages",
+    "cli",
+    "node_modules",
+    "typescript",
+    "bin",
+    "tsc",
+  );
+  mkdirSync(path.dirname(localTsc), { recursive: true });
+  writeFileSync(localTsc, "#!/usr/bin/env node\n", "utf8");
+  const okStatus = runCliTypeCheck({
+    cwd: worktreeRoot,
+    env: { ...sanitizedEnv(), AIDEN_COMMON_ROOT: mainRoot },
+    stderr: (line) => errors.push(line),
+    spawnSync: (cmd, args, options) => {
+      calls.push({ cmd, args, options });
+      return { status: 0 };
+    },
+  });
+  assert.equal(okStatus, 0);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].cmd, process.execPath);
+  assert.deepEqual(calls[0].args, [
+    realpathSync(localTsc),
+    "--noEmit",
+    "--project",
+    "packages/cli/tsconfig.json",
+  ]);
+  assert.equal(calls[0].options.cwd, path.resolve(worktreeRoot));
+  assert.ok(calls[0].options.env.NODE_OPTIONS.includes(CLI_HEAP_FLAG));
+});
+
+test("runCheckRustStatic executes cargo fmt and clippy inside each crate directory so rust-toolchain.toml applies", (t) => {
+  const workspace = createTempWorkspace(t);
+  const brokerDir = path.join(workspace, "native", "computer-use-broker");
+  const payloadDir = path.join(workspace, "native", "linux-managed-payload");
+  mkdirSync(brokerDir, { recursive: true });
+  mkdirSync(payloadDir, { recursive: true });
+  writeFileSync(path.join(brokerDir, "Cargo.toml"), '[package]\nname = "broker"\n', "utf8");
+  writeFileSync(path.join(payloadDir, "Cargo.toml"), '[package]\nname = "payload"\n', "utf8");
+
+  const darwinCalls = [];
+  const darwinStatus = runCheckRustStatic({
+    cwd: workspace,
+    env: { ...sanitizedEnv(), CARGO: "cargo", AIDEN_COMMON_ROOT: workspace },
+    platform: "darwin",
+    spawnSync: (cmd, args, options) => {
+      darwinCalls.push({ cmd, args, cwd: options.cwd, targetDir: options.env?.CARGO_TARGET_DIR });
+      return { status: 0 };
+    },
+  });
+  assert.equal(darwinStatus, 0);
+  assert.deepEqual(
+    darwinCalls.map((call) => [call.args[0], path.relative(workspace, call.cwd)]),
+    [
+      ["fmt", path.join("native", "computer-use-broker")],
+      ["clippy", path.join("native", "computer-use-broker")],
+      ["fmt", path.join("native", "linux-managed-payload")],
+      ["clippy", path.join("native", "linux-managed-payload")],
+    ],
+  );
+
+  const linuxCalls = [];
+  const linuxStatus = runCheckRustStatic({
+    cwd: workspace,
+    env: { ...sanitizedEnv(), CARGO: "cargo", AIDEN_COMMON_ROOT: workspace },
+    platform: "linux",
+    spawnSync: (cmd, args, options) => {
+      linuxCalls.push({ cmd, args, cwd: options.cwd });
+      return { status: 0 };
+    },
+  });
+  assert.equal(linuxStatus, 0);
+  assert.deepEqual(
+    linuxCalls.map((call) => [call.args[0], path.relative(workspace, call.cwd)]),
+    [
+      ["fmt", path.join("native", "computer-use-broker")],
+      ["fmt", path.join("native", "linux-managed-payload")],
+      ["clippy", path.join("native", "linux-managed-payload")],
+    ],
   );
 });

@@ -166,6 +166,7 @@
     "main/shared/guards.ts",
     "main/shared/path-containment.ts",
     "main/shared/plain-record.ts",
+    "main/shared/private-wire-keys.ts",
     "main/shared/redaction.ts",
     "main/shared/strict-json.ts"
   ],
