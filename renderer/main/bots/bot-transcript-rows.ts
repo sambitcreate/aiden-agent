@@ -109,6 +109,17 @@ export type BotTranscriptRow =
       id: string;
       since: number;
       routines: { routineId: string; name: string; count: number }[];
+    }
+  | {
+      kind: "routine_report";
+      id: string;
+      routineId: string;
+      routineName: string;
+      runId: string;
+      text: string;
+      truncated?: boolean;
+      unverifiedTools?: string[];
+      at?: number;
     };
 
 /**
@@ -339,6 +350,19 @@ export function botTranscriptRows(
             id: entry.id,
             since: entry.since,
             routines: entry.routines,
+          });
+          break;
+        case "routine_report":
+          rows.push({
+            kind: "routine_report",
+            id: entry.id,
+            routineId: entry.routineId,
+            routineName: entry.routineName,
+            runId: entry.runId,
+            text: entry.text,
+            ...(entry.truncated ? { truncated: true } : {}),
+            ...(entry.unverifiedTools?.length ? { unverifiedTools: entry.unverifiedTools } : {}),
+            ...(entry.at === undefined ? {} : { at: entry.at }),
           });
           break;
         // An open "Needs you" issue waits in the Needs-you slot above the

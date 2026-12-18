@@ -4949,3 +4949,60 @@ test("transient connectCardStatus lookup failure is not permanently memoized and
     await projection.close();
   }
 });
+
+test("projectBotTranscript projects routine_report notices and setActiveRoutines emits live updates", async () => {
+  const projected = projectBotTranscript([
+    {
+      id: 1,
+      kind: "aiden.bot-notice",
+      data: {
+        notice: "routine_report",
+        effectId: "routine-report:run-1",
+        routineId: "r-1",
+        routineName: "Morning brief",
+        runId: "run-1",
+        text: "All checks passed.",
+        unverifiedTools: ["gmail_send"],
+        at: 1_700_000_000_000,
+      },
+    },
+  ] as never);
+  assert.deepEqual(projected, [
+    {
+      id: "1",
+      type: "routine_report",
+      routineId: "r-1",
+      routineName: "Morning brief",
+      runId: "run-1",
+      text: "All checks passed.",
+      unverifiedTools: ["gmail_send"],
+      at: 1_700_000_000_000,
+    },
+  ]);
+
+  const live = await start(createFauxModels());
+  try {
+    const tape = recorder();
+    const { snapshot, unsubscribe } = await live.projection.subscribe("bot:a", tape.sink);
+    tape.start(snapshot);
+    assert.equal(snapshot.activeRoutines, undefined);
+
+    live.projection.setActiveRoutines("bot:a", [
+      { routineId: "r-1", name: "Morning brief", submissionId: "sub-1", startedAt: 1_000 },
+    ]);
+    await waitFor(() => (tape.view?.activeRoutines?.length ?? 0) === 1, {
+      what: "active_routines event to arrive",
+    });
+    assert.deepEqual(tape.view?.activeRoutines, [
+      { routineId: "r-1", name: "Morning brief", submissionId: "sub-1", startedAt: 1_000 },
+    ]);
+
+    live.projection.setActiveRoutines("bot:a", []);
+    await waitFor(() => (tape.view?.activeRoutines?.length ?? 0) === 0, {
+      what: "active_routines cleared",
+    });
+    unsubscribe();
+  } finally {
+    await live.close();
+  }
+});

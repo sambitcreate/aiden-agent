@@ -24,6 +24,7 @@ import {
 import { returnFocus } from "../../lib/focus-return";
 import { useLayer } from "../../lib/layer-stack";
 import { useBot } from "../../lib/queries-bots";
+import { useBotLiveCommitted } from "../../lib/use-bot-live";
 import { cn } from "../../lib/ui-utils";
 import { useContainerWidth } from "../../lib/use-container-width";
 import { BotAdvancedTab, clearUnsavedBotName, getUnsavedBotName } from "./bot-advanced";
@@ -72,6 +73,7 @@ export function BotWorkbench({ botId, children }: React.PropsWithChildren<{ botI
   const bot = useBot(botId).data ?? null;
   // While the Bot is bubbled its chat lives in the bubble: nothing here reads its live feed.
   const { liveHere } = useBotChatHome(botId);
+  const live = useBotLiveCommitted(liveHere ? botId : undefined);
   const revealBrowser = React.useCallback(() => reveal("browser"), [reveal]);
   const revealComputer = React.useCallback(() => reveal("computer"), [reveal]);
   const browser = useBotBrowserPresence(botId, revealBrowser);
@@ -286,7 +288,7 @@ export function BotWorkbench({ botId, children }: React.PropsWithChildren<{ botI
         // routines and wake-ups list first, then event routines and app watches.
         return (
           <LiveGuard guard="you">
-            <BotRoutines bot={bot} compact />
+            <BotRoutines bot={bot} compact activeRoutines={live.snapshot?.activeRoutines} />
             <BotEventRoutines bot={bot} />
             <BotConnectorWatches bot={bot} />
           </LiveGuard>

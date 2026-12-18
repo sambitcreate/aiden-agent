@@ -520,3 +520,41 @@ test("Fix with Aiden uses a custom onFixWithAiden callback instead of bots:send"
     false,
   );
 });
+
+test("active routines show Running status and a per-run Stop button calling bots:routines:stop", async () => {
+  const calls = installBotTestIpc({
+    "bots:routines:list": () => [
+      routine({ id: "task-running", name: "Morning brief" }),
+      routine({ id: "task-idle", name: "Evening wrap" }),
+    ],
+    "bots:routines:stop": () => ({ kind: "idle" }),
+  });
+  await mountWithBotRouter(
+    <BotRoutines
+      bot={bot}
+      activeRoutines={[
+        {
+          routineId: "task-running",
+          name: "Morning brief",
+          submissionId: "sub-1",
+          startedAt: 1_000,
+        },
+      ]}
+    />,
+    { initialPath: "/bots/bot-1" },
+  );
+  await screen.findByText("Running");
+  const stopBtn = await screen.findByRole("button", { name: "Stop Morning brief" });
+  assert.equal(screen.queryByRole("button", { name: "Stop Evening wrap" }), null);
+  fireEvent.click(stopBtn);
+  await waitFor(() =>
+    assert.ok(
+      calls.some(
+        (call) =>
+          call.channel === "bots:routines:stop" &&
+          (call.args[0] as { botId?: string; routineId?: string })?.botId === "bot-1" &&
+          (call.args[0] as { botId?: string; routineId?: string })?.routineId === "task-running",
+      ),
+    ),
+  );
+});
