@@ -5,10 +5,13 @@ import * as path from "node:path";
 import test from "node:test";
 import { BOT_BUBBLE_CHANNELS, type BotBubbleState } from "../../renderer/shared/bot-bubbles.js";
 import { createBotBubbleService } from "../services/bot-bubbles/bot-bubbles-service.js";
+import { createTrustedIpcRegistrar } from "../trusted-ipc-core.js";
+import { createBotBubbleHandlers, type BotBubbleWindowPort } from "./bot-bubbles.js";
+import { BOT_BUBBLE_IPC_GROUP } from "./bot-lazy-groups.js";
 import { parseBotId } from "./bot-params.js";
-import { registerBotBubbleHandlers, type BotBubbleWindowPort } from "./bot-bubbles.js";
+import { bindTrustedIpcGroup } from "./define-ipc-group.js";
 
-type FakeEvent = { sender: { id: number } };
+type FakeEvent = { sender: { id: number }; displayId?: number };
 
 async function harness(
   platform: NodeJS.Platform = "darwin",
@@ -17,7 +20,9 @@ async function harness(
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-bot-bubble-ipc-"));
   const handlers = new Map<string, (event: FakeEvent, ...args: unknown[]) => unknown>();
   const mainEvent: FakeEvent = { sender: { id: 1 } };
-  const overlayEvent: FakeEvent = { sender: { id: 2 } };
+  const overlayEvent: FakeEvent = { sender: { id: 2 }, displayId: 3 };
+  const otherDisplayOverlayEvent: FakeEvent = { sender: { id: 3 }, displayId: 4 };
+  const untrustedOverlayEvent: FakeEvent = { sender: { id: 4 }, displayId: 3 };
   const strangerEvent: FakeEvent = { sender: { id: 99 } };
   const log: string[] = [];
   const service = createBotBubbleService({
@@ -25,7 +30,7 @@ async function harness(
     platform,
     readSettings: async () => ({}),
     botExists: async (id) => id.startsWith("bot-"),
-    listBotIds: async () => ["bot-a", "bot-b"],
+    listBotIds: async () => ["bot-a", "bot-b", "bot-c"],
     broadcast: () => undefined,
   });
   const windows: BotBubbleWindowPort<FakeEvent> = {
@@ -52,17 +57,51 @@ async function harness(
     setDragging: (_event, dragging) => log.push(`dragging:${dragging}`),
     overlayInfo: () => ({ displayId: 3, width: 1440, height: 875 }),
   };
-  registerBotBubbleHandlers<FakeEvent>({
-    handle: (channel, handler) => handlers.set(channel, handler),
-    isMainWindow: (event) => event === mainEvent,
-    isBubbleOverlayEvent: (event) => event === overlayEvent,
-    service,
-    windows,
-    parseBotId,
-  });
+
+  const registrar = createTrustedIpcRegistrar<FakeEvent>(
+    (channel, listener) => {
+      handlers.set(channel, listener);
+    },
+    {
+      assertMainWindow: (event) => {
+        if (event !== mainEvent) throw new Error("Untrusted Bot bubble sender.");
+      },
+      bubbleOverlay: {
+        isOverlayEvent: (event) =>
+          event === overlayEvent ||
+          event === otherDisplayOverlayEvent ||
+          event === untrustedOverlayEvent,
+        isTrustedOverlayEvent: (event) =>
+          event === overlayEvent || event === otherDisplayOverlayEvent,
+        bubbledBotIds: (event) =>
+          new Set(
+            service
+              .current()
+              .bubbles.filter((bubble) => bubble.placement.displayId === event.displayId)
+              .map((bubble) => bubble.botId),
+          ),
+        approvalBotId: () => null,
+      },
+    },
+  );
+  bindTrustedIpcGroup(
+    BOT_BUBBLE_IPC_GROUP,
+    registrar,
+    createBotBubbleHandlers<FakeEvent>({ service, windows, parseBotId }),
+  );
+
   const call = (channel: string, event: FakeEvent, ...args: unknown[]) =>
     Promise.resolve().then(() => handlers.get(channel)!(event, ...args)) as Promise<BotBubbleState>;
-  return { handlers, call, mainEvent, overlayEvent, strangerEvent, log };
+  return {
+    handlers,
+    call,
+    mainEvent,
+    overlayEvent,
+    otherDisplayOverlayEvent,
+    untrustedOverlayEvent,
+    strangerEvent,
+    log,
+  };
 }
 
 test("bubbling from the main window captures the chat, adds the head on the window's display and plays the shrink", async () => {
@@ -91,13 +130,18 @@ test("with an overlay listening, the chat's picture covers the chat before the h
   assert.deepEqual(log, ["capture:400x600", "cover:bot-a:0 heads"]);
 });
 
-test("only an overlay may say a shrink's picture is on screen", async () => {
-  const { call, mainEvent, overlayEvent, strangerEvent, log } = await harness();
+test("only a trusted overlay may say a shrink's picture is on screen", async () => {
+  const { call, mainEvent, overlayEvent, untrustedOverlayEvent, strangerEvent, log } =
+    await harness();
   await call(BOT_BUBBLE_CHANNELS.transitionShown, overlayEvent, { cover: 7 });
   assert.deepEqual(log, ["shown:7"]);
   await assert.rejects(
     call(BOT_BUBBLE_CHANNELS.transitionShown, mainEvent, { cover: 7 }),
     /Untrusted/,
+  );
+  await assert.rejects(
+    call(BOT_BUBBLE_CHANNELS.transitionShown, untrustedOverlayEvent, { cover: 7 }),
+    /Invalid Bot bubble sender/,
   );
   await assert.rejects(
     call(BOT_BUBBLE_CHANNELS.transitionShown, strangerEvent, { cover: 7 }),
@@ -119,22 +163,70 @@ test("without a float-over-apps host there is no capture or shrink", async () =>
   assert.deepEqual(log, []);
 });
 
-test("only the main window may bubble a Bot", async () => {
-  const { call, overlayEvent, strangerEvent } = await harness();
+test("only the main window may bubble a Bot or forget a recent bubble", async () => {
+  const { call, mainEvent, overlayEvent, strangerEvent } = await harness();
   await assert.rejects(
     call(BOT_BUBBLE_CHANNELS.bubble, overlayEvent, { botId: "bot-a" }),
-    /Untrusted/,
+    /can't do that/,
   );
   await assert.rejects(
     call(BOT_BUBBLE_CHANNELS.bubble, strangerEvent, { botId: "bot-a" }),
     /Untrusted/,
   );
+
+  await call(BOT_BUBBLE_CHANNELS.bubble, mainEvent, { botId: "bot-a" });
+  await call(BOT_BUBBLE_CHANNELS.close, mainEvent, { botId: "bot-a" });
+  await assert.rejects(
+    call(BOT_BUBBLE_CHANNELS.forgetRecent, overlayEvent, { botId: "bot-a" }),
+    /can't do that/,
+  );
+  await assert.rejects(
+    call(BOT_BUBBLE_CHANNELS.forgetRecent, strangerEvent, { botId: "bot-a" }),
+    /Untrusted/,
+  );
+  assert.deepEqual(
+    (await call(BOT_BUBBLE_CHANNELS.forgetRecent, mainEvent, { botId: "bot-a" })).recents,
+    [],
+  );
 });
 
-test("the main window and the overlay share close, open, move, bring back and recents; strangers get nothing", async () => {
-  const { call, mainEvent, overlayEvent, strangerEvent, log } = await harness();
+test("the main window and the overlay share head-scoped close, open, move, bring back and state; strangers get nothing", async () => {
+  const {
+    call,
+    mainEvent,
+    overlayEvent,
+    otherDisplayOverlayEvent,
+    untrustedOverlayEvent,
+    strangerEvent,
+    log,
+  } = await harness();
   await call(BOT_BUBBLE_CHANNELS.bubble, mainEvent, { botId: "bot-a" });
   await call(BOT_BUBBLE_CHANNELS.bubble, mainEvent, { botId: "bot-b" });
+
+  // Head scoping: an overlay on another display (and an overlay targeting a non-bubbled Bot) is refused.
+  await assert.rejects(
+    call(BOT_BUBBLE_CHANNELS.open, otherDisplayOverlayEvent, { botId: "bot-a" }),
+    /only on its own Bots/,
+  );
+  await assert.rejects(
+    call(BOT_BUBBLE_CHANNELS.close, overlayEvent, { botId: "bot-c" }),
+    /only on its own Bots/,
+  );
+  await assert.rejects(
+    call(BOT_BUBBLE_CHANNELS.move, otherDisplayOverlayEvent, {
+      botId: "bot-a",
+      placement: { side: "left", y: 0.6, displayId: 3 },
+    }),
+    /only on its own Bots/,
+  );
+  await assert.rejects(
+    call(BOT_BUBBLE_CHANNELS.bringBack, otherDisplayOverlayEvent, { botId: "bot-a" }),
+    /only on its own Bots/,
+  );
+  await assert.rejects(
+    call(BOT_BUBBLE_CHANNELS.state, untrustedOverlayEvent),
+    /Invalid Bot bubble sender/,
+  );
 
   assert.equal(
     (await call(BOT_BUBBLE_CHANNELS.open, overlayEvent, { botId: "bot-a" })).openBotId,
@@ -157,7 +249,7 @@ test("the main window and the overlay share close, open, move, bring back and re
   const closed = await call(BOT_BUBBLE_CHANNELS.close, mainEvent, { botId: "bot-b" });
   assert.deepEqual(closed.recents, ["bot-b", "bot-a"]);
   assert.deepEqual(
-    (await call(BOT_BUBBLE_CHANNELS.forgetRecent, overlayEvent, { botId: "bot-a" })).recents,
+    (await call(BOT_BUBBLE_CHANNELS.forgetRecent, mainEvent, { botId: "bot-a" })).recents,
     ["bot-b"],
   );
   assert.deepEqual((await call(BOT_BUBBLE_CHANNELS.state, overlayEvent)).recents, ["bot-b"]);
