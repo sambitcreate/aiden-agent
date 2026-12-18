@@ -3,6 +3,7 @@ import test from "node:test";
 import https from "node:https";
 import { IncomingMessage, type ServerResponse } from "node:http";
 import { X509Certificate } from "node:crypto";
+import { gzipSync } from "node:zlib";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -16,7 +17,15 @@ import {
   peerStatusError,
   peerConnectionFailure,
 } from "./peer-transport.js";
-import { AIDEN_REMOTE_LEGACY_BOT_TURN_MESSAGE } from "./aiden-remote-chats.js";
+import { PeerGetEtagCache } from "./peer-get-etag-cache.js";
+import {
+  AIDEN_REMOTE_LEGACY_BOT_TURN_MESSAGE,
+  AidenRemoteChatService,
+} from "./aiden-remote-chats.js";
+import { AidenRemoteStreamService } from "./aiden-remote-streams.js";
+import { AidenRemoteAttachmentStore } from "./aiden-remote-attachments.js";
+import { BotMutationGate } from "./bot-mutation-gate.js";
+import type { Chat } from "./types.js";
 import { decryptPeerPairing, assertPeerPairingExpiry } from "./peer-pairing.js";
 import {
   peerOperationRequest,
@@ -770,6 +779,496 @@ test("transport diagnoses fixed OS codes without forwarding error text", () => {
     assert.equal(peerConnectionFailure({ code, message: "credential=private" }), expected);
   }
   assert.equal(peerConnectionFailure(new Error("ECONNREFUSED private")), "unreachable");
+});
+
+test("PeerTransport negotiates gzip on JSON, enforces decompressed byte caps, and supports If-None-Match / 304", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "aiden-peer-gzip-"));
+  const identity = await loadOrCreateAidenRemoteTlsIdentity({ directory });
+  const seenHeaders: Array<{
+    url: string;
+    acceptEncoding: string | undefined;
+    ifNoneMatch: string | undefined;
+  }> = [];
+  const png = Buffer.from(
+    "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c63f8cfc0f01f000502020150a5f5730000000049454e44ae426082",
+    "hex",
+  );
+  const bigValidPayload = JSON.stringify({ text: "x".repeat(4096) });
+  // True high-ratio gzip bombs (~20 KiB compressed -> 20 MiB / 512 KiB expanded).
+  const zipBombJson = gzipSync(Buffer.alloc(20 * 1024 * 1024, 0x41));
+  const zipBombError = gzipSync(Buffer.alloc(512 * 1024, 0x42));
+  const gzippedError = gzipSync(
+    Buffer.from(
+      JSON.stringify({
+        error: { code: "capability_denied", message: "Gzipped refusal.", retryable: false },
+      }),
+    ),
+  );
+  const server = https.createServer(
+    { key: identity.privateKey, cert: identity.certificateChain },
+    (request, response) => {
+      seenHeaders.push({
+        url: request.url ?? "",
+        acceptEncoding: request.headers["accept-encoding"],
+        ifNoneMatch: request.headers["if-none-match"],
+      });
+      if (request.url?.endsWith("/gzip")) {
+        response.writeHead(200, {
+          "Content-Type": "application/json",
+          "Content-Encoding": "gzip",
+          ETag: 'W/"etag-v1"',
+        });
+        response.end(gzipSync(Buffer.from(bigValidPayload)));
+        return;
+      }
+      if (request.url?.endsWith("/x-gzip")) {
+        response.writeHead(200, {
+          "Content-Type": "application/json",
+          "Content-Encoding": "x-gzip",
+        });
+        response.end(gzipSync(Buffer.from('{"encoding":"x-gzip"}')));
+        return;
+      }
+      if (request.url?.endsWith("/unsupported-encoding")) {
+        response.writeHead(200, {
+          "Content-Type": "application/json",
+          "Content-Encoding": "br",
+        });
+        response.end('{"ok":true}');
+        return;
+      }
+      if (request.url?.endsWith("/zip-bomb")) {
+        response.writeHead(200, {
+          "Content-Type": "application/json",
+          "Content-Encoding": "gzip",
+        });
+        response.end(zipBombJson);
+        return;
+      }
+      if (request.url?.endsWith("/gzip-error")) {
+        response.writeHead(403, {
+          "Content-Type": "application/json",
+          "Content-Encoding": "gzip",
+        });
+        response.end(gzippedError);
+        return;
+      }
+      if (request.url?.endsWith("/zip-bomb-error")) {
+        response.writeHead(400, {
+          "Content-Type": "application/json",
+          "Content-Encoding": "gzip",
+        });
+        response.end(zipBombError);
+        return;
+      }
+      if (request.url?.endsWith("/conditional")) {
+        if (request.headers["if-none-match"] === 'W/"etag-v1"') {
+          response.writeHead(304, { ETag: 'W/"etag-v1"' });
+          response.end();
+          return;
+        }
+        response.writeHead(200, {
+          "Content-Type": "application/json",
+          ETag: 'W/"etag-v1"',
+        });
+        response.end('{"fresh":true}');
+        return;
+      }
+      if (request.url?.endsWith("/unsolicited-304")) {
+        response.writeHead(304, { ETag: 'W/"etag-v1"' });
+        response.end();
+        return;
+      }
+      if (request.url?.endsWith("/image")) {
+        response.writeHead(200, { "Content-Type": "image/png" });
+        response.end(png);
+        return;
+      }
+      if (request.url?.endsWith("/events")) {
+        response.writeHead(200, { "Content-Type": "text/event-stream" });
+        response.end("data: ok\n\n");
+        return;
+      }
+      response.writeHead(404);
+      response.end();
+    },
+  );
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const client = new PeerTransport({
+    endpoint: `https://127.0.0.1:${address.port}/api/aiden/v1`,
+    serverSpkiSha256: identity.serverSpkiSha256,
+    caCertificateDerBase64: new X509Certificate(identity.caCertificate).raw.toString("base64"),
+  });
+  try {
+    // JSON requests send Accept-Encoding: gzip and decompress gzip & x-gzip bodies.
+    const gzipped = await client.jsonResponse({ path: "/gzip" });
+    assert.equal(gzipped.notModified, false);
+    if (!gzipped.notModified) {
+      assert.equal((gzipped.value as { text: string }).text.length, 4096);
+      assert.equal(gzipped.etag, 'W/"etag-v1"');
+      assert.equal(gzipped.bytes, Buffer.byteLength(bigValidPayload, "utf8"));
+    }
+    assert.equal(seenHeaders[seenHeaders.length - 1]?.acceptEncoding, "gzip");
+
+    assert.deepEqual(await client.json({ path: "/x-gzip" }), { encoding: "x-gzip" });
+
+    // Unsupported Content-Encoding is rejected with invalid_response.
+    await assert.rejects(
+      client.json({ path: "/unsupported-encoding" }),
+      (error: unknown) =>
+        error instanceof PeerTransportError &&
+        error.code === "invalid_response" &&
+        error.status === 200,
+    );
+
+    // Over-limit decompressed JSON is rejected promptly with invalid_response (per-chunk zip-bomb guard).
+    assert.ok(zipBombJson.length < 32_768, "20 MiB gzip bomb is tiny on the wire (< 32 KiB)");
+    await assert.rejects(
+      client.json({ path: "/zip-bomb" }),
+      (error: unknown) =>
+        error instanceof PeerTransportError &&
+        error.code === "invalid_response" &&
+        error.status === 200,
+    );
+
+    // Gzipped JSON error envelopes are decompressed; over-limit error bombs drop remote detail safely.
+    await assert.rejects(
+      client.json({ path: "/gzip-error" }),
+      (error: unknown) =>
+        error instanceof PeerTransportError &&
+        error.code === "request_failed" &&
+        error.status === 403 &&
+        error.remote?.code === "capability_denied" &&
+        error.remote.message === "Gzipped refusal.",
+    );
+    assert.ok(zipBombError.length < 4_096, "512 KiB error bomb is tiny on the wire (< 4 KiB)");
+    await assert.rejects(
+      client.json({ path: "/zip-bomb-error" }),
+      (error: unknown) =>
+        error instanceof PeerTransportError &&
+        error.code === "request_failed" &&
+        error.status === 400 &&
+        error.remote === undefined,
+    );
+
+    // Conditional GET sends If-None-Match and returns structured notModified on 304 via jsonResponse().
+    const first = await client.jsonResponse({ path: "/conditional" });
+    assert.equal(first.notModified, false);
+    if (!first.notModified) assert.equal(first.etag, 'W/"etag-v1"');
+    const second = await client.jsonResponse({
+      path: "/conditional",
+      ifNoneMatch: 'W/"etag-v1"',
+    });
+    assert.deepEqual(second, { notModified: true, etag: 'W/"etag-v1"' });
+    assert.equal(seenHeaders[seenHeaders.length - 1]?.ifNoneMatch, 'W/"etag-v1"');
+
+    // json() never returns a { notModified: true } sentinel as a payload; it fails closed on 304.
+    await assert.rejects(
+      client.json({ path: "/conditional", ifNoneMatch: 'W/"etag-v1"' }),
+      (error: unknown) =>
+        error instanceof PeerTransportError &&
+        error.code === "invalid_response" &&
+        error.status === 304,
+    );
+
+    // Unsolicited 304 (without If-None-Match) is rejected even on jsonResponse().
+    await assert.rejects(
+      client.jsonResponse({ path: "/unsolicited-304" }),
+      (error: unknown) =>
+        error instanceof PeerTransportError &&
+        error.code === "invalid_response" &&
+        error.status === 304,
+    );
+
+    // SSE and binary requests keep Accept-Encoding: identity.
+    await client.binary({ path: "/image" });
+    assert.equal(seenHeaders[seenHeaders.length - 1]?.acceptEncoding, "identity");
+    await client.events({ path: "/events" }, () => {});
+    assert.equal(seenHeaders[seenHeaders.length - 1]?.acceptEncoding, "identity");
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("PeerGetEtagCache enforces per-host isolation, LRU count/byte caps, and safe cloning", () => {
+  const cache = new PeerGetEtagCache({ maxEntriesPerHost: 2, maxBytesPerHost: 100 });
+  const original = { nested: { text: "v1" } };
+  cache.set("host_a", "/a", 'W/"a"', original, 40);
+  original.nested.text = "mutated-outside";
+  const hitA = cache.get("host_a", "/a");
+  assert.ok(hitA);
+  const cloned = cache.clonePayload(hitA) as { nested: { text: string } };
+  assert.equal(cloned.nested.text, "v1");
+  cloned.nested.text = "mutated-copy";
+  assert.equal(
+    (cache.clonePayload(cache.get("host_a", "/a")!) as { nested: { text: string } }).nested.text,
+    "v1",
+  );
+
+  // Per-host isolation: host_b cannot read or evict host_a.
+  cache.set("host_b", "/a", 'W/"b"', { host: "b" }, 40);
+  assert.equal(cache.get("host_a", "/a")?.etag, 'W/"a"');
+  assert.equal(cache.get("host_b", "/a")?.etag, 'W/"b"');
+
+  // LRU entry-count eviction on host_a: touching /a makes /b oldest when /c is inserted.
+  cache.set("host_a", "/b", 'W/"b1"', { v: 2 }, 40);
+  assert.equal(cache.get("host_a", "/a")?.etag, 'W/"a"');
+  cache.set("host_a", "/c", 'W/"c1"', { v: 3 }, 40);
+  assert.equal(cache.get("host_a", "/b"), undefined, "LRU evicted /b");
+  assert.equal(cache.get("host_a", "/a")?.etag, 'W/"a"');
+  assert.equal(cache.get("host_a", "/c")?.etag, 'W/"c1"');
+
+  // Byte-cap eviction: adding an 80-byte entry evicts older entries to stay <= 100 bytes.
+  cache.set("host_a", "/big", 'W/"big"', { v: 4 }, 80);
+  assert.equal(cache.get("host_a", "/a"), undefined);
+  assert.equal(cache.get("host_a", "/c"), undefined);
+  assert.equal(cache.get("host_a", "/big")?.etag, 'W/"big"');
+
+  // Clearing host_a leaves host_b intact.
+  cache.clearHost("host_a");
+  assert.equal(cache.get("host_a", "/big"), undefined);
+  assert.equal(cache.get("host_b", "/a")?.etag, 'W/"b"');
+});
+
+test("PeerHostRegistry caches GET /chats/{id} and /chats/{id}/messages ETags against the real router with 304 and gzip", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "aiden-peer-etag-int-"));
+  const identity = await loadOrCreateAidenRemoteTlsIdentity({ directory });
+  const credential = "c".repeat(43);
+  let currentChat: Chat = {
+    id: "chat-1",
+    title: "Long discussion",
+    workspaceId: "ws-1",
+    providerId: "prov-1",
+    model: "model-1",
+    createdAt: 1_000,
+    updatedAt: 2_000,
+    messages: [
+      {
+        id: "m1",
+        role: "user",
+        content: "Initial question " + "a".repeat(1200),
+        createdAt: 1_500,
+      },
+      {
+        id: "m2",
+        role: "assistant",
+        content: "Initial answer " + "b".repeat(1200),
+        createdAt: 1_900,
+      },
+    ],
+  };
+  const streams = new AidenRemoteStreamService({
+    now: () => 10_000,
+    cancel: () => true,
+    approve: () => true,
+  });
+  const chats = new AidenRemoteChatService({
+    application: {
+      list: async () => [structuredClone(currentChat)],
+      listRegular: async () => [structuredClone(currentChat)],
+      listSummaryMetadata: async () => [],
+      get: async (id) => ({
+        chat: id === currentChat.id ? structuredClone(currentChat) : null,
+        imageArtifactRecoveryPending: false,
+        imageArtifactRecoveryUnavailable: false,
+        reconciliation: null,
+      }),
+      create: async () => {
+        throw new Error("unused");
+      },
+      rename: async () => structuredClone(currentChat),
+      moveEmptyToWorkspace: async () => structuredClone(currentChat),
+      remove: async () => undefined,
+    },
+    chatStore: {
+      get: async (id) => (id === currentChat.id ? structuredClone(currentChat) : null),
+      appendMessage: async () => {
+        throw new Error("unused");
+      },
+    },
+    models: {
+      resolve: async () => ({
+        providerId: "prov-1",
+        modelId: "model-1",
+        thinkingLevels: [],
+        supportsImages: false,
+      }),
+    },
+    generation: {
+      beginChatTurn: () => null,
+      start: async () => false,
+    },
+    streams,
+    bots: { get: async () => null },
+    attachments: new AidenRemoteAttachmentStore(),
+    botMutations: new BotMutationGate(),
+    now: () => 10_000,
+  });
+  const router = createAidenRemoteRequestHandler({
+    instanceId: "host_etag",
+    displayName: () => "ETag host",
+    appVersion: "1",
+    pairing: new AidenRemotePairingService("host_etag", {
+      issueDevice: async () => {
+        throw new Error("unused");
+      },
+      revokeDevice: async () => {
+        throw new Error("unused");
+      },
+    }),
+    devices: {
+      acquireDeviceAuthorization: () => () => undefined,
+      authenticate: async (token) =>
+        token === credential
+          ? {
+              id: "device_etag",
+              name: "Desktop",
+              revoked: false,
+              acceptsBotCapabilities: false,
+              capabilities: new Set<AidenRemoteCapability>(["server:read", "chat:read"]),
+            }
+          : null,
+    },
+    chats,
+    connectionMode: () => "lan",
+    now: () => 10_000,
+    log: () => undefined,
+  });
+  const observed: Array<{
+    path: string;
+    status: number;
+    encoding: string | undefined;
+    ifNoneMatch: string | undefined;
+  }> = [];
+  const server = https.createServer(
+    { key: identity.privateKey, cert: identity.certificateChain },
+    (request, response) => {
+      const urlPath = request.url ?? "";
+      const ifNoneMatch = request.headers["if-none-match"];
+      let encoding: string | undefined;
+      const originalWriteHead = response.writeHead.bind(response);
+      response.writeHead = ((statusCode: number, ...args: unknown[]) => {
+        const maybeHeaders = args[args.length - 1];
+        if (maybeHeaders && typeof maybeHeaders === "object" && !Array.isArray(maybeHeaders)) {
+          for (const [key, value] of Object.entries(maybeHeaders as Record<string, unknown>)) {
+            if (key.toLowerCase() === "content-encoding" && value !== undefined)
+              encoding = String(value);
+          }
+        }
+        return (originalWriteHead as (...params: unknown[]) => ServerResponse)(statusCode, ...args);
+      }) as typeof response.writeHead;
+      response.on("finish", () => {
+        observed.push({
+          path: urlPath,
+          status: response.statusCode,
+          encoding: encoding ?? response.getHeader("content-encoding")?.toString(),
+          ifNoneMatch,
+        });
+      });
+      void router(request, response);
+    },
+  );
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const stored: StoredPeerHost = {
+    id: "host_etag",
+    name: "ETag host",
+    deviceId: "device_etag",
+    credential,
+    enabled: true,
+    endpoint: `https://127.0.0.1:${address.port}/api/aiden/v1`,
+    serverSpkiSha256: identity.serverSpkiSha256,
+    caCertificateDerBase64: new X509Certificate(identity.caCertificate).raw.toString("base64"),
+    capabilities: ["server:read", "chat:read"],
+    features: ["chat-messages-window-v1"],
+  };
+  let saved = [stored];
+  const registry = new PeerHostRegistry({
+    storage: {
+      load: async () => saved,
+      save: async (hosts) => {
+        saved = hosts;
+      },
+    },
+    localInstanceId: async () => "local_host",
+    clientVersion: "1",
+    deviceName: "Desktop",
+    platform: "mac",
+  });
+  try {
+    // First GET /chats/chat-1 (>= 1024 B) returns 200 gzip.
+    const chat1 = (await registry.request("host_etag", { path: "/chats/chat-1" })) as {
+      id: string;
+      title: string;
+      messages: Array<{ id: string }>;
+    };
+    assert.equal(chat1.id, "chat-1");
+    assert.equal(chat1.messages.length, 2);
+    const firstChatObs = observed[observed.length - 1]!;
+    assert.equal(firstChatObs.status, 200);
+    assert.equal(firstChatObs.encoding, "gzip");
+    assert.equal(firstChatObs.ifNoneMatch, undefined);
+
+    // Mutating the returned object must not affect the cached copy.
+    chat1.title = "Mutated locally";
+
+    // Second unchanged GET /chats/chat-1 sends If-None-Match and receives 304 Not Modified.
+    const chat2 = (await registry.request("host_etag", { path: "/chats/chat-1" })) as {
+      title: string;
+    };
+    assert.equal(chat2.title, "Long discussion");
+    const secondChatObs = observed[observed.length - 1]!;
+    assert.equal(secondChatObs.status, 304);
+    assert.ok(secondChatObs.ifNoneMatch?.startsWith('W/"'));
+
+    // First GET /chats/chat-1/messages?limit=50 returns 200 gzip; repeated read returns 304.
+    const window1 = (await registry.request("host_etag", {
+      path: "/chats/chat-1/messages?limit=50",
+    })) as { messages: Array<{ id: string }> };
+    assert.equal(window1.messages.length, 2);
+    assert.equal(observed[observed.length - 1]?.status, 200);
+    assert.equal(observed[observed.length - 1]?.encoding, "gzip");
+
+    const window2 = (await registry.request("host_etag", {
+      path: "/chats/chat-1/messages?limit=50",
+    })) as { messages: Array<{ id: string }> };
+    assert.equal(window2.messages.length, 2);
+    assert.equal(observed[observed.length - 1]?.status, 304);
+
+    // Mutating the chat on the host causes the next read to return 200 gzip with updated data.
+    currentChat = {
+      ...currentChat,
+      updatedAt: 3_000,
+      messages: [
+        ...currentChat.messages,
+        { id: "m3", role: "user", content: "Follow-up " + "c".repeat(1200), createdAt: 3_000 },
+      ],
+    };
+    const window3 = (await registry.request("host_etag", {
+      path: "/chats/chat-1/messages?limit=50",
+    })) as { messages: Array<{ id: string }> };
+    assert.equal(window3.messages.length, 3);
+    assert.equal(observed[observed.length - 1]?.status, 200);
+    assert.equal(observed[observed.length - 1]?.encoding, "gzip");
+    assert.ok(observed[observed.length - 1]?.ifNoneMatch?.startsWith('W/"'));
+
+    // Disabling and re-enabling clears the host's GET ETag cache.
+    await registry.setEnabled("host_etag", false);
+    await registry.setEnabled("host_etag", true);
+    await registry.request("host_etag", { path: "/chats/chat-1" });
+    assert.equal(observed[observed.length - 1]?.status, 200);
+    assert.equal(observed[observed.length - 1]?.ifNoneMatch, undefined);
+  } finally {
+    registry.close();
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await rm(directory, { recursive: true, force: true });
+  }
 });
 
 test("SSE onActivity fires inside frameBoundary on both data frames and heartbeat comments", async (t) => {

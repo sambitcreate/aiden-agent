@@ -45,6 +45,7 @@ export const SHUTDOWN_BUDGET_MS = {
   botStartupDrain: 2_000,
   subagentRunStore: 3_000,
   terminalHistory: 2_000,
+  terminalDaemon: 5_000,
   // ImageRunCoordinator.shutdown(): 1.5 s for in-flight requests to settle, then up to
   // 3 s for background auto-saves to finish before the run ledger closes.
   imageRuns: 5_000,
@@ -111,7 +112,7 @@ export const SHUTDOWN_HARD_CEILING_MS = (() => {
     b.computerUseStatus,
     b.botIngress + b.botRuntime + b.subagentConversations,
     b.subagentRunStore,
-    b.terminalHistory,
+    b.terminalHistory + b.terminalDaemon,
     b.imageRuns + b.studioAssets,
     b.piRuntimeEffects,
     b.browser,

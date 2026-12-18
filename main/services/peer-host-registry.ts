@@ -35,10 +35,12 @@ import {
   PeerTransportError,
   validatePeerTrust,
   type PeerBinary,
+  type PeerJsonResponse,
   type PeerRequest,
   type PeerStreamEnd,
   type PeerTrust,
 } from "./peer-transport.js";
+import { PeerGetEtagCache } from "./peer-get-etag-cache.js";
 import {
   AIDEN_REMOTE_BOT_ACTIVITY_FEATURE,
   AIDEN_REMOTE_BOT_DURABLE_SESSION_FEATURE,
@@ -124,6 +126,8 @@ export interface PeerHostStorage {
 
 export interface PeerClient {
   json(input: PeerRequest): Promise<unknown>;
+  /** Optional metadata-bearing JSON call used for conditional GET ETag caching. */
+  jsonResponse?(input: PeerRequest): Promise<PeerJsonResponse>;
   /** Resolves when the stream ends cleanly; `void` means the server ended it (`eof`). */
   events(input: PeerRequest, onFrame: (frame: string) => void): Promise<PeerStreamEnd | void>;
   binary?(input: PeerRequest): Promise<PeerBinary>;
@@ -281,6 +285,7 @@ export class PeerHostRegistry {
   private verified = new Set<string>();
   private pairings = new Map<string, AbortController>();
   private repins = new Map<string, Promise<StoredPeerHost | null>>();
+  private readonly getCache = new PeerGetEtagCache();
   private closed = false;
   private queued = 0;
   constructor(
@@ -375,6 +380,7 @@ export class PeerHostRegistry {
   }
   private invalidate(id: string): void {
     this.clearVerification(id);
+    this.getCache.clearHost(id);
     this.negotiated.delete(id);
     this.epochs.set(id, (this.epochs.get(id) ?? 0) + 1);
     for (const controller of this.active.get(id) ?? []) controller.abort();
@@ -391,6 +397,7 @@ export class PeerHostRegistry {
   }
   private clearVerification(id: string): void {
     for (const key of this.verified) if (key.startsWith(`${id}:`)) this.verified.delete(key);
+    this.getCache.clearHost(id);
   }
 
   private routes(host: StoredPeerHost): PeerRoute[] {
@@ -1424,7 +1431,39 @@ export class PeerHostRegistry {
         if (!client.binary) throw new PeerTransportError("invalid_response");
         return client.binary(request);
       }
-      return client.json(request);
+      const cacheableGet =
+        (input.method ?? "GET") === "GET" &&
+        input.body === undefined &&
+        input.rawBody === undefined &&
+        input.ifNoneMatch === undefined &&
+        typeof client.jsonResponse === "function";
+      if (!cacheableGet) return client.json(request);
+      const cached = this.getCache.get(id, input.path);
+      const result = await client.jsonResponse!({
+        ...request,
+        ...(cached ? { ifNoneMatch: cached.etag } : {}),
+      });
+      if (result.notModified) {
+        if (!cached) throw new PeerTransportError("invalid_response", 304);
+        if (current()) {
+          this.getCache.set(
+            id,
+            input.path,
+            result.etag ?? cached.etag,
+            cached.payload,
+            cached.bytes,
+          );
+        }
+        return this.getCache.clonePayload(cached);
+      }
+      if (current()) {
+        if (result.etag !== undefined && result.value !== undefined) {
+          this.getCache.set(id, input.path, result.etag, result.value, result.bytes);
+        } else {
+          this.getCache.delete(id, input.path);
+        }
+      }
+      return result.value;
     });
   }
 
@@ -1461,5 +1500,6 @@ export class PeerHostRegistry {
       this.invalidate(id);
     for (const agent of this.agents.values()) agent.destroy();
     this.agents.clear();
+    this.getCache.clearAll();
   }
 }
