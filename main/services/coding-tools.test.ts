@@ -4940,7 +4940,11 @@ test(
         t.mock.method(fsPromises, "open", async (...args: Parameters<typeof originalOpen>) => {
           const openedPath = String(args[0]);
           const handle = await originalOpen(...args);
-          if (openedPath === fileA || path.resolve(openedPath) === fileA) {
+          const resolvedOpenedPath =
+            openedPath === fileA
+              ? openedPath
+              : await fs.realpath(openedPath).catch(() => path.resolve(openedPath));
+          if (resolvedOpenedPath === fileA) {
             const origClose = handle.close.bind(handle);
             handle.close = async () => {
               closes++;
