@@ -15,6 +15,7 @@ import {
 import { Menu, Tray, nativeImage, nativeTheme, session, type IpcMainInvokeEvent } from "electron";
 import { claimDefaultSessionWebRequest } from "./services/default-session-web-request.js";
 import { claimDefaultSessionPermissions } from "./services/default-session-permissions.js";
+import { existsSync, readdirSync } from "node:fs";
 import path from "node:path";
 
 import {
@@ -29,6 +30,24 @@ import {
 } from "./handlers/lazy-ipc.js";
 import { createLazyModule } from "./lazy-module.js";
 import { peekLoadedSubsystem } from "./loaded-subsystems.js";
+import {
+  commitProcessShutdownAfter,
+  isShutdownCommitted,
+  processQuitFence,
+} from "./process-quit-fence.js";
+import {
+  PRE_SHUTDOWN_BUDGET_MS,
+  SHUTDOWN_ABANDONED_STEP_WAIT_MS,
+  SHUTDOWN_BUDGET_MS,
+  SHUTDOWN_HARD_CEILING_MS,
+} from "./shutdown-budgets.js";
+import {
+  processTeardownRegistry,
+  TEARDOWN_ORDER,
+  type TeardownRunResult,
+  type TeardownStepInfo,
+} from "./teardown-registry.js";
+import { peekBotStartupDrain } from "./services/bot-startup-drain.js";
 import { loadRemoteCompanionHandlerGroups } from "./handlers/remote-companion-groups.js";
 import { aidenAppNavigation } from "./services/aiden-app-navigation.js";
 import { shouldRestoreAidenRemoteAtStartup } from "./services/aiden-remote-startup-restore.js";
@@ -146,7 +165,6 @@ import {
   loadSubagentPackagedSoakSession,
   SUBAGENT_PACKAGED_SOAK_CHAT_ID,
   SUBAGENT_PACKAGED_SOAK_CHAT_PATH,
-  SUBAGENT_PACKAGED_SOAK_QUIT_FINALIZATION_GRACE_MS,
   requiresSubagentPackagedSoakFailureExit,
   subagentPackagedSoakAction,
   tryFinalizeSubagentPackagedSoakQuitReceipt,
@@ -254,6 +272,31 @@ const terminalModule = createLazyModule(async () => {
   mod.terminalService.setOutputObserver(observeTerminalOutputForBrowser);
   if (!shutdownHasBegun()) {
     try {
+      const { OpencodePtyDaemon } = await import("./services/opencode-pty-daemon.js");
+      const daemon = new OpencodePtyDaemon({
+        runtimeRoot: path.join(app.getPath("userData"), "pty"),
+        isPackaged: isPackagedRuntime(),
+        log: {
+          info: (message, details) => logger.info("terminal", message, details),
+          warn: (message, details) => logger.warn("terminal", message, details),
+        },
+      });
+      mod.terminalService.installDaemon(daemon, (error) => {
+        logger.warn(
+          "terminal",
+          "Persistent terminal daemon unavailable; falling back to in-process node-pty.",
+          error,
+        );
+      });
+      await mod.terminalService.adoptHandoff();
+    } catch (error) {
+      logger.warn(
+        "terminal",
+        "Could not initialize persistent terminal daemon; terminals will use in-process node-pty.",
+        error,
+      );
+    }
+    try {
       const { terminalService } = mod;
       const { TerminalHistoryStore } = await import("./services/terminal-history.js");
       terminalService.installHistoryStore(await TerminalHistoryStore.create());
@@ -273,6 +316,7 @@ const subagentRuntimeModule = createLazyModule(
 );
 const subagentHealthMetricsModule = createLazyModule(
   () => import("./services/subagents/subagent-health-metrics.js"),
+  { allowLoadAfterShutdown: true },
 );
 const subagentRunStoreModule = createLazyModule(
   () => import("./services/subagents/subagent-run-store.js"),
@@ -376,7 +420,10 @@ app.commandLine.appendSwitch("blink-settings", "dnsPrefetchingEnabled=false");
 // until the person clicks into it (S75, K1; the iframes' policy asks for this).
 applyDesignLiveSwitches(app.commandLine, designLiveEnabled());
 
-registerCustomSchemes({ studioAssets: studioAssetsEnabled(), designMode: designModeEnabled() });
+registerCustomSchemes({
+  studioAssets: studioAssetsEnabled(),
+  designMode: designModeEnabled(),
+});
 
 // Commands behind a flag that is off claim no shortcut, so they never block a
 // person's own binding or leave a saved `disabled` override behind.
@@ -541,7 +588,7 @@ function confirmProtectedAction(window: BrowserWindow, action: "close" | "reload
  * shutdown already stopped, so each late step checks this first.
  */
 function shutdownHasBegun(): boolean {
-  return shutdownStarted || cleanupStarted;
+  return shutdownStarted || cleanupStarted || isShutdownCommitted();
 }
 
 let registeredLazyHandlerGroups: LazyIpcGroup[] = [];
@@ -597,112 +644,12 @@ function cleanupApplication(): void {
   if (mcp) void mcp.closeAll({ final: true });
 }
 
-/**
- * Per-step quit budgets. Each one is at least the service's own internal
- * grace, so the outer deadline never cuts a step short of the bound the
- * service already enforces on itself.
- */
-const SHUTDOWN_BUDGET_MS = {
-  // Already-in-flight lazy IPC module imports finish before subsystem peeks;
-  // untouched lazy groups are refused without starting an import.
-  lazyIpcLoads: 2_000,
-  // A Storage sweep stops before its next item; this waits for the one in hand.
-  storageCleanup: 6_000,
-  geminiLive: 3_000,
-  // llmClient.shutdown() bounds both of its waits by the one 6 s generation
-  // grace; the extra second covers aborting and settling around them.
-  parentGenerations: 7_000,
-  backgroundJobs: 6_000,
-  // backgroundSubagentMain.shutdown(2_000) bounds its own drain + coordinator shutdown at 2 s.
-  backgroundSubagents: 3_000,
-  designViews: 1_000,
-  subagentRuntime: 7_000,
-  // Each helper conversation's last save; slow saves are left to finish or not.
-  subagentConversations: 1_000,
-  spending: 1_000,
-  // analyticsService().shutdown() caps its own send at 1.5 s.
-  analytics: 2_000,
-  soakReceipt: SUBAGENT_PACKAGED_SOAK_QUIT_FINALIZATION_GRACE_MS,
-  remoteAccess: 5_000,
-  providerSignIn: 2_000,
-  // computerUseStatus.shutdown() waits up to its own 5 s grace.
-  computerUseStatus: 5_500,
-  // scheduleService.stopAndSettle() waits up to 5 s for running tasks.
-  botIngress: 5_500,
-  botRuntime: 5_000,
-  subagentRunStore: 3_000,
-  terminalHistory: 2_000,
-  // ImageRunCoordinator.shutdown(): 1.5 s for in-flight requests to settle, then up to
-  // 3 s for background auto-saves to finish before the run ledger closes.
-  imageRuns: 5_000,
-  studioAssets: 2_000,
-  piRuntimeEffects: 2_000,
-  browser: 3_000,
-  botComputers: 5_000,
-  // Recordings get 2 s, SSH hosts 5 s and the local `daemon stop` helper 10 s.
-  // This deadline caps the total; helper commands still running when it
-  // expires get their timeout's SIGTERM at once, and later ones are refused
-  // (terminateDeviceHelperCommands); a refused `daemon stop` falls back to an
-  // identity-checked SIGTERM of the daemon from main.
-  devices: 8_000,
-  mcpServers: 3_000,
-  // settleFoundationModelsHelperStops() waits up to its own 1.5 s.
-  foundationModelsHelper: 2_000,
-  // Agent harness processes get TERM, then KILL after their grace.
-  agentHarness: 4_000,
-  // flushSubagentRuntimeDiagnostics + flushDiagnosticJournal + flushDiagnosticHealth.
-  diagnostics: 3_000,
-} as const;
+interface PendingShutdownStep {
+  readonly label: string;
+}
 
-/**
- * Budgets for the writes that run before the shutdown ceiling is armed. They
- * are bounded on their own: a stuck window-state write is skipped, and a stuck
- * Computer Use write cancels the quit like a failed one.
- */
-const PRE_SHUTDOWN_BUDGET_MS = {
-  windowState: 2_000,
-  computerUseSettings: 5_000,
-} as const;
-
-/**
- * Last-resort bound on the whole quit: the serial steps, the slowest branch
- * of the parallel teardown, the diagnostic flushes, and 5 s of slack. It only
- * catches work that escapes the step budgets, so Aiden never stays half-shut
- * with its window gone. Exit code 1 marks the shutdown as incomplete.
- */
-const SHUTDOWN_HARD_CEILING_MS = (() => {
-  const b = SHUTDOWN_BUDGET_MS;
-  const serial =
-    b.lazyIpcLoads +
-    b.storageCleanup +
-    b.geminiLive +
-    b.parentGenerations +
-    b.backgroundJobs +
-    b.backgroundSubagents +
-    b.subagentRuntime +
-    b.subagentConversations +
-    b.spending +
-    b.analytics +
-    b.soakReceipt +
-    b.remoteAccess;
-  const parallel = Math.max(
-    b.providerSignIn,
-    b.computerUseStatus,
-    b.botIngress + b.botRuntime + b.subagentConversations,
-    b.subagentRunStore,
-    b.terminalHistory,
-    b.imageRuns + b.studioAssets,
-    b.piRuntimeEffects,
-    b.browser,
-    b.botComputers,
-    b.devices,
-    b.mcpServers,
-    b.foundationModelsHelper,
-    b.agentHarness,
-  );
-  return serial + parallel + b.diagnostics + 5_000;
-})();
-const pendingShutdownSteps = new Set<string>();
+const pendingShutdownSteps = new Set<PendingShutdownStep>();
+const pendingStepByInfo = new WeakMap<TeardownStepInfo, PendingShutdownStep>();
 
 /** Run one shutdown step within its budget; a miss or failure is logged, never fatal. */
 async function settleShutdownStep<T>(
@@ -711,15 +658,19 @@ async function settleShutdownStep<T>(
   budgetMs: number,
   step: () => PromiseLike<T> | T,
 ): Promise<DeadlineOutcome<T>> {
-  pendingShutdownSteps.add(label);
-  const outcome = await withDeadline(step, budgetMs);
-  pendingShutdownSteps.delete(label);
-  if (outcome.status === "timed-out") {
-    logger.warn(scope, `${label} did not finish within the shutdown budget.`);
-  } else if (outcome.status === "rejected") {
-    logger.warn(scope, `${label} did not finish cleanly.`, outcome.error);
+  const pending: PendingShutdownStep = { label };
+  pendingShutdownSteps.add(pending);
+  try {
+    const outcome = await withDeadline(step, budgetMs);
+    if (outcome.status === "timed-out") {
+      logger.warn(scope, `${label} did not finish within the shutdown budget.`);
+    } else if (outcome.status === "rejected") {
+      logger.warn(scope, `${label} did not finish cleanly.`, outcome.error);
+    }
+    return outcome;
+  } finally {
+    pendingShutdownSteps.delete(pending);
   }
-  return outcome;
 }
 
 function armShutdownCeiling(): () => void {
@@ -727,7 +678,8 @@ function armShutdownCeiling(): () => void {
     logger.error(
       "main",
       `Shutdown exceeded ${SHUTDOWN_HARD_CEILING_MS / 1000}s; exiting without waiting for: ${
-        [...pendingShutdownSteps].join(", ") || "unknown work"
+        [...new Set([...pendingShutdownSteps].map((step) => step.label))].join(", ") ||
+        "unknown work"
       }.`,
     );
     forceAppQuit = true;
@@ -752,238 +704,372 @@ async function runShutdownAndQuit(settingsPrepared: boolean): Promise<void> {
   shutdownStarted = true;
   // The one record that says a quit got past its confirmations, so a quit that
   // never finishes shows whether shutdown work or a prompt held it.
-  logger.info("electron-lifecycle", "Application shutdown started", { settingsPrepared });
+  logger.info("electron-lifecycle", "Application shutdown started", {
+    settingsPrepared,
+  });
   peekLoadedSubsystem("llmClient")?.setQuitInProgress(true);
-  if (!settingsPrepared) {
-    try {
-      await prepareComputerUseForQuit();
-    } catch (error) {
-      shutdownStarted = false;
-      updateInstall.withdraw();
-      peekLoadedSubsystem("llmClient")?.setQuitInProgress(false);
-      peekLoadedSubsystem("computerUseSettings")?.resumeAfterCancelledShutdown();
-      logger.error("main", "Computer Use state was not durable; Aiden will stay open.", error);
-      return;
-    }
+  // Pre-shutdown durability gates succeeded; commit the terminal quit fence so
+  // lazy subsystems and background Bot startup paths refuse new initialization.
+  const quitGate = await commitProcessShutdownAfter(processQuitFence, () =>
+    settingsPrepared ? undefined : prepareComputerUseForQuit(),
+  );
+  if (!quitGate.committed) {
+    shutdownStarted = false;
+    updateInstall.withdraw();
+    peekLoadedSubsystem("llmClient")?.setQuitInProgress(false);
+    peekLoadedSubsystem("computerUseSettings")?.resumeAfterCancelledShutdown();
+    logger.error(
+      "main",
+      "Computer Use state was not durable; Aiden will stay open.",
+      quitGate.error,
+    );
+    return;
   }
   const disarmShutdownCeiling = armShutdownCeiling();
+  processTeardownRegistry.setHooks({
+    onStepStart: (step) => {
+      const pending: PendingShutdownStep = { label: step.label };
+      pendingStepByInfo.set(step, pending);
+      pendingShutdownSteps.add(pending);
+    },
+    onStepFinish: (step, outcome) => {
+      const pending = pendingStepByInfo.get(step);
+      if (pending) {
+        pendingStepByInfo.delete(step);
+        pendingShutdownSteps.delete(pending);
+      }
+      if (outcome.status === "timed-out") {
+        logger.warn(step.scope, `${step.label} did not finish within the shutdown budget.`);
+      } else if (outcome.status === "rejected") {
+        logger.warn(step.scope, `${step.label} did not finish cleanly.`, outcome.error);
+      }
+    },
+  });
+
+  let parentSettled = true;
+  let backgroundSubagentsSettled = true;
+  let subagentsSettled = true;
+
   // Close lazy IPC admission before peeking loaded subsystems so untouched
   // handler groups are never imported during quit, in-flight imports cannot
   // register or dispatch, and already-loaded groups refuse new invokes while
   // teardown runs.
-  closeLazyIpcGroups(registeredLazyHandlerGroups);
-  if (registeredLazyHandlerGroups.some((group) => group.peekInFlight() !== null)) {
-    await settleShutdownStep(
-      "handlers",
-      "In-flight IPC module loads",
-      SHUTDOWN_BUDGET_MS.lazyIpcLoads,
-      () => settleInFlightLazyIpcGroups(registeredLazyHandlerGroups),
-    );
-  }
-  // Quitting ends Aiden's work, so nothing is left to keep the computer awake for.
-  peekLoadedSubsystem("keepAwake")?.stopKeepAwake();
-  // No goal reviews or rounds start while generations stop: the quit's aborts aren't the person's Stop.
-  peekLoadedSubsystem("goalLoop")?.shutdownGoalLoop();
+  processTeardownRegistry.register({
+    order: TEARDOWN_ORDER.LISTENERS,
+    scope: "handlers",
+    label: "In-flight IPC module loads",
+    budgetMs: SHUTDOWN_BUDGET_MS.lazyIpcLoads,
+    run: async () => {
+      closeLazyIpcGroups(registeredLazyHandlerGroups);
+      if (registeredLazyHandlerGroups.some((group) => group.peekInFlight() !== null)) {
+        await settleInFlightLazyIpcGroups(registeredLazyHandlerGroups);
+      }
+      // Quitting ends Aiden's work, so nothing is left to keep the computer awake for.
+      peekLoadedSubsystem("keepAwake")?.stopKeepAwake();
+      // No goal reviews or rounds start while generations stop: the quit's aborts aren't the person's Stop.
+      peekLoadedSubsystem("goalLoop")?.shutdownGoalLoop();
+    },
+  });
+
   // First, so no further chat or worktree is deleted while the rest of the app stops.
-  const loadedStorageUsage = peekLoadedSubsystem("storageUsageService");
-  if (loadedStorageUsage) {
-    await settleShutdownStep("main", "Storage cleanup", SHUTDOWN_BUDGET_MS.storageCleanup, () =>
-      loadedStorageUsage.shutdown(),
-    );
-  }
-  const loadedGeminiLive = peekLoadedSubsystem("geminiLiveService");
-  if (loadedGeminiLive) {
-    await settleShutdownStep("voice", "Gemini Live", SHUTDOWN_BUDGET_MS.geminiLive, () =>
-      loadedGeminiLive.shutdown(),
-    );
-  }
+  processTeardownRegistry.register({
+    order: TEARDOWN_ORDER.STORAGE_AND_VOICE,
+    scope: "main",
+    label: "Storage cleanup",
+    budgetMs: SHUTDOWN_BUDGET_MS.storageCleanup,
+    run: async () => {
+      const loadedStorageUsage = peekLoadedSubsystem("storageUsageService");
+      if (loadedStorageUsage) await loadedStorageUsage.shutdown();
+    },
+  });
+
+  processTeardownRegistry.register({
+    order: TEARDOWN_ORDER.STORAGE_AND_VOICE,
+    scope: "voice",
+    label: "Gemini Live",
+    budgetMs: SHUTDOWN_BUDGET_MS.geminiLive,
+    run: async () => {
+      const loadedGeminiLive = peekLoadedSubsystem("geminiLiveService");
+      if (loadedGeminiLive) await loadedGeminiLive.shutdown();
+    },
+  });
+
   // Settle parent generations before registry teardown. A child can still be
   // constructing tools before it is registered, and its bounded drain must
   // record any cleanup miss before a packaged-soak receipt is written.
-  const llmClient =
-    peekLoadedSubsystem("llmClient") ?? (await llmClientModule.peekOrAwaitInFlight())?.llmClient;
-  let parentSettled = true;
-  if (llmClient) {
-    llmClient.abortAll();
-    const parentShutdown = await settleShutdownStep(
-      "main",
-      "Parent generations",
-      SHUTDOWN_BUDGET_MS.parentGenerations,
-      () => llmClient.shutdown(),
-    );
-    parentSettled = parentShutdown.status === "fulfilled" && parentShutdown.value;
-    if (parentShutdown.status === "fulfilled" && !parentSettled) {
-      logger.warn(
+  processTeardownRegistry.register({
+    order: TEARDOWN_ORDER.GENERATIONS,
+    scope: "main",
+    label: "Parent generations",
+    run: async () => {
+      const llmClient =
+        peekLoadedSubsystem("llmClient") ??
+        (await llmClientModule.peekOrAwaitInFlight())?.llmClient;
+      if (!llmClient) return;
+      llmClient.abortAll();
+      const parentShutdown = await settleShutdownStep(
         "main",
-        "Parent generation did not settle before the shutdown deadline; forcing application shutdown.",
+        "Parent generations",
+        SHUTDOWN_BUDGET_MS.parentGenerations,
+        () => llmClient.shutdown(),
       );
-    }
-  }
+      parentSettled = parentShutdown.status === "fulfilled" && parentShutdown.value;
+      if (parentShutdown.status === "fulfilled" && !parentSettled) {
+        logger.warn(
+          "main",
+          "Parent generation did not settle before the shutdown deadline; forcing application shutdown.",
+        );
+      }
+    },
+  });
+
   // Background jobs and goal checks stop with the app; follows and
   // goals are saved for the next launch. Bounded so a stuck job never holds quit.
-  const loadedFollowThrough =
-    peekLoadedSubsystem("followThrough") ?? (await followThroughModule.peekOrAwaitInFlight());
-  if (loadedFollowThrough) {
-    await settleShutdownStep(
-      "follow-through",
-      "Background jobs",
-      SHUTDOWN_BUDGET_MS.backgroundJobs,
-      () => loadedFollowThrough.shutdownFollowThrough(),
-    );
-  }
-  const loadedBackgroundSubagents =
-    peekLoadedSubsystem("backgroundSubagents") ??
-    (await backgroundSubagentModule.peekOrAwaitInFlight());
-  let backgroundSubagentsSettled = true;
-  if (loadedBackgroundSubagents) {
-    const backgroundSubagentShutdown = await settleShutdownStep(
-      "subagents",
-      "Background subagents",
-      SHUTDOWN_BUDGET_MS.backgroundSubagents,
-      () => loadedBackgroundSubagents.backgroundSubagentMain.shutdown(2_000),
-    );
-    backgroundSubagentsSettled =
-      backgroundSubagentShutdown.status === "fulfilled" && backgroundSubagentShutdown.value;
-    if (!backgroundSubagentsSettled) {
-      logger.warn(
-        "main",
-        "Background subagents did not settle before the shutdown deadline; forcing application shutdown.",
+  processTeardownRegistry.register({
+    order: TEARDOWN_ORDER.BACKGROUND_WORK,
+    scope: "follow-through",
+    label: "Background jobs",
+    budgetMs: SHUTDOWN_BUDGET_MS.backgroundJobs,
+    run: async () => {
+      const loadedFollowThrough =
+        peekLoadedSubsystem("followThrough") ?? (await followThroughModule.peekOrAwaitInFlight());
+      if (loadedFollowThrough) await loadedFollowThrough.shutdownFollowThrough();
+    },
+  });
+
+  processTeardownRegistry.register({
+    order: TEARDOWN_ORDER.BACKGROUND_WORK,
+    scope: "subagents",
+    label: "Background subagents",
+    run: async () => {
+      const loadedBackgroundSubagents =
+        peekLoadedSubsystem("backgroundSubagents") ??
+        (await backgroundSubagentModule.peekOrAwaitInFlight());
+      if (!loadedBackgroundSubagents) return;
+      const backgroundSubagentShutdown = await settleShutdownStep(
+        "subagents",
+        "Background subagents",
+        SHUTDOWN_BUDGET_MS.backgroundSubagents,
+        () => loadedBackgroundSubagents.backgroundSubagentMain.shutdown(2_000),
       );
-    }
-  }
-  if (designCanvasLoader.beginShutdown()) {
-    // Each chat's canvas page and viewports, written at most once a second while running.
-    await settleShutdownStep("design", "Design canvas views", SHUTDOWN_BUDGET_MS.designViews, () =>
-      designCanvasLoader.flushForShutdown({
+      backgroundSubagentsSettled =
+        backgroundSubagentShutdown.status === "fulfilled" && backgroundSubagentShutdown.value;
+      if (!backgroundSubagentsSettled) {
+        logger.warn(
+          "main",
+          "Background subagents did not settle before the shutdown deadline; forcing application shutdown.",
+        );
+      }
+    },
+  });
+
+  processTeardownRegistry.register({
+    order: TEARDOWN_ORDER.BACKGROUND_WORK,
+    scope: "design",
+    label: "Design canvas views",
+    budgetMs: SHUTDOWN_BUDGET_MS.designViews,
+    run: async () => {
+      if (!designCanvasLoader.beginShutdown()) return;
+      // Each chat's canvas page and viewports, written at most once a second while running.
+      await designCanvasLoader.flushForShutdown({
         drainBudgetMs: DESIGN_VIEWS_SHUTDOWN_DRAIN_BUDGET_MS,
-      }),
-    );
-  }
-  const subagentRuntimeRegistry =
-    peekLoadedSubsystem("subagentRuntimeRegistry") ??
-    (await subagentRuntimeModule.peekOrAwaitInFlight())?.subagentRuntimeRegistry;
-  let subagentsSettled = backgroundSubagentsSettled;
-  if (subagentRuntimeRegistry) {
-    const subagentShutdown = await settleShutdownStep(
-      "main",
-      "Subagent runtime",
-      SHUTDOWN_BUDGET_MS.subagentRuntime,
-      () => subagentRuntimeRegistry.shutdown(),
-    );
-    const runtimeSettled = subagentShutdown.status === "fulfilled" && subagentShutdown.value;
-    subagentsSettled = subagentsSettled && runtimeSettled;
-    if (!runtimeSettled) {
-      logger.warn(
+      });
+    },
+  });
+
+  processTeardownRegistry.register({
+    order: TEARDOWN_ORDER.SUBAGENTS,
+    scope: "main",
+    label: "Subagent runtime",
+    run: async () => {
+      const subagentRuntimeRegistry =
+        peekLoadedSubsystem("subagentRuntimeRegistry") ??
+        (await subagentRuntimeModule.peekOrAwaitInFlight())?.subagentRuntimeRegistry;
+      subagentsSettled = backgroundSubagentsSettled;
+      if (!subagentRuntimeRegistry) return;
+      const subagentShutdown = await settleShutdownStep(
         "main",
-        "Subagent work did not settle before the shutdown deadline; forcing application shutdown.",
+        "Subagent runtime",
+        SHUTDOWN_BUDGET_MS.subagentRuntime,
+        () => subagentRuntimeRegistry.shutdown(),
       );
-    }
-  }
+      const runtimeSettled = subagentShutdown.status === "fulfilled" && subagentShutdown.value;
+      subagentsSettled = subagentsSettled && runtimeSettled;
+      if (!runtimeSettled) {
+        logger.warn(
+          "main",
+          "Subagent work did not settle before the shutdown deadline; forcing application shutdown.",
+        );
+      }
+    },
+  });
+
   // Stopped helpers save their conversations in the background; give those
   // saves a moment so a quit keeps the last of what each helper did.
-  const loadedSubagentSupervisor = peekLoadedSubsystem("subagentSupervisor");
-  if (loadedSubagentSupervisor) {
-    await settleShutdownStep(
-      "subagents",
-      "Helper conversations",
-      SHUTDOWN_BUDGET_MS.subagentConversations,
-      () => loadedSubagentSupervisor.flushPendingSubagentTranscripts(),
-    );
-  }
+  processTeardownRegistry.register({
+    order: TEARDOWN_ORDER.SUBAGENTS,
+    scope: "subagents",
+    label: "Helper conversations",
+    budgetMs: SHUTDOWN_BUDGET_MS.subagentConversations,
+    run: async () => {
+      const loadedSubagentSupervisor = peekLoadedSubsystem("subagentSupervisor");
+      if (loadedSubagentSupervisor) {
+        await loadedSubagentSupervisor.flushPendingSubagentTranscripts();
+      }
+    },
+  });
+
   // Every reply has settled: save the last spending, usage-limit and usage changes.
-  await settleShutdownStep(
-    "main",
-    "Spending, usage limits and usage",
-    SHUTDOWN_BUDGET_MS.spending,
-    () =>
-      Promise.all([
+  processTeardownRegistry.register({
+    order: TEARDOWN_ORDER.ACCOUNTING_AND_ANALYTICS,
+    scope: "main",
+    label: "Spending, usage limits and usage",
+    budgetMs: SHUTDOWN_BUDGET_MS.spending,
+    run: async () => {
+      await Promise.all([
         peekLoadedSubsystem("spending")?.flush(),
         peekLoadedSubsystem("usageLimits")?.flush(),
         usageStore.flush(),
-      ]),
-  );
-  // Send queued usage data, bounded (the service caps itself at 1.5 s).
-  await settleShutdownStep("main", "Usage data", SHUTDOWN_BUDGET_MS.analytics, () =>
-    analyticsService().shutdown(),
-  );
-  const session = pendingPackagedSubagentSoakReceipt;
-  pendingPackagedSubagentSoakReceipt = undefined;
-  const soakMetrics = session
-    ? (peekLoadedSubsystem("subagentHealthMetrics") ??
-      (await subagentHealthMetricsModule.load()).subagentHealthMetrics)
-    : undefined;
-  const quitReceiptFinalization = await tryFinalizeSubagentPackagedSoakQuitReceipt(
-    session,
-    parentSettled,
-    subagentsSettled,
-    {
-      flushMetrics: () => (soakMetrics ? soakMetrics.flush() : Promise.resolve()),
-      snapshotMetrics: () => {
-        if (!soakMetrics) throw new Error("Subagent health metrics unavailable.");
-        return soakMetrics.snapshotForPackagedSoak();
-      },
-      writeReceipt: writeSubagentPackagedSoakReceipt,
+      ]);
     },
-  );
-  if (quitReceiptFinalization.status === "lifecycle_unsettled") {
-    logger.warn(
-      "main",
-      "Skipping packaged subagent soak quit receipt because lifecycle teardown was incomplete.",
-    );
-  } else if (quitReceiptFinalization.status === "timed_out") {
-    logger.warn(
-      "main",
-      "Packaged subagent soak receipt finalization exceeded its shutdown budget; continuing without a receipt.",
-    );
-  } else if (quitReceiptFinalization.status === "failed") {
-    logger.error(
-      "main",
-      "Packaged subagent soak metrics or receipt could not be finalized; continuing shutdown without a receipt.",
-      quitReceiptFinalization.error,
-    );
-  }
-  if (requiresSubagentPackagedSoakFailureExit(session, quitReceiptFinalization)) {
-    logger.error(
-      "main",
-      "Packaged subagent soak finalization did not create a valid receipt; exiting with failure.",
-    );
-    // Do not let later asynchronous cleanup give a timed-out receipt writer
-    // time to publish evidence after its lifecycle has already failed closed.
-    await flushSubagentRuntimeDiagnostics(1_000);
-    disarmShutdownCeiling();
-    app.exit(1);
-    return;
-  }
-  const loadedAidenRemote =
-    peekLoadedSubsystem("aidenRemote") ?? (await aidenRemoteModule.peekOrAwaitInFlight());
-  if (loadedAidenRemote) {
-    await settleShutdownStep("aiden-remote", "Remote Access", SHUTDOWN_BUDGET_MS.remoteAccess, () =>
-      loadedAidenRemote.stopAidenRemoteServiceAndSettle(),
-    );
-  }
-  cleanupApplication();
-  await Promise.all([
-    (async () => {
+  });
+
+  // Send queued usage data, bounded (the service caps itself at 1.5 s).
+  processTeardownRegistry.register({
+    order: TEARDOWN_ORDER.ACCOUNTING_AND_ANALYTICS,
+    scope: "main",
+    label: "Usage data",
+    budgetMs: SHUTDOWN_BUDGET_MS.analytics,
+    run: () => analyticsService().shutdown(),
+  });
+
+  processTeardownRegistry.register({
+    order: TEARDOWN_ORDER.SOAK_RECEIPT,
+    scope: "main",
+    label: "Packaged subagent soak receipt",
+    run: async () => {
+      const session = pendingPackagedSubagentSoakReceipt;
+      pendingPackagedSubagentSoakReceipt = undefined;
+      const soakMetrics = session
+        ? (peekLoadedSubsystem("subagentHealthMetrics") ??
+          (await subagentHealthMetricsModule.load()).subagentHealthMetrics)
+        : undefined;
+      const quitReceiptFinalization = await tryFinalizeSubagentPackagedSoakQuitReceipt(
+        session,
+        parentSettled,
+        subagentsSettled,
+        {
+          flushMetrics: () => (soakMetrics ? soakMetrics.flush() : Promise.resolve()),
+          snapshotMetrics: () => {
+            if (!soakMetrics) throw new Error("Subagent health metrics unavailable.");
+            return soakMetrics.snapshotForPackagedSoak();
+          },
+          writeReceipt: writeSubagentPackagedSoakReceipt,
+        },
+      );
+      if (quitReceiptFinalization.status === "lifecycle_unsettled") {
+        logger.warn(
+          "main",
+          "Skipping packaged subagent soak quit receipt because lifecycle teardown was incomplete.",
+        );
+      } else if (quitReceiptFinalization.status === "timed_out") {
+        logger.warn(
+          "main",
+          "Packaged subagent soak receipt finalization exceeded its shutdown budget; continuing without a receipt.",
+        );
+      } else if (quitReceiptFinalization.status === "failed") {
+        logger.error(
+          "main",
+          "Packaged subagent soak metrics or receipt could not be finalized; continuing shutdown without a receipt.",
+          quitReceiptFinalization.error,
+        );
+      }
+      if (requiresSubagentPackagedSoakFailureExit(session, quitReceiptFinalization)) {
+        logger.error(
+          "main",
+          "Packaged subagent soak finalization did not create a valid receipt; exiting with failure.",
+        );
+        // Do not let later asynchronous cleanup give a timed-out receipt writer
+        // time to publish evidence after its lifecycle has already failed closed.
+        await flushSubagentRuntimeDiagnostics(1_000);
+        disarmShutdownCeiling();
+        processTeardownRegistry.abort();
+        app.exit(1);
+        return;
+      }
+    },
+  });
+
+  processTeardownRegistry.register({
+    order: TEARDOWN_ORDER.REMOTE_ACCESS,
+    scope: "aiden-remote",
+    label: "Remote Access",
+    budgetMs: SHUTDOWN_BUDGET_MS.remoteAccess,
+    run: async () => {
+      const loadedAidenRemote =
+        peekLoadedSubsystem("aidenRemote") ?? (await aidenRemoteModule.peekOrAwaitInFlight());
+      if (loadedAidenRemote) await loadedAidenRemote.stopAidenRemoteServiceAndSettle();
+    },
+  });
+
+  processTeardownRegistry.register({
+    order: TEARDOWN_ORDER.SYNC_CLEANUP,
+    scope: "main",
+    label: "Application cleanup",
+    run: () => {
+      cleanupApplication();
+    },
+  });
+
+  processTeardownRegistry.register({
+    order: TEARDOWN_ORDER.BOT_STARTUP_DRAIN,
+    scope: "bots",
+    label: "In-flight Bot startup",
+    budgetMs: SHUTDOWN_BUDGET_MS.botStartupDrain,
+    run: async () => {
+      // Loading (or awaiting an in-flight load of) the startup bundle may
+      // initialize the Bot lifecycle bridge; drain that before subsystem teardown.
+      const loadedBotStartupBundle = await botStartupBundleModule.peekOrAwaitInFlight();
+      loadedBotStartupBundle?.disposeConnectionSetupFocusTracking();
+      const drain = loadedBotStartupBundle?.drainBotStartupForShutdown ?? peekBotStartupDrain();
+      if (drain) await drain();
+    },
+  });
+
+  processTeardownRegistry.register({
+    order: TEARDOWN_ORDER.PARALLEL_SUBSYSTEMS,
+    parallelGroup: "subsystems",
+    scope: "main",
+    label: "Provider sign-in",
+    budgetMs: SHUTDOWN_BUDGET_MS.providerSignIn,
+    run: async () => {
       const providerAuth = peekLoadedSubsystem("providerAuthFlow");
-      if (!providerAuth) return;
-      await settleShutdownStep("main", "Provider sign-in", SHUTDOWN_BUDGET_MS.providerSignIn, () =>
-        providerAuth.shutdownProviderAuthFlow(),
-      );
-    })(),
-    (async () => {
+      if (providerAuth) await providerAuth.shutdownProviderAuthFlow();
+    },
+  });
+
+  processTeardownRegistry.register({
+    order: TEARDOWN_ORDER.PARALLEL_SUBSYSTEMS,
+    parallelGroup: "subsystems",
+    scope: "computer-use",
+    label: "Computer Use status",
+    budgetMs: SHUTDOWN_BUDGET_MS.computerUseStatus,
+    run: async () => {
       const status = peekLoadedSubsystem("computerUseStatus");
-      if (!status) return;
-      await settleShutdownStep(
-        "computer-use",
-        "Computer Use status",
-        SHUTDOWN_BUDGET_MS.computerUseStatus,
-        () => status.shutdown(),
-      );
-    })(),
-    (async () => {
+      if (status) await status.shutdown();
+    },
+  });
+
+  processTeardownRegistry.register({
+    order: TEARDOWN_ORDER.PARALLEL_SUBSYSTEMS,
+    parallelGroup: "subsystems",
+    scope: "bots",
+    label: "Bot teardown",
+    run: async () => {
       // Stop Bot ingress first so nothing reopens the runtime, then close
-      // every Bot harness: a running turn is left interrupted (Resume on
-      // next start) and the profile lock is released.
+      // every Bot harness: a running turn is left interrupted (Resume on next
+      // start) and the profile lock is released. In-flight Bot startup was
+      // already drained at TEARDOWN_ORDER.BOT_STARTUP_DRAIN.
       const scheduleService =
         peekLoadedSubsystem("scheduleService") ??
         (await scheduleModule.peekOrAwaitInFlight())?.scheduleService;
@@ -1008,23 +1094,31 @@ async function runShutdownAndQuit(settingsPrepared: boolean): Promise<void> {
           () => botSubagentSupervisor.flushPendingSubagentTranscripts(),
         );
       }
-    })(),
-    (async () => {
+    },
+  });
+
+  processTeardownRegistry.register({
+    order: TEARDOWN_ORDER.PARALLEL_SUBSYSTEMS,
+    parallelGroup: "subsystems",
+    scope: "subagents",
+    label: "Subagent run store",
+    budgetMs: SHUTDOWN_BUDGET_MS.subagentRunStore,
+    run: async () => {
       const loadedRunStore =
         peekLoadedSubsystem("subagentRunStore") ??
         (await subagentRunStoreModule.peekOrAwaitInFlight())?.subagentRunStore;
       if (!loadedRunStore) return;
-      await settleShutdownStep(
-        "subagents",
-        "Subagent run store",
-        SHUTDOWN_BUDGET_MS.subagentRunStore,
-        async () => {
-          await loadedRunStore.flush();
-          await loadedRunStore.close();
-        },
-      );
-    })(),
-    (async () => {
+      await loadedRunStore.flush();
+      await loadedRunStore.close();
+    },
+  });
+
+  processTeardownRegistry.register({
+    order: TEARDOWN_ORDER.PARALLEL_SUBSYSTEMS,
+    parallelGroup: "subsystems",
+    scope: "terminal",
+    label: "Terminal teardown",
+    run: async () => {
       const terminalService =
         peekLoadedSubsystem("terminalService") ??
         (await terminalModule.peekOrAwaitInFlight())?.terminalService;
@@ -1035,8 +1129,30 @@ async function runShutdownAndQuit(settingsPrepared: boolean): Promise<void> {
         SHUTDOWN_BUDGET_MS.terminalHistory,
         () => terminalService.flushHistory(),
       );
-    })(),
-    (async () => {
+      if (updateInstall.armed) {
+        await settleShutdownStep(
+          "terminal",
+          "Terminal restart handoff",
+          SHUTDOWN_BUDGET_MS.terminalDaemon,
+          () => terminalService.prepareRestartHandoff(),
+        );
+      } else {
+        await settleShutdownStep(
+          "terminal",
+          "Terminal daemon",
+          SHUTDOWN_BUDGET_MS.terminalDaemon,
+          () => terminalService.shutdown(),
+        );
+      }
+    },
+  });
+
+  processTeardownRegistry.register({
+    order: TEARDOWN_ORDER.PARALLEL_SUBSYSTEMS,
+    parallelGroup: "subsystems",
+    scope: "studio",
+    label: "Image runs and Studio assets",
+    run: async () => {
       // Image runs record their end (and close the run ledger) before the asset store closes.
       // A ledger that was never opened (flag off) resolves at once.
       const loadedCreateImages =
@@ -1053,37 +1169,52 @@ async function runShutdownAndQuit(settingsPrepared: boolean): Promise<void> {
         SHUTDOWN_BUDGET_MS.studioAssets,
         () => studioAssetStore.close(),
       );
-    })(),
-    (async () => {
-      await settleShutdownStep(
-        "pi",
-        "Pi runtime effect journal",
-        SHUTDOWN_BUDGET_MS.piRuntimeEffects,
-        () => piRuntimeEffectStore.close(),
-      );
-    })(),
-    (async () => {
+    },
+  });
+
+  processTeardownRegistry.register({
+    order: TEARDOWN_ORDER.PARALLEL_SUBSYSTEMS,
+    parallelGroup: "subsystems",
+    scope: "pi",
+    label: "Pi runtime effect journal",
+    budgetMs: SHUTDOWN_BUDGET_MS.piRuntimeEffects,
+    run: () => piRuntimeEffectStore.close(),
+  });
+
+  processTeardownRegistry.register({
+    order: TEARDOWN_ORDER.PARALLEL_SUBSYSTEMS,
+    parallelGroup: "subsystems",
+    scope: "browser",
+    label: "The browser",
+    budgetMs: SHUTDOWN_BUDGET_MS.browser,
+    run: async () => {
       const loadedBrowser =
         peekLoadedSubsystem("browserService") ??
         (await browserModule.peekOrAwaitInFlight())?.browserService;
-      if (!loadedBrowser) return;
-      await settleShutdownStep("browser", "The browser", SHUTDOWN_BUDGET_MS.browser, () =>
-        loadedBrowser.shutdown(),
-      );
-    })(),
-    // Every running Bot computer is asked to stop, then forced, inside the budget;
-    // a computer that never started (or no Apple silicon) resolves at once.
-    (async () => {
+      if (loadedBrowser) await loadedBrowser.shutdown();
+    },
+  });
+
+  // Every running Bot computer is asked to stop, then forced, inside the budget;
+  // a computer that never started (or no Apple silicon) resolves at once.
+  processTeardownRegistry.register({
+    order: TEARDOWN_ORDER.PARALLEL_SUBSYSTEMS,
+    parallelGroup: "subsystems",
+    scope: "bot-computers",
+    label: "Bot computers",
+    budgetMs: SHUTDOWN_BUDGET_MS.botComputers,
+    run: async () => {
       const loadedBotComputers = peekLoadedSubsystem("botComputers");
-      if (!loadedBotComputers) return;
-      await settleShutdownStep(
-        "bot-computers",
-        "Bot computers",
-        SHUTDOWN_BUDGET_MS.botComputers,
-        () => loadedBotComputers.shutdownBotComputers(4_000),
-      );
-    })(),
-    (async () => {
+      if (loadedBotComputers) await loadedBotComputers.shutdownBotComputers(4_000);
+    },
+  });
+
+  processTeardownRegistry.register({
+    order: TEARDOWN_ORDER.PARALLEL_SUBSYSTEMS,
+    parallelGroup: "subsystems",
+    scope: "devices",
+    label: "Devices",
+    run: async () => {
       const loadedDevices =
         peekLoadedSubsystem("devices") ?? (await devicesHandlerModule.peekOrAwaitInFlight());
       if (!loadedDevices) return;
@@ -1095,55 +1226,95 @@ async function runShutdownAndQuit(settingsPrepared: boolean): Promise<void> {
       );
       // The helpers' own stop timeouts can outlast this budget; end any still running before quit.
       if (outcome.status === "timed-out") loadedDevices.terminateDeviceHelperCommands();
-    })(),
-    // cleanupApplication() asked any running Foundation Models helper to stop; its
-    // PID is checked asynchronously first, so wait (bounded) for the signal.
-    (async () => {
+    },
+  });
+
+  // cleanupApplication() asked any running Foundation Models helper to stop; its
+  // PID is checked asynchronously first, so wait (bounded) for the signal.
+  processTeardownRegistry.register({
+    order: TEARDOWN_ORDER.PARALLEL_SUBSYSTEMS,
+    parallelGroup: "subsystems",
+    scope: "main",
+    label: "Foundation Models helper",
+    budgetMs: SHUTDOWN_BUDGET_MS.foundationModelsHelper,
+    run: async () => {
       const loadedFoundationModels =
         peekLoadedSubsystem("foundationModels") ??
         (await foundationModelsModule.peekOrAwaitInFlight());
       if (!loadedFoundationModels) return;
-      await settleShutdownStep(
-        "main",
-        "Foundation Models helper",
-        SHUTDOWN_BUDGET_MS.foundationModelsHelper,
-        () =>
-          loadedFoundationModels.settleFoundationModelsHelperStops(1_500).then((settled) => {
-            if (!settled)
-              logger.warn(
-                "main",
-                "Foundation Models helper stop did not settle within the shutdown budget.",
-              );
-          }),
-      );
-    })(),
-    // Stdio children that miss the budget are still signalled by their transports' close.
-    (async () => {
+      const settled = await loadedFoundationModels.settleFoundationModelsHelperStops(1_500);
+      if (!settled) {
+        logger.warn(
+          "main",
+          "Foundation Models helper stop did not settle within the shutdown budget.",
+        );
+      }
+    },
+  });
+
+  // Stdio children that miss the budget are still signalled by their transports' close.
+  processTeardownRegistry.register({
+    order: TEARDOWN_ORDER.PARALLEL_SUBSYSTEMS,
+    parallelGroup: "subsystems",
+    scope: "main",
+    label: "MCP servers",
+    budgetMs: SHUTDOWN_BUDGET_MS.mcpServers,
+    run: async () => {
       const loadedMcp =
         peekLoadedSubsystem("mcpManager") ?? (await mcpModule.peekOrAwaitInFlight())?.mcpManager;
       if (!loadedMcp) return;
-      await settleShutdownStep("main", "MCP servers", SHUTDOWN_BUDGET_MS.mcpServers, () =>
-        loadedMcp.closeAllWithin(2_000).then((closed) => {
-          if (!closed) logger.warn("main", "MCP servers did not close within the shutdown budget.");
-        }),
-      );
-    })(),
-    // Agent processes TERM, then KILL after their grace; anything left at exit is killed synchronously.
-    (async () => {
+      const closed = await loadedMcp.closeAllWithin(2_000);
+      if (!closed) logger.warn("main", "MCP servers did not close within the shutdown budget.");
+    },
+  });
+
+  // Agent processes TERM, then KILL after their grace; anything left at exit is killed synchronously.
+  processTeardownRegistry.register({
+    order: TEARDOWN_ORDER.PARALLEL_SUBSYSTEMS,
+    parallelGroup: "subsystems",
+    scope: "acp",
+    label: "Agent harness processes",
+    budgetMs: SHUTDOWN_BUDGET_MS.agentHarness,
+    run: async () => {
       const loadedAntigravity = peekLoadedSubsystem("antigravity");
-      if (!loadedAntigravity) return;
-      await settleShutdownStep(
-        "acp",
-        "Agent harness processes",
-        SHUTDOWN_BUDGET_MS.agentHarness,
-        () => loadedAntigravity.shutdownAntigravity(),
-      );
-    })(),
-  ]);
-  await flushSubagentRuntimeDiagnostics(1_000);
-  await flushDiagnosticJournal(1_000);
-  await flushDiagnosticHealth(1_000);
-  peekLoadedSubsystem("piCredentialStore")?.clearCache();
+      if (loadedAntigravity) await loadedAntigravity.shutdownAntigravity();
+    },
+  });
+
+  processTeardownRegistry.register({
+    order: TEARDOWN_ORDER.FINAL_FLUSH,
+    scope: "main",
+    label: "Final diagnostic flush",
+    afterAbandonedSteps: true,
+    abandonedSettleMs: SHUTDOWN_ABANDONED_STEP_WAIT_MS,
+    run: async () => {
+      await flushSubagentRuntimeDiagnostics(1_000);
+      await flushDiagnosticJournal(1_000);
+      await flushDiagnosticHealth(1_000);
+      peekLoadedSubsystem("piCredentialStore")?.clearCache();
+    },
+  });
+
+  let teardownResult: TeardownRunResult;
+  try {
+    teardownResult = await processTeardownRegistry.runAll();
+    if (!teardownResult.aborted) await processTeardownRegistry.whenDrained();
+  } catch (error) {
+    logger.error("main", "Application teardown failed unexpectedly; exiting with failure.", error);
+    forceAppQuit = true;
+    disarmShutdownCeiling();
+    app.exit(1);
+    return;
+  }
+  if (teardownResult.aborted) {
+    // abort() is fail-closed: shutdown is already committed, so never return
+    // to a running app without quitting or exiting.
+    logger.error("main", "Application teardown aborted; exiting with failure.");
+    forceAppQuit = true;
+    disarmShutdownCeiling();
+    app.exit(1);
+    return;
+  }
   forceAppQuit = true;
   if (updateInstall.take()) {
     if (appUpdateService.installDownloadedUpdateAndRestart()) {
@@ -1155,6 +1326,15 @@ async function runShutdownAndQuit(settingsPrepared: boolean): Promise<void> {
       "updater",
       "The update installer did not start after shutdown; falling back to a normal quit.",
     );
+    const terminalService = peekLoadedSubsystem("terminalService");
+    if (terminalService) {
+      await settleShutdownStep(
+        "terminal",
+        "Terminal daemon",
+        SHUTDOWN_BUDGET_MS.terminalDaemon,
+        () => terminalService.shutdown(),
+      );
+    }
   }
   app.quit();
 }
@@ -1514,7 +1694,9 @@ async function requestWindowReload(
 
 /** A quit that ends without shutting down says why, so a quit that never finishes can be traced. */
 function quitNotStarted(reason: string): false {
-  logger.info("electron-lifecycle", "Application quit was not started", { reason });
+  logger.info("electron-lifecycle", "Application quit was not started", {
+    reason,
+  });
   return false;
 }
 
@@ -2080,7 +2262,7 @@ async function createMainWindow(
   createdWindow.webContents.on("did-start-loading", () => {
     resetRendererReadiness();
     const terminalService = peekLoadedSubsystem("terminalService");
-    if (terminalService) terminalService.closeForWebContents(createdWebContentsId);
+    if (terminalService) terminalService.detachForWebContents(createdWebContentsId);
     peekLoadedSubsystem("browserService")?.closeForWebContents(createdWebContentsId);
   });
   createdWindow.webContents.on("render-process-gone", (_event, details) => {
@@ -2107,7 +2289,7 @@ async function createMainWindow(
     });
     rendererReadiness.reset();
     const terminalService = peekLoadedSubsystem("terminalService");
-    if (terminalService) terminalService.closeForWebContents(createdWebContentsId);
+    if (terminalService) terminalService.detachForWebContents(createdWebContentsId);
     peekLoadedSubsystem("browserService")?.closeForWebContents(createdWebContentsId);
     if (windowGone()) return;
     const recoveryDecision = decideRendererRecovery(rendererCrashTimes, Date.now());
@@ -2161,7 +2343,10 @@ async function createMainWindow(
         event: "renderer-recovery",
         outcome: "failed",
         code: projected.code,
-        fields: { errorType: projected.errorType, fingerprint: projected.fingerprint ?? null },
+        fields: {
+          errorType: projected.errorType,
+          fingerprint: projected.fingerprint ?? null,
+        },
       });
       logger.error("main", "Could not recover the main renderer after it exited.", error);
       if (!createdWindow.isDestroyed()) createdWindow.destroy();
@@ -2219,7 +2404,10 @@ async function createMainWindow(
       event: "renderer-preload-failed",
       outcome: "failed",
       code: projected.code,
-      fields: { errorType: projected.errorType, fingerprint: projected.fingerprint ?? null },
+      fields: {
+        errorType: projected.errorType,
+        fingerprint: projected.fingerprint ?? null,
+      },
     });
     logger.error(
       "renderer-lifecycle",
@@ -2250,7 +2438,7 @@ async function createMainWindow(
     void requestWindowClose(createdWindow);
   });
   createdWindow.on("closed", () => {
-    peekLoadedSubsystem("terminalService")?.closeForWebContents(createdWebContentsId);
+    peekLoadedSubsystem("terminalService")?.detachForWebContents(createdWebContentsId);
     peekLoadedSubsystem("browserService")?.closeForWebContents(createdWebContentsId);
     if (mainWindow === createdWindow) {
       mainWindow = null;
@@ -2552,7 +2740,10 @@ registerAppPathOpener(async (path) => {
 
 // The last settings the menu was built from, and the commands the renderer
 // reports it can run now, so the menu can be rebuilt when either changes.
-let applicationMenuInputs: { settings: AppSettings; acceleratorsEnabled: boolean } | null = null;
+let applicationMenuInputs: {
+  settings: AppSettings;
+  acceleratorsEnabled: boolean;
+} | null = null;
 let applicationMenuAvailable: ReadonlySet<string> | null = null;
 
 registerWindowControlHandlers<BrowserWindow>({
@@ -2563,7 +2754,11 @@ registerWindowControlHandlers<BrowserWindow>({
     if (!menu) return false;
     // The renderer measures in CSS pixels; the menu wants window points.
     const zoom = window.webContents.getZoomFactor();
-    menu.popup({ window, x: Math.round(point.x * zoom), y: Math.round(point.y * zoom) });
+    menu.popup({
+      window,
+      x: Math.round(point.x * zoom),
+      y: Math.round(point.y * zoom),
+    });
     return true;
   },
 });
@@ -2641,7 +2836,11 @@ if (!ownsSingleInstanceLock) {
         event: "child-process-gone",
         outcome: "failed",
         code: "internal-error",
-        fields: { processType: details.type, reason: details.reason, exitCode: details.exitCode },
+        fields: {
+          processType: details.type,
+          reason: details.reason,
+          exitCode: details.exitCode,
+        },
       },
       { duringShutdown: cleanupStarted || shutdownStarted },
     );
@@ -2882,6 +3081,21 @@ if (!ownsSingleInstanceLock) {
       });
       if (runtimeProfile.id === "development" && process.platform === "darwin") {
         app.dock?.setBadge("DEV");
+      }
+      // Claim any pending restart-handoff PTY daemon ticket immediately (well
+      // inside the 120 s handoff window) or reap leftover daemon state from a
+      // prior crash, SIGKILL, or expired handoff.
+      const ptyRuntimeRoot = path.join(app.getPath("userData"), "pty");
+      let hasPendingPtyState = false;
+      try {
+        hasPendingPtyState = existsSync(ptyRuntimeRoot) && readdirSync(ptyRuntimeRoot).length > 0;
+      } catch {
+        hasPendingPtyState = false;
+      }
+      if (hasPendingPtyState) {
+        void terminalModule.load().catch((error: unknown) => {
+          logger.warn("terminal", "Could not adopt or reap terminal daemon state.", error);
+        });
       }
       // Inbox snoozes: one timer for the next wake, plus the early wake when
       // a run needs an approval, an answer, or fails. Local only.
@@ -3265,14 +3479,14 @@ if (!ownsSingleInstanceLock) {
             error,
           ),
       });
-      if (hostPlatformCapabilities().bots && !shutdownHasBegun()) {
+      if (hostPlatformCapabilities().bots && !isShutdownCommitted()) {
         const [hasPersistedBots, chats] = await Promise.all([
           hasPersistedBotState(runtimeProfile.userDataPath),
           chatStore.list(),
         ]);
         const hasBotStateOrChats =
           hasPersistedBots || chats.some((chat) => chat.botId !== undefined);
-        if (hasBotStateOrChats && !shutdownHasBegun()) {
+        if (hasBotStateOrChats && !isShutdownCommitted()) {
           const [
             { installElectronConnectorWatchTransport },
             {
@@ -3285,11 +3499,12 @@ if (!ownsSingleInstanceLock) {
             botStartupBundleModule.load(),
           ]);
           installElectronConnectorWatchTransport(true);
-          if (!shutdownHasBegun()) {
+          if (!isShutdownCommitted()) {
             const outcome = await startBotApplication({
               supported: hostPlatformCapabilities().bots,
               initialize: initializeBotApplicationService,
               trackConnectionSetupFocus,
+              isShutdownCommitted,
               logError: (message, error) => logger.error("bots", message, error),
             });
             if (outcome === "started") markBotApplicationStarted();
@@ -3723,13 +3938,14 @@ if (!ownsSingleInstanceLock) {
           scheduleModule.load(),
           scheduledTaskTriggersModule.load(),
         ]);
-        // Hold the startup catch-up burst while the screen is locked, and
-        // re-check it whenever the machine wakes or unlocks.
+        // Pause timer arming across OS sleep, hold catch-up while the screen is
+        // locked, and reconcile due tasks immediately on wake or unlock.
         scheduleService.setCatchUpDeferPolicy(
           () => powerMonitor.getSystemIdleState(1) === "locked",
         );
-        powerMonitor.on("resume", () => scheduleService.reevaluateCatchUp());
-        powerMonitor.on("unlock-screen", () => scheduleService.reevaluateCatchUp());
+        powerMonitor.on("suspend", () => scheduleService.suspend());
+        powerMonitor.on("resume", () => scheduleService.resume());
+        powerMonitor.on("unlock-screen", () => scheduleService.resume());
         if (!shutdownHasBegun()) await scheduleService.start();
         // Chat tasks that run when something happens; never hold keep-awake.
         if (!shutdownHasBegun()) {

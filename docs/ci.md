@@ -71,7 +71,11 @@ cancelling CI never cancels a release. Runner capacity can still cause queueing.
   `scripts/tsconfig.json` for `scripts/` and `docs/`; `npm run type-check:e2e`,
   covering `tests/e2e` and `tests/generative-ui`; and
   `npm --prefix packages/cli run type-check` after `npm --prefix packages/cli ci`
-  when `cli` is selected), lint (enforcing `@typescript-eslint` `flat/recommended`
+  when `cli` is selected), Rust static checks (`npm run check:rust`, running
+  `cargo fmt -- --check` across `native/*` crates and `cargo clippy --locked --all-targets -- -D warnings`
+  for `linux-managed-payload` on Linux plus `computer-use-broker` on macOS from
+  each crate's directory so `rust-toolchain.toml` and `.cargo/config.toml`
+  apply), lint (enforcing `@typescript-eslint` `flat/recommended`
   across `.ts`, `.tsx`, `.mts`, and `.cts`, React 19 ref checks, and the MCP client
   and PostHog import bans; Node globals apply to Node `.js`/`.mjs`/`.cjs` scripts
   but not browser worklets or design-board Next shims; standalone
@@ -79,9 +83,13 @@ cancelling CI never cancels a release. Runner capacity can still cause queueing.
   root with the root ESLint install and `eslint.config.js`, so the package import
   ban and `dist/**` ignore apply, and gates `test:cli`, `server-bundle.yml`, and
   `packages/cli/Dockerfile`), and
-  Aiden design rules run on Ubuntu in `static`. The always-run `policy` job also
-  verifies that every git-tracked TypeScript file belongs to a CI-checked
-  `tsconfig.json`. One Ubuntu
+  Aiden design rules (`npm run check:aiden-rules`) run on Ubuntu in `static`.
+  Local incremental split typechecks (`npm run type-check:main` and
+  `npm run type-check:renderer`, backed by `tsconfig.main.json` and
+  `tsconfig.renderer.json`) are developer shortcuts; CI runs the root
+  `npm run type-check`, and the always-run `policy` job verifies both that every
+  git-tracked TypeScript file belongs to a CI-checked `tsconfig.json` and that
+  the split configs stay in sync with root `tsconfig.json`. One Ubuntu
   `linux-build` job (selected when `desktop` or `linux` is `true`) runs
   `npm run build`, checks `npm run check:bundle-budget`, and uploads `build/` as
   a tarred, one-day `linux-desktop-build.tar` artifact. All three `linux-e2e`
@@ -388,7 +396,14 @@ the PR's filtered lane locally. The runner reads this variable at its CLI
 entry point so tests can build independent plans in the same environment.
 Use `--lane core-git`, `--lane runtime-subagents`, `--lane renderer-other`, or
 `--lane macos` to reproduce a lane, and `--summary` to report timings. The `macos`
-lane needs a Mac. Existing focused npm commands remain available. Browser-dependent
+lane needs a Mac. For fast local related-test runs outside CI, use
+`npm run test:changed` (inspects working-tree edits, falls back to committed
+changes ahead of `origin/main` when the working tree is clean, or accepts
+`--base <ref>`) or `npm run test:related -- <paths>`; both validate the test
+registry so unregistered test files fail closed, skip the `macos` lane on
+non-macOS hosts with a notice, schedule affected preserved suites (or report
+them when `--unit-only` is passed), and guard `mode: "all"` fallbacks behind
+`--full` (with `--dry-run` / `--list` / `--json` for inspection). Existing focused npm commands remain available. Browser-dependent
 lanes cache Playwright Chromium binaries and still run `npx playwright install-deps chromium`
 on Linux cache hits because a warm browser binary cache does not install host
 system libraries.
