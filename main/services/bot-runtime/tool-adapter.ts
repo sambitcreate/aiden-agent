@@ -24,6 +24,7 @@ import type {
   ToolExecutionResult,
   ToolRegistration,
 } from "@earendil-works/pi-durable";
+import { CommandOutputRedactor } from "../../shared/command-output-redaction.js";
 
 export type DurableTool = ToolRegistration;
 export type ToolReplay = "safe" | "unsafe";
@@ -182,14 +183,37 @@ function linkedSignal(context: Context): { signal: AbortSignal; dispose(): void 
   return { signal: controller.signal, dispose: () => parent.removeEventListener("abort", onAbort) };
 }
 
+function commandOutputChunkText(details: unknown): string | undefined {
+  if (!details || typeof details !== "object" || Array.isArray(details)) return undefined;
+  const record = details as Record<string, unknown>;
+  if (record.kind !== "command_output_chunk" || typeof record.text !== "string") return undefined;
+  return record.text;
+}
+
 /**
- * Forward `onUpdate` snapshots as appended output. Aiden tools report the
- * whole partial result each time, so only the new suffix is appended; a
- * snapshot that does not extend the previous one starts a new line.
+ * Forward `onUpdate` updates as appended output.
+ *
+ * Most Aiden tools report cumulative partial snapshots, so only the new suffix
+ * is appended (starting a new line if a snapshot does not extend the previous
+ * one). `run_command` emits incremental `command_output_chunk` deltas, which
+ * are redacted and appended verbatim without synthetic newlines or per-chunk
+ * `api.details()` writes.
  */
 function createUpdateForwarder(api: ToolExecutionApi, context: Context) {
   let shown = "";
+  let chunkRedactor: CommandOutputRedactor | null = null;
   return (partial: AgentToolResult<unknown>) => {
+    const chunkText = commandOutputChunkText(partial.details);
+    if (chunkText !== undefined) {
+      if (chunkText.length > 0) {
+        chunkRedactor ??= new CommandOutputRedactor();
+        const redacted = chunkRedactor.push(chunkText);
+        if (redacted.kind !== "noop" && redacted.text.length > 0) {
+          api.output(redacted.text);
+        }
+      }
+      return;
+    }
     const text = textOf(partial);
     if (text.length > 0 && text !== shown) {
       if (text.startsWith(shown)) {
