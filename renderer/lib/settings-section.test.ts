@@ -629,16 +629,29 @@ test("matchingSettingsSections returns all matching tabs and anchors in priority
   const approvals = pageFor("approvals");
   assert.deepEqual(matchingSettingsSections(approvals, "controls"), ["appControls"]);
 
+  const models = pageFor("providers");
+  assert.deepEqual(matchingSettingsSections(models, "providers"), [
+    "providers",
+    "agentSlider",
+    "limits",
+  ]);
+
   const devicesBots = pageFor("bots");
   assert.deepEqual(matchingSettingsSections(devicesBots, "bot"), [
     "bots",
     "botComputers",
     "botBubbles",
+    "computerUse",
+    "simulator",
   ]);
   assert.deepEqual(matchingSettingsSections(devicesBots, "computers"), ["botComputers"]);
 
   const skillsConnectors = pageFor("mcp");
-  assert.deepEqual(matchingSettingsSections(skillsConnectors, "connect"), ["mcp"]);
+  assert.deepEqual(matchingSettingsSections(skillsConnectors, "connect"), [
+    "mcp",
+    "skills",
+    "hooks",
+  ]);
 
   const preferences = pageFor("appearance");
   assert.deepEqual(matchingSettingsSections(preferences, "open links"), ["links"]);

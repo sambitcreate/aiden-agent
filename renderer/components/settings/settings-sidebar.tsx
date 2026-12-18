@@ -277,6 +277,9 @@ export function SettingsSidebar({
                     {items.map(({ page, targets, showSubTargets }) => {
                       const subtitle = SEARCH_SUBTITLES[page.id];
                       const titleMatchRanges = titleRanges(page.title, query);
+                      const subtitleId = subtitle
+                        ? `${listboxId}-page-subtitle-${page.id}`
+                        : undefined;
 
                       if (!showSubTargets) {
                         const target = targets[0]!;
@@ -291,6 +294,8 @@ export function SettingsSidebar({
                             id={optionId}
                             type="button"
                             role="option"
+                            aria-label={page.title}
+                            aria-describedby={subtitleId}
                             aria-selected={isKeyboardActive}
                             aria-current={selected ? "page" : undefined}
                             onMouseEnter={() => {
@@ -312,6 +317,7 @@ export function SettingsSidebar({
                               </span>
                               {subtitle ? (
                                 <span
+                                  id={subtitleId}
                                   className="min-w-0 truncate text-small text-secondary"
                                   title={subtitle}
                                 >
@@ -328,6 +334,8 @@ export function SettingsSidebar({
                           <button
                             type="button"
                             tabIndex={-1}
+                            aria-label={page.title}
+                            aria-describedby={subtitleId}
                             onClick={() => handleSelect(targets[0]!)}
                             className="flex min-h-9 w-full cursor-default items-center gap-2.5 rounded-control px-2.5 py-1.5 text-left text-regular text-primary outline-none transition-[background-color] duration-(--motion-duration) ease-standard hover:bg-list-hover active:bg-list-selection"
                           >
@@ -340,6 +348,7 @@ export function SettingsSidebar({
                               </span>
                               {subtitle ? (
                                 <span
+                                  id={subtitleId}
                                   className="min-w-0 truncate text-small text-secondary"
                                   title={subtitle}
                                 >
@@ -365,6 +374,7 @@ export function SettingsSidebar({
                                   id={optionId}
                                   type="button"
                                   role="option"
+                                  aria-label={`${label} ${isTab ? "Tab" : "Section"}`}
                                   aria-selected={isKeyboardActive}
                                   aria-current={isCurrent ? "page" : undefined}
                                   onMouseEnter={() => {

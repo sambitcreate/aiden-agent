@@ -240,6 +240,18 @@ test("searching 'connect' disambiguates Skills & Connectors and Connections with
   assert.ok(listbox.textContent?.includes("Skills, MCP connectors & hooks"));
   assert.ok(listbox.textContent?.includes("Paired devices & local apps"));
 
+  const skillsPageButton = screen.getByRole("button", { name: "Skills & Connectors" });
+  const connectionsPageButton = screen.getByRole("button", { name: "Connections" });
+  assert.equal(
+    document.getElementById(skillsPageButton.getAttribute("aria-describedby") ?? "")?.textContent,
+    "Skills, MCP connectors & hooks",
+  );
+  assert.equal(
+    document.getElementById(connectionsPageButton.getAttribute("aria-describedby") ?? "")
+      ?.textContent,
+    "Paired devices & local apps",
+  );
+
   const labels = searchOptions().map((option) => option.textContent ?? "");
   assert.ok(labels.some((text) => /Connectors.*Tab/u.test(text)));
   assert.ok(labels.some((text) => /Control this device.*Tab/u.test(text)));

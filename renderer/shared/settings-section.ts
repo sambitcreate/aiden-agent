@@ -771,11 +771,11 @@ export function matchingSettingsSections(
     matchesSettingsSearch({ title: settingsTabLabel(section), keywords: [] }, search),
   );
   const direct = sections.filter((section) => !named.includes(section) && matches(section, ""));
-  if (named.length > 0) return [...named, ...direct];
   const viaPage = sections.filter(
-    (section) => !direct.includes(section) && matches(section, page.title),
+    (section) =>
+      !named.includes(section) && !direct.includes(section) && matches(section, page.title),
   );
-  return [...direct, ...viaPage];
+  return [...named, ...direct, ...viaPage];
 }
 
 /**
