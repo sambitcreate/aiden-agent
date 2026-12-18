@@ -402,6 +402,7 @@ test("replacement chat reads mark bounded wait timeouts for retained renderer re
         beginChatWorkspaceChange: () => () => undefined,
         beginChatDeletion: () => () => undefined,
         cancelChat: async () => undefined,
+        drainPostTurnSettlement: async () => undefined,
       },
       displayImageArtifactStore: {
         availability: () => ({ available: true }),
