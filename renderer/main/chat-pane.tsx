@@ -679,6 +679,12 @@ export function ChatPane({ chatId }: { chatId: string }) {
   const git = useGitInfo(effectiveWorkspace?.id);
   const environmentPanel = useEnvironmentActions();
   const environmentGuards = useEnvironmentGuards();
+  const {
+    agentBusy: envAgentBusy,
+    cancelAgent: envCancelAgent,
+    editorState: envEditorState,
+    gitOperationBusy: envGitOperationBusy,
+  } = environmentGuards;
   const environmentSurface = useEnvironmentSurface();
   const environmentSubagents = useEnvironmentSubagents();
   const designChatBodyHidden = useDesignChatBodyHidden();
@@ -1068,7 +1074,7 @@ export function ChatPane({ chatId }: { chatId: string }) {
     // workspace or the reserved Assistant id): WorkspaceProvider would fall
     // back to the first workspace and persist that unintended switch.
     if (!effectiveWorkspace) return;
-    if (environmentGuards.agentBusy) environmentGuards.cancelAgent?.();
+    if (envAgentBusy) envCancelAgent?.();
     React.startTransition(() => {
       selectWorkspace(effectiveWorkspaceId);
     });
@@ -1077,8 +1083,8 @@ export function ChatPane({ chatId }: { chatId: string }) {
     chat.data,
     effectiveWorkspace,
     effectiveWorkspaceId,
-    environmentGuards.agentBusy,
-    environmentGuards.cancelAgent,
+    envAgentBusy,
+    envCancelAgent,
     selectWorkspace,
   ]);
 
@@ -3663,12 +3669,6 @@ export function ChatPane({ chatId }: { chatId: string }) {
     if (effectiveWorkspace?.folderPath) void workspacesApi.openFolder(effectiveWorkspace.id);
   }, [effectiveWorkspace?.folderPath, effectiveWorkspace?.id]);
 
-  const {
-    agentBusy: envAgentBusy,
-    cancelAgent: envCancelAgent,
-    editorState: envEditorState,
-    gitOperationBusy: envGitOperationBusy,
-  } = environmentGuards;
   const changeApprovals = React.useCallback(
     async (patch: ComposerApprovalsPatch) => {
       if (!effectiveWorkspace) return;
