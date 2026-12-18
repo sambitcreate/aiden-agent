@@ -77,9 +77,15 @@ async function executionHarness(
     duringRun?: (chat: { providerId?: string; model?: string }) => void;
     /** The real chat store, so what the run saves goes through its own rules. */
     chatStore?: ReturnType<typeof createChatStore>;
+    /** Override `store.recordRun` to simulate run-ledger failures. */
+    recordRun?: (run: object) => Promise<unknown>;
+    /** Capture desktop notifications. */
+    onNotify?: () => void;
   } = {},
 ) {
   const started: StartedGeneration[] = [];
+  const broadcasts: Array<{ channel: string; payload: unknown }> = [];
+  const loggedErrors: unknown[] = [];
   const appended: Array<{
     chatId: string;
     message: { role: string; content: string; notice?: { source: string } };
@@ -93,11 +99,24 @@ async function executionHarness(
     "../platform.js": {
       Notification: class {
         static isSupported() {
-          return false;
+          return extra.onNotify !== undefined;
+        }
+        on() {}
+        show() {
+          extra.onNotify?.();
         }
       },
-      ipcMain: { broadcast: () => undefined },
-      logger: { warn: () => undefined },
+      ipcMain: {
+        broadcast: (channel: string, payload: unknown) => {
+          broadcasts.push({ channel, payload });
+        },
+      },
+      logger: {
+        warn: () => undefined,
+        error: (...args: unknown[]) => {
+          loggedErrors.push(args);
+        },
+      },
     },
     "./chat-store.js": extra.chatStore
       ? { chatStore: extra.chatStore }
@@ -257,7 +276,7 @@ async function executionHarness(
   const store = {
     get: async (id: string) => (current?.id === id ? current : undefined),
     ensureChatId: async () => chat.id,
-    recordRun: async (run: object) => ({ ...run, id: "run-1" }),
+    recordRun: extra.recordRun ?? (async (run: object) => ({ ...run, id: "run-1" })),
   };
   const execution = createScheduleExecution(
     store as unknown as Parameters<typeof createScheduleExecution>[0],
@@ -273,6 +292,8 @@ async function executionHarness(
     },
     runToEnd: (scheduled: ScheduledTask) => execution.run((current = scheduled)),
     appended,
+    broadcasts,
+    loggedErrors,
     availabilityReads: () => availabilityReads,
   };
 }
@@ -523,4 +544,24 @@ test("a task answering in a chat with another model leaves the chat on its own m
   });
   await blank.run(task({ workspaceId: "workspace-1", originChatId: "chat-unset" }));
   assert.deepEqual([unset.providerId, unset.model], [undefined, undefined]);
+});
+
+test("a run-ledger recordRun failure still delivers notifications and broadcasts schedule:updated", async () => {
+  let notified = 0;
+  const h = await executionHarness(notReady, undefined, {
+    recordRun: async () => {
+      throw new Error("Unsupported schedule-runs schema version 99");
+    },
+    onNotify: () => {
+      notified += 1;
+    },
+  });
+  const result = await h.runToEnd(task({ notify: true }));
+  assert.equal(result.result, "success");
+  assert.equal(notified, 1, "notification must still fire when recordRun throws");
+  assert.ok(
+    h.broadcasts.some((entry) => entry.channel === "schedule:updated"),
+    "schedule:updated IPC broadcast must still fire when recordRun throws",
+  );
+  assert.equal(h.loggedErrors.length, 1, "ledger failure should be logged");
 });
