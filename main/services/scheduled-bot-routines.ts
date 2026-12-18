@@ -188,6 +188,8 @@ export interface BotRoutineExecutorDependencies {
   ): Promise<{ retrying?: boolean } | void>;
   /** The hook dispatcher for `RoutineRun` / `RoutineFailed`; the process-wide one by default. */
   hookDispatcher?: () => HookDispatcher;
+  /** Diagnostic callback invoked when recording a completed routine run to the ledger fails. */
+  onRecordRunError?(taskId: string, error: unknown): void;
   now?: () => number;
 }
 
@@ -729,7 +731,7 @@ export function createBotRoutineExecutor(dependencies: BotRoutineExecutorDepende
       // A scheduled fire skipped while the Bot was paused is recorded under
       // its own request id, so the catch-up after Resume submits that exact
       // id and any repeat of the catch-up dedupes against it.
-      const run = await dependencies.store.recordRun({
+      const runInput: Omit<ScheduledRun, "id"> & { id?: string } = {
         id:
           outcome.reason === "duplicate" || outcome.uncertain
             ? undefined
@@ -747,7 +749,19 @@ export function createBotRoutineExecutor(dependencies: BotRoutineExecutorDepende
         ...(outcome.failure !== undefined ? { failure: outcome.failure } : {}),
         ...(outcome.claimCheck !== undefined ? { claimCheck: outcome.claimCheck } : {}),
         ...(fingerprint !== undefined ? { fingerprint } : {}),
-      });
+      };
+      let run: ScheduledRun;
+      try {
+        run = await dependencies.store.recordRun(runInput);
+      } catch (recordError) {
+        dependencies.onRecordRunError?.(task.id, recordError);
+        // Decouple ledger write failures from delivery, hooks, and UI updates so
+        // an unavailable run ledger cannot silence routine results.
+        run = {
+          ...runInput,
+          id: runInput.id ?? options.runId ?? requestId,
+        };
+      }
       // Skipped and blocked fires never ran, and a doubtful fire is settled by its retry.
       if (
         outcome.result === "success" ||
@@ -797,8 +811,13 @@ export function createBotRoutineExecutor(dependencies: BotRoutineExecutorDepende
           return run;
         }
       }
-      if (durableFire(trigger) && !outcome.uncertain)
-        await dependencies.store.settleRoutineFire(task.id, requestId);
+      if (durableFire(trigger) && !outcome.uncertain) {
+        try {
+          await dependencies.store.settleRoutineFire(task.id, requestId);
+        } catch (settleError) {
+          dependencies.onRecordRunError?.(task.id, settleError);
+        }
+      }
       dependencies.broadcast({ taskId: task.id, botId: task.botId, run });
       return run;
     },
