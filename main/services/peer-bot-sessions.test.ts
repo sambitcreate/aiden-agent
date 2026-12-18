@@ -60,11 +60,16 @@ function snapshot(epoch: string, text: string): string {
 
 interface OpenStream {
   path: string;
+  lastEventId: string | undefined;
   send(frame: string): void;
   /** The host ends the stream cleanly, as it does when the session closes. */
   end(): void;
+  /** The transport's 5-minute session cap ended the stream cleanly. */
+  cap(): void;
   /** The host refuses the stream. */
   refuse(status: number): void;
+  /** The stream fails with a specific transport error (e.g. auth or protocol failure). */
+  fail(error: Error): void;
   aborted: boolean;
 }
 
@@ -72,9 +77,11 @@ function harness(view: PeerHostView = VIEW) {
   const timers = new FakeTimers(1_000_000);
   const streams: OpenStream[] = [];
   const messages: PeerBotSessionMessage[] = [];
+  let onChangedListener: (() => void) | undefined;
+  let currentView = view;
   const registry: PeerManagerRegistry = {
-    list: async () => [view],
-    connect: async () => view,
+    list: async () => [currentView],
+    connect: async () => currentView,
     request: (
       _id: string,
       input: Omit<PeerRequest, "credential">,
@@ -83,10 +90,13 @@ function harness(view: PeerHostView = VIEW) {
       new Promise<unknown>((resolve, reject) => {
         const stream: OpenStream = {
           path: input.path,
+          lastEventId: input.lastEventId,
           aborted: false,
           send: (text) => onFrame?.(text),
           end: () => resolve({ reason: "eof" } satisfies PeerStreamEnd),
+          cap: () => resolve({ reason: "capped" } satisfies PeerStreamEnd),
           refuse: (status) => reject(new PeerTransportError("request_failed", status)),
+          fail: (error) => reject(error),
         };
         input.signal?.addEventListener("abort", () => {
           stream.aborted = true;
@@ -95,9 +105,17 @@ function harness(view: PeerHostView = VIEW) {
         streams.push(stream);
         input.onOpen?.();
       }),
-    setEnabled: async () => undefined,
+    setEnabled: async (_id, enabled) => {
+      currentView = { ...currentView, enabled };
+      onChangedListener?.();
+    },
     remove: async () => undefined,
-    onChanged: () => () => undefined,
+    onChanged: (listener) => {
+      onChangedListener = listener;
+      return () => {
+        onChangedListener = undefined;
+      };
+    },
     attachConnectionState: () => undefined,
   };
   const manager = new PeerHostManager({
@@ -341,6 +359,206 @@ test("a frame that is not a Bot session event at all still fails the stream", as
     );
     await settle();
     assert.equal(streams[0]!.aborted, true);
+  } finally {
+    manager.close();
+  }
+});
+
+test("capped stream rotation reconnects with Last-Event-ID and accepts a caught-up state frame", async () => {
+  const { manager, streams, messages } = harness();
+  try {
+    await manager.whenReady();
+    await settle();
+    await manager.botSessionSubscribe("host_a", "bot_1", "window-a");
+    await settle();
+    assert.equal(streams.length, 1);
+    assert.equal(streams[0]!.lastEventId, undefined);
+
+    streams[0]!.send(snapshot("e1", "hello"));
+    streams[0]!.send(frame("state", 1, { state: "running", interrupted: false }));
+    streams[0]!.send(frame("partial", 2, { text: "working" }));
+    streams[0]!.cap();
+    await settle();
+
+    assert.equal(streams.length, 2, "capped stream reconnects immediately");
+    assert.equal(streams[1]!.lastEventId, "e1:2");
+
+    // Caught-up host sends a single lightweight state frame at seq 2 instead of a snapshot.
+    streams[1]!.send(frame("state", 2, { state: "running", interrupted: false }));
+    streams[1]!.send(frame("partial", 3, { text: "working hard" }));
+    await settle();
+    assert.deepEqual(
+      events(messages).map((event) => [event.type, event.seq]),
+      [
+        ["snapshot", 0],
+        ["state", 1],
+        ["partial", 2],
+        ["state", 2],
+        ["partial", 3],
+      ],
+    );
+    streams[1]!.cap();
+    await settle();
+    assert.equal(streams.length, 3);
+    assert.equal(streams[2]!.lastEventId, "e1:3");
+  } finally {
+    manager.close();
+  }
+});
+
+test("closed event, 409 refusal, and host disconnect clear the SSE cursor on the same live stream", async () => {
+  const { manager, timers, streams } = harness();
+  try {
+    await manager.whenReady();
+    await settle();
+    await manager.botSessionSubscribe("host_a", "bot_1", "window-a");
+    await settle();
+
+    // 1. Closed event clears cursor on immediate reopen.
+    streams[0]!.send(snapshot("e1", "before"));
+    streams[0]!.send(frame("state", 1, { state: "idle", interrupted: false }));
+    streams[0]!.send(frame("closed", 2, {}));
+    streams[0]!.end();
+    await settle();
+
+    assert.equal(streams.length, 2);
+    assert.equal(streams[1]!.lastEventId, undefined, "closed event clears cursor");
+
+    // 2. 409 closing refusal clears cursor on retry.
+    streams[1]!.send(snapshot("e2", "after"));
+    streams[1]!.send(frame("state", 1, { state: "idle", interrupted: false }));
+    streams[1]!.refuse(409);
+    await settle();
+    timers.advance(PEER_BACKOFF_STEPS_MS[0] * 2);
+    await settle();
+
+    assert.equal(streams.length, 3);
+    assert.equal(streams[2]!.lastEventId, undefined, "409 refusal clears cursor");
+
+    // 3. Host disconnect/reconnect (without disabling or dropping the subscription) clears cursor on the SAME stream.
+    streams[2]!.send(snapshot("e3", "live"));
+    streams[2]!.send(frame("state", 4, { state: "idle", interrupted: false }));
+    await settle();
+
+    streams[2]!.fail(new PeerTransportError("unsupported_protocol"));
+    await settle();
+    assert.equal(manager.statuses()[0]?.state.kind, "blocked");
+    assert.equal(streams.length, 3, "stream waits while host is disconnected/blocked");
+
+    await manager.reconnect("host_a");
+    await settle();
+    assert.equal(
+      streams.length,
+      4,
+      "the existing subscription reopens automatically on host reconnect",
+    );
+    assert.equal(
+      streams[3]!.lastEventId,
+      undefined,
+      "host disconnect/reconnect clears the cursor on the retained stream",
+    );
+  } finally {
+    manager.close();
+  }
+
+  // 4. Direct PeerBotSessionStreams check: connection abort + wakeHost clears cursor on the same stream.
+  const directTimers = new FakeTimers(1_000_000);
+  const opened: Array<{ lastEventId: string | undefined; frame?: (text: string) => void }> = [];
+  let connController: AbortController | null = new AbortController();
+  let generation = 1;
+  const direct = new PeerBotSessionStreams({
+    connection: () => {
+      if (!connController) return undefined;
+      const myGen = generation;
+      return {
+        signal: connController.signal,
+        current: () => generation === myGen && connController !== null,
+        fail: () => false,
+      };
+    },
+    request: (_hostId, input, onFrame) =>
+      new Promise<unknown>((_resolve, reject) => {
+        opened.push({ lastEventId: input.lastEventId, frame: onFrame });
+        input.signal?.addEventListener("abort", () =>
+          reject(new PeerTransportError("unavailable")),
+        );
+        input.onOpen?.();
+      }),
+    broadcast: () => undefined,
+    backoff: () => 1_000,
+    timers: directTimers,
+  });
+  try {
+    direct.subscribe("host_a", "bot_1", "window-a");
+    await settle();
+    opened[0]!.frame?.(snapshot("e9", "hi"));
+    opened[0]!.frame?.(frame("state", 3, { state: "running", interrupted: false }));
+    await settle();
+
+    // Disconnect host connection while keeping the subscription alive.
+    const oldController = connController;
+    connController = null;
+    generation += 1;
+    oldController.abort();
+    await settle();
+
+    // Reconnect host with a fresh generation and wake the stream.
+    connController = new AbortController();
+    direct.wakeHost("host_a");
+    await settle();
+
+    assert.equal(opened.length, 2);
+    assert.equal(opened[1]!.lastEventId, undefined, "connection drop clears cursor before resume");
+  } finally {
+    direct.close();
+  }
+});
+
+test("auth rejection and retryable stream failures broadcast failed messages and surface initial blocked reason", async () => {
+  const { manager, timers, streams, messages } = harness();
+  try {
+    await manager.whenReady();
+    await settle();
+    await manager.botSessionSubscribe("host_a", "bot_1", "window-a");
+    await settle();
+
+    // 1. Retryable refusal (429) broadcasts a failed message while continuing to retry.
+    streams[0]!.refuse(429);
+    await settle();
+    assert.ok(
+      messages.some(
+        (message) =>
+          message.kind === "failed" &&
+          message.message === "The other device could not complete this request.",
+      ),
+      "429 broadcasts a failed message so unopened chats leave the loading skeleton",
+    );
+
+    timers.advance(60_000);
+    await settle();
+    assert.equal(streams.length, 2);
+
+    // 2. Auth rejection (403 credential_revoked -> authentication_required) blocks host and broadcasts failed.
+    streams[1]!.fail(
+      new PeerTransportError("authentication_required", 403, {
+        code: "credential_revoked",
+        retryable: false,
+      }),
+    );
+    await settle();
+    assert.equal(manager.statuses()[0]?.state.kind, "blocked");
+    assert.ok(
+      messages.some(
+        (message) =>
+          message.kind === "failed" && message.message === "Pair this device again to reconnect.",
+      ),
+      "auth rejection broadcasts failed with re-pair advice",
+    );
+
+    // 3. A new subscriber joining a Bot on an already-blocked host receives failed immediately.
+    const second = await manager.botSessionSubscribe("host_a", "bot_2", "window-b");
+    assert.equal(second.state, "waiting");
+    assert.equal(second.failed, "Pair this device again to reconnect.");
   } finally {
     manager.close();
   }
