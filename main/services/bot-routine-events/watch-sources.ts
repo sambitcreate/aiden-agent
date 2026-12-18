@@ -18,6 +18,7 @@ import {
   parseBotWatchUrl,
   type BotWatchSource,
 } from "../../../renderer/shared/bot-routine-trigger.js";
+import { cancelResponseBody, readBoundedBody } from "../../shared/bounded-body.js";
 import { isPathInside } from "../../shared/path-containment.js";
 import { runScheduledScript, type ScriptProcessResult } from "../schedule-script.js";
 
@@ -65,6 +66,9 @@ export async function fetchBotWatchUrl(
   }, options.timeoutMs ?? BOT_WATCH_LIMITS.urlTimeoutMs);
   timer.unref?.();
   const host = new URL(url).host;
+  const signal = options.signal
+    ? AbortSignal.any([controller.signal, options.signal])
+    : controller.signal;
   try {
     let response: Response;
     try {
@@ -75,9 +79,7 @@ export async function fetchBotWatchUrl(
         cache: "no-store",
         referrerPolicy: "no-referrer",
         headers: { accept: "*/*" },
-        signal: options.signal
-          ? AbortSignal.any([controller.signal, options.signal])
-          : controller.signal,
+        signal,
       });
     } catch (error) {
       if (error instanceof WatchAddressRefused) return failed(error.message);
@@ -86,44 +88,28 @@ export async function fetchBotWatchUrl(
       );
     }
     if (response.type === "opaqueredirect" || (response.status >= 300 && response.status < 400)) {
-      await response.body?.cancel().catch(() => undefined);
+      cancelResponseBody(response.body);
       return failed("The address redirects. Use the address it ends up at.");
     }
     if (!response.ok) {
-      await response.body?.cancel().catch(() => undefined);
+      cancelResponseBody(response.body);
       return failed(`${host} answered ${response.status}.`);
     }
-    const declared = Number(response.headers.get("content-length"));
-    const tooLarge = `The answer is larger than ${Math.round(maxBytes / 1024)} KB.`;
-    if (Number.isFinite(declared) && declared > maxBytes) {
-      await response.body?.cancel().catch(() => undefined);
-      return failed(tooLarge);
-    }
-    if (!response.body) return { ok: true, bytes: new Uint8Array() };
-    const reader = response.body.getReader();
-    const chunks: Uint8Array[] = [];
-    let total = 0;
+    const tooLargeError = new Error(`The answer is larger than ${Math.round(maxBytes / 1024)} KB.`);
+    let bytes: Uint8Array;
     try {
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        total += value.byteLength;
-        if (total > maxBytes) {
-          await reader.cancel().catch(() => undefined);
-          return failed(tooLarge);
-        }
-        chunks.push(value);
-      }
-    } catch {
+      bytes = await readBoundedBody(response, {
+        maxBytes,
+        signal,
+        errors: {
+          tooLarge: () => tooLargeError,
+        },
+      });
+    } catch (error) {
+      if (error === tooLargeError) return failed(tooLargeError.message);
       return failed(
         timedOut ? "The check timed out after 30 seconds." : `The answer from ${host} was cut off.`,
       );
-    }
-    const bytes = new Uint8Array(total);
-    let offset = 0;
-    for (const chunk of chunks) {
-      bytes.set(chunk, offset);
-      offset += chunk.byteLength;
     }
     return { ok: true, bytes };
   } finally {
