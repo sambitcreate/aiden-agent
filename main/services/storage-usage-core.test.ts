@@ -794,6 +794,11 @@ test("cleanup requests parse strictly and default their window", () => {
   }
 });
 
+test("STORAGE_PROFILE_LAYOUT explicitly classifies mcp-tool-catalog-cache.json under other app data", () => {
+  assert.equal(STORAGE_PROFILE_LAYOUT["mcp-tool-catalog-cache.json"], "other");
+  assert.equal(storageCategoryForEntry("mcp-tool-catalog-cache.json"), "other");
+});
+
 test("STORAGE_PROFILE_LAYOUT and storageCategoryForEntry classify schedule-runs SQLite, .last-good, .v{N}, and migrated/corrupt companions", () => {
   assert.equal(STORAGE_PROFILE_LAYOUT["schedules.json"], "other");
   assert.equal(STORAGE_PROFILE_LAYOUT["schedules.json.last-good"], "other");

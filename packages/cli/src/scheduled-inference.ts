@@ -7,6 +7,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import type { AssistantMessage, AssistantMessageEvent } from "@earendil-works/pi-ai";
 import type { ScheduledTask } from "../../../main/services/types.js";
+import { addProtectedAgentConfigRoots } from "../../../main/services/protected-agent-config-paths.js";
 import { assertScheduledMcpServerBindings } from "../../../main/services/schedule-mcp-binding.js";
 import { withoutMessageThreads } from "../../../main/services/pi-message-threads.js";
 import { daemonSettingsManager } from "./daemon-session-settings.ts";
@@ -16,6 +17,7 @@ import {
   createCliScheduledSessionInstructions,
 } from "./cli-agents-instructions.ts";
 import { createPromptCacheBreakpointsInlineExtension } from "./extensions/prompt-cache-breakpoints.ts";
+import { cliHooksRoot } from "./hooks.ts";
 import { createCliModelRuntime } from "./providers.ts";
 import { createCliMcpPool } from "./mcp.ts";
 import { createCliWebSearch } from "./extensions/web-search.ts";
@@ -149,6 +151,7 @@ export async function runScheduledInference(
     const tools: AgentTool[] = (
       await Promise.all(selected.map((server) => pool.agentTools(server, combined)))
     ).flat();
+    addProtectedAgentConfigRoots([cliHooksRoot(agentDir)]);
     tools.push(...cliWorkspaceCodingTools(cwd, task.permission !== "full"));
     if (task.webSearchEnabled) {
       const tool = await createCliWebSearch(agentDir).toolForGeneration();
