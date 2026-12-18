@@ -5,7 +5,9 @@ import {
   BotConnectorWatchError,
   type BotConnectorWatchService,
 } from "../services/bot-routine-events/connector-service.js";
-import { registerBotConnectorWatchHandlers } from "./bot-connector-watches.js";
+import { createBotConnectorWatchHandlers } from "./bot-connector-watches.js";
+import { BOT_IPC_GROUP } from "./bot-lazy-groups.js";
+import { bindTrustedIpcHandlersForTest } from "./test-support/trusted-ipc.js";
 
 test("registered watch IPC invokes the host service and returns a typed definitive conflict without private details", async () => {
   const handlers = new Map<
@@ -26,16 +28,19 @@ test("registered watch IPC invokes the host service and returns a typed definiti
       });
     },
   } as unknown as BotConnectorWatchService;
-  registerBotConnectorWatchHandlers({
-    handle: (channel, handler) => {
-      handlers.set(channel, handler);
+  bindTrustedIpcHandlersForTest(
+    BOT_IPC_GROUP,
+    (channel, handler) => {
+      handlers.set(channel, handler as never);
     },
-    owner: (event: { active: boolean }) => ({
-      isDestroyed: () => !event.active,
-      onInvalidated: () => () => {},
+    createBotConnectorWatchHandlers({
+      owner: (event: { active: boolean }) => ({
+        isDestroyed: () => !event.active,
+        onInvalidated: () => () => {},
+      }),
+      service: async () => service,
     }),
-    service: async () => service,
-  });
+  );
   assert.equal(handlers.size, 8);
   const list = await handlers.get(CHANNELS.list)!({ active: true }, { botId: "bot_test" });
   assert.deepEqual(list, { supported: true, templates: [], watches: [] });
@@ -56,16 +61,19 @@ test("registered watch IPC invokes the host service and returns a typed definiti
 test("watch IPC rejects executable extra fields before loading the service", async () => {
   const handlers = new Map<string, (event: unknown, input: unknown) => Promise<unknown>>();
   let loaded = false;
-  registerBotConnectorWatchHandlers({
-    handle: (channel, handler) => {
-      handlers.set(channel, handler);
+  bindTrustedIpcHandlersForTest(
+    BOT_IPC_GROUP,
+    (channel, handler) => {
+      handlers.set(channel, handler as never);
     },
-    owner: () => ({ isDestroyed: () => false, onInvalidated: () => () => {} }),
-    service: async () => {
-      loaded = true;
-      throw new Error("unexpected");
-    },
-  });
+    createBotConnectorWatchHandlers({
+      owner: () => ({ isDestroyed: () => false, onInvalidated: () => () => {} }),
+      service: async () => {
+        loaded = true;
+        throw new Error("unexpected");
+      },
+    }),
+  );
   const result = await handlers.get(CHANNELS.create)!(
     {},
     { botId: "bot_test", arguments: { tool: "shell" } },
@@ -82,13 +90,16 @@ test("IPC accepts maximum UTF-16 prompts whose UTF-8 or escaped JSON exceeds six
       prompt: input.prompt,
     }),
   } as unknown as BotConnectorWatchService;
-  registerBotConnectorWatchHandlers({
-    handle: (channel, handler) => {
-      handlers.set(channel, handler);
+  bindTrustedIpcHandlersForTest(
+    BOT_IPC_GROUP,
+    (channel, handler) => {
+      handlers.set(channel, handler as never);
     },
-    owner: () => ({ isDestroyed: () => false, onInvalidated: () => () => {} }),
-    service: async () => service,
-  });
+    createBotConnectorWatchHandlers({
+      owner: () => ({ isDestroyed: () => false, onInvalidated: () => () => {} }),
+      service: async () => service,
+    }),
+  );
   for (const prompt of ["界".repeat(22_000), "\u0001".repeat(32_768)]) {
     const result = await handlers.get(CHANNELS.create)!({}, { botId: "bot_test", prompt });
     assert.equal((result as { id: string }).id, "11111111-1111-4111-8111-111111111111");
@@ -132,24 +143,27 @@ test("source discovery retains the exact document lifetime across service loadin
         return { choices: [], unavailableReasons: [] };
       },
     } as unknown as BotConnectorWatchService;
-    registerBotConnectorWatchHandlers({
-      handle: (channel, handler) => {
-        handlers.set(channel, handler);
+    bindTrustedIpcHandlersForTest(
+      BOT_IPC_GROUP,
+      (channel, handler) => {
+        handlers.set(channel, handler as never);
       },
-      owner: () => ({
-        isDestroyed: () => destroyed,
-        onInvalidated: (listener) => {
-          invalidated = listener;
-          return () => {
-            detached = true;
-          };
+      createBotConnectorWatchHandlers({
+        owner: () => ({
+          isDestroyed: () => destroyed,
+          onInvalidated: (listener) => {
+            invalidated = listener;
+            return () => {
+              detached = true;
+            };
+          },
+        }),
+        service: async () => {
+          await loading;
+          return service;
         },
       }),
-      service: async () => {
-        await loading;
-        return service;
-      },
-    });
+    );
     const pending = handlers.get(CHANNELS.discoverSources)!({}, { botId: "bot_test" });
     const result = pending.then(
       (value) => value,

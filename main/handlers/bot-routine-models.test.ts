@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { randomUUID } from "node:crypto";
+import { BOT_IPC_GROUP } from "./bot-lazy-groups.js";
 import {
-  registerBotRoutineModels,
+  createBotRoutineModelHandlers,
   type BotRoutineModelSettingsPort,
 } from "./bot-routine-models.js";
+import { bindTrustedIpcHandlersForTest } from "./test-support/trusted-ipc.js";
 
 function fixture() {
   const handlers = new Map<string, (event: unknown, input: unknown) => Promise<unknown>>();
@@ -32,17 +34,20 @@ function fixture() {
       return { ok: true, mutationId: input.mutationId, replayed: false, settings };
     },
   };
-  registerBotRoutineModels({
-    handle: (channel, handler) => handlers.set(channel, handler),
-    owner: () => ({
-      isDestroyed: () => destroyed,
-      onInvalidated: (listener) => {
-        invalidate = listener;
-        return () => {};
-      },
+  bindTrustedIpcHandlersForTest(
+    BOT_IPC_GROUP,
+    (channel, handler) => handlers.set(channel, handler as never),
+    createBotRoutineModelHandlers({
+      owner: () => ({
+        isDestroyed: () => destroyed,
+        onInvalidated: (listener) => {
+          invalidate = listener;
+          return () => {};
+        },
+      }),
+      service: async () => service,
     }),
-    service: async () => service,
-  });
+  );
   return {
     settings,
     get effects() {
