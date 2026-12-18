@@ -394,3 +394,59 @@ test("the warming note sits with warming, and the hour-long cache is its own gro
     "the warming limits are not read as the hour's",
   );
 });
+
+test("a failed usage limit save rolls back and renders an inline retry banner", async () => {
+  const { held, saves } = await mount({}, { hold: true });
+  await chooseOption("Longest wait for a usage limit", "Up to 1 hour");
+  await waitFor(() => assert.equal(held.length, 1));
+  assert.deepEqual(saves(), [{ usageLimitWaitHours: 1 }]);
+
+  await act(async () => held[0]!.fail());
+  const alert = await screen.findByRole("alert");
+  assert.match(alert.textContent ?? "", /Changes could not be saved/u);
+  assert.match(alert.textContent ?? "", /Couldn’t change how long Aiden waits\./u);
+
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+  await waitFor(() => assert.equal(held.length, 2));
+  assert.deepEqual(saves()[1], { usageLimitWaitHours: 1 });
+
+  await act(async () => held[1]!.finish());
+  await waitFor(() => assert.ok(screen.queryByRole("alert") === null));
+});
+
+test("failures across Context & Limits groups coalesce into one banner and Retry replays all of them", async () => {
+  // Each group keeps its own FIFO queue so concurrent edits save in parallel;
+  // the page renders one coalesced banner across all of their failures.
+  const { held, saves } = await mount({ compactionEngine: "llm" }, { hold: true });
+  fireEvent.click(await engineRadio(/pi-vcc Compaction/u));
+  await waitFor(() => assert.equal(held.length, 1));
+  await chooseOption("Longest wait for a usage limit", "Up to 1 hour");
+  await waitFor(() => assert.equal(held.length, 2));
+
+  await act(async () => held[0]!.fail());
+  await act(async () => held[1]!.fail());
+  await waitFor(() => assert.equal(saves().length, 2));
+
+  const alerts = await screen.findAllByRole("alert");
+  assert.equal(alerts.length, 1, "Context & Limits renders a single coalesced error banner");
+  assert.match(alerts[0]!.textContent ?? "", /automatic compaction engine/u);
+  assert.match(alerts[0]!.textContent ?? "", /how long Aiden waits/u);
+  assert.equal((await engineRadio(/LLM Compaction/u)).getAttribute("aria-checked"), "true");
+  assert.match(
+    screen.getByRole("combobox", { name: "Longest wait for a usage limit" }).textContent ?? "",
+    /Up to 6 hours/u,
+  );
+
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+  await waitFor(() => assert.equal(held.length, 4));
+  await act(async () => {
+    held[2]!.finish();
+    held[3]!.finish();
+  });
+  await waitFor(() => assert.ok(screen.queryByRole("alert") === null));
+  assert.equal((await engineRadio(/pi-vcc Compaction/u)).getAttribute("aria-checked"), "true");
+  assert.match(
+    screen.getByRole("combobox", { name: "Longest wait for a usage limit" }).textContent ?? "",
+    /Up to 1 hour/u,
+  );
+});

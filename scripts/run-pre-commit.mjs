@@ -105,6 +105,8 @@ export function shouldRunCiPolicy({ present, deleted }) {
       file === "package.json" ||
       file === "package-lock.json" ||
       file === "tsconfig.json" ||
+      file === "tsconfig.main.json" ||
+      file === "tsconfig.renderer.json" ||
       file.endsWith("/tsconfig.json") ||
       file === "main/services/aiden-remote-protocol.ts" ||
       file === ".git-blame-ignore-revs" ||
@@ -412,7 +414,7 @@ function runStagedRustfmt(topLevel, present, env, stderr) {
         cargoCommand,
         ["fmt", "--manifest-path", manifestPath, "--", "--check"],
         {
-          cwd: rustfmtDir,
+          cwd: path.dirname(manifestPath),
           env: sanitizeSnapshotEnv(env),
           encoding: "utf8",
           maxBuffer: 64 * 1024 * 1024,

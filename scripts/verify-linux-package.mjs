@@ -7,6 +7,9 @@ import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { statFile } from "@electron/asar";
 import { verifyAidenFuses } from "./configure-electron-fuses.mjs";
+import { verifyNativeHelper } from "./native-helpers.mjs";
+import { OPENCODE_PTY_EXECUTABLE, opencodePtyTargetSpec } from "./opencode-pty-pins.mjs";
+import { sha256File } from "./vendor-opencode-pty.mjs";
 import { verifyPackagedRendererCsp } from "./verify-renderer-csp.mjs";
 import {
   DESIGN_MD_BUILD_FILE_RULES,
@@ -39,6 +42,7 @@ export const REQUIRED_HELPERS = Object.freeze([
   "aiden-subagent-run-store",
   "aiden-subagent-file-mutator",
   "aiden-subagent-shell-runner",
+  OPENCODE_PTY_EXECUTABLE,
 ]);
 /** A root-run shell script, so it is outside the ELF/glibc checks of REQUIRED_HELPERS. */
 const LINUX_PACKAGE_INSTALL_HELPER = "aiden-package-install";
@@ -345,7 +349,9 @@ export async function discoverLinuxPackage(
   releaseDirectory = path.join(repositoryRoot, "release", "linux-development"),
 ) {
   const candidates = [];
-  for (const entry of await readdir(releaseDirectory, { withFileTypes: true })) {
+  for (const entry of await readdir(releaseDirectory, {
+    withFileTypes: true,
+  })) {
     if (entry.isDirectory() && /^linux(?:-[a-z0-9]+)?-unpacked$/u.test(entry.name)) {
       candidates.push(path.join(releaseDirectory, entry.name));
     }
@@ -422,6 +428,23 @@ export async function verifyLinuxPackage(appDirectory) {
   await verifyPackagedDesignBoardRunnerResources(resources);
 
   const architecture = process.arch === "arm64" ? "arm64" : "x64";
+  const opencodePtyPath = path.join(root, "Helpers", OPENCODE_PTY_EXECUTABLE);
+  const opencodeSpec = opencodePtyTargetSpec("linux", architecture);
+  if (opencodeSpec) {
+    if (!verifyNativeHelper(opencodePtyPath, "linux", architecture)) {
+      throw new Error(
+        `Packaged ${OPENCODE_PTY_EXECUTABLE} failed Linux ${architecture} ELF verification: ${opencodePtyPath}`,
+      );
+    }
+    const actualHash = await sha256File(opencodePtyPath);
+    if (actualHash !== opencodeSpec.binarySha256) {
+      throw new Error(
+        `Packaged ${OPENCODE_PTY_EXECUTABLE} SHA-256 mismatch: expected ${opencodeSpec.binarySha256}, received ${actualHash}`,
+      );
+    }
+  }
+  await assertRegularFile(path.join(resources, "terminal", "opencode-pty-artifact.json"));
+  await assertRegularFile(path.join(resources, "terminal", "LICENSE.opencode-pty.md"));
   const unpackedModules = path.join(resources, "app.asar.unpacked", "node_modules");
   await verifyActiveNodePty(resources, architecture);
   const sherpa = path.join(unpackedModules, `sherpa-onnx-linux-${architecture}`);
