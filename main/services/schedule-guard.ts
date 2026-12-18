@@ -1,3 +1,4 @@
+import { isSilentReply } from "../../renderer/shared/bot-live.js";
 import type { ScheduledTask } from "./types.js";
 
 export const ASSISTANT_SCHEDULE_EXECUTION_PROFILE = "assistant" as const;
@@ -141,9 +142,7 @@ export function isSilentAssistantScheduleResponse(
   task: Pick<ScheduledTask, "executionProfile">,
   content: string,
 ): boolean {
-  return (
-    task.executionProfile === ASSISTANT_SCHEDULE_EXECUTION_PROFILE && content.trim() === "[SILENT]"
-  );
+  return task.executionProfile === ASSISTANT_SCHEDULE_EXECUTION_PROFILE && isSilentReply(content);
 }
 
 const STRICT_THREAT_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [

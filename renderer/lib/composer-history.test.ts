@@ -389,3 +389,53 @@ test("history state transitions: open, step up/down, clamp, restore draft, selec
   const emptied = reconcileComposerHistory([], up1.state);
   assert.deepEqual(emptied, CLOSED_COMPOSER_HISTORY);
 });
+
+test("composerHistoryFromBotEntries ignores marker-shaped silent lookalikes while keeping genuine short replies", () => {
+  const entries: BotTranscriptEntry[] = [
+    { id: "u1", type: "user", text: "Check inbox", imageCount: 0, at: 1 },
+    { id: "a1", type: "assistant", text: "[silent]", toolCalls: [], stopReason: "stop", at: 2 },
+    { id: "u2", type: "user", text: "Check PRs", imageCount: 0, at: 3 },
+    { id: "a2", type: "assistant", text: "[[SILENT]]", toolCalls: [], stopReason: "stop", at: 4 },
+    { id: "u3", type: "user", text: "Check calendar", imageCount: 0, at: 5 },
+    { id: "a3", type: "assistant", text: "[NO_UPDATE]", toolCalls: [], stopReason: "stop", at: 6 },
+    { id: "u4", type: "user", text: "Check alerts", imageCount: 0, at: 7 },
+    { id: "a4", type: "assistant", text: "(no update)", toolCalls: [], stopReason: "stop", at: 8 },
+    { id: "u5", type: "user", text: "Check logs", imageCount: 0, at: 9 },
+    { id: "a5", type: "assistant", text: "[[]]", toolCalls: [], stopReason: "stop", at: 10 },
+    { id: "u6", type: "user", text: "Did Alex answer?", imageCount: 0, at: 11 },
+    { id: "a6", type: "assistant", text: "No reply.", toolCalls: [], stopReason: "stop", at: 12 },
+    { id: "u7", type: "user", text: "Any updates?", imageCount: 0, at: 13 },
+    {
+      id: "a7",
+      type: "assistant",
+      text: "No updates today.",
+      toolCalls: [],
+      stopReason: "stop",
+      at: 14,
+    },
+    { id: "u8", type: "user", text: "Status?", imageCount: 0, at: 15 },
+    {
+      id: "a8",
+      type: "assistant",
+      text: "Silent mode is on.",
+      toolCalls: [],
+      stopReason: "stop",
+      at: 16,
+    },
+  ];
+
+  const history = composerHistoryFromBotEntries(entries);
+  assert.deepEqual(
+    history.map((item) => [item.id, item.replyStatus, item.replyPreview]),
+    [
+      ["u1", "none", undefined],
+      ["u2", "none", undefined],
+      ["u3", "none", undefined],
+      ["u4", "none", undefined],
+      ["u5", "none", undefined],
+      ["u6", "answered", "No reply."],
+      ["u7", "answered", "No updates today."],
+      ["u8", "answered", "Silent mode is on."],
+    ],
+  );
+});

@@ -236,6 +236,28 @@ test("only an Assistant-profile exact [SILENT] response suppresses scheduled out
   );
 });
 
+test("Assistant-profile schedules suppress marker-shaped silent lookalikes but keep genuine short replies", () => {
+  for (const text of ["[silent]", "[[SILENT]]", "[NO_UPDATE]", "(no update)", "[[]]"]) {
+    assert.equal(
+      isSilentAssistantScheduleResponse({ executionProfile: "assistant" }, text),
+      true,
+      `expected ${JSON.stringify(text)} to suppress assistant schedule`,
+    );
+    assert.equal(
+      isSilentAssistantScheduleResponse({ executionProfile: undefined }, text),
+      false,
+      `expected non-assistant profile not to suppress ${JSON.stringify(text)}`,
+    );
+  }
+  for (const text of ["No reply.", "No updates today.", "Silent mode is on."]) {
+    assert.equal(
+      isSilentAssistantScheduleResponse({ executionProfile: "assistant" }, text),
+      false,
+      `expected ${JSON.stringify(text)} to remain visible`,
+    );
+  }
+});
+
 test("mcp_event triggers enforce MCP scope, full permission, and explicit server membership", () => {
   const trigger = {
     kind: "mcp_event" as const,
