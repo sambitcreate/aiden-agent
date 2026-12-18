@@ -1,4 +1,6 @@
 import { createWorkspaceFilesTouchedNotifier } from "./workspace-files-touched.js";
+import { commandOutputHub } from "./command-output-hub.js";
+import type { CommandOutputSnapshot } from "../../renderer/shared/command-output.js";
 import { aidenAppNavigation } from "./aiden-app-navigation.js";
 import type { AgentNoticeV1 } from "../../renderer/shared/agent-notices.js";
 import { botFullComputerLabel } from "../../renderer/shared/bot-capabilities.js";
@@ -256,7 +258,11 @@ import {
 } from "../../renderer/shared/assistant-turn-stats.js";
 import { usageStore } from "./usage-store.js";
 import { storedPiAssistantMessage } from "./pi-message-storage.js";
-import { chatForRenderer } from "./visible-chat-projection.js";
+import {
+  createPostTurnSettlementQueue,
+  DEFAULT_POST_TURN_DRAIN_TIMEOUT_MS,
+} from "./post-turn-settlement-queue.js";
+import { chatTurnSettlementForRenderer } from "./visible-chat-projection.js";
 import { cancelWorkspaceGenerationsAndSettle } from "./workspace-mutation-gate.js";
 import type {
   ApprovalDecision,
@@ -381,7 +387,10 @@ import {
   chatStoreInitializationTerminalAppend,
   persistGenerationInitializationTerminal,
 } from "./generation-initialization-terminal.js";
-import type { GenerationCancellationOrigin } from "../../renderer/shared/generation-timeline.js";
+import type {
+  GenerationCancellationOrigin,
+  GenerationTimeline,
+} from "../../renderer/shared/generation-timeline.js";
 import {
   assertGenerationContextCapacity,
   updateGenerationContextOptions,
@@ -389,6 +398,7 @@ import {
   createGenerationContextTransform,
   modelRetainsSystemUpdates,
 } from "./generation-context.js";
+import { defaultMediaLimitStore, mediaRouteForModel } from "./media-limit.js";
 import { chatTurnPromptCache, promptCacheTtlMs } from "./prompt-cache-lifetimes.js";
 import {
   chatPromptCacheTelemetry,
@@ -1022,6 +1032,8 @@ interface ActiveGeneration extends OwnerBoundGeneration {
   leadChatInput?: ChatRunInputGenerationRef["leadChatInput"];
   /** A notice quoting outside text was saved into the run. */
   outsideInput?: ChatRunInputGenerationRef["outsideInput"];
+  /** Full timeline snapshot getter for revision-gap fallback. */
+  timelineSnapshot?: () => { timeline: GenerationTimeline; revision: number };
 }
 
 const active = new Map<string, ActiveGeneration>();
@@ -1362,6 +1374,7 @@ function settleGeneration<Entry extends GenerationOwnershipEntry>(
   owners: Map<string, Entry>,
 ): void {
   desktopLiveAccumulator.delete(streamId);
+  commandOutputHub.releaseStream(streamId);
   if ("ownerInvalidationListeners" in entry && entry.ownerInvalidationListeners instanceof Set) {
     entry.ownerInvalidationListeners.clear();
   }
@@ -1907,10 +1920,25 @@ async function prepareGeneration(
   // The resolved runtime model is the connection-bound capability authority.
   // Display metadata must not re-enable an input that Pi or discovery rejected.
   const model = runtime.model;
-  assertCustomModelImageLimit(
-    runtime.provider.modelMetadata?.[model.id]?.overrides,
-    runtimeSupportsImages(model) ? chat.messages : chat.messages.slice(-1),
-  );
+  const supportsImages = runtimeSupportsImages(model);
+  const modelOverrides = runtime.provider.modelMetadata?.[model.id]?.overrides;
+  const mediaImageLimit = supportsImages
+    ? defaultMediaLimitStore.limitsFor(params.chatId, mediaRouteForModel(model)).maxImages
+    : undefined;
+  if (modelOverrides?.maxImages !== undefined) {
+    const effectiveMaxImages =
+      modelOverrides.maxImages === 0 || mediaImageLimit === undefined
+        ? modelOverrides.maxImages
+        : Math.min(modelOverrides.maxImages, mediaImageLimit);
+    assertCustomModelImageLimit(
+      { ...modelOverrides, maxImages: effectiveMaxImages },
+      supportsImages ? chat.messages : chat.messages.slice(-1),
+    );
+  } else if (supportsImages && mediaImageLimit !== undefined) {
+    // Refuse a single message whose own images exceed the media budget instead
+    // of silently dropping the person's attachments in the outbound request.
+    assertCustomModelImageLimit(undefined, chat.messages.slice(-1), mediaImageLimit);
+  }
   assertScheduledGenerationProvider(params.mode, runtime.provider, options.providerFingerprint);
   const assistantModelSelection = {
     providerId: runtime.provider.id,
@@ -1919,7 +1947,6 @@ async function prepareGeneration(
     modelName: model.name,
     providerFingerprint: scheduledProviderFingerprint(runtime.provider),
   };
-  const supportsImages = runtimeSupportsImages(model);
   try {
     options.onTurnSettings?.({
       agentSlider: settings.agentSlider,
@@ -4848,6 +4875,23 @@ function endChatWorkspaceSession(chatId: string, label: string): Promise<void> {
 /** Keeps the admitted half of `start` out of reach of anything but `start`. */
 const runAdmittedStart = Symbol("runAdmittedStart");
 
+const postTurnSettlementQueue = createPostTurnSettlementQueue({
+  onRetry: ({ chatId, label, attempt, maxRetries, delayMs, error }) => {
+    logger.warn(
+      "pi",
+      `Retrying post-turn task ${label} for chat ${chatId} (${attempt}/${maxRetries} in ${delayMs}ms).`,
+      error,
+    );
+  },
+  onExhausted: ({ chatId, label, attempts, error }) => {
+    logger.warn(
+      "pi",
+      `Post-turn task ${label} for chat ${chatId} failed after ${attempts} attempts.`,
+      error,
+    );
+  },
+});
+
 export const llmClient = {
   /**
    * Aiden is about to quit (or the quit was called off): cards withdrawn from
@@ -5458,12 +5502,24 @@ export const llmClient = {
     }
 
     const deniedToolCalls = new Set<string>();
-    const timeline = new GenerationTimelineProjector(streamId, (snapshot) => {
-      sendGeneration(streamId, "chat:timeline", {
-        streamId,
-        timeline: snapshot,
-      });
-    });
+    const timeline = new GenerationTimelineProjector(
+      streamId,
+      (snapshot, revision) => {
+        sendGeneration(streamId, "chat:timeline", {
+          streamId,
+          revision,
+          timeline: snapshot,
+        });
+      },
+      Date.now,
+      (delta) => {
+        sendGeneration(streamId, "chat:timeline-step", {
+          streamId,
+          revision: delta.revision,
+          step: delta.step,
+        });
+      },
+    );
     // One access card per chat, asked on the first computer_use call. A deny
     // holds for the rest of this stream.
     const computerUseAccess = computerUse
@@ -5622,13 +5678,22 @@ export const llmClient = {
         displayedUiVisuals.length === 0 &&
         appPanels.length === 0
       ) {
-        return { chat: undefined, error: undefined, messageId: undefined };
+        return {
+          chat: undefined,
+          message: undefined,
+          previousSummaryRevision: undefined,
+          error: undefined,
+          messageId: undefined,
+          enqueueDeferredPostTurn: () => undefined,
+        };
       }
       try {
-        // The inspector store is authoritative. Never announce terminal chat
-        // completion before every accepted child snapshot is durable. Helper
-        // conversations get a short wait only; their saves finish behind it.
-        await subagentSupervisor?.flush({ transcriptWaitMs: SUBAGENT_TRANSCRIPT_TURN_END_WAIT_MS });
+        // Critical commit step: await durable child snapshots and persist the
+        // assistant message before terminal IPC emission. Helper transcript
+        // flushing (250ms wait) and artifact side effects run asynchronously
+        // in PostTurnSettlementQueue after chat:done / chat:error is sent.
+        await subagentSupervisor?.flush({ skipTranscripts: true });
+        const previousSummaryRevision = (await chatStore.getMeta(params.chatId))?.summaryRevision;
         const chat = await chatStore.appendMessage(
           params.chatId,
           {
@@ -5669,47 +5734,10 @@ export const llmClient = {
             expectedWorkspaceId: initialization.workspaceId,
           },
         );
-        const messageId = [...chat.messages]
+        const persistedMessage = [...chat.messages]
           .reverse()
-          .find((message) => message.role === "assistant")?.id;
-        if (displayedImages.length > 0) {
-          try {
-            await displayImageArtifactStore.remove(
-              params.chatId,
-              displayedImages.map((attachment) => attachment.id),
-            );
-          } catch (error) {
-            logger.warn(
-              "pi",
-              `Could not clear committed image artifacts for stream ${streamId}.`,
-              error,
-            );
-          }
-        }
-        if (displayedHtmlArtifacts.length > 0) {
-          try {
-            await generativeUiArtifactStore.commit(
-              params.chatId,
-              displayedHtmlArtifacts.map((artifact) => artifact.mediaId),
-            );
-          } catch (error) {
-            logger.warn("pi", `Could not commit HTML artifacts for stream ${streamId}.`, error);
-          }
-        }
-        if (placeCanvasArtifacts && displayedHtmlArtifacts.length > 0) {
-          // Design mode: the turn's visuals land on the canvas too. Never fails the reply.
-          try {
-            await placeCanvasArtifacts(
-              displayedHtmlArtifacts.map(({ mediaId, title }) => ({ mediaId, title })),
-            );
-          } catch (error) {
-            logger.warn(
-              "pi",
-              `Could not place visuals on the design canvas for stream ${streamId}.`,
-              error,
-            );
-          }
-        }
+          .find((message) => message.role === "assistant");
+        const messageId = persistedMessage?.id;
         if (messageId && (displayedHtmlArtifacts.length > 0 || displayedUiVisuals.length > 0)) {
           // Snapshots for clients that cannot draw visuals; never delays this reply.
           enqueueVisualSnapshots({
@@ -5736,13 +5764,61 @@ export const llmClient = {
             ],
           });
         }
-        return { chat, error: undefined, messageId };
+        const displayedImageIds = displayedImages.map((attachment) => attachment.id);
+        const displayedHtmlMediaIds = displayedHtmlArtifacts.map((artifact) => artifact.mediaId);
+        const canvasArtifactsToPlace =
+          placeCanvasArtifacts && displayedHtmlArtifacts.length > 0
+            ? displayedHtmlArtifacts.map(({ mediaId, title }) => ({ mediaId, title }))
+            : [];
+        const enqueueDeferredPostTurn = () => {
+          if (displayedImageIds.length > 0) {
+            postTurnSettlementQueue.enqueue(
+              params.chatId,
+              `remove-display-images:${streamId}`,
+              () => displayImageArtifactStore.remove(params.chatId, displayedImageIds),
+            );
+          }
+          if (displayedHtmlMediaIds.length > 0) {
+            postTurnSettlementQueue.enqueue(
+              params.chatId,
+              `commit-html-artifacts:${streamId}`,
+              () => generativeUiArtifactStore.commit(params.chatId, displayedHtmlMediaIds),
+            );
+          }
+          if (placeCanvasArtifacts && canvasArtifactsToPlace.length > 0) {
+            // Design mode: the turn's visuals land on the canvas too. Never fails the reply.
+            postTurnSettlementQueue.enqueue(
+              params.chatId,
+              `place-canvas-artifacts:${streamId}`,
+              () => placeCanvasArtifacts(canvasArtifactsToPlace).then(() => undefined),
+            );
+          }
+          if (subagentSupervisor) {
+            const supervisor = subagentSupervisor;
+            postTurnSettlementQueue.enqueue(
+              params.chatId,
+              `flush-subagent-transcripts:${streamId}`,
+              () => supervisor.flushTranscriptsOnly(SUBAGENT_TRANSCRIPT_TURN_END_WAIT_MS),
+            );
+          }
+        };
+        return {
+          chat,
+          message: persistedMessage,
+          previousSummaryRevision,
+          error: undefined,
+          messageId,
+          enqueueDeferredPostTurn,
+        };
       } catch (error) {
         logger.error("pi", `Could not persist response for stream ${streamId}`, error);
         return {
           chat: undefined,
+          message: undefined,
+          previousSummaryRevision: undefined,
           error: "local storage failed",
           messageId: undefined,
+          enqueueDeferredPostTurn: () => undefined,
         };
       }
     };
@@ -6234,6 +6310,7 @@ export const llmClient = {
         model,
         compactionEngine,
       );
+      const mediaRoute = mediaRouteForModel(model);
       const generationContextOptions = {
         compactionReserveTokens: compactionInputReserveTokens,
         contextWindow: model.contextWindow,
@@ -6245,6 +6322,7 @@ export const llmClient = {
         retainsSystemUpdates: modelRetainsSystemUpdates(model),
         promptSections: contextPromptSections,
         deferredTools,
+        mediaLimits: () => defaultMediaLimitStore.limitsFor(params.chatId, mediaRoute),
         // Every request drops removed memory facts and, after a compaction
         // inside the turn, states the current state again.
         // While the chat has a goal (until it is done or cleared), its
@@ -6329,6 +6407,8 @@ export const llmClient = {
         }),
         model,
         thinkingLevel,
+        mediaLimits: defaultMediaLimitStore,
+        mediaSessionId: params.chatId,
         journalMemoryFacts: async () =>
           memoryFactLinesInBranch(await journalWithForgottenFacts.getBranch()),
         settings: {
@@ -8181,6 +8261,12 @@ export const llmClient = {
           }
           case "tool_execution_start":
             timeline.toolStarted(event.toolCallId, event.toolName, event.args);
+            if (event.toolName === "run_command") {
+              const publicId = timeline.publicToolCallId(event.toolCallId);
+              if (publicId) {
+                commandOutputHub.begin(streamId, publicId, currentOwnerDocumentId());
+              }
+            }
             sendGeneration(streamId, "chat:tool", {
               streamId,
               phase: "call",
@@ -8189,8 +8275,42 @@ export const llmClient = {
             break;
           case "tool_execution_update":
             timeline.toolRunning(event.toolCallId);
+            if (event.toolName === "run_command") {
+              const details = event.partialResult?.details as
+                | { kind?: unknown; text?: unknown; replaceTailChars?: unknown }
+                | undefined;
+              if (
+                details &&
+                details.kind === "command_output_chunk" &&
+                typeof details.text === "string" &&
+                details.text.length > 0
+              ) {
+                const publicId = timeline.publicToolCallId(event.toolCallId);
+                if (publicId) {
+                  const replaceTailChars =
+                    typeof details.replaceTailChars === "number" &&
+                    Number.isSafeInteger(details.replaceTailChars) &&
+                    details.replaceTailChars > 0
+                      ? details.replaceTailChars
+                      : undefined;
+                  commandOutputHub.append(
+                    streamId,
+                    publicId,
+                    details.text,
+                    currentOwnerDocumentId(),
+                    replaceTailChars !== undefined ? { replaceTailChars } : undefined,
+                  );
+                }
+              }
+            }
             break;
           case "tool_execution_end": {
+            if (event.toolName === "run_command") {
+              const publicId = timeline.publicToolCallId(event.toolCallId);
+              if (publicId) {
+                commandOutputHub.finish(streamId, publicId);
+              }
+            }
             // Nested calls emit their own events; the enclosing codemode usage
             // includes these again, so only the actual paid operation counts.
             turnUsage = addTurnUsage(
@@ -8413,20 +8533,7 @@ export const llmClient = {
         }
         return;
       }
-      if (onDemandDeclaredRecord) {
-        // Tools loaded or called mid-run are recorded inside the turn's
-        // envelope, so a compaction that folds away the load keeps them
-        // declared, and a rolled-back turn takes the record with it.
-        const declaredAtEnd = onDemandDeclaredRecord.current();
-        if (declaredAtEnd.join("\n") !== onDemandDeclaredRecord.recorded.join("\n")) {
-          try {
-            await piJournal.appendCustomEntry(ON_DEMAND_DECLARED_ENTRY, { names: declaredAtEnd });
-          } catch (error) {
-            // The next run still finds the load in the transcript unless a compaction folds it away.
-            logger.warn("pi", `Could not record the on-demand tools of stream ${streamId}.`, error);
-          }
-        }
-      }
+      let pendingPiEffectAck: Promise<void> | undefined;
       try {
         if (reconcileAbandonedVisibleAssistant) {
           const visible = persisted.chat?.messages.find(
@@ -8440,18 +8547,38 @@ export const llmClient = {
           // multi-message history and must not gain an aggregate duplicate.
           await syncChatMessagesToPiSession(piJournal, [visible], model, supportsImages);
         }
+        // Keep the on-demand tool record inside this turn's envelope so it is
+        // committed atomically with the turn, visible immediately to the next
+        // turn, and never stranded inside a later turn's rollback boundary.
+        if (
+          onDemandDeclaredRecord &&
+          onDemandDeclaredRecord.current().join("\n") !== onDemandDeclaredRecord.recorded.join("\n")
+        ) {
+          await piJournal.appendCustomEntry(ON_DEMAND_DECLARED_ENTRY, {
+            names: onDemandDeclaredRecord.current(),
+          });
+        }
         await turnLease.commit(persisted.messageId, {
           markerAlreadyPersisted: reconcileAbandonedVisibleAssistant,
         });
-        try {
+        return () => {
           if (!piJournalless) {
-            await piRuntimeEffectStore.acknowledgeChatEffectsDurable(params.chatId);
+            // The Pi turn is already durable. Acknowledge only this run's
+            // foreground effects after terminal IPC emission, then await it
+            // before settleRun releases chat ownership so a subsequent turn
+            // neither sees false recovery boundaries nor gets pre-acknowledged.
+            pendingPiEffectAck = piRuntimeEffectStore
+              .acknowledgeChatEffectsDurable(params.chatId, streamId)
+              .catch((ackError) => {
+                logger.warn(
+                  "pi",
+                  `Could not acknowledge durable Pi effects for stream ${streamId}.`,
+                  ackError,
+                );
+              });
           }
-        } catch (error) {
-          // The Pi turn is already durable. Leaving the effect unacknowledged
-          // makes startup install a conservative no-repeat boundary.
-          logger.warn("pi", `Could not acknowledge durable effects for stream ${streamId}.`, error);
-        }
+          return pendingPiEffectAck;
+        };
       } catch (error) {
         logger.warn(
           "pi",
@@ -8467,6 +8594,7 @@ export const llmClient = {
           );
         }
       }
+      return undefined;
     };
     if (chatBatch) chatBatch.hasQueuedInput = () => agent.hasUndeliveredSteer();
     else subagentSupervisor?.observePendingUserGuidance(() => agent.hasUndeliveredSteer());
@@ -8498,6 +8626,10 @@ export const llmClient = {
         runTaint?.markOutside();
       },
       outsideInput: () => runTaint?.markOutside(),
+      timelineSnapshot: () => ({
+        timeline: timeline.snapshot(),
+        revision: timeline.currentRevision(),
+      }),
       ...(chatHooks
         ? {
             inputHooks: {
@@ -8762,6 +8894,9 @@ export const llmClient = {
     escape.settle = async () => {};
     // Set once the reply was saved and shown; only then may its chat stay warm.
     let replyDelivered = false;
+    // Turn-scoped durable Pi effect acknowledgement started right after terminal
+    // IPC emission and awaited before settleRun releases the chat.
+    let pendingTurnPiEffectAck: Promise<void> | undefined;
     const completion = (async () => {
       try {
         const fullLengthBeforeAttempt = full.length;
@@ -8909,7 +9044,7 @@ export const llmClient = {
               ? runtimeOutcome.providerFailure
               : undefined,
           );
-          await finalizePiTurnPersistence(persisted);
+          const enqueueDeferredPiSettlement = await finalizePiTurnPersistence(persisted);
           sendGeneration(
             streamId,
             "chat:error",
@@ -8921,9 +9056,15 @@ export const llmClient = {
               content: full || undefined,
               reasoning: reasoning || undefined,
               timeline: finalTimeline,
-              chat: chatForRenderer(persisted.chat ?? null) ?? undefined,
+              settlement: chatTurnSettlementForRenderer(
+                persisted.chat,
+                persisted.message,
+                persisted.previousSummaryRevision,
+              ),
             }),
           );
+          persisted.enqueueDeferredPostTurn();
+          pendingTurnPiEffectAck = enqueueDeferredPiSettlement?.();
         } else if (terminal.kind === "empty") {
           const finalTimeline = attachClaimCheck(
             timeline.finish("failed"),
@@ -8931,7 +9072,7 @@ export const llmClient = {
             claimCheckOptions,
           );
           const persisted = await persistAssistant(full, reasoning, finalTimeline);
-          await finalizePiTurnPersistence(persisted);
+          const enqueueDeferredPiSettlement = await finalizePiTurnPersistence(persisted);
           sendGeneration(
             streamId,
             "chat:error",
@@ -8942,9 +9083,15 @@ export const llmClient = {
                 : "The model returned an empty response. Try again.",
               reasoning: reasoning || undefined,
               timeline: finalTimeline,
-              chat: chatForRenderer(persisted.chat ?? null) ?? undefined,
+              settlement: chatTurnSettlementForRenderer(
+                persisted.chat,
+                persisted.message,
+                persisted.previousSummaryRevision,
+              ),
             }),
           );
+          persisted.enqueueDeferredPostTurn();
+          pendingTurnPiEffectAck = enqueueDeferredPiSettlement?.();
         } else {
           // Covers both normal completion and user abort (partial `full`).
           const finalTimeline = attachClaimCheck(
@@ -8956,7 +9103,7 @@ export const llmClient = {
             claimCheckOptions,
           );
           const persisted = await persistAssistant(full, reasoning, finalTimeline);
-          await finalizePiTurnPersistence(persisted);
+          const enqueueDeferredPiSettlement = await finalizePiTurnPersistence(persisted);
           if (persisted.error) {
             sendGeneration(
               streamId,
@@ -8979,10 +9126,16 @@ export const llmClient = {
                 content: full,
                 reasoning: reasoning || undefined,
                 timeline: finalTimeline,
-                chat: chatForRenderer(persisted.chat ?? null) ?? undefined,
+                settlement: chatTurnSettlementForRenderer(
+                  persisted.chat,
+                  persisted.message,
+                  persisted.previousSummaryRevision,
+                ),
               }),
             );
             replyDelivered = !wasCancelled;
+            persisted.enqueueDeferredPostTurn();
+            pendingTurnPiEffectAck = enqueueDeferredPiSettlement?.();
           }
         }
       } catch (error) {
@@ -8994,7 +9147,7 @@ export const llmClient = {
         logger.error("pi", `Generation failed for stream ${streamId}`, error);
         const finalTimeline = attachClaimCheck(timeline.finish("failed"), full, claimCheckOptions);
         const persisted = await persistAssistant(full, reasoning, finalTimeline);
-        await finalizePiTurnPersistence(persisted);
+        const enqueueDeferredPiSettlement = await finalizePiTurnPersistence(persisted);
         sendGeneration(
           streamId,
           "chat:error",
@@ -9006,9 +9159,15 @@ export const llmClient = {
             content: full || undefined,
             reasoning: reasoning || undefined,
             timeline: finalTimeline,
-            chat: chatForRenderer(persisted.chat ?? null) ?? undefined,
+            settlement: chatTurnSettlementForRenderer(
+              persisted.chat,
+              persisted.message,
+              persisted.previousSummaryRevision,
+            ),
           }),
         );
+        persisted.enqueueDeferredPostTurn();
+        pendingTurnPiEffectAck = enqueueDeferredPiSettlement?.();
       } finally {
         try {
           await chatBatch?.close();
@@ -9027,6 +9186,7 @@ export const llmClient = {
           formFill?.revoke();
           await computerUse?.close().catch(() => {});
         } finally {
+          await pendingTurnPiEffectAck;
           // A run that ended for any reason (failure included) owns no more
           // child work; nothing may keep acting for it after it settles.
           try {
@@ -9248,6 +9408,7 @@ export const llmClient = {
     );
     owedTurns.rebindOwner(streamId, fromDocumentId, newOwner.documentId);
     subagentControlMainV2.rebindChatOwner(chatId, fromDocumentId, newOwner.documentId);
+    commandOutputHub.rebindOwner(streamId, fromDocumentId, newOwner.documentId);
 
     const snapshot = desktopLiveAccumulator.snapshot(
       streamId,
@@ -9297,8 +9458,77 @@ export const llmClient = {
     if (!quitInProgress) pendingAttentionRecorder.runDetached(streamId);
     approvals.detachStream(streamId);
     questionnaires.detachStream(streamId);
+    commandOutputHub.unsubscribeStreamOwner(streamId, owner.documentId);
     logger.info("pi", `Renderer detached from generation ${streamId}; work remains main-owned.`);
     return true;
+  },
+
+  subscribeCommandOutput(
+    streamId: string,
+    toolCallId: string,
+    owner: ChatGenerationOwner,
+    subscriptionId: string,
+  ): CommandOutputSnapshot {
+    if (owner.isDestroyed()) {
+      return {
+        streamId,
+        toolCallId,
+        status: "unavailable",
+        text: "",
+        truncated: false,
+        finished: true,
+      };
+    }
+    const entry = active.get(streamId) ?? initializing.get(streamId);
+    if (entry && entry.owner.documentId !== owner.documentId) {
+      throw new Error("This renderer document does not own that generation.");
+    }
+    if (!entry) {
+      const recordedOwner = commandOutputHub.ownerDocumentIdFor(streamId, toolCallId);
+      if (recordedOwner !== undefined && recordedOwner !== owner.documentId) {
+        throw new Error("This renderer document does not own that command output.");
+      }
+    }
+    return commandOutputHub.subscribe(
+      streamId,
+      toolCallId,
+      {
+        id: `${owner.documentId}:${subscriptionId}`,
+        ownerDocumentId: owner.documentId,
+        subscriptionId,
+        send: (frame) => {
+          if (!owner.isDestroyed()) owner.send("chat:command-output", frame);
+        },
+        onInvalidated: (listener) => owner.onInvalidated(listener),
+      },
+      { allowWait: Boolean(entry) },
+    );
+  },
+
+  unsubscribeCommandOutput(
+    streamId: string,
+    toolCallId: string,
+    ownerDocumentId: string,
+    subscriptionId: string,
+  ): boolean {
+    return commandOutputHub.unsubscribe(
+      streamId,
+      toolCallId,
+      `${ownerDocumentId}:${subscriptionId}`,
+      ownerDocumentId,
+    );
+  },
+
+  timelineSnapshot(
+    streamId: string,
+    ownerDocumentId: string,
+  ): { timeline: GenerationTimeline; revision: number } | null {
+    const generation = active.get(streamId);
+    if (!generation) return null;
+    if (generation.owner.documentId !== ownerDocumentId) {
+      throw new Error("This renderer document does not own that generation.");
+    }
+    return generation.timelineSnapshot?.() ?? null;
   },
 
   cancel(
@@ -9543,6 +9773,26 @@ export const llmClient = {
     if (!(await waitForChatSettlement(chatId, () => this.isChatBusy(chatId)))) {
       throw new Error("Aiden could not stop this chat before deletion.");
     }
+    await this.drainPostTurnSettlement(chatId);
+  },
+
+  /** Drain queued post-turn settlement tasks for a chat before workspace transfer, read recovery, or deletion. */
+  async drainPostTurnSettlement(
+    chatId: string,
+    timeoutMs: number = DEFAULT_POST_TURN_DRAIN_TIMEOUT_MS,
+  ): Promise<void> {
+    const drained = await postTurnSettlementQueue.drainChat(chatId, timeoutMs);
+    if (!drained) {
+      logger.warn(
+        "pi",
+        `Queued post-turn settlement for chat ${chatId} did not finish within ${timeoutMs}ms; continuing.`,
+      );
+    }
+  },
+
+  /** Best-effort drain of queued post-turn settlement tasks during app shutdown. */
+  async flushPostTurnSettlement(timeoutMs = 1_000): Promise<boolean> {
+    return postTurnSettlementQueue.flushAll(timeoutMs);
   },
 
   /**

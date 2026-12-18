@@ -32,6 +32,10 @@ export interface FakeOAuthServerOptions {
   metadataRedirect?: "same-origin" | "cross-origin";
   /** `/authorize` sends the browser back with this OAuth error instead of a code. */
   denyAuthorization?: { error: string; description?: string };
+  /** Reject dynamic client registration when this returns a non-undefined response. */
+  rejectRegistration?: (
+    metadata: Record<string, unknown>,
+  ) => { status: number; body: unknown } | undefined;
 }
 
 export interface FakeTokenRequest {
@@ -303,6 +307,14 @@ export async function startFakeOAuthServer(options: FakeOAuthServerOptions = {})
       if (url.pathname === "/register" && req.method === "POST" && options.registration !== false) {
         const metadata = JSON.parse(body) as Record<string, unknown>;
         seen.registrations.push(metadata);
+        const rejection = options.rejectRegistration?.(metadata);
+        if (rejection) {
+          if (typeof rejection.body === "string") {
+            res.writeHead(rejection.status, { "content-type": "text/plain" });
+            return res.end(rejection.body);
+          }
+          return json(res, rejection.status, rejection.body);
+        }
         const clientId = `client-${seen.registrations.length}`;
         const secret = options.issueSecret ? `secret-${seen.registrations.length}` : undefined;
         clients.set(clientId, { secret, redirectUris: (metadata.redirect_uris as string[]) ?? [] });

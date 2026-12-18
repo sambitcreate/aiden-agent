@@ -23,7 +23,7 @@ import type { Chat, Workspace } from "../lib/types.js";
 import { WorkspaceProvider } from "../lib/workspace-context";
 import { WorkspaceTerminalProvider } from "../components/terminal-drawer";
 import { EnvironmentPanelProvider } from "../components/environment-panel";
-import { CommandSystemProvider } from "../lib/command-system";
+import { CommandSystemProvider, useCommandActions } from "../lib/command-system";
 import { TooltipProvider } from "../components/ui";
 import { RoutedBotPanelProvider } from "./bots/bot-panel-context";
 
@@ -54,6 +54,13 @@ function chatReadResponse(id: string) {
     imageArtifactRecoveryUnavailable: false,
     reconciliation: null,
   };
+}
+
+let mountedCommands: ReturnType<typeof useCommandActions> | null = null;
+
+function CommandProbe() {
+  mountedCommands = useCommandActions();
+  return null;
 }
 
 /** Mounts the real routed ChatPane at `/chat/<chatId>` behind the fake IPC bridge. */
@@ -117,6 +124,7 @@ async function mountRoutedChatPane(
             <RoutedBotPanelProvider>
               <CommandSystemProvider>
                 <Outlet />
+                <CommandProbe />
               </CommandSystemProvider>
             </RoutedBotPanelProvider>
           </EnvironmentPanelProvider>
@@ -807,25 +815,20 @@ test("terminal chat snapshots reach cache before visual stream handoff awaits", 
     "const handleSend = React.useCallback(",
   );
   const done = between(generation, "onDone: async", "onError:");
-  assert.ok(
-    done.indexOf("qc.setQueryData(queryKeys.chat(chatId), updatedChat)") <
-      done.indexOf("await waitForStreamHandoff"),
-  );
+  const doneCacheIndex = done.indexOf("qc.setQueryData(queryKeys.chat(chatId), settledChat)");
+  assert.ok(doneCacheIndex >= 0 && doneCacheIndex < done.indexOf("await waitForStreamHandoff"));
   const error = generation.slice(generation.indexOf("onError:"));
-  assert.ok(
-    error.indexOf("qc.setQueryData(queryKeys.chat(chatId), updatedChat)") <
-      error.indexOf("await waitForStreamHandoff"),
-  );
+  const errorCacheIndex = error.indexOf("qc.setQueryData(queryKeys.chat(chatId), settledChat)");
+  assert.ok(errorCacheIndex >= 0 && errorCacheIndex < error.indexOf("await waitForStreamHandoff"));
 });
 
 test("a persisted provider failure replaces the transient stream error", () => {
   const pane = source("./chat-pane.tsx");
-  const terminal = between(
-    pane,
-    "onError: (message, partialContent, finalTimeline, updatedChat, finalReasoning) => {",
-    "messageTurnId,",
+  const terminal = between(pane, "onError: (", "messageTurnId,");
+  assert.match(
+    terminal,
+    /settlement\?\.message \?\? settledChat\?\.messages\[settledChat\.messages\.length - 1\]/u,
   );
-  assert.match(terminal, /updatedChat\?\.messages\[updatedChat\.messages\.length - 1\]/u);
   assert.match(terminal, /\.providerFailure/u);
   assert.match(terminal, /persistedFailure\s*\? null/u);
 });
@@ -1710,6 +1713,197 @@ test("ChatPane leaves Header, Composer, and settled rows untouched across multi-
       "Header, Composer, and settled transcript rows did not mutate across streaming frames",
     );
     assert.equal(composerBox.value, "Draft stays untouched");
+  } finally {
+    cleanup();
+    queryClient.clear();
+  }
+});
+
+test("Copy chat link is available for a saved ordinary chat but not a Temporary chat", async () => {
+  const workspace = {
+    id: "ws-copy-link",
+    name: "Project",
+    folderPath: "/tmp/project",
+    permission: "ask",
+  } as Workspace;
+  const { router, queryClient } = await mountRoutedChatPane("chat-regular", {
+    "workspaces:list": () => [workspace],
+    "chats:get": (id) => {
+      const response = chatReadResponse(String(id));
+      return {
+        ...response,
+        chat: {
+          ...response.chat,
+          workspaceId: workspace.id,
+          ...(String(id) === "chat-temp" ? { ephemeral: true as const } : {}),
+        },
+      };
+    },
+  });
+  try {
+    await screen.findByText("Hello from chat chat-regular");
+    await waitFor(() => assert.equal(mountedCommands?.canExecute("chat.copyLink"), true));
+
+    await act(async () => {
+      await router.navigate({ to: "/chat/$chatId", params: { chatId: "chat-temp" } });
+    });
+    await screen.findByText("Hello from chat chat-temp");
+    await waitFor(() => assert.equal(mountedCommands?.canExecute("chat.copyLink"), false));
+  } finally {
+    cleanup();
+    queryClient.clear();
+  }
+});
+
+test("a chat from a removed workspace does not change the active workspace or persist a fallback", async () => {
+  const active = {
+    id: "ws-active",
+    name: "Active",
+    folderPath: "/tmp/active",
+    permission: "ask",
+  } as Workspace;
+  const other = {
+    id: "ws-other",
+    name: "Other",
+    folderPath: "/tmp/other",
+    permission: "ask",
+  } as Workspace;
+  const previousWorkspaceId = localStorage.getItem("aiden-agent.workspaceId");
+  localStorage.setItem("aiden-agent.workspaceId", active.id);
+  const settingsSets: unknown[] = [];
+  const { queryClient } = await mountRoutedChatPane("chat-orphan", {
+    "workspaces:list": () => [other, active],
+    "settings:get": () => ({ lastWorkspaceId: active.id }),
+    "settings:set": (patch) => {
+      settingsSets.push(patch);
+      return patch && typeof patch === "object" ? patch : {};
+    },
+    "chats:get": (id) => {
+      const response = chatReadResponse(String(id));
+      return {
+        ...response,
+        chat: { ...response.chat, workspaceId: "removed-workspace" },
+      };
+    },
+  });
+  try {
+    await screen.findByText("Hello from chat chat-orphan");
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 60));
+    });
+    assert.equal(localStorage.getItem("aiden-agent.workspaceId"), active.id);
+    assert.equal(
+      settingsSets.some(
+        (patch) =>
+          Boolean(patch) &&
+          typeof patch === "object" &&
+          (patch as { lastWorkspaceId?: unknown }).lastWorkspaceId === other.id,
+      ),
+      false,
+    );
+    await waitFor(() => assert.equal(mountedCommands?.canExecute("chat.copyLink"), false));
+  } finally {
+    cleanup();
+    queryClient.clear();
+    if (previousWorkspaceId === null) localStorage.removeItem("aiden-agent.workspaceId");
+    else localStorage.setItem("aiden-agent.workspaceId", previousWorkspaceId);
+  }
+});
+
+test("ChatPane keeps completed reply visible without spurious recovery banner when delta merge and fallback chats:get fail", async () => {
+  notifyPendingChatHandoff("chat-resync-keep");
+  let failGet = false;
+  let getCalls = 0;
+  const { queryClient } = await mountRoutedChatPane("chat-resync-keep", {
+    "chats:get": () => {
+      getCalls += 1;
+      if (failGet) throw new Error("transient storage failure");
+      return {
+        chat: {
+          id: "chat-resync-keep",
+          workspaceId: "default",
+          title: "Resync chat",
+          providerId: "openai",
+          model: "gpt-4.1",
+          summaryRevision: "rev-1",
+          messages: [{ id: "u-1", role: "user", content: "Hello", createdAt: 1 }],
+          createdAt: 1,
+          updatedAt: 1,
+        },
+        imageArtifactRecoveryPending: false,
+        imageArtifactRecoveryUnavailable: false,
+        reconciliation: null,
+      };
+    },
+    "chat:claimHandoff": () => ({
+      kind: "chat",
+      chatId: "chat-resync-keep",
+      liveStream: {
+        streamId: "stream-resync-keep",
+        chatId: "chat-resync-keep",
+        workspaceId: "default",
+        content: "Persisted reply that must not vanish",
+        reasoning: "",
+        timeline: null,
+        artifacts: [],
+        uiVisuals: [],
+        subagents: [],
+        todoSnapshot: null,
+        contextPressure: null,
+        pendingApprovals: [],
+        pendingQuestions: [],
+      },
+    }),
+  });
+  try {
+    await waitFor(() => {
+      assert.ok((document.body.textContent ?? "").includes("Persisted reply that must not vanish"));
+    });
+    failGet = true;
+    const callsBeforeDone = getCalls;
+
+    await act(async () => {
+      emitBotTestNotification("chat:done", {
+        streamId: "stream-resync-keep",
+        content: "Persisted reply that must not vanish",
+        settlement: {
+          chatId: "chat-resync-keep",
+          message: {
+            id: "a-resync-1",
+            role: "assistant",
+            content: "Persisted reply that must not vanish",
+            createdAt: 2,
+          },
+          meta: {
+            id: "chat-resync-keep",
+            workspaceId: "default",
+            title: "Resync chat",
+            providerId: "openai",
+            model: "gpt-4.1",
+            lastAssistantAt: 2,
+            lastAssistantSequence: 1,
+            lastAssistantMessageId: "a-resync-1",
+            createdAt: 1,
+            updatedAt: 2,
+          },
+          summaryRevision: "rev-9",
+          previousSummaryRevision: "rev-diverged",
+          messageCount: 2,
+        },
+      });
+      await new Promise((resolve) => setTimeout(resolve, 40));
+    });
+
+    assert.ok(getCalls > callsBeforeDone, "diverged delta must trigger fallback chats:get");
+    const bodyText = document.body.textContent ?? "";
+    assert.ok(
+      bodyText.includes("Persisted reply that must not vanish"),
+      "completed reply must remain visible until cache resyncs",
+    );
+    assert.ok(
+      !bodyText.includes("Delete this chat to discard it"),
+      "completed turn awaiting cache resync must not show imageArtifactRecoveryPending banner",
+    );
   } finally {
     cleanup();
     queryClient.clear();

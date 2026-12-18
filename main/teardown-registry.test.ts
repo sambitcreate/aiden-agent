@@ -379,6 +379,7 @@ test("SHUTDOWN_HARD_CEILING_MS is derived above the worst-case sum of registered
     b.storageCleanup,
     b.geminiLive,
     b.parentGenerations,
+    b.postTurnSettlement,
     b.backgroundJobs,
     b.backgroundSubagents,
     b.designViews,

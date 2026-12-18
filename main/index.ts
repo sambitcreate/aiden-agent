@@ -130,6 +130,12 @@ import { isPackagedRuntime } from "./runtime-mode.js";
 import { configureLinuxMainStartup } from "./linux-wayland-vulkan-core.js";
 import { currentRuntimeProfile } from "./runtime-profile.js";
 import { appUpdateService } from "./services/app-updater.js";
+import { listRegularDesktopChats } from "./services/chat-read-main.js";
+import {
+  AIDEN_PROTOCOL_SCHEME,
+  createDeepLinkCoordinator,
+  shouldRegisterDeepLinkProtocol,
+} from "./services/deep-link.js";
 import type {
   AppUpdateCheckResult,
   AppUpdateRestartResult,
@@ -823,6 +829,29 @@ async function runShutdownAndQuit(settingsPrepared: boolean): Promise<void> {
     },
   });
 
+  // Best-effort drain of queued post-turn side effects (artifact cleanup,
+  // canvas placement, helper transcripts) before design views and accounting
+  // flush. Never folded into parentSettled / soak lifecycle status.
+  processTeardownRegistry.register({
+    order: TEARDOWN_ORDER.BACKGROUND_WORK,
+    scope: "main",
+    label: "Post-turn settlement",
+    budgetMs: SHUTDOWN_BUDGET_MS.postTurnSettlement,
+    run: async () => {
+      const loadedLlmClient = peekLoadedSubsystem("llmClient");
+      if (!loadedLlmClient) return;
+      const drained = await loadedLlmClient.flushPostTurnSettlement(
+        SHUTDOWN_BUDGET_MS.postTurnSettlement,
+      );
+      if (!drained) {
+        logger.warn(
+          "main",
+          "Post-turn settlement tasks did not finish before the shutdown deadline; continuing shutdown.",
+        );
+      }
+    },
+  });
+
   // Background jobs and goal checks stop with the app; follows and
   // goals are saved for the next launch. Bounded so a stuck job never holds quit.
   processTeardownRegistry.register({
@@ -919,7 +948,7 @@ async function runShutdownAndQuit(settingsPrepared: boolean): Promise<void> {
     },
   });
 
-  // Every reply has settled: save the last spending, usage-limit and usage changes.
+  // Every reply has settled: save the last spending, usage-limit, usage, and chat index changes.
   processTeardownRegistry.register({
     order: TEARDOWN_ORDER.ACCOUNTING_AND_ANALYTICS,
     scope: "main",
@@ -927,6 +956,7 @@ async function runShutdownAndQuit(settingsPrepared: boolean): Promise<void> {
     budgetMs: SHUTDOWN_BUDGET_MS.spending,
     run: async () => {
       await Promise.all([
+        chatStore.flushIndex(),
         peekLoadedSubsystem("spending")?.flush(),
         peekLoadedSubsystem("usageLimits")?.flush(),
         usageStore.flush(),
@@ -2847,7 +2877,41 @@ if (!ownsSingleInstanceLock) {
     logger.error("electron-lifecycle", "Electron child process exited unexpectedly", details);
   });
 
-  app.on("second-instance", () => showMainWindow());
+  const deepLinkCoordinator = createDeepLinkCoordinator({
+    listRegularChats: () => listRegularDesktopChats(),
+    listWorkspaces: () => configStore.listWorkspaces(),
+    navigateToPath: (targetPath) =>
+      deliverMainWindowNotification("app:navigate", { path: targetPath }),
+    logWarn: (message, details) => logger.warn("deep-link", message, details),
+  });
+
+  if (shouldRegisterDeepLinkProtocol(isPackagedRuntime(), process.env)) {
+    try {
+      if (process.defaultApp && process.argv.length >= 2) {
+        app.setAsDefaultProtocolClient(AIDEN_PROTOCOL_SCHEME, process.execPath, [
+          path.resolve(process.argv[1]!),
+        ]);
+      } else {
+        app.setAsDefaultProtocolClient(AIDEN_PROTOCOL_SCHEME);
+      }
+    } catch (error) {
+      logger.warn("deep-link", "Could not register the aiden:// protocol handler.", error);
+    }
+  }
+
+  app.on("open-url", (event, url) => {
+    event.preventDefault();
+    if (deepLinkCoordinator.handleIncomingUrl(url) === "rejected") showMainWindow();
+  });
+
+  deepLinkCoordinator.handleArgv(process.argv.slice(1));
+
+  app.on("second-instance", (_event, commandLine) => {
+    const outcome = deepLinkCoordinator.handleArgv(commandLine.slice(1));
+    // A dispatched deep link focuses the window through its navigation
+    // delivery; a rejected/malformed link must still bring Aiden forward.
+    if (outcome !== "dispatched") showMainWindow();
+  });
   // A hidden snapshot window must not keep a closing app alive.
   app.on("browser-window-created", (_event, created) => {
     created.on("closed", () => {
@@ -2982,6 +3046,9 @@ if (!ownsSingleInstanceLock) {
           logger.warn("mcp", "Could not move MCP env and header values into the keychain.", error),
         )
         .finally(() => {
+          // Covers initial repair from an unsafe config (when no prior safe
+          // snapshot existed to diff) as well as post-seal external reloads.
+          void peekLoadedSubsystem("botSessionRuntime")?.refreshConnectCards?.();
           ipcMain.broadcast("app:config-externally-changed", {});
           void configStore
             .getSettings()
@@ -3140,6 +3207,18 @@ if (!ownsSingleInstanceLock) {
           crashDumpsPath: runtimeProfile.crashDumpsPath,
         });
       }
+      // Hydrate learned route-level media bounds before any generation starts.
+      // Loaded lazily so the startup graph does not pull the media/projection
+      // modules and their tool dependencies into the main entry chunk.
+      await import("./services/media-limit.js")
+        .then(async ({ defaultMediaLimitStore }) => {
+          const { createMediaLimitPersistence } =
+            await import("./services/media-limit-persistence.js");
+          await defaultMediaLimitStore.attachPersistence(
+            createMediaLimitPersistence({ root: () => app.getPath("userData") }),
+          );
+        })
+        .catch(() => undefined);
       // Start the main window now so the renderer bundle loads in parallel
       // with the reconcile chain below. The startup IPC admission (installed in
       // bootstrap.ts) holds every renderer invoke until that chain finishes,
@@ -3690,7 +3769,9 @@ if (!ownsSingleInstanceLock) {
           // has already closed MCP, so nothing may spawn a server after it.
           void mcpModule
             .load()
-            .then(({ prewarmMcpServers }) => {
+            .then(async ({ hydrateMcpCatalogFromCache, prewarmMcpServers }) => {
+              if (shutdownHasBegun()) return;
+              await hydrateMcpCatalogFromCache(configuredMcpServers);
               if (!shutdownHasBegun()) prewarmMcpServers();
             })
             .catch((error: unknown) =>
@@ -3922,6 +4003,7 @@ if (!ownsSingleInstanceLock) {
       });
       await initialMainWindow;
       if (shutdownHasBegun()) return;
+      void deepLinkCoordinator.markReadyAndFlush();
       void startDeferredHandlerBackgroundServices().catch((error: unknown) => {
         logger.warn(
           "handlers",
