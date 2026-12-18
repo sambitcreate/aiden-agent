@@ -35,6 +35,7 @@ export const STORAGE_PROFILE_LAYOUT: Readonly<Record<string, StorageCategoryId>>
   "interrupted-waits.json": "threads",
   "chat-triage.json": "threads",
   "chat-read-markers.json": "threads",
+  "media-limits.json": "threads",
   "first-message-worktrees.json": "threads",
   bots: "threads",
   memory: "threads",
