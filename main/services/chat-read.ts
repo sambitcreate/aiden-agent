@@ -10,7 +10,7 @@ export interface ChatReadDependencies {
     Partial<Pick<typeof chatStore, "getWithImageReferences">>;
   llmClient: Pick<
     typeof llmClient,
-    "isChatOwnedByInactiveRenderer" | "isChatBusy" | "waitForChatIdle"
+    "isChatOwnedByInactiveRenderer" | "isChatBusy" | "waitForChatIdle" | "drainPostTurnSettlement"
   >;
   displayImageArtifactStore: Pick<typeof displayImageArtifactStore, "availability" | "hasPending">;
   generativeUiArtifactStore: Pick<typeof generativeUiArtifactStore, "availability" | "hasPending">;
@@ -44,12 +44,18 @@ export async function readChatForRenderer(deps: ChatReadDependencies, chatId: st
       : deps.generativeUiArtifactStore.hasPending(chatId),
   ]);
   reconciliationRequired ||= deps.llmClient.isChatOwnedByInactiveRenderer(chatId);
-  const imageArtifactRecoveryPending =
-    (stagedImageArtifact || stagedHtmlArtifact) && !deps.llmClient.isChatBusy(chatId)
-      ? ((stagedImageArtifact ? await deps.displayImageArtifactStore.hasPending(chatId) : false) ||
-          (stagedHtmlArtifact ? await deps.generativeUiArtifactStore.hasPending(chatId) : false)) &&
-        !deps.llmClient.isChatBusy(chatId)
-      : false;
+  let imageArtifactRecoveryPending = false;
+  if ((stagedImageArtifact || stagedHtmlArtifact) && !deps.llmClient.isChatBusy(chatId)) {
+    // Staged image/HTML cleanup runs asynchronously in the per-chat post-turn
+    // queue after terminal IPC delivery; drain it before declaring recovery
+    // pending so a resync read right after a completed turn does not surface a
+    // spurious recovery banner.
+    await deps.llmClient.drainPostTurnSettlement(chatId);
+    imageArtifactRecoveryPending =
+      ((stagedImageArtifact ? await deps.displayImageArtifactStore.hasPending(chatId) : false) ||
+        (stagedHtmlArtifact ? await deps.generativeUiArtifactStore.hasPending(chatId) : false)) &&
+      !deps.llmClient.isChatBusy(chatId);
+  }
   return {
     chat: chatForRenderer(chat),
     imageArtifactRecoveryPending,

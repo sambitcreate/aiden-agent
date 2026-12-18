@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import type { AgentTool, AgentToolCall, AgentToolCallOutcome } from "@earendil-works/pi-agent-core";
@@ -340,6 +340,8 @@ export function createScheduleExecution(store: ScheduleStore = scheduleStore) {
       deliver: async (input) =>
         (await import("./bot-delivery/funnel-main.js")).botDeliveryFunnel().deliver(input),
       broadcast: (payload) => ipcMain.broadcast("bots:changed", payload),
+      onRecordRunError: (taskId, error) =>
+        logger.error("schedule", `Failed to record Bot routine run for task ${taskId}`, error),
       afterRun: async (task, run, trigger) => {
         const outcome = await (
           await import("./bot-routine-recovery-main.js")
@@ -966,23 +968,54 @@ export function createScheduleExecution(store: ScheduleStore = scheduleStore) {
       }
       // Stopped from the task list (the scheduler's cancel) or with the chat's Stop button.
       const cancelled = controller.signal.aborted || stopped;
+      const finishedAt = Date.now();
+      const runInput: Omit<ScheduledRun, "id"> & { id?: string } = {
+        id: runId,
+        taskId: task.id,
+        startedAt,
+        finishedAt,
+        result,
+        ...(reason ? { reason } : {}),
+        output,
+        ...(error !== undefined ? { error } : {}),
+        ...(chatId !== undefined ? { chatId } : {}),
+        ...(trigger?.kind === "manual" ? { byHand: true as const } : {}),
+        ...(result === "blocked" && cancelled ? { cancelled: true as const } : {}),
+      };
       try {
-        const run = await store.recordRun({
-          id: runId,
-          taskId: task.id,
-          startedAt,
-          finishedAt: Date.now(),
-          result,
-          ...(reason ? { reason } : {}),
-          output,
-          error,
-          chatId,
-          ...(trigger?.kind === "manual" ? { byHand: true as const } : {}),
-          ...(result === "blocked" && cancelled ? { cancelled: true as const } : {}),
-        });
+        let run: ScheduledRun;
+        try {
+          run = await store.recordRun(runInput);
+        } catch (recordError) {
+          const fallbackId = runId ?? randomUUID();
+          run = { ...runInput, id: fallbackId };
+          logger.error(
+            "schedule",
+            `Failed to record scheduled run ${fallbackId} for task ${task.id}`,
+            recordError,
+          );
+          if (typeof store.updateRuntime === "function") {
+            await store
+              .updateRuntime(task.id, {
+                lastRunAt: finishedAt,
+                lastResult: result,
+                lastError: error,
+              })
+              .catch(() => undefined);
+          }
+        }
         reportScheduledTaskRan(result, trigger, cancelled);
-        if (result !== "silent" && result !== "skipped" && !cancelled)
-          await notify(task, error ?? output, chatId);
+        if (result !== "silent" && result !== "skipped" && !cancelled) {
+          try {
+            await notify(task, error ?? output, chatId);
+          } catch (notifyError) {
+            logger.error(
+              "schedule",
+              `Failed to deliver notification for scheduled task ${task.id}`,
+              notifyError,
+            );
+          }
+        }
         ipcMain.broadcast("schedule:updated", { taskId: task.id, run });
         return run;
       } finally {
