@@ -30,6 +30,13 @@ import { toast } from "../components/ui-toast";
 import { cn } from "../lib/ui-utils";
 import { MessageList } from "../components/message-list";
 import { AskUserQuestionComposer } from "../components/ask-user-question-composer";
+import {
+  ComposerBanner,
+  ComposerBannerActions,
+  ComposerBannerContent,
+  ComposerBannerNoticeText,
+} from "../components/composer-banner";
+import { ComposerBannerSlot, ComposerBannerStack } from "../components/composer-banner-stack";
 import { persistedChatWorkspaceId } from "../shared/chat-workspace";
 
 const LazyChatApprovalCard = React.lazy(() =>
@@ -1368,37 +1375,53 @@ export function FloatingChatApp() {
 
         {/* Footer stack: approvals, questions, queued indicator, docked composer */}
         <div className="flex shrink-0 flex-col gap-2 px-3 pb-3 pt-2">
-          {currentApproval ? (
-            <React.Suspense fallback={null}>
-              <LazyChatApprovalCard
-                pending={currentApproval}
-                deciding={approvalDeciding}
-                pendingCount={approvals.length}
-                onDecide={(decision, options) => void handleApprovalDecision(decision, options)}
-              />
-            </React.Suspense>
-          ) : null}
+          <ComposerBannerStack layout="detached">
+            {queuedMessages.length > 0 ? (
+              <ComposerBannerSlot key="queued-messages" group="status">
+                <ComposerBanner tone="neutral" role="status" className="items-center py-1.5">
+                  <ComposerBannerContent>
+                    <ComposerBannerNoticeText className="tabular-nums">
+                      {queuedMessages.length === 1
+                        ? "1 follow-up queued"
+                        : `${queuedMessages.length} follow-ups queued`}
+                    </ComposerBannerNoticeText>
+                  </ComposerBannerContent>
+                  <ComposerBannerActions>
+                    <Button
+                      variant="transparent"
+                      size="small"
+                      onClick={() => setQueuedMessages([])}
+                    >
+                      Clear
+                    </Button>
+                  </ComposerBannerActions>
+                </ComposerBanner>
+              </ComposerBannerSlot>
+            ) : null}
 
-          {questionnaire ? (
-            <AskUserQuestionComposer
-              prompt={questionnaire}
-              submitting={questionnaireSubmitting}
-              onRespond={(response) => void handleQuestionnaireRespond(response)}
-            />
-          ) : null}
+            {currentApproval ? (
+              <ComposerBannerSlot key="floating-approval" group="attention">
+                <React.Suspense fallback={null}>
+                  <LazyChatApprovalCard
+                    pending={currentApproval}
+                    deciding={approvalDeciding}
+                    pendingCount={approvals.length}
+                    onDecide={(decision, options) => void handleApprovalDecision(decision, options)}
+                  />
+                </React.Suspense>
+              </ComposerBannerSlot>
+            ) : null}
 
-          {queuedMessages.length > 0 ? (
-            <div className="flex items-center justify-between gap-2 rounded-control bg-well px-3 py-1.5 text-small text-secondary">
-              <span className="tabular-nums">
-                {queuedMessages.length === 1
-                  ? "1 follow-up queued"
-                  : `${queuedMessages.length} follow-ups queued`}
-              </span>
-              <Button variant="transparent" size="small" onClick={() => setQueuedMessages([])}>
-                Clear
-              </Button>
-            </div>
-          ) : null}
+            {questionnaire ? (
+              <ComposerBannerSlot key="floating-questionnaire" group="attention">
+                <AskUserQuestionComposer
+                  prompt={questionnaire}
+                  submitting={questionnaireSubmitting}
+                  onRespond={(response) => void handleQuestionnaireRespond(response)}
+                />
+              </ComposerBannerSlot>
+            ) : null}
+          </ComposerBannerStack>
 
           <FloatingComposer
             variant="modal"

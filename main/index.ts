@@ -3868,13 +3868,14 @@ if (!ownsSingleInstanceLock) {
           scheduleModule.load(),
           scheduledTaskTriggersModule.load(),
         ]);
-        // Hold the startup catch-up burst while the screen is locked, and
-        // re-check it whenever the machine wakes or unlocks.
+        // Pause timer arming across OS sleep, hold catch-up while the screen is
+        // locked, and reconcile due tasks immediately on wake or unlock.
         scheduleService.setCatchUpDeferPolicy(
           () => powerMonitor.getSystemIdleState(1) === "locked",
         );
-        powerMonitor.on("resume", () => scheduleService.reevaluateCatchUp());
-        powerMonitor.on("unlock-screen", () => scheduleService.reevaluateCatchUp());
+        powerMonitor.on("suspend", () => scheduleService.suspend());
+        powerMonitor.on("resume", () => scheduleService.resume());
+        powerMonitor.on("unlock-screen", () => scheduleService.resume());
         if (!shutdownHasBegun()) await scheduleService.start();
         // Chat tasks that run when something happens; never hold keep-awake.
         if (!shutdownHasBegun()) {
