@@ -87,6 +87,7 @@ import {
   withCommittedRunInput,
 } from "../lib/chat-message-queue";
 import { MAX_RUN_INPUT_TEXT } from "../shared/chat-run-input";
+import { formatCopyableChatDeepLink } from "../shared/deep-link";
 import { useChatMessageQueue } from "../lib/use-chat-message-queue";
 // The active chat: transcript (ScrollArea) + composer. Generation runs inline
 // against a concrete chatId in the active workspace, streams tokens via
@@ -520,7 +521,12 @@ export function ChatPane({ chatId }: { chatId: string }) {
   const settings = useSettings();
   const computerUseGloballyEnabled =
     capabilities.computerUse && settings.data?.computerUseEnabled === true;
-  const { activeId, workspaces, select: selectWorkspace } = useActiveWorkspace();
+  const {
+    activeId,
+    workspaces,
+    select: selectWorkspace,
+    isReady: workspacesReady,
+  } = useActiveWorkspace();
   const [appendReconciliationRequiredChats, setAppendReconciliationRequiredChats] = React.useState<
     ReadonlySet<string>
   >(() => new Set());
@@ -1086,12 +1092,40 @@ export function ChatPane({ chatId }: { chatId: string }) {
   const showLocalModelReasoning = settings.data?.showLocalModelReasoning !== false;
 
   React.useEffect(() => {
-    if (chat.data && effectiveWorkspaceId && effectiveWorkspaceId !== activeId) {
-      React.startTransition(() => {
-        selectWorkspace(effectiveWorkspaceId);
-      });
-    }
-  }, [activeId, chat.data, effectiveWorkspaceId, selectWorkspace]);
+    if (!chat.data || !effectiveWorkspaceId || effectiveWorkspaceId === activeId) return;
+    // Never select a workspace that is not in the live list (a removed
+    // workspace or the reserved Assistant id): WorkspaceProvider would fall
+    // back to the first workspace and persist that unintended switch.
+    if (!effectiveWorkspace) return;
+    if (environmentGuards.agentBusy) environmentGuards.cancelAgent?.();
+    React.startTransition(() => {
+      selectWorkspace(effectiveWorkspaceId);
+    });
+  }, [
+    activeId,
+    chat.data,
+    effectiveWorkspace,
+    effectiveWorkspaceId,
+    environmentGuards.agentBusy,
+    environmentGuards.cancelAgent,
+    selectWorkspace,
+  ]);
+
+  const missingChatWorkspace =
+    !draft &&
+    Boolean(chat.data) &&
+    workspacesReady &&
+    Boolean(effectiveWorkspaceId) &&
+    effectiveWorkspaceId !== ASSISTANT_WORKSPACE_ID &&
+    !effectiveWorkspace &&
+    chat.data?.botId === undefined &&
+    chat.data?.owner === undefined;
+  const reportedMissingWorkspaceRef = React.useRef<string | null>(null);
+  React.useEffect(() => {
+    if (!missingChatWorkspace || reportedMissingWorkspaceRef.current === chatId) return;
+    reportedMissingWorkspaceRef.current = chatId;
+    toast.error("This chat's workspace is no longer available.");
+  }, [chatId, missingChatWorkspace]);
 
   React.useEffect(() => {
     if (!chat.data || effectiveWorkspace) return;
@@ -4155,6 +4189,21 @@ export function ChatPane({ chatId }: { chatId: string }) {
     "chat.moveToWorkspace",
     () => setAttachDialogOpen(true),
     canAttachChatToWorkspace && !attachWorkspaceBlockedReason,
+  );
+  const activeChatDeepLink =
+    !isNewChat && chat.data
+      ? formatCopyableChatDeepLink(chat.data, effectiveWorkspace !== undefined)
+      : null;
+  useCommandHandler(
+    "chat.copyLink",
+    () => {
+      if (!activeChatDeepLink) return;
+      void navigator.clipboard.writeText(activeChatDeepLink).then(
+        () => toast.success("Chat link copied"),
+        () => toast.error("Could not copy the chat link."),
+      );
+    },
+    activeChatDeepLink !== null,
   );
   const promoteEphemeralChat = React.useCallback(async () => {
     if (promotingEphemeral) return;
