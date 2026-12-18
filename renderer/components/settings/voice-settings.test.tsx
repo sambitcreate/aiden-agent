@@ -1,6 +1,7 @@
 import "../../main/bots/test-dom";
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
+import * as React from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { emitBotTestNotification, installBotTestIpc } from "../../main/bots/test-dom";
@@ -12,6 +13,8 @@ import {
   RouterProvider,
 } from "@tanstack/react-router";
 import { VoiceInputSettings, VoiceSettings } from "./voice-settings";
+import { SettingsOpenContext, SettingsPage, SettingsPageTabs } from "./settings-page";
+import { pageFor } from "../../lib/settings-section";
 import { Toaster } from "../ui";
 import { localModelsTestCatalog } from "./local-models-test-catalog";
 import type { AppSettings } from "../../lib/types";
@@ -353,4 +356,82 @@ test("VoiceSettings folds Vocabulary behind a SettingsDisclosure with saved coun
   const populatedDetails = populatedSummary.closest("details") as HTMLDetailsElement | null;
   assert.ok(populatedDetails);
   assert.equal(populatedDetails.open, false);
+});
+
+test("opening Manage Models hides parent tabs and sibling Voice groups, focuses h1, restores focus on back, and resets on sidebar re-select", async () => {
+  installBotTestIpc({
+    "settings:get": () => ({}),
+    "providers:list": () => [],
+    "localModels:list": () => localModelsTestCatalog(["parakeet-v3"]),
+    "localVoice:status": () => ({ ready: true, error: null }),
+    "voice:resolveProvider": () => localReady("parakeet-v3", true),
+    "shortcut:get": () => ({ effective: {}, global: [] }),
+  });
+  let triggerReopen = () => {};
+  const root = createRootRoute({
+    component: function VoiceShell() {
+      const [request, setRequest] = React.useState(0);
+      triggerReopen = () => setRequest((n) => n + 1);
+      return (
+        <QueryClientProvider client={createBotTestQueryClient()}>
+          <SettingsOpenContext.Provider value={request}>
+            <SettingsPage
+              title={pageFor("voice").title}
+              description="Set up voice input."
+              section="voice"
+            >
+              <SettingsPageTabs page={pageFor("voice")} section="voice" onSelect={() => {}}>
+                <VoiceSettings />
+              </SettingsPageTabs>
+            </SettingsPage>
+          </SettingsOpenContext.Provider>
+        </QueryClientProvider>
+      );
+    },
+  });
+  const router = createRouter({
+    routeTree: root,
+    history: createMemoryHistory({ initialEntries: ["/"] }),
+  });
+  await router.load();
+  render(<RouterProvider router={router} />);
+
+  assert.equal(screen.getAllByRole("heading", { level: 1 }).length, 1);
+  assert.equal(screen.getByRole("heading", { level: 1 }).textContent, "Voice & Speech");
+  assert.ok(screen.getByRole("tablist", { name: "Voice & Speech" }));
+  await screen.findByText("Use your voice");
+  assert.ok(screen.getByText("Dictation shortcut"));
+  assert.ok(screen.getByText("Vocabulary"));
+  assert.ok(screen.getByText("History"));
+
+  fireEvent.click(await screen.findByRole("button", { name: /Manage Models/ }));
+
+  const subpageHeading = await screen.findByRole("heading", {
+    level: 1,
+    name: "Transcription models",
+  });
+  assert.equal(screen.getAllByRole("heading", { level: 1 }).length, 1);
+  assert.equal(screen.queryByRole("tablist"), null);
+  assert.equal(document.activeElement, subpageHeading);
+  assert.equal(screen.queryByText("Use your voice"), null);
+  assert.equal(screen.queryByText("Dictation shortcut"), null);
+  assert.equal(screen.queryByText("Vocabulary"), null);
+  assert.equal(screen.queryByText("History"), null);
+
+  fireEvent.click(screen.getByRole("button", { name: "Back to Voice" }));
+  assert.equal(screen.getByRole("heading", { level: 1 }).textContent, "Voice & Speech");
+  assert.ok(screen.getByRole("tablist", { name: "Voice & Speech" }));
+  assert.ok(await screen.findByText("Use your voice"));
+  assert.ok(screen.getByText("Dictation shortcut"));
+  assert.ok(screen.getByText("Vocabulary"));
+  assert.ok(screen.getByText("History"));
+  await waitFor(() =>
+    assert.equal(document.activeElement, screen.getByRole("button", { name: /Manage Models/ })),
+  );
+
+  fireEvent.click(screen.getByRole("button", { name: /Manage Models/ }));
+  await screen.findByRole("heading", { level: 1, name: "Transcription models" });
+  act(() => triggerReopen());
+  assert.equal(screen.getByRole("heading", { level: 1 }).textContent, "Voice & Speech");
+  assert.ok(screen.getByRole("tablist", { name: "Voice & Speech" }));
 });

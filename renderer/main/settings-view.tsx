@@ -319,21 +319,22 @@ export function SettingsView({ initialSection }: { initialSection?: SettingsSect
     >
       <ScrollArea className="h-full" title="Settings" scrollRestorationId={scrollId}>
         <div ref={contentRef} className="settings-responsive mx-auto w-full max-w-5xl px-5 py-6">
-          <SettingsPage
-            title={activePage.title}
-            description={descriptions[activeTab]}
-            headingRef={headingRef}
-          >
-            <SettingsPageTabs page={activePage} section={section} onSelect={open}>
-              <SettingsAnchorContext.Provider value={anchor}>
-                <SettingsOpenContext.Provider value={openRequest}>
+          <SettingsOpenContext.Provider value={openRequest}>
+            <SettingsPage
+              title={activePage.title}
+              description={descriptions[activeTab]}
+              headingRef={headingRef}
+              section={section}
+            >
+              <SettingsPageTabs page={activePage} section={section} onSelect={open}>
+                <SettingsAnchorContext.Provider value={anchor}>
                   <SettingsLiveGuard section={section}>
                     <ActiveSection />
                   </SettingsLiveGuard>
-                </SettingsOpenContext.Provider>
-              </SettingsAnchorContext.Provider>
-            </SettingsPageTabs>
-          </SettingsPage>
+                </SettingsAnchorContext.Provider>
+              </SettingsPageTabs>
+            </SettingsPage>
+          </SettingsOpenContext.Provider>
         </div>
       </ScrollArea>
     </SplitView>

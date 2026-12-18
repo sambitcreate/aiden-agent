@@ -254,11 +254,11 @@ test("every Settings destination renders and a one-model local inventory stays u
       const browseProviders = page.getByRole("button", { name: /Browse providers/u });
       await browseProviders.click();
       await expect(
-        page.getByRole("heading", { level: 2, name: "Browse providers", exact: true }),
+        page.getByRole("heading", { level: 1, name: "Browse providers", exact: true }),
       ).toBeFocused();
       const exaProvider = page.getByRole("button", { name: /^Exa/u });
       await exaProvider.click();
-      await expect(page.getByRole("heading", { level: 2, name: "Exa", exact: true })).toBeFocused();
+      await expect(page.getByRole("heading", { level: 1, name: "Exa", exact: true })).toBeFocused();
       await page.getByRole("button", { name: "All providers", exact: true }).click();
       await expect(exaProvider).toBeFocused();
       await page.getByRole("button", { name: "Back to Web Search", exact: true }).click();

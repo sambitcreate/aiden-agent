@@ -36,6 +36,7 @@ const NOT_IN_SINK: Record<string, string> = {
   ErrorBoundary: "a wrapper; its fallback, ErrorBoundaryView, is shown",
   SettingsAnchorContext: "a React context, not a component",
   SettingsOpenContext: "a React context, not a component",
+  SettingsSubpageContext: "a React context, not a component",
   ComposerBannerSurfaceContext: "a React context, not a component",
   ComposerBannerGroupContext: "a React context, not a component",
   SurfaceCovered:
