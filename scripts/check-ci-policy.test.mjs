@@ -3278,6 +3278,7 @@ test("verify:static, type-check heap limits, and contributor docs stay in parity
     "check:rust",
     "lint",
     "check:aiden-rules",
+    "check:frozen-migrations",
     "check:knip",
   ]);
 

@@ -18,6 +18,7 @@ export const STATIC_VERIFICATION_GATES = [
   "check:rust",
   "lint",
   "check:aiden-rules",
+  "check:frozen-migrations",
   "check:knip",
 ];
 
@@ -31,7 +32,8 @@ const DEFAULT_SCHEDULE_PRIORITY = new Map([
   ["check:knip", 5],
   ["test:ci-policy", 6],
   ["check:aiden-rules", 7],
-  ["format:check", 8],
+  ["check:frozen-migrations", 8],
+  ["format:check", 9],
 ]);
 
 export function resolveConcurrency({
