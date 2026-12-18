@@ -253,6 +253,7 @@ test("ephemeral chat stays hidden from listRegular, promotes cleanly, and attach
         beginChatWorkspaceChange: () => (busy ? null : () => undefined),
         beginChatDeletion: () => () => undefined,
         cancelChat: async () => undefined,
+        drainPostTurnSettlement: async () => undefined,
       },
       displayImageArtifactStore: {
         availability: () => ({ available: false, reason: "test" }),
@@ -636,6 +637,7 @@ test("legacy shared No-workspace folder refuses copying sibling chats' files and
         beginChatWorkspaceChange: () => () => undefined,
         beginChatDeletion: () => () => undefined,
         cancelChat: async () => undefined,
+        drainPostTurnSettlement: async () => undefined,
       },
       displayImageArtifactStore: {
         availability: () => ({ available: false, reason: "test" }),
@@ -783,6 +785,7 @@ test("a canvas that cannot come along does not stop the attach, and the result s
         beginChatWorkspaceChange: () => () => undefined,
         beginChatDeletion: () => () => undefined,
         cancelChat: async () => undefined,
+        drainPostTurnSettlement: async () => undefined,
       },
       displayImageArtifactStore: {
         availability: () => ({ available: false, reason: "test" }),
@@ -914,6 +917,7 @@ test("a project chat moves with its history to another workspace or a fresh No w
         beginChatWorkspaceChange: () => () => undefined,
         beginChatDeletion: () => () => undefined,
         cancelChat: async () => undefined,
+        drainPostTurnSettlement: async () => undefined,
       },
       displayImageArtifactStore: {
         availability: () => ({ available: false, reason: "test" }),
@@ -1293,6 +1297,7 @@ test("shutdown waits for an admitted attach paused before canvas carry and persi
         beginChatWorkspaceChange: () => () => undefined,
         beginChatDeletion: () => () => undefined,
         cancelChat: async () => undefined,
+        drainPostTurnSettlement: async () => undefined,
       },
       displayImageArtifactStore: {
         availability: () => ({ available: false, reason: "test" }),
@@ -1425,6 +1430,7 @@ test("attachToWorkspace registers tracking synchronously so beginShutdown observ
         beginChatWorkspaceChange: () => () => undefined,
         beginChatDeletion: () => () => undefined,
         cancelChat: async () => undefined,
+        drainPostTurnSettlement: async () => undefined,
       },
       displayImageArtifactStore: {
         availability: () => ({ available: false, reason: "test" }),
