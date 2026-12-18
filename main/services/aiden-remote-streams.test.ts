@@ -3503,3 +3503,78 @@ test("revision 69: a phone's stream approval carries the command's plain words o
   });
   assert.equal(service.pendingApprovalForChat("chat-2")?.reading, undefined);
 });
+
+test("desktop timeline revisions, timeline-step deltas, and command-output frames persist cleanly in the Remote stream journal", async () => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-remote-timeline-delta-"));
+  try {
+    const journal = new AidenRemoteStreamJournal("streams.json", () => directory);
+    const service = new AidenRemoteStreamService({
+      now: () => 2_000,
+      cancel: () => true,
+      approve: () => true,
+      persistCoalesceMs: 0,
+      persist: (write) => journal.save(write),
+    });
+    const owner = service.create("device-1", "stream-delta", "chat-1", "turn-1");
+    const step = {
+      id: "tool-1",
+      order: 0,
+      kind: "tool" as const,
+      toolCallId: "call-1",
+      toolName: "run_command",
+      label: "Run command",
+      status: "pending" as const,
+      startedAt: 2_000,
+      updatedAt: 2_000,
+      contentOffset: 0,
+    };
+    const timeline = {
+      version: 3 as const,
+      generationId: "stream-delta",
+      status: "running" as const,
+      startedAt: 2_000,
+      steps: [step],
+    };
+    owner.owner.send("chat:timeline", { streamId: "stream-delta", revision: 1, timeline });
+    owner.owner.send("chat:timeline-step", {
+      streamId: "stream-delta",
+      revision: 2,
+      step: { ...step, status: "running", updatedAt: 2_050 },
+    });
+    owner.owner.send("chat:command-output", {
+      streamId: "stream-delta",
+      toolCallId: "call-1",
+      kind: "append",
+      text: "OPENAI_API_KEY=sk-secret-must-never-journal\n",
+      truncated: false,
+      finished: false,
+    });
+    owner.owner.send("chat:done", {
+      streamId: "stream-delta",
+      chat: { messages: [{ id: "assistant-1", role: "assistant" }] },
+    });
+
+    await service.settlePersistence();
+
+    const reloaded = await new AidenRemoteStreamJournal("streams.json", () => directory).load();
+    const record = reloaded.streams.find((entry) => entry.streamId === "stream-delta");
+    assert.ok(record, "expected stream record to persist and reload cleanly");
+    const timelineEvents = record.events.filter((event) => event.type === "timeline");
+    assert.equal(timelineEvents.length, 2);
+    for (const event of timelineEvents) {
+      assert.deepEqual(Object.keys(event.payload), ["timeline"]);
+      parseAidenRemoteStreamEvent(event);
+    }
+    const secondTimeline = timelineEvents[1]!.payload.timeline as {
+      steps: Array<{ status: string }>;
+    };
+    assert.equal(secondTimeline.steps[0]?.status, "running");
+    assert.doesNotMatch(JSON.stringify(record), /sk-secret-must-never-journal/u);
+    assert.equal(
+      record.events.some((event) => (event.type as string) === "timeline_step"),
+      false,
+    );
+  } finally {
+    await fs.rm(directory, { recursive: true, force: true });
+  }
+});
