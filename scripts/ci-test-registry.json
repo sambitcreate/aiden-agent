@@ -428,6 +428,7 @@
         "scripts/safe-test-reporter.test.mjs",
         "scripts/ci-test-registry.test.mjs",
         "scripts/run-ci-tests.test.mjs",
+        "scripts/run-local-related-tests.test.mjs",
         "scripts/ci-timings.test.mjs",
         "scripts/check-aiden-rules.test.mjs",
         "scripts/docs-contract.test.mjs",
@@ -2243,6 +2244,10 @@
       "reason": "Requires a locally packaged macOS app and Apple Virtualization Lume VM restore image."
     },
     {
+      "script": "test:changed",
+      "reason": "Local developer runner for git working-tree changed files; its logic is covered in CI by scripts/run-local-related-tests.test.mjs."
+    },
+    {
       "script": "test:compaction:evaluate",
       "reason": "Manual Pi upgrade replay evaluation harness."
     },
@@ -2261,6 +2266,10 @@
     {
       "script": "test:e2e",
       "reason": "Local full-suite Electron E2E command; both ci.yml and release.yml shard the deterministic E2E gate via scripts/ci-e2e-shards.mjs."
+    },
+    {
+      "script": "test:related",
+      "reason": "Local developer runner for explicit file paths; its logic is covered in CI by scripts/run-local-related-tests.test.mjs."
     },
     {
       "script": "test:e2e:follow-through",
