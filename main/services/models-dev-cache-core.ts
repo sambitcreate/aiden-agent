@@ -1,4 +1,4 @@
-import { Buffer } from "node:buffer";
+import { readBoundedText } from "../shared/bounded-body.js";
 import {
   MAX_MODELS_DEV_ID_LENGTH,
   MAX_MODELS_DEV_MODELS,
@@ -89,35 +89,6 @@ export function parseModelsDevCacheDocument(value: unknown): ModelsDevCacheDocum
   };
 }
 
-async function readBoundedBody(response: Response, signal: AbortSignal): Promise<string> {
-  const declared = Number(response.headers.get("content-length"));
-  if (Number.isFinite(declared) && declared > MAX_MODELS_DEV_RESPONSE_BYTES) {
-    throw new Error("models.dev returned more data than Aiden can safely process.");
-  }
-  if (!response.body) return "";
-  const reader = response.body.getReader();
-  const chunks: Buffer[] = [];
-  let total = 0;
-  const abort = () => void reader.cancel(signal.reason).catch(() => undefined);
-  signal.addEventListener("abort", abort, { once: true });
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (signal.aborted) throw signal.reason;
-      if (done) break;
-      total += value.byteLength;
-      if (total > MAX_MODELS_DEV_RESPONSE_BYTES) {
-        await reader.cancel();
-        throw new Error("models.dev returned more data than Aiden can safely process.");
-      }
-      chunks.push(Buffer.from(value));
-    }
-    return Buffer.concat(chunks, total).toString("utf8");
-  } finally {
-    signal.removeEventListener("abort", abort);
-  }
-}
-
 export async function fetchModelsDevCatalog(
   fetchImpl: typeof fetch = globalThis.fetch,
   timeoutMs = 30_000,
@@ -137,7 +108,13 @@ export async function fetchModelsDevCatalog(
       referrerPolicy: "no-referrer",
       signal: controller.signal,
     });
-    const body = await readBoundedBody(response, controller.signal);
+    const body = await readBoundedText(response, {
+      maxBytes: MAX_MODELS_DEV_RESPONSE_BYTES,
+      signal: controller.signal,
+      errors: {
+        tooLarge: () => new Error("models.dev returned more data than Aiden can safely process."),
+      },
+    });
     if (!response.ok) {
       throw new Error(`models.dev request failed with HTTP ${response.status}.`);
     }

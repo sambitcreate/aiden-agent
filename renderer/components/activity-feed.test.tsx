@@ -1,13 +1,20 @@
+// Installs happy-dom and the fake IPC bridge for interactive CommandOutputPanel tests; must stay first.
+import "../main/bots/test-dom";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import test from "node:test";
+import test, { afterEach } from "node:test";
 import { renderToStaticMarkup } from "react-dom/server";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { emitBotTestNotification, installBotTestIpc } from "../main/bots/test-dom";
 import { ActivityFeed } from "./activity-feed.js";
+import { MAX_COMMAND_TAIL_BYTES, utf8ByteLength } from "../shared/command-output.js";
 import type {
   AgentStep,
   AgentToolStep,
   GenerationTimeline,
 } from "../shared/generation-timeline.js";
+
+afterEach(cleanup);
 
 function step(
   order: number,
@@ -402,4 +409,204 @@ test("successful produced files render explicit host provenance", () => {
   assert.match(markup, /File written/u);
   assert.match(markup, /report.txt/u);
   assert.match(markup, /title="out\/report.txt"/u);
+});
+
+test("run_command rows stay collapsed by default with a non-details output toggle for valid call-N ids only", () => {
+  const validMarkup = renderToStaticMarkup(
+    <ActivityFeed
+      timeline={timeline("running", [
+        step(0, "run_command", "running", { detail: "npm test", toolCallId: "call-1" }),
+      ])}
+    />,
+  );
+  assert.match(validMarkup, /aria-expanded="false"/u);
+  assert.match(validMarkup, /aria-label="Show command output"/u);
+  assert.doesNotMatch(validMarkup, /role="log"/u);
+  assert.equal((validMarkup.match(/<details/gu) ?? []).length, 1);
+
+  const invalidMarkup = renderToStaticMarkup(
+    <ActivityFeed
+      timeline={timeline("running", [
+        step(0, "run_command", "running", { detail: "npm test", toolCallId: "tool-cmd-1" }),
+      ])}
+    />,
+  );
+  assert.doesNotMatch(invalidMarkup, /aria-label="Show command output"/u);
+});
+
+test("expanding a run_command row subscribes with a unique subscriptionId, caps appended output at 64 KiB, and unsubscribes on collapse", async () => {
+  const calls = installBotTestIpc({
+    "chat:command-output:subscribe": (streamId, toolCallId) => ({
+      streamId,
+      toolCallId,
+      status: "live",
+      text: "initial\n",
+      truncated: false,
+      finished: false,
+    }),
+    "chat:command-output:unsubscribe": () => true,
+  });
+
+  render(
+    <ActivityFeed
+      mode="detailed"
+      timeline={timeline("running", [
+        step(0, "run_command", "running", { detail: "npm test", toolCallId: "call-1" }),
+      ])}
+    />,
+  );
+
+  fireEvent.click(screen.getByRole("button", { name: "Show command output" }));
+  await waitFor(() => {
+    assert.equal(screen.getByTestId("command-output-text").textContent, "initial\n");
+  });
+
+  const subCall = calls.find((entry) => entry.channel === "chat:command-output:subscribe");
+  assert.ok(subCall);
+  assert.equal(subCall.args[0], "generation-1");
+  assert.equal(subCall.args[1], "call-1");
+  const subscriptionId = String(subCall.args[2]);
+  assert.ok(subscriptionId.length > 0);
+
+  // Stream incremental appends that exceed MAX_COMMAND_TAIL_BYTES; renderer must cap and mark truncated.
+  const chunk = "a".repeat(20 * 1024);
+  act(() => {
+    for (let i = 0; i < 4; i += 1) {
+      emitBotTestNotification("chat:command-output", {
+        streamId: "generation-1",
+        toolCallId: "call-1",
+        subscriptionId,
+        kind: "append",
+        text: `${chunk}-${i}\n`,
+        truncated: false,
+        finished: false,
+      });
+    }
+  });
+
+  const pre = screen.getByTestId("command-output-text");
+  assert.ok(utf8ByteLength(pre.textContent ?? "") <= MAX_COMMAND_TAIL_BYTES);
+  assert.match(pre.textContent ?? "", /-3\n$/u);
+  assert.ok(screen.getByText("Showing latest output (truncated)"));
+
+  // Live eviction transitions the panel cleanly to finished/evicted.
+  act(() => {
+    emitBotTestNotification("chat:command-output", {
+      streamId: "generation-1",
+      toolCallId: "call-1",
+      subscriptionId,
+      kind: "evicted",
+      text: "",
+      truncated: true,
+      finished: true,
+    });
+  });
+  assert.ok(screen.getByText("Live output buffer was evicted."));
+  assert.equal(pre.getAttribute("data-command-output-status"), "evicted");
+  assert.equal(pre.getAttribute("data-command-output-finished"), "true");
+
+  fireEvent.click(screen.getByRole("button", { name: "Hide command output" }));
+  const unsubCall = calls.find((entry) => entry.channel === "chat:command-output:unsubscribe");
+  assert.deepEqual(unsubCall?.args, ["generation-1", "call-1", subscriptionId]);
+});
+
+test("two expanded panels for the same command receive distinct subscriptionIds and demux frames without clobbering", async () => {
+  const calls = installBotTestIpc({
+    "chat:command-output:subscribe": (streamId, toolCallId) => ({
+      streamId,
+      toolCallId,
+      status: "live",
+      text: "hello\n",
+      truncated: false,
+      finished: false,
+    }),
+    "chat:command-output:unsubscribe": () => true,
+  });
+
+  const tl = timeline("running", [
+    step(0, "run_command", "running", { detail: "npm test", toolCallId: "call-1" }),
+  ]);
+  render(
+    <>
+      <ActivityFeed mode="detailed" timeline={tl} />
+      <ActivityFeed mode="detailed" timeline={tl} />
+    </>,
+  );
+
+  const toggles = screen.getAllByRole("button", { name: "Show command output" });
+  assert.equal(toggles.length, 2);
+  fireEvent.click(toggles[0]!);
+  fireEvent.click(toggles[1]!);
+
+  await waitFor(() => {
+    assert.equal(screen.getAllByTestId("command-output-text").length, 2);
+  });
+  const subCalls = calls.filter((entry) => entry.channel === "chat:command-output:subscribe");
+  assert.equal(subCalls.length, 2);
+  const subA = String(subCalls[0]!.args[2]);
+  const subB = String(subCalls[1]!.args[2]);
+  assert.notEqual(subA, subB);
+
+  act(() => {
+    emitBotTestNotification("chat:command-output", {
+      streamId: "generation-1",
+      toolCallId: "call-1",
+      subscriptionId: subA,
+      kind: "append",
+      text: "only-a\n",
+      truncated: false,
+      finished: false,
+    });
+    emitBotTestNotification("chat:command-output", {
+      streamId: "generation-1",
+      toolCallId: "call-1",
+      subscriptionId: subB,
+      kind: "append",
+      text: "only-b\n",
+      truncated: false,
+      finished: false,
+    });
+  });
+
+  const outputs = screen.getAllByTestId("command-output-text").map((node) => node.textContent);
+  assert.deepEqual(outputs, ["hello\nonly-a\n", "hello\nonly-b\n"]);
+});
+
+test("command output panel distinguishes unavailable, finished-empty, and live-empty states", async () => {
+  for (const [status, finished, expectedText] of [
+    ["unavailable", true, "Output is no longer available."],
+    ["finished", true, "Command finished with no output."],
+    ["live", false, "No output yet."],
+  ] as const) {
+    installBotTestIpc({
+      "chat:command-output:subscribe": (streamId, toolCallId) => ({
+        streamId,
+        toolCallId,
+        status,
+        text: "",
+        truncated: false,
+        finished,
+      }),
+      "chat:command-output:unsubscribe": () => true,
+    });
+
+    const view = render(
+      <ActivityFeed
+        mode="detailed"
+        timeline={timeline("completed", [
+          step(0, "run_command", "completed", { detail: "true", toolCallId: "call-1" }),
+        ])}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Show command output" }));
+    await waitFor(() => {
+      assert.equal(screen.getByTestId("command-output-text").textContent, expectedText);
+    });
+    assert.equal(
+      screen.getByTestId("command-output-text").getAttribute("data-command-output-status"),
+      status,
+    );
+    view.unmount();
+  }
 });
