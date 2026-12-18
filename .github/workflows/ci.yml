@@ -336,6 +336,8 @@ jobs:
         run: npm run lint
       - name: Verify Aiden design rules
         run: npm run check:aiden-rules
+      - name: Verify frozen SQLite migrations
+        run: npm run check:frozen-migrations
 
   verify:
     name: Desktop build and diagnostics
