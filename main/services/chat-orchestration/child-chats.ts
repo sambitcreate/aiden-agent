@@ -22,6 +22,13 @@ import type { AidenRemoteChatService } from "../aiden-remote-chats.js";
 import type { AidenRemoteStreamService } from "../aiden-remote-streams.js";
 import type { ApprovalCeiling } from "../approval-gate/run-approval.js";
 import { chatAudience } from "./audience.js";
+import {
+  hostRunEnd,
+  isTerminalHostRunState,
+  type ChildChatActiveRun,
+  type ChildChatWorkChangeEvent,
+  type ChildChatWorkLedger,
+} from "./child-chat-work-ledger.js";
 import type { ChatLink, ChatLinkRunEnd, ChatLinkStore } from "./links.js";
 import { checkResult, compileResultSchema } from "./result-schema.js";
 import {
@@ -88,6 +95,8 @@ export interface ChildChatsDependencies {
   discardWorktree?(workspaceId: string): Promise<void>;
   /** The lead's started chats changed (a start, a new turn, a stop, an end), for the desktop's chip. */
   onChanged?(leadChatId: string): void;
+  /** Tracks owned background subagents, background jobs, notices, and wake-up turns. */
+  workLedger?: ChildChatWorkLedger;
   now?(): number;
 }
 
@@ -209,10 +218,25 @@ export function childChatKey(leadChatId: string, callKey: string, index: number)
   return `agent-chat:${callDigest(leadChatId, callKey)}:${index}`;
 }
 
+interface HeldChildChat {
+  leadChatId: string;
+  chatId: string;
+  runId: string;
+  services: ChildChatServices;
+  pendingLinkUpdate: Promise<void>;
+  pendingLinkUpdates: number;
+  waiting?: boolean;
+}
+
 export class ChildChats {
   private readonly core: ChatRunCore;
   private readonly now: () => number;
   private readonly followed = new Set<string>();
+  private readonly followDetachers = new Map<string, () => void>();
+  private readonly held = new Map<string, HeldChildChat>();
+  private readonly settlementVersions = new Map<string, number>();
+  private readonly settlementWaiters = new Map<string, Set<() => void>>();
+  private ledgerUnsubscribe: (() => void) | undefined;
 
   constructor(private readonly dependencies: ChildChatsDependencies) {
     this.now = dependencies.now ?? Date.now;
@@ -221,6 +245,38 @@ export class ChildChats {
       untrackedRun: () =>
         new ChildChatRefusal("Aiden no longer tracks that turn. Read the chat for its result."),
     });
+  }
+
+  /**
+   * The person wrote in a started chat: release any settlement hold immediately
+   * so the prior turn's ending surfaces and the lead stops tracking further work.
+   */
+  personTookOver(chatId: string): void {
+    const held = this.held.get(chatId);
+    if (!held) return;
+    if (held.pendingLinkUpdates === 0) {
+      this.releaseHoldAndEmit(chatId, {
+        leadChatId: held.leadChatId,
+        chatId,
+        runId: held.runId,
+        end: "done",
+      });
+      return;
+    }
+    const version = this.bumpSettlementVersion(chatId);
+    void held.pendingLinkUpdate
+      .catch(() => undefined)
+      .then(() => {
+        if (this.settlementVersions.get(chatId) !== version) return;
+        const current = this.held.get(chatId);
+        if (!current) return;
+        this.releaseHoldAndEmit(chatId, {
+          leadChatId: current.leadChatId,
+          chatId,
+          runId: current.runId,
+          end: "done",
+        });
+      });
   }
 
   /**
@@ -462,7 +518,12 @@ export class ChildChats {
       clearTimeout(timer);
       signal.removeEventListener("abort", onAbort);
     }
-    const views = await Promise.all(links.map((link) => this.view(services, audience, link)));
+    const views = await Promise.all(
+      links.map((link) => {
+        const latest = this.dependencies.links.get(link.childChatId) ?? link;
+        return this.view(services, audience, latest);
+      }),
+    );
     for (const view of views) {
       if (view.runId && (view.state === "done" || view.state === "failed"))
         await this.markTold(view.chatId, view.runId);
@@ -537,8 +598,9 @@ export class ChildChats {
   }
 
   /**
-   * Stops the lead's running turn in a started chat. A turn the person started
-   * there is theirs, and so is the whole chat once the person has written in it.
+   * Stops the lead's running turn and any owned background work in a started
+   * chat. A turn the person started there is theirs, and so is the whole chat
+   * once the person has written in it.
    */
   async stop(leadChatId: string, chatId: string): Promise<{ chatId: string; stopped: boolean }> {
     const link = await this.owned(leadChatId, chatId);
@@ -547,18 +609,47 @@ export class ChildChats {
         `The person has written in “${link.title}” since your last message, so it is theirs now and only they can stop it. Read it, or ask the person.`,
       );
     }
-    if (!link.runId) return { chatId, stopped: false };
+    const clearedHold = this.clearHold(chatId);
     const services = await this.dependencies.services();
     const audience = chatAudience(leadChatId);
-    if (!this.live(services, audience, link.runId)) return { chatId, stopped: false };
-    const runId = link.runId;
-    const classification = await services.chats.classify(link.childChatId);
-    await services.chats.runMutation(audience, link.childChatId, classification, () =>
-      Promise.resolve(services.streams.cancel(audience, runId, `agent-chat-stop:${runId}`)),
-    );
+    const workLedger = this.dependencies.workLedger;
+    const activeHostRun = workLedger?.activeRunForChat(chatId);
+    const currentRunId = link.runId ?? clearedHold?.runId;
+    const runsToMarkTold = new Set<string>();
+    if (currentRunId) runsToMarkTold.add(currentRunId);
+    if (clearedHold?.runId) runsToMarkTold.add(clearedHold.runId);
+    if (activeHostRun?.runId) runsToMarkTold.add(activeHostRun.runId);
+
+    let stoppedTurn = false;
+    const remoteRunsToCancel = new Set<string>();
+    if (currentRunId && this.live(services, audience, currentRunId)) {
+      remoteRunsToCancel.add(currentRunId);
+    }
+    if (activeHostRun && this.live(services, audience, activeHostRun.runId)) {
+      remoteRunsToCancel.add(activeHostRun.runId);
+    }
+    if (remoteRunsToCancel.size > 0) {
+      const classification = await services.chats.classify(link.childChatId);
+      for (const runId of remoteRunsToCancel) {
+        await services.chats.runMutation(audience, link.childChatId, classification, () =>
+          Promise.resolve(services.streams.cancel(audience, runId, `agent-chat-stop:${runId}`)),
+        );
+        stoppedTurn = true;
+      }
+    }
+
+    const stoppedWork = workLedger
+      ? await workLedger.stopChatWork(chatId, { activeRunId: activeHostRun?.runId ?? currentRunId })
+      : false;
+    const stopped = stoppedTurn || stoppedWork || clearedHold !== undefined;
+    if (!stopped) return { chatId, stopped: false };
+
     // The lead stopped it, so its end is no news to the lead. Only once the stop went through:
     // a failed stop leaves the turn running, and its real end must still be told.
-    await this.markTold(link.childChatId, runId);
+    for (const runId of runsToMarkTold) {
+      await this.markTold(link.childChatId, runId);
+    }
+    this.dependencies.onChanged?.(leadChatId);
     return { chatId, stopped: true };
   }
 
@@ -636,6 +727,7 @@ export class ChildChats {
     key: string,
     text: string,
   ): Promise<string> {
+    this.clearHold(link.childChatId);
     const audience = chatAudience(link.leadChatId);
     const classification = await services.chats.classify(link.childChatId);
     const turn = await services.chats.runMutation(audience, link.childChatId, classification, () =>
@@ -651,7 +743,246 @@ export class ChildChats {
     return turn.streamId;
   }
 
-  /** Tells `onRunEnded` once the run ends. In memory: nothing resumes after a quit. */
+  private bumpSettlementVersion(chatId: string): number {
+    const next = (this.settlementVersions.get(chatId) ?? 0) + 1;
+    this.settlementVersions.set(chatId, next);
+    return next;
+  }
+
+  private ensureLedgerSubscription(): void {
+    if (this.ledgerUnsubscribe || !this.dependencies.workLedger) return;
+    this.ledgerUnsubscribe = this.dependencies.workLedger.subscribe((event) => {
+      this.onLedgerChange(event);
+    });
+  }
+
+  private maybeDetachLedgerSubscription(): void {
+    if (this.held.size > 0 || !this.ledgerUnsubscribe) return;
+    const detach = this.ledgerUnsubscribe;
+    this.ledgerUnsubscribe = undefined;
+    detach();
+  }
+
+  private addSettlementWaiter(chatId: string, waiter: () => void): () => void {
+    const set = this.settlementWaiters.get(chatId) ?? new Set<() => void>();
+    set.add(waiter);
+    this.settlementWaiters.set(chatId, set);
+    return () => {
+      set.delete(waiter);
+      if (set.size === 0) this.settlementWaiters.delete(chatId);
+    };
+  }
+
+  private notifySettlementWaiters(chatId: string): void {
+    const set = this.settlementWaiters.get(chatId);
+    if (!set) return;
+    for (const waiter of [...set]) {
+      try {
+        waiter();
+      } catch {
+        // Waiter faults must not disrupt settlement.
+      }
+    }
+  }
+
+  private clearHold(chatId: string): HeldChildChat | undefined {
+    this.bumpSettlementVersion(chatId);
+    const existing = this.held.get(chatId);
+    if (!existing) return undefined;
+    this.held.delete(chatId);
+    this.followDetachers.get(existing.runId)?.();
+    this.maybeDetachLedgerSubscription();
+    this.notifySettlementWaiters(chatId);
+    return existing;
+  }
+
+  private releaseHoldAndEmit(chatId: string, event: ChildChatRunEnded): void {
+    this.bumpSettlementVersion(chatId);
+    const existing = this.held.get(chatId);
+    this.held.delete(chatId);
+    if (existing) this.followDetachers.get(existing.runId)?.();
+    this.followDetachers.get(event.runId)?.();
+    this.maybeDetachLedgerSubscription();
+    this.notifySettlementWaiters(chatId);
+    this.dependencies.onRunEnded?.(event);
+    this.dependencies.onChanged?.(event.leadChatId);
+  }
+
+  private enterHoldAndRecheck(services: ChildChatServices, link: ChatLink, runId: string): void {
+    const existing = this.held.get(link.childChatId);
+    const entry: HeldChildChat = existing ?? {
+      leadChatId: link.leadChatId,
+      chatId: link.childChatId,
+      runId,
+      services,
+      pendingLinkUpdate: Promise.resolve(),
+      pendingLinkUpdates: 0,
+    };
+    entry.runId = runId;
+    entry.services = services;
+    entry.waiting = undefined;
+    this.held.set(link.childChatId, entry);
+    this.ensureLedgerSubscription();
+    this.scheduleRecheck(link.childChatId);
+  }
+
+  private attachWakeUpRun(held: HeldChildChat, wakeRunId: string): void {
+    const chatId = held.chatId;
+    this.bumpSettlementVersion(chatId);
+    this.followDetachers.get(held.runId)?.();
+    held.runId = wakeRunId;
+    held.waiting = undefined;
+    const audience = chatAudience(held.leadChatId);
+    this.core.track(audience, wakeRunId);
+    held.pendingLinkUpdates += 1;
+    held.pendingLinkUpdate = held.pendingLinkUpdate
+      .catch(() => undefined)
+      .then(() =>
+        this.dependencies.links.update(chatId, (draft) => {
+          if (draft.runId !== wakeRunId) draft.runId = wakeRunId;
+        }),
+      )
+      .then(() => undefined)
+      .catch(() => undefined)
+      .finally(() => {
+        held.pendingLinkUpdates = Math.max(0, held.pendingLinkUpdates - 1);
+      });
+    const currentLink = this.dependencies.links.get(chatId);
+    if (currentLink) {
+      this.follow(held.services, currentLink, wakeRunId);
+    }
+    this.dependencies.onChanged?.(held.leadChatId);
+  }
+
+  private finishHeldNonDone(held: HeldChildChat, end: ChatLinkRunEnd): void {
+    const chatId = held.chatId;
+    const runId = held.runId;
+    const leadChatId = held.leadChatId;
+    if (held.pendingLinkUpdates === 0) {
+      this.releaseHoldAndEmit(chatId, { leadChatId, chatId, runId, end });
+      return;
+    }
+    const version = this.bumpSettlementVersion(chatId);
+    void held.pendingLinkUpdate
+      .catch(() => undefined)
+      .then(() => {
+        if (this.settlementVersions.get(chatId) !== version) return;
+        if (this.held.get(chatId) !== held) return;
+        this.releaseHoldAndEmit(chatId, { leadChatId, chatId, runId, end });
+      });
+  }
+
+  private onLedgerChange(event: ChildChatWorkChangeEvent): void {
+    const held = this.held.get(event.chatId);
+    if (!held) return;
+    const link = this.dependencies.links.get(event.chatId);
+    if (!link || link.leadChatId !== held.leadChatId) {
+      this.clearHold(event.chatId);
+      return;
+    }
+    if (personTookOver(link)) {
+      this.personTookOver(event.chatId);
+      return;
+    }
+    if (event.kind === "run") {
+      if (!event.removed && !isTerminalHostRunState(event.state)) {
+        if (event.runId !== held.runId) {
+          this.attachWakeUpRun(held, event.runId);
+          return;
+        }
+        const waiting = event.state === "needs_approval" || event.state === "needs_input";
+        if (held.waiting !== undefined && waiting !== held.waiting) {
+          this.dependencies.onChanged?.(held.leadChatId);
+        }
+        held.waiting = waiting;
+        return;
+      }
+      if (event.runId === held.runId) {
+        const end = event.removed ? undefined : hostRunEnd(event.state);
+        if (end && end !== "done") {
+          this.finishHeldNonDone(held, end);
+          return;
+        }
+      }
+      this.scheduleRecheck(event.chatId);
+      return;
+    }
+    this.scheduleRecheck(event.chatId);
+  }
+
+  private scheduleRecheck(chatId: string): void {
+    if (!this.held.has(chatId)) return;
+    const version = this.bumpSettlementVersion(chatId);
+    queueMicrotask(() => {
+      if (this.settlementVersions.get(chatId) !== version) return;
+      void this.recheckSettlement(chatId, version);
+    });
+  }
+
+  private async recheckSettlement(chatId: string, expectedVersion?: number): Promise<void> {
+    const held = this.held.get(chatId);
+    if (!held) return;
+    const version = expectedVersion ?? this.bumpSettlementVersion(chatId);
+    if (this.settlementVersions.get(chatId) !== version) return;
+    const link = this.dependencies.links.get(chatId);
+    if (!link || link.leadChatId !== held.leadChatId) {
+      this.clearHold(chatId);
+      return;
+    }
+    if (personTookOver(link)) {
+      this.personTookOver(chatId);
+      return;
+    }
+    const activeRun = this.dependencies.workLedger?.activeRunForChat(chatId);
+    if (activeRun && !isTerminalHostRunState(activeRun.state)) {
+      if (activeRun.runId !== held.runId) {
+        this.attachWakeUpRun(held, activeRun.runId);
+      }
+      return;
+    }
+    let blocking = false;
+    try {
+      blocking = (await this.dependencies.workLedger?.hasBlockingWork(chatId)) ?? false;
+    } catch {
+      blocking = false;
+    }
+    if (this.settlementVersions.get(chatId) !== version) return;
+    const currentHeld = this.held.get(chatId);
+    if (!currentHeld) return;
+    const latestLink = this.dependencies.links.get(chatId);
+    if (!latestLink || latestLink.leadChatId !== currentHeld.leadChatId) {
+      this.clearHold(chatId);
+      return;
+    }
+    if (personTookOver(latestLink)) {
+      this.personTookOver(chatId);
+      return;
+    }
+    if (blocking) {
+      const latestActive = this.dependencies.workLedger?.activeRunForChat(chatId);
+      if (
+        latestActive &&
+        !isTerminalHostRunState(latestActive.state) &&
+        latestActive.runId !== currentHeld.runId
+      ) {
+        this.attachWakeUpRun(currentHeld, latestActive.runId);
+      }
+      return;
+    }
+    if (currentHeld.pendingLinkUpdates > 0) {
+      await currentHeld.pendingLinkUpdate.catch(() => undefined);
+      if (this.settlementVersions.get(chatId) !== version) return;
+      if (this.held.get(chatId) !== currentHeld) return;
+    }
+    this.releaseHoldAndEmit(chatId, {
+      leadChatId: currentHeld.leadChatId,
+      chatId,
+      runId: currentHeld.runId,
+      end: "done",
+    });
+  }
+
+  /** Tells `onRunEnded` once the run (and any owned background work) settles. In memory: nothing resumes after a quit. */
   private follow(services: ChildChatServices, link: ChatLink, runId: string): void {
     const onRunEnded = this.dependencies.onRunEnded ?? (() => undefined);
     if (this.followed.has(runId)) return;
@@ -683,14 +1014,27 @@ export class ChildChats {
         return;
       }
       finish();
+      const latestLink = this.dependencies.links.get(link.childChatId) ?? link;
+      if (end === "done" && this.dependencies.workLedger && !personTookOver(latestLink)) {
+        this.enterHoldAndRecheck(services, latestLink, runId);
+        return;
+      }
+      const existingHold = this.held.get(link.childChatId);
+      if (existingHold) {
+        this.finishHeldNonDone(existingHold, end);
+        return;
+      }
+      this.notifySettlementWaiters(link.childChatId);
       onRunEnded({ leadChatId: link.leadChatId, chatId: link.childChatId, runId, end });
       this.dependencies.onChanged?.(link.leadChatId);
     };
     const finish = () => {
       done = true;
       this.followed.delete(runId);
+      this.followDetachers.delete(runId);
       detach?.();
     };
+    this.followDetachers.set(runId, finish);
     try {
       detach = services.streams.watch(audience, runId, { onChange: look, onClose: look });
     } catch {
@@ -701,46 +1045,154 @@ export class ChildChats {
     look();
   }
 
-  /** Resolves once the run has ended, its stream closed, or `signal` aborted. */
+  /** Resolves once the run (and any held background work) has ended, its stream closed, or `signal` aborted. */
   private async untilEnded(
     services: ChildChatServices,
     audience: string,
     link: ChatLink,
     signal: AbortSignal,
   ): Promise<ChatRunSnapshot | undefined> {
-    const runId = link.runId!;
-    const read = () => this.core.snapshot(services, audience, link.childChatId, runId);
-    const first = await read();
-    if (ENDED.has(first.state) || signal.aborted) return first;
+    const chatId = link.childChatId;
+    const readCurrent = async (): Promise<{
+      snapshot: ChatRunSnapshot | undefined;
+      holding: boolean;
+    }> => {
+      const latestLink = this.dependencies.links.get(chatId) ?? link;
+      const held = this.held.get(chatId);
+      const runId = held?.runId ?? latestLink.runId;
+      if (!runId) return { snapshot: undefined, holding: false };
+      if (held && !personTookOver(latestLink)) {
+        return { snapshot: { chatId, runId, state: "running" }, holding: true };
+      }
+      const snapshot = await this.snapshotForRun(services, audience, chatId, runId);
+      if (
+        snapshot &&
+        snapshot.state === "done" &&
+        snapshot.outcome === "completed" &&
+        !personTookOver(latestLink) &&
+        this.dependencies.workLedger
+      ) {
+        const blocking = await this.dependencies.workLedger
+          .hasBlockingWork(chatId)
+          .catch(() => false);
+        if (blocking) return { snapshot: { chatId, runId, state: "running" }, holding: true };
+      }
+      return { snapshot, holding: false };
+    };
+
+    const first = await readCurrent();
+    if (
+      (!first.holding && (!first.snapshot || ENDED.has(first.snapshot.state))) ||
+      signal.aborted
+    ) {
+      return first.snapshot;
+    }
+
     return new Promise<ChatRunSnapshot | undefined>((resolve) => {
-      let detach: (() => void) | undefined;
+      let detachStream: (() => void) | undefined;
+      let watchedRunId: string | undefined;
       let settled = false;
       const finish = (snapshot: ChatRunSnapshot | undefined) => {
         if (settled) return;
         settled = true;
-        detach?.();
+        detachStream?.();
+        detachSettlement();
         signal.removeEventListener("abort", onAbort);
         resolve(snapshot);
       };
       const onAbort = () => finish(undefined);
       signal.addEventListener("abort", onAbort, { once: true });
+
+      const ensureStreamWatch = () => {
+        const latestLink = this.dependencies.links.get(chatId) ?? link;
+        const runId = this.held.get(chatId)?.runId ?? latestLink.runId;
+        if (!runId || runId === watchedRunId) return;
+        detachStream?.();
+        detachStream = undefined;
+        watchedRunId = runId;
+        try {
+          detachStream = services.streams.watch(audience, runId, {
+            onChange: look,
+            onClose: look,
+          });
+        } catch {
+          // Headless wake-up runs are not in services.streams; settlementWaiters will wake us.
+          detachStream = undefined;
+        }
+      };
+
       const look = () => {
-        void read().then(
-          (snapshot) => {
-            if (ENDED.has(snapshot.state)) finish(snapshot);
+        if (settled) return;
+        ensureStreamWatch();
+        void readCurrent().then(
+          ({ snapshot, holding }) => {
+            if (settled) return;
+            if (!holding && (!snapshot || ENDED.has(snapshot.state))) finish(snapshot);
           },
           () => finish(undefined),
         );
       };
-      try {
-        detach = services.streams.watch(audience, runId, { onChange: look, onClose: () => look() });
-      } catch {
-        finish(undefined);
-        return;
-      }
+
+      const detachSettlement = this.addSettlementWaiter(chatId, look);
+      ensureStreamWatch();
       // The run may have changed before the watch attached.
       look();
     });
+  }
+
+  private async snapshotForRun(
+    services: ChildChatServices,
+    audience: string,
+    chatId: string,
+    runId: string,
+    options: { withReply?: boolean } = {},
+  ): Promise<ChatRunSnapshot | undefined> {
+    try {
+      return await this.core.snapshot(services, audience, chatId, runId, options);
+    } catch {
+      const summary = this.dependencies.workLedger?.runSummary?.(runId);
+      if (!summary || summary.chatId !== chatId) return undefined;
+      return this.snapshotFromHostRun(services, chatId, summary, options);
+    }
+  }
+
+  private async snapshotFromHostRun(
+    services: ChildChatServices,
+    chatId: string,
+    summary: ChildChatActiveRun,
+    options: { withReply?: boolean } = {},
+  ): Promise<ChatRunSnapshot> {
+    const base = { chatId, runId: summary.runId };
+    if (summary.state === "working") return { ...base, state: "running" };
+    if (summary.state === "needs_input") {
+      return { ...base, state: "waiting_for_input", answerIn: await this.dependencies.answerIn() };
+    }
+    if (summary.state === "needs_approval") {
+      return {
+        ...base,
+        state: "waiting_for_approval",
+        approveIn: await this.dependencies.answerIn(),
+      };
+    }
+    if (summary.state === "done" || summary.state === "cancelled") {
+      let reply: ReturnType<typeof projectRunMessage> | undefined;
+      if (options.withReply !== false) {
+        const window = await services.chats
+          .messagesWindow(chatId, { limit: 5 })
+          .catch(() => undefined);
+        const last = window
+          ? [...window.messages].reverse().find((message) => message.role === "assistant")
+          : undefined;
+        if (last) reply = projectRunMessage(last);
+      }
+      return {
+        ...base,
+        state: "done",
+        outcome: summary.state === "cancelled" ? "stopped" : "completed",
+        ...(reply ? { reply } : {}),
+      };
+    }
+    return { ...base, state: "failed", reason: "error" };
   }
 
   private async view(
@@ -755,17 +1207,47 @@ export class ChildChats {
       ...(personTookOver(link) ? { tookOver: true as const } : {}),
       ...(link.branch ? { branch: link.branch } : {}),
     };
-    if (!link.runId)
+    const held = this.held.get(link.childChatId);
+    const currentRunId = held?.runId ?? link.runId;
+    if (!currentRunId)
       return { ...base, state: "idle", ...(link.result ? { result: link.result.value } : {}) };
-    let snapshot: ChatRunSnapshot;
-    try {
-      snapshot = await this.core.snapshot(services, audience, link.childChatId, link.runId, {
-        withReply,
-      });
-    } catch {
-      return { ...base, state: "idle" };
+    const snapshot = await this.snapshotForRun(services, audience, link.childChatId, currentRunId, {
+      withReply,
+    });
+    const tookOver = personTookOver(link);
+    const holding =
+      !tookOver &&
+      (held !== undefined ||
+        (snapshot?.state === "done" &&
+          snapshot.outcome === "completed" &&
+          this.dependencies.workLedger !== undefined &&
+          (await this.dependencies.workLedger
+            .hasBlockingWork(link.childChatId)
+            .catch(() => false))));
+    if (!snapshot) {
+      if (holding) {
+        return {
+          ...base,
+          state: "running",
+          runId: currentRunId,
+          ...(link.result ? { result: link.result.value } : {}),
+        };
+      }
+      return { ...base, state: "idle", ...(link.result ? { result: link.result.value } : {}) };
     }
-    const view: ChildChatView = { ...base, state: snapshot.state, runId: link.runId };
+    if (
+      holding &&
+      snapshot.state !== "waiting_for_approval" &&
+      snapshot.state !== "waiting_for_input"
+    ) {
+      return {
+        ...base,
+        state: "running",
+        runId: currentRunId,
+        ...(link.result ? { result: link.result.value } : {}),
+      };
+    }
+    const view: ChildChatView = { ...base, state: snapshot.state, runId: currentRunId };
     if (snapshot.state === "waiting_for_input") view.answerIn = snapshot.answerIn;
     if (snapshot.state === "waiting_for_approval") {
       view.answerIn = snapshot.approveIn;
