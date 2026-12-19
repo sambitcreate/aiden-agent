@@ -176,6 +176,7 @@ export function applicationMenuTemplate({
         shownItem("Compact", "chat.compact"),
         shownItem("Export", "chat.export"),
         shownItem("Copy Last Reply", "chat.copyLatest"),
+        shownItem("Copy Chat Link", "chat.copyLink"),
         shownItem("Chat Details", "chat.details"),
         shownItem("Change Folder Access", "workspace.access"),
         { type: "separator" },

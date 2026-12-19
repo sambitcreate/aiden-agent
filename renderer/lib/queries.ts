@@ -1,6 +1,6 @@
 // React Query hooks for providers, chats, and settings.
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useInsertionEffect, useMemo, useRef, useState } from "react";
 import {
   keepPreviousData,
   queryOptions,
@@ -634,14 +634,16 @@ function mergeOlderMessages(
 
 export function useChat(id: string | undefined) {
   const qc = useQueryClient();
-  const [isLoadingOlder, setIsLoadingOlder] = useState(false);
+  const [loadingOlderChatId, setLoadingOlderChatId] = useState<string | null>(null);
+  const isLoadingOlder = Boolean(id && loadingOlderChatId === id);
   const loadingOlderRef = useRef(false);
   const activeIdRef = useRef(id);
-  activeIdRef.current = id;
+  useInsertionEffect(() => {
+    activeIdRef.current = id;
+  }, [id]);
 
   useEffect(() => {
     loadingOlderRef.current = false;
-    setIsLoadingOlder(false);
   }, [id]);
 
   useEffect(() => {
@@ -681,7 +683,7 @@ export function useChat(id: string | undefined) {
     const cursor = current.windowOldestMessageId ?? current.messages[0]?.id;
     if (!cursor) return false;
     loadingOlderRef.current = true;
-    setIsLoadingOlder(true);
+    setLoadingOlderChatId(id);
     try {
       const page = await chatsApi.getWindow(id, {
         before: cursor,
@@ -713,7 +715,9 @@ export function useChat(id: string | undefined) {
       return addedAny;
     } finally {
       loadingOlderRef.current = false;
-      if (activeIdRef.current === id) setIsLoadingOlder(false);
+      if (activeIdRef.current === id) {
+        setLoadingOlderChatId((current) => (current === id ? null : current));
+      }
     }
   }, [id, qc]);
 

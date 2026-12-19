@@ -1470,10 +1470,12 @@ export const MessageList = React.memo(function MessageList({
   const isVirtualized = isBrowser && messages.length > VIRTUALIZE_MESSAGE_THRESHOLD;
   const measuredHeightsRef = React.useRef<Map<string, number>>(new Map());
   const measuredChatIdRef = React.useRef(chatId);
-  if (measuredChatIdRef.current !== chatId) {
-    measuredChatIdRef.current = chatId;
-    measuredHeightsRef.current.clear();
-  }
+  React.useInsertionEffect(() => {
+    if (measuredChatIdRef.current !== chatId) {
+      measuredChatIdRef.current = chatId;
+      measuredHeightsRef.current.clear();
+    }
+  }, [chatId]);
   const [measureTick, setMeasureTick] = React.useState(0);
   const [virtualScroll, setVirtualScroll] = React.useState<{
     chatId: string;
@@ -1502,9 +1504,15 @@ export const MessageList = React.memo(function MessageList({
 
   const virtualLayout = React.useMemo(
     () =>
-      isVirtualized ? computeVirtualLayout(messages, measuredHeightsRef.current, gapPx) : null,
+      isVirtualized
+        ? computeVirtualLayout(
+            messages,
+            measuredChatIdRef.current === chatId ? measuredHeightsRef.current : new Map(),
+            gapPx,
+          )
+        : null,
     // `measureTick` intentionally invalidates the memo when ResizeObserver updates row heights.
-    [isVirtualized, messages, gapPx, measureTick],
+    [chatId, isVirtualized, messages, gapPx, measureTick],
   );
   const virtualRange = React.useMemo(() => {
     if (!isVirtualized || !virtualLayout) {
@@ -1530,11 +1538,13 @@ export const MessageList = React.memo(function MessageList({
     effectiveScroll.anchoredToBottom,
   ]);
   const virtualRangeRef = React.useRef(virtualRange);
-  virtualRangeRef.current = virtualRange;
   const virtualLayoutRef = React.useRef(virtualLayout);
-  virtualLayoutRef.current = virtualLayout;
   const effectiveScrollRef = React.useRef(effectiveScroll);
-  effectiveScrollRef.current = effectiveScroll;
+  React.useInsertionEffect(() => {
+    virtualRangeRef.current = virtualRange;
+    virtualLayoutRef.current = virtualLayout;
+    effectiveScrollRef.current = effectiveScroll;
+  }, [virtualRange, virtualLayout, effectiveScroll]);
 
   const prevAnchorRef = React.useRef<{
     chatId: string;
@@ -2005,6 +2015,7 @@ export const MessageList = React.memo(function MessageList({
   });
 
   // Preserve the visible scroll position when older messages are prepended.
+  // check-aiden-rules: allow no-unreasoned-state-sync syncs virtual scroll window with DOM scrollTop after prepend anchoring
   React.useLayoutEffect(() => {
     const firstId = messages[0]?.id ?? null;
     const prev = prevAnchorRef.current;
@@ -2179,6 +2190,7 @@ export const MessageList = React.memo(function MessageList({
   }, [chatId, hasOlder, isBrowser, isLoadingOlder, isVirtualized]);
 
   // Jump the virtualized list to a requested message ID (e.g. from in-chat find).
+  // check-aiden-rules: allow no-unreasoned-state-sync syncs virtual scroll window with DOM scrollTop when revealing a target message
   React.useLayoutEffect(() => {
     if (!isBrowser || !revealMessage) return;
     const targetIndex = messages.findIndex((message) => message.id === revealMessage.messageId);

@@ -310,14 +310,19 @@ export function createMcpToolCallGuard(
     annotations?: unknown;
     outputSchema?: unknown;
     execution?: unknown;
+    _meta?: unknown;
   }[],
   assertCurrent?: () => void,
 ) {
-  // Compare the operation the model saw, including the output contract used in exact Bot grants.
+  // Compare the operation the model saw, including the output contract used in exact Bot grants
+  // and `_meta` (which drives MCP App visibility and `ui://` resource binding).
   const operations = new Map(
     tools.map(
-      ({ name, title, description, inputSchema, outputSchema, annotations, execution }) =>
-        [name, { title, description, inputSchema, outputSchema, annotations, execution }] as const,
+      ({ name, title, description, inputSchema, outputSchema, annotations, execution, _meta }) =>
+        [
+          name,
+          { title, description, inputSchema, outputSchema, annotations, execution, _meta },
+        ] as const,
     ),
   );
   const schemas = new Map<string, object>();

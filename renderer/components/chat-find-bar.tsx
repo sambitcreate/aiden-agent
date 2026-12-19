@@ -156,7 +156,9 @@ export function ChatFindBar({
   const [indexedMatches, setIndexedMatches] = React.useState<IndexedMatchTarget[] | null>(null);
   const [current, setCurrent] = React.useState(0);
   const optionsRef = React.useRef(transcriptOptions);
-  optionsRef.current = transcriptOptions;
+  React.useInsertionEffect(() => {
+    optionsRef.current = transcriptOptions;
+  }, [transcriptOptions]);
 
   const useIndexedSearch = Boolean(
     transcriptOptions &&
@@ -173,6 +175,7 @@ export function ChatFindBar({
   }, [request]);
 
   // Indexed search across loaded + unloaded messages without flushing the DOM.
+  // check-aiden-rules: allow no-unreasoned-state-sync resets indexed search matches when mode or query clears before async IPC search
   React.useEffect(() => {
     if (!useIndexedSearch) {
       setIndexedMatches(null);
