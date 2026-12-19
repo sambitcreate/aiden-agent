@@ -277,7 +277,7 @@ test("chat:start rejects renderer-controlled private generation identifiers befo
   );
   assert.match(
     source,
-    /ipcMain\.handle\("chat:cancel"[\s\S]*?if \(!isSafeSubagentIdentifier\(streamId\)\) \{\s+throw new Error\("Invalid chat stream identifier\."\);/u,
+    /ipcMain\.handle\(\s*"chat:cancel"[\s\S]*?if \(!isSafeSubagentIdentifier\(streamId\)\) \{\s+throw new Error\("Invalid chat stream identifier\."\);/u,
   );
   for (const unsafe of secretIdentifiers) {
     assert.equal(isSafeSubagentIdentifier(unsafe), false);

@@ -214,4 +214,110 @@ test("chatIncludesSettlementTarget recognizes when a refreshed chat catches up t
     ),
     false,
   );
+  // Windowed chat whose loaded slice is shorter than messageCount still matches via totalMessageCount.
+  assert.equal(
+    chatIncludesSettlementTarget(
+      sampleChat({ totalMessageCount: 100, messages: sampleChat().messages }),
+      { chatId: "chat-1", messageCount: 100 },
+    ),
+    true,
+  );
+});
+
+test("applyChatTurnSettlement merges into windowed chats, enforces sliding eviction cap, and preserves open history views", () => {
+  // Active newest-edge windowed chat: 50 loaded messages out of 200 total.
+  const windowed50 = sampleChat({
+    messages: Array.from({ length: 50 }, (_, i) => ({
+      id: `m-${150 + i}`,
+      role: i % 2 === 0 ? ("user" as const) : ("assistant" as const),
+      content: `Msg ${150 + i}`,
+      createdAt: 1_000 + i,
+    })),
+    windowHasOlder: true,
+    windowHasNewer: false,
+    totalMessageCount: 200,
+    windowStartIndex: 150,
+    windowRevision: "1049:200",
+    summaryRevision: "rev-200",
+  });
+  const settlement201 = sampleSettlement({
+    message: {
+      id: "m-200",
+      role: "assistant",
+      content: "Turn 201",
+      createdAt: 2_000,
+    },
+    meta: {
+      ...sampleSettlement().meta,
+      lastAssistantAt: 2_000,
+      lastAssistantSequence: 200,
+      lastAssistantMessageId: "m-200",
+      updatedAt: 2_000,
+    },
+    summaryRevision: "rev-201",
+    previousSummaryRevision: "rev-200",
+    messageCount: 201,
+  });
+
+  const appended = applyChatTurnSettlement(windowed50, settlement201);
+  assert.equal(appended.ok, true);
+  if (!appended.ok) return;
+  assert.equal(appended.chat.messages.length, 51);
+  assert.equal(appended.chat.messages[50]?.id, "m-200");
+  assert.equal(appended.chat.totalMessageCount, 201);
+  assert.equal(appended.chat.windowStartIndex, 150);
+  assert.equal(appended.chat.windowHasOlder, true);
+  assert.equal(appended.chat.windowHasNewer, false);
+  assert.equal(appended.chat.windowRevision, "2000:201");
+
+  // Idempotent replay on a windowed chat succeeds without duplicating the message.
+  const replayed = applyChatTurnSettlement(appended.chat, settlement201);
+  assert.equal(replayed.ok, true);
+  if (!replayed.ok) return;
+  assert.equal(replayed.chat.messages.length, 51);
+  assert.equal(replayed.chat.totalMessageCount, 201);
+
+  // Evicts from the oldest edge when appending past maxMessages.
+  const capped = applyChatTurnSettlement(windowed50, settlement201, { maxMessages: 50 });
+  assert.equal(capped.ok, true);
+  if (!capped.ok) return;
+  assert.equal(capped.chat.messages.length, 50);
+  assert.equal(capped.chat.messages[0]?.id, "m-151");
+  assert.equal(capped.chat.messages[49]?.id, "m-200");
+  assert.equal(capped.chat.windowStartIndex, 151);
+  assert.equal(capped.chat.windowHasOlder, true);
+  assert.equal(capped.chat.windowHasNewer, false);
+
+  // Open history window (`windowHasNewer: true`): advance metadata/totals without mutating messages.
+  const historyWindow = sampleChat({
+    messages: Array.from({ length: 50 }, (_, i) => ({
+      id: `m-${i}`,
+      role: i % 2 === 0 ? ("user" as const) : ("assistant" as const),
+      content: `History ${i}`,
+      createdAt: 100 + i,
+    })),
+    windowHasOlder: false,
+    windowHasNewer: true,
+    totalMessageCount: 200,
+    windowStartIndex: 0,
+    windowRevision: "1049:200",
+    summaryRevision: "rev-200",
+  });
+  const historySettled = applyChatTurnSettlement(historyWindow, settlement201);
+  assert.equal(historySettled.ok, true);
+  if (!historySettled.ok) return;
+  assert.equal(historySettled.chat.messages, historyWindow.messages);
+  assert.equal(historySettled.chat.windowHasOlder, false);
+  assert.equal(historySettled.chat.windowHasNewer, true);
+  assert.equal(historySettled.chat.windowStartIndex, 0);
+  assert.equal(historySettled.chat.totalMessageCount, 201);
+  assert.equal(historySettled.chat.summaryRevision, "rev-201");
+  assert.equal(historySettled.chat.windowRevision, "2000:201");
+
+  // Idempotent replay on history window also succeeds cleanly.
+  const historyReplayed = applyChatTurnSettlement(historySettled.chat, settlement201);
+  assert.equal(historyReplayed.ok, true);
+  if (!historyReplayed.ok) return;
+  assert.equal(historyReplayed.chat.totalMessageCount, 201);
+  assert.equal(historyReplayed.chat.windowHasNewer, true);
 });

@@ -80,8 +80,11 @@ import type {
   ChatMessage,
   ChatMeta,
   ChatRole,
+  ChatSearchMatch,
+  ChatSearchResponse,
   ChatStartParams,
   ChatTurnSettlement,
+  ChatWindowRequest,
   HookBlockedPromptV1,
   ModelCost,
   ModelInfo,
@@ -243,6 +246,9 @@ export type {
   ChatMessage,
   ChatMeta,
   Chat,
+  ChatWindowRequest,
+  ChatSearchMatch,
+  ChatSearchResponse,
   ScheduledTaskMode,
   ScheduledTaskPermission,
   ScheduledTaskExecutionProfile,
@@ -269,6 +275,17 @@ export interface ChatReadResponse {
     chatId: string;
     workspaceId: string;
   } | null;
+}
+
+/** Response envelope for `chats:getWindow`. */
+export interface ChatWindowReadResponse extends ChatReadResponse {
+  hasOlder: boolean;
+  hasNewer: boolean;
+  totalMessageCount: number;
+  windowStartIndex: number;
+  revision: string;
+  /** False when a requested `before`/`after`/`around` cursor ID was not found in the chat. */
+  cursorFound?: boolean;
 }
 
 export type ChatMetadataUpdated = ChatMetadataUpdatedPatch;

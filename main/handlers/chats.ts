@@ -641,6 +641,7 @@ export function registerChatHistoryHandlers(): void {
   );
 
   ipcMain.handle("chats:appendMessage", rendererChats.appendMessage);
+  ipcMain.handle("chats:takeBackUserMessage", rendererChats.takeBackUserMessage);
 
   ipcMain.handle("chats:htmlArtifactSrcdoc", async (event, input: unknown) => {
     rendererDocumentOwner(
