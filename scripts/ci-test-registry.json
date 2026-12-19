@@ -260,6 +260,7 @@
         "main/services/portable-config-core.roundtrip.test.ts",
         "main/services/portable-config-core.test.ts",
         "main/services/portable-config-watch-core.test.ts",
+        "main/services/event-loop-monitor.test.ts",
         "main/services/process-diagnostics.test.ts",
         "main/services/analytics/analytics-client.test.ts",
         "main/services/analytics/analytics-consent.test.ts",

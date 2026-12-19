@@ -1,5 +1,10 @@
 import { projectDiagnosticError, type DiagnosticSafeFields } from "./diagnostics-contract.js";
 import { writeDiagnosticEvent, writeDiagnosticEventSync } from "./diagnostic-journal.js";
+import {
+  startMainEventLoopMonitor,
+  stopMainEventLoopMonitor,
+  type EventLoopMonitorOptions,
+} from "./event-loop-monitor.js";
 
 type DiagnosticSignal = "SIGHUP" | "SIGINT" | "SIGTERM";
 
@@ -62,10 +67,26 @@ function journalProcessFields(target: DiagnosticProcess): DiagnosticSafeFields {
   }
 }
 
+export interface InstallProcessDiagnosticsOptions {
+  /** Override or disable the continuous main-process event-loop stall monitor. */
+  eventLoopMonitor?: EventLoopMonitorOptions | false;
+}
+
 /** Install behavior-preserving process diagnostics for development runs. */
-export function installProcessDiagnostics(target: DiagnosticProcess = process): void {
+export function installProcessDiagnostics(
+  target: DiagnosticProcess = process,
+  options?: InstallProcessDiagnosticsOptions,
+): void {
   if (installedProcesses.has(target)) return;
   installedProcesses.add(target);
+
+  if (options?.eventLoopMonitor !== false && (target === process || options?.eventLoopMonitor)) {
+    try {
+      startMainEventLoopMonitor(options?.eventLoopMonitor);
+    } catch {
+      // Monitor startup failures must degrade gracefully without disrupting process diagnostics.
+    }
+  }
 
   writeDiagnosticEvent({
     level: "info",
@@ -138,6 +159,7 @@ export function installProcessDiagnostics(target: DiagnosticProcess = process): 
     });
   });
   target.on("exit", (code: unknown) => {
+    stopMainEventLoopMonitor();
     writeDiagnosticEventSync({
       level: "info",
       area: "app",

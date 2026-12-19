@@ -35,6 +35,7 @@ import {
   progressCapabilitySupported,
   type AidenRemoteRouterDependencies,
 } from "./aiden-remote-router.js";
+import { getLastEventLoopStall } from "./event-loop-monitor.js";
 import {
   isAidenRemoteLivePairedDevice,
   type AidenRemoteConnectionMode,
@@ -170,6 +171,8 @@ export interface AidenRemoteServiceOptions {
   simulators?: import("./aiden-remote-router.js").AidenRemoteRouterDependencies["simulators"];
   /** Host platform for the opt-in `/health?detail=host` descriptor. */
   hostPlatform?: import("./aiden-remote-protocol.js").AidenRemoteHostPlatform;
+  /** Optional provider for the latest noticeable main-process event-loop stall. */
+  lastEventLoopStall?: AidenRemoteRouterDependencies["lastEventLoopStall"];
   /** Revision 71: `GET /server`'s `host.kind`; `server` for the headless `aiden serve`. */
   hostKind?: import("./aiden-remote-protocol.js").AidenRemoteServerHostKind;
   /** Bot event routines' links (`POST /hooks/bot-routines/{token}`). */
@@ -863,6 +866,8 @@ export class AidenRemoteService {
           }
           return routes;
         },
+        lastEventLoopStall:
+          this.options.lastEventLoopStall ?? (() => getLastEventLoopStall({ flush: true })),
         now: this.now,
         log: (entry) => {
           this.options.log?.({

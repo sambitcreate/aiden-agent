@@ -3222,6 +3222,61 @@ export interface AidenRemotePairingRequestsFixture {
   }[];
 }
 
+/** Optional host-freeze summary reported on reconnect after a noticeable main-process stall. */
+export interface AidenRemoteEventLoopStall {
+  detectedAt: string;
+  durationMs: number;
+  loadAverage?: number;
+  cpuCount: number;
+}
+
+/** Parse and validate an optional `lastEventLoopStall` payload; returns `undefined` if malformed. */
+export function parseAidenRemoteEventLoopStall(
+  value: unknown,
+): AidenRemoteEventLoopStall | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const candidate = value as Record<string, unknown>;
+  if (
+    typeof candidate.detectedAt !== "string" ||
+    candidate.detectedAt.length === 0 ||
+    candidate.detectedAt.length > 64 ||
+    !Number.isFinite(Date.parse(candidate.detectedAt))
+  ) {
+    return undefined;
+  }
+  if (
+    typeof candidate.durationMs !== "number" ||
+    !Number.isFinite(candidate.durationMs) ||
+    candidate.durationMs <= 0
+  ) {
+    return undefined;
+  }
+  if (
+    typeof candidate.cpuCount !== "number" ||
+    !Number.isInteger(candidate.cpuCount) ||
+    candidate.cpuCount <= 0
+  ) {
+    return undefined;
+  }
+  let loadAverage: number | undefined;
+  if (candidate.loadAverage !== undefined) {
+    if (
+      typeof candidate.loadAverage !== "number" ||
+      !Number.isFinite(candidate.loadAverage) ||
+      candidate.loadAverage <= 0
+    ) {
+      return undefined;
+    }
+    loadAverage = candidate.loadAverage;
+  }
+  return {
+    detectedAt: candidate.detectedAt,
+    durationMs: Math.round(candidate.durationMs),
+    ...(loadAverage === undefined ? {} : { loadAverage }),
+    cpuCount: candidate.cpuCount,
+  };
+}
+
 /** `GET /health?detail=host`: non-secret host identity for desktop controllers. */
 export interface AidenRemoteHostHealth {
   ok: true;
@@ -3231,6 +3286,7 @@ export interface AidenRemoteHostHealth {
   platform?: AidenRemoteHostPlatform;
   contractRevision: number;
   pairingRequests: boolean;
+  lastEventLoopStall?: AidenRemoteEventLoopStall;
 }
 
 /** Envelope shared by the host feed and run streams in fixtures. */

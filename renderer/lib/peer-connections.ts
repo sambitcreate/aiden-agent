@@ -1,9 +1,28 @@
 import type {
   PeerDiscoveredDevice,
+  PeerHostEventLoopStall,
   PeerHostStatus,
   PeerHostView,
   PeerPairingFailure,
 } from "../shared/peer-host";
+
+export const PEER_HOST_FREEZE_NOTICE_MIN_MS = 5_000;
+export const PEER_HOST_FREEZE_NOTICE_WINDOW_MS = 5 * 60 * 1_000;
+const MAX_SEEN_HOST_FREEZE_KEYS = 128;
+
+export type PeerHostFreezeCause = "cpu_overload" | "main_process_busy";
+
+export interface PeerHostFreezeNotice {
+  /** Stable deduplication key: `${hostId}:${detectedAt}`. */
+  key: string;
+  hostId: string;
+  hostName: string;
+  detectedAt: string;
+  durationMs: number;
+  cause: PeerHostFreezeCause;
+  title: string;
+  description: string;
+}
 
 /** Soft status fills from the shared `Badge`; `gray` is the neutral control fill. */
 export type PeerConnectionTone = "gray" | "blue" | "green" | "warning" | "red";
@@ -22,6 +41,126 @@ export interface PeerHostPresentation {
 function seconds(ms: number): string {
   const value = Math.max(1, Math.ceil(ms / 1_000));
   return value === 1 ? "1 second" : `${value} seconds`;
+}
+
+function freezeDuration(ms: number): string {
+  const rounded = Math.round(ms / 100) / 10;
+  if (rounded < 10 && !Number.isInteger(rounded)) return `${rounded.toFixed(1)} seconds`;
+  return seconds(ms);
+}
+
+/**
+ * Modeled on t3code's `hostFreezeNotice`: explains a recent noticeable main-process
+ * stall (>= 5 s within the last 5 minutes), distinguishing host CPU overload
+ * (`loadAverage > cpuCount`) from a busy Aiden main process.
+ */
+export function peerHostFreezeNotice(
+  host: Pick<PeerHostView, "id" | "name">,
+  stall: PeerHostEventLoopStall | undefined,
+  now?: number,
+): PeerHostFreezeNotice | null {
+  if (!stall) return null;
+  if (!Number.isFinite(stall.durationMs) || stall.durationMs < PEER_HOST_FREEZE_NOTICE_MIN_MS) {
+    return null;
+  }
+  const detectedAtMs = Date.parse(stall.detectedAt);
+  if (!Number.isFinite(detectedAtMs)) return null;
+  if (now !== undefined && now - detectedAtMs > PEER_HOST_FREEZE_NOTICE_WINDOW_MS) {
+    return null;
+  }
+  const cpuOverloaded =
+    typeof stall.loadAverage === "number" &&
+    Number.isFinite(stall.loadAverage) &&
+    stall.cpuCount > 0 &&
+    stall.loadAverage > stall.cpuCount;
+  const cause: PeerHostFreezeCause = cpuOverloaded ? "cpu_overload" : "main_process_busy";
+  const duration = freezeDuration(stall.durationMs);
+  const title = `${host.name} briefly froze`;
+  const description = cpuOverloaded
+    ? `${host.name} was unresponsive for ${duration} because the host CPU was overloaded (load ${stall.loadAverage!.toFixed(1)} across ${stall.cpuCount} ${stall.cpuCount === 1 ? "core" : "cores"}).`
+    : `${host.name} was unresponsive for ${duration} because the Aiden main process was busy.`;
+  return {
+    key: `${host.id}:${stall.detectedAt}`,
+    hostId: host.id,
+    hostName: host.name,
+    detectedAt: stall.detectedAt,
+    durationMs: stall.durationMs,
+    cause,
+    title,
+    description,
+  };
+}
+
+export interface HostFreezeNoticeTracker {
+  /** Return a notice once per `(hostId, detectedAt)` key when connected; null if already shown or absent. */
+  consume(
+    host: Pick<PeerHostView, "id" | "name">,
+    status: PeerHostStatus | undefined,
+    now?: number,
+  ): PeerHostFreezeNotice | null;
+  /** Collect all unseen notices across a host list and status snapshot. */
+  collect(
+    hosts: readonly Pick<PeerHostView, "id" | "name">[],
+    statuses: readonly PeerHostStatus[],
+    now?: number,
+  ): PeerHostFreezeNotice[];
+  reset(): void;
+}
+
+/**
+ * Deduplicates host-freeze reconnect notices per `(hostId, detectedAt)` key,
+ * modeled on t3code's `HostFreezeToastCoordinator`.
+ */
+export function createHostFreezeNoticeTracker(): HostFreezeNoticeTracker {
+  const seenKeys = new Set<string>();
+
+  const remember = (key: string): boolean => {
+    if (seenKeys.has(key)) return false;
+    if (seenKeys.size >= MAX_SEEN_HOST_FREEZE_KEYS) {
+      const oldest = seenKeys.values().next().value;
+      if (oldest !== undefined) seenKeys.delete(oldest);
+    }
+    seenKeys.add(key);
+    return true;
+  };
+
+  const consume = (
+    host: Pick<PeerHostView, "id" | "name">,
+    status: PeerHostStatus | undefined,
+    now?: number,
+  ): PeerHostFreezeNotice | null => {
+    if (!status || status.state.kind !== "connected") return null;
+    const notice = peerHostFreezeNotice(host, status.lastEventLoopStall, now);
+    if (!notice || !remember(notice.key)) return null;
+    return notice;
+  };
+
+  return {
+    consume,
+    collect(hosts, statuses, now): PeerHostFreezeNotice[] {
+      const byHostId = new Map(statuses.map((entry) => [entry.hostId, entry]));
+      const notices: PeerHostFreezeNotice[] = [];
+      for (const host of hosts) {
+        const notice = consume(host, byHostId.get(host.id), now);
+        if (notice) notices.push(notice);
+      }
+      return notices;
+    },
+    reset(): void {
+      seenKeys.clear();
+    },
+  };
+}
+
+const sharedHostFreezeNoticeTracker = createHostFreezeNoticeTracker();
+
+/** Shared renderer-wide deduplicator so sidebar and Settings never double-toast the same stall. */
+export function collectPeerHostFreezeNotices(
+  hosts: readonly Pick<PeerHostView, "id" | "name">[],
+  statuses: readonly PeerHostStatus[],
+  now: number = Date.now(),
+): PeerHostFreezeNotice[] {
+  return sharedHostFreezeNoticeTracker.collect(hosts, statuses, now);
 }
 
 /** Failed attempts may have tried any saved route, so mixed routes get route-agnostic help. */
@@ -88,15 +227,26 @@ export function peerHostPresentation(
           };
         if (status.feed !== "live" || status.stale)
           return { label: "Syncing chats", tone: "blue", ...idle };
+        {
+          const freeze = peerHostFreezeNotice(host, status.lastEventLoopStall, now);
+          if (freeze) {
+            return { label: "Ready", tone: "green", detail: freeze.description, ...idle };
+          }
+        }
         return { label: "Ready", tone: "green", ...idle };
-      case "backoff":
+      case "backoff": {
+        const freeze =
+          status.failure === "timeout"
+            ? peerHostFreezeNotice(host, status.lastEventLoopStall, now)
+            : null;
         return {
           label: "Reconnecting",
           tone: "warning",
-          detail: `${peerConnectionRecovery(host, status.failure)} Trying again in ${seconds(state.retryAt - now)}.`,
+          detail: `${freeze ? freeze.description : peerConnectionRecovery(host, status.failure)} Trying again in ${seconds(state.retryAt - now)}.`,
           canReconnect: true,
           needsRepair: false,
         };
+      }
       case "blocked":
         if (state.reason === "auth")
           return {

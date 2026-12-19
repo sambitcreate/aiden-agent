@@ -16,7 +16,10 @@ import {
   AidenRemoteSimulatorRelay,
   type AidenRemoteSimulatorHost,
 } from "./aiden-remote-simulators.js";
-import type { AidenRemoteRouteLabel } from "./aiden-remote-router.js";
+import type {
+  AidenRemoteRouteLabel,
+  AidenRemoteRouterDependencies,
+} from "./aiden-remote-router.js";
 import type { AidenRemoteRetainedBotChatAuthorizationRequest } from "./aiden-remote-chats.js";
 import {
   AIDEN_REMOTE_CONTRACT_REVISION,
@@ -133,6 +136,7 @@ async function fixture(
     /** "plain" forks; "summary" also forks with a summary. */
     forks?: "plain" | "summary";
     platform?: "mac" | "linux" | "windows";
+    lastEventLoopStall?: AidenRemoteRouterDependencies["lastEventLoopStall"];
     /** The Bot service serves and accepts Chat activity (contract revision 30). */
     chatActivity?: boolean;
     botMessaging?: boolean;
@@ -1374,6 +1378,7 @@ async function fixture(
     log: (entry) => logs.push(entry),
     ...(options.simulators ? { simulators: options.simulators } : {}),
     ...(options.platform ? { platform: options.platform } : {}),
+    ...(options.lastEventLoopStall ? { lastEventLoopStall: options.lastEventLoopStall } : {}),
     ...(typeof options.hostFeed === "object" ? { hostFeed: options.hostFeed } : {}),
     ...(options.hostFeed === true
       ? {
@@ -6024,6 +6029,58 @@ test("the opt-in health descriptor identifies the host; the default body is unch
       const invalid = await fetch(`${app.base}/health?${query}`);
       assert.equal(invalid.status, 400, query);
     }
+  } finally {
+    await app.close();
+  }
+});
+
+test("lastEventLoopStall is omitted from default GET /health but exposed in GET /health?detail=host and POST /device/capabilities", async () => {
+  const stall = {
+    detectedAt: "2026-12-19T21:05:00.000Z",
+    durationMs: 5_500,
+    loadAverage: 9.4,
+    cpuCount: 8,
+  };
+  let currentStall: typeof stall | undefined = stall;
+  const app = await fixture({
+    platform: "mac",
+    hostFeed: true,
+    hostRuns: true,
+    deviceType: "mac",
+    capabilities: ["server:read", "chat:read"],
+    lastEventLoopStall: () => currentStall,
+  });
+  try {
+    // Default GET /health stays strictly { ok, protocolVersion }.
+    assert.deepEqual(await (await fetch(`${app.base}/health`)).json(), {
+      ok: true,
+      protocolVersion: 1,
+    });
+
+    // Opt-in GET /health?detail=host includes lastEventLoopStall when present.
+    const detail = (await (await fetch(`${app.base}/health?detail=host`)).json()) as Record<
+      string,
+      unknown
+    >;
+    assert.deepEqual(detail.lastEventLoopStall, stall);
+
+    // Authenticated POST /device/capabilities includes lastEventLoopStall when present.
+    const capRes = await fetch(`${app.base}/device/capabilities`, {
+      method: "POST",
+      headers: { ...HOST_HEADERS, "content-type": "application/json" },
+      body: JSON.stringify({ accepts: ["host:events"] }),
+    });
+    assert.equal(capRes.status, 200);
+    const capBody = (await capRes.json()) as Record<string, unknown>;
+    assert.deepEqual(capBody.lastEventLoopStall, stall);
+
+    // When no stall is retained, both endpoints omit lastEventLoopStall.
+    currentStall = undefined;
+    const cleanDetail = (await (await fetch(`${app.base}/health?detail=host`)).json()) as Record<
+      string,
+      unknown
+    >;
+    assert.equal("lastEventLoopStall" in cleanDetail, false);
   } finally {
     await app.close();
   }
