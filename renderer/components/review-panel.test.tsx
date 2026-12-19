@@ -6,11 +6,20 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { QueryClientProvider } from "@tanstack/react-query";
 import { createBotTestQueryClient } from "../main/bots/test-providers";
 import { queryKeys } from "../lib/queries";
+import { HighlightEngine } from "../lib/syntax-highlight-engine";
+import {
+  HighlightWorkerPool,
+  setHighlightWorkerPoolForTests,
+  type HighlightWorkerLike,
+} from "../lib/syntax-highlight";
 import type { GitFileDiff, GitReview, Workspace } from "../lib/types";
 import { chunkDiffLines, ReviewPanel } from "./review-panel";
 import { TooltipProvider } from "./ui";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  setHighlightWorkerPoolForTests(null);
+});
 
 const WORKSPACE: Workspace = {
   id: "ws-review",
@@ -165,4 +174,95 @@ test("ReviewPanel caches file diffs in React Query across file switches and inac
   view.rerender(panelFor(true));
   await screen.findByText("a.ts content");
   assert.equal(diffCalls, 2);
+});
+
+test("DiffViewer asynchronously highlights diff chunks while preserving markers and screen-reader labels", async () => {
+  const engine = new HighlightEngine();
+  setHighlightWorkerPoolForTests(
+    new HighlightWorkerPool({
+      hardwareConcurrency: 4,
+      workerFactory: () => {
+        const worker: HighlightWorkerLike = {
+          onmessage: null,
+          onerror: null,
+          postMessage(request) {
+            void engine.handleRequest(request).then((response) => {
+              worker.onmessage?.({ data: response });
+            });
+          },
+          terminate() {},
+        };
+        return worker;
+      },
+    }),
+  );
+
+  const review: GitReview = {
+    isRepo: true,
+    branch: "main",
+    summary: {
+      fileCount: 1,
+      additions: 1,
+      deletions: 1,
+      unavailableStats: 0,
+      stagedFiles: 0,
+      unstagedFiles: 1,
+      conflictedFiles: 0,
+    },
+    commit: {
+      allowed: true,
+      snapshot: "snap-hl",
+      snapshotComplete: true,
+      repositoryRoot: true,
+    },
+    files: [
+      { path: "src/app.ts", status: "modified", staged: false, unstaged: true, binary: false },
+    ],
+  };
+  const diff: GitFileDiff = {
+    path: "src/app.ts",
+    binary: false,
+    truncated: false,
+    patch: [
+      "@@ -1,2 +1,2 @@",
+      "-const oldVal = 1;",
+      "+const newVal = 42;",
+      " export default newVal;",
+    ].join("\n"),
+  };
+
+  installBotTestIpc({
+    "git:diff": () => diff,
+  });
+
+  const qc = createBotTestQueryClient();
+  qc.setQueryData(queryKeys.gitReview(WORKSPACE.id), review);
+
+  const { container } = render(
+    <QueryClientProvider client={qc}>
+      <TooltipProvider>
+        <ReviewPanel
+          workspace={WORKSPACE}
+          active
+          mode="changes"
+          onModeChange={() => {}}
+          onOpenFile={() => {}}
+        />
+      </TooltipProvider>
+    </QueryClientProvider>,
+  );
+
+  await waitFor(() => {
+    const keywords = [...container.querySelectorAll(".hljs-keyword")].map((el) => el.textContent);
+    assert.ok(keywords.includes("const"));
+    assert.ok(keywords.includes("export"));
+  });
+
+  // Preserve markers and screen-reader labels on addition/deletion lines.
+  const addedRow = container.querySelector('[data-diff-line-kind="addition"]');
+  const deletedRow = container.querySelector('[data-diff-line-kind="deletion"]');
+  assert.ok(addedRow?.textContent?.includes("Added line: "));
+  assert.ok(addedRow?.querySelector(".diff-line-marker")?.textContent === "+");
+  assert.ok(deletedRow?.textContent?.includes("Deleted line: "));
+  assert.ok(deletedRow?.querySelector(".diff-line-marker")?.textContent === "−");
 });

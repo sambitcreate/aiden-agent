@@ -22,6 +22,7 @@ import {
 import { gitApi } from "../lib/ipc";
 import { errorMessage } from "../lib/ipc-error";
 import { useGitBranches, useGitComparison, useGitReview } from "../lib/queries";
+import { resolveHighlightLanguageForPath, useHighlightLines } from "../lib/syntax-highlight";
 import { cn } from "../lib/ui-utils";
 import type { GitComparison, GitFileDiff, GitReviewFile, Workspace } from "../lib/types";
 import type { EnvironmentReviewMode } from "./environment-panel";
@@ -189,9 +190,90 @@ function ReviewSkeleton() {
   );
 }
 
+const DiffChunk = React.memo(function DiffChunk({
+  chunk,
+  chunkIndex,
+  language,
+}: {
+  chunk: readonly DiffLine[];
+  chunkIndex: number;
+  language: string | undefined;
+}) {
+  const { codeLines, codeSlotByLineIndex } = React.useMemo(() => {
+    const extracted: string[] = [];
+    const slots = new Map<number, number>();
+    chunk.forEach((line, index) => {
+      if (line.kind === "addition" || line.kind === "deletion" || line.kind === "context") {
+        slots.set(index, extracted.length);
+        extracted.push(line.content);
+      }
+    });
+    return { codeLines: extracted, codeSlotByLineIndex: slots };
+  }, [chunk]);
+
+  const highlightedLines = useHighlightLines(
+    codeLines,
+    language,
+    Boolean(language && codeLines.length > 0),
+  );
+
+  return (
+    <div
+      data-diff-chunk={chunkIndex}
+      className="diff-viewer-chunk"
+      style={
+        {
+          "--diff-chunk-height": `${chunk.length * DIFF_LINE_HEIGHT_PX}px`,
+        } as React.CSSProperties
+      }
+    >
+      {chunk.map((line, lineIndex) => {
+        const slot = codeSlotByLineIndex.get(lineIndex);
+        const highlighted = slot !== undefined ? (highlightedLines?.[slot] ?? null) : null;
+        return (
+          <div
+            key={line.key}
+            data-diff-line-kind={line.kind}
+            className={cn(
+              "grid min-h-[18px] grid-cols-[42px_42px_minmax(320px,1fr)]",
+              line.kind === "addition" && "bg-status-green-surface",
+              line.kind === "deletion" && "bg-status-red-surface",
+              line.kind === "hunk" && "my-1 bg-status-accent-surface text-status-accent",
+              line.kind === "meta" && "text-tertiary",
+            )}
+          >
+            <span className="border-r border-separator px-2 text-right tabular-nums text-tertiary">
+              {line.oldLine ?? ""}
+            </span>
+            <span className="border-r border-separator px-2 text-right tabular-nums text-tertiary">
+              {line.newLine ?? ""}
+            </span>
+            <pre className="m-0 whitespace-pre px-3 text-primary">
+              {line.kind === "addition" || line.kind === "deletion" ? (
+                <span className="sr-only">
+                  {line.kind === "addition" ? "Added line: " : "Deleted line: "}
+                </span>
+              ) : null}
+              <span className="diff-line-marker" aria-hidden="true">
+                {line.kind === "addition" ? "+" : line.kind === "deletion" ? "−" : " "}
+              </span>
+              {highlighted !== null ? (
+                <span className="hljs" dangerouslySetInnerHTML={{ __html: highlighted }} />
+              ) : (
+                <span className="hljs">{line.content}</span>
+              )}
+            </pre>
+          </div>
+        );
+      })}
+    </div>
+  );
+});
+
 function DiffViewer({ diff }: { diff: GitFileDiff }) {
   const lines = React.useMemo(() => parseUnifiedDiff(diff.patch), [diff.patch]);
   const chunks = React.useMemo(() => chunkDiffLines(lines, DIFF_CHUNK_SIZE), [lines]);
+  const language = React.useMemo(() => resolveHighlightLanguageForPath(diff.path), [diff.path]);
   if (diff.binary) {
     return (
       <EmptyState
@@ -219,48 +301,12 @@ function DiffViewer({ diff }: { diff: GitFileDiff }) {
       ) : null}
       <div className="min-w-max py-2">
         {chunks.map((chunk, chunkIndex) => (
-          <div
+          <DiffChunk
             key={chunk[0]?.key ?? chunkIndex}
-            data-diff-chunk={chunkIndex}
-            className="diff-viewer-chunk"
-            style={
-              {
-                "--diff-chunk-height": `${chunk.length * DIFF_LINE_HEIGHT_PX}px`,
-              } as React.CSSProperties
-            }
-          >
-            {chunk.map((line) => (
-              <div
-                key={line.key}
-                data-diff-line-kind={line.kind}
-                className={cn(
-                  "grid min-h-[18px] grid-cols-[42px_42px_minmax(320px,1fr)]",
-                  line.kind === "addition" && "bg-status-green-surface",
-                  line.kind === "deletion" && "bg-status-red-surface",
-                  line.kind === "hunk" && "my-1 bg-status-accent-surface text-status-accent",
-                  line.kind === "meta" && "text-tertiary",
-                )}
-              >
-                <span className="border-r border-separator px-2 text-right tabular-nums text-tertiary">
-                  {line.oldLine ?? ""}
-                </span>
-                <span className="border-r border-separator px-2 text-right tabular-nums text-tertiary">
-                  {line.newLine ?? ""}
-                </span>
-                <pre className="m-0 whitespace-pre px-3 text-primary">
-                  {line.kind === "addition" || line.kind === "deletion" ? (
-                    <span className="sr-only">
-                      {line.kind === "addition" ? "Added line: " : "Deleted line: "}
-                    </span>
-                  ) : null}
-                  <span className="diff-line-marker" aria-hidden="true">
-                    {line.kind === "addition" ? "+" : line.kind === "deletion" ? "−" : " "}
-                  </span>
-                  {line.content}
-                </pre>
-              </div>
-            ))}
-          </div>
+            chunk={chunk}
+            chunkIndex={chunkIndex}
+            language={language}
+          />
         ))}
       </div>
     </div>

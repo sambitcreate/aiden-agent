@@ -41,12 +41,7 @@ import {
   SelectValue,
 } from "../components/ui";
 import { Segmented } from "../components/ui-primitives";
-import {
-  highlightCode,
-  highlightLanguagesVersion,
-  loadHighlightLanguage,
-  subscribeHighlightLanguages,
-} from "../lib/syntax-highlight";
+import { useHighlightCode } from "../lib/syntax-highlight";
 import { cn } from "../lib/ui-utils";
 import { useTrailingWindowControlsClearance } from "../lib/window-chrome";
 import { useAppCapabilities } from "../lib/app-capabilities";
@@ -1238,15 +1233,7 @@ function CodeTab({
 }
 
 function HighlightedCode({ code, language }: { code: string; language: string }) {
-  const grammars = React.useSyncExternalStore(
-    subscribeHighlightLanguages,
-    highlightLanguagesVersion,
-    highlightLanguagesVersion,
-  );
-  React.useEffect(() => {
-    void loadHighlightLanguage(language);
-  }, [language]);
-  const html = React.useMemo(() => highlightCode(code, language), [code, language, grammars]);
+  const html = useHighlightCode(code, language);
   return (
     <pre
       aria-label="Code"
