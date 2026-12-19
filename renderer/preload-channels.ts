@@ -97,6 +97,8 @@ export const NOTIFICATION_CHANNEL_VALUES = [
   "chat:subagent-escalations",
   "chat:subagents",
   "chat:timeline",
+  "chat:timeline-step",
+  "chat:command-output",
   "chat:todo",
   "chat:tool",
   /** Crash reporting started or stopped: `{sending}`. Raw error fields go to main only while it is on. */

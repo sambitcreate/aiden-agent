@@ -1,23 +1,24 @@
 import * as React from "react";
 import { useSettings } from "../../lib/queries";
-import { useSettingsSave } from "../../lib/use-settings-save";
+import { useSettingsSave, type SettingsSaveController } from "../../lib/use-settings-save";
 import { aidenLivePreferences } from "../../shared/aiden-live-settings";
-import { Field, FieldSet, Switch } from "../ui";
+import { Field, Switch } from "../ui";
+import { SettingsSaveBanner } from "./settings-save-banner";
 
 export const LIVE_APP_CONTROL_LABEL = "Let Live move through Aiden";
 
-/** The "Let Live move through Aiden" row: Live may look at and use Aiden's own window. */
-export function LiveAppControlSwitch({
-  checked,
-  disabled = false,
-  onChange,
+/** Row-only "Let Live move through Aiden" switch for the consolidated Permissions group. */
+export function LiveAppControlField({
+  saveState: sharedSaveState,
 }: {
-  checked: boolean;
-  disabled?: boolean;
-  onChange(checked: boolean): void;
-}): React.ReactElement {
+  saveState?: SettingsSaveController;
+} = {}): React.ReactElement {
+  const settings = useSettings();
+  const ownSaveState = useSettingsSave({ optimistic: false });
+  const saveState = sharedSaveState ?? ownSaveState;
   return (
-    <FieldSet title="In Aiden">
+    <>
+      {!sharedSaveState ? <SettingsSaveBanner save={saveState} className="mb-4" /> : null}
       <Field
         label={LIVE_APP_CONTROL_LABEL}
         description="Live can open pages, press buttons and fill in fields in this window. It asks you before deleting or signing out, and never answers approvals or touches keys."
@@ -25,25 +26,17 @@ export function LiveAppControlSwitch({
         <Switch
           data-live-guard="you"
           aria-label={LIVE_APP_CONTROL_LABEL}
-          checked={checked}
-          disabled={disabled}
-          onCheckedChange={onChange}
+          checked={aidenLivePreferences(settings.data).appControl}
+          disabled={settings.isLoading}
+          aria-busy={saveState.saving}
+          onCheckedChange={(checked) =>
+            void saveState.save(
+              { aidenLiveAppControl: checked },
+              "Couldn’t change whether Live can move through Aiden.",
+            )
+          }
         />
       </Field>
-    </FieldSet>
-  );
-}
-
-export function LiveAppControlSettings(): React.ReactElement {
-  const settings = useSettings();
-  const { saving, save } = useSettingsSave({ guard: "state" });
-  return (
-    <LiveAppControlSwitch
-      checked={aidenLivePreferences(settings.data).appControl}
-      disabled={settings.isLoading || saving}
-      onChange={(checked) =>
-        void save({ aidenLiveAppControl: checked }, "Couldn’t update Aiden Live settings.")
-      }
-    />
+    </>
   );
 }

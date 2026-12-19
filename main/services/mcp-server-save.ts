@@ -4,6 +4,7 @@
 // (stdio) launch approval follows the save.
 
 import { reportConnectorAdded } from "./analytics/analytics-feature-reports.js";
+import { peekLoadedSubsystem } from "../loaded-subsystems.js";
 import { confirmMcpLaunch } from "./mcp-launch-review.js";
 import { configStore } from "./config-store.js";
 import { logger } from "../platform.js";
@@ -204,6 +205,7 @@ async function saveWithFieldSecrets(
       );
       // Committed: values the published record no longer resolves can go.
       await pruneStoredMcpFieldSecrets(serverId, saved).catch(() => undefined);
+      void peekLoadedSubsystem("botSessionRuntime")?.refreshConnectCards?.();
       return saved;
     },
     isCurrent,

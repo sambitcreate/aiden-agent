@@ -23,6 +23,7 @@ import {
   createBotRoutineExecutor,
   type BotRoutineExecutorPorts,
 } from "../../../main/services/scheduled-bot-routines.js";
+import { addProtectedAgentConfigRoots } from "../../../main/services/protected-agent-config-paths.js";
 import {
   assertScheduledMcpServerBindings,
   scheduledMcpServerBinding,
@@ -30,7 +31,20 @@ import {
 import {
   createScheduleStore,
   nextScheduledRuns,
+  normalizeStoredRun,
+  RUNS_PER_TASK,
 } from "../../../main/services/schedule-store-core.js";
+import { SqliteScheduleRunLedger } from "../../../main/services/schedule-run-ledger.js";
+import {
+  SCHEDULE_TASKS_MAX_BYTES,
+  SCHEDULE_TASKS_SCHEMA_VERSION,
+  createScheduleTasksPersistenceAdapter,
+  defaultScheduleTasksEnvelope,
+  extractScheduleTasksVersion,
+  isSafeScheduleTasksPayload,
+  normalizeScheduleTasksEnvelope,
+  type ScheduleTasksEnvelope,
+} from "../../../main/services/schedule-store-envelope.js";
 import { createScheduleServiceCore } from "../../../main/services/schedule-service-core.js";
 import { scheduledTaskScriptName } from "../../../main/services/schedule-script-policy.js";
 import {
@@ -44,12 +58,13 @@ import type {
   ScheduledTaskInput,
 } from "../../../main/services/types.js";
 import { remoteDaemonCommand } from "./daemon-control.ts";
+import { cliHooksRoot } from "./hooks.ts";
 import { createCliMcpPool, storeFor } from "./mcp.ts";
 import { createCliModelRuntime } from "./providers.ts";
 import { runScheduledInference } from "./scheduled-inference.ts";
-import { JsonStore, acquireLease, readJson } from "./state.ts";
+import { JsonStore, acquireLease, readJsonAsync } from "./state.ts";
 import { cliWorkspaceCodingTools } from "./workspace-coding-tools.ts";
-import { accessFor, assertCliWorkspaceFolderPresent, workspaceStore } from "./workspaces.ts";
+import { accessForAsync, assertCliWorkspaceFolderPresent, workspaceStore } from "./workspaces.ts";
 
 export interface CodemodeStateEntry {
   state?: unknown;
@@ -61,6 +76,86 @@ export interface CodemodeStateEntry {
 }
 
 export type CodemodeStateMap = Record<string, CodemodeStateEntry>;
+
+export const CODEMODE_STATE_SCHEMA_VERSION = 1 as const;
+export const CODEMODE_STATE_MAX_BYTES = 4 * 1024 * 1024;
+
+export interface CodemodeStateEnvelope {
+  version: typeof CODEMODE_STATE_SCHEMA_VERSION;
+  entries: CodemodeStateMap;
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+export function extractCodemodeStateVersion(value: unknown): number | null {
+  if (!isPlainRecord(value)) return null;
+  const version = value.version;
+  return typeof version === "number" && Number.isSafeInteger(version) ? version : null;
+}
+
+export function isSafeCodemodeStatePayload(value: unknown): boolean {
+  if (!isPlainRecord(value)) return false;
+  if ("version" in value) {
+    return value.version === CODEMODE_STATE_SCHEMA_VERSION && isPlainRecord(value.entries);
+  }
+  // Legacy unversioned CodemodeStateMap: every entry value must be a plain object.
+  return Object.values(value).every((entry) => isPlainRecord(entry));
+}
+
+export function normalizeCodemodeStateEnvelope(value: unknown): CodemodeStateEnvelope {
+  if (!isPlainRecord(value)) {
+    return { version: CODEMODE_STATE_SCHEMA_VERSION, entries: {} };
+  }
+  if ("version" in value) {
+    if (value.version === CODEMODE_STATE_SCHEMA_VERSION && isPlainRecord(value.entries)) {
+      return {
+        version: CODEMODE_STATE_SCHEMA_VERSION,
+        entries: value.entries as CodemodeStateMap,
+      };
+    }
+    return { version: CODEMODE_STATE_SCHEMA_VERSION, entries: {} };
+  }
+  const entries: CodemodeStateMap = {};
+  for (const [taskId, entry] of Object.entries(value)) {
+    if (isPlainRecord(entry)) {
+      entries[taskId] = entry as unknown as CodemodeStateEntry;
+    }
+  }
+  return { version: CODEMODE_STATE_SCHEMA_VERSION, entries };
+}
+
+export function createCliCodemodeStateStore(file: string): JsonStore<CodemodeStateEnvelope> {
+  return new JsonStore<CodemodeStateEnvelope>(
+    file,
+    { version: CODEMODE_STATE_SCHEMA_VERSION, entries: {} },
+    {
+      maxBytes: CODEMODE_STATE_MAX_BYTES,
+      preserveCorruptFile: true,
+      normalize: normalizeCodemodeStateEnvelope,
+      isSafe: isSafeCodemodeStatePayload,
+      rejectCorruptWrite: true,
+      rejectUnsafeWrite: true,
+      lastGoodBackup: true,
+      schemaVersion: CODEMODE_STATE_SCHEMA_VERSION,
+      getSchemaVersion: extractCodemodeStateVersion,
+      onFallbackIsolated: ({ primaryPath, isolatedPath, detectedVersion, supportedVersion }) => {
+        process.stderr.write(
+          `aiden: detected newer codemode state schema v${detectedVersion} at ${primaryPath} (supports v${supportedVersion}); isolating reads and writes to ${isolatedPath}\n`,
+        );
+      },
+    },
+  );
+}
+
+function isCodemodeStateEnvelope(value: unknown): value is CodemodeStateEnvelope {
+  return (
+    isPlainRecord(value) &&
+    value.version === CODEMODE_STATE_SCHEMA_VERSION &&
+    isPlainRecord(value.entries)
+  );
+}
 
 export interface CliCodemodeWakeReservation {
   admitted: true;
@@ -77,14 +172,24 @@ export interface CliCodemodeWakeReservation {
  * Reserves the 5-minute gap and 48/day slot BEFORE delivery so a crash during or right
  * after delivery cannot admit duplicate wakes on restart; refunds only known failures.
  */
-export function createCliCodemodeWakeLimiter(stateStore: JsonStore<CodemodeStateMap>) {
+export function createCliCodemodeWakeLimiter(
+  stateStore: JsonStore<CodemodeStateEnvelope> | JsonStore<CodemodeStateMap>,
+) {
+  const updateEntries = <R>(mutation: (entries: CodemodeStateMap) => R): Promise<R> =>
+    (stateStore as JsonStore<CodemodeStateEnvelope | CodemodeStateMap>).update((draft) => {
+      if (isCodemodeStateEnvelope(draft)) {
+        return mutation(draft.entries);
+      }
+      return mutation(draft as CodemodeStateMap);
+    });
+
   return {
     async reserve(
       taskId: string,
       now: number,
     ): Promise<{ admitted: false } | CliCodemodeWakeReservation> {
       const dayKey = localDayKey(now);
-      return stateStore.update((draft) => {
+      return updateEntries((draft) => {
         const current = draft[taskId];
         const prevDayKey = current?.dayKey;
         const prevRunsToday = current?.runsToday;
@@ -121,7 +226,7 @@ export function createCliCodemodeWakeLimiter(stateStore: JsonStore<CodemodeState
     },
 
     async refund(taskId: string, reservation: CliCodemodeWakeReservation): Promise<void> {
-      await stateStore.update((draft) => {
+      await updateEntries((draft) => {
         const current = draft[taskId];
         if (!current || current.lastWakeAt !== reservation.now) return;
         const next: CodemodeStateEntry = {
@@ -144,7 +249,7 @@ export function createCliCodemodeWakeLimiter(stateStore: JsonStore<CodemodeState
       taskId: string,
       outcome: { hasState: boolean; state?: unknown },
     ): Promise<void> {
-      await stateStore.update((draft) => {
+      await updateEntries((draft) => {
         const current = draft[taskId];
         draft[taskId] = {
           ...(outcome.hasState
@@ -346,7 +451,7 @@ async function withCodemodeTools<T>(
         throw new Error("Register and select a workspace before running a schedule.");
       }
       await assertCliWorkspaceFolderPresent(workspace, "scheduled");
-      const currentAccess = accessFor(agentDir, workspace.folderPath);
+      const currentAccess = await accessForAsync(agentDir, workspace.folderPath);
       if (options.strictLive) {
         if (workspace.access !== "full" || currentAccess !== "full") {
           throw new Error("Unattended work requires the workspace's explicit full access tier.");
@@ -496,23 +601,40 @@ const SCHEDULE_USAGE =
   "Usage: schedule list|status | save <json-file> | validate <json-file> | preview <cron> [timezone] | runs|notifications [since-ms]|test|run|pause|resume|remove <id>";
 
 export function createCliScheduler(agentDir: string) {
-  const persistence = new JsonStore<unknown[]>(join(agentDir, "schedules.json"), []);
-  const codemodeStateStore = new JsonStore<CodemodeStateMap>(
-    join(agentDir, "schedule-codemode-state.json"),
-    {},
-  );
-  const tasks = {
-    load: () => persistence.load(),
-    update<R>(
-      mutation: (draft: unknown[]) => R | Promise<R>,
-      isCurrent?: () => boolean,
-    ): Promise<R> {
-      return persistence.update(mutation, isCurrent);
+  addProtectedAgentConfigRoots([cliHooksRoot(agentDir)]);
+  const persistence = new JsonStore<ScheduleTasksEnvelope>(
+    join(agentDir, "schedules.json"),
+    defaultScheduleTasksEnvelope(),
+    {
+      maxBytes: SCHEDULE_TASKS_MAX_BYTES,
+      preserveCorruptFile: true,
+      normalize: normalizeScheduleTasksEnvelope,
+      isSafe: isSafeScheduleTasksPayload,
+      rejectCorruptWrite: true,
+      rejectUnsafeWrite: true,
+      lastGoodBackup: true,
+      schemaVersion: SCHEDULE_TASKS_SCHEMA_VERSION,
+      getSchemaVersion: extractScheduleTasksVersion,
+      onFallbackIsolated: ({ primaryPath, isolatedPath, detectedVersion, supportedVersion }) => {
+        process.stderr.write(
+          `aiden: detected newer schedules schema v${detectedVersion} at ${primaryPath} (supports v${supportedVersion}); isolating reads and writes to ${isolatedPath}\n`,
+        );
+      },
     },
-  };
-  const store = createScheduleStore(
-    tasks,
-    new JsonStore<unknown[]>(join(agentDir, "schedule-runs.json"), []),
+  );
+  const codemodeStateStore = createCliCodemodeStateStore(
+    join(agentDir, "schedule-codemode-state.json"),
+  );
+  const tasks = createScheduleTasksPersistenceAdapter(persistence);
+  const runLedger = new SqliteScheduleRunLedger({
+    root: () => agentDir,
+    normalizeRun: normalizeStoredRun,
+    runsPerTask: RUNS_PER_TASK,
+    onWarning: (message, error) =>
+      process.stderr.write(`aiden: ${message}${error ? ` (${String(error)})` : ""}\n`),
+  });
+  const store = createScheduleStore(tasks, runLedger, Date.now, undefined, (message, error) =>
+    process.stderr.write(`aiden: ${message} (${String(error)})\n`),
   );
   const active = new Map<string, AbortController>();
   let botPorts: BotRoutineExecutorPorts | undefined;
@@ -523,6 +645,10 @@ export function createCliScheduler(agentDir: string) {
       return botPorts;
     },
     broadcast: () => {},
+    onRecordRunError: (taskId, error) =>
+      process.stderr.write(
+        `aiden: failed to record Bot routine run for task ${taskId}: ${String(error)}\n`,
+      ),
   });
 
   const wakeLimiter = createCliCodemodeWakeLimiter(codemodeStateStore);
@@ -533,8 +659,6 @@ export function createCliScheduler(agentDir: string) {
   ): Promise<void> {
     await wakeLimiter.commitState(taskId, outcome);
   }
-
-  let baseService!: ReturnType<typeof createScheduleServiceCore>;
 
   async function markTaskCompleted(taskId: string, reason?: string): Promise<void> {
     const maybeComplete = (
@@ -549,10 +673,10 @@ export function createCliScheduler(agentDir: string) {
     await baseService.pause(taskId);
   }
 
-  baseService = createScheduleServiceCore({
+  const baseService = createScheduleServiceCore({
     store,
     globallyEnabled: async () =>
-      readJson<{ scheduledTasksEnabled?: boolean }>(join(agentDir, "aiden.json"), {})
+      (await readJsonAsync<{ scheduledTasksEnabled?: boolean }>(join(agentDir, "aiden.json"), {}))
         .scheduledTasksEnabled !== false,
     broadcast: () => {},
     warn: (message) => process.stderr.write(message + "\n"),
@@ -595,8 +719,11 @@ export function createCliScheduler(agentDir: string) {
             throw new Error("Register and select a workspace before running a schedule.");
           await assertCliWorkspaceFolderPresent(workspace, "scheduled");
           // The presence check skips No Access workspaces, so refuse a persisted tier other than full before
-          // `accessFor` resolves a folder that may be gone and would surface its path in a raw ENOENT.
-          if (workspace.access !== "full" || accessFor(agentDir, workspace.folderPath) !== "full")
+          // `accessForAsync` resolves a folder that may be gone and would surface its path in a raw ENOENT.
+          if (
+            workspace.access !== "full" ||
+            (await accessForAsync(agentDir, workspace.folderPath)) !== "full"
+          )
             throw new Error("Unattended work requires the workspace's explicit full access tier.");
           if (task.mode === "script") {
             if (task.permission !== "full")
@@ -623,7 +750,7 @@ export function createCliScheduler(agentDir: string) {
           } else {
             let effectivePrompt = task.prompt ?? "";
             if (task.precheck) {
-              const savedEntry = (await codemodeStateStore.load())[task.id];
+              const savedEntry = (await codemodeStateStore.load()).entries[task.id];
               const outcome = await withCodemodeTools(
                 agentDir,
                 task,
@@ -699,7 +826,7 @@ export function createCliScheduler(agentDir: string) {
                 );
                 if (
                   current?.folderPath !== workspace.folderPath ||
-                  accessFor(agentDir, workspace.folderPath) !== "full" ||
+                  (await accessForAsync(agentDir, workspace.folderPath)) !== "full" ||
                   (await providerFingerprint(agentDir, task.providerId, task.model)) !==
                     task.providerFingerprint
                 )
@@ -712,7 +839,7 @@ export function createCliScheduler(agentDir: string) {
         } finally {
           active.delete(task.id);
         }
-        const recorded = await store.recordRun({
+        const runInput: Omit<ScheduledRun, "id"> = {
           taskId: task.id,
           startedAt,
           finishedAt: Date.now(),
@@ -721,7 +848,16 @@ export function createCliScheduler(agentDir: string) {
           error,
           // A run started by hand never counts toward pausing the task.
           ...(trigger?.kind === "manual" ? { byHand: true as const } : {}),
-        });
+        };
+        let recorded: ScheduledRun;
+        try {
+          recorded = await store.recordRun(runInput);
+        } catch (recordError) {
+          process.stderr.write(
+            `aiden: failed to record scheduled run for task ${task.id}: ${String(recordError)}\n`,
+          );
+          recorded = { ...runInput, id: `unrecorded-${task.id}-${startedAt}` };
+        }
         if (!error) {
           if (pendingPrecheckState) {
             await persistCodemodeState(task.id, pendingPrecheckState).catch(() => {});
@@ -781,19 +917,25 @@ export function createCliScheduler(agentDir: string) {
         }
         const now = Date.now();
         if (task.expiresAt !== undefined && now >= task.expiresAt) {
-          await store.recordRun({
-            taskId: task.id,
-            startedAt: now,
-            finishedAt: now,
-            result: "skipped",
-            reason: "expired",
-            output: "Skipped: this task reached its expiration time.",
-          });
+          await store
+            .recordRun({
+              taskId: task.id,
+              startedAt: now,
+              finishedAt: now,
+              result: "skipped",
+              reason: "expired",
+              output: "Skipped: this task reached its expiration time.",
+            })
+            .catch((recordError: unknown) =>
+              process.stderr.write(
+                `aiden: failed to record expired run for task ${task.id}: ${String(recordError)}\n`,
+              ),
+            );
           await markTaskCompleted(task.id, "expired");
           watchEntries.delete(taskId);
           return;
         }
-        const savedEntry = (await codemodeStateStore.load())[task.id];
+        const savedEntry = (await codemodeStateStore.load()).entries[task.id];
         const outcome = await withCodemodeTools(
           agentDir,
           task,
@@ -819,14 +961,20 @@ export function createCliScheduler(agentDir: string) {
             return;
           }
           entry.failures += 1;
-          await store.recordRun({
-            taskId: task.id,
-            startedAt: now,
-            finishedAt: Date.now(),
-            result: "error",
-            output: "",
-            error: outcome.error,
-          });
+          await store
+            .recordRun({
+              taskId: task.id,
+              startedAt: now,
+              finishedAt: Date.now(),
+              result: "error",
+              output: "",
+              error: outcome.error,
+            })
+            .catch((recordError: unknown) =>
+              process.stderr.write(
+                `aiden: failed to record watch error for task ${task.id}: ${String(recordError)}\n`,
+              ),
+            );
           if (entry.failures >= WATCH_FAILURES_TO_PAUSE) {
             await baseService.pause(task.id).catch(() => {});
             watchEntries.delete(taskId);
@@ -919,21 +1067,30 @@ export function createCliScheduler(agentDir: string) {
       return;
     }
     const allTasks = await store.list();
-    const persistedCodemode = await codemodeStateStore.load().catch(() => ({}) as CodemodeStateMap);
+    const persistedCodemode = await codemodeStateStore
+      .load()
+      .then((envelope) => envelope.entries)
+      .catch(() => ({}) as CodemodeStateMap);
     const activeIds = new Set<string>();
     const now = Date.now();
     const todayKey = localDayKey(now);
     for (const task of allTasks) {
       if (!task.enabled || !isCodemodeWatchTrigger(task.trigger)) continue;
       if (task.expiresAt !== undefined && now >= task.expiresAt) {
-        await store.recordRun({
-          taskId: task.id,
-          startedAt: now,
-          finishedAt: now,
-          result: "skipped",
-          reason: "expired",
-          output: "Skipped: this task reached its expiration time.",
-        });
+        await store
+          .recordRun({
+            taskId: task.id,
+            startedAt: now,
+            finishedAt: now,
+            result: "skipped",
+            reason: "expired",
+            output: "Skipped: this task reached its expiration time.",
+          })
+          .catch((recordError: unknown) =>
+            process.stderr.write(
+              `aiden: failed to record expired run for task ${task.id}: ${String(recordError)}\n`,
+            ),
+          );
         await markTaskCompleted(task.id, "expired").catch(() => {});
         continue;
       }
@@ -986,7 +1143,7 @@ export function createCliScheduler(agentDir: string) {
     if (!source) {
       throw new Error("This scheduled task does not have a codemode check or pre-check.");
     }
-    const savedEntry = (await codemodeStateStore.load())[task.id];
+    const savedEntry = (await codemodeStateStore.load()).entries[task.id];
     return withCodemodeTools(agentDir, task, { strictLive: false }, (tools) =>
       testScheduledCodemodeCheck({
         code: source.code,
@@ -1077,7 +1234,7 @@ export function createCliScheduler(agentDir: string) {
       if (
         !workspace ||
         workspace.access !== "full" ||
-        accessFor(agentDir, workspace.folderPath) !== "full"
+        (await accessForAsync(agentDir, workspace.folderPath)) !== "full"
       ) {
         throw new Error("Script tasks require a registered workspace with Full access.");
       }
@@ -1131,6 +1288,7 @@ export function createCliScheduler(agentDir: string) {
     async stopAndSettle() {
       await stopCodemodeWatches();
       await baseService.stopAndSettle();
+      runLedger.close();
     },
     save: saveInput,
     async pause(...args: Parameters<typeof baseService.pause>) {
@@ -1147,7 +1305,7 @@ export function createCliScheduler(agentDir: string) {
       const [id] = args;
       await baseService.remove(...args);
       await codemodeStateStore.update((draft) => {
-        delete draft[id];
+        delete draft.entries[id];
       });
       await syncCodemodeWatches();
     },

@@ -1,5 +1,18 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import {
+  copyFile,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
+import process from "node:process";
 import test from "node:test";
 import { fileURLToPath, URL } from "node:url";
 import { ESLint } from "eslint";
@@ -218,5 +231,254 @@ test("renderer ESLint bans PostHog SDK, feature-flag, and replay imports", async
       ),
       `${specifier}: expected the renderer analytics import ban, got ${JSON.stringify(messages)}`,
     );
+  }
+});
+
+test("renderer ESLint enforces react-hooks/rules-of-hooks and react-hooks/exhaustive-deps", async () => {
+  const conditionalHook = await lintRenderer(
+    [
+      'import { useState } from "react";',
+      "export function BadComponent({ flag }: { flag: boolean }) {",
+      "  if (flag) {",
+      "    const [count] = useState(0);",
+      "    return <div>{count}</div>;",
+      "  }",
+      "  return null;",
+      "}",
+    ].join("\n"),
+  );
+  assert.ok(
+    conditionalHook.some(
+      (message) => message.ruleId === "react-hooks/rules-of-hooks" && message.severity === 2,
+    ),
+    `expected react-hooks/rules-of-hooks error, got ${JSON.stringify(conditionalHook)}`,
+  );
+
+  const missingDep = await lintRenderer(
+    [
+      'import { useEffect } from "react";',
+      "export function MissingDepComponent({ value, onSync }: { value: string; onSync: (v: string) => void }) {",
+      "  useEffect(() => {",
+      "    onSync(value);",
+      "  }, []);",
+      "  return null;",
+      "}",
+    ].join("\n"),
+  );
+  assert.ok(
+    missingDep.some(
+      (message) => message.ruleId === "react-hooks/exhaustive-deps" && message.severity === 1,
+    ),
+    `expected react-hooks/exhaustive-deps warning (severity 1), got ${JSON.stringify(missingDep)}`,
+  );
+
+  const mainNonReactHook = await lintRenderer(
+    [
+      "export function maybeUse(flag: boolean, useState: (n: number) => number) {",
+      "  if (flag) return useState(0);",
+      "  return 1;",
+      "}",
+    ].join("\n"),
+    "main/services/fixture.ts",
+  );
+  assert.equal(
+    mainNonReactHook.some((message) => message.ruleId?.startsWith("react-hooks/")),
+    false,
+    `react-hooks rules must stay scoped to renderer/, got ${JSON.stringify(mainNonReactHook)}`,
+  );
+
+  const validHooks = await lintRenderer(
+    [
+      'import { useEffect, useState } from "react";',
+      "export function GoodComponent({ value }: { value: string }) {",
+      "  const [label, setLabel] = useState(value);",
+      "  useEffect(() => {",
+      "    document.title = value;",
+      "  }, [value]);",
+      "  return <button onClick={() => setLabel(value)}>{label}</button>;",
+      "}",
+    ].join("\n"),
+  );
+  assert.deepEqual(validHooks, []);
+});
+
+test("TypeScript ESLint enforces flat/recommended rules while allowing underscore-prefixed unused bindings", async () => {
+  const cases = [
+    {
+      label: "explicit any annotation",
+      code: "export const value: any = 1;\n",
+      ruleId: "@typescript-eslint/no-explicit-any",
+    },
+    {
+      label: "non-reassigned let binding",
+      code: "export function demo() {\n  let count = 1;\n  return count;\n}\n",
+      ruleId: "prefer-const",
+    },
+    {
+      label: "ts-nocheck directive",
+      code: "// @ts-nocheck\nexport const value = 1;\n",
+      ruleId: "@typescript-eslint/ban-ts-comment",
+    },
+    {
+      label: "empty object interface",
+      code: "export interface Empty {}\n",
+      ruleId: "@typescript-eslint/no-empty-object-type",
+    },
+    {
+      label: "unsafe Function type",
+      code: "export type Handler = Function;\n",
+      ruleId: "@typescript-eslint/no-unsafe-function-type",
+    },
+    {
+      label: "lexical this alias",
+      code: "export class Demo {\n  run() {\n    const self = this;\n    return self;\n  }\n}\n",
+      ruleId: "@typescript-eslint/no-this-alias",
+    },
+    {
+      label: "non-null assertion on optional chain",
+      code: "export function read(input?: { value?: string }) {\n  return input?.value!;\n}\n",
+      ruleId: "@typescript-eslint/no-non-null-asserted-optional-chain",
+    },
+  ];
+
+  for (const { label, code, ruleId } of cases) {
+    const messages = await lintRenderer(code, "main/services/fixture.ts");
+    assert.ok(
+      messages.some((message) => message.ruleId === ruleId),
+      `${label}: expected ${ruleId}, got ${JSON.stringify(messages)}`,
+    );
+  }
+
+  const allowed = await lintRenderer(
+    "export function demo(_unusedParam: string) {\n  const _unusedLocal = 1;\n  return true;\n}\n",
+    "main/services/fixture.ts",
+  );
+  assert.deepEqual(
+    allowed,
+    [],
+    `underscore-prefixed unused bindings should be allowed, got ${JSON.stringify(allowed)}`,
+  );
+});
+
+test("CLI ESLint bans direct @modelcontextprotocol/sdk/client imports while ACP stays exempt", async () => {
+  for (const specifier of [
+    "@modelcontextprotocol/sdk/client",
+    "@modelcontextprotocol/sdk/client/stdio.js",
+  ]) {
+    const cliMessages = await lintRenderer(
+      `import "${specifier}";\n`,
+      "packages/cli/src/fixture.ts",
+    );
+    assert.ok(
+      cliMessages.some(
+        (message) =>
+          message.ruleId === "no-restricted-imports" && /Pi's MCP client/u.test(message.message),
+      ),
+      `packages/cli (${specifier}): expected MCP client import ban, got ${JSON.stringify(cliMessages)}`,
+    );
+
+    const acpMessages = await lintRenderer(
+      `import "${specifier}";\n`,
+      "main/services/acp/fixture.ts",
+    );
+    assert.equal(
+      acpMessages.some((message) => message.ruleId === "no-restricted-imports"),
+      false,
+      `main/services/acp (${specifier}) must stay exempt, got ${JSON.stringify(acpMessages)}`,
+    );
+  }
+});
+
+test("Node and CommonJS script globals apply to .mjs and .cjs files while AudioWorklets and design-board browser shims stay isolated", async () => {
+  const mjsMessages = await lintRenderer(
+    "export const env = process.env.NODE_ENV ?? Buffer.from('ok').toString('utf8');\n",
+    "scripts/fixture.mjs",
+  );
+  assert.deepEqual(
+    mjsMessages,
+    [],
+    `expected .mjs Node globals, got ${JSON.stringify(mjsMessages)}`,
+  );
+
+  const cjsMessages = await lintRenderer(
+    'const path = require("node:path");\nmodule.exports = path.join(__dirname, process.cwd());\n',
+    "scripts/fixtures/fixture.cjs",
+  );
+  assert.deepEqual(
+    cjsMessages,
+    [],
+    `expected .cjs Node + CommonJS globals, got ${JSON.stringify(cjsMessages)}`,
+  );
+
+  for (const workletPath of [
+    "public/gemini-live-pcm-worklet.js",
+    "renderer/worklets/gemini-live-pcm-worklet.js",
+  ]) {
+    const workletMessages = await lintRenderer("void process.env;\n", workletPath);
+    assert.ok(
+      workletMessages.some((message) => message.ruleId === "no-undef"),
+      `${workletPath} must not receive globals.node, got ${JSON.stringify(workletMessages)}`,
+    );
+  }
+
+  const shimDirectory = new URL("../resources/design-board-runner/shims/next/", import.meta.url);
+  const shimFiles = (await readdir(shimDirectory)).filter((name) => name.endsWith(".mjs"));
+  assert.ok(shimFiles.length > 0, "expected design-board Next shim files");
+  for (const shimFile of shimFiles) {
+    const shimPath = `resources/design-board-runner/shims/next/${shimFile}`;
+    const shimMessages = await lintRenderer("void process.env;\n", shimPath);
+    assert.ok(
+      shimMessages.some((message) => message.ruleId === "no-undef"),
+      `${shimPath} must not receive globals.node, got ${JSON.stringify(shimMessages)}`,
+    );
+  }
+});
+
+test("packages/cli lint runs from the repository root so CLI import bans and dist ignores apply from the package cwd", async () => {
+  const tempRoot = await mkdtemp(path.join(os.tmpdir(), "aiden-cli-lint-"));
+  try {
+    await symlink(
+      path.join(PROJECT_ROOT, "node_modules"),
+      path.join(tempRoot, "node_modules"),
+      process.platform === "win32" ? "junction" : "dir",
+    );
+    await copyFile(
+      path.join(PROJECT_ROOT, "eslint.config.js"),
+      path.join(tempRoot, "eslint.config.js"),
+    );
+    const cliPackage = JSON.parse(
+      await readFile(path.join(PROJECT_ROOT, "packages/cli/package.json"), "utf8"),
+    );
+    const cliRoot = path.join(tempRoot, "packages/cli");
+    await mkdir(path.join(cliRoot, "src"), { recursive: true });
+    await mkdir(path.join(cliRoot, "dist/app"), { recursive: true });
+    await writeFile(
+      path.join(cliRoot, "package.json"),
+      JSON.stringify({
+        name: "aiden-cli-lint-fixture",
+        private: true,
+        type: "module",
+        scripts: { lint: cliPackage.scripts.lint },
+      }),
+    );
+    await writeFile(
+      path.join(cliRoot, "src/fixture.ts"),
+      'import "@modelcontextprotocol/sdk/client";\n',
+    );
+    await writeFile(path.join(cliRoot, "dist/app/built.ts"), "export const value: any = 1;\n");
+
+    const result = spawnSync("npm", ["run", "lint"], {
+      cwd: cliRoot,
+      encoding: "utf8",
+      env: { ...process.env, npm_config_update_notifier: "false" },
+      timeout: 60_000,
+    });
+    const output = `${result.stdout ?? ""}\n${result.stderr ?? ""}`;
+    assert.notEqual(result.status, 0, `expected CLI lint failure, got output: ${output}`);
+    assert.match(output, /Pi's MCP client/u);
+    assert.match(output, /src\/fixture\.ts/u);
+    assert.doesNotMatch(output, /dist\/app\/built\.ts|@typescript-eslint\/no-explicit-any/u);
+  } finally {
+    await rm(tempRoot, { recursive: true, force: true });
   }
 });

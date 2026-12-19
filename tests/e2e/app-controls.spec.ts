@@ -119,7 +119,13 @@ test("owned help and inert settings cards work with no workspace file access; cl
   });
   await aiden.page.locator("textarea").first().fill(navigationPrompt);
   await aiden.page.getByRole("button", { name: "Send message" }).click();
-  await expect(aiden.page.getByRole("heading", { name: "Providers", exact: true })).toBeVisible();
+  await expect(
+    aiden.page.getByRole("heading", { name: "Models & Providers", exact: true }),
+  ).toBeVisible();
+  await expect(aiden.page.getByRole("tab", { name: "Providers", exact: true })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
   await expect.poll(() => navigation.completed).toBe(true);
   expect(navigation.error).toBeUndefined();
   expect(JSON.stringify(navigation.results)).toContain("opened");

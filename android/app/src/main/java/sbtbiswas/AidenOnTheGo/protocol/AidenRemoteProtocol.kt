@@ -616,18 +616,19 @@ data class AidenRemoteCapability(val rawValue: String) {
          * Contract revision 37: this phone receives a Bot's hand-offs, the `paused` session
          * state, Bot `paused` flags and `bot_paused`, and may answer hand-offs and pause and
          * resume Bots. There is no `/server` feature token: the Mac offers it only in
-         * `serverCapabilities`, and it is asked for in a call of its own.
+         * `serverCapabilities`, and it is negotiated with the phone's other advertised opt-ins
+         * (falling back to its own hand-off group when a host refuses a batch).
          */
         val BOT_HANDOFFS = AidenRemoteCapability("bot:handoffs")
-        /** Revision 57: the allow list and repeated-approval offers, negotiated alone. */
+        /** Revision 57: the allow list and repeated-approval offers, negotiated with other advertised opt-ins. */
         val BOT_ALLOWED = AidenRemoteCapability("bot:allowed")
-        /** Revision 56: host-owned plan cards, negotiated alone. */
+        /** Revision 56: host-owned plan cards, negotiated with other advertised opt-ins. */
         val BOT_PLANS = AidenRemoteCapability("bot:plans")
-        /** Revision 55: access cards and folder-access issues, negotiated alone. */
+        /** Revision 55: access cards and folder-access issues, negotiated with other advertised opt-ins. */
         val BOT_ACCESS_REQUESTS = AidenRemoteCapability("bot:access-requests")
         /**
          * Revision 61 (provisional): the typed approval `card` on stream, run and Bot approvals. A
-         * holder may allow exactly what the card's buttons offer. Negotiated alone, never at pairing.
+         * holder may allow exactly what the card's buttons offer. Negotiated with other advertised opt-ins, never at pairing.
          */
         val APPROVAL_CARDS = AidenRemoteCapability("approval:cards")
         /** Revision 61: the Mac's approval mode and rules page (`/approvals/mode`, `/approvals/rules…`). */
@@ -638,18 +639,18 @@ data class AidenRemoteCapability(val rawValue: String) {
         val BOT_SUGGESTIONS = AidenRemoteCapability("bot:suggestions")
         /** Revision 61: versioned Templates (`version`, `existingBotId`) and one-field create. */
         val BOT_TEMPLATES = AidenRemoteCapability("bot:templates")
-        /** Revision 61: each is asked for in a call of its own, so a refusal leaves the rest. */
+        /** Revision 61: batched with the other opt-ins; per-group fallback keeps a refusal from costing the rest. */
         val BOT_UX = listOf(APPROVAL_CARDS, APPROVALS_SETTINGS, BOT_SETTINGS_CHANGES, BOT_SUGGESTIONS, BOT_TEMPLATES)
         /**
          * Revision 69: a typed shell card also carries the command's plain words
          * (`explanation`) and Aiden's own tags. The Mac sends them only beside [APPROVAL_CARDS].
-         * Negotiated alone, after the revision-61 opt-ins.
+         * Negotiated with the other advertised opt-ins, after the revision-61 opt-ins.
          */
         val APPROVAL_PLAIN_WORDS = AidenRemoteCapability("approval:plain-words")
         /**
          * Contract revision 40: a hand-off card that takes no note says so (`takesNote`). It
          * grants no authority. A Mac on an earlier revision refuses the name, so this phone asks
-         * for it only from a Mac that offers it, in the hand-offs call.
+         * for it only from a Mac that offers it, alongside hand-offs.
          */
         val BOT_HANDOFF_NOTES = AidenRemoteCapability("bot:handoff-notes")
         /**
@@ -662,7 +663,8 @@ data class AidenRemoteCapability(val rawValue: String) {
          * Contract revision 39: this phone renders the structured `schedule` card
          * on scheduled-task approvals. It grants no authority: the Mac attaches the card only
          * when the device also holds `schedule:read`. There is no `/server` feature token: the
-         * Mac offers it only in `serverCapabilities`, and it is asked for in a call of its own.
+         * Mac offers it only in `serverCapabilities`, and it is negotiated with the phone's
+         * other advertised opt-ins.
          */
         val SCHEDULE_CARDS = AidenRemoteCapability("schedule:cards")
         /**
@@ -670,7 +672,7 @@ data class AidenRemoteCapability(val rawValue: String) {
          * the Bot shared, without its bytes) and may read them from
          * `GET /bots/{botId}/session/images/{entryId}`. It grants no other authority. There is no
          * `/server` feature token: the Mac offers it only in `serverCapabilities`, and it is
-         * asked for in a call of its own.
+         * negotiated with the phone's other advertised opt-ins.
          */
         val BOT_IMAGES = AidenRemoteCapability("bot:images")
 
@@ -678,8 +680,8 @@ data class AidenRemoteCapability(val rawValue: String) {
          * Contract revision 42: this phone receives the Bot session `issues` list and frame, the
          * summary `issueCount` and issue items in the routine notification feed, and may answer a
          * card through `POST /bots/{botId}/issues/{issueId}/act` (which also needs `bot:write`).
-         * It grants no authority. The Mac offers it only in `serverCapabilities`, and it is asked
-         * for in a call of its own.
+         * It grants no authority. The Mac offers it only in `serverCapabilities`, and it is
+         * negotiated with the phone's other advertised opt-ins.
          */
         val BOT_ISSUES = AidenRemoteCapability("bot:issues")
 
@@ -688,7 +690,7 @@ data class AidenRemoteCapability(val rawValue: String) {
          * (`GET /chats/{chatId}/jobs`, with `chat:read`) and stop one
          * (`POST /chats/{chatId}/jobs/{jobId}/stop`, with `chat:write`). It widens nothing a chat
          * grant does not already allow. The Mac offers it only in `serverCapabilities`, and it is
-         * asked for in a call of its own.
+         * negotiated with the phone's other advertised opt-ins.
          */
         val CHAT_JOBS = AidenRemoteCapability("chat:jobs")
 
@@ -696,15 +698,15 @@ data class AidenRemoteCapability(val rawValue: String) {
          * Contract revision 50: this phone may send a PNG or JPEG picture to the chat and Bot
          * upload routes as its own bytes instead of base64 inside JSON. It widens nothing an
          * upload grant does not already allow. The Mac offers it only in `serverCapabilities`,
-         * and it is asked for in a call of its own.
+         * and it is negotiated with the phone's other advertised opt-ins.
          */
         val ATTACHMENTS_RAW = AidenRemoteCapability("attachments:raw")
 
         /**
          * Contract revision 53: with `git:write`, this phone may move an empty Workspace chat into
          * a new worktree made from its first message (`POST /chats/{chatId}/worktree`, with
-         * `chat:write`). The Mac offers it only in `serverCapabilities`, and it is asked for in a
-         * call of its own.
+         * `chat:write`). The Mac offers it only in `serverCapabilities`, and it is negotiated with
+         * the phone's other advertised opt-ins.
          */
         val CHAT_NEW_WORKTREE = AidenRemoteCapability("chat:new-worktree")
 
@@ -712,56 +714,64 @@ data class AidenRemoteCapability(val rawValue: String) {
          * Revision 64: a turn the Mac refuses because the chat's folder is gone says why in
          * `details`, and the whole chat may be continued in a new chat in another workspace
          * (`POST /chats/{chatId}/fork` with `continueIn`, with `chat:write`). The Mac offers it
-         * only in `serverCapabilities`, and it is asked for in a call of its own.
+         * only in `serverCapabilities`, and it is negotiated with the phone's other advertised
+         * opt-ins.
          */
         val CHAT_CONTINUE_IN_NEW_CHAT = AidenRemoteCapability("chat:continue-in-new-chat")
 
         /**
          * Revision 65: `/streams/{streamId}/events` `snapshot` payloads carry `reason`
-         * (`gap` | `reset`), distinguishing retention gaps from provider resets. Asked for alone.
+         * (`gap` | `reset`), distinguishing retention gaps from provider resets. Negotiated with
+         * the phone's other advertised opt-ins.
          */
         val STREAM_SNAPSHOT_REASONS = AidenRemoteCapability("stream:snapshot-reasons")
 
         /**
          * Revision 68: `GET /bots` summaries carry `needsYou: true` for a Bot waiting on the
          * person (an approval, a question, a hand-off or an open issue). It grants no authority.
-         * A Mac on an earlier revision refuses the name, so it is asked for alone.
+         * A Mac on an earlier revision refuses the name, so phones negotiate it with other
+         * advertised opt-ins and fall back per-group on refusal.
          */
         val BOT_NEEDS_YOU = AidenRemoteCapability("bot:needs-you")
 
         /**
          * Revision 70: a turn that asks to save its selection keeps its level as the chat's own,
          * with its provider and model, in the same write as the message. The Mac offers it only in
-         * `serverCapabilities`. This phone doesn't ask for it yet: its turns don't carry the chat's
-         * own level, so saving them would move the chat off the stop chosen on the computer. The
-         * slider in `GET /models` and a chat's level are still read.
+         * `serverCapabilities`. This phone accepts it in its canonical negotiable vocabulary but doesn't
+         * request it yet: its turns don't carry the chat's own level, so saving them would move
+         * the chat off the stop chosen on the computer. The slider in `GET /models` and a chat's
+         * level are still read.
          */
         val CHAT_AGENT_SLIDER = AidenRemoteCapability("chat:agent-slider")
 
         /**
          * Revision 71: `GET /bots` summaries carry `lastActiveAt` and, when the last turn did not
-         * finish cleanly, `lastTurnEnd`. It grants no authority. Asked for alone.
+         * finish cleanly, `lastTurnEnd`. It grants no authority. Negotiated with the phone's other
+         * advertised opt-ins.
          */
         val BOT_LAST_ACTIVE = AidenRemoteCapability("bot:last-active")
 
         /**
          * Revision 71: `memory_update` session entries carry the saved `text`. It takes effect only
-         * beside `bot:cards` and grants no authority. Asked for alone.
+         * beside `bot:cards` and grants no authority. Negotiated with the phone's other advertised
+         * opt-ins.
          */
         val BOT_MEMORY_TEXT = AidenRemoteCapability("bot:memory-text")
 
         /**
          * Revision 72: a phone holding it can ask the computer to hold a Live voice call with the
          * computer's own Google key (`/live`, `/live/sessions/...`). The Mac lists it in
-         * `serverCapabilities` only for phones, and only while Live is wired. This phone decodes
-         * the call shapes but has no call screen yet, so it doesn't ask for it.
+         * `serverCapabilities` only for phones, and only while Live is wired. This phone accepts it in
+         * its canonical negotiable vocabulary but decodes only the call shapes (no call screen
+         * yet), and its request builder doesn't ask for it.
          */
         val LIVE_VOICE = AidenRemoteCapability("live:voice")
 
         /**
          * Revision 73: delegated agent roster entries carry sanitized, host-path-free `worktree`
          * metadata (`branch`, `disposition`, counts, relative `changedFiles`). Display-only,
-         * pairs with `agents:read`, and asked for alone so older hosts do not reject negotiation.
+         * pairs with `agents:read`, and is negotiated with the phone's other advertised opt-ins,
+         * falling back per-group when an older host refuses a name.
          */
         val AGENTS_WORKTREES = AidenRemoteCapability("agents:worktrees")
         val AGENTS_BACKGROUND_V1 = AidenRemoteCapability("agents:background-v1")
@@ -823,67 +833,67 @@ data class AidenRemoteCapability(val rawValue: String) {
         val PHONE_BOT_MESSAGING = listOf(BOT_MESSAGING)
         val PHONE_BOT_ACTIVITY = listOf(BOT_ACTIVITY)
 
-        /** Negotiable when the Mac lists them in `serverCapabilities`, in a call of their own. */
+        /** Negotiable when the Mac lists them in `serverCapabilities`, batched with other advertised opt-ins (hand-offs stay grouped in per-group fallback). */
         val PHONE_BOT_HANDOFFS = listOf(BOT_HANDOFFS, BOT_HANDOFF_NOTES, BOT_HANDOFF_ON_MAC)
 
-        /** Revision 39: negotiable when the Mac lists it in `serverCapabilities`, in its own call. */
+        /** Revision 39: negotiable when the Mac lists it in `serverCapabilities`, in the batched negotiation (with per-group fallback). */
         val PHONE_SCHEDULE_CARDS = listOf(SCHEDULE_CARDS)
 
-        /** Revision 45: negotiable when the Mac lists it in `serverCapabilities`, in its own call. */
+        /** Revision 45: negotiable when the Mac lists it in `serverCapabilities`, in the batched negotiation (with per-group fallback). */
         val PHONE_BOT_IMAGES = listOf(BOT_IMAGES)
 
-        /** Revision 42: negotiable when the Mac lists it in `serverCapabilities`, in its own call. */
+        /** Revision 42: negotiable when the Mac lists it in `serverCapabilities`, in the batched negotiation (with per-group fallback). */
         val PHONE_BOT_ISSUES = listOf(BOT_ISSUES)
 
-        /** Revision 49: negotiable when the Mac lists it in `serverCapabilities`, in its own call. */
+        /** Revision 49: negotiable when the Mac lists it in `serverCapabilities`, in the batched negotiation (with per-group fallback). */
         val PHONE_CHAT_JOBS = listOf(CHAT_JOBS)
 
-        /** Revision 53: negotiable when the Mac lists it in `serverCapabilities`, in its own call. */
+        /** Revision 53: negotiable when the Mac lists it in `serverCapabilities`, in the batched negotiation (with per-group fallback). */
         val PHONE_ATTACHMENTS_RAW = listOf(ATTACHMENTS_RAW)
 
-        /** Revision 53: negotiable when the Mac lists it in `serverCapabilities`, in its own call. */
+        /** Revision 53: negotiable when the Mac lists it in `serverCapabilities`, in the batched negotiation (with per-group fallback). */
         val PHONE_CHAT_NEW_WORKTREE = listOf(CHAT_NEW_WORKTREE)
 
-        /** Revision 64: negotiable when the Mac lists it in `serverCapabilities`, in its own call. */
+        /** Revision 64: negotiable when the Mac lists it in `serverCapabilities`, in the batched negotiation (with per-group fallback). */
         val PHONE_CHAT_CONTINUE_IN_NEW_CHAT = listOf(CHAT_CONTINUE_IN_NEW_CHAT)
 
-        /** Revision 65: negotiable when the Mac lists it in `serverCapabilities`, in its own call. */
+        /** Revision 65: negotiable when the Mac lists it in `serverCapabilities`, in the batched negotiation (with per-group fallback). */
         val PHONE_STREAM_SNAPSHOT_REASONS = listOf(STREAM_SNAPSHOT_REASONS)
 
-        /** Revision 68: negotiable when the Mac lists it in `serverCapabilities`, in its own call. */
+        /** Revision 68: negotiable when the Mac lists it in `serverCapabilities`, in the batched negotiation (with per-group fallback). */
         val PHONE_BOT_NEEDS_YOU = listOf(BOT_NEEDS_YOU)
 
-        /** Revision 69: negotiable when the Mac lists it in `serverCapabilities`, in its own call. */
+        /** Revision 69: negotiable when the Mac lists it in `serverCapabilities`, in the batched negotiation (with per-group fallback). */
         val PHONE_APPROVAL_PLAIN_WORDS = listOf(APPROVAL_PLAIN_WORDS)
 
-        /** Revision 71: each negotiable when the Mac lists it in `serverCapabilities`, in its own call. */
+        /** Revision 71: each negotiable when the Mac lists it in `serverCapabilities`, in the batched negotiation (with per-group fallback). */
         val PHONE_REVISION_71 = listOf(BOT_LAST_ACTIVE, BOT_MEMORY_TEXT)
 
-        /** Revision 73: negotiable when the Mac lists it in `serverCapabilities`, in its own call. */
+        /** Revision 73: negotiable when the Mac lists it in `serverCapabilities`, in the batched negotiation (with per-group fallback). */
         val PHONE_AGENTS_WORKTREES = listOf(AGENTS_WORKTREES)
 
-        /** Revision 73: negotiable when the Mac lists it in `serverCapabilities`, in its own call. */
+        /** Revision 73: negotiable when the Mac lists it in `serverCapabilities`, in the batched negotiation (with per-group fallback). */
         val PHONE_AGENTS_BACKGROUND_V1 = listOf(AGENTS_BACKGROUND_V1)
 
-        /** Revision 73: negotiable when the Mac lists it in `serverCapabilities`, in its own call. */
+        /** Revision 73: negotiable when the Mac lists it in `serverCapabilities`, in the batched negotiation (with per-group fallback). */
         val PHONE_AGENTS_CONTROL_V1 = listOf(AGENTS_CONTROL_V1)
 
-        /** Revision 73: negotiable when the Mac lists it in `serverCapabilities`, in its own call. */
+        /** Revision 73: negotiable when the Mac lists it in `serverCapabilities`, in the batched negotiation (with per-group fallback). */
         val PHONE_AGENTS_QUESTIONS_V1 = listOf(AGENTS_QUESTIONS_V1)
 
-        /** Revision 73: negotiable when the Mac lists it in `serverCapabilities`, in its own call. */
+        /** Revision 73: negotiable when the Mac lists it in `serverCapabilities`, in the batched negotiation (with per-group fallback). */
         val PHONE_AGENTS_ACCEPTANCE_V1 = listOf(AGENTS_ACCEPTANCE_V1)
 
-        /** Revision 73: negotiable when the Mac lists it in `serverCapabilities`, in its own call. */
+        /** Revision 73: negotiable when the Mac lists it in `serverCapabilities`, in the batched negotiation (with per-group fallback). */
         val PHONE_AGENTS_CUSTOM_V1 = listOf(AGENTS_CUSTOM_V1)
 
-        /** Revision 73: negotiable when the Mac lists it in `serverCapabilities`, in its own call. */
+        /** Revision 73: negotiable when the Mac lists it in `serverCapabilities`, in the batched negotiation (with per-group fallback). */
         val PHONE_AGENTS_USAGE_V1 = listOf(AGENTS_USAGE_V1)
 
-        /** Revision 73: negotiable when the Mac lists it in `serverCapabilities`, in its own call. */
+        /** Revision 73: negotiable when the Mac lists it in `serverCapabilities`, in the batched negotiation (with per-group fallback). */
         val PHONE_AGENTS_WATCHDOG_V1 = listOf(AGENTS_WATCHDOG_V1)
 
-        /** Revision 73: negotiable when the Mac lists it in `serverCapabilities`, in its own call. */
+        /** Revision 73: negotiable when the Mac lists it in `serverCapabilities`, in the batched negotiation (with per-group fallback). */
         val PHONE_AGENTS_WORKFLOWS_V1 = listOf(AGENTS_WORKFLOWS_V1)
 
         /**
@@ -898,13 +908,30 @@ data class AidenRemoteCapability(val rawValue: String) {
         /** Revision 75: phone-only opt-in for host-owned 1-click App Proposals (`app-proposals:read`). */
         val PHONE_APP_PROPOSALS = listOf(APP_PROPOSALS_READ)
 
-        /** Every grant `POST /device/capabilities` may add. */
+        /**
+         * Every grant `POST /device/capabilities` may add: the canonical phone
+         * negotiable vocabulary shared with iOS and `contract.json`'s
+         * `phoneNegotiableCapabilities` (membership pinned on both platforms).
+         */
         val NEGOTIABLE = PROGRESS + PHONE_RUNS + PHONE_SIMULATORS + PHONE_BOT_CARDS + PHONE_BOT_ACTIVITY +
             PHONE_BOT_HANDOFFS + PHONE_SCHEDULE_CARDS + PHONE_BOT_IMAGES + PHONE_BOT_ISSUES + PHONE_CHAT_JOBS +
             PHONE_ATTACHMENTS_RAW + PHONE_CHAT_NEW_WORKTREE + PHONE_CHAT_CONTINUE_IN_NEW_CHAT +
             PHONE_STREAM_SNAPSHOT_REASONS + PHONE_BOT_NEEDS_YOU + PHONE_BOT_MESSAGING +
             listOf(BOT_WATCHES, BOT_OPEN_WORK, BOT_ROUTINE_MODELS, BOT_PEERS, BOT_ACCESS_REQUESTS, BOT_PLANS, BOT_ALLOWED) +
-            BOT_UX + PHONE_APPROVAL_PLAIN_WORDS + PHONE_REVISION_71 + PHONE_AGENTS_WORKTREES + PHONE_AGENTS_BACKGROUND_V1 + PHONE_AGENTS_CONTROL_V1 + PHONE_AGENTS_QUESTIONS_V1 + PHONE_AGENTS_ACCEPTANCE_V1 + PHONE_AGENTS_CUSTOM_V1 + PHONE_AGENTS_USAGE_V1 + PHONE_AGENTS_WATCHDOG_V1 + PHONE_AGENTS_WORKFLOWS_V1 + PHONE_SEAMLESS_SYNC + PHONE_APP_PROPOSALS
+            BOT_UX + PHONE_APPROVAL_PLAIN_WORDS + PHONE_REVISION_71 + PHONE_AGENTS_WORKTREES + PHONE_AGENTS_BACKGROUND_V1 + PHONE_AGENTS_CONTROL_V1 + PHONE_AGENTS_QUESTIONS_V1 + PHONE_AGENTS_ACCEPTANCE_V1 + PHONE_AGENTS_CUSTOM_V1 + PHONE_AGENTS_USAGE_V1 + PHONE_AGENTS_WATCHDOG_V1 + PHONE_AGENTS_WORKFLOWS_V1 +
+            PHONE_SEAMLESS_SYNC + listOf(CHAT_AGENT_SLIDER, LIVE_VOICE) + PHONE_APP_PROPOSALS
+
+        /**
+         * Canonical phone capabilities Android deliberately does not request:
+         * `chat:agent-slider` and `live:voice` have no Android consumer yet, and
+         * `inbox:events` / `runs:prompt-snapshot` have decoders but no production
+         * consumer. They stay in [NEGOTIABLE] so store validation and the shared
+         * vocabulary match iOS, but the batched request builder skips them.
+         */
+        val ANDROID_REQUEST_EXCLUSIONS = setOf(CHAT_AGENT_SLIDER, LIVE_VOICE, INBOX_EVENTS, RUNS_PROMPT_SNAPSHOT)
+
+        /** Grants Android may ask for in `POST /device/capabilities`: [NEGOTIABLE] minus [ANDROID_REQUEST_EXCLUSIONS]. */
+        val REQUESTABLE = NEGOTIABLE.filterNot { it in ANDROID_REQUEST_EXCLUSIONS }
 
         /** The pairing vocabulary plus the negotiable phone-scoped subsets. */
         val PHONE_KNOWN = V1_KNOWN + PHONE_RUNS + PHONE_SIMULATORS + PHONE_BOT_CARDS + PHONE_BOT_ACTIVITY +
@@ -912,7 +939,44 @@ data class AidenRemoteCapability(val rawValue: String) {
             PHONE_ATTACHMENTS_RAW + PHONE_CHAT_NEW_WORKTREE + PHONE_CHAT_CONTINUE_IN_NEW_CHAT +
             PHONE_STREAM_SNAPSHOT_REASONS + PHONE_BOT_NEEDS_YOU + PHONE_BOT_MESSAGING +
             listOf(BOT_WATCHES, BOT_OPEN_WORK, BOT_ROUTINE_MODELS, BOT_PEERS, BOT_ACCESS_REQUESTS, BOT_PLANS, BOT_ALLOWED) +
-            BOT_UX + PHONE_APPROVAL_PLAIN_WORDS + PHONE_REVISION_71 + PHONE_AGENTS_WORKTREES + PHONE_AGENTS_BACKGROUND_V1 + PHONE_AGENTS_CONTROL_V1 + PHONE_AGENTS_QUESTIONS_V1 + PHONE_AGENTS_ACCEPTANCE_V1 + PHONE_AGENTS_CUSTOM_V1 + PHONE_AGENTS_USAGE_V1 + PHONE_AGENTS_WATCHDOG_V1 + PHONE_AGENTS_WORKFLOWS_V1 + PHONE_AGENTS_WORKFLOW_RESUME_V1 + PHONE_SEAMLESS_SYNC + PHONE_APP_PROPOSALS
+            BOT_UX + PHONE_APPROVAL_PLAIN_WORDS + PHONE_REVISION_71 + PHONE_AGENTS_WORKTREES + PHONE_AGENTS_BACKGROUND_V1 + PHONE_AGENTS_CONTROL_V1 + PHONE_AGENTS_QUESTIONS_V1 + PHONE_AGENTS_ACCEPTANCE_V1 + PHONE_AGENTS_CUSTOM_V1 + PHONE_AGENTS_USAGE_V1 + PHONE_AGENTS_WATCHDOG_V1 + PHONE_AGENTS_WORKFLOWS_V1 + PHONE_AGENTS_WORKFLOW_RESUME_V1 + PHONE_SEAMLESS_SYNC + listOf(CHAT_AGENT_SLIDER, LIVE_VOICE) + PHONE_APP_PROPOSALS
+
+        /**
+         * Maximum serialized UTF-8 byte length for a single `POST /device/capabilities`
+         * request body, leaving headroom below the server's 1,024-byte cap.
+         */
+        const val MAX_NEGOTIATION_BATCH_BYTES = 960
+
+        /**
+         * Splits [capabilities] into chunks whose serialized `{"accepts":[...]}` UTF-8
+         * byte length does not exceed [maxBytes].
+         */
+        fun chunkForDeviceCapabilitiesRequest(
+            capabilities: List<AidenRemoteCapability>,
+            maxBytes: Int = MAX_NEGOTIATION_BATCH_BYTES
+        ): List<List<AidenRemoteCapability>> {
+            if (capabilities.isEmpty()) return emptyList()
+            val baseOverhead = 14 // {"accepts":[]}
+            val chunks = mutableListOf<List<AidenRemoteCapability>>()
+            var current = mutableListOf<AidenRemoteCapability>()
+            var currentBytes = baseOverhead
+            for (cap in capabilities) {
+                val rawBytes = cap.rawValue.toByteArray(Charsets.UTF_8).size
+                val itemBytes = rawBytes + 2 + if (current.isEmpty()) 0 else 1
+                if (current.isNotEmpty() && currentBytes + itemBytes > maxBytes) {
+                    chunks.add(current)
+                    current = mutableListOf(cap)
+                    currentBytes = baseOverhead + rawBytes + 2
+                } else {
+                    current.add(cap)
+                    currentBytes += itemBytes
+                }
+            }
+            if (current.isNotEmpty()) {
+                chunks.add(current)
+            }
+            return chunks
+        }
     }
 }
 

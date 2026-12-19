@@ -71,10 +71,30 @@ cancelling CI never cancels a release. Runner capacity can still cause queueing.
   `scripts/tsconfig.json` for `scripts/` and `docs/`; `npm run type-check:e2e`,
   covering `tests/e2e` and `tests/generative-ui`; and
   `npm --prefix packages/cli run type-check` after `npm --prefix packages/cli ci`
-  when `cli` is selected), lint (covering `.ts`, `.tsx`, `.mts`, and `.cts`), and
-  Aiden design rules run on Ubuntu in `static`. The always-run `policy` job also
-  verifies that every git-tracked TypeScript file belongs to a CI-checked
-  `tsconfig.json`. One Ubuntu
+  when `cli` is selected), Rust static checks (`npm run check:rust`, running
+  `cargo fmt -- --check` across `native/*` crates and `cargo clippy --locked --all-targets -- -D warnings`
+  for `linux-managed-payload` on Linux plus `computer-use-broker` on macOS from
+  each crate's directory so `rust-toolchain.toml` and `.cargo/config.toml`
+  apply), lint (enforcing `@typescript-eslint` `flat/recommended`
+  across `.ts`, `.tsx`, `.mts`, and `.cts`, `eslint-plugin-react-hooks` on
+  `renderer/**/*.{ts,tsx}` with `react-hooks/rules-of-hooks` at `"error"` and
+  `react-hooks/exhaustive-deps` at `"warn"`—advisory in `npm run lint` while
+  pre-existing renderer warnings are retired—React 19 ref checks, and the MCP client
+  and PostHog import bans; Node globals apply to Node `.js`/`.mjs`/`.cjs` scripts
+  but not browser worklets or design-board Next shims; standalone
+  `npm --prefix packages/cli run lint` lints `packages/cli` from the repository
+  root with the root ESLint install and `eslint.config.js`, so the package import
+  ban and `dist/**` ignore apply, and gates `test:cli`, `server-bundle.yml`, and
+  `packages/cli/Dockerfile`), and
+  Aiden design rules (`npm run check:aiden-rules`, including the renderer hooks/effect
+  gates `no-render-ref-write`, `no-unreasoned-state-sync`, and
+  `no-hookless-use-function` with upper-bound per-file `max` budgets) run on Ubuntu in `static`.
+  Local incremental split typechecks (`npm run type-check:main` and
+  `npm run type-check:renderer`, backed by `tsconfig.main.json` and
+  `tsconfig.renderer.json`) are developer shortcuts; CI runs the root
+  `npm run type-check`, and the always-run `policy` job verifies both that every
+  git-tracked TypeScript file belongs to a CI-checked `tsconfig.json` and that
+  the split configs stay in sync with root `tsconfig.json`. One Ubuntu
   `linux-build` job (selected when `desktop` or `linux` is `true`) runs
   `npm run build`, checks `npm run check:bundle-budget`, and uploads `build/` as
   a tarred, one-day `linux-desktop-build.tar` artifact. All three `linux-e2e`
@@ -90,9 +110,13 @@ cancelling CI never cancels a release. Runner capacity can still cause queueing.
   `build/native/`) to feed the macOS `e2e` shards, saving a `macos-26` slot on
   desktop pull requests without macOS-only E2E specs. `verify` runs diagnostics,
   branding, the foreground file-tools Electron smoke,
-  `test:subagent-worker-smoke:run`, and production-profile diagnostics against
-  the restored bundle; the model-catalog suite runs in its own Ubuntu `catalog`
-  job.
+  `test:subagent-worker-smoke:run`, `test:workflow-script-worker-smoke:run`
+  (locally `npm run test:workflow-script-worker-smoke` builds
+  `build/main/workflow-script-host.cjs` and runs the Node 22 `--permission`
+  sandbox smoke; `packages/cli/Dockerfile` and `server-bundle.yml` also run it
+  against `packages/cli/dist/app/workflow-script-host.cjs`), and
+  production-profile diagnostics against the restored bundle; the model-catalog
+  suite runs in its own Ubuntu `catalog` job, in `npm test`, and in `release.yml`.
 - Workflows cache toolchain downloads with 40-character SHA-pinned actions:
   `@electron/get` (`~/.cache/electron` and `~/Library/Caches/electron`) before
   every root `npm ci` that runs `electron/install.js` (isolating `fedora:44`
@@ -133,7 +157,22 @@ cancelling CI never cancels a release. Runner capacity can still cause queueing.
   asserts less off macOS, plus the native helper suites, terminal coverage and
   Rust checks. Main runs all four lanes on macOS, so a macOS-only regression in a
   file that stayed in an Ubuntu lane is caught at merge rather than on its PR.
-  When you add a test that only does its work on macOS, put its file in `macos`.
+  When you add a test that only does its work on macOS, put its file in `macos`:
+  `validateRegistry()` and `npm run test:ci-policy` fail closed if any file in
+  `core-git`, `runtime-subagents`, or `renderer-other` skips off `darwin`,
+  skips on case-sensitive filesystems (`caseInsensitive`), or puts Darwin-only
+  assertions inside an `if (process.platform === "darwin")` branch; a bare
+  runtime comparison that renders the same assertion on both platforms (for
+  example `process.platform === "darwin" ? "Mac" : "computer"`) is reported by
+  `unitTestHasDarwinPlatformBranch()` but is not Darwin-divergent by itself.
+  The rule is file-granular, so a file that also has Linux-only assertions must
+  either keep those cases in a Linux lane (split the Darwin cases into a
+  separate `*-darwin.test.ts` file) or also run on Linux through a
+  linux-platform `workflowScripts` entry; `validateRegistry()` fails closed if
+  a `macos`-lane file with a Linux-only branch has no Linux run. Deliberate
+  exceptions belong in `darwinDivergentUnitAllowlist` with a `file` and
+  `reason`; entries are validated and fail closed when missing, duplicated,
+  outside a non-macos lane, or no longer Darwin-divergent.
 - Every ordinary file in
   the `pretest:serial`/`test:serial` graph belongs to exactly one lane. New files
   require explicit assignment; unknown shell commands, environment changes, test
@@ -143,11 +182,19 @@ cancelling CI never cancels a release. Runner capacity can still cause queueing.
   dependency-free before `npm ci`, while `validateRegistry()` runs static
   multi-ecosystem manifest discovery on Ubuntu in `jobs.policy` without requiring
   macOS runners or Xcode:
-  - **JS/TS test files and root scripts**: every `*.test.*` file under `main/`,
-    `renderer/` and `scripts/` must be reachable from the serial graph, from a
-    `workflowScripts` entry (npm scripts executed unconditionally in a blocking
-    workflow job and step whose `continue-on-error` is absent or statically
-    `false`), or from the `manual` allowlist with a reason; every root
+  - **JS/TS test files, smoke scripts, and root scripts**: every `*.test.*` file
+    and standalone `*-smoke.(cjs|mjs|js|ts|tsx)` script under `main/`,
+    `renderer/` and `scripts/` (outside `fixtures/` and `node_modules/`) must be
+    reachable from the serial graph, from a `workflowScripts` entry (npm scripts
+    executed unconditionally in a blocking workflow job and step whose
+    `continue-on-error` is absent or statically `false`, annotated with
+    `platforms` and `areas` verified against parsed workflow `runs-on` and `if`
+    gates and limited to known change areas plus `mac-e2e` and `release`), or
+    from the `manual` allowlist with a reason; every Darwin-divergent unit test
+    file must belong to `lanes.macos` unless listed in
+    `darwinDivergentUnitAllowlist` with a reason; every file covered only by
+    Linux-gated `workflowScripts` must avoid `darwin` platform branches and
+    appear in `linuxOnlyTestFiles` with a reason; every root
     `package.json` `test:*` script and `build:native` must be covered by the
     serial graph, `workflowScripts`, a covered local alias, or `manualScripts`.
   - **Swift packages (`native/*/Package.swift`)**: every `.target`,
@@ -175,10 +222,11 @@ cancelling CI never cancels a release. Runner capacity can still cause queueing.
     keyless bundle (`npm run cli:build`) and running
     `npm --prefix packages/cli test` without `AIDEN_POSTHOG_PROJECT_KEY` before
     `npm run cli:dist` and `npm pack ./packages/cli`.
-    Every allowlist (`manual`, `manualScripts`, `manualSwiftTargets`,
-    `manualIosUiTests`) fails closed on stale entries whenever CI begins executing
-    a previously manual target. Prerequisite and preserved ids must be unique, so
-    the runner schedules each build once.
+    Every allowlist (`manual`, `manualScripts`, `linuxOnlyTestFiles`,
+    `darwinDivergentUnitAllowlist`, `manualSwiftTargets`, `manualIosUiTests`)
+    fails closed on stale entries whenever CI begins executing a previously
+    manual, Linux-only, or Darwin-divergent target. Prerequisite and preserved
+    ids must be unique, so the runner schedules each build once.
 - `npm test` runs `scripts/run-ci-tests.mjs --parallel`: the prerequisites
   concurrently, then the four lanes concurrently with prefixed output (sharing
   one machine-sized pool of Node test workers), then the preserved commands.
@@ -223,8 +271,8 @@ cancelling CI never cancels a release. Runner capacity can still cause queueing.
   (the 11 hosted specs that skip tests or subsystem checks off `darwin`: the
   isolated keychain, the iOS Simulator device tabs and SSH hosts, guided
   setup's Computer Use and Apple models, Picture in Picture screencast and
-  crash recovery in `browser-throttling.spec.ts`, `Computers & VMs` /
-  `Computer Use` in `settings-model-picker.spec.ts`, and `Screen and
+  crash recovery in `browser-throttling.spec.ts`, `Computer Use` in
+  `settings-model-picker.spec.ts`, and `Screen and
 Accessibility` in `assistant-scheduled-profile.spec.ts`) that the PR
   selected. The `changes` job restores the recorded E2E timings cache and
   passes its Darwin weights (falling back to `FILE_SECONDS`) into `planMacE2E`,
@@ -274,7 +322,21 @@ Accessibility` in `assistant-scheduled-profile.spec.ts`) that the PR
   keyring) is a manual Arch/Omarchy VM check; no workflow runs it.
 - Android retains unit tests, lint, test compilation and emulator coverage, with
   Gradle's build cache and an Android 36 SDK/system-image `actions/cache` step
-  enabled and APK publication only on main. Hosted iOS compilation is not
+  enabled and APK publication only on main. **Verify Android** runs
+  `:app:testDebugUnitTest`, `:app:lintDebug`, and
+  `:app:compileDebugAndroidTestKotlin`; **Verify Android release** runs
+  `:app:lintRelease` and `:app:assembleRelease` so both variants are proven
+  before the debug APK steps. `android/app/build.gradle.kts` enforces Kotlin
+  `allWarningsAsErrors` through the `aidenAllWarningsAsErrors` Gradle property,
+  which defaults to `true` in CI and release (`-PaidenAllWarningsAsErrors=false`
+  is an explicit temporary bypass), and sets lint `abortOnError = true`,
+  `warningsAsErrors = true`, and `checkDependencies = true`. Only
+  environment-dependent SDK and remote dependency version checks
+  (`AndroidGradlePluginVersion`, `GradleDependency`, `NewerVersionAvailable`,
+  and `OldTargetApi`) remain informational for offline and runner-image
+  determinism; `npm run test:ci-policy` pins that exact informational set, the
+  property default, both CI lint variants, and rejects lint baselines,
+  `disable`, and `lintConfig` overrides. Hosted iOS compilation is not
   physical-device XCTest acceptance.
 
 On pull requests only, unit lanes run the registry files whose import graph
@@ -330,7 +392,14 @@ the PR's filtered lane locally. The runner reads this variable at its CLI
 entry point so tests can build independent plans in the same environment.
 Use `--lane core-git`, `--lane runtime-subagents`, `--lane renderer-other`, or
 `--lane macos` to reproduce a lane, and `--summary` to report timings. The `macos`
-lane needs a Mac. Existing focused npm commands remain available. Browser-dependent
+lane needs a Mac. For fast local related-test runs outside CI, use
+`npm run test:changed` (inspects working-tree edits, falls back to committed
+changes ahead of `origin/main` when the working tree is clean, or accepts
+`--base <ref>`) or `npm run test:related -- <paths>`; both validate the test
+registry so unregistered test files fail closed, skip the `macos` lane on
+non-macOS hosts with a notice, schedule affected preserved suites (or report
+them when `--unit-only` is passed), and guard `mode: "all"` fallbacks behind
+`--full` (with `--dry-run` / `--list` / `--json` for inspection). Existing focused npm commands remain available. Browser-dependent
 lanes cache Playwright Chromium binaries and still run `npx playwright install-deps chromium`
 on Linux cache hits because a warm browser binary cache does not install host
 system libraries.
@@ -782,6 +851,26 @@ settings remain unchanged. The previous draft's release-admission rewrite has
 been removed to keep release hardening separate from this CI rollout.
 
 Shared public Remote DTO, parser and limit modules select both native clients even when edited without a server file, including Bot watches, Open work, routine models and their separately served directory, starter Bot presets, peers and resume contracts. Connection cards, message outcome categories, triage patches, approval controls and custom-model inputs also select native validation. Native source comments naming TypeScript files are not a complete contract inventory. Add newly mirrored public contracts to the inventory and cover their single-file classification. Generic host helpers remain on the desktop/CLI/Linux route.
+
+On 2026-12-14 two `main` E2E failures were fixed at their causes without
+changing any timeout, retry, assertion or the flaky-test gate:
+
+- `Electron E2E (2/6)` failed on `tests/e2e/workspace-settings.spec.ts` because
+  its `requestWith` helper matched the last request quoting the prompt, which
+  could be the tool-free chat-title side request instead of the agent completion
+  carrying `<name>Release notes</name>`. The helper now considers only
+  `/v1/chat/completions` requests with the agent's tool schema, matching the
+  fixture's own title/agent request distinction.
+- `Linux E2E (4/4)` flaked on `design-live-components.spec.ts` Scenario C:
+  after Focus cards only one node was selected for 10 seconds (`Expected: 8`,
+  `Received: 1`). A local Focus cards request selects `placed ∪ already` frames,
+  while main's companion `designCanvas:focus` broadcast carries no `select` and
+  can name only `placed`. `receiveFocus` only preserved local `select: true` for
+  an exact frame-set match, so that broadcast replaced the pending request and
+  left the previous Styles frame selected. `receiveFocus` now keeps the local
+  request when the broadcast names a subset of its frames, and
+  `activateComponentCards` selects the target frames directly when the reply
+  arrives. A unit regression test covers the subset broadcast.
 
 ## Cua Space disk reclaim
 

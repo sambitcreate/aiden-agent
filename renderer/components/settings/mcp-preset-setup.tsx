@@ -17,6 +17,7 @@ import {
   Input,
   RadioChoiceCard,
   RadioGroup,
+  SettingsDisclosure,
   Switch,
   Text,
   toast,
@@ -464,14 +465,12 @@ function HttpPresetSetupDialog({
           </Field>
         ) : null}
 
-        <details className="relative after:pointer-events-none after:absolute after:inset-x-4 after:bottom-0 after:h-px after:bg-separator last:after:hidden">
-          <summary className="px-4 py-3 text-small-strong text-primary">Connection details</summary>
+        <SettingsDisclosure variant="inset" title="Connection details">
           <Field label="Name">
             <Input
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder={preset.name}
-              autoFocus={!isSelfHostedMode}
             />
           </Field>
           {!isSelfHostedMode ? (
@@ -493,7 +492,7 @@ function HttpPresetSetupDialog({
               />
             </Field>
           ) : null}
-        </details>
+        </SettingsDisclosure>
         {preset.auth.kind === "none" ? (
           <Field
             label="Before you connect"

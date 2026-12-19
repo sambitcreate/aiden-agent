@@ -14,8 +14,10 @@ import {
   BOT_FILES_READ_CHANNEL,
   BOT_FILES_READ_IMAGE_CHANNEL,
   BOT_FILES_REVEAL_CHANNEL,
-  registerBotFileHandlers,
+  createBotFileHandlers,
 } from "./bot-files.js";
+import { BOT_IPC_GROUP } from "./bot-lazy-groups.js";
+import { bindTrustedIpcHandlersForTest } from "./test-support/trusted-ipc.js";
 
 /** Real 1x1 PNG binary fixture (contains NUL and non-UTF-8 bytes). */
 const ONE_PIXEL_PNG = Buffer.from(
@@ -39,19 +41,22 @@ async function setup() {
   await symlink(join(root, "secret.png"), join(home, "media", "escape.png"));
   const revealed: string[] = [];
   const handlers = new Map<string, (event: unknown, ...args: unknown[]) => unknown>();
-  registerBotFileHandlers({
-    handle: (channel, handler) => handlers.set(channel, handler),
-    homePath: async (botId) => {
-      if (botId !== "bot:1") throw new Error("This bot is no longer available.");
-      return home;
-    },
-    list: listWorkspaceFiles,
-    read: readWorkspaceFile,
-    readImage: readWorkspaceImage,
-    reveal: async (botRoot, relative, signal) => {
-      revealed.push(await resolveWorkspaceFileForReveal(botRoot, relative, signal));
-    },
-  });
+  bindTrustedIpcHandlersForTest(
+    BOT_IPC_GROUP,
+    (channel, handler) => handlers.set(channel, handler),
+    createBotFileHandlers({
+      homePath: async (botId) => {
+        if (botId !== "bot:1") throw new Error("This bot is no longer available.");
+        return home;
+      },
+      list: listWorkspaceFiles,
+      read: readWorkspaceFile,
+      readImage: readWorkspaceImage,
+      reveal: async (botRoot, relative, signal) => {
+        revealed.push(await resolveWorkspaceFileForReveal(botRoot, relative, signal));
+      },
+    }),
+  );
   const invoke = (channel: string, ...args: unknown[]) =>
     Promise.resolve(handlers.get(channel)!({}, ...args));
   return { root, home, revealed, invoke };

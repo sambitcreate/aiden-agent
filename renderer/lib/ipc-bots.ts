@@ -116,7 +116,7 @@ async function botComputerVm(channel: string, ...args: unknown[]): Promise<BotCo
   return vm;
 }
 
-/** Settings → Computers & VMs → Bot computers and the profile's Computer section (Apple silicon only). */
+/** Settings → Bots → Computers and the profile's Computer section (Apple silicon only). */
 export const botComputersApi = {
   status: () => botComputersStatus(BOT_COMPUTER_CHANNELS.status),
   setUp: () => botComputersStatus(BOT_COMPUTER_CHANNELS.setUp),

@@ -37,6 +37,7 @@ import { ToolResultEntry, type ModelRef } from "@earendil-works/pi-durable";
 import { SqliteStorage } from "@earendil-works/pi-durable/storage/sqlite";
 import { botQuestionCandidate } from "./bot-question-tool.js";
 import { createBotQuestions } from "./bot-questions.js";
+import { pathToFileURL } from "node:url";
 import {
   BOT_NOTICE_ENTRY_KIND,
   BotSessionError,
@@ -45,6 +46,7 @@ import {
   type BotSessionServiceDeps,
 } from "./bot-session-service.js";
 import { createBotRuntimeModels } from "./bot-models.js";
+import { createBotRunStalls, stopBotRunForStall } from "./bot-run-watchdog.js";
 import { BOT_SESSION_FILE, botDirectoryName } from "./harness-host.js";
 import { spawnHarnessChild } from "./test-support/child.js";
 import {
@@ -965,7 +967,12 @@ test("a configured model that fails to resolve shows its real error, not 'needs 
   }
 });
 
-function routineExecutor(service: BotSessionRuntime) {
+function routineExecutor(
+  service: BotSessionRuntime,
+  extra: {
+    consumeStall?: (botId: string, submissionId: string) => boolean | Promise<boolean>;
+  } = {},
+) {
   const runs: ScheduledRun[] = [];
   return createBotRoutineExecutor({
     store: {
@@ -981,6 +988,7 @@ function routineExecutor(service: BotSessionRuntime) {
     },
     ports: () => ({
       ...service,
+      ...extra,
       send: (botId, input) =>
         service.send(botId, {
           ...input,
@@ -1864,16 +1872,16 @@ test(
             );
       }),
     );
-    let service: BotSessionRuntime;
+    const serviceRef: { current?: BotSessionRuntime } = {};
     const courier = createBotMessageCourier({
       ledger,
       sessions: {
-        send: (...a) => service.send(...a),
-        awaitReply: (...a) => service.awaitReply(...a),
-        markSilent: (...a) => service.markSilent(...a),
-        appendEntry: (...a) => service.appendEntry(...a),
-        state: (...a) => service.state(...a),
-        submissionForRequest: (...a) => service.submissionForRequest(...a),
+        send: (...a) => serviceRef.current!.send(...a),
+        awaitReply: (...a) => serviceRef.current!.awaitReply(...a),
+        markSilent: (...a) => serviceRef.current!.markSilent(...a),
+        appendEntry: (...a) => serviceRef.current!.appendEntry(...a),
+        state: (...a) => serviceRef.current!.state(...a),
+        submissionForRequest: (...a) => serviceRef.current!.submissionForRequest(...a),
       },
       roster: async () => roster,
       enabled: async () => true,
@@ -1888,7 +1896,7 @@ test(
         return { cancel: () => clearTimeout(timer) };
       },
     });
-    service = await serviceFor(profile, faux, {
+    const service = await serviceFor(profile, faux, {
       knownBotIds: async () => new Set(roster.map((b) => b.id)),
       extension: {
         ...recordingDeps(),
@@ -1914,6 +1922,7 @@ test(
         for (const listener of listeners) listener(id);
       },
     });
+    serviceRef.current = service;
     try {
       await courier.start();
       await Promise.all(
@@ -2244,6 +2253,334 @@ test("stop with expectedSubmissionId stops only the intended submission and spar
   }
 });
 
+test("stop with preserveQueued aborts a stalled turn, preserves queued follow-ups, and spares a successor turn", async () => {
+  const stopped: string[] = [];
+  const hold = countingTool("hold", (_params, signal) => blockingUntilAborted(signal));
+  const service = await serviceFor(
+    tempProfile(),
+    createFauxModels([
+      fauxAssistantMessage([fauxToolCall("hold", { text: "stalled" })], { stopReason: "toolUse" }),
+      fauxAssistantMessage("Follow-up answer"),
+      fauxAssistantMessage([fauxToolCall("hold", { text: "successor" })], {
+        stopReason: "toolUse",
+      }),
+    ]),
+    {
+      extension: recordingDeps({ tools: [{ tool: hold, replay: "unsafe" }] }),
+      onStopped: (botId) => stopped.push(botId),
+    },
+  );
+  try {
+    const stalled = await service.send("bot:a", {
+      text: "Routine run",
+      requestId: "routine-1",
+    });
+    await waitFor(() => hold.executions.length === 1, { what: "stalled turn running" });
+    const followUp = await service.send("bot:a", {
+      text: "User follow-up",
+      requestId: "desk-followup",
+      whenBusy: "followUp",
+    });
+
+    const stoppedResult = await service.stopWithOutcome("bot:a", {
+      expectedSubmissionId: stalled.submissionId,
+      preserveQueued: true,
+    });
+    assert.equal(stoppedResult.outcome, "stopped");
+    assert.deepEqual(stopped, ["bot:a"]);
+    assert.ok(
+      stoppedResult.state.kind === "idle" ||
+        (stoppedResult.state.kind === "running" &&
+          stoppedResult.state.submissionId === followUp.submissionId),
+      "a committed stop finishes before the stopped turn or leaves the preserved follow-up running",
+    );
+
+    const stalledOutcome = await service.awaitReply(
+      "bot:a",
+      stalled.submissionId,
+      new AbortController().signal,
+    );
+    assert.equal(stalledOutcome.kind, "interrupted");
+
+    const followUpOutcome = await service.awaitReply(
+      "bot:a",
+      followUp.submissionId,
+      new AbortController().signal,
+    );
+    assert.deepEqual(followUpOutcome, { kind: "completed", text: "Follow-up answer" });
+
+    // A stale fenced preserveQueued stop leaves a successor turn running.
+    const successor = await service.send("bot:a", {
+      text: "Successor job",
+      requestId: "desk-successor",
+    });
+    await waitFor(() => hold.executions.length === 2, { what: "successor turn running" });
+    const replayed = await service.stopWithOutcome("bot:a", {
+      expectedSubmissionId: stalled.submissionId,
+      preserveQueued: true,
+    });
+    assert.equal(replayed.outcome, "submission_mismatch");
+    assert.deepEqual(replayed.state, { kind: "running", submissionId: successor.submissionId });
+    assert.deepEqual(stopped, ["bot:a"]);
+
+    assert.deepEqual(
+      await service.stop("bot:a", { expectedSubmissionId: successor.submissionId }),
+      {
+        kind: "idle",
+      },
+    );
+    assert.deepEqual(stopped, ["bot:a", "bot:a"]);
+  } finally {
+    await service.shutdown();
+  }
+});
+
+test("stop with preserveQueued leaves a mixed-input turn running without calling onStopped", async () => {
+  const stopped: string[] = [];
+  let releaseTool!: () => void;
+  const toolGate = new Promise<void>((resolve) => {
+    releaseTool = resolve;
+  });
+  let secondModelEntered = false;
+  let releaseSecondModel!: () => void;
+  const secondModelGate = new Promise<void>((resolve) => {
+    releaseSecondModel = resolve;
+  });
+  const hold = countingTool("hold", async () => {
+    await toolGate;
+    return "tool done";
+  });
+  const service = await serviceFor(
+    tempProfile(),
+    createFauxModels([
+      fauxAssistantMessage([fauxToolCall("hold", { text: "mixed" })], { stopReason: "toolUse" }),
+      async () => {
+        secondModelEntered = true;
+        await secondModelGate;
+        return fauxAssistantMessage("Both inputs answered");
+      },
+    ]),
+    {
+      extension: recordingDeps({ tools: [{ tool: hold, replay: "safe" }] }),
+      onStopped: (botId) => stopped.push(botId),
+    },
+  );
+  try {
+    const first = await service.send("bot:a", {
+      text: "Routine run",
+      requestId: "routine-mixed",
+    });
+    await waitFor(() => hold.executions.length === 1, { what: "first turn in tool" });
+    const steered = await service.send("bot:a", {
+      text: "Steered user message",
+      requestId: "desk-steer",
+      whenBusy: "steer",
+    });
+    releaseTool();
+    await waitFor(() => secondModelEntered, { what: "mixed-input turn in second model call" });
+
+    const result = await service.stopWithOutcome("bot:a", {
+      expectedSubmissionId: first.submissionId,
+      preserveQueued: true,
+    });
+    assert.equal(result.outcome, "mixed_inputs");
+    assert.equal(result.state.kind, "running");
+    assert.deepEqual(stopped, [], "mixed-input turn is not aborted and does not fire onStopped");
+
+    releaseSecondModel();
+    const firstOutcome = await service.awaitReply(
+      "bot:a",
+      first.submissionId,
+      new AbortController().signal,
+    );
+    const steeredOutcome = await service.awaitReply(
+      "bot:a",
+      steered.submissionId,
+      new AbortController().signal,
+    );
+    assert.deepEqual(firstOutcome, { kind: "completed", text: "Both inputs answered" });
+    assert.deepEqual(steeredOutcome, { kind: "completed", text: "Both inputs answered" });
+  } finally {
+    releaseTool();
+    releaseSecondModel();
+    await service.shutdown();
+  }
+});
+
+test("explicit stop without preserveQueued still withdraws queued follow-ups", async () => {
+  const hold = countingTool("hold", (_params, signal) => blockingUntilAborted(signal));
+  const service = await serviceFor(
+    tempProfile(),
+    createFauxModels([
+      fauxAssistantMessage([fauxToolCall("hold", { text: "running" })], { stopReason: "toolUse" }),
+      fauxAssistantMessage("Should not run"),
+    ]),
+    {
+      extension: recordingDeps({ tools: [{ tool: hold, replay: "unsafe" }] }),
+    },
+  );
+  try {
+    const first = await service.send("bot:a", { text: "First job", requestId: "desk-explicit-1" });
+    await waitFor(() => hold.executions.length === 1, { what: "first turn running" });
+    const followUp = await service.send("bot:a", {
+      text: "Queued follow-up",
+      requestId: "desk-explicit-2",
+      whenBusy: "followUp",
+    });
+
+    assert.deepEqual(await service.stop("bot:a"), { kind: "idle" });
+    const followUpOutcome = await service.awaitReply(
+      "bot:a",
+      followUp.submissionId,
+      new AbortController().signal,
+    );
+    assert.equal(followUpOutcome.kind, "interrupted");
+    const firstOutcome = await service.awaitReply(
+      "bot:a",
+      first.submissionId,
+      new AbortController().signal,
+    );
+    assert.equal(firstOutcome.kind, "interrupted");
+  } finally {
+    await service.shutdown();
+  }
+});
+
+test("preserveQueued requires expectedSubmissionId", async () => {
+  const service = await serviceFor(tempProfile(), createFauxModels([]));
+  try {
+    await assert.rejects(
+      service.stopWithOutcome("bot:a", { preserveQueued: true } as never),
+      /preserveQueued requires expectedSubmissionId\./u,
+    );
+    await assert.rejects(
+      service.stop("bot:a", { preserveQueued: true } as never),
+      /preserveQueued requires expectedSubmissionId\./u,
+    );
+  } finally {
+    await service.shutdown();
+  }
+});
+
+test("a preserved follow-up running after a stall stop still leaves the routine stalled mark intact", async () => {
+  const hold = countingTool("hold", (_params, signal) => blockingUntilAborted(signal));
+  const service = await serviceFor(
+    tempProfile(),
+    createFauxModels([
+      fauxAssistantMessage([fauxToolCall("hold", { text: "stalled" })], { stopReason: "toolUse" }),
+      fauxAssistantMessage("Follow-up answer"),
+    ]),
+    {
+      extension: recordingDeps({ tools: [{ tool: hold, replay: "unsafe" }] }),
+      settings: { retry: { enabled: false } },
+    },
+  );
+  try {
+    const stalls = createBotRunStalls();
+    const executor = routineExecutor(service, {
+      consumeStall: (botId, submissionId) => stalls.consume(botId, submissionId),
+    });
+    const task = {
+      id: "stalled-routine",
+      botId: "bot:a",
+      prompt: "Brief me.",
+      enabled: true,
+    } as ScheduledTask;
+    const signal = new AbortController().signal;
+    const running = executor.run(task, {
+      trigger: { kind: "manual", key: "stall" },
+      signal,
+    });
+    await waitFor(() => hold.executions.length === 1, { what: "routine turn running" });
+    const routineSubmission = await service.submissionForRequest(
+      "bot:a",
+      "routine:stalled-routine:manual-stall",
+    );
+    assert.ok(routineSubmission, "routine submission is placed");
+    const followUp = await service.send("bot:a", {
+      text: "Person follow-up",
+      requestId: "desk-follow-up",
+      whenBusy: "followUp",
+    });
+    const stalled = await stopBotRunForStall({
+      botId: "bot:a",
+      submissionId: routineSubmission,
+      stalls,
+      stop: async (expectedSubmissionId) =>
+        (await service.stopWithOutcome("bot:a", { expectedSubmissionId, preserveQueued: true }))
+          .outcome,
+    });
+    assert.equal(stalled, "stopped");
+    assert.deepEqual(
+      await service.awaitReply("bot:a", followUp.submissionId, signal),
+      { kind: "completed", text: "Follow-up answer" },
+      "the queued follow-up runs after the stalled routine turn is stopped",
+    );
+    const run = await running;
+    assert.equal(run.result, "error");
+    assert.deepEqual(run.failure, { kind: "stalled", code: "no_progress" });
+  } finally {
+    await service.shutdown();
+  }
+});
+
+test("a person's Stop that wins the queue clears the stall mark so the routine is not reported stalled", async () => {
+  const hold = countingTool("hold", (_params, signal) => blockingUntilAborted(signal));
+  const service = await serviceFor(
+    tempProfile(),
+    createFauxModels([
+      fauxAssistantMessage([fauxToolCall("hold", { text: "stalled" })], { stopReason: "toolUse" }),
+    ]),
+    {
+      extension: recordingDeps({ tools: [{ tool: hold, replay: "unsafe" }] }),
+      settings: { retry: { enabled: false } },
+    },
+  );
+  try {
+    const stalls = createBotRunStalls();
+    const executor = routineExecutor(service, {
+      consumeStall: (botId, submissionId) => stalls.consume(botId, submissionId),
+    });
+    const task = {
+      id: "person-stopped",
+      botId: "bot:a",
+      prompt: "Brief me.",
+      enabled: true,
+    } as ScheduledTask;
+    const signal = new AbortController().signal;
+    const running = executor.run(task, {
+      trigger: { kind: "manual", key: "stop" },
+      signal,
+    });
+    await waitFor(() => hold.executions.length === 1, { what: "routine turn running" });
+    const routineSubmission = await service.submissionForRequest(
+      "bot:a",
+      "routine:person-stopped:manual-stop",
+    );
+    assert.ok(routineSubmission);
+    const personStop = service.stop("bot:a");
+    const stallStop = stopBotRunForStall({
+      botId: "bot:a",
+      submissionId: routineSubmission,
+      stalls,
+      stop: async (expectedSubmissionId) =>
+        (await service.stopWithOutcome("bot:a", { expectedSubmissionId, preserveQueued: true }))
+          .outcome,
+    });
+    assert.deepEqual(await personStop, { kind: "idle" });
+    assert.equal(await stallStop, "skipped");
+    assert.equal(
+      await stalls.consume("bot:a", routineSubmission),
+      false,
+      "the deliberate Stop leaves no stall mark to consume",
+    );
+    const run = await running;
+    assert.notEqual(run.failure?.kind, "stalled", "a deliberate Stop is not reported as a stall");
+  } finally {
+    await service.shutdown();
+  }
+});
+
 test("dismiss calls onStopped once after the interrupted turn settles, before publishing, and never on no-op or replay", async () => {
   const profile = tempProfile();
   const submissionId = await killMidStream(profile);
@@ -2457,22 +2794,23 @@ test("natural completion ends a real plan after a running observation and revoke
     fauxAssistantMessage([fauxToolCall("hold", { text: "wait" })], { stopReason: "toolUse" }),
     fauxAssistantMessage("Done"),
   ]);
-  let projection: BotLiveProjection | undefined;
+  const projectionRef: { current?: BotLiveProjection } = {};
   const service = await serviceFor(profile, models, {
     extension: recordingDeps({ tools: [{ tool: hold, replay: "unsafe" }] }),
     ...hooks.callbacks,
     onStateChange: (botId, state) => {
       hooks.callbacks.onStateChange(botId, state);
-      projection?.notifyState(botId, state);
+      projectionRef.current?.notifyState(botId, state);
     },
   });
-  projection = createBotLiveProjection({
+  const projection = createBotLiveProjection({
     conversation: (id) => service.conversation(id),
     state: (id) => service.state(id),
     quietInputs: (id, ids) => service.quietInputs(id, ids),
     plan: (id) => store.plans.current(id),
     onRunSettled: hooks.onRunSettled,
   });
+  projectionRef.current = projection;
   try {
     const sent = await service.send("bot:a", { text: "Work", requestId: "desk-plan-complete" });
     await waitFor(() => hold.executions.length === 1, { what: "running tool" });
@@ -2608,6 +2946,113 @@ test("shutdown interrupts in-flight awaitReply for Resume and rejects late appen
     await assert.rejects(
       service.appendEntry("bot:a", BOT_ISSUE_STATUS_ENTRY_KIND, { effectId: "after-shutdown" }),
       /shut down|shutting down|closed/u,
+    );
+  } finally {
+    await service.shutdown();
+  }
+});
+
+test("initialize reports a worker timeout or crash on one bot through onReport and succeeds for other interrupted bots", async () => {
+  const profile = tempProfile();
+  const healthyChild = spawnHarnessChild("stream", [profile, "bot:healthy", "req-healthy"]);
+  const healthySubmission = await healthyChild.waitFor("STREAMING");
+  await healthyChild.kill();
+
+  const stuckChild = spawnHarnessChild("stream", [profile, "bot:stuck", "req-stuck"]);
+  const stuckSubmission = await stuckChild.waitFor("STREAMING");
+  await stuckChild.kill();
+
+  const workerFile = path.join(profile, "timeout-worker.mjs");
+  writeFileSync(
+    workerFile,
+    `
+import { parentPort, workerData } from "node:worker_threads";
+if (workerData.dbPath.includes("stuck")) {
+  setInterval(() => {}, 60_000);
+} else {
+  parentPort?.postMessage({ ok: true });
+}
+`,
+  );
+
+  const reports: Array<{ botId: string; error: unknown }> = [];
+  const published: Array<{ botId: string; state: unknown }> = [];
+  const service = await serviceFor(profile, createFauxModels(), {
+    knownBotIds: async () => new Set(["bot:healthy", "bot:stuck"]),
+    onReport: (botId, error) => reports.push({ botId, error }),
+    onStateChange: (botId, state) => published.push({ botId, state }),
+    sqlitePreflight: {
+      workerUrl: pathToFileURL(workerFile),
+      timeoutMs: 1_000,
+    },
+  });
+  try {
+    const result = await service.initialize();
+    assert.deepEqual(
+      [...result.interrupted].sort(),
+      ["bot:healthy", "bot:stuck"],
+      "the timed-out preflight falls back to the in-process open and still finds interrupted work",
+    );
+    assert.deepEqual(await service.state("bot:healthy"), {
+      kind: "interrupted",
+      submissionId: healthySubmission,
+    });
+    assert.deepEqual(await service.state("bot:stuck"), {
+      kind: "interrupted",
+      submissionId: stuckSubmission,
+    });
+    assert.ok(
+      published.some((entry) => entry.botId === "bot:healthy"),
+      "healthy bot state was published",
+    );
+    assert.ok(
+      reports.some(
+        (report) => report.botId === "bot:stuck" && /timed out/u.test(String(report.error)),
+      ),
+      "worker timeout was reported through onReport",
+    );
+  } finally {
+    await service.shutdown();
+  }
+});
+
+test("initialize isolates per-bot state publication errors and still publishes remaining interrupted bots", async () => {
+  const profile = tempProfile();
+  const childA = spawnHarnessChild("stream", [profile, "bot:pub-bad", "req-bad"]);
+  await childA.waitFor("STREAMING");
+  await childA.kill();
+
+  const childB = spawnHarnessChild("stream", [profile, "bot:pub-ok", "req-ok"]);
+  const submissionB = await childB.waitFor("STREAMING");
+  await childB.kill();
+
+  const reports: Array<{ botId: string; error: unknown }> = [];
+  const published: string[] = [];
+  const service = await serviceFor(profile, createFauxModels(), {
+    knownBotIds: async () => new Set(["bot:pub-bad", "bot:pub-ok"]),
+    onReport: (botId, error) => reports.push({ botId, error }),
+    onStateChange: (botId) => {
+      if (botId === "bot:pub-bad") throw new Error("state publication boom");
+      published.push(botId);
+    },
+  });
+  try {
+    const result = await service.initialize();
+    assert.deepEqual(result, {
+      removedOrphans: [],
+      interrupted: ["bot:pub-ok"],
+    });
+    assert.deepEqual(published, ["bot:pub-ok"]);
+    assert.deepEqual(await service.state("bot:pub-ok"), {
+      kind: "interrupted",
+      submissionId: submissionB,
+    });
+    assert.ok(
+      reports.some(
+        (report) =>
+          report.botId === "bot:pub-bad" && /state publication boom/u.test(String(report.error)),
+      ),
+      "state publication error was reported through onReport",
     );
   } finally {
     await service.shutdown();

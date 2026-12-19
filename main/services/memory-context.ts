@@ -53,9 +53,16 @@ export function memoryProvenanceForGeneration(
   chat: Chat,
   turnId: string | undefined,
   rendererAttended: boolean,
+  anchorMessageId?: string,
 ): MemoryProvenance | undefined {
-  const anchor = [...chat.messages].reverse().find((message) => message.role === "user");
-  if (!rendererAttended || !turnId || !anchor) return undefined;
+  if (!rendererAttended || !turnId) return undefined;
+  // Callers that know the turn's own stored user message pass its id so a
+  // generation without one cannot borrow an earlier turn's message as anchor.
+  const anchor =
+    anchorMessageId === undefined
+      ? [...chat.messages].reverse().find((message) => message.role === "user")
+      : chat.messages.find((message) => message.role === "user" && message.id === anchorMessageId);
+  if (!anchor) return undefined;
   return {
     kind: "model_proposal",
     chatId: chat.id,

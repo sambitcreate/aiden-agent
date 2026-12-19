@@ -18,8 +18,3 @@ export function migrateLegacyPiProviderId(providerId: string | undefined): strin
   if (providerId === LEGACY_MOONSHOT_PROVIDER_ID) return MOONSHOT_AI_PROVIDER_ID;
   return providerId;
 }
-
-/** Preserve the narrow legacy Google migration used by older callers. */
-export function migrateLegacyGoogleProviderId(providerId: string | undefined): string | undefined {
-  return providerId === LEGACY_GEMINI_PROVIDER_ID ? GOOGLE_PROVIDER_ID : providerId;
-}

@@ -1,9 +1,7 @@
-/* global Buffer, process */
-
 import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
 import { createReadStream } from "node:fs";
-import { lstat, open, realpath } from "node:fs/promises";
+import { lstat, open, readFile, realpath } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
@@ -24,6 +22,11 @@ import {
   lumeRequirement,
   packagedLumePaths,
 } from "./bot-computers-lume-pins.mjs";
+import {
+  OPENCODE_PTY_EXECUTABLE,
+  assertOpencodePtyArtifactManifest,
+  opencodePtyTargetSpec,
+} from "./opencode-pty-pins.mjs";
 
 const executeFile = promisify(execFile);
 const moduleDirectory = path.dirname(fileURLToPath(import.meta.url));
@@ -42,6 +45,7 @@ const MINIMAL_ENTITLEMENT_HELPERS = Object.freeze([
   "aiden-subagent-run-store",
   "aiden-worktree-remover",
   "aiden-worktree-file-io",
+  "opencode-pty",
 ]);
 
 function minimalEntitlementHelperPaths(app) {
@@ -211,6 +215,66 @@ export function createAidenMacSignOptions(options) {
   };
 }
 
+export function packagedOpencodePtyPaths(appPath) {
+  const resolvedApp = path.resolve(appPath);
+  return Object.freeze({
+    binary: path.join(resolvedApp, "Contents", "Helpers", OPENCODE_PTY_EXECUTABLE),
+    provenance: path.join(
+      resolvedApp,
+      "Contents",
+      "Resources",
+      "terminal",
+      "opencode-pty-artifact.json",
+    ),
+  });
+}
+
+/**
+ * `opencode-pty` is re-signed with Aiden's Developer ID and minimal hardened-
+ * runtime entitlements during `signAsync`, which modifies Mach-O
+ * `LC_CODE_SIGNATURE`. Verify its exact upstream size, SHA-256, and checked-in
+ * provenance manifest right BEFORE signing so tampered bytes can never be signed.
+ */
+export async function verifyPinnedOpencodePtyBeforeSigning(
+  appPath,
+  { arch = process.arch, hash = sha256 } = {},
+) {
+  const spec = opencodePtyTargetSpec("darwin", arch);
+  if (!spec) {
+    throw new Error(`Unsupported macOS opencode-pty target architecture: darwin-${arch}`);
+  }
+  const { binary, provenance } = packagedOpencodePtyPaths(appPath);
+  const info = await lstat(binary);
+  if (!info.isFile() || info.isSymbolicLink() || (await realpath(binary)) !== binary) {
+    throw new Error(
+      `The packaged opencode-pty helper is not a regular, non-symlinked file: ${binary}`,
+    );
+  }
+  if (info.size !== spec.binaryBytes) {
+    throw new Error(
+      `Packaging changed the pinned opencode-pty size: expected ${spec.binaryBytes}, received ${info.size}`,
+    );
+  }
+  const actualHash = await hash(binary);
+  if (actualHash !== spec.binarySha256) {
+    throw new Error(
+      `Packaging changed the pinned opencode-pty binary: expected ${spec.binarySha256}, received ${actualHash}`,
+    );
+  }
+  const provenanceInfo = await lstat(provenance);
+  if (
+    !provenanceInfo.isFile() ||
+    provenanceInfo.isSymbolicLink() ||
+    (await realpath(provenance)) !== provenance
+  ) {
+    throw new Error(
+      `The packaged opencode-pty provenance manifest is not a regular, non-symlinked file: ${provenance}`,
+    );
+  }
+  const manifest = JSON.parse(await readFile(provenance, "utf8"));
+  assertOpencodePtyArtifactManifest(manifest);
+}
+
 export async function sign(options) {
   if (process.platform !== "darwin") {
     throw new Error("The Aiden macOS signing hook can only run on macOS.");
@@ -219,6 +283,7 @@ export async function sign(options) {
   await verifyPinnedDriver(driver);
   await verifyPinnedLume(options.app);
   await verifyPinnedLinuxGuestDriver(options.app);
+  await verifyPinnedOpencodePtyBeforeSigning(options.app);
   await signAsync(createAidenMacSignOptions(options));
   await verifyPinnedDriver(driver);
   await verifyPinnedLume(options.app);

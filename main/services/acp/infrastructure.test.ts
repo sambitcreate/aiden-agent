@@ -3,10 +3,17 @@ import { execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { writeFileSync } from "node:fs";
 import path from "node:path";
-import { PassThrough } from "node:stream";
+import { PassThrough, Readable, Writable } from "node:stream";
 import test from "node:test";
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
+import {
+  agent as acpAgent,
+  methods,
+  ndJsonStream,
+  PROTOCOL_VERSION,
+  RequestError,
+} from "@agentclientprotocol/sdk";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
 
@@ -14,8 +21,14 @@ import { createDeviceAgentTools } from "../devices/device-tools.js";
 import { createTodoExtensionRuntime } from "../rpiv-todo/extension.js";
 import { aidenLoopbackPorts } from "../loopback-ports.js";
 import { buildChildEnvironment } from "./environment.js";
-import { AcpConnection } from "./connection.js";
+import {
+  type AcpClientCapabilityOptions,
+  type AcpClientHandlers,
+  AcpConnection,
+  agentErrorCode,
+} from "./connection.js";
 import { redactSecrets } from "./errors.js";
+import { replaceSecretGroup } from "../../shared/redaction.js";
 import { AcpMcpBridge, sanitizeSchema } from "./mcp-bridge.js";
 import { AcpPidLedger } from "./pid-ledger.js";
 import { AcpProcess } from "./process.js";
@@ -44,11 +57,70 @@ test("child environment keeps PATH but strips credentials, Electron switches and
   }
 });
 
-test("redaction removes tokens, keys and OAuth parameters", () => {
+test("redaction removes tokens, keys and OAuth parameters", (t) => {
+  const group = "test:acp-errors-opaque";
+  const opaque = "acp-opaque-runtime-secret-5519";
+  t.after(() => replaceSecretGroup(group, []));
+  replaceSecretGroup(group, [opaque]);
+
   const redacted = redactSecrets(
-    'Bearer abcdefghijklmnop ya29.a0AbC AIzaSyD-abcdefghijklmnopqrstu https://x/?code=4/abc&state=xyz refresh_token":"1//0gAbCdEfGhIjKlMnOpQrStUv',
+    `Bearer abcdefghijklmnop ya29.a0AbC AIzaSyD-abcdefghijklmnopqrstu https://u:pw@x/?code=4/abc&state=xyz refresh_token":"1//0gAbCdEfGhIjKlMnOpQrStUv eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36 -----BEGIN PRIVATE KEY-----\nSECRETKEYBODY\n-----END PRIVATE KEY----- ${opaque}`,
   );
-  assert.doesNotMatch(redacted, /abcdefghijklmnop|ya29\.a0|AIzaSyD|4\/abc|state=xyz|1\/\/0gAb/u);
+  assert.doesNotMatch(
+    redacted,
+    /abcdefghijklmnop|ya29\.a0|AIzaSyD|u:pw|4\/abc|state=xyz|1\/\/0gAb|SflKxwRJSMeKKF2QT4fwpMeJf36|SECRETKEYBODY|acp-opaque-runtime-secret-5519/u,
+  );
+});
+
+test("AcpProcess frames multiline ANSI stderr and redacts onStderrLine/stderrTail while preserving onRawStderrLine", async (t) => {
+  const group = "test:acp-process-stderr-framing";
+  const opaque = "acp-stderr-opaque-secret-9921";
+  t.after(() => replaceSecretGroup(group, []));
+  replaceSecretGroup(group, [opaque]);
+
+  const framedLines: string[] = [];
+  const rawLines: string[] = [];
+  const authLine =
+    "__AIDEN_ANTIGRAVITY_AUTH_URL__https://accounts.google.com/o/oauth2/v2/auth?response_type=code&state=raw-state-123&redirect_uri=http%3A%2F%2F127.0.0.1%3A45678%2Fcb";
+  const child = new AcpProcess({
+    command: process.execPath,
+    args: [
+      "-e",
+      `process.stderr.write(${JSON.stringify(`\x1b[31m{\x1b[0m\n  "err": "${opaque}"\n}\n${authLine}\n`)});`,
+    ],
+    cwd: tempDir(),
+    env: { PATH: process.env.PATH ?? "" },
+    onStderrLine: (line) => framedLines.push(line),
+    onRawStderrLine: (line) => rawLines.push(line),
+  });
+  const exit = await child.exited;
+  assert.equal(exit.code, 0);
+  assert.equal(framedLines.length, 2);
+  assert.equal(framedLines[0]!.includes("\x1b["), false);
+  assert.equal(framedLines[0]!.includes(opaque), false);
+  assert.ok(framedLines[0]!.startsWith("{\n") && framedLines[0]!.endsWith("\n}"));
+  assert.equal(framedLines[1]!.includes("raw-state-123"), false);
+  assert.equal(exit.stderrTail.includes(opaque), false);
+  assert.equal(exit.stderrTail.includes("raw-state-123"), false);
+  assert.equal(exit.stderrTail.includes("\x1b["), false);
+  assert.ok(rawLines.includes(authLine), "raw observer receives intact OAuth sign-in URL");
+});
+
+test("AcpProcess settles exited when a redaction error occurs on stderr", async (t) => {
+  const group = "test:acp-process-redaction-error";
+  t.after(() => replaceSecretGroup(group, []));
+  replaceSecretGroup(group, ["lone-\uD800-acp-secret-4411"]);
+  const lines: string[] = [];
+  const child = new AcpProcess({
+    command: process.execPath,
+    args: ["-e", `process.stderr.write("ordinary stderr line\\n");`],
+    cwd: tempDir(),
+    env: { PATH: process.env.PATH ?? "" },
+    onStderrLine: (line) => lines.push(line),
+  });
+  const exit = await child.exited;
+  assert.equal(exit.code, 0);
+  assert.ok(lines.includes("ordinary stderr line"));
 });
 
 test("the process wrapper keeps protocol lines, drops stdout noise, and reports stderr lines", async () => {
@@ -334,6 +406,219 @@ test("finished requests to a running agent are not kept alive until it exits", a
   assert.ok(retained <= 1, `${retained} finished requests are still retained by the running agent`);
 });
 
+function connectInProcessPair(
+  t: test.TestContext,
+  options: {
+    handlers?: AcpClientHandlers;
+    capabilities?: AcpClientCapabilityOptions;
+  } = {},
+) {
+  const fake = Object.assign(new EventEmitter(), {
+    pid: undefined,
+    exitCode: null as number | null,
+    signalCode: null as NodeJS.Signals | null,
+    stdout: new PassThrough(),
+    stderr: new PassThrough(),
+    stdin: new PassThrough(),
+    kill(signal: NodeJS.Signals = "SIGTERM") {
+      fake.signalCode = signal;
+      fake.stdout.end();
+      setImmediate(() => fake.emit("exit", null, signal));
+      return true;
+    },
+  });
+  const child = new AcpProcess({
+    command: "agent",
+    args: [],
+    cwd: tempDir(),
+    env: {},
+    platform: "linux",
+    spawnImpl: (() => fake) as never,
+  });
+  const agentStream = ndJsonStream(
+    Writable.toWeb(fake.stdout) as WritableStream<Uint8Array>,
+    Readable.toWeb(fake.stdin) as ReadableStream<Uint8Array>,
+  );
+  let advertisedCapabilities:
+    | {
+        fs?: { readTextFile?: boolean; writeTextFile?: boolean };
+        terminal?: boolean;
+      }
+    | undefined;
+  const agentConn = acpAgent()
+    .onRequest(methods.agent.initialize, ({ params }) => {
+      advertisedCapabilities = params.clientCapabilities;
+      return {
+        protocolVersion: PROTOCOL_VERSION,
+        agentCapabilities: {},
+        authMethods: [],
+        agentInfo: { name: "test-agent", version: "1" },
+      };
+    })
+    .onRequest(methods.agent.authenticate, () => undefined)
+    .onRequest(methods.agent.session.load, () => undefined)
+    .onRequest(methods.agent.session.setMode, () => undefined)
+    .onRequest(methods.agent.logout, () => undefined)
+    .onRequest(methods.agent.session.resume, () => {
+      throw new RequestError(-32602, "Unknown session");
+    })
+    .onRequest(methods.agent.session.prompt, () => {
+      throw new RequestError(-32603, "Prompt failed");
+    })
+    .connect(agentStream);
+  t.after(async () => {
+    agentConn.close();
+    await child.close();
+  });
+  const connection = new AcpConnection(child, options.handlers, options.capabilities);
+  return { connection, agentConn, advertisedCapabilities: () => advertisedCapabilities };
+}
+
+test("AcpConnection normalizes empty responses, preserves agentErrorCode, and gates capabilities", async (t) => {
+  const { connection, agentConn, advertisedCapabilities } = connectInProcessPair(t, {
+    capabilities: { fileSystem: false },
+  });
+
+  // Initialize binds the advertised capability bits to the registered handlers.
+  const initialized = await connection.initialize();
+  assert.equal(initialized.protocolVersion, PROTOCOL_VERSION);
+  const advertised = advertisedCapabilities();
+  assert.ok(advertised);
+  assert.deepEqual(advertised.fs, { readTextFile: false, writeTextFile: false });
+  assert.equal(advertised.terminal, false);
+
+  // Empty responses from agent handlers normalize to {}.
+  assert.deepEqual(await connection.authenticate("oauth-personal"), {});
+  assert.deepEqual(await connection.loadSession("s-1", "/tmp", []), {});
+  assert.deepEqual(await connection.setMode("s-1", "yolo"), {});
+  assert.deepEqual(await connection.logout(), {});
+
+  // JSON-RPC error codes survive AcpConnection error wrapping, on request() and prompt().
+  await assert.rejects(
+    () => connection.resumeSession("missing", "/tmp", []),
+    (error: unknown) => {
+      assert.equal(agentErrorCode(error), -32602);
+      return true;
+    },
+  );
+  // prompt() waits out its unref'd 500 ms exit race; hold the test loop open for it.
+  const keepAlive = setTimeout(() => {}, 2_000);
+  try {
+    await assert.rejects(
+      () => connection.prompt({ sessionId: "s-1", prompt: [{ type: "text", text: "hi" }] }),
+      (error: unknown) => {
+        assert.equal(agentErrorCode(error), -32603);
+        return true;
+      },
+    );
+  } finally {
+    clearTimeout(keepAlive);
+  }
+
+  // Unadvertised terminal/* and fs/* requests return JSON-RPC -32601 (Method not found).
+  for (const call of [
+    () =>
+      agentConn.client.request(methods.client.terminal.create, {
+        sessionId: "s-1",
+        command: "echo",
+      }),
+    () =>
+      agentConn.client.request(methods.client.terminal.output, {
+        sessionId: "s-1",
+        terminalId: "term-1",
+      }),
+    () =>
+      agentConn.client.request(methods.client.terminal.release, {
+        sessionId: "s-1",
+        terminalId: "term-1",
+      }),
+    () =>
+      agentConn.client.request(methods.client.terminal.waitForExit, {
+        sessionId: "s-1",
+        terminalId: "term-1",
+      }),
+    () =>
+      agentConn.client.request(methods.client.terminal.kill, {
+        sessionId: "s-1",
+        terminalId: "term-1",
+      }),
+    () =>
+      agentConn.client.request(methods.client.fs.readTextFile, {
+        sessionId: "s-1",
+        path: "/tmp/x",
+      }),
+    () =>
+      agentConn.client.request(methods.client.fs.writeTextFile, {
+        sessionId: "s-1",
+        path: "/tmp/x",
+        content: "new",
+      }),
+  ]) {
+    await assert.rejects(call, (error: unknown) => {
+      assert.equal((error as { code?: unknown } | undefined)?.code, -32601);
+      return true;
+    });
+  }
+});
+
+test("AcpConnection registers fs/* only when file access is advertised and handled", async (t) => {
+  const calls: string[] = [];
+  const handlers: AcpClientHandlers = {
+    onUpdate() {},
+    async onPermission() {
+      return { outcome: { outcome: "cancelled" } };
+    },
+    async readTextFile(request) {
+      calls.push(`read:${request.path}`);
+      return { content: "hello" };
+    },
+    async writeTextFile(request) {
+      calls.push(`write:${request.path}`);
+      return {};
+    },
+  };
+
+  // Advertised + handled: initialize advertises fs and handlers receive requests.
+  const enabled = connectInProcessPair(t, {
+    handlers,
+    capabilities: { fileSystem: true },
+  });
+  await enabled.connection.initialize();
+  const advertised = enabled.advertisedCapabilities();
+  assert.ok(advertised);
+  assert.deepEqual(advertised.fs, { readTextFile: true, writeTextFile: true });
+  assert.equal(advertised.terminal, false);
+  assert.deepEqual(
+    await enabled.agentConn.client.request(methods.client.fs.readTextFile, {
+      sessionId: "s-1",
+      path: "/tmp/x",
+    }),
+    { content: "hello" },
+  );
+  await enabled.agentConn.client.request(methods.client.fs.writeTextFile, {
+    sessionId: "s-1",
+    path: "/tmp/x",
+    content: "new",
+  });
+  assert.deepEqual(calls, ["read:/tmp/x", "write:/tmp/x"]);
+
+  // Advertised without a handler: still no handler registration, so method-not-found.
+  const unhandled = connectInProcessPair(t, {
+    capabilities: { fileSystem: true },
+  });
+  await assert.rejects(
+    () =>
+      unhandled.agentConn.client.request(methods.client.fs.readTextFile, {
+        sessionId: "s-1",
+        path: "/tmp/x",
+      }),
+    (error: unknown) => {
+      assert.equal((error as { code?: unknown } | undefined)?.code, -32601);
+      return true;
+    },
+  );
+});
+
 test("the pid ledger only stops survivors still running the recorded binary", async () => {
   const file = path.join(tempDir(), "processes.json");
   const { dependencies, killed } = fakeLedgerSystem({
@@ -492,7 +777,18 @@ test("schema sanitizing keeps the callable subset and drops unknown keywords", (
   });
 });
 
-type JsonSchema = Record<string, any>;
+interface JsonSchema {
+  properties?: Record<string, JsonSchema>;
+  anyOf?: JsonSchema[];
+  oneOf?: JsonSchema[];
+  allOf?: JsonSchema[];
+  enum?: unknown[];
+  const?: unknown;
+  items?: JsonSchema;
+  additionalProperties?: unknown;
+  required?: string[];
+  [key: string]: unknown;
+}
 
 /** The values a sanitized schema lets the agent choose: each variant's enum, flattened. */
 const advertisedValues = (schema: JsonSchema | undefined): unknown[] =>
@@ -520,17 +816,14 @@ test("schema sanitizing keeps literal values, so bridged tools advertise the arg
   const todo = createTodoExtensionRuntime({ tasks: [], nextId: 1 }).extension.tools![0]!;
   const original = todo.parameters as JsonSchema;
   const sanitized = sanitizeSchema(todo.parameters)!;
+  const sanitizedProperties = sanitized.properties as Record<string, JsonSchema>;
   for (const property of ["action", "status"]) {
-    const literals = original.properties[property].anyOf.map(
+    const literals = original.properties![property]!.anyOf!.map(
       (variant: JsonSchema) => variant.const,
     );
-    assert.deepEqual(
-      advertisedValues((sanitized.properties as JsonSchema)[property]),
-      literals,
-      property,
-    );
+    assert.deepEqual(advertisedValues(sanitizedProperties[property]), literals, property);
   }
-  for (const action of advertisedValues((sanitized.properties as JsonSchema).action)) {
+  for (const action of advertisedValues(sanitizedProperties.action)) {
     assert.equal(Value.Check(todo.parameters, { action }), true, `${String(action)} is accepted`);
   }
 
@@ -541,7 +834,7 @@ test("schema sanitizing keeps literal values, so bridged tools advertise the arg
     port: {} as never,
   }).find((tool) => tool.name === "device_open")!;
   const platforms = advertisedValues(
-    (sanitizeSchema(deviceOpen.parameters)!.properties as JsonSchema).platform,
+    (sanitizeSchema(deviceOpen.parameters)!.properties as Record<string, JsonSchema>).platform,
   );
   assert.deepEqual(platforms, ["ios", "android"]);
   for (const platform of platforms)
@@ -555,7 +848,7 @@ test("schema sanitizing keeps literal values, so bridged tools advertise the arg
     ]),
   )!;
   assert.deepEqual(
-    (target.anyOf as JsonSchema[]).map((variant) => variant.properties.kind.enum),
+    (target.anyOf as JsonSchema[]).map((variant) => variant.properties!.kind!.enum),
     [["url"], ["environment-port"]],
   );
 });

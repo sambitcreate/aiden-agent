@@ -1,4 +1,5 @@
 import { AidenRemoteServiceError } from "./aiden-remote-errors.js";
+import { replaceSecretGroup } from "../shared/redaction.js";
 import { AidenOperationContractError } from "./aiden-remote-operation-contract.js";
 import { BOT_PERSON_INPUT_KIND } from "./bot-runtime/bot-input-entry.js";
 import { BOT_PEER_MESSAGE_ENTRY_KIND } from "../../renderer/shared/bot-peers.js";
@@ -45,7 +46,6 @@ import {
   projectAidenRemoteBotMemory,
   projectAidenRemoteBotPlan,
   projectBotSessionActivity,
-  projectBotSessionEntries,
   projectBotSessionState,
   redactRemoteError,
   tailWithinJsonBytes,
@@ -77,9 +77,10 @@ import {
   parseAidenRemoteBotSessionEntry,
   parseAidenRemoteBotSessionEvent,
   parseAidenRemoteBotSummary,
-  parseAidenSseFrames,
+  parseAidenRemoteJson,
   type AidenRemoteBotSessionEvent,
 } from "./aiden-remote-protocol.js";
+import { parsePeerSseFrame } from "./peer-sse.js";
 import {
   BOT_NOTICE_ENTRY_KIND,
   BotSessionError,
@@ -610,8 +611,33 @@ test("an answer the question does not accept is invalid and the question keeps w
   await service.close();
 });
 
-test("an answered question reads as the person's message; a stopped one shows nothing", () => {
-  const entries = projectBotSessionEntries([
+async function projectedSessionEntries(
+  entries: readonly RawEntry[],
+  options: {
+    submissions?: ReadonlyMap<string, string>;
+    audience?: Parameters<AidenRemoteBotSessionService["session"]>[1];
+  } = {},
+) {
+  const driven = drivenConversation([...entries]);
+  const fake = fakeRuntime({ kind: "idle" });
+  const service = runningOn(driven, {
+    ...fake,
+    runtime: {
+      ...fake.runtime,
+      ...(options.submissions
+        ? { placedSubmissions: async () => new Map(options.submissions) }
+        : {}),
+    },
+  });
+  try {
+    return (await service.session(BOT_ID, options.audience)).entries;
+  } finally {
+    await service.close();
+  }
+}
+
+test("an answered question reads as the person's message; a stopped one shows nothing", async () => {
+  const entries = await projectedSessionEntries([
     {
       id: 7,
       kind: "pi.tool-result",
@@ -677,23 +703,25 @@ const card = (id: number, pluginId: string, status = "pending"): RawEntry => ({
   data: { type: "connect_card", pluginId, reason: "I can read your mail.", status },
 });
 
-test("photos sent without words read as a caption on phones, and words keep their own text", () => {
+test("photos sent without words read as a caption on phones, and words keep their own text", async () => {
   const image = { type: "image", mimeType: "image/png", data: "iVBORw0KGgo=" };
   const withContent = (id: number, content: unknown[]): RawEntry => ({
     id,
     kind: "pi.user",
     model: [{ role: "user", content, timestamp: 1_700_000_000_000 }],
   });
-  const texts = projectBotSessionEntries([
-    withContent(1, [image]),
-    withContent(2, [image, image]),
-    withContent(3, [{ type: "text", text: "What is this?" }, image]),
-  ] as never).map((entry) => (entry.type === "message" ? entry.text : entry.type));
+  const texts = (
+    await projectedSessionEntries([
+      withContent(1, [image]),
+      withContent(2, [image, image]),
+      withContent(3, [{ type: "text", text: "What is this?" }, image]),
+    ] as never)
+  ).map((entry) => (entry.type === "message" ? entry.text : entry.type));
   assert.deepEqual(texts, ["Sent a photo", "Sent 2 photos", "What is this?"]);
 });
 
-test("phones see what the Mac shows: no self-intro prompt, no [SILENT] turn, and a failed turn surfaces", () => {
-  const entries = projectBotSessionEntries([
+test("phones see what the Mac shows: no self-intro prompt, no [SILENT] turn, and a failed turn surfaces", async () => {
+  const entries = await projectedSessionEntries([
     notice(1, { notice: "hidden_input", requestId: "intro:bot" }),
     user(2, "Introduce yourself to me for the first time."),
     assistant(3, "Hi, I'm your Meal Planner."),
@@ -731,8 +759,8 @@ test("phones see what the Mac shows: no self-intro prompt, no [SILENT] turn, and
   assert.deepEqual(parseAidenRemoteBotSessionEntry(failed), failed);
 });
 
-test("a failed routine or self-intro turn has nothing to retry, and text written before the failure stays", () => {
-  const entries = projectBotSessionEntries([
+test("a failed routine or self-intro turn has nothing to retry, and text written before the failure stays", async () => {
+  const entries = await projectedSessionEntries([
     notice(1, { notice: "routine", label: "Weekly plan", requestId: "routine:t:2" }),
     user(2, `Plan the week.\n\n${BOT_ROUTINE_SILENT_INSTRUCTION}`),
     assistant(3, "", "error"),
@@ -757,9 +785,9 @@ test("a failed routine or self-intro turn has nothing to retry, and text written
   );
 });
 
-test("a routine label cut at the wire bound never splits an emoji, so the session stays servable", () => {
+test("a routine label cut at the wire bound never splits an emoji, so the session stays servable", async () => {
   const label = `${"a".repeat(119)}🍳 breakfast`;
-  const entries = projectBotSessionEntries([
+  const entries = await projectedSessionEntries([
     notice(1, { notice: "routine", label, requestId: "routine:t:1" }),
     user(2, "Cook something \uD83D"),
   ] as never);
@@ -777,7 +805,7 @@ test("a routine label cut at the wire bound never splits an emoji, so the sessio
   const message = session.entries[0];
   assert.equal(message?.type, "message");
   assert.equal(message?.type === "message" && message.label, `${"a".repeat(119)}🍳`);
-  assert.equal(message?.type === "message" && message.text, "Cook something �");
+  assert.equal(message?.type === "message" && message.text, "Cook something \uFFFD");
 });
 
 test("routine errors reach phones without local paths or key-shaped secrets", () => {
@@ -788,6 +816,16 @@ test("routine errors reach phones without local paths or key-shaped secrets", ()
   assert.ok(!redacted.includes("sk-abcdef"), redacted);
   assert.match(redacted, /^ENOENT: no such file/u);
   assert.equal(redactRemoteError("   "), "This routine failed.");
+});
+
+test("routine errors consult the shared runtime secret registry", (t) => {
+  const group = "test:remote-routine-registry";
+  const opaque = "remote-opaque-runtime-secret-5214";
+  t.after(() => replaceSecretGroup(group, []));
+  replaceSecretGroup(group, [opaque]);
+  const redacted = redactRemoteError(`failed with ${opaque}`);
+  assert.equal(redacted.includes(opaque), false);
+  assert.ok(redacted.includes("[redacted]"));
 });
 
 /**
@@ -843,11 +881,55 @@ function drivenConversation(initial: RawEntry[], initialDocs: Record<string, unk
   };
 }
 
+type SessionEntryRecord = {
+  id: string;
+  type: string;
+  status?: string;
+  text: string;
+  exchangeId?: string;
+  createdAt?: string;
+  submissionId: string;
+  [key: string]: unknown;
+};
+
+type FrameActivity = {
+  phase: string;
+  app?: string;
+  startedAt: number;
+  [key: string]: unknown;
+};
+
+type FrameSession = {
+  entries: SessionEntryRecord[];
+  state: string;
+  approval: unknown;
+  activity: FrameActivity;
+  queued: Array<{ submissionId: string; [key: string]: unknown }>;
+  partial?: string;
+  hasOlder: boolean;
+  epoch: string;
+  plan: { status: string; [key: string]: unknown };
+  [key: string]: unknown;
+};
+
+interface FramePayload {
+  session: FrameSession;
+  entry: SessionEntryRecord;
+  activity: FrameActivity;
+  queued: Array<{ submissionId: string; [key: string]: unknown }>;
+  issues: Array<{ id: string; resolved: boolean; [key: string]: unknown }>;
+  accessRequest?: { approvalCount?: number; [key: string]: unknown };
+  approval?: { alwaysCount?: number; [key: string]: unknown };
+  handoff?: { waitId?: string; [key: string]: unknown };
+  state?: string;
+  [key: string]: unknown;
+}
+
 interface Frame {
   type: string;
   seq: number;
   epoch: string;
-  payload: any;
+  payload: FramePayload;
 }
 
 /** Serve one Bot's SSE stream over HTTP and collect parsed frames. */
@@ -1043,8 +1125,8 @@ test("a phone watching the chat sees a connect card turn connected once the app 
         stream.frames.some(
           (frame) =>
             frame.type === "snapshot" &&
-            frame.payload.session.entries.some(
-              (entry: any) => entry.type === "connect_card" && entry.status === "connected",
+            (frame.payload.session as { entries: SessionEntryRecord[] }).entries.some(
+              (entry) => entry.type === "connect_card" && entry.status === "connected",
             ),
         ) && stream.frames.length >= 2,
       "the connected card",
@@ -1077,10 +1159,13 @@ test("a connect card refreshed outside the phone's window does not reappear at t
   const stream = await openStream(service);
   try {
     await stream.until(() => stream.frames.length >= 1, "the first snapshot");
-    const first = stream.frames[0]!.payload.session;
+    const first = stream.frames[0]!.payload.session as {
+      hasOlder: boolean;
+      entries: SessionEntryRecord[];
+    };
     assert.equal(first.hasOlder, true);
     assert.equal(
-      first.entries.some((entry: any) => entry.type === "connect_card"),
+      first.entries.some((entry) => entry.type === "connect_card"),
       false,
       "the card starts outside the window",
     );
@@ -1094,11 +1179,13 @@ test("a connect card refreshed outside the phone's window does not reappear at t
     );
     const refreshed = stream.frames[stream.frames.length - 1]!;
     assert.equal(refreshed.type, "snapshot");
-    const texts = refreshed.payload.session.entries.map((entry: any) => entry.text);
-    assert.equal(texts.at(-1), "Message 202", "the newest message stays last");
+    const texts = (refreshed.payload.session as { entries: SessionEntryRecord[] }).entries.map(
+      (entry) => entry.text,
+    );
+    assert.equal(texts[texts.length - 1], "Message 202", "the newest message stays last");
     assert.deepEqual(
       texts,
-      first.entries.map((entry: any) => entry.text),
+      first.entries.map((entry) => entry.text),
     );
   } finally {
     await stream.close();
@@ -1637,7 +1724,62 @@ test("a phone can deny a Bot approval but only the Mac can allow Computer Use", 
 // Contract revision 27: memory, routine proposals and suggestions, `bot:cards`
 // ---------------------------------------------------------------------------
 
-async function contractFixture(): Promise<Record<string, any>> {
+interface ContractFixtureUpload {
+  request: { name: string; mimeType: string; data: string };
+  response: { id: string; kind: string; size: number; [key: string]: unknown };
+}
+
+interface ContractFixtureHandoffCard {
+  waitId: string;
+  action: string;
+  why: string;
+  takesNote?: boolean;
+  onMac?: boolean;
+  [key: string]: unknown;
+}
+
+interface ContractFixture {
+  botSessionCards: { entries: Record<string, unknown>[] };
+  botMemory: Omit<BotMemoryView, "updatedAt"> & { updatedAt: string };
+  botMemoryEdit: {
+    request: BotMemoryEditInput;
+    errors: Array<{ status: number; code: string }>;
+  };
+  botRoutineProposalRespond: {
+    request: BotRoutineProposalRespondInput;
+    response: Record<string, unknown>;
+  };
+  botAttachments: {
+    imageUpload: ContractFixtureUpload;
+    textUpload: ContractFixtureUpload;
+    rejectedSends: unknown[];
+  };
+  botHandoffs: {
+    session: Record<string, unknown>;
+    pausedSession: Record<string, unknown>;
+    pausedError: { error: { code: string; message: string; [key: string]: unknown } };
+    events: Frame[];
+    noNoteHandoff: ContractFixtureHandoffCard;
+    onMacHandoff: ContractFixtureHandoffCard;
+    answer: { request: Record<string, unknown>; response: Record<string, unknown> };
+    pause: { response: Record<string, unknown> };
+    unpause: { response: Record<string, unknown> };
+    openOnMac: { request: Record<string, unknown>; response: Record<string, unknown> };
+    legacy: {
+      session: Record<string, unknown>;
+      pausedSession: Record<string, unknown>;
+      pausedError: { error: { code: string; message: string; [key: string]: unknown } };
+      events: Frame[];
+    };
+  };
+  botImages: {
+    entry: { id?: string; size?: number; name: string; [key: string]: unknown };
+    legacyEntry: { id?: string; [key: string]: unknown };
+  };
+  [key: string]: unknown;
+}
+
+async function contractFixture(): Promise<ContractFixture> {
   return JSON.parse(
     await readFile(
       path.resolve(process.cwd(), "protocol/aiden-remote/v1/fixtures/contract.json"),
@@ -2938,7 +3080,9 @@ function assertEveryFrameFits(blocks: readonly string[]) {
       Buffer.byteLength(block, "utf8") <= AIDEN_REMOTE_MAX_SSE_FRAME_BYTES,
       "a frame exceeds the transport limit",
     );
-    assert.equal(parseAidenSseFrames(block).length, 1);
+    const frame = parsePeerSseFrame(block);
+    assert.ok(frame.id && frame.id.length > 0, "every SSE frame carries an id");
+    parseAidenRemoteJson(frame.data, "SSE JSON data");
   }
 }
 
@@ -3775,8 +3919,8 @@ test("a person's send carries its submissionId on its bubble in frames and on a 
   }
 });
 
-test("only the person's own message is tagged: a routine's input and a question answer never carry a submissionId", () => {
-  const entries = projectBotSessionEntries(
+test("only the person's own message is tagged: a routine's input and a question answer never carry a submissionId", async () => {
+  const entries = await projectedSessionEntries(
     [
       user(1, "Plan dinners"),
       notice(2, { notice: "routine", label: "Morning brief", requestId: "routine:t:1" }),
@@ -3797,14 +3941,17 @@ test("only the person's own message is tagged: a routine's input and a question 
       assistant(5, "Done."),
       user(6, "Thanks"),
     ] as never,
-    // A runtime that wrongly listed every entry: only the person's own messages take an id.
-    new Map([
-      ["1", "17"],
-      ["3", "18"],
-      ["4", "19"],
-      ["5", "20"],
-      ["6", "bad id"],
-    ]),
+    {
+      // A runtime that wrongly listed every entry: only the person's own messages take an id.
+      submissions: new Map([
+        ["1", "17"],
+        ["3", "18"],
+        ["4", "19"],
+        ["5", "20"],
+        ["6", "bad id"],
+      ]),
+      audience: { activity: true },
+    },
   );
   assert.deepEqual(
     entries.map((entry) =>
@@ -5189,18 +5336,19 @@ test("a hand-off answer reads as the person's message, and a call id the wire re
     action: "Enter the 2FA code your bank sent you",
     note: "The code was from 9:01.",
   };
-  const answerEntry = fixture.events.find((event: { type: string }) => event.type === "entry")
-    .payload.entry;
-  assert.deepEqual(projectBotSessionEntries([handoffResult(42, done)] as never), [answerEntry]);
+  const answerEntry = fixture.events.find((event) => event.type === "entry")!.payload.entry;
+  assert.deepEqual(await projectedSessionEntries([handoffResult(42, done)] as never), [
+    answerEntry,
+  ]);
 
-  const [skipped] = projectBotSessionEntries([
+  const [skipped] = await projectedSessionEntries([
     handoffResult(43, { ...done, outcome: "skipped", note: undefined }),
   ] as never);
   assert.equal(
     skipped?.type === "message" && skipped.text,
     "You skipped this: Enter the 2FA code your bank sent you",
   );
-  const [signedIn] = projectBotSessionEntries([
+  const [signedIn] = await projectedSessionEntries([
     handoffResult(44, {
       kind: "sign_in",
       outcome: "done",
@@ -5211,25 +5359,25 @@ test("a hand-off answer reads as the person's message, and a call id the wire re
   assert.equal(signedIn?.type === "message" && signedIn.text, "You signed in to bank.example.com");
   // A stopped card records no answer: nothing on the person's side.
   assert.deepEqual(
-    projectBotSessionEntries([handoffResult(45, done, { isError: true })] as never).filter(
+    (await projectedSessionEntries([handoffResult(45, done, { isError: true })] as never)).filter(
       (entry) => entry.type === "message",
     ),
     [],
   );
 
-  const odd = (toolCallId: string) =>
-    projectBotSessionEntries([handoffResult(46, done, { toolCallId })] as never)[0]!;
-  const first = odd("call/with spaces and ünïcode");
+  const odd = async (toolCallId: string) =>
+    (await projectedSessionEntries([handoffResult(46, done, { toolCallId })] as never))[0]!;
+  const first = await odd("call/with spaces and ünïcode");
   assert.match(first.id, /^entry_handoff_[0-9a-f]{32}$/u);
   assert.deepEqual(parseAidenRemoteBotSessionEntry(first), first);
   assert.equal(
-    odd("call/with spaces and ünïcode").id,
+    (await odd("call/with spaces and ünïcode")).id,
     first.id,
     "the same row keys the same bubble on every snapshot",
   );
-  assert.notEqual(odd("call/other").id, first.id);
+  assert.notEqual((await odd("call/other")).id, first.id);
   assert.equal(
-    odd(`call_${"x".repeat(200)}`).id.length,
+    (await odd(`call_${"x".repeat(200)}`)).id.length,
     "entry_handoff_".length + 32,
     "a call id past the wire bound",
   );
@@ -5682,8 +5830,8 @@ test("a card's desktop-only settings action never crosses the wire, and a settle
   }
 });
 
-test("Bot messaging projects to existing labelled messages, including bounded saved answers", () => {
-  const rows = projectBotSessionEntries([
+test("Bot messaging projects to existing labelled messages, including bounded saved answers", async () => {
+  const rows = await projectedSessionEntries([
     {
       id: 1,
       kind: "aiden.bot-notice",
@@ -5754,7 +5902,7 @@ test("Bot messaging projects to existing labelled messages, including bounded sa
   assert.ok(rows[2].text.length <= 16000);
   for (const row of rows) assert.deepEqual(parseAidenRemoteBotSessionEntry(row), row);
   assert.equal(JSON.stringify(rows).includes("frame instructions"), false);
-  const afterCrash = projectBotSessionEntries([
+  const afterCrash = await projectedSessionEntries([
     {
       id: 5,
       kind: "aiden.bot-notice",
@@ -8108,7 +8256,7 @@ test("a device pages back from the oldest entry it holds to the start of the cha
   try {
     const session = await service.session(BOT_ID);
     assert.equal(session.hasOlder, true);
-    let texts = session.entries.map((entry: any) => entry.text as string);
+    let texts = session.entries.map((entry) => (entry as SessionEntryRecord).text as string);
     let before = session.entries[0]!.id;
     let hasOlder = true;
     let pages = 0;
@@ -8116,7 +8264,10 @@ test("a device pages back from the oldest entry it holds to the start of the cha
       const page = await service.olderEntries(BOT_ID, { before, limit: 25 });
       assert.equal(page.epoch, session.epoch, "a page names the session it belongs to");
       assert.ok(page.entries.length > 0 && page.entries.length <= 25);
-      texts = [...page.entries.map((entry: any) => entry.text as string), ...texts];
+      texts = [
+        ...page.entries.map((entry) => (entry as SessionEntryRecord).text as string),
+        ...texts,
+      ];
       before = page.entries[0]!.id;
       hasOlder = page.hasOlder;
       pages += 1;
@@ -8284,7 +8435,9 @@ test("the person takes back a queued message before its turn: it never runs, and
     await waitFor(async () => (await runtime.state(BOT_ID)).kind === "idle", {
       what: "the turns to end",
     });
-    const texts = (await service.session(BOT_ID)).entries.map((entry: any) => entry.text);
+    const texts = (await service.session(BOT_ID)).entries.map(
+      (entry) => (entry as SessionEntryRecord).text,
+    );
     assert.equal(
       texts.includes("Then forget it"),
       false,
@@ -8468,8 +8621,8 @@ test("refreshConnectCards invalidates cached projections after pi.live streaming
         stream.frames.some(
           (frame) =>
             frame.type === "snapshot" &&
-            frame.payload.session.entries.some(
-              (entry: any) => entry.type === "connect_card" && entry.status === "connected",
+            (frame.payload.session as { entries: SessionEntryRecord[] }).entries.some(
+              (entry) => entry.type === "connect_card" && entry.status === "connected",
             ),
         ),
       "the connected card snapshot",
@@ -8484,11 +8637,11 @@ test("refreshConnectCards invalidates cached projections after pi.live streaming
         stream.frames.some(
           (frame) =>
             frame.type === "entry" &&
-            (frame.payload as any)?.entry?.type === "connect_card" &&
-            (frame.payload as any)?.entry?.status === "pending",
+            (frame.payload.entry as SessionEntryRecord | undefined)?.type === "connect_card" &&
+            (frame.payload.entry as SessionEntryRecord | undefined)?.status === "pending",
         ) &&
         stream.frames.some(
-          (frame) => frame.type === "partial" && (frame.payload as any)?.text === "Checking again…",
+          (frame) => frame.type === "partial" && frame.payload.text === "Checking again…",
         ),
       "the reverted pending card update",
     );

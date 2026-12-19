@@ -8,7 +8,9 @@ import {
   type BotIssueAction,
 } from "../../renderer/shared/bot-issues.js";
 import type { BotIssueActResult } from "../services/bot-issues/service.js";
-import { registerBotIssueHandlers } from "./bot-issues.js";
+import { createBotIssueHandlers } from "./bot-issues.js";
+import { BOT_IPC_GROUP } from "./bot-lazy-groups.js";
+import { bindTrustedIpcHandlersForTest } from "./test-support/trusted-ipc.js";
 
 const ISSUE: BotIssue = {
   id: "5f0c1a2e-7b3d-4e9a-8c61-0d2e3f4a5b6c",
@@ -26,19 +28,22 @@ function setup(result: BotIssueActResult = "done") {
   const handlers = new Map<string, (event: unknown, ...args: unknown[]) => unknown>();
   const acts: Array<{ botId: string; issueId: string; action: BotIssueAction }> = [];
   const lists: Array<{ botId: string; options: { open?: boolean } | undefined }> = [];
-  registerBotIssueHandlers({
-    handle: (channel, handler) => void handlers.set(channel, handler),
-    issues: {
-      act: async (botId, issueId, action) => {
-        acts.push({ botId, issueId, action });
-        return result;
+  bindTrustedIpcHandlersForTest(
+    BOT_IPC_GROUP,
+    (channel, handler) => void handlers.set(channel, handler),
+    createBotIssueHandlers({
+      issues: {
+        act: async (botId, issueId, action) => {
+          acts.push({ botId, issueId, action });
+          return result;
+        },
+        list: async (botId, options) => {
+          lists.push({ botId, options });
+          return [ISSUE];
+        },
       },
-      list: async (botId, options) => {
-        lists.push({ botId, options });
-        return [ISSUE];
-      },
-    },
-  });
+    }),
+  );
   /** Exactly what preload does: the handler's arguments reach it as sent. */
   const invoke = (channel: string, input: unknown) =>
     Promise.resolve(handlers.get(channel)!(null, input));

@@ -18,6 +18,7 @@ import type {
   ChatMeta as SharedChatMeta,
   ChatRole,
   ChatStartParamsBase,
+  ChatTurnSettlement,
   ModelCost,
   ModelInfo,
   ModelMetadataSource,
@@ -148,6 +149,7 @@ export type GitHubPullRequestCreateResult =
 
 export type {
   ChatRole,
+  ChatTurnSettlement,
   AttachmentKind,
   Attachment,
   ModelCost,

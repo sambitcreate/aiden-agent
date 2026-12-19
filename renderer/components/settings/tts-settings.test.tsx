@@ -248,6 +248,7 @@ test("clearing generated audio stops preview first and reports failure", async (
 test("each setup and reading switch is named by its row and saves its own setting", () => {
   const patches: unknown[] = [];
   render(<TtsSettingsView {...props({ onPatch: (patch) => void patches.push(patch) })} />);
+  fireEvent.click(screen.getByText("No note · Inline code on · Code blocks off"));
   fireEvent.click(screen.getByRole("switch", { name: "Read aloud" }));
   fireEvent.click(screen.getByRole("switch", { name: "Read inline code" }));
   fireEvent.click(screen.getByRole("switch", { name: "Read fenced code blocks" }));
@@ -257,4 +258,74 @@ test("each setup and reading switch is named by its row and saves its own settin
     { reading: { ...reading, inlineCode: !reading.inlineCode } },
     { reading: { ...reading, fencedCode: !reading.fencedCode } },
   ]);
+});
+
+test("when Read aloud is disabled, secondary controls fold while Cloud processing and Clear generated audio stay visible", () => {
+  render(<TtsSettingsView {...props(withSettings({ enabled: false }))} />);
+  screen.getByRole("switch", { name: "Read aloud" });
+  screen.getByText(/Connected · Saved Google key/u);
+  screen.getByText(/Read aloud sends the selected response text to Google/u);
+  screen.getByRole("button", { name: "Clear generated audio" });
+
+  const optionsSummary = screen.getByText("Voice and model options");
+  const details = optionsSummary.closest("details") as HTMLDetailsElement | null;
+  assert.ok(details);
+  assert.equal(details.open, false);
+  screen.getByText(/Saved Google key · Gemini 3\.8 Flash TTS · Default \(Kore\) · Neutral/u);
+});
+
+test("when Read aloud is off and setup is needed, the key source stays outside the fold", () => {
+  const disabled = withSettings({ enabled: false });
+  render(
+    <TtsSettingsView
+      {...props({
+        ...disabled,
+        snapshot: {
+          ...disabled.snapshot!,
+          credentialReady: false,
+          credentialSourceLabel: "",
+        },
+      })}
+    />,
+  );
+  const source = screen.getByRole("combobox", { name: "Google API key source" });
+  const details = screen
+    .getByText("Voice and model options")
+    .closest("details") as HTMLDetailsElement | null;
+  assert.ok(details);
+  assert.equal(details.open, false);
+  assert.equal(details.contains(source), false);
+  screen.getByText(/Needs setup/u);
+  screen.getByText(/Saved Google key · Gemini 3\.8 Flash TTS · Default \(Kore\) · Neutral/u);
+});
+
+test("a preview error stays outside the collapsed Voice and model options fold", () => {
+  render(
+    <TtsSettingsView
+      {...props({
+        ...withSettings({ enabled: false }),
+        previewError: { message: "Voice unavailable." },
+      })}
+    />,
+  );
+  const alert = screen.getByRole("alert");
+  const details = screen
+    .getByText("Voice and model options")
+    .closest("details") as HTMLDetailsElement | null;
+  assert.ok(details);
+  assert.equal(details.contains(alert), false);
+  assert.match(alert.textContent ?? "", /Voice unavailable\./u);
+});
+
+test("when Read aloud is enabled, Delivery & code reading folds behind a live summary and Speech model exposes an InfoHint", async () => {
+  render(<TtsSettingsView {...props()} />);
+  const summary = screen.getByText("No note · Inline code on · Code blocks off");
+  const details = summary.closest("details") as HTMLDetailsElement | null;
+  assert.ok(details);
+  assert.equal(details.open, false);
+
+  const hint = screen.getByRole("button", { name: "About speech model" });
+  fireEvent.click(hint);
+  const tooltip = await screen.findByRole("tooltip");
+  assert.match(tooltip.textContent ?? "", /Flash-Lite/u);
 });
