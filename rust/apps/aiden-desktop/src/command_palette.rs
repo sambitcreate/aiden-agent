@@ -459,7 +459,16 @@ fn items_for_inner(
             let surface = CommandSurface::v0_2();
             let mut defs: Vec<_> = COMMANDS
                 .iter()
-                .filter(|def| def.show_in_palette && surface.has(def.id))
+                .filter(|def| {
+                    def.show_in_palette
+                        && (surface.has(def.id)
+                            || (def.id == CommandId::ImagesOpen && s.create_images_enabled())
+                            || (def.id == CommandId::DesignToggle && s.design_mode_enabled())
+                            || (def.id == CommandId::DesignExpand && crate::design::layout::expanded(s).is_some())
+                            || (def.id == CommandId::DesignCanvasFind
+                                && s.design_live_enabled()
+                                && s.is_open_chat_design_mode_on()))
+                })
                 .filter(|def| !def.palette_when_available.unwrap_or(false) || s.kernel.commands.can_run(def.id, s))
                 .collect();
             defs.sort_by_key(|def| state.recent_commands.iter().position(|id| *id == def.id).unwrap_or(usize::MAX));

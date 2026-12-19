@@ -24,6 +24,7 @@ aiden-agent-runtime.workspace = true
 aiden-compaction.workspace = true
 aiden-chats.workspace = true
 aiden-composer-core.workspace = true
+aiden-design-core.workspace = true
 # NOTE R-github: the single `composio` service tool in MCP turns (`createComposioServiceAgentTool`).
 aiden-composio.workspace = true
 aiden-goals.workspace = true
@@ -45,6 +46,7 @@ base64.workspace = true
 # Child chats: call digest + completion request ids, and result_schema validation.
 sha2.workspace = true
 jsonschema.workspace = true
+rustix.workspace = true
 
 [dev-dependencies]
 aiden-agent-testkit.workspace = true

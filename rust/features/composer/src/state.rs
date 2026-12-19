@@ -1,7 +1,7 @@
 //! Per-window composer view state (opencode-rune's `ViewState` pattern: handlers reach it
 //! through [`crate::ComposerHost::composer_mut`]).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
 use aiden_composer_core::ask_user_question::{
     AskUserQuestionAnswer, AskUserQuestionPrompt, AskUserQuestionResponse, recommended_ask_user_answers,
@@ -231,14 +231,40 @@ impl QuestionState {
 pub struct PendingSend {
     /// The chat whose submission is in flight (captured when Send starts).
     pub chat_id: String,
-    /// The submitted draft and attachments (text already includes formatted mentions).
+    /// The submitted draft and attachments (text already includes formatted mentions, and
+    /// attachments include any transient design comment / element attachments).
     pub draft: crate::SubmittedDraft,
+    /// The person's own staged attachments before transient design attachments were appended;
+    /// restored on failed send so `Design comments.txt` / `Design elements.txt` never enter the
+    /// attachment row (`draftAttachments` in `composer.tsx`).
+    pub draft_attachments: Vec<Attachment>,
     /// Raw editor text before mention prefixing, restored on failed send.
     pub raw_text: String,
     /// Staged `@` mention chips, restored on failed send.
     pub mentions: Vec<aiden_composer_core::mentions::ComposerMention>,
     /// Revision after `SendStarted` cleared the selected skill, for `SendFailed` restoration.
     pub optimistic_skill_revision: u64,
+    /// Token from `mark_design_comments_sent` to `done()` / `undo()` on settle.
+    pub design_comment_send: Option<crate::design::DesignCommentSendToken>,
+    /// Token from `DesignElementChipStore::take` to `done()` / `undo()` on settle.
+    pub design_chip_send: Option<crate::design::DesignChipSendToken>,
+}
+
+/// A prepared send waiting for an asynchronous `mark_design_comments_sent` save to settle.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PendingDesignCommentSave {
+    /// Monotonic identifier assigned when this save was started, so concurrent saves never swap.
+    pub save_id: u64,
+    pub chat_id: String,
+    pub draft: crate::SubmittedDraft,
+    pub draft_attachments: Vec<Attachment>,
+    pub raw_text: String,
+    pub submission_text: String,
+    pub mentions: Vec<aiden_composer_core::mentions::ComposerMention>,
+    pub submitted_skill_revision: u64,
+    pub mode: crate::SendMode,
+    pub visualize: bool,
+    pub peeked_chip_ids: Vec<String>,
 }
 
 /// Everything the composer view keeps.
@@ -343,4 +369,18 @@ pub struct ComposerState {
     pub grabbed_close_at: Option<i64>,
     /// `copyTimerRef`: "Copied element context" turns back at this time (ms).
     pub grabbed_copied_until: Option<i64>,
+    /// True while `mark_design_comments_sent` is in flight before the message sends.
+    pub comment_send_pending: bool,
+    /// Prepared send waiting on an asynchronous `mark_design_comments_sent` reply.
+    pub pending_comment_save: Option<PendingDesignCommentSave>,
+    /// Asynchronous design-comment saves detached when switching away from their originating chat.
+    pub detached_comment_saves: VecDeque<PendingDesignCommentSave>,
+    /// Whether the design comment tray's comment list is expanded.
+    pub design_comments_expanded: bool,
+    /// Polite screen-reader announcement after removing a design element chip.
+    pub design_chip_announcement: String,
+    /// Monotonic id counter for generated `Design comments.txt` / `Design elements.txt` attachments.
+    pub design_attachment_seq: u64,
+    /// Monotonic id counter for parked asynchronous `mark_design_comments_sent` saves.
+    pub design_comment_save_seq: u64,
 }

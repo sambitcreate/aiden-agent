@@ -1076,16 +1076,40 @@
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-server/tests/serve_analytics.rs"
+    ],
+    "portedAgainst": {
+      "commit": "16e4eacf7",
+      "sha256": "2109041e5a27d1c732730ad7db69e46285c8bbf0f73e8f1ce9c9f63eedb0d031"
+    },
+    "reason": "46 of 47 TS cases pass in rust/apps/aiden-server/tests/serve_analytics.rs (59 tests total, including all 5 real CARGO_BIN_EXE_aiden-server binary subprocess cases, survivable Tokio task panic non-hanging finish() and analytics retention, real binary serve SIGTERM analytics lifecycle, subprocess fatal crash capture via default panic hook/rethrow, .lease.lock exclusion, unlocked HTTP POST, os_major, and phone_paired link). Only the Node ESM chunk-load trace case remains excluded as js-runtime-only (n/a).",
+    "excludedCases": [
+      {
+        "title": "the analytics core and client are not evaluated outside a server that may send",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "Inspects Node ESM dist/app/chunks code-splitting and runs `node --import trace-loads.mjs` to assert dynamic JS module evaluation; a compiled Rust binary has no dynamic JS chunk graph. Behavioral non-construction of transports when blocked is covered by the keyless, CI, DNT and pending-notice Rust cases."
+      }
+    ]
   },
   {
     "ts": "packages/cli/tests/background-subagents.test.mjs",
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "source-contract",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-server/tests/serve_hosts/background_subagents.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632",
+      "sha256": "b426f18783dcf9143e7028d913920833ec99265a3899c84de282b4a13d93e93d"
+    },
+    "reason": "Exercises real multi-turn run_cli_subagent over StreamFn/PiRuntime with deadline-bounded tool calls, real default read-only depth-1 background runner and default acceptance reviewer using parent provider/model, live steer delivery, single-fire CliEscalationRegistry hooks, default workflow worktree_manager with real workspace_id/notices, CliMemoryRefinementsService, and approve_custom_agent. Shipped serve_startup::serve_owned initializes CliBackgroundSubagents and wires workspace revocation."
   },
   {
     "ts": "packages/cli/tests/bundle.test.mjs",
@@ -1102,96 +1126,200 @@
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-server/tests/serve_daemon_turns/daemon_turns_core.rs",
+      "rust/apps/aiden-server/tests/serve_daemon_turns/daemon_turns_hooks_cache.rs",
+      "rust/apps/aiden-server/tests/serve_daemon_turns/daemon_turns_security.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "9626782cfdb6efb538cc5f87e634e69d168c38a2f752eb8eda59f4025c255568"
+    },
+    "reason": "All 105 daemon_turns/runtime/extensions cases pass in rust/apps/aiden-server/tests/serve_daemon_turns/ (real workspace coding/todo/web_search/MCP tools with agent_run_command_env secret stripping and ServerArtifactsTools, auth.json/models.json/env credential resolution, Pi v4 JournalSession replay & compaction retaining preparation.retained_tail, OS flock stale-lock recovery, real tokio background warming timers, bounded run_journals, generation watchdog & logged usage recording). Shipped aiden-server binary dispatches phone/MCP/Telegram turns and LLM schedules directly onto live daemon_turns::DaemonChats and run_scheduled_inference_with_env."
   },
   {
     "ts": "packages/cli/tests/extensions.test.mjs",
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-server/tests/serve_daemon_turns/extensions.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "70e28c1b1f8c1065a22a95f1ed37a2c0ee425dca79a0ac26cb3ca312fddb9437"
+    },
+    "reason": "All extension assertions pass in rust/apps/aiden-server/tests/serve_daemon_turns/extensions.rs and the shipped aiden-server binary wires extensions/serve commands in rust/apps/aiden-server/src/cli.rs."
   },
   {
     "ts": "packages/cli/tests/inbox-host.test.mjs",
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-server/tests/serve_hosts/inbox_host.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632",
+      "sha256": "6e97715e9df1b2e90a811a6527ad9f2547dd76b4b77121de879be74401daa0ea"
+    },
+    "reason": "Runs directly against the single unified live serve_startup::start_serve (serve_owned) daemon over HTTPS, exercising real aiden-bots (BotApplicationService + AidenRemoteBotService + live MCP/skills/web-search catalog + authorized retained bot chat progress + file-backed rollback anchor/bootstrap marker), live ChatReadMarkerStore + ChatTriageStore + HostFeedService + HostRunService + ChatProgressService + CliBackgroundSubagents with live notice_poster, and full device revocation."
   },
   {
     "ts": "packages/cli/tests/mcp-apps.test.mjs",
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-server/tests/serve_hosts/mcp_apps.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632",
+      "sha256": "502e1f48fbc3588bf323c85c3d0cea3a29da3e03b44d31ada1730ae05c702569"
+    },
+    "reason": "Runs directly against the single unified live serve_startup::start_serve (serve_owned) daemon, exercising the real loopback /mcp HTTP listener with live serve_analytics reporter, the 0o600 serve.sock Unix control socket via cli_apps_command_via_socket, and real aiden-bots checkpoint repair warning, plus real-binary CARGO_BIN_EXE_aiden-server E2E verification in tests/serve_lifecycle/e2e.rs."
   },
   {
     "ts": "packages/cli/tests/parity.test.mjs",
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "contract",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-server/tests/serve_parity/stores_and_lifecycle.rs",
+      "rust/apps/aiden-server/tests/serve_parity/cli_admin_and_credentials.rs",
+      "rust/apps/aiden-server/tests/serve_parity/schedules_and_watchdog.rs",
+      "rust/apps/aiden-server/tests/serve_parity/sessions_usage_and_cache.rs",
+      "rust/apps/aiden-server/tests/serve_parity/mcp_and_oauth.rs",
+      "rust/apps/aiden-server/tests/serve_parity/daemon_hooks_and_remote.rs",
+      "rust/apps/aiden-server/tests/serve_parity/bots_and_subagents.rs"
+    ],
+    "portedAgainst": {
+      "commit": "a3bc08229",
+      "sha256": "a12ad4ca15d77377abc0c90c070b291ca93b3df2556b449fd70afc1463fb7dd1"
+    },
+    "reason": "All 121 runtime cases of packages/cli/tests/parity.test.mjs pass in rust/apps/aiden-server/tests/serve_parity/ directly on live production code with zero shadow runtimes: stores/lifecycle on serve_startup::serve_owned, schedules/watchdog/ReplyMeter on serve_startup::CliScheduler and daemon_turns::{GenerationWatchdog, ReplyMeter}, durable Bots (authority-gated file/shell/schema-fenced MCP/skills/vision/subagents/codemode, spending enforcement, pending approvals, multi-provider transport, usage recording, full tool-turn history) and Remote/hooks on serve_startup::{CliBots, BotSubagentTool, CliRemote}, subagents on serve_hosts::run_cli_subagent, daemon/todo on daemon_turns::DaemonChats and aiden_extensions::rpiv_todo, CLI admin cases on CARGO_BIN_EXE_aiden-server, deterministic schema-drift-fenced CliMcpPool, and outbound TLS via aiden_net_trust."
   },
   {
     "ts": "packages/cli/tests/reachability.test.mjs",
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-server/tests/serve_service/reachability_cases.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "8d3511016e6449658f774bd5ab51619222930d662e0352f52e206aa7bebbbcfc"
+    },
+    "reason": "Production entrypoints (`reachability::remote_check_command`, `reachability::remote_check_exit_code`, `reachability::show_startup_pairing`, `reachability::prepare_tailscale_pairing`, `reachability::system_tailscale_host`) are wired into the shipped `aiden-server` binary (`aiden-server remote check` / `remote pair`) in `rust/apps/aiden-server/src/cli.rs`."
   },
   {
     "ts": "packages/cli/tests/runtime.test.mjs",
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-server/tests/serve_daemon_turns/runtime.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bdb4b26c6",
+      "sha256": "137224b409d2ff7efd4dafbac59b01576ee677525b775666f06fa8c46bcebae3"
+    },
+    "reason": "All runtime subprocess cases (EPIPE, deleted-cwd, SIGHUP, --daemon setsid/stop, malformed/unreadable mcp.json, unknown command, --version/help, PKCE+HTTP OAuth) run directly against the real shipped CARGO_BIN_EXE_aiden-server binary in rust/apps/aiden-server/tests/serve_daemon_turns/runtime.rs."
   },
   {
     "ts": "packages/cli/tests/serve-lifetime.test.mjs",
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-server/tests/serve_lifecycle/lifetime.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632",
+      "sha256": "0e27f3ed0c5c22a5a0edde1e9e087d60a3661337bebaa267744900f00730bf3a"
+    },
+    "reason": "All serve_lifetime process verification, lease/socket draining, MCP group tracking, real daemon surfaces, and real CARGO_BIN_EXE_aiden-server binary lifecycle tests pass in rust/apps/aiden-server/tests/serve_lifecycle/lifetime.rs."
   },
   {
     "ts": "packages/cli/tests/serve-startup.test.mjs",
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-server/tests/serve_lifecycle/startup.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632",
+      "sha256": "e90c231db9d2a71b5dde618c55a5cb0627dec65b8aeabc5d8f2784be74c2a86d"
+    },
+    "reason": "All 50 serve_startup/lifetime/e2e tests pass in rust/apps/aiden-server/tests/serve_lifecycle/ (real CARGO_BIN_EXE_aiden-server PTY pairing, paired-phone HTTPS chat turn, /mcp aiden_chat_start turn, unattended LLM schedule run, telegram disable persistence, auth login stdin/argv guard, provider list hygiene, unified serve_owned wiring hooks/scheduler/DaemonChats/Telegram/durable Bots/CliBackgroundSubagents/Remote/MCP/analytics)."
   },
   {
     "ts": "packages/cli/tests/server-visuals.test.mjs",
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-remote-host/tests/parity/server_visuals.rs"
+    ],
+    "portedAgainst": {
+      "commit": "f7432c9c2",
+      "sha256": "b3d30ad6c94a84c227cc10c40353a4db746ea9ba5f0147096337ab12e45d4592"
+    },
+    "reason": "All server visuals/artifacts cases pass in rust/crates/aiden-remote-host and ServerArtifactsTools is wired into live daemon_turns::DaemonChats."
   },
   {
     "ts": "packages/cli/tests/service.test.mjs",
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "contract",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-server/tests/serve_service/service_cases.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "6d541c874f7dc139c0685b52ba1798ae15ae8385b863879a6da171d28a8b31aa"
+    },
+    "reason": "v0.6 native deviation: default `service install` writes `<aiden-server> serve --no-pair` using the canonicalized current executable instead of requiring a built Node `dist/app/cli.js` script (explicit JS entries remain supported for unit/plist parity). Production entrypoints (`service::service_command`, `service::system_host_with_env`) are wired into the shipped `aiden-server` binary (`aiden-server service ...`) in `rust/apps/aiden-server/src/cli.rs`."
   },
   {
     "ts": "packages/cli/tests/workspace-folder-missing.test.mjs",
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-server/tests/serve_hosts/workspace_folder_missing.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632",
+      "sha256": "0f469fd62c7c379d52e731c98c7edf732937b51a6ee132c2dc4d5243d9e6ce9b"
+    },
+    "reason": "Runs directly against the single unified live serve_startup::start_serve (serve_owned) daemon and serve_startup::CliScheduler, exercising workspace folder missing and damaged workspaces.json refusals on Remote turns and schedules, shared McpManager pooling, full-permission write/MCP/web_search/AGENTS.md/usage/6h-cap/is_error scheduled inference, live Bot routine execution, and real-binary E2E verification in tests/serve_lifecycle/e2e.rs."
   },
   {
     "ts": "renderer/components/remote-connection-popover.test.tsx",

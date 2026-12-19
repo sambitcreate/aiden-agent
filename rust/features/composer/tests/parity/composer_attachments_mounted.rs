@@ -701,3 +701,945 @@ fn with_let_live_use_the_open_chat_off_the_composer_and_send_are_the_users_alone
         assert_eq!(guard_of(&h, "composer-send"), None, "chat access {chat_access:?}");
     }
 }
+
+const DESIGN_CROP_URL: &str = "data:image/png;base64,iVBORw0KGgoAAAA=";
+
+fn element_chip(id: &str, component: &str) -> aiden_feature_composer::DesignChip {
+    aiden_feature_composer::DesignChip::Element(aiden_feature_composer::DesignElementChip {
+        id: id.to_owned(),
+        frame_id: "app-1".to_owned(),
+        frame_title: "Pricing".to_owned(),
+        frame_kind: aiden_feature_composer::DesignFrameKind::App,
+        route: Some("/pricing".to_owned()),
+        component_file: None,
+        export_name: None,
+        file: None,
+        viewport: Some(aiden_feature_composer::DesignViewportSize { width: 1280, height: 800 }),
+        design_width: None,
+        look: aiden_feature_composer::DesignLook::Light,
+        component: Some(component.to_owned()),
+        owners: Vec::new(),
+        source: Some("web/src/Pricing.tsx:12".to_owned()),
+        selector: format!("#{id}"),
+        tag: "section".to_owned(),
+        text: "Pro".to_owned(),
+    })
+}
+
+fn server_error_chip(id: &str, app_root: &str) -> aiden_feature_composer::DesignChip {
+    aiden_feature_composer::DesignChip::Error(aiden_feature_composer::DesignErrorChip {
+        id: id.to_owned(),
+        origin: aiden_feature_composer::DesignErrorOrigin::Server,
+        app_root: app_root.to_owned(),
+        frame_id: None,
+        frame_title: None,
+        route: None,
+        component_file: None,
+        export_name: None,
+        viewport: None,
+        look: None,
+        message: "The app's dev server stopped (exit code 1).".to_owned(),
+        source: None,
+        more: None,
+        logs: vec![
+            "Error: listen EADDRINUSE: address already in use :::5173".to_owned(),
+            "    at Server.setupListenHandle".to_owned(),
+        ],
+    })
+}
+
+fn button_labels(h: &aiden_rune_test::Harness<FakeComposerHost>) -> Vec<String> {
+    h.elements().into_iter().filter(|e| e.role == "button").filter_map(|e| e.label).collect()
+}
+
+fn chip_ids(store: &std::rc::Rc<std::cell::RefCell<aiden_feature_composer::DesignElementChipStore>>) -> Vec<String> {
+    store.borrow().chips("design-chat").iter().map(|c| c.id().to_owned()).collect()
+}
+
+fn design_host(
+    store: std::rc::Rc<std::cell::RefCell<aiden_feature_composer::DesignElementChipStore>>,
+    design_live: bool,
+    design_on: bool,
+    tray: Option<aiden_feature_composer::DesignCommentTray>,
+) -> FakeComposerHost {
+    let mut host = FakeComposerHost::new()
+        .with_workspaces(vec![aiden_feature_composer::WorkspaceEntry::new("ws", "Site", 1)], Some("ws"));
+    host.snap.chat_id = "design-chat".to_owned();
+    host.snap.has_messages = true;
+    host.next_picked_attachments = vec![text_attachment("notes", "notes.txt")];
+    host.design_live = design_live;
+    host.design_mode_controls =
+        Some(aiden_feature_composer::DesignModeControls { chat_id: "design-chat".to_owned(), on: design_on });
+    host.design_comment_tray = tray;
+    host.design_element_chips = Some(store);
+    host
+}
+
+fn simple_comment_tray(with_crop: bool) -> aiden_feature_composer::DesignCommentTray {
+    use aiden_feature_composer::{DesignCommentBlockFn, DesignCommentTray, DesignCrop, DesignTrayComment};
+    let mut crops = std::collections::BTreeMap::new();
+    if with_crop {
+        crops.insert(
+            "c1".to_owned(),
+            DesignCrop { mime_type: "image/png".to_owned(), data: "iVBORw0KGgoAAAA=".to_owned() },
+        );
+    }
+    DesignCommentTray {
+        chat_id: "design-chat".to_owned(),
+        comments: vec![DesignTrayComment {
+            id: "c1".to_owned(),
+            label: "Canvas".to_owned(),
+            note: "Bigger".to_owned(),
+        }],
+        crops,
+        block_fn: DesignCommentBlockFn(std::rc::Rc::new(|_| {
+            "<attached-design-comments>\n[]\n</attached-design-comments>".to_owned()
+        })),
+    }
+}
+
+/// ts: queued design comments go with the next send as a text block and their pictures, then leave the tray
+#[test]
+fn queued_design_comments_go_with_the_next_send_as_a_text_block_and_their_pictures_then_leave_the_tray() {
+    use aiden_feature_composer::{DesignCommentBlockFn, DesignCommentTray, DesignCrop, DesignTrayComment};
+    use std::collections::BTreeMap;
+
+    let make_block = |pictures: &BTreeMap<String, String>| -> String {
+        let mut obj = aiden_json::Object::new();
+        for (k, v) in pictures {
+            obj.insert(k.as_str(), aiden_json::Value::from(v.as_str()));
+        }
+        format!(
+            "<attached-design-comments>\n{}\n</attached-design-comments>",
+            aiden_json::to_string(&aiden_json::Value::Object(obj))
+        )
+    };
+
+    let mut crops = BTreeMap::new();
+    crops
+        .insert("c1".to_owned(), DesignCrop { mime_type: "image/png".to_owned(), data: "iVBORw0KGgoAAAA=".to_owned() });
+    let tray = DesignCommentTray {
+        chat_id: "design-chat".to_owned(),
+        comments: vec![
+            DesignTrayComment { id: "c1".to_owned(), label: "Hero › h1".to_owned(), note: "Bigger".to_owned() },
+            DesignTrayComment { id: "c2".to_owned(), label: "Canvas".to_owned(), note: "Add a footer".to_owned() },
+        ],
+        crops,
+        block_fn: DesignCommentBlockFn(std::rc::Rc::new(make_block)),
+    };
+
+    let mut sends = Vec::new();
+    let mut events = Vec::new();
+    for vision_supported in [true, false] {
+        let mut host = FakeComposerHost::new();
+        host.snap.chat_id = "design-chat".to_owned();
+        host.snap.has_messages = true;
+        host.snap.text_only_model = !vision_supported;
+        host.design_comment_tray = Some(tray.clone());
+        let mut h = mount(host);
+        let region = h.by_role("region", "Design comments for Aiden").expect("design comment tray region");
+        let prefix = format!("{}/", region.info.path);
+        let btn = h
+            .all_by_role("button")
+            .into_iter()
+            .find(|n| n.info.path.starts_with(&prefix) && n.name() == Some("Send"))
+            .expect("tray Send button inside Design comments for Aiden region");
+        h.click_node(&btn);
+        h.settle();
+        sends.extend(h.state().sent.iter().map(|(d, _)| d.clone()));
+        events.extend(h.state().design_comment_events.iter().cloned());
+    }
+
+    assert_eq!(sends.len(), 2);
+    assert_eq!(
+        sends[0].text, "Please make the changes in my design comments.",
+        "an empty message still sends the comments"
+    );
+    let first_pairs: Vec<(&str, AttachmentKind)> =
+        sends[0].attachments.iter().map(|a| (a.name.as_str(), a.kind)).collect();
+    assert_eq!(
+        first_pairs,
+        vec![("Design comments.txt", AttachmentKind::Text), ("Design comment 1.png", AttachmentKind::Image)]
+    );
+    let expected_with_pic = make_block(&BTreeMap::from([("c1".to_owned(), "Design comment 1.png".to_owned())]));
+    assert_eq!(
+        sends[0].attachments[0].text.as_deref(),
+        Some(expected_with_pic.as_str()),
+        "the block names the picture of the one comment that has one"
+    );
+    let second_names: Vec<&str> = sends[1].attachments.iter().map(|a| a.name.as_str()).collect();
+    assert_eq!(second_names, vec!["Design comments.txt"], "a model without images gets the words only");
+    assert_eq!(
+        sends[1].attachments[0].text.as_deref(),
+        Some(make_block(&BTreeMap::new()).as_str()),
+        "and a block that names no picture"
+    );
+    assert_eq!(
+        events,
+        vec!["marked c1,c2", "send", "done", "marked c1,c2", "send", "done"],
+        "each send marks its comments sent before the message goes, so Aiden's turn finds them sent"
+    );
+}
+
+/// ts: a failed send leaves design comments in the tray
+#[test]
+fn a_failed_send_leaves_design_comments_in_the_tray() {
+    let mut host = FakeComposerHost::new();
+    host.snap.chat_id = "design-chat".to_owned();
+    host.snap.has_messages = true;
+    host.state.edit = rune::TextEdit::new("Also tighten the spacing");
+    host.design_comment_tray = Some(simple_comment_tray(false));
+    host.fail_next_send = Some("offline".to_owned());
+    let mut h = mount(host);
+
+    let send = h.by_role("button", "Send message").expect("send");
+    h.click_node(&send);
+    h.settle();
+    assert_eq!(
+        h.state().design_comment_events,
+        vec!["marked c1", "send", "undo"],
+        "the comments marked sent go back to the tray"
+    );
+}
+
+/// ts: design comments that could not be saved hold the message back and keep the draft
+#[test]
+fn design_comments_that_could_not_be_saved_hold_the_message_back_and_keep_the_draft() {
+    let mut host = FakeComposerHost::new();
+    host.snap.chat_id = "design-chat".to_owned();
+    host.snap.has_messages = true;
+    host.state.edit = rune::TextEdit::new("Also tighten the spacing");
+    host.design_comment_tray = Some(simple_comment_tray(false));
+    host.fail_next_design_comment_mark_sent = true;
+    let mut h = mount(host);
+
+    let send = h.by_role("button", "Send message").expect("send");
+    h.click_node(&send);
+    h.settle();
+    assert_eq!(
+        h.state().design_comment_events,
+        vec!["marked c1"],
+        "nothing is sent while Aiden would still read the comments as drafts"
+    );
+    assert_eq!(h.state().draft(), "Also tighten the spacing", "the typed message stays");
+    assert!(
+        super::all_texts(&h).iter().any(|t| t.contains("Couldn't save your design comments, so nothing was sent")),
+        "expected refusal message in composer"
+    );
+}
+
+/// ts: a send carries Design elements.txt with the block and each chip's picture, then clears the chips
+#[test]
+fn a_send_carries_design_elements_txt_with_the_block_and_each_chips_picture_then_clears_the_chips() {
+    let store = std::rc::Rc::new(std::cell::RefCell::new(aiden_feature_composer::DesignElementChipStore::new()));
+    store.borrow_mut().add("design-chat", "ws", element_chip("a", "PriceCard"), Some(DESIGN_CROP_URL), None);
+    store.borrow_mut().add("design-chat", "ws", element_chip("b", "Hero"), None, None);
+
+    let mut host = design_host(std::rc::Rc::clone(&store), true, true, None);
+    host.state.edit = rune::TextEdit::new("Make these bigger");
+    let mut h = mount(host);
+    assert!(button_labels(&h).iter().any(|l| l == "Remove PriceCard on /pricing"), "the row shows each chip");
+
+    let send = h.by_role("button", "Send message").expect("send");
+    h.click_node(&send);
+    h.settle();
+
+    assert_eq!(h.state().sent.len(), 1);
+    assert_eq!(h.state().sent[0].0.text, "Make these bigger");
+    let pairs: Vec<(&str, AttachmentKind)> =
+        h.state().sent[0].0.attachments.iter().map(|a| (a.name.as_str(), a.kind)).collect();
+    assert_eq!(
+        pairs,
+        vec![("Design elements.txt", AttachmentKind::Text), ("Design element 1.png", AttachmentKind::Image)]
+    );
+    let block = h.state().sent[0].0.attachments[0].text.as_deref().expect("elements block");
+    assert!(block.starts_with("<attached-design-elements>\n"));
+    assert!(block.contains("\"source\": \"web/src/Pricing.tsx:12\""), "block was: {block}");
+    assert!(block.contains("\"picture\": \"Design element 1.png\""), "block was: {block}");
+    assert!(chip_ids(&store).is_empty(), "the chips went with the message");
+    assert!(!button_labels(&h).iter().any(|l| l == "Remove PriceCard on /pricing"));
+}
+
+/// ts: a failed send puts the chips back and leaves no Design elements.txt or crop in the attachment row
+#[test]
+fn a_failed_send_puts_the_chips_back_and_leaves_no_design_elements_txt_or_crop_in_the_attachment_row() {
+    let store = std::rc::Rc::new(std::cell::RefCell::new(aiden_feature_composer::DesignElementChipStore::new()));
+    let mut host = design_host(std::rc::Rc::clone(&store), true, true, None);
+    host.state.edit = rune::TextEdit::new("Fix it");
+    host.fail_next_send = Some("offline".to_owned());
+    let mut h = mount(host);
+
+    let attach = h.by_role("button", "Attach files or images").expect("attach");
+    h.click_node(&attach);
+    h.settle();
+    h.update(|_, _| {
+        store.borrow_mut().add("design-chat", "ws", element_chip("a", "PriceCard"), Some(DESIGN_CROP_URL), None);
+    });
+    h.settle();
+
+    let send = h.by_role("button", "Send message").expect("send");
+    h.click_node(&send);
+    h.settle();
+
+    assert_eq!(h.state().send_attempts, 1);
+    assert_eq!(chip_ids(&store), vec!["a".to_owned()], "the chip is back");
+    assert!(store.borrow().peek("design-chat").and_then(|p| p.crops.get("a").cloned()).is_some(), "with its picture");
+    let mut removable: Vec<String> = button_labels(&h).into_iter().filter(|l| l.starts_with("Remove ")).collect();
+    removable.sort();
+    assert_eq!(
+        removable,
+        vec!["Remove PriceCard on /pricing".to_owned(), "Remove notes.txt".to_owned()],
+        "the chip, and only the person's own file in the attachment row"
+    );
+}
+
+/// ts: a failed send with design comments leaves no Design comments.txt in the attachment row, and the person's own file comes back once
+#[test]
+fn a_failed_send_with_design_comments_leaves_no_design_comments_txt_in_the_attachment_row_and_the_persons_own_file_comes_back_once()
+ {
+    let store = std::rc::Rc::new(std::cell::RefCell::new(aiden_feature_composer::DesignElementChipStore::new()));
+    let mut host = design_host(store, true, true, Some(simple_comment_tray(true)));
+    host.state.edit = rune::TextEdit::new("Also this");
+    host.fail_next_send = Some("offline".to_owned());
+    let mut h = mount(host);
+
+    let attach = h.by_role("button", "Attach files or images").expect("attach");
+    h.click_node(&attach);
+    h.settle();
+
+    let send = h.by_role("button", "Send message").expect("send");
+    h.click_node(&send);
+    h.settle();
+
+    assert!(h.state().design_comment_events.iter().any(|e| e == "undo"));
+    let removable: Vec<String> = button_labels(&h).into_iter().filter(|l| l.starts_with("Remove ")).collect();
+    assert_eq!(removable, vec!["Remove notes.txt".to_owned()]);
+}
+
+/// ts: with only chips and no text, Send is offered, Return sends the singular sentence, and ↑ doesn't open prompt history
+#[test]
+fn with_only_chips_and_no_text_send_is_offered_return_sends_the_singular_sentence_and_arrow_up_doesnt_open_prompt_history()
+ {
+    use aiden_composer_core::history::{HistoryEntry, ReplyStatus};
+
+    let store = std::rc::Rc::new(std::cell::RefCell::new(aiden_feature_composer::DesignElementChipStore::new()));
+    store.borrow_mut().add("design-chat", "ws", element_chip("a", "PriceCard"), None, None);
+
+    let mut host = design_host(std::rc::Rc::clone(&store), true, true, None);
+    host.history_entries = vec![HistoryEntry {
+        id: "h1".to_owned(),
+        prompt: "an older prompt".to_owned(),
+        prompt_preview: "an older prompt".to_owned(),
+        reply_preview: None,
+        reply_status: ReplyStatus::Answered,
+        attachment_count: None,
+        fork_message_id: None,
+        created_at: Some(1.0),
+    }];
+    let mut h = mount(host);
+    h.focus(COMPOSER_INPUT_KEY);
+    // With history open, ↑ would put the older prompt in the draft and Return would send it.
+    h.press("ArrowUp");
+    h.settle();
+    assert!(!states(&h, "button", "Send message").iter().any(|s| s == "disabled"));
+    h.press("Enter");
+    h.settle();
+    assert_eq!(h.state().sent.len(), 1);
+    assert_eq!(h.state().sent[0].0.text, "Please look at the design element I pointed at.");
+
+    h.update(|_, _| {
+        store.borrow_mut().add("design-chat", "ws", element_chip("a", "PriceCard"), None, None);
+        store.borrow_mut().add("design-chat", "ws", element_chip("b", "Hero"), None, None);
+    });
+    h.settle();
+    let send = h.by_role("button", "Send message").expect("send");
+    h.click_node(&send);
+    h.settle();
+    assert_eq!(h.state().sent.len(), 2);
+    assert_eq!(h.state().sent[1].0.text, "Please look at the design elements I pointed at.");
+}
+
+/// ts: Steer leaves the chips for the next send, and an empty-text Steer with chips sends nothing
+#[test]
+fn steer_leaves_the_chips_for_the_next_send_and_an_empty_text_steer_with_chips_sends_nothing() {
+    let store = std::rc::Rc::new(std::cell::RefCell::new(aiden_feature_composer::DesignElementChipStore::new()));
+    store.borrow_mut().add("design-chat", "ws", element_chip("a", "PriceCard"), None, None);
+
+    let mut host = design_host(std::rc::Rc::clone(&store), true, true, None);
+    host.snap.is_generating = true;
+    host.snap.steer_available = true;
+    host.snap.busy_mode = aiden_composer_core::submission::BusySendMode::Queue;
+    host.state.edit = rune::TextEdit::new("Hurry up");
+    let mut h = mount(host);
+
+    h.focus(COMPOSER_INPUT_KEY);
+    h.press("Meta+Enter");
+    h.settle();
+    assert_eq!(h.state().sent.len(), 1);
+    assert_eq!(h.state().sent[0].0.text, "Hurry up");
+    assert_eq!(h.state().sent[0].0.attachments.len(), 0);
+    assert_eq!(h.state().sent[0].1, aiden_feature_composer::SendMode::Steer);
+    assert_eq!(chip_ids(&store), vec!["a".to_owned()]);
+
+    // Empty-text Steer with chips sends nothing and leaves the chips intact.
+    h.press("Meta+Enter");
+    h.settle();
+    assert_eq!(h.state().sent.len(), 1, "nothing was steered");
+    assert_eq!(chip_ids(&store), vec!["a".to_owned()]);
+}
+
+/// ts: a queued send carries the chips' Design elements.txt and clears them; a queue that fails puts them back
+#[test]
+fn a_queued_send_carries_the_chips_design_elements_txt_and_clears_them_a_queue_that_fails_puts_them_back() {
+    let store = std::rc::Rc::new(std::cell::RefCell::new(aiden_feature_composer::DesignElementChipStore::new()));
+    store.borrow_mut().add("design-chat", "ws", element_chip("a", "PriceCard"), Some(DESIGN_CROP_URL), None);
+
+    let mut host = design_host(std::rc::Rc::clone(&store), true, true, None);
+    host.snap.is_generating = true;
+    host.snap.steer_available = true;
+    host.snap.busy_mode = aiden_composer_core::submission::BusySendMode::Queue;
+    host.state.edit = rune::TextEdit::new("Next, the footer");
+    let mut h = mount(host);
+
+    h.focus(COMPOSER_INPUT_KEY);
+    h.press("Enter");
+    h.settle();
+    assert_eq!(h.state().sent.len(), 1);
+    assert_eq!(h.state().sent[0].1, aiden_feature_composer::SendMode::Queue);
+    let names: Vec<&str> = h.state().sent[0].0.attachments.iter().map(|a| a.name.as_str()).collect();
+    assert_eq!(names, vec!["Design elements.txt", "Design element 1.png"]);
+    assert!(chip_ids(&store).is_empty(), "the chips went with the queued message");
+
+    store.borrow_mut().add("design-chat", "ws", element_chip("b", "Hero"), None, None);
+    h.update(|s, _| {
+        s.fail_next_send = Some("offline".to_owned());
+        s.state.edit = rune::TextEdit::new("Next, the footer");
+    });
+    h.settle();
+    h.focus(COMPOSER_INPUT_KEY);
+    h.press("Enter");
+    h.settle();
+    assert_eq!(chip_ids(&store), vec!["b".to_owned()], "the chip is back after the queue failed");
+    assert!(!button_labels(&h).iter().any(|l| l == "Remove Design elements.txt"));
+}
+
+/// ts: comments and chips together: comments first, and when the elements don't fit the send blocks with the elements sentence
+#[test]
+fn comments_and_chips_together_comments_first_and_when_the_elements_dont_fit_the_send_blocks_with_the_elements_sentence()
+ {
+    let store = std::rc::Rc::new(std::cell::RefCell::new(aiden_feature_composer::DesignElementChipStore::new()));
+    store.borrow_mut().add("design-chat", "ws", element_chip("a", "PriceCard"), None, None);
+
+    let host = design_host(std::rc::Rc::clone(&store), true, true, Some(simple_comment_tray(false)));
+    let mut h = mount(host);
+
+    let send = h.by_role("button", "Send message").expect("send");
+    h.click_node(&send);
+    h.settle();
+    assert_eq!(h.state().sent.len(), 1);
+    let names: Vec<&str> = h.state().sent[0].0.attachments.iter().map(|a| a.name.as_str()).collect();
+    assert_eq!(names, vec!["Design comments.txt", "Design elements.txt"]);
+    assert_eq!(h.state().design_comment_events, vec!["marked c1", "send", "done"]);
+
+    // A full attachment row: the comments fit in the last slot (20/20), the elements don't.
+    store.borrow_mut().add("design-chat", "ws", element_chip("a", "PriceCard"), None, None);
+    let nineteen_files: Vec<Attachment> =
+        (0..19).map(|i| text_attachment(&format!("full-{i}"), &format!("full-{i}.txt"))).collect();
+    h.update(|s, _| {
+        s.design_comment_events.clear();
+        s.next_picked_attachments = nineteen_files;
+        s.state.edit = rune::TextEdit::new("Go");
+    });
+    h.settle();
+
+    let attach = h.by_role("button", "Attach files or images").expect("attach");
+    h.click_node(&attach);
+    h.settle();
+    let send = h.by_role("button", "Send message").expect("send");
+    h.click_node(&send);
+    h.settle();
+
+    assert_eq!(h.state().sent.len(), 1, "nothing was sent");
+    assert!(h.state().design_comment_events.is_empty(), "no comment was marked sent");
+    assert_eq!(chip_ids(&store), vec!["a".to_owned()], "the chip stays");
+    assert!(
+        super::all_texts(&h)
+            .iter()
+            .any(|t| t.contains("Remove some attachments to send the design elements you pointed at.")),
+        "expected elements budget refusal sentence"
+    );
+}
+
+/// ts: a chip added while markSent is pending stays after the send and isn't in that send's Design elements.txt
+#[test]
+fn a_chip_added_while_mark_sent_is_pending_stays_after_the_send_and_isnt_in_that_sends_design_elements_txt() {
+    let store = std::rc::Rc::new(std::cell::RefCell::new(aiden_feature_composer::DesignElementChipStore::new()));
+    store.borrow_mut().add("design-chat", "ws", element_chip("a", "PriceCard"), None, None);
+
+    let mut host = design_host(std::rc::Rc::clone(&store), true, true, Some(simple_comment_tray(false)));
+    host.defer_next_design_comment_mark_sent = true;
+    let mut h = mount(host);
+
+    let send = h.by_role("button", "Send message").expect("send");
+    h.click_node(&send);
+    h.settle();
+    assert!(h.state().state.comment_send_pending);
+    assert!(h.state().sent.is_empty());
+
+    // A new chip arrives while markSent is still pending.
+    store.borrow_mut().add("design-chat", "ws", element_chip("late", "Nav"), None, None);
+
+    h.update(|s, tx| {
+        aiden_feature_composer::settle_design_comment_save(
+            s,
+            Some(aiden_feature_composer::DesignCommentSendToken(1)),
+            tx,
+        );
+    });
+    h.settle();
+
+    assert_eq!(h.state().sent.len(), 1);
+    let elements = h.state().sent[0]
+        .0
+        .attachments
+        .iter()
+        .find(|a| a.name.as_str() == "Design elements.txt")
+        .expect("Design elements.txt");
+    let block = elements.text.as_deref().expect("elements block");
+    assert!(block.contains("\"elementId\": \"a\""), "block was: {block}");
+    assert!(!block.contains("\"late\""), "late chip leaked into send: {block}");
+    assert_eq!(chip_ids(&store), vec!["late".to_owned()]);
+}
+
+/// ts: a send blocked by a failed markSent leaves every chip in place
+#[test]
+fn a_send_blocked_by_a_failed_mark_sent_leaves_every_chip_in_place() {
+    let store = std::rc::Rc::new(std::cell::RefCell::new(aiden_feature_composer::DesignElementChipStore::new()));
+    store.borrow_mut().add("design-chat", "ws", element_chip("a", "PriceCard"), None, None);
+
+    let mut host = design_host(std::rc::Rc::clone(&store), true, true, Some(simple_comment_tray(false)));
+    host.fail_next_design_comment_mark_sent = true;
+    let mut h = mount(host);
+
+    let send = h.by_role("button", "Send message").expect("send");
+    h.click_node(&send);
+    h.settle();
+
+    assert_eq!(h.state().sent.len(), 0);
+    assert_eq!(chip_ids(&store), vec!["a".to_owned()]);
+}
+
+/// ts: switching to another chat and back keeps the chips; a chat seen in another workspace loses them
+#[test]
+fn switching_to_another_chat_and_back_keeps_the_chips_a_chat_seen_in_another_workspace_loses_them() {
+    let store = std::rc::Rc::new(std::cell::RefCell::new(aiden_feature_composer::DesignElementChipStore::new()));
+    store.borrow_mut().add("design-chat", "ws", element_chip("a", "PriceCard"), None, None);
+
+    let mut h = mount(design_host(std::rc::Rc::clone(&store), true, true, None));
+    h.update(|s, _| aiden_feature_composer::sync_design_chip_workspace(s));
+    // Switch to another chat.
+    h.update(|s, _| {
+        s.snap.chat_id = "other-chat".to_owned();
+        aiden_feature_composer::sync_design_chip_workspace(s);
+    });
+    h.settle();
+    // Switch back to design-chat: chips stay.
+    h.update(|s, _| {
+        s.snap.chat_id = "design-chat".to_owned();
+        aiden_feature_composer::sync_design_chip_workspace(s);
+    });
+    h.settle();
+    assert_eq!(chip_ids(&store), vec!["a".to_owned()]);
+
+    // Seeing design-chat in another workspace clears its chips.
+    h.update(|s, _| {
+        s.snap.workspaces = vec![aiden_feature_composer::WorkspaceEntry::new("ws-2", "Other", 2)];
+        s.snap.active_workspace_id = Some("ws-2".to_owned());
+        aiden_feature_composer::sync_design_chip_workspace(s);
+    });
+    h.settle();
+    assert!(chip_ids(&store).is_empty(), "the chips named the old workspace's frames");
+}
+
+/// ts: with the flag off or design mode off: no row, and a send carries no elements attachment
+#[test]
+fn with_the_flag_off_or_design_mode_off_no_row_and_a_send_carries_no_elements_attachment() {
+    for (design_live, design_on) in [(false, true), (true, false)] {
+        let store = std::rc::Rc::new(std::cell::RefCell::new(aiden_feature_composer::DesignElementChipStore::new()));
+        store.borrow_mut().add("design-chat", "ws", element_chip("a", "PriceCard"), None, None);
+
+        let mut host = design_host(std::rc::Rc::clone(&store), design_live, design_on, None);
+        host.state.edit = rune::TextEdit::new("Hello");
+        let mut h = mount(host);
+
+        assert!(!button_labels(&h).iter().any(|l| l == "Remove PriceCard on /pricing"));
+        let send = h.by_role("button", "Send message").expect("send");
+        h.click_node(&send);
+        h.settle();
+
+        assert_eq!(h.state().sent.len(), 1);
+        assert!(h.state().sent[0].0.attachments.is_empty());
+        assert_eq!(
+            chip_ids(&store),
+            vec!["a".to_owned()],
+            "the store is untouched; design mode decides when they clear"
+        );
+    }
+}
+
+/// ts: chips of only errors with no text send Please fix this error.
+#[test]
+fn chips_of_only_errors_with_no_text_send_please_fix_this_error() {
+    let store = std::rc::Rc::new(std::cell::RefCell::new(aiden_feature_composer::DesignElementChipStore::new()));
+    store.borrow_mut().add("design-chat", "ws", server_error_chip("x1", "web"), None, None);
+
+    let mut h = mount(design_host(std::rc::Rc::clone(&store), true, true, None));
+    let send = h.by_role("button", "Send message").expect("send");
+    h.click_node(&send);
+    h.settle();
+    assert_eq!(h.state().sent.len(), 1);
+    assert_eq!(h.state().sent[0].0.text, "Please fix this error.");
+
+    h.update(|_, _| {
+        store.borrow_mut().add("design-chat", "ws", server_error_chip("x1", "web"), None, None);
+        store.borrow_mut().add("design-chat", "ws", server_error_chip("x2", "docs"), None, None);
+    });
+    h.settle();
+    let send = h.by_role("button", "Send message").expect("send");
+    h.click_node(&send);
+    h.settle();
+    assert_eq!(h.state().sent.len(), 2);
+    assert_eq!(h.state().sent[1].0.text, "Please fix these errors.");
+}
+
+/// ts: a send carries the error entry with its log lines in Design elements.txt
+#[test]
+fn a_send_carries_the_error_entry_with_its_log_lines_in_design_elements_txt() {
+    let store = std::rc::Rc::new(std::cell::RefCell::new(aiden_feature_composer::DesignElementChipStore::new()));
+    store.borrow_mut().add("design-chat", "ws", server_error_chip("x1", "web"), None, None);
+
+    let mut host = design_host(store, true, true, None);
+    host.state.edit = rune::TextEdit::new("fix it");
+    let mut h = mount(host);
+
+    assert!(button_labels(&h).iter().any(|l| l == "Remove web server stopped"));
+    let send = h.by_role("button", "Send message").expect("send");
+    h.click_node(&send);
+    h.settle();
+
+    assert_eq!(h.state().sent.len(), 1);
+    assert_eq!(h.state().sent[0].0.text, "fix it");
+    let names: Vec<&str> = h.state().sent[0].0.attachments.iter().map(|a| a.name.as_str()).collect();
+    assert_eq!(names, vec!["Design elements.txt"]);
+    let block = h.state().sent[0].0.attachments[0].text.as_deref().expect("elements block");
+    assert!(block.contains("\"note\": \"Fix this error\""), "block was: {block}");
+    assert!(block.contains("EADDRINUSE"), "block was: {block}");
+    assert!(block.contains("\"origin\": \"server\""), "block was: {block}");
+}
+
+#[test]
+fn switching_chats_during_pending_design_comment_save_unblocks_new_chat_and_routes_to_original_chat() {
+    let store = std::rc::Rc::new(std::cell::RefCell::new(aiden_feature_composer::DesignElementChipStore::new()));
+    store.borrow_mut().add("design-chat", "ws", element_chip("a", "PriceCard"), None, None);
+
+    let mut host = design_host(std::rc::Rc::clone(&store), true, true, Some(simple_comment_tray(false)));
+    host.state.edit = rune::TextEdit::new("for design-chat");
+    host.defer_next_design_comment_mark_sent = true;
+    let mut h = mount(host);
+
+    // Start sending in design-chat while markSent is pending asynchronously.
+    let send = h.by_role("button", "Send message").expect("send");
+    h.click_node(&send);
+    h.settle();
+    assert!(h.state().state.comment_send_pending);
+    assert!(h.state().sent_chats.is_empty());
+
+    // Switch to other-chat (detaching the pending submission like desktop `key_composer_to_chat`).
+    let mut detached = None;
+    h.update(|s, _| {
+        detached = aiden_feature_composer::detach_pending_send(s);
+        s.snap.chat_id = "other-chat".to_owned();
+        s.state.edit = rune::TextEdit::new("hello from other-chat");
+    });
+    h.settle();
+    assert_eq!(
+        detached.as_ref().map(|d| (d.chat_id.as_str(), d.submitted_text.as_str())),
+        Some(("design-chat", "for design-chat")),
+        "detach_pending_send captures the parked design-comment save"
+    );
+    assert!(!h.state().state.comment_send_pending, "switching chats clears comment_send_pending");
+
+    // (a) The newly opened chat is not blocked and can send its own message.
+    assert!(!states(&h, "button", "Send message").iter().any(|s| s == "disabled"));
+    let send_other = h.by_role("button", "Send message").expect("send in other-chat");
+    h.click_node(&send_other);
+    h.settle();
+    assert_eq!(h.state().sent_chats.len(), 1);
+    assert_eq!(h.state().sent_chats[0].0, "other-chat");
+    assert_eq!(h.state().sent_chats[0].1.text, "hello from other-chat");
+
+    // Leave an unsent draft in other-chat and clear recorded persists before design-chat settles.
+    h.update(|s, _| {
+        s.state.edit = rune::TextEdit::new("unsent draft in other-chat");
+        s.persisted_drafts.clear();
+    });
+    h.settle();
+
+    // Now design-chat's async comment save settles while other-chat is still open.
+    h.update(|s, tx| {
+        aiden_feature_composer::settle_design_comment_save(
+            s,
+            Some(aiden_feature_composer::DesignCommentSendToken(1)),
+            tx,
+        );
+    });
+    h.settle();
+
+    // (b) The settled design-comment message goes to prepared.chat_id ("design-chat").
+    assert_eq!(h.state().sent_chats.len(), 2);
+    assert_eq!(h.state().sent_chats[1].0, "design-chat");
+    assert_eq!(h.state().sent_chats[1].1.text, "for design-chat");
+    let names: Vec<&str> = h.state().sent_chats[1].1.attachments.iter().map(|a| a.name.as_str()).collect();
+    assert_eq!(names, vec!["Design comments.txt", "Design elements.txt"]);
+    assert!(chip_ids(&store).is_empty(), "design-chat's chip was taken and finished");
+    assert!(h.state().design_comment_events.iter().any(|e| e == "done"));
+
+    // (c) other-chat's unsent draft is untouched and persist_draft("") was NOT called for other-chat.
+    assert_eq!(h.state().draft(), "unsent draft in other-chat");
+    assert!(
+        h.state().persisted_drafts.is_empty(),
+        "persist_draft(\"\") must not run for other-chat, got: {:?}",
+        h.state().persisted_drafts
+    );
+}
+
+#[test]
+fn rendering_composer_does_not_mutably_borrow_design_chip_store() {
+    let store = std::rc::Rc::new(std::cell::RefCell::new(aiden_feature_composer::DesignElementChipStore::new()));
+    store.borrow_mut().add("design-chat", "ws", element_chip("a", "PriceCard"), None, None);
+
+    let host = design_host(std::rc::Rc::clone(&store), true, true, None);
+    // Holding an immutable borrow across mount/render proves composer() never calls borrow_mut().
+    let _guard = store.borrow();
+    let h = mount(host);
+    assert!(button_labels(&h).iter().any(|l| l == "Remove PriceCard on /pricing"));
+}
+
+#[test]
+fn returning_to_original_chat_while_detached_comment_save_settles_keeps_new_draft() {
+    let store = std::rc::Rc::new(std::cell::RefCell::new(aiden_feature_composer::DesignElementChipStore::new()));
+    let mut host = design_host(std::rc::Rc::clone(&store), true, true, Some(simple_comment_tray(false)));
+    host.state.edit = rune::TextEdit::new("first message");
+    host.defer_next_design_comment_mark_sent = true;
+    let mut h = mount(host);
+
+    let send = h.by_role("button", "Send message").expect("send");
+    h.click_node(&send);
+    h.settle();
+    let save_id = h.state().state.pending_comment_save.as_ref().expect("pending save").save_id;
+
+    // Switch A -> B -> A and type new text in A before A's detached save settles.
+    h.update(|s, _| {
+        let _ = aiden_feature_composer::detach_pending_send(s);
+        s.snap.chat_id = "other-chat".to_owned();
+    });
+    h.update(|s, _| {
+        s.snap.chat_id = "design-chat".to_owned();
+        s.state.edit = rune::TextEdit::new("new draft typed after return");
+        s.persisted_drafts.clear();
+    });
+    h.settle();
+
+    h.update(|s, tx| {
+        aiden_feature_composer::settle_design_comment_save_by_id(
+            s,
+            save_id,
+            Some(aiden_feature_composer::DesignCommentSendToken(1)),
+            tx,
+        );
+    });
+    h.settle();
+
+    assert_eq!(h.state().sent_chats.len(), 1);
+    assert_eq!(h.state().sent_chats[0].0, "design-chat");
+    assert_eq!(h.state().sent_chats[0].1.text, "first message");
+    assert_eq!(h.state().draft(), "new draft typed after return");
+    assert!(h.state().persisted_drafts.is_empty());
+}
+
+#[test]
+fn concurrent_design_comment_saves_in_two_chats_do_not_swap_and_failed_detached_send_toasts() {
+    let store = std::rc::Rc::new(std::cell::RefCell::new(aiden_feature_composer::DesignElementChipStore::new()));
+    let mut host = design_host(std::rc::Rc::clone(&store), true, true, Some(simple_comment_tray(false)));
+    host.state.edit = rune::TextEdit::new("msg-A");
+    host.defer_next_design_comment_mark_sent = true;
+    let mut h = mount(host);
+
+    // Start save in chat A.
+    let send_a = h.by_role("button", "Send message").expect("send A");
+    h.click_node(&send_a);
+    h.settle();
+    let save_a = *h.state().pending_design_comment_save_ids.first().expect("host received save_id A");
+
+    // Switch to chat B and start save in chat B (with its own queued design comment tray).
+    h.update(|s, _| {
+        let _ = aiden_feature_composer::detach_pending_send(s);
+        s.snap.chat_id = "chat-B".to_owned();
+        if let Some(tray) = s.design_comment_tray.as_mut() {
+            tray.chat_id = "chat-B".to_owned();
+        }
+        s.state.edit = rune::TextEdit::new("msg-B");
+        s.defer_next_design_comment_mark_sent = true;
+    });
+    h.settle();
+    let send_b = h.by_role("button", "Send message").expect("send B");
+    h.click_node(&send_b);
+    h.settle();
+    let save_b = *h.state().pending_design_comment_save_ids.get(1).expect("host received save_id B");
+    assert_ne!(save_a, save_b);
+
+    // Unkeyed settle_design_comment_save refuses to guess/swap when >1 save is in flight.
+    h.update(|s, tx| {
+        aiden_feature_composer::settle_design_comment_save(
+            s,
+            Some(aiden_feature_composer::DesignCommentSendToken(99)),
+            tx,
+        );
+    });
+    h.settle();
+    assert!(h.state().state.comment_send_pending);
+    assert!(h.state().sent_chats.is_empty());
+
+    // Detached A answers FIRST while B is still active: A fails & toasts, and B stays pending.
+    h.update(|s, tx| {
+        s.fail_next_send = Some("background send failed".to_owned());
+        aiden_feature_composer::settle_design_comment_save_by_id(
+            s,
+            save_a,
+            Some(aiden_feature_composer::DesignCommentSendToken(1)),
+            tx,
+        );
+    });
+    h.settle();
+    assert!(h.state().state.comment_send_pending, "B must remain pending after detached A settles first");
+    assert!(h.state().sent_chats.is_empty());
+    assert!(
+        h.state().toasts.iter().any(|t| t.contains("background send failed")),
+        "expected toast for failed detached send, got: {:?}",
+        h.state().toasts
+    );
+
+    // Now B settles via its own save_id (only one save in flight left) and sends to chat-B.
+    h.update(|s, tx| {
+        aiden_feature_composer::settle_design_comment_save_by_id(
+            s,
+            save_b,
+            Some(aiden_feature_composer::DesignCommentSendToken(2)),
+            tx,
+        );
+    });
+    h.settle();
+    assert!(!h.state().state.comment_send_pending);
+    assert_eq!(h.state().sent_chats.len(), 1);
+    assert_eq!(h.state().sent_chats[0].0, "chat-B");
+    assert_eq!(h.state().sent_chats[0].1.text, "msg-B");
+}
+
+#[test]
+fn detached_save_succeeding_first_routes_token_to_chat_a_and_same_chat_for_chat_noops_when_ambiguous() {
+    let store = std::rc::Rc::new(std::cell::RefCell::new(aiden_feature_composer::DesignElementChipStore::new()));
+    let mut host = design_host(std::rc::Rc::clone(&store), true, true, Some(simple_comment_tray(false)));
+    host.state.edit = rune::TextEdit::new("msg-A");
+    host.defer_next_design_comment_mark_sent = true;
+    let mut h = mount(host);
+
+    // Start save A in design-chat.
+    let send_a = h.by_role("button", "Send message").expect("send A");
+    h.click_node(&send_a);
+    h.settle();
+    let save_a = *h.state().pending_design_comment_save_ids.first().expect("save_id A");
+
+    // Switch to chat-B and start save B.
+    h.update(|s, _| {
+        let _ = aiden_feature_composer::detach_pending_send(s);
+        s.snap.chat_id = "chat-B".to_owned();
+        if let Some(tray) = s.design_comment_tray.as_mut() {
+            tray.chat_id = "chat-B".to_owned();
+        }
+        s.state.edit = rune::TextEdit::new("msg-B");
+        s.defer_next_design_comment_mark_sent = true;
+    });
+    h.settle();
+    let send_b = h.by_role("button", "Send message").expect("send B");
+    h.click_node(&send_b);
+    h.settle();
+    let save_b = *h.state().pending_design_comment_save_ids.get(1).expect("save_id B");
+
+    // Detached A succeeds FIRST while B is still pending: routes token 1 to design-chat.
+    h.update(|s, tx| {
+        aiden_feature_composer::settle_design_comment_save_by_id(
+            s,
+            save_a,
+            Some(aiden_feature_composer::DesignCommentSendToken(1)),
+            tx,
+        );
+    });
+    h.settle();
+    assert!(h.state().state.comment_send_pending, "B stays pending while A completes");
+    assert_eq!(h.state().sent_chats.len(), 1);
+    assert_eq!(h.state().sent_chats[0].0, "design-chat");
+    assert_eq!(h.state().sent_chats[0].1.text, "msg-A");
+    assert_eq!(
+        h.state().finished_design_comment_tokens,
+        vec![(aiden_feature_composer::DesignCommentSendToken(1), true)]
+    );
+
+    // Return to design-chat (detaching B) and start two saves for chat-B's sibling test:
+    // detach save_b, switch back to chat-B, start a second save in chat-B so two saves exist for chat-B.
+    h.update(|s, _| {
+        let _ = aiden_feature_composer::detach_pending_send(s);
+        s.state.edit = rune::TextEdit::new("msg-B-2");
+        s.defer_next_design_comment_mark_sent = true;
+    });
+    h.settle();
+    let send_b2 = h.by_role("button", "Send message").expect("send B2");
+    h.click_node(&send_b2);
+    h.settle();
+    let save_b2 = *h.state().pending_design_comment_save_ids.get(2).expect("save_id B2");
+
+    // Ambiguous settle_design_comment_save_for_chat("chat-B") must no-op when 2 saves exist for chat-B.
+    h.update(|s, tx| {
+        aiden_feature_composer::settle_design_comment_save_for_chat(
+            s,
+            "chat-B",
+            Some(aiden_feature_composer::DesignCommentSendToken(99)),
+            tx,
+        );
+    });
+    h.settle();
+    assert!(h.state().state.comment_send_pending);
+    assert_eq!(h.state().sent_chats.len(), 1);
+
+    // Keyed settles still resolve both cleanly.
+    h.update(|s, tx| {
+        aiden_feature_composer::settle_design_comment_save_by_id(
+            s,
+            save_b,
+            Some(aiden_feature_composer::DesignCommentSendToken(2)),
+            tx,
+        );
+        aiden_feature_composer::settle_design_comment_save_by_id(
+            s,
+            save_b2,
+            Some(aiden_feature_composer::DesignCommentSendToken(3)),
+            tx,
+        );
+    });
+    h.settle();
+    assert!(!h.state().state.comment_send_pending);
+    assert_eq!(h.state().sent_chats.len(), 3);
+    assert_eq!(h.state().sent_chats[1].0, "chat-B");
+    assert_eq!(h.state().sent_chats[1].1.text, "msg-B");
+    assert_eq!(h.state().sent_chats[2].0, "chat-B");
+    assert_eq!(h.state().sent_chats[2].1.text, "msg-B-2");
+}

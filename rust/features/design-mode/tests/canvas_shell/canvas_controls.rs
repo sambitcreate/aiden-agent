@@ -1,0 +1,105 @@
+//! The canvas controls a person uses with the pointer and the keyboard.
+
+use std::collections::BTreeMap;
+
+use aiden_design_core::frame_export::DesignExportFormat;
+use aiden_design_core::schema::{DesignFrameKind, DesignPaper};
+use aiden_feature_design_mode::canvas_shell::ipc::DesignCanvasSaveReply;
+use aiden_feature_design_mode::panels::item_properties::DesignItemEdit;
+
+use super::design_canvas::{default_backend, doc_with_frames, file_frame, mount_canvas, note_frame, toasts_of};
+use super::support::ScriptedSaveReply;
+
+#[test]
+fn a_drawn_rectangle_is_a_named_group_on_the_canvas() {
+    let doc = doc_with_frames(vec![note_frame("n1", "Note", "hi", 900.0, 900.0)]);
+    let mut h = mount_canvas(doc, true, default_backend(), BTreeMap::new());
+    h.focus("design-canvas-region");
+    h.press("r");
+    let [x, y, ..] = h.by_key("design-canvas-pane").expect("the pane").info.rect;
+    h.rt.pointer_move(x + 100.0, y + 200.0);
+    h.rt.pointer_down(x + 100.0, y + 200.0);
+    h.settle();
+    h.rt.pointer_move(x + 260.0, y + 300.0);
+    h.settle();
+    h.rt.pointer_up(x + 260.0, y + 300.0);
+    h.settle();
+    assert!(h.state().shown_doc().unwrap().frames.iter().any(|f| f.kind == DesignFrameKind::Shape));
+    assert!(h.by_role("group", "Rectangle").is_some());
+}
+
+#[test]
+fn a_download_saves_the_canvas_first() {
+    let doc = doc_with_frames(vec![file_frame("f1", "index.html", "Home", 0.0, 0.0)]);
+    let mut h = mount_canvas(doc, false, default_backend(), BTreeMap::new());
+    h.update(|s, _| {
+        s.edit_item("f1", DesignItemEdit::Paper(DesignPaper::A4));
+        assert!(s.sync.design_dirty());
+        s.download_frame("f1", DesignExportFormat::Pdf);
+    });
+    let ipc = h.state().ipc.borrow();
+    assert_eq!(ipc.stored.frames[0].paper, Some(DesignPaper::A4));
+    let asked: Vec<_> = ipc.download_calls.iter().map(|(_, frame, format)| (frame.as_str(), *format)).collect();
+    assert_eq!(asked, [("f1", DesignExportFormat::Pdf)]);
+}
+
+#[test]
+fn a_canvas_that_cannot_be_saved_is_not_downloaded() {
+    let doc = doc_with_frames(vec![file_frame("f1", "index.html", "Home", 0.0, 0.0)]);
+    let mut h = mount_canvas(doc, false, default_backend(), BTreeMap::new());
+    h.update(|s, _| {
+        for _ in 0..4 {
+            let reply = DesignCanvasSaveReply::TransportError { message: "io".into() };
+            s.ipc.borrow_mut().push_save_reply(ScriptedSaveReply::Immediate(reply));
+        }
+        s.edit_item("f1", DesignItemEdit::Paper(DesignPaper::A4));
+        s.download_frame("f1", DesignExportFormat::Pdf);
+    });
+    assert!(h.state().ipc.borrow().download_calls.is_empty());
+    let said = "The canvas couldn't be saved, so this frame can't be downloaded yet.";
+    assert!(toasts_of(&h).iter().any(|toast| toast.title == said));
+}
+
+#[test]
+fn command_b_makes_the_selected_words_of_a_linked_note_bold() {
+    let text = "Launch plan\n- Draft pricing\n- Check [brief](https://example.com/brief)";
+    let doc = doc_with_frames(vec![note_frame("n1", "Note", text, 0.0, 0.0)]);
+    let mut h = mount_canvas(doc, true, default_backend(), BTreeMap::new());
+    h.update(|s, tx| s.start_text_edit("n1", Some(tx)));
+    h.settle();
+    assert!(h.state().note_edits["n1"].focused);
+    h.press("cmd+ArrowUp");
+    h.press("Shift+cmd+ArrowRight");
+    let edit = &h.state().note_edits["n1"];
+    assert_eq!((edit.anchor, edit.focus), (0, "Launch plan".len()));
+    h.press("cmd+b");
+    let frames = h.state().shown_doc().unwrap().frames;
+    assert_eq!(frames[0].text.as_deref(), Some(format!("**Launch plan**{}", &text[11..]).as_str()));
+}
+
+#[test]
+fn hiding_a_page_takes_it_off_the_canvas() {
+    let doc = doc_with_frames(vec![file_frame("f1", "index.html", "Home", 0.0, 0.0)]);
+    let mut h = mount_canvas(doc, false, default_backend(), BTreeMap::new());
+    assert!(h.by_role("group", "Home").is_some());
+    h.update(|s, _| s.edit_item("f1", DesignItemEdit::Hidden(true)));
+    h.settle();
+    assert!(h.by_role("group", "Home").is_none());
+}
+
+#[test]
+fn home_end_and_the_page_keys_walk_a_presentation() {
+    let notes = ["n1", "n2", "n3"].iter().zip([0.0, 300.0, 600.0]);
+    let doc = doc_with_frames(notes.map(|(id, x)| note_frame(id, "Note", "words", x, 200.0)).collect());
+    let mut h = mount_canvas(doc, true, default_backend(), BTreeMap::new());
+    h.update(|s, tx| {
+        s.start_present(None, false);
+        s.focus_canvas(Some(tx), false);
+    });
+    h.settle();
+    for (key, shown) in [("End", 2), ("PageUp", 1), ("Home", 0), ("PageDown", 1)] {
+        h.press(key);
+        h.settle();
+        assert_eq!(h.state().presentation.as_ref().map(|p| p.index), Some(shown), "{key}");
+    }
+}

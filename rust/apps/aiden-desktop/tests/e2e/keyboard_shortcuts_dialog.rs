@@ -164,15 +164,21 @@ fn settings_lists_the_built_in_keys_below_the_ones_you_can_change_and_its_search
 /// ts: Settings offers the design mode shortcut only while design mode is on
 #[test]
 fn settings_offers_the_design_mode_shortcut_only_while_design_mode_is_on() {
-    let mut app = launched();
-    app.h.update(|s, _| {
-        s.navigate(Route::Settings { section: Some("shortcut".to_owned()) });
-    });
-    app.h.settle();
-    let page_texts = dialog_texts(&app, "shortcuts-page");
-    assert!(!page_texts.iter().any(|t| t == "Toggle design mode"));
+    for (flag, design_mode) in [("0", false), ("1", true)] {
+        let options = Options::default().with_workspace("Shortcuts Dialog").with_env("AIDEN_DESIGN_MODE", flag);
+        let mut app = AppHarness::launch(options);
+        app.finish_lm_studio_onboarding();
+        app.h.update(|s, _| {
+            s.navigate(Route::Settings { section: Some("shortcut".to_owned()) });
+        });
+        app.h.settle();
+        assert!(app.role("heading", "Built-in keys").is_some());
+        let page_texts = dialog_texts(&app, "shortcuts-page");
+        assert_eq!(page_texts.iter().any(|t| t == "Toggle design mode"), design_mode, "design mode: {design_mode}");
+    }
 
     // With designMode capability enabled, shortcut_sheet includes Toggle design mode.
+    let app = launched();
     let on = shortcut_sheet(
         app.state().bindings(),
         |cap| cap == CommandCapability::DesignMode,

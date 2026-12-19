@@ -129,6 +129,10 @@ thiserror.workspace = true
 rustix.workspace = true
 aiden-live.workspace = true
 aiden-feature-live.workspace = true
+aiden-design-core.workspace = true
+aiden-studio.workspace = true
+aiden-design-canvas.workspace = true
+aiden-feature-design-mode.workspace = true
 
 [dev-dependencies]
 aiden-rune-test.workspace = true

@@ -71,6 +71,30 @@ fn tokenizer_decodes_escapes_and_unicode() {
 }
 
 #[test]
+fn tokenizer_reads_test_extend_aliases() {
+    let source = r#"
+const live = test.extend<{ external: HttpObserver }>({
+  appArgs: async ({ workspaceSeed: _seed }, use) => { await use([]); },
+});
+live.use({ workspaceSeed: true });
+live.describe("a describe title", () => {
+  live("aliased title", async ({ aiden }) => {});
+});
+live.slow();
+live("second aliased title", async ({ aiden }) => {});
+const mock = test.extend({ x: 1 });
+mock(
+  "multi-line alias",
+  async () => {},
+);
+"#;
+    assert_eq!(
+        ts_titles(source),
+        vec![literal("aliased title"), literal("second aliased title"), literal("multi-line alias")]
+    );
+}
+
+#[test]
 fn a_consistent_ledger_passes() {
     let fixture = Fixture::new("ledger");
     let problems = check(&fixture, &CheckOptions::default());

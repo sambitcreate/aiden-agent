@@ -80,7 +80,14 @@ pub fn step_history_up<H: ComposerHost>(h: &mut H, tx: &mut Tx) -> bool {
     }
     let state = h.composer();
     if !state.history.open {
-        if !state.edit.text.trim().is_empty() {
+        if !state.edit.text.trim().is_empty()
+            || !state.attachments.is_empty()
+            || !state.grabbed_elements.is_empty()
+            || !state.mentions.is_empty()
+            || state.skill_selection.selected.is_some()
+            || super::shell::has_active_design_comments(h)
+            || super::shell::has_active_design_element_chips(h)
+        {
             return false;
         }
         let Some(mv) = open_composer_history(&entries, &state.edit.text) else {

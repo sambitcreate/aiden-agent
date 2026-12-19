@@ -401,13 +401,17 @@ impl QuickChatBridge {
         if let Some(area) = self.lock().work_area_override {
             return area;
         }
-        let (cx, cy) = (bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
-        rune::displays()
-            .iter()
-            .map(logical_work_area)
-            .find(|a| cx >= a.x && cx < a.x + a.width && cy >= a.y && cy < a.y + a.height)
-            .unwrap_or_else(resolve_cursor_work_area)
+        work_area_at(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2)
     }
+}
+
+/// The work area of the display holding the point, else [`resolve_cursor_work_area`].
+pub(crate) fn work_area_at(x: i32, y: i32) -> RectBounds {
+    rune::displays()
+        .iter()
+        .map(logical_work_area)
+        .find(|a| x >= a.x && x < a.x + a.width && y >= a.y && y < a.y + a.height)
+        .unwrap_or_else(resolve_cursor_work_area)
 }
 
 fn logical_work_area(display: &rune::Display) -> RectBounds {

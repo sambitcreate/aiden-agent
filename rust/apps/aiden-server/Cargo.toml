@@ -50,15 +50,36 @@ aiden-compaction.workspace = true
 aiden-memory.workspace = true
 aiden-git = { path = "../../crates/aiden-git" }
 aiden-worktrees = { path = "../../crates/aiden-worktrees" }
+aiden-schedule.workspace = true
+aiden-bots.workspace = true
+aiden-bot-runtime.workspace = true
+aiden-bot-routine-events.workspace = true
+aiden-telegram.workspace = true
+aiden-subagents.workspace = true
+aiden-subagent-tools.workspace = true
+aiden-mcp-server.workspace = true
+aiden-secrets.workspace = true
+aiden-web.workspace = true
+aiden-genui-core.workspace = true
 futures-util.workspace = true
+http.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+regex.workspace = true
+rustix.workspace = true
 sha2.workspace = true
 base64.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+time.workspace = true
 tokio = { workspace = true, features = ["signal", "process"] }
 tokio-util.workspace = true
 qrcode.workspace = true
 thiserror.workspace = true
+ureq.workspace = true
+url.workspace = true
+uuid.workspace = true
 
 [dev-dependencies]
 aiden-testkit.workspace = true

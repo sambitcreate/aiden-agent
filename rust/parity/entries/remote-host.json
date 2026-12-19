@@ -98,19 +98,7 @@
     "portedAgainst": {
       "commit": "bdb4b26c6",
       "sha256": "cab63031dadb23f197a9cd1b7c5fc728338787fedbe6efc549fa8b49e1573daf"
-    },
-    "excludedCases": [
-      {
-        "title": "a paired phone counts once with its route and the phones in use; a desktop or a failed issue does not",
-        "reason": "phone_paired analytics bucketing is owned by the analytics registry, which arrives with headless serve and analytics",
-        "milestone": "v0.6"
-      },
-      {
-        "title": "phone count metadata cannot move an earlier pairing to a new analytics sender",
-        "reason": "phone_paired analytics bucketing is owned by the analytics registry, which arrives with headless serve and analytics",
-        "milestone": "v0.6"
-      }
-    ]
+    }
   },
   {
     "ts": "main/services/aiden-remote-ports.test.ts",

@@ -408,32 +408,10 @@
     "kind": "view",
     "milestone": "v0.2",
     "status": "ported",
-    "excludedCases": [
-      {
-        "title": "/design is offered only in a chat that can use design mode",
-        "milestone": "v0.6",
-        "reason": "Design mode and Studios ship in v0.6 (plan section 10)."
-      },
-      {
-        "title": "picking /design turns design mode on at once and clears the command",
-        "milestone": "v0.6",
-        "reason": "Design mode and Studios ship in v0.6 (plan section 10)."
-      },
-      {
-        "title": "sending /design off turns design mode off, and any other word after /design is refused",
-        "milestone": "v0.6",
-        "reason": "Design mode and Studios ship in v0.6 (plan section 10)."
-      },
-      {
-        "title": "the context meter shows in a chat and hides while that chat is in design mode",
-        "milestone": "v0.6",
-        "reason": "Design mode and Studios ship in v0.6 (plan section 10)."
-      }
-    ],
     "rust": [
       "rust/features/composer/tests/parity/composer_slash_palette.rs"
     ],
-    "reason": "features/composer/src/views/shell.rs slash_palette implements keyboard nav (ArrowUp/Down/Home/End/Enter/Escape), IME composition guard, blocked close, unavailable command skipping, and match highlights; 4 /design cases excluded to v0.6",
+    "reason": "features/composer/src/views/shell.rs slash_palette implements keyboard nav (ArrowUp/Down/Home/End/Enter/Escape), IME composition guard, blocked close, unavailable command skipping, match highlights, and all 4 /design command cases (v0.6).",
     "portedAgainst": {
       "commit": "33efd057c",
       "sha256": "6fbf8435873a8d7dc787ab3f7d7572509f8c4b4ba4ba2c7b2290181b3d5e5b59"
@@ -553,23 +531,11 @@
     "rust": [
       "rust/features/transcript/tests/parity/message_list_visuals.rs"
     ],
-    "reason": "7/7 v0.3 cases ported in aiden-feature-transcript::visuals; Keep-in-Artifacts (v0.4) and Send-to-canvas (v0.6) cases excluded.",
+    "reason": "All cases ported in aiden-feature-transcript::visuals, including v0.3 inline visuals, Keep-in-Artifacts (v0.4), and Send-to-canvas (v0.6).",
     "portedAgainst": {
       "commit": "c72afd766",
       "sha256": "a426e71df13b906e54121a114f24306a351718879a8c1849ecfe75166658dec8"
-    },
-    "excludedCases": [
-      {
-        "title": "an HTML visual offers Send to canvas only where design mode is available, and sending turns design mode on",
-        "milestone": "v0.6",
-        "reason": "Design mode canvas is v0.6 (plan section 10)."
-      },
-      {
-        "title": "Send to canvas leaves design mode alone when it is on, and a canvas with no room says so",
-        "milestone": "v0.6",
-        "reason": "Design mode canvas is v0.6 (plan section 10)."
-      }
-    ]
+    }
   },
   {
     "ts": "renderer/components/reasoning-visibility-control.test.tsx",
@@ -1026,14 +992,7 @@
     "kind": "e2e",
     "milestone": "v0.3",
     "status": "ported",
-    "excludedCases": [
-      {
-        "title": "a visual's Actions menu keeps a native visual in Artifacts and sends an HTML visual to the canvas",
-        "milestone": "v0.6",
-        "reason": "Requires render_ui native visuals (v0.3), Artifacts tab / workspace-artifacts persistence (v0.4), and Design mode canvas (v0.6)."
-      }
-    ],
-    "reason": "O-browser4a + O-browser7b: all 3 v0.4 cases run in the real app on the real bundled CEF engine. Case 1 draws the HTML visual as a live guest page (offline engine tab, document named for the title, painted frames, bridge-reported height) and stores both snapshots (native via Rune, HTML via the engine). The last-margin case: offline loopback hits == [], the Chart probe grows, the bottom margin is kept. The runaway case uses a stub worker so it can prove each pid dies. The Actions-menu case is v0.6 (excluded).",
+    "reason": "O-browser4a + O-browser7b + v0.6 Design Mode: all 4 TS cases run in the real app. Case 1 draws the HTML visual as a live guest page on the real bundled CEF engine and stores both snapshots. The last-margin case verifies offline loopback hits == [], Chart probe growth, and kept bottom margin. The runaway case proves each hung worker pid dies at timeout. The v0.6 Actions-menu case verifies native Keep in Artifacts (menu items, disk persistence, Artifacts tab) and HTML Send to canvas (menu items, Design mode activation with workbench suspension, Design canvas frame group, and idempotent repeat send).",
     "rust": [
       "rust/apps/aiden-desktop/tests/e2e/inline_visuals.rs"
     ],

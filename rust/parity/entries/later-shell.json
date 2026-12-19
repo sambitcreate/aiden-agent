@@ -110,8 +110,16 @@
     "area": "shell",
     "spec": "docs/plans/rust-rune-port/shell.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-canvas/tests/canvas_tools/design_window_core.rs"
+    ],
+    "reason": "Ported 100% of 6 TS tests and production design window options/navigation/permission helpers to aiden-design-canvas::canvas_tools::design_window_core",
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "ace7fdcd9a1daec44b73e56ffd7ec0f3c08b736b9319b045e40df2eb1342d229"
+    }
   },
   {
     "ts": "main/windows/main-window-console.test.ts",
@@ -226,15 +234,37 @@
     "spec": "docs/plans/rust-rune-port/shell.md",
     "kind": "view",
     "milestone": "later",
-    "status": "pending"
+    "status": "partial",
+    "rust": [
+      "rust/crates/aiden-shell/tests/parity/chat_sidebar_scope.rs"
+    ],
+    "reason": "6 of 7 cases run against the mounted shell with design mode's sidebar scope.",
+    "portedAgainst": {
+      "commit": "262ece632",
+      "sha256": "98a6e1a1cf4e32c0d17c6ff6d0f12b246c20be043e7d38edf5e9a04a9ea646b0"
+    },
+    "excludedCases": [
+      {
+        "title": "deleting the only chat of a hidden No workspace warns and discards its refused Design canvas and close guard",
+        "milestone": "later",
+        "reason": "The delete confirmation does not yet warn about a refused Design canvas or discard its entry; that state lives in the desktop app, not the shell."
+      }
+    ]
   },
   {
     "ts": "renderer/components/chat-top-bar-design.test.tsx",
     "area": "shell",
     "spec": "docs/plans/rust-rune-port/shell.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/features/design-mode/tests/app_chrome/chat_top_bar_design.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "b475f4864fe93fa1f3fe5ba193ea77cc4b2a34eb1a0f4255ed318edc4654e011"
+    }
   },
   {
     "ts": "renderer/components/command-palette.test.tsx",

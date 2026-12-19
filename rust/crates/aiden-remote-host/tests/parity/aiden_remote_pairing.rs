@@ -9,9 +9,9 @@ use aiden_remote_crypto::{
 };
 use aiden_remote_host::pairing::{
     PairingDependencies, PairingDevices, PairingHooks, PairingService, PairingState, PairingTransport,
-    parse_exchange_input,
+    PhonePairedEvent, PhonePairedSeam, parse_exchange_input,
 };
-use aiden_remote_host::state::{DeviceProjection, IssueDeviceInput, IssuedCredential};
+use aiden_remote_host::state::{DeviceProjection, DeviceType, IssueDeviceInput, IssuedCredential};
 use aiden_remote_host::util::BoxFut;
 use aiden_remote_host::{HostError, HostResult};
 use aiden_remote_proto::tokens::{
@@ -43,6 +43,8 @@ struct Devices {
     issue_fails: bool,
     accepts_bots: Mutex<Option<bool>>,
     accepts_progress: Mutex<Option<bool>>,
+    listed: Vec<DeviceProjection>,
+    before_device_list: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
 }
 
 impl PairingDevices for Devices {
@@ -73,6 +75,17 @@ impl PairingDevices for Devices {
     fn revoke_device<'a>(&'a self, _device_id: &'a str) -> BoxFut<'a, HostResult<bool>> {
         Box::pin(async { Ok(true) })
     }
+
+    fn list_devices(&self) -> Option<BoxFut<'_, HostResult<Vec<DeviceProjection>>>> {
+        let gate = self.before_device_list.lock().unwrap().take();
+        let listed = self.listed.clone();
+        Some(Box::pin(async move {
+            if let Some(gate) = gate {
+                let _ignored = gate.await;
+            }
+            Ok(listed)
+        }))
+    }
 }
 
 struct Pairing {
@@ -102,13 +115,21 @@ struct Options {
     bots_unsupported: bool,
     host_supported: bool,
     progress: Option<Arc<dyn Fn(Capability) -> bool + Send + Sync>>,
+    devices: Vec<DeviceProjection>,
+    before_device_list: Option<tokio::sync::oneshot::Receiver<()>>,
+    analytics_seam: Option<Arc<PhonePairedSeam>>,
 }
 
 /// The TS `fixture(options)`.
 fn fixture(options: Options) -> Pairing {
     let now = Arc::new(AtomicI64::new(1_000));
     let status_changes = Arc::new(AtomicUsize::new(0));
-    let devices = Arc::new(Devices { issue_fails: options.issue_fails, ..Devices::default() });
+    let devices = Arc::new(Devices {
+        issue_fails: options.issue_fails,
+        listed: options.devices,
+        before_device_list: Mutex::new(options.before_device_list),
+        ..Devices::default()
+    });
     let mut hooks = PairingHooks {
         on_status_changed: Arc::new({
             let changes = status_changes.clone();
@@ -125,6 +146,7 @@ fn fixture(options: Options) -> Pairing {
             let supported = options.host_supported;
             move || supported
         }),
+        analytics_seam: options.analytics_seam,
         ..PairingHooks::default()
     };
     if let Some(progress) = options.progress {
@@ -755,4 +777,82 @@ async fn a_credential_issued_before_bootstrap_expiry_remains_finishing_after_the
     assert_eq!(status.session_id, opened.session_id);
     assert_eq!(status.state, PairingState::Finishing);
     assert_eq!(status.device_id.as_deref(), Some("device-1"));
+}
+
+fn device_entry(id: &str, device_type: DeviceType, revoked_at: Option<i64>) -> DeviceProjection {
+    DeviceProjection {
+        id: id.into(),
+        name: id.into(),
+        device_type,
+        client_version: "1.0".into(),
+        capabilities: Vec::new(),
+        created_at: 1_000,
+        last_seen_at: 1_000,
+        revoked_at,
+    }
+}
+
+fn capture_phone_paired(seam: &PhonePairedSeam) -> Arc<Mutex<Vec<PhonePairedEvent>>> {
+    let sent: Arc<Mutex<Vec<PhonePairedEvent>>> = Arc::default();
+    let sink = Arc::clone(&sent);
+    seam.set_reporter(Some(Arc::new(move |event| {
+        sink.lock().unwrap().push(event);
+    })));
+    sent
+}
+
+/// ts: a paired phone counts once with its route and the phones in use; a desktop or a failed issue does not
+#[tokio::test]
+async fn a_paired_phone_counts_once_with_its_route_and_the_phones_in_use_a_desktop_or_a_failed_issue_does_not() {
+    let seam = Arc::new(PhonePairedSeam::new());
+    let sent = capture_phone_paired(&seam);
+
+    let failed = fixture(Options { issue_fails: true, analytics_seam: Some(Arc::clone(&seam)), ..Options::default() });
+    let opened = failed.begin();
+    assert!(failed.service.exchange(&exchange(&secret(&opened), true, false, false), "phone").await.is_err());
+
+    let desktop = fixture(Options { analytics_seam: Some(Arc::clone(&seam)), ..Options::default() });
+    let opened = desktop.begin();
+    desktop
+        .service
+        .exchange(&with(exchange(&secret(&opened), true, false, false), "deviceType", "mac".into()), "desktop")
+        .await
+        .unwrap();
+    seam.settled().await;
+    assert!(sent.lock().unwrap().is_empty());
+
+    let phone = fixture(Options {
+        devices: vec![
+            device_entry("d1", DeviceType::Iphone, None),
+            device_entry("d2", DeviceType::Android, None),
+            device_entry("d3", DeviceType::Ipad, Some(5)),
+            device_entry("d4", DeviceType::Mac, None),
+        ],
+        analytics_seam: Some(Arc::clone(&seam)),
+        ..Options::default()
+    });
+    let opened = phone.service.begin(ENDPOINT, &fingerprint(), PairingTransport::Tailscale).unwrap();
+    phone.service.exchange(&exchange(&secret(&opened), true, false, false), "phone").await.unwrap();
+    seam.settled().await;
+    assert_eq!(*sent.lock().unwrap(), vec![PhonePairedEvent { transport: "tailscale", device_count: "2-3" }]);
+}
+
+/// ts: phone count metadata cannot move an earlier pairing to a new analytics sender
+#[tokio::test]
+async fn phone_count_metadata_cannot_move_an_earlier_pairing_to_a_new_analytics_sender() {
+    let seam = Arc::new(PhonePairedSeam::new());
+    let previous = capture_phone_paired(&seam);
+    let (release_tx, held_rx) = tokio::sync::oneshot::channel();
+    let phone = fixture(Options {
+        before_device_list: Some(held_rx),
+        analytics_seam: Some(Arc::clone(&seam)),
+        ..Options::default()
+    });
+    let opened = phone.begin();
+    phone.service.exchange(&exchange(&secret(&opened), true, false, false), "phone").await.unwrap();
+    let current = capture_phone_paired(&seam);
+    let _ignored = release_tx.send(());
+    seam.settled().await;
+    assert!(previous.lock().unwrap().is_empty());
+    assert!(current.lock().unwrap().is_empty(), "the earlier pairing cannot be attributed to the replacement sender");
 }

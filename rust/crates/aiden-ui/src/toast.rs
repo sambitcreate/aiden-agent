@@ -97,6 +97,22 @@ impl ToastStack {
         id
     }
 
+    /// `toast(..., { id })`: updates an existing live toast in place (resetting its timer without
+    /// advancing the rest of the stack), or pushes a new toast when `id` is absent or already
+    /// dismissed.
+    pub fn replace(&mut self, id: ToastId, spec: ToastSpec, height: f32, now_ms: f64) -> ToastId {
+        let remaining_ms = spec.duration_ms.unwrap_or(f64::from(SONNER.lifetime_ms));
+        let started_ms = if self.paused() { None } else { Some(now_ms) };
+        if let Some(existing) = self.toasts.iter_mut().find(|t| t.id == id && t.removed_at.is_none()) {
+            existing.spec = spec;
+            existing.height = height;
+            existing.remaining_ms = remaining_ms;
+            existing.started_ms = started_ms;
+            return existing.id;
+        }
+        self.push(spec, height, now_ms)
+    }
+
     /// `toast.dismiss(id)`: starts its exit.
     pub fn dismiss(&mut self, id: ToastId, now_ms: f64) {
         if let Some(t) = self.toasts.iter_mut().find(|t| t.id == id && t.removed_at.is_none()) {

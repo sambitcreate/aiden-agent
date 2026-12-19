@@ -129,6 +129,18 @@ impl SidebarHost for App {
         self.reload_chats();
         self.sync();
     }
+    fn scope_workspace_id(&self) -> Option<String> {
+        crate::design::layout::sidebar_scope(self)
+    }
+    fn restorable_scope_workspace_id(&self) -> Option<String> {
+        crate::design::layout::restorable_sidebar_scope(self)
+    }
+    fn clear_sidebar_scope(&mut self, _tx: &mut Tx) {
+        crate::design::layout::set_sidebar_scope_cleared(self, true);
+    }
+    fn restore_sidebar_scope(&mut self, _tx: &mut Tx) {
+        crate::design::layout::set_sidebar_scope_cleared(self, false);
+    }
     fn persist(&mut self, key: &str, value: String) {
         crate::ui_state::persist(self, key, &value);
     }
@@ -313,6 +325,14 @@ impl ChatTopBarHost for App {
     }
     fn docked_right_panel_width(&self) -> f32 {
         App::docked_environment_panel_width(self)
+    }
+    fn design_header(&self) -> Option<aiden_shell::host::DesignHeader> {
+        use aiden_feature_design_mode::panels::layout::DesignLayoutMode;
+        let layout = crate::design::layout::resolved(self);
+        (layout.mode != DesignLayoutMode::Off).then_some(aiden_shell::host::DesignHeader {
+            width: layout.chat_width,
+            trailing_edge: layout.mode == DesignLayoutMode::Stacked,
+        })
     }
     fn toggle_quick_view(&mut self, tx: &mut Tx) {
         App::toggle_quick_view(self, tx);

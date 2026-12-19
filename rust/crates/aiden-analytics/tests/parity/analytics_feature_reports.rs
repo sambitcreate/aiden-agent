@@ -8,8 +8,8 @@ use std::sync::{Arc, Condvar, Mutex};
 
 use aiden_analytics::events::{AnalyticsEventName, pick_valid_props};
 use aiden_analytics::feature_reports::{
-    ChatMessageSent, MessageOrigin, analytics_run_trigger, report_chat_message_sent, report_connector_added,
-    report_custom_provider_connected, report_design_comments_sent,
+    ChatMessageSent, DesignCommentMessage, MessageOrigin, analytics_run_trigger, report_chat_message_sent,
+    report_connector_added, report_custom_provider_connected, report_design_comment_count, report_design_comments_sent,
 };
 use aiden_analytics::ids::{
     BundledCatalog, WorkspaceFlags, analytics_model_id, analytics_provider_id, analytics_workspace_kind,
@@ -761,15 +761,51 @@ fn design_app_started_drops_an_unknown_framework_manager_or_outcome_and_any_othe
     set_analytics_reporter(None, None);
 }
 
+/// ts: a message carrying design comments reports only how many, from the person's latest message
+#[test]
+fn a_message_carrying_design_comments_reports_only_how_many_from_the_person_s_latest_message() {
+    let _seam = crate::lock_seam();
+    let captured = capture_events();
+    let block = |count: usize| {
+        let items: Vec<Value> = (0..count)
+            .map(|index| {
+                json!({
+                    "commentId": format!("c{index}"),
+                    "note": "Make the button primary at /Users/person"
+                })
+            })
+            .collect();
+        let encoded = aiden_json::to_string(&Value::Array(items));
+        format!("<attached-design-comments>\nComments the person made.\n{encoded}\n</attached-design-comments>")
+    };
+    let first_content = format!("Fix these\n\n{}", block(3));
+    let earlier_content = block(12);
+    let single_content = block(1);
+    report_design_comments_sent(&[DesignCommentMessage { role: "user", content: &first_content }]);
+    report_design_comments_sent(&[
+        DesignCommentMessage { role: "user", content: &earlier_content },
+        DesignCommentMessage { role: "assistant", content: "Done." },
+        DesignCommentMessage { role: "user", content: "Thanks, nothing attached this time" },
+    ]);
+    report_design_comments_sent(&[DesignCommentMessage { role: "user", content: &single_content }]);
+    let sent = events(&captured);
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[0].0, "design_comments_sent");
+    assert_props(&sent[0].1, &[("count_bucket", Value::from("2-3"))]);
+    assert_eq!(sent[1].0, "design_comments_sent");
+    assert_props(&sent[1].1, &[("count_bucket", Value::from("1"))]);
+    set_analytics_reporter(None, None);
+}
+
 /// The analytics half of the design-comments case: the count is bucketed and zero sends nothing.
 #[test]
 fn design_comment_counts_are_bucketed_and_zero_sends_nothing() {
     let _seam = crate::lock_seam();
     let captured = capture_events();
-    report_design_comments_sent(3);
-    report_design_comments_sent(12);
-    report_design_comments_sent(1);
-    report_design_comments_sent(0);
+    report_design_comment_count(3);
+    report_design_comment_count(12);
+    report_design_comment_count(1);
+    report_design_comment_count(0);
     let sent = events(&captured);
     assert_eq!(sent.len(), 3);
     assert_props(&sent[0].1, &[("count_bucket", Value::from("2-3"))]);

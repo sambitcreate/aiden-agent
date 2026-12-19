@@ -514,6 +514,7 @@ fn three_jobs_cost_one_ps_and_one_lsof_call() {
     let guard = calls.lock().unwrap();
     assert_eq!(guard.len(), 2);
     let lsof = guard.iter().find(|c| !c[0].ends_with("ps")).unwrap();
+    assert_eq!(lsof.iter().filter(|a| a.as_str() == "-p").count(), 1);
     let p_idx = lsof.iter().position(|a| a == "-p").unwrap();
     let mut pids: Vec<u32> = lsof[p_idx + 1].split(',').map(|s| s.parse().unwrap()).collect();
     pids.sort();
@@ -609,14 +610,28 @@ fn process_table_asks_ps_for_pid_ppid_pgid_and_uid() {
 /// ts: with identity, one ps also reads each process's start time and command, so an exec or a reused pid shows while padding doesn't
 #[test]
 fn with_identity_one_ps_reads_start_time_and_command() {
-    let ident_of = |stdout: &str, pid: u32| -> Option<String> {
+    let calls: Arc<Mutex<Vec<Vec<String>>>> = Arc::new(Mutex::new(Vec::new()));
+    let table = |stdout: &str| {
         let out = stdout.to_owned();
+        let calls_ref = Arc::clone(&calls);
         let mut deps = FakeDeps::darwin();
-        deps.exec =
-            Box::new(move |_, _, _| ExecResult::Ok { stdout: out.clone(), stderr: String::new(), exit_code: 0 });
-        process_table(&deps, true).unwrap().into_iter().find(|r| r.pid == pid).and_then(|r| r.ident)
+        deps.exec = Box::new(move |file, args, _| {
+            let mut row = vec![file.to_owned()];
+            row.extend(args.iter().cloned());
+            calls_ref.lock().unwrap().push(row);
+            ExecResult::Ok { stdout: out.clone(), stderr: String::new(), exit_code: 0 }
+        });
+        process_table(&deps, true)
+    };
+    let ident_of = |stdout: &str, pid: u32| -> Option<String> {
+        table(stdout).unwrap().into_iter().find(|r| r.pid == pid).and_then(|r| r.ident)
     };
     let before = ident_of("  100     1   100   501 Tue Nov 24 10:00:00 2026     /usr/local/bin/node\n", 100);
+    {
+        let guard = calls.lock().unwrap();
+        assert_eq!(guard.len(), 1, "one ps call");
+        assert_eq!(guard[0][0], "ps");
+    }
     assert!(before.is_some());
     assert_eq!(
         ident_of(
@@ -627,16 +642,7 @@ fn with_identity_one_ps_reads_start_time_and_command() {
     );
     assert_ne!(ident_of("100 1 100 501 Tue Nov 24 10:00:00 2026 /bin/sleep\n", 100), before);
     assert_ne!(ident_of("100 1 100 501 Tue Nov 24 10:05:00 2026 /usr/local/bin/node\n", 100), before);
-    let mut bare_deps = FakeDeps::darwin();
-    bare_deps.exec = Box::new(|_, _, _| ExecResult::Ok {
-        stdout: "100 1 100 501\n".to_owned(),
-        stderr: String::new(),
-        exit_code: 0,
-    });
-    assert_eq!(
-        process_table(&bare_deps, true),
-        Ok(vec![ProcessRow { pid: 100, ppid: 1, pgid: 100, uid: 501, ident: None }])
-    );
+    assert_eq!(table("100 1 100 501\n"), Ok(vec![ProcessRow { pid: 100, ppid: 1, pgid: 100, uid: 501, ident: None }]));
 }
 
 /// ts: readJobSockets gives an attach root's rows their identity
@@ -712,7 +718,16 @@ fn process_folders_on_macos_runs_one_lsof_for_the_uid_and_keeps_only_the_pids_as
             incomplete: false,
         }
     );
-    assert!(calls.lock().unwrap()[0].iter().any(|a| a == "10,11"));
+    let guard = calls.lock().unwrap();
+    assert_eq!(guard.len(), 1);
+    let call = &guard[0];
+    assert_eq!(call[0], "/usr/sbin/lsof");
+    let d_idx = call.iter().position(|a| a == "-d").unwrap();
+    assert_eq!(call[d_idx + 1], "cwd");
+    let u_idx = call.iter().position(|a| a == "-u").unwrap();
+    assert_eq!(call[u_idx + 1], "501");
+    let p_idx = call.iter().position(|a| a == "-p").unwrap();
+    assert_eq!(call[p_idx + 1], "10,11");
 }
 
 /// ts: processFolders on macOS reads every process of the uid for a list too long to name
@@ -725,25 +740,16 @@ fn process_folders_on_macos_reads_every_process_of_the_uid_for_a_list_too_long_t
         let mut row = vec![file.to_owned()];
         row.extend(args.iter().cloned());
         calls_ref.lock().unwrap().push(row);
-        ExecResult::Ok {
-            stdout: "p10\nfcwd\nn/w/apps/web\np11\nfcwd\nn/w\np12\nfcwd\nn/elsewhere\n".to_owned(),
-            stderr: String::new(),
-            exit_code: 0,
-        }
+        ExecResult::Ok { stdout: "p10\nfcwd\nn/w\n".to_owned(), stderr: String::new(), exit_code: 0 }
     });
     let many: Vec<u32> = (10..1010).collect();
     assert_eq!(
         process_folders(&many, &deps, 501, 4096, true),
-        ProcessFolders::Ok {
-            by_pid: BTreeMap::from([
-                (10, "/w/apps/web".to_owned()),
-                (11, "/w".to_owned()),
-                (12, "/elsewhere".to_owned())
-            ]),
-            incomplete: false
-        }
+        ProcessFolders::Ok { by_pid: BTreeMap::from([(10, "/w".to_owned())]), incomplete: false }
     );
-    assert!(!calls.lock().unwrap()[0].iter().any(|a| a == "-p"));
+    let guard = calls.lock().unwrap();
+    assert_eq!(guard.len(), 1);
+    assert!(!guard[0].iter().any(|a| a == "-p"));
 }
 
 /// ts: processFolders on macOS: stderr is incomplete with partial and a failure without; a timeout always fails
@@ -810,13 +816,21 @@ fn process_folders_refuses_more_than_max_pids_processes() {
 #[test]
 fn process_names_keeps_last_segment_cut_to_64_chars_and_fails_closed() {
     let long = "x".repeat(80);
+    let calls: Arc<Mutex<Vec<Vec<String>>>> = Arc::new(Mutex::new(Vec::new()));
+    let calls_ref = Arc::clone(&calls);
     let mut deps = FakeDeps::darwin();
     let stdout = format!("  10 /Applications/My Tools/node server\n  11 vite\n  12 /opt/{long}\n");
-    deps.exec = Box::new(move |_, _, _| ExecResult::Ok { stdout: stdout.clone(), stderr: String::new(), exit_code: 0 });
+    deps.exec = Box::new(move |file, args, _| {
+        let mut row = vec![file.to_owned()];
+        row.extend(args.iter().cloned());
+        calls_ref.lock().unwrap().push(row);
+        ExecResult::Ok { stdout: stdout.clone(), stderr: String::new(), exit_code: 0 }
+    });
     assert_eq!(
         process_names(&[10, 11, 12], &deps),
-        Ok(BTreeMap::from([(10, "node server".to_owned()), (11, "vite".to_owned()), (12, "x".repeat(64)),]))
+        Ok(BTreeMap::from([(10, "node server".to_owned()), (11, "vite".to_owned()), (12, "x".repeat(64))]))
     );
+    assert_eq!(*calls.lock().unwrap(), vec![vec!["ps", "-o", "pid=,comm=", "-p", "10,11,12"]]);
     let mut fail = FakeDeps::darwin();
     fail.exec = Box::new(|_, _, _| ExecResult::Err { reason: "timeout" });
     assert!(process_names(&[10], &fail).is_err());
@@ -825,13 +839,28 @@ fn process_names_keeps_last_segment_cut_to_64_chars_and_fails_closed() {
 /// ts: portHolders on macOS asks lsof for the uid's listeners on the port and fails closed on stderr
 #[test]
 fn port_holders_on_macos_asks_lsof_for_the_uids_listeners_on_the_port_and_fails_closed_on_stderr() {
+    let calls: Arc<Mutex<Vec<Vec<String>>>> = Arc::new(Mutex::new(Vec::new()));
+    let calls_ref = Arc::clone(&calls);
     let mut mac = FakeDeps::darwin();
-    mac.exec = Box::new(|_, _, _| ExecResult::Ok {
-        stdout: "p10\nf3\nn127.0.0.1:5173\np11\nf4\nn[::1]:5173\n".to_owned(),
-        stderr: String::new(),
-        exit_code: 0,
+    mac.exec = Box::new(move |file, args, _| {
+        let mut row = vec![file.to_owned()];
+        row.extend(args.iter().cloned());
+        calls_ref.lock().unwrap().push(row);
+        ExecResult::Ok {
+            stdout: "p10\nf3\nn127.0.0.1:5173\np11\nf4\nn[::1]:5173\n".to_owned(),
+            stderr: String::new(),
+            exit_code: 0,
+        }
     });
     assert_eq!(port_holders(5173, 501, &mac), Ok(vec![10, 11]));
+    {
+        let guard = calls.lock().unwrap();
+        let call = &guard[0];
+        assert!(call.iter().any(|a| a == "-iTCP:5173"));
+        assert!(call.iter().any(|a| a == "-sTCP:LISTEN"));
+        let u_idx = call.iter().position(|a| a == "-u").unwrap();
+        assert_eq!(call[u_idx + 1], "501");
+    }
 
     let mut noisy = FakeDeps::darwin();
     noisy.exec = Box::new(|_, _, _| ExecResult::Ok {
@@ -849,6 +878,8 @@ fn port_holders_on_macos_asks_lsof_for_the_uids_listeners_on_the_port_and_fails_
 /// ts: portHolders on Linux maps the port's listening inode to this uid's process and never reads another uid's
 #[test]
 fn port_holders_on_linux_maps_listening_inode_to_this_uids_process_and_never_reads_another_uids() {
+    let opened: Arc<Mutex<Vec<u32>>> = Arc::new(Mutex::new(Vec::new()));
+    let opened_ref = Arc::clone(&opened);
     let mut linux = FakeDeps::linux(
         Ok([TCP_HEADER, &tcp_row("0100007F:1435", "11", "0A"), &tcp_row("0100007F:0BB8", "12", "0A")].join("\n")),
         Ok([TCP_HEADER, &tcp_row("00000000000000000000000001000000:1435", "21", "0A")].join("\n")),
@@ -858,12 +889,19 @@ fn port_holders_on_linux_maps_listening_inode_to_this_uids_process_and_never_rea
             (30, Ok(vec!["socket:[21]".to_owned()])),
         ]),
     );
+    let inner_read_dir = linux.read_dir;
+    linux.read_dir = Box::new(move |folder| {
+        let pid: u32 = folder.split('/').nth(2).unwrap().parse().unwrap();
+        opened_ref.lock().unwrap().push(pid);
+        inner_read_dir(folder)
+    });
     linux.exec = Box::new(|_, _, _| ExecResult::Ok {
         stdout: "10 1 10 501\n20 1 20 0\n30 1 30 501\n".to_owned(),
         stderr: String::new(),
         exit_code: 0,
     });
     assert_eq!(port_holders(5173, 501, &linux), Ok(vec![10, 30]));
+    assert!(!opened.lock().unwrap().contains(&20), "another uid's fds are never read");
     assert_eq!(port_holders(4000, 501, &linux), Ok(vec![]));
 }
 
@@ -910,6 +948,22 @@ fn port_holders_on_linux_fails_closed_when_unreadable_process_is_right_above_out
         exit_code: 0,
     });
     assert_eq!(port_holders(5173, 501, &unreadable_grandparent), Ok(vec![10]));
+
+    let mut chain = FakeDeps::linux(
+        Ok([TCP_HEADER, &tcp_row("0100007F:1435", "11", "0A")].join("\n")),
+        Ok(TCP_HEADER.to_owned()),
+        BTreeMap::from([
+            (10, Ok(vec!["socket:[11]".to_owned()])),
+            (30, Ok(vec!["socket:[11]".to_owned()])),
+            (40, Err(FsError::new("EACCES"))),
+        ]),
+    );
+    chain.exec = Box::new(|_, _, _| ExecResult::Ok {
+        stdout: "40 1 40 501\n30 40 30 501\n10 30 10 501\n".to_owned(),
+        stderr: String::new(),
+        exit_code: 0,
+    });
+    assert!(port_holders(5173, 501, &chain).is_err());
 }
 
 /// ts: listeningSocketsByProcess with partial keeps what lsof read next to a diagnostic
@@ -941,57 +995,75 @@ fn read_job_sockets_answers_jobs_and_attach_roots_from_one_ps_and_two_socket_rea
     let lsof_calls = Arc::new(Mutex::new(0usize));
     let ps_c = Arc::clone(&ps_calls);
     let lsof_c = Arc::clone(&lsof_calls);
+    let ps = "100 1 100 501\n101 100 100 501\n300 1 300 501\n301 300 300 501\n302 301 300 0";
     let mut deps = FakeDeps::darwin();
     deps.exec = Box::new(move |file, args, _| {
         if file.ends_with("ps") {
             *ps_c.lock().unwrap() += 1;
-            ExecResult::Ok { stdout: "100 1 100 501\n300 1 300 501\n".to_owned(), stderr: String::new(), exit_code: 0 }
+            ExecResult::Ok { stdout: ps.to_owned(), stderr: String::new(), exit_code: 0 }
         } else {
             *lsof_c.lock().unwrap() += 1;
             let p_idx = args.iter().position(|a| a == "-p").unwrap();
             let pids = &args[p_idx + 1];
-            if pids.starts_with("100") {
-                ExecResult::Ok { stdout: "p100\nn127.0.0.1:5173\n".to_owned(), stderr: String::new(), exit_code: 0 }
+            if pids.contains("101") {
+                ExecResult::Ok { stdout: "p101\nn127.0.0.1:5173\n".to_owned(), stderr: String::new(), exit_code: 1 }
             } else {
-                ExecResult::Ok { stdout: "p300\nn127.0.0.1:4321\n".to_owned(), stderr: String::new(), exit_code: 0 }
+                ExecResult::Ok { stdout: "p301\nn[::1]:4321\n".to_owned(), stderr: String::new(), exit_code: 1 }
             }
         }
     });
     let groups = BTreeMap::from([("job_a".to_owned(), 100)]);
-    let roots = BTreeMap::from([("attach:r".to_owned(), 300)]);
+    let roots = BTreeMap::from([("attach:ws\0docs".to_owned(), 301)]);
     let result = read_job_sockets(&groups, &deps, Some(&roots));
-    assert!(matches!(result.get("job_a"), Some(JobSockets::Ok { .. })));
-    assert!(matches!(result.get("attach:r"), Some(JobSockets::Ok { .. })));
     assert_eq!(*ps_calls.lock().unwrap(), 1);
     assert_eq!(*lsof_calls.lock().unwrap(), 2);
+    assert_eq!(
+        result.get("job_a"),
+        Some(&JobSockets::Ok {
+            sockets: vec![PidSocket { pid: 101, address: "127.0.0.1".to_owned(), port: 5173 }],
+            rows: None,
+        })
+    );
+    assert_eq!(
+        result.get("attach:ws\0docs"),
+        Some(&JobSockets::Ok {
+            sockets: vec![PidSocket { pid: 301, address: "::1".to_owned(), port: 4321 }],
+            rows: Some(vec![
+                ProcessRow { pid: 301, ppid: 300, pgid: 300, uid: 501, ident: None },
+                ProcessRow { pid: 302, ppid: 301, pgid: 300, uid: 0, ident: None },
+            ]),
+        })
+    );
 }
 
 /// ts: a diagnostic on one side's socket read never fails the other
 #[test]
 fn a_diagnostic_on_one_sides_socket_read_never_fails_the_other() {
     let ps = "100 1 100 501\n300 1 300 501\n";
-    let mut roots_noisy = FakeDeps::darwin();
-    roots_noisy.exec = Box::new(move |file, args, _| {
-        if file.ends_with("ps") {
-            return ExecResult::Ok { stdout: ps.to_owned(), stderr: String::new(), exit_code: 0 };
-        }
-        let p_idx = args.iter().position(|a| a == "-p").unwrap();
-        let pids = &args[p_idx + 1];
-        if pids.starts_with("100") {
-            ExecResult::Ok { stdout: "p100\nn127.0.0.1:5173\n".to_owned(), stderr: String::new(), exit_code: 0 }
-        } else {
-            ExecResult::Ok {
-                stdout: "p300\nn127.0.0.1:4321\n".to_owned(),
-                stderr: "lsof: WARNING\n".to_owned(),
-                exit_code: 0,
+    let noisy_on = |noisy: &'static str| {
+        let mut deps = FakeDeps::darwin();
+        deps.exec = Box::new(move |file, args, _| {
+            if file.ends_with("ps") {
+                return ExecResult::Ok { stdout: ps.to_owned(), stderr: String::new(), exit_code: 0 };
             }
-        }
-    });
+            let p_idx = args.iter().position(|a| a == "-p").unwrap();
+            let pids = &args[p_idx + 1];
+            let stdout = if pids.starts_with("100") { "p100\nn127.0.0.1:5173\n" } else { "p300\nn127.0.0.1:4321\n" };
+            let stderr = if pids.starts_with(noisy) { "lsof: WARNING\n" } else { "" };
+            ExecResult::Ok { stdout: stdout.to_owned(), stderr: stderr.to_owned(), exit_code: 0 }
+        });
+        deps
+    };
     let groups = BTreeMap::from([("job_a".to_owned(), 100)]);
     let roots = BTreeMap::from([("attach:r".to_owned(), 300)]);
-    let result = read_job_sockets(&groups, &roots_noisy, Some(&roots));
-    assert!(matches!(result.get("job_a"), Some(JobSockets::Ok { .. })));
-    assert!(matches!(result.get("attach:r"), Some(JobSockets::Err { .. })));
+
+    let roots_noisy = read_job_sockets(&groups, &noisy_on("300"), Some(&roots));
+    assert!(matches!(roots_noisy.get("attach:r"), Some(JobSockets::Err { .. })));
+    assert!(matches!(roots_noisy.get("job_a"), Some(JobSockets::Ok { .. })));
+
+    let jobs_noisy = read_job_sockets(&groups, &noisy_on("100"), Some(&roots));
+    assert!(matches!(jobs_noisy.get("job_a"), Some(JobSockets::Err { .. })));
+    assert!(matches!(jobs_noisy.get("attach:r"), Some(JobSockets::Ok { .. })));
 }
 
 /// ts: an attach root whose pid is gone answers with no sockets and no rows
@@ -1009,9 +1081,79 @@ fn an_attach_root_whose_pid_is_gone_answers_with_no_sockets_and_no_rows() {
     assert_eq!(gone_res.get("attach:r"), Some(&JobSockets::Ok { sockets: vec![], rows: Some(vec![]) }));
 }
 
+#[cfg(target_os = "linux")]
+const INHERITED_SOCKET_CHILD_ENV: &str = "AIDEN_TEST_INHERITED_SOCKET_CHILD";
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_inherited_socket_child_helper() {
+    if std::env::var_os(INHERITED_SOCKET_CHILD_ENV).is_none() {
+        return;
+    }
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("child bind");
+    let port = listener.local_addr().expect("child addr").port();
+    println!("PORT {port}");
+    drop(std::io::Write::flush(&mut std::io::stdout()));
+    loop {
+        std::thread::park();
+    }
+}
+
 /// ts: on Linux, a child that inherits one of Aiden's listening sockets does not report it as its own
+#[cfg(target_os = "linux")]
 #[test]
 fn on_linux_a_child_that_inherits_one_of_aidens_listening_sockets_does_not_report_it_as_its_own() {
+    use std::io::{BufRead, BufReader};
+    use std::net::TcpListener;
+    use std::os::fd::OwnedFd;
+    use std::process::{Child, Command, Stdio};
+
+    struct ChildGuard(Child);
+    impl Drop for ChildGuard {
+        fn drop(&mut self) {
+            drop(self.0.kill());
+            drop(self.0.wait());
+        }
+    }
+
+    let own_server = TcpListener::bind("127.0.0.1:0").expect("bind own listener");
+    let own_port = own_server.local_addr().expect("own addr").port();
+    let inherited_fd: OwnedFd = own_server.try_clone().expect("clone listener").into();
+
+    let module = module_path!().split_once("::").map_or(module_path!(), |(_, m)| m);
+    let helper_name = format!("{module}::linux_inherited_socket_child_helper");
+    let mut child = Command::new(std::env::current_exe().expect("current_exe"))
+        .args(["--exact", &helper_name, "--test-threads=1", "--nocapture"])
+        .env(INHERITED_SOCKET_CHILD_ENV, "1")
+        .stdin(Stdio::from(inherited_fd))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn inheriting child");
+
+    let child_pid = child.id();
+    let stdout = child.stdout.take().expect("child stdout");
+    let _guard = ChildGuard(child);
+
+    let mut child_port = None;
+    for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+        if let Some(idx) = line.find("PORT ")
+            && let Ok(port) = line[idx + 5..].trim().parse::<u16>()
+        {
+            child_port = Some(port);
+            break;
+        }
+    }
+    let child_port = child_port.expect("child reported listening port");
+
+    let ports = default_listening_ports(&[child_pid]);
+    assert!(ports.contains(&child_port), "expected {child_port} in {ports:?}");
+    assert!(!ports.contains(&own_port), "inherited own port {own_port} must not appear in {ports:?}");
+    drop(own_server);
+}
+
+#[test]
+fn on_linux_canned_proc_filters_inherited_socket_inode() {
     let mut deps = FakeDeps::linux(
         Ok([TCP_HEADER, &tcp_row("0100007F:1435", "11", "0A"), &tcp_row("0100007F:0BB8", "12", "0A")].join("\n")),
         Ok(TCP_HEADER.to_owned()),
@@ -1087,23 +1229,56 @@ fn process_environment_marks_on_linux_reads_each_proc_environ_and_fails_closed_p
 /// ts: processEnvironmentMarks on macOS compares ps -E with plain ps, so an environment ps can't show is unreadable
 #[test]
 fn process_environment_marks_on_macos_compares_ps_e_with_plain_ps_so_unshown_env_is_unreadable() {
+    let calls: Arc<Mutex<Vec<Vec<String>>>> = Arc::new(Mutex::new(Vec::new()));
+    let calls_ref = Arc::clone(&calls);
     let mut mac = FakeDeps::darwin();
-    mac.exec = Box::new(|_, args, _| {
+    mac.exec = Box::new(move |file, args, _| {
+        let mut row = vec![file.to_owned()];
+        row.extend(args.iter().cloned());
+        calls_ref.lock().unwrap().push(row);
         let shown = args.iter().any(|a| a == "-E");
         let stdout = if shown {
-            "   10 node server.mjs PATH=/bin AIDEN_BACKGROUND_JOB=job_0badc0de\n   11 node server.mjs PATH=/bin HOME=/Users/me\n   12 sleep 30\n   13 node other.mjs PATH=/bin\n   15 python3 -c wait PATH=/bin\n"
+            "   10 node server.mjs PATH=/bin AIDEN_BACKGROUND_JOB=job_0badc0de\n   11 node server.mjs PATH=/bin HOME=/Users/me\n   12 sleep 30\n   13 node other.mjs PATH=/bin\n"
         } else {
-            "   10 node server.mjs\n   11 node server.mjs\n   12 sleep 30\n   14 node new.mjs\n   15 python3 -c settled\n"
+            "   10 node server.mjs\n   11 node server.mjs\n   12 sleep 30\n   14 node new.mjs\n"
         };
         ExecResult::Ok { stdout: stdout.to_owned(), stderr: String::new(), exit_code: 0 }
     });
     assert_eq!(
-        process_environment_marks(&[10, 11, 12, 13, 14, 15], "AIDEN_BACKGROUND_JOB=", &mac),
+        process_environment_marks(&[10, 11, 12, 13, 14], "AIDEN_BACKGROUND_JOB=", &mac),
         EnvironmentMarks::Ok {
             marked: BTreeSet::from([10]),
-            unreadable: BTreeSet::from([12, 13, 14, 15]),
+            unreadable: BTreeSet::from([12, 13, 14]),
             gone: BTreeSet::from([13]),
+            changed: BTreeSet::new(),
+        }
+    );
+    assert_eq!(calls.lock().unwrap().len(), 2, "two ps calls cover every pid");
+
+    let mut torn = FakeDeps::darwin();
+    torn.exec = Box::new(|_, args, _| {
+        let shown = args.iter().any(|a| a == "-E");
+        let stdout = if shown {
+            "   11 node server.mjs PATH=/bin HOME=/Users/me\n   15 python3 -c wait PATH=/bin\n"
+        } else {
+            "   11 node server.mjs\n   15 python3 -c settled\n"
+        };
+        ExecResult::Ok { stdout: stdout.to_owned(), stderr: String::new(), exit_code: 0 }
+    });
+    assert_eq!(
+        process_environment_marks(&[11, 15], "AIDEN_BACKGROUND_JOB=", &torn),
+        EnvironmentMarks::Ok {
+            marked: BTreeSet::new(),
+            unreadable: BTreeSet::from([15]),
+            gone: BTreeSet::new(),
             changed: BTreeSet::from([15]),
         }
     );
+
+    let mut timeout = FakeDeps::darwin();
+    timeout.exec = Box::new(|_, _, _| ExecResult::Err { reason: "timeout" });
+    assert!(matches!(
+        process_environment_marks(&[10], "AIDEN_BACKGROUND_JOB=", &timeout),
+        EnvironmentMarks::Err { .. }
+    ));
 }

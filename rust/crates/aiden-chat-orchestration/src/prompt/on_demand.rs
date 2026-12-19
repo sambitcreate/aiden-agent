@@ -61,9 +61,57 @@ pub const ON_DEMAND_TOOL_NAMES: &[&str] = &[
     "routines",
     "hooks",
     "design_mode",
+    // The rarely used canvas tools; the everyday ones are declared while design mode is on.
     "canvas_page",
     "canvas_duplicate",
 ];
+
+/// Everyday design-canvas tools declared upfront while design mode is on (`createDesignCanvasTools`).
+pub const DESIGN_CANVAS_EVERYDAY_TOOL_NAMES: &[&str] = &[
+    "canvas_read",
+    "canvas_place_frame",
+    "canvas_update_frame",
+    "canvas_remove_frame",
+    "canvas_focus",
+    "canvas_arrange",
+    "canvas_inspect",
+    "canvas_comment",
+    "canvas_build",
+    "design_inspect",
+];
+
+/// Rarely used design-canvas tools held back behind `load_tools` (`ON_DEMAND_TOOL_NAMES`).
+pub const DESIGN_CANVAS_ON_DEMAND_TOOL_NAMES: &[&str] = &["canvas_page", "canvas_duplicate"];
+
+/// Whole `load_tools` catalog lines for on-demand design canvas tools (`CANVAS_CATALOG_LINES`).
+pub const CANVAS_CATALOG_LINES: &[(&str, &str)] = &[
+    (
+        "canvas_page",
+        "Add, rename, duplicate, reorder, show, use or delete design canvas pages, when the canvas needs another page or this chat another page of its own.",
+    ),
+    (
+        "canvas_duplicate",
+        "Copy a design canvas frame or group beside it, or lay out a page's light/dark, width or tweak variants in one labelled group.",
+    ),
+];
+
+/// Returns the routing catalog line for a held-back design canvas tool, if any.
+pub fn design_canvas_catalog_line(name: &str) -> Option<&'static str> {
+    CANVAS_CATALOG_LINES.iter().find_map(|&(tool_name, line)| (tool_name == name).then_some(line))
+}
+
+/// Attaches the design-canvas `load_tools` catalog lines to matching tools (`CANVAS_CATALOG_LINES`).
+pub fn apply_design_canvas_on_demand_summaries(tools: Vec<AdmittedTool>) -> Vec<AdmittedTool> {
+    tools
+        .into_iter()
+        .map(|mut tool| {
+            if let Some(line) = design_canvas_catalog_line(tool.name()) {
+                tool.on_demand_summary = Some(line.to_owned());
+            }
+            tool
+        })
+        .collect()
+}
 
 const CODEMODE_WORKSPACE_TOOLS: &[&str] =
     &["read_file", "list_dir", "glob", "grep", "write_file", "edit_file", "run_command"];
@@ -564,6 +612,13 @@ pub fn create_on_demand_tools(tools: &[AdmittedTool], names: &HashSet<String>) -
         transcript,
         declared: Arc::new(Mutex::new(Vec::new())),
     })
+}
+
+/// For a request over `messages`: whether an on-demand tool's declaration is still held back
+/// (neither loaded nor called in the transcript) (`withheldUntilLoaded`).
+pub fn withheld_until_loaded(messages: &[AgentMessage], on_demand: &HashSet<String>) -> HashSet<String> {
+    let used: HashSet<String> = on_demand_tools_used(messages, on_demand).into_iter().collect();
+    on_demand.iter().filter(|name| !used.contains(*name)).cloned().collect()
 }
 
 /// Unused error guard placeholder to satisfy module imports cleanly.

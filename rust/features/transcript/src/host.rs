@@ -66,6 +66,48 @@ pub struct ChromeInsets {
     pub scrollbar_gutter: f32,
 }
 
+/// Where a design mode change came from (`DesignModeSource`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DesignModeSource {
+    Toggle,
+    Shortcut,
+    Slash,
+    Card,
+}
+
+/// The open chat's design mode controls (`DesignModeControls`), when design mode is available.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DesignModeControls {
+    /// The local chat these controls belong to; visuals in any other chat ignore them.
+    pub chat_id: String,
+    /// Whether design mode is currently on for this chat.
+    pub on: bool,
+}
+
+/// The open design canvas's size on screen (`DesignViewState["viewSize"]`), sent with
+/// `designCanvas:placeArtifact` so the new frame lands in view.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DesignCanvasViewSize {
+    pub w: u32,
+    pub h: u32,
+}
+
+/// Refusal codes from `designCanvas:placeArtifact`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlaceDesignArtifactError {
+    Missing,
+    Unsafe,
+    Full,
+}
+
+/// Reply from `designCanvas:placeArtifact`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PlaceDesignArtifactResult {
+    Placed { frame_id: String },
+    Already { frame_id: String, page: Option<String> },
+    Error(PlaceDesignArtifactError),
+}
+
 /// A live or saved HTML visual item shown inline in the transcript (`ChatHtmlArtifactV1`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HtmlVisualItem {
@@ -173,6 +215,12 @@ pub struct TranscriptSnapshot {
     /// When set, settled native (`render_ui`) visuals offer "Keep in Artifacts" from their
     /// caption menu (`KeepVisualChatContext`, only for local workspace chats).
     pub keep_visual_chat_id: Option<String>,
+    /// Design mode controls for the open chat (`DesignModeControlsContext`); HTML visuals offer
+    /// "Send to canvas" only when `Some(c)` and `c.chat_id == self.chat_id`.
+    pub design_mode: Option<DesignModeControls>,
+    /// The open canvas's viewport size (`noteDesignCanvasView`), passed to `place_design_artifact`
+    /// when sending an HTML visual to the canvas.
+    pub design_canvas_view_size: Option<DesignCanvasViewSize>,
     /// NOTE O-peers3: `forkBeforeFirstPrompt={false}`: the chat's first prompt offers no fork
     /// (a remote chat whose whole history is loaded; its host refuses to fork before it).
     pub unforkable_first_prompt: bool,
@@ -237,6 +285,21 @@ pub trait TranscriptActions {
     ) -> Result<(), String> {
         Ok(())
     }
+    /// Place an HTML visual on the workspace's design canvas (`designCanvas:placeArtifact`).
+    ///
+    /// Defaults to `Err(SEND_TO_CANVAS_FAILED)` so a host that exposes `design_mode` without
+    /// implementing canvas placement never reports false `"Sent to the canvas."` success.
+    fn place_design_artifact(
+        &mut self,
+        _chat_id: &str,
+        _media_id: &str,
+        _view_size: Option<DesignCanvasViewSize>,
+        _tx: &mut Tx,
+    ) -> Result<PlaceDesignArtifactResult, String> {
+        Err(crate::visuals::SEND_TO_CANVAS_FAILED.to_owned())
+    }
+    /// Change design mode for `chat_id` (`designControls.set(enabled, source)`).
+    fn set_design_mode(&mut self, _chat_id: &str, _enabled: bool, _source: DesignModeSource, _tx: &mut Tx) {}
     /// Open a subagent run in the side panel / helper chat (`onOpenSubagent`).
     fn open_subagent(&mut self, _run_id: &str, _tx: &mut Tx) {}
     /// `subagentsApi.get(chatId, runId)`: the saved snapshot behind a finished run's Findings,

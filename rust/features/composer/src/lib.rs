@@ -14,6 +14,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod design;
 pub mod fake;
 pub mod format;
 pub mod grab;
@@ -35,6 +36,15 @@ use aiden_ui::{Pal, Type};
 use rune::{El, Tx};
 
 pub use aiden_approvals::approval_mode::ApprovalMode;
+pub use design::{
+    AddDesignChipResult, DESIGN_ELEMENT_CHIP_PER_CHAT, DESIGN_ELEMENTS_DATA_NOTE, DesignChip, DesignChipSendToken,
+    DesignCommentBlockFn, DesignCommentSendToken, DesignCommentTray, DesignCrop, DesignElementChip,
+    DesignElementChipStore, DesignElementChipTicket, DesignErrorChip, DesignErrorOrigin, DesignFrameKind, DesignLook,
+    DesignModeControls, DesignModeSource, DesignTrayComment, DesignViewportSize, MarkDesignCommentsResult,
+    PeekedDesignChips, design_chip_detail, design_chip_label, design_chip_labels, design_comment_attachments,
+    design_element_attachments, design_elements_block, empty_design_chips_sentence, empty_design_comments_sentence,
+    fit_design_block_attachments, page_text, same_design_chip,
+};
 pub use state::{
     ComposerState, PickerMode, PickerState, QuestionState, SlashUi, WorkspaceCloneOutcome, WorkspaceClonePreview,
     WorkspaceCloneProgress, WorkspaceCloneRequest, WorkspacePathInspection,
@@ -56,6 +66,9 @@ pub use views::context_breakdown::{
 pub use views::context_panel::{
     ChatContextDetails, RecordedChatUsage, chat_context_panel, format_usage_tokens, recorded_chat_usage,
     resolve_context_icon_slug,
+};
+pub use views::design::{
+    DESIGN_COMMENT_TRAY_KEY, DESIGN_COMMENT_TRAY_SEND_KEY, DESIGN_ELEMENT_CHIPS_KEY, design_element_chip_remove_key,
 };
 pub use views::follow_through_chips::{
     FOLLOW_THROUGH_CHECK_BACK_CHIP_KEY, FOLLOW_THROUGH_FOLLOW_CHIP_KEY, FOLLOW_THROUGH_JOBS_CHIP_KEY,
@@ -88,7 +101,8 @@ pub use views::shell::slash_palette_view;
 pub use views::shell::{
     COMPOSER_INPUT_KEY, COMPOSER_KEY, DetachedSubmission, STAGED_TEXT_NOTICE, accept_attachments,
     attachment_intake_blocked, composer, deliver_composer_images, deliver_draft, detach_pending_send,
-    receive_dropped_paths, request_attach, settle_send, settle_steer_outcome, submit, view,
+    receive_dropped_paths, request_attach, settle_design_comment_save, settle_design_comment_save_by_id,
+    settle_design_comment_save_for_chat, settle_send, settle_steer_outcome, submit, sync_design_chip_workspace, view,
 };
 pub use views::started_chats_chip::{
     STARTED_CHATS_CHIP_KEY, STARTED_CHATS_POPOVER_KEY, StartedChatsChipHost, StartedChatsChipState, started_chats_chip,
@@ -705,6 +719,25 @@ pub trait ComposerHost: AppEnv + AppFeedback + AppOverlays {
         let _ = visualize;
         self.send(draft, mode)
     }
+    /// Sends a prepared message to `chat_id`, used when an async pre-send step (such as
+    /// `mark_design_comments_sent`) settles after the person switched to a different chat.
+    ///
+    /// When `chat_id == snapshot().chat_id`, delegates to [`ComposerHost::send_with_options`] /
+    /// [`ComposerHost::send`]. Otherwise returns `Err` by default so hosts that only route to the
+    /// open chat never deliver a message into the wrong chat; hosts that can target a background
+    /// chat override this method.
+    fn send_to_chat(
+        &mut self,
+        chat_id: &str,
+        draft: SubmittedDraft,
+        mode: SendMode,
+        visualize: bool,
+    ) -> Result<(), String> {
+        if chat_id != self.snapshot().chat_id {
+            return Err("Chat changed before the message could be sent.".to_owned());
+        }
+        if visualize { self.send_with_options(draft, mode, true) } else { self.send(draft, mode) }
+    }
     /// Whether this chat has folder access enabled (required by `/until`).
     fn has_folder_access(&self) -> bool {
         true
@@ -719,5 +752,48 @@ pub trait ComposerHost: AppEnv + AppFeedback + AppOverlays {
     /// carries `data-live-guard="you"`.
     fn live_chat_access(&self) -> bool {
         true
+    }
+    /// The open chat's design mode controls (`useDesignModeControls`), or `None` when design mode
+    /// is unavailable. Controls whose `chat_id != snapshot().chat_id` are ignored.
+    fn design_mode_controls(&self) -> Option<crate::design::DesignModeControls> {
+        None
+    }
+    /// Turns design mode on or off (`designControls.set(enabled, source)`).
+    fn set_design_mode(&mut self, _enabled: bool, _source: crate::design::DesignModeSource) -> bool {
+        false
+    }
+    /// Whether live design apps are enabled (`useAppCapabilities().designLive`).
+    fn design_live(&self) -> bool {
+        false
+    }
+    /// Queued design comments tray for the open chat (`useDesignCommentTray`).
+    fn design_comment_tray(&self) -> Option<crate::design::DesignCommentTray> {
+        None
+    }
+    /// Marks queued design comments sent and saves the canvas before the message goes
+    /// (`tray.markSent(ids)`).
+    ///
+    /// When returning [`crate::design::MarkDesignCommentsResult::Pending`], pass `save_id` back to
+    /// [`settle_design_comment_save_by_id`] once the asynchronous save finishes.
+    fn mark_design_comments_sent(
+        &mut self,
+        _chat_id: &str,
+        _ids: &[String],
+        _save_id: u64,
+    ) -> crate::design::MarkDesignCommentsResult {
+        crate::design::MarkDesignCommentsResult::Ready(None)
+    }
+    /// Finishes a comment send once the message settles (`done()` when `accepted`, `undo()` when
+    /// failed or cancelled).
+    fn finish_design_comment_send(&mut self, _token: crate::design::DesignCommentSendToken, _accepted: bool) {}
+    /// Removes a comment from the design comment tray (`tray.remove(id)`).
+    fn remove_design_comment(&mut self, _id: &str) {}
+    /// Opens a comment on the design canvas (`tray.open(id)`).
+    fn open_design_comment(&mut self, _id: &str) {}
+    /// Shared per-chat store of pointed-at design element and error chips (`element-chip-store.ts`).
+    fn design_element_chip_store(
+        &self,
+    ) -> Option<std::rc::Rc<std::cell::RefCell<crate::design::DesignElementChipStore>>> {
+        None
     }
 }

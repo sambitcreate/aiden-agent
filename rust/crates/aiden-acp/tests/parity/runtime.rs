@@ -8,7 +8,7 @@ use std::time::Duration;
 use aiden_acp::client_files::capture_root_identity;
 use aiden_acp::generation_host::{
     AcpGenerationHostOptions, GenerationApprovalPort, GenerationApprovalPrompt, GenerationApprovalScope,
-    GenerationToolApprovalOutcome, ProducedFileRecord, create_acp_generation_host,
+    GenerationToolApprovalOutcome, ProducedFileRecord, create_acp_generation_host, pages_written_in_chat,
 };
 use aiden_acp::harness::{AcpHostPermission, AcpLaunchPurpose};
 use aiden_acp::host::{AcpActivityTerminalStatus, AcpApprovalKind, AcpApprovalOutcome, AcpHostRegistry};
@@ -1028,9 +1028,12 @@ async fn symlinked_roots_multiple_writes_to_the_same_file_diff_less_creations_an
             ("edit_file", "completed", aiden_json::Value::Null),
         ]
     );
-    // The case's two `pagesWrittenInChat` asserts are design mode's (`design-canvas/written-pages.ts`,
-    // plan section 10 "v0.6 design and serve"), so the ledger excludes the case to v0.6; the
-    // provenance above is the ACP runtime's half of it.
+    let messages = vec![aiden_json!({ "timeline": finished })];
+    assert_eq!(
+        pages_written_in_chat(&messages, |relative_path| relative_path.starts_with("src/routes/")),
+        vec!["src/routes/home.tsx".to_owned()]
+    );
+    assert_eq!(pages_written_in_chat(&messages, |_| true), vec!["src/routes/home.tsx".to_owned()]);
     h.runtime.close().await;
 }
 

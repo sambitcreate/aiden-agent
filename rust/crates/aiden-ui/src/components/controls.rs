@@ -168,7 +168,34 @@ pub fn segmented<S: 'static>(
     p: &Pal,
     t: &Type,
 ) -> El {
-    let select: Select<S> = Rc::new(select);
+    segments(key, label, options, value, Rc::new(select), false, p, t)
+}
+
+/// `Segmented whole`: no label is ever cut. The items sit closer, share the track's width and
+/// outgrow it when they must, so put the track in a strip that scrolls.
+pub fn segmented_whole<S: 'static>(
+    key: &str,
+    label: &str,
+    options: &[Choice],
+    value: &str,
+    select: impl Fn(&mut S, &str) + 'static,
+    p: &Pal,
+    t: &Type,
+) -> El {
+    segments(key, label, options, value, Rc::new(select), true, p, t)
+}
+
+#[allow(clippy::too_many_arguments, reason = "the shared body of two controls")]
+fn segments<S: 'static>(
+    key: &str,
+    label: &str,
+    options: &[Choice],
+    value: &str,
+    select: Select<S>,
+    whole: bool,
+    p: &Pal,
+    t: &Type,
+) -> El {
     let group: Rc<str> = key.into();
     let values: Rc<[String]> = options.iter().map(|o| o.value.clone()).collect();
     let mut track = row()
@@ -193,7 +220,7 @@ pub fn segmented<S: 'static>(
             .focus_selected(checked)
             .focusable(true)
             .h(28.0)
-            .px(12.0)
+            .px(if whole { 6.0 } else { 12.0 })
             .items_center()
             .justify_center()
             .radius(RADII.menu)
@@ -205,7 +232,7 @@ pub fn segmented<S: 'static>(
         if checked {
             item = with_shadows(item, control_shadows(p));
         }
-        track = track.child(item);
+        track = track.child(if whole { item.grow(1.0) } else { item });
     }
     track
 }

@@ -79,6 +79,12 @@ pub struct FakeHost {
     pub kept_visuals: Vec<(String, String, String)>,
     /// Optional refusal error returned by `keep_ui_visual`.
     pub keep_visual_error: Option<String>,
+    /// Recorded `designCanvas:placeArtifact` calls `(chat_id, media_id, view_size)`.
+    pub placed_design_artifacts: Vec<(String, String, Option<crate::host::DesignCanvasViewSize>)>,
+    /// Scripted answer returned by `place_design_artifact` (`None` returns `Placed { frame_id: "frame-1" }`).
+    pub place_design_artifact_reply: Option<Result<crate::host::PlaceDesignArtifactResult, String>>,
+    /// Recorded `designControls.set(enabled, source)` calls `(chat_id, enabled, source)`.
+    pub design_mode_changes: Vec<(String, bool, crate::host::DesignModeSource)>,
     /// Link opener effects recorded by `TranscriptActions::link_opener_effect`.
     pub link_effects: Vec<aiden_browser::link_opener::LinkOpenerEffect>,
     /// When set, `OpenInBrowser` fails with this reason and falls back to the system browser.
@@ -213,6 +219,22 @@ impl TranscriptActions for FakeHost {
             return Err(err);
         }
         Ok(())
+    }
+    fn place_design_artifact(
+        &mut self,
+        chat_id: &str,
+        media_id: &str,
+        view_size: Option<crate::host::DesignCanvasViewSize>,
+        _tx: &mut Tx,
+    ) -> Result<crate::host::PlaceDesignArtifactResult, String> {
+        self.placed_design_artifacts.push((chat_id.to_owned(), media_id.to_owned(), view_size));
+        match &self.place_design_artifact_reply {
+            Some(reply) => reply.clone(),
+            None => Ok(crate::host::PlaceDesignArtifactResult::Placed { frame_id: "frame-1".to_owned() }),
+        }
+    }
+    fn set_design_mode(&mut self, chat_id: &str, enabled: bool, source: crate::host::DesignModeSource, _tx: &mut Tx) {
+        self.design_mode_changes.push((chat_id.to_owned(), enabled, source));
     }
     fn open_subagent(&mut self, run_id: &str, _tx: &mut Tx) {
         self.opened_subagents.push(run_id.to_owned());

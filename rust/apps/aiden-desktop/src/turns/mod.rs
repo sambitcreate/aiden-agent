@@ -2521,6 +2521,78 @@ impl App {
                         &presented_html_visuals,
                         &message_images,
                     );
+                    // Design Mode: auto-place turn HTML visuals & workspace images onto the chat's
+                    // design canvas page when design mode is active (never fails the reply).
+                    let chat_design_on = self.services.design.is_chat_design_mode_on(&live.chat_id)
+                        || self
+                            .services
+                            .chats
+                            .get_meta(&live.chat_id)
+                            .ok()
+                            .flatten()
+                            .is_some_and(|m| m.get("designMode") == Some(&Value::Bool(true)));
+                    if self.services.design.design_mode_enabled() && chat_design_on {
+                        let design = Arc::clone(&self.services.design);
+                        let cid = live.chat_id.clone();
+                        let view_state = self.design_pane.mode_store.design_canvas_view_for(&cid);
+                        let pages = design.turn_pages(&cid, view_state);
+                        if !presented_html_visuals.is_empty() {
+                            let canvas_artifacts: Vec<
+                                aiden_design_canvas::canvas_tools::artifact_frames::CanvasArtifact,
+                            > = presented_html_visuals
+                                .iter()
+                                .map(|item| aiden_design_canvas::canvas_tools::artifact_frames::CanvasArtifact {
+                                    media_id: item.artifact.media_id.clone(),
+                                    title: item.artifact.title.clone(),
+                                })
+                                .collect();
+                            let d_art = Arc::clone(&design);
+                            let cid_art = cid.clone();
+                            let pages_art = pages.clone();
+                            design.spawn(async move {
+                                drop(
+                                    crate::design::place_turn_artifacts(
+                                        &d_art,
+                                        &cid_art,
+                                        &pages_art,
+                                        &canvas_artifacts,
+                                    )
+                                    .await,
+                                );
+                            });
+                        }
+                        if !displayed_images.is_empty()
+                            && let Some(ws_root) = lock(&self.services.tool_folders).get(&live.chat_id).cloned()
+                        {
+                            let mut canvas_images = Vec::new();
+                            for img in &displayed_images {
+                                let rel = img.artifact.attachment.name.trim();
+                                if rel.is_empty() || rel.starts_with('/') || rel.contains("..") {
+                                    continue;
+                                }
+                                let candidate = ws_root.join(rel);
+                                if candidate.is_file()
+                                    && let Ok((w, h)) = image::image_dimensions(&candidate)
+                                    && w > 0
+                                    && h > 0
+                                {
+                                    canvas_images.push(
+                                        aiden_design_canvas::canvas_tools::artifact_frames::CanvasImage {
+                                            path: rel.to_owned(),
+                                            width: f64::from(w),
+                                            height: f64::from(h),
+                                        },
+                                    );
+                                }
+                            }
+                            if !canvas_images.is_empty() {
+                                let d_img = Arc::clone(&design);
+                                design.spawn(async move {
+                                    drop(crate::design::place_turn_images(&d_img, &cid, &pages, &canvas_images).await);
+                                });
+                            }
+                        }
+                    }
                 }
                 Err(e) => {
                     save_failed = true;
@@ -2535,6 +2607,13 @@ impl App {
             // keeps a failed save's tool evidence). The next prompt's sync re-adds the person's prompt.
             service.rollback_visible_turn(stream_id, save_failed);
         }
+        let analytics = Arc::clone(&self.services.analytics);
+        let delivered = saved_message_id.is_some() && error.is_none() && !end.cancelled;
+        self.services.design.settle_design_md_turn(chat_id, delivered, move || {
+            let mut props = Object::new();
+            props.insert("source", "app".into());
+            analytics.track_raw("design_md_drafted", Some(&props));
+        });
         // The turn settled: the chat holds no append-to-generation lease any more. Released only
         // after the visible-turn lease committed or rolled back, so a paired phone's turn on this
         // chat (admitted on another thread) can never start between the two and roll back the

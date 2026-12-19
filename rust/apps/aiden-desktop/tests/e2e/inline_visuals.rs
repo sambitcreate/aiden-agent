@@ -562,3 +562,144 @@ fn a_runaway_visual_is_abandoned_at_the_snapshot_timeout_and_the_next_visual_sti
         assert!(!process_alive(pid), "snapshot worker {pid} must not outlive its capture");
     }
 }
+
+fn kept_artifact_titles(app: &AppHarness, ws_id: &str) -> Vec<String> {
+    let mut titles: Vec<String> = app
+        .state()
+        .services
+        .artifacts
+        .list_sync(ws_id)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|entry| entry.artifact.visual.title)
+        .collect();
+    if titles.is_empty() {
+        for candidate in [
+            app.paths().user_data.join(format!("{ws_id}.json")),
+            app.paths().user_data.join("workspace-artifacts").join(format!("{ws_id}.json")),
+        ] {
+            if let Some(doc) = aiden_e2e::read_optional_json(&candidate)
+                && let Some(artifacts) = doc.get("artifacts").and_then(Value::as_array)
+            {
+                for artifact in artifacts {
+                    if let Some(title) = artifact.get("visual").and_then(|v| v.get("title")).and_then(Value::as_str) {
+                        titles.push(title.to_owned());
+                    }
+                }
+            }
+        }
+    }
+    titles
+}
+
+fn menu_item_labels(app: &AppHarness, menu_label: &str) -> Vec<String> {
+    let Some(menu) = app.role("menu", menu_label) else {
+        return Vec::new();
+    };
+    app.within(&menu.info.path, "menuitem").into_iter().filter_map(|item| item.name().map(str::to_owned)).collect()
+}
+
+fn design_canvas_groups_named(app: &AppHarness, name: &str) -> Vec<aiden_rune_test::Node> {
+    let Some(canvas) = app.role("region", "Design canvas") else {
+        return Vec::new();
+    };
+    app.within(&canvas.info.path, "group").into_iter().filter(|g| g.name() == Some(name)).collect()
+}
+
+/// ts: a visual's Actions menu keeps a native visual in Artifacts and sends an HTML visual to the canvas
+#[test]
+fn a_visuals_actions_menu_keeps_a_native_visual_in_artifacts_and_sends_an_html_visual_to_the_canvas() {
+    let run = std::thread::Builder::new()
+        .name("inline-visuals-actions-menu-e2e".to_owned())
+        .stack_size(16 * 1024 * 1024)
+        .spawn(run_visuals_actions_menu_e2e)
+        .expect("spawn e2e thread");
+    if let Err(panic) = run.join() {
+        std::panic::resume_unwind(panic);
+    }
+}
+
+fn run_visuals_actions_menu_e2e() {
+    let mut app =
+        AppHarness::launch(Options::default().with_workspace("Aiden E2E workspace").with_env("AIDEN_ANALYTICS", "0"));
+    app.resize((1440.0, 900.0));
+    app.finish_lm_studio_onboarding();
+    app.wait_for_toasts_to_clear();
+
+    let prompt = "Visual actions scenario: show my plan options and weekly total.";
+    let mut ui_args = Object::new();
+    ui_args.insert("title", json!("Plan options"));
+    ui_args.insert("markup", json!(MARKUP));
+    let scenario = app
+        .provider
+        .enqueue_tool_scenario(ToolScenario {
+            prompt: prompt.to_owned(),
+            calls: vec![
+                ScriptedCall { name: "render_ui".to_owned(), arguments: ui_args },
+                render_artifact("Weekly total", HTML, false),
+            ],
+            final_text: "Here are your plan options and weekly total.".to_owned(),
+        })
+        .expect("enqueue visual actions scenario");
+
+    app.send(prompt);
+    app.wait_for_reply("Here are your plan options and weekly total.");
+    assert_eq!(scenario.state().error, None);
+    app.wait_until("Stop generating hidden", |a| a.button("Stop generating").is_none());
+    app.wait_for_toasts_to_clear();
+
+    // A native visual's menu copies it as text or keeps it in Artifacts; it cannot go on the canvas.
+    app.wait_until("Plan options figure and actions trigger", |a| {
+        a.role("figure", "Plan options").is_some() && a.button("Actions for Plan options").is_some()
+    });
+    app.click_button("Actions for Plan options");
+    app.pump();
+    app.wait_until("native visual Actions menu open", |a| a.role("menu", "Actions for Plan options").is_some());
+    assert_eq!(
+        menu_item_labels(&app, "Actions for Plan options"),
+        vec!["Copy as text".to_owned(), "Keep in Artifacts".to_owned()]
+    );
+    app.click_role("menuitem", "Keep in Artifacts");
+    app.pump();
+    app.wait_until("Kept in Artifacts status visible", |a| a.has_text("Kept in Artifacts."));
+
+    // The page is saved in the chat's workspace, and the Artifacts tab opens on it.
+    let ws_id = app.state().composer_snap.active_workspace_id.clone().expect("active workspace");
+    app.wait_until("Plan options persisted in workspace artifacts", |a| {
+        kept_artifact_titles(a, &ws_id) == vec!["Plan options".to_owned()]
+    });
+    app.wait_until("Artifacts tab displays Plan options figure", |a| {
+        let Some(panel) = a.role("tabpanel", "Artifacts") else {
+            return false;
+        };
+        a.within(&panel.info.path, "figure").iter().any(|f| f.name() == Some("Plan options"))
+    });
+    app.wait_for_toasts_to_clear();
+
+    // An HTML visual's menu exports it or sends it to the canvas, which turns design mode on.
+    assert!(!app.state().is_open_chat_design_mode_on(), "design mode starts off before Send to canvas");
+    app.wait_until("Weekly total actions button", |a| a.button("Actions for Weekly total").is_some());
+    app.click_button("Actions for Weekly total");
+    app.pump();
+    app.wait_until("HTML visual Actions menu open", |a| a.role("menu", "Actions for Weekly total").is_some());
+    assert_eq!(
+        menu_item_labels(&app, "Actions for Weekly total"),
+        vec!["Export\u{2026}".to_owned(), "Send to canvas".to_owned()]
+    );
+    app.click_role("menuitem", "Send to canvas");
+    app.pump();
+    app.wait_until("Sent to the canvas status visible", |a| a.has_text("Sent to the canvas."));
+    app.wait_until("Design mode turns on and canvas shows Weekly total frame", |a| {
+        a.state().is_open_chat_design_mode_on() && design_canvas_groups_named(a, "Weekly total").len() == 1
+    });
+    app.wait_for_toasts_to_clear();
+
+    // Sending it again leaves the one frame and says so.
+    app.click_button("Actions for Weekly total");
+    app.pump();
+    app.wait_until("HTML visual Actions menu reopens", |a| a.role("menu", "Actions for Weekly total").is_some());
+    app.click_role("menuitem", "Send to canvas");
+    app.pump();
+    app.wait_until("Already on canvas status visible", |a| a.has_text("That visual is already on the canvas."));
+    assert_eq!(design_canvas_groups_named(&app, "Weekly total").len(), 1);
+}

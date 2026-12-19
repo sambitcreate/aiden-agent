@@ -322,6 +322,7 @@ fn choose<H: ComposerHost + 'static>(h: &mut H, choice: Choice, tx: &mut Tx) {
                 Ok(ws) => {
                     close_picker(h, tx);
                     h.select_workspace(&ws.id);
+                    super::shell::sync_design_chip_workspace(h);
                 }
                 Err(reason) => {
                     h.composer_mut().picker.path_inspection =
@@ -334,6 +335,7 @@ fn choose<H: ComposerHost + 'static>(h: &mut H, choice: Choice, tx: &mut Tx) {
             close_picker(h, tx);
             if !current {
                 h.select_workspace(&id);
+                super::shell::sync_design_chip_workspace(h);
             }
         }
         Choice::AllWorkspaces => {
@@ -348,6 +350,7 @@ fn choose<H: ComposerHost + 'static>(h: &mut H, choice: Choice, tx: &mut Tx) {
                 |h: &mut H, result: FileDialogResult, _tx: &mut Tx| {
                     if let Ok(Some(path)) = result {
                         h.open_folder(path);
+                        super::shell::sync_design_chip_workspace(h);
                     }
                 },
             );
@@ -358,12 +361,14 @@ fn choose<H: ComposerHost + 'static>(h: &mut H, choice: Choice, tx: &mut Tx) {
         Choice::Scratch => {
             close_picker(h, tx);
             h.create_scratch_workspace();
+            super::shell::sync_design_chip_workspace(h);
         }
         Choice::NoWorkspace => {
             let current = no_workspace_active(h.snapshot());
             close_picker(h, tx);
             if !current {
                 h.choose_no_workspace();
+                super::shell::sync_design_chip_workspace(h);
             }
         }
     }

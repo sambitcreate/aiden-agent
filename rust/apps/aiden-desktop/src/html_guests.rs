@@ -434,7 +434,7 @@ pub fn tick(app: &mut App, tx: &mut Tx) -> bool {
 }
 
 /// Rune's key as the engine's key name and typed text.
-fn key_name_and_text(key: &rune::Key) -> (String, Option<String>) {
+pub(crate) fn key_name_and_text(key: &rune::Key) -> (String, Option<String>) {
     use rune::Key;
     let named = |name: &str| (name.to_owned(), None);
     match key {
@@ -452,6 +452,8 @@ fn key_name_and_text(key: &rune::Key) -> (String, Option<String>) {
         Key::PageUp => named("PageUp"),
         Key::PageDown => named("PageDown"),
         Key::Text(s) => (s.clone(), Some(s.clone())),
+        // A ⌘ chord's letter: the page is told the key, and nothing is typed.
+        Key::Command(c) => (c.to_string(), None),
         other => named(&format!("{other:?}")),
     }
 }
@@ -546,8 +548,9 @@ pub fn surface_view(app: &App, frame: &HtmlGuestFrame) -> Option<El> {
                 return false;
             }
             let (key, text) = key_name_and_text(&ev.key);
+            let mods = crate::design::page_host::modifier_bits(ev.mods);
             h.html_guests.on_tab(&h.services.browser.engine(), &o_key, move |engine, tab| {
-                drop(engine.send_key(tab, "down", &key, text.as_deref(), 0));
+                drop(engine.send_key(tab, "down", &key, text.as_deref(), mods));
             });
             tx.live_only();
             true
@@ -557,8 +560,9 @@ pub fn surface_view(app: &App, frame: &HtmlGuestFrame) -> Option<El> {
                 return false;
             }
             let (key, _) = key_name_and_text(&ev.key);
+            let mods = crate::design::page_host::modifier_bits(ev.mods);
             h.html_guests.on_tab(&h.services.browser.engine(), &o_key_up, move |engine, tab| {
-                drop(engine.send_key(tab, "up", &key, None, 0));
+                drop(engine.send_key(tab, "up", &key, None, mods));
             });
             tx.live_only();
             true

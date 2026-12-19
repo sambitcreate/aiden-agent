@@ -60,18 +60,11 @@
       "rust/crates/aiden-analytics/src/report.rs",
       "rust/crates/aiden-analytics/tests/parity/analytics_feature_reports.rs"
     ],
-    "reason": "All non-excluded cases ported and green (registry-filtered props through pick_valid_props): provider/model ids, workspace kind, run trigger, chat_message_sent with delayed metadata and slider stops (aiden-composer-core::agent_slider::analytics_slider_stop), custom provider, connector, design_* registry filters. The desktop installs the reporter seam (analytics_wiring::install_reporter) and reports chat_message_sent from the turn start (turns::report_chat_message_sent); design-canvas comment extraction is the v0.6 exclusion.",
+    "reason": "All cases ported and green (registry-filtered props through pick_valid_props): provider/model ids, workspace kind, run trigger, chat_message_sent with delayed metadata and slider stops (aiden-composer-core::agent_slider::analytics_slider_stop), custom provider, connector, design_comments_sent (wired to aiden-design-core::comments::attached_design_comment_count), and design_* registry filters. The desktop installs the reporter seam (analytics_wiring::install_reporter) and reports chat_message_sent from the turn start (turns::report_chat_message_sent).",
     "portedAgainst": {
       "commit": "c72afd766",
       "sha256": "610b47972aa715481812cf8188afcd3b64f37e5db6981b9c7034248845343b2d"
-    },
-    "excludedCases": [
-      {
-        "title": "a message carrying design comments reports only how many, from the person's latest message",
-        "milestone": "v0.6",
-        "reason": "Design-canvas comment parsing (renderer/shared/design-canvas/comments.ts) is design mode, which the plan v0.3 row leaves to v0.6; the analytics half (report_design_comments_sent bucketing) is ported and covered."
-      }
-    ]
+    }
   },
   {
     "ts": "main/services/analytics/analytics-sanitize.test.ts",

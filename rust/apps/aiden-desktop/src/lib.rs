@@ -32,6 +32,7 @@ pub mod commands;
 pub mod computer_use;
 pub mod core;
 pub mod credential_snapshot;
+pub mod design;
 pub mod devices;
 pub mod diagnostics;
 pub mod dictation;
@@ -144,6 +145,10 @@ pub fn on_key(s: &mut App, ev: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
 /// `AppSpec::on_modifiers`: arm or cancel the held-modifier shortcut reveal (`⌘1–9`).
 pub fn on_modifiers(s: &mut App, mods: rune::Mods, tx: &mut rune::Tx) {
     aiden_shell::sidebar::modifiers_changed(s, mods, tx);
+    if s.is_open_chat_design_mode_on() {
+        let typing = commands::is_typing(s, tx);
+        s.design_pane.shell.on_modifiers(mods, typing);
+    }
 }
 
 /// `AppSpec::on_focus`: cancel any pending or visible shortcut hints on blur.

@@ -280,6 +280,10 @@ pub fn ts_titles(source: &str) -> Vec<TsTitle> {
     // The previous significant token: a punctuation char, or an identifier.
     let mut prev_char: Option<char> = None;
     let mut prev_ident: Option<String> = None;
+    // `const live = test.extend({ ... })` makes `live(...)` a test call, like
+    // `tests/e2e/design-live-*.spec.ts` and `design-mock-app.spec.ts`.
+    let mut aliases: Vec<String> = Vec::new();
+    let mut pending_alias: Option<String> = None;
     while let Some(ch) = s.peek(0) {
         if ch.is_whitespace() {
             s.i += 1;
@@ -298,11 +302,13 @@ pub fn ts_titles(source: &str) -> Vec<TsTitle> {
                 s.string();
                 prev_char = Some('"');
                 prev_ident = None;
+                pending_alias = None;
             }
             '`' => {
                 s.template();
                 prev_char = Some('`');
                 prev_ident = None;
+                pending_alias = None;
             }
             '/' => {
                 let regex_allowed = match (&prev_ident, prev_char) {
@@ -318,11 +324,25 @@ pub fn ts_titles(source: &str) -> Vec<TsTitle> {
                     prev_char = Some('/');
                 }
                 prev_ident = None;
+                pending_alias = None;
             }
             c if is_ident_start(c) => {
                 let word = s.ident();
                 let after_dot = prev_char == Some('.') && prev_ident.is_none();
-                if (word == "test" || word == "it")
+                if !after_dot && matches!(prev_ident.as_deref(), Some("const" | "let" | "var")) {
+                    pending_alias = Some(word.clone());
+                }
+                if word == "test" && !after_dot && starts_extend(&s) {
+                    if let Some(alias) = pending_alias.take()
+                        && !aliases.contains(&alias)
+                    {
+                        aliases.push(alias);
+                    }
+                } else if word == "test" || word == "it" {
+                    pending_alias = None;
+                }
+                let is_test_call = word == "test" || word == "it" || aliases.contains(&word);
+                if is_test_call
                     && !after_dot
                     && prev_ident.as_deref() != Some("function")
                     && let Some(title) = read_call(&mut s)
@@ -341,12 +361,27 @@ pub fn ts_titles(source: &str) -> Vec<TsTitle> {
             }
             other => {
                 s.i += 1;
+                if other != '=' {
+                    pending_alias = None;
+                }
                 prev_char = Some(other);
                 prev_ident = None;
             }
         }
     }
     titles
+}
+
+/// Whether the scanner sits right before `.extend` (whitespace/comments allowed).
+fn starts_extend(s: &Scanner<'_>) -> bool {
+    let mut probe = Scanner { c: s.c, i: s.i };
+    probe.skip_trivia();
+    if probe.peek(0) != Some('.') {
+        return false;
+    }
+    probe.i += 1;
+    probe.skip_trivia();
+    probe.peek(0).is_some_and(is_ident_start) && probe.ident() == "extend"
 }
 
 /// After `test` / `it`: optional `.suffix`, then `(` and the first argument.

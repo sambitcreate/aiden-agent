@@ -92,6 +92,7 @@ for layering rules.
 | Speech, Read Aloud & Live voice (v0.3–v0.5) | `aiden-voice` (dictation + `local_speech::live`), `aiden-voice-native` (on-device FFI), `aiden-tts` (TTS & Read Aloud), `aiden-live` (Live voice protocol/controller/app control) | `aiden-feature-voice`, `aiden-feature-live` |
 | Simulators & Devices (v0.5) | `aiden-devices` (simctl/adb/hub, SSH hosts, peer devices, 3D Phone/Duo `ViewerRuntime`, stream/feature cores) | `aiden-feature-devices` |
 | Bots, Bot computers & Telegram (v0.5) | `aiden-bots` (stores, capabilities, plans, open work, peers, learning, memory, health, routines, `BotMutationGate`), `aiden-bot-computers` (Linux VMs on Apple silicon Macs, RFB/VNC, SSH guest driver), `aiden-bot-runtime` (durable harness, Electron session migration, streaming, tool assembly), `aiden-bot-routine-events` (event sources, Composio/iMCP watches), `aiden-bot-handlers` (desktop Bot command handlers), `aiden-telegram` (Bot API, bindings, queue, thread store) | `aiden-feature-bots` (avatar, chat cards, sidebar, create/delete/profile), `aiden-feature-bots-pages` (Bot chat pane & tabs), `aiden-feature-bot-bubbles` (bubble service, overlay access, heads, transitions) |
+| Design mode, Studios & serve (v0.6) | `aiden-design-core` (schema, drawing, rich text, styles frames, element chips), `aiden-design-canvas` (canvas store/tools/handlers, app server/boards, app frames, components, DESIGN.md), `aiden-studio` (Studio assets store/validation), `aiden-server` (`aiden serve` CLI parity), desktop `src/design/**` (runtime, IPC, tools, window, real in-frame page host) | `aiden-feature-design-mode` (canvas shell, panels, nodes, inspect, app chrome, layout, page-host surface) |
 | Testkits & fixtures (dev-only) | `aiden-testkit`, `aiden-fake-provider`, `aiden-rune-test`, `aiden-agent-testkit`, `aiden-e2e`, `aiden-acp-fake-agent` | — |
 
 ## Build and check
@@ -158,7 +159,7 @@ Every TS test file of the baseline has an entry in `parity/entries/<shard>.json`
 `parity/tests.json`, schema: `parity/tests.schema.json`).
 
 ```sh
-cargo xtask parity check [--strict] [--milestone v0.4|v0.5] [--json]  # ledger vs TS tree vs Rust markers
+cargo xtask parity check [--strict] [--milestone v0.4|v0.5|v0.6] [--json]  # ledger vs TS tree vs Rust markers
 cargo xtask parity report [--json|--markdown]                          # counts by milestone, status, shard
 cargo xtask parity verify --junit target/nextest/ci/junit.xml          # every ported title passed
 cargo xtask parity sync                                                # add new TS files, drop deleted ones

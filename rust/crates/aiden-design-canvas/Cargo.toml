@@ -1,0 +1,53 @@
+[package]
+name = "aiden-design-canvas"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Headless Design Canvas runtime: store, DESIGN.md, app frames, app server, component boards, tools, and handlers."
+
+[dependencies]
+aiden-analytics.workspace = true
+aiden-chat-orchestration.workspace = true
+aiden-chats.workspace = true
+aiden-core.workspace = true
+aiden-design-core.workspace = true
+aiden-fs.workspace = true
+aiden-genui-core.workspace = true
+aiden-json.workspace = true
+aiden-shared.workspace = true
+aiden-tools.workspace = true
+base64.workspace = true
+flate2.workspace = true
+hmac.workspace = true
+html5ever.workspace = true
+http.workspace = true
+icu_collator.workspace = true
+indexmap.workspace = true
+notify.workspace = true
+oxc_allocator.workspace = true
+oxc_ast.workspace = true
+oxc_parser.workspace = true
+oxc_span.workspace = true
+regex.workspace = true
+rustix.workspace = true
+saphyr-parser.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+time.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+url.workspace = true
+uuid.workspace = true
+walkdir.workspace = true
+
+[dev-dependencies]
+aiden-testkit.workspace = true
+pretty_assertions.workspace = true
+rquickjs.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

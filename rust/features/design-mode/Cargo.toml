@@ -1,0 +1,33 @@
+[package]
+name = "aiden-feature-design-mode"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Rune UI feature crate for Design Mode, Canvas, Inspect, Styles, Tweaks, Consistency, and Studios."
+
+[dependencies]
+aiden-core.workspace = true
+aiden-design-canvas.workspace = true
+aiden-design-core.workspace = true
+aiden-icons.workspace = true
+aiden-json.workspace = true
+aiden-keymap.workspace = true
+aiden-shared.workspace = true
+aiden-studio.workspace = true
+aiden-theme.workspace = true
+aiden-ui.workspace = true
+rune.workspace = true
+rune-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+time.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+aiden-rune-test.workspace = true
+aiden-testkit.workspace = true
+pretty_assertions.workspace = true
+
+[lints]
+workspace = true

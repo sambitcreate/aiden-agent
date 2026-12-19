@@ -827,7 +827,8 @@ impl Host {
             chats: Arc::clone(&chats),
             env: aiden_core::EnvSnapshot::from_pairs(options.child_env.clone()),
             now: now.clone(),
-        });
+        })
+        .map_err(failed)?;
         // Host runs (`/runs/*`) and the progress channel are served by every `aiden serve` host.
         extensions.host_runs = Some(Arc::clone(&run_service) as Arc<dyn HostRunsPort>);
         extensions.progress = vec![aiden_remote_proto::Capability::TasksRead];

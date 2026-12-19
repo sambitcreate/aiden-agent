@@ -53,8 +53,7 @@ pub struct ServerRemoteDeps {
 }
 
 /// Builds the extension set and the live host feed (its `invalidate` is the workspace notifier).
-#[allow(clippy::expect_used, reason = "an in-memory idempotency ledger (no file) cannot fail to open")]
-pub fn build(deps: ServerRemoteDeps) -> (RouterExtensions, Arc<HostFeedService>) {
+pub fn build(deps: ServerRemoteDeps) -> Result<(RouterExtensions, Arc<HostFeedService>), String> {
     let platform =
         if cfg!(target_os = "macos") { aiden_git::ExecPlatform::Darwin } else { aiden_git::ExecPlatform::Linux };
     // NOTE R-git: the native-helper remover port, as Electron's `GitService` defaults.
@@ -156,7 +155,7 @@ pub fn build(deps: ServerRemoteDeps) -> (RouterExtensions, Arc<HostFeedService>)
                 }),
             ),
         )
-        .expect("a fresh ledger")
+        .map_err(|error| format!("failed to initialize workspace idempotency ledger: {error:?}"))?
     };
     let mut service_options = WorkspaceServiceOptions {
         application: application.clone(),
@@ -231,7 +230,7 @@ pub fn build(deps: ServerRemoteDeps) -> (RouterExtensions, Arc<HostFeedService>)
                     }),
                 ),
             )
-            .expect("a fresh Git ledger")
+            .map_err(|error| format!("failed to initialize Git idempotency ledger: {error:?}"))?
         },
         persist_idempotency: None,
         now: Arc::clone(&deps.now),
@@ -259,7 +258,7 @@ pub fn build(deps: ServerRemoteDeps) -> (RouterExtensions, Arc<HostFeedService>)
         workspace_artifacts: Some(workspace_artifacts),
         ..RouterExtensions::default()
     };
-    (extensions, feed)
+    Ok((extensions, feed))
 }
 
 struct ServerGitSummaries(Arc<RemoteWorkspaceGitCache>);

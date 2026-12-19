@@ -7,9 +7,17 @@
 
 pub mod catalog;
 pub mod cli;
+pub mod daemon_turns;
 pub mod extensions;
 pub mod guard;
 pub mod host;
+pub mod reachability;
 pub mod remote_extensions;
 pub mod runtime;
+pub mod serve_analytics;
+pub mod serve_hosts;
+pub mod serve_lifetime;
+pub mod serve_parity;
+pub mod serve_startup;
+pub mod service;
 pub mod turns;

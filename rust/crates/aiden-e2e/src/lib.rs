@@ -27,7 +27,7 @@ use aiden_testkit::TempRoot;
 
 pub use aiden_fake_provider::{
     CutOffEnd, CutOffPart, E2E_ASSISTANT_RESPONSE, E2E_MODEL_DISPLAY_NAME, E2E_MODEL_ID, FakeProvider,
-    LM_STUDIO_PROVIDER_ID, ScriptedCall, ToolScenario, ToolScenarioState,
+    LM_STUDIO_PROVIDER_ID, ScriptedCall, ToolScenario, ToolScenarioHandle, ToolScenarioState,
 };
 pub use aiden_rune_test::Node;
 
@@ -559,6 +559,13 @@ impl AppHarness {
         Self::start(provider, profile, options, clock)
     }
 
+    /// Quits and launches again with `env` as the only extra environment
+    /// (`aiden.relaunch(undefined, env)`).
+    pub fn relaunch_with_env(mut self, env: Vec<(String, String)>) -> Self {
+        self.options.env_vars = env;
+        self.relaunch()
+    }
+
     /// Simulates a crash (`SIGKILL`: skips graceful shutdown of live runs and checks), runs
     /// `between` on the profile directory, and launches again.
     pub fn relaunch_after_crash(mut self, between: impl FnOnce(&Profile)) -> Self {
@@ -643,6 +650,15 @@ impl AppHarness {
     pub fn pump(&mut self) {
         self.clock.advance(16);
         self.h.advance(16.0);
+        // The app asked for another window size (design mode widening): the harness is the window.
+        if let Some(size) = self.state().design_layout.requested_window_size {
+            self.h.update(|app, _| {
+                app.design_layout.take_window_request();
+            });
+            self.h.set_viewport(size, if self.options.golden { aiden_rune_test::RENDER_SCALE } else { 1.0 });
+            self.options.viewport = size;
+            self.h.advance(16.0);
+        }
         let qc_active = self.quick_chat.state().state.visible
             || self.quick_chat.state().bridge.has_window_commands()
             || self.quick_chat.state().bridge.has_main_commands();

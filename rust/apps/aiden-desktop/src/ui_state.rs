@@ -54,6 +54,18 @@ pub fn restore_sidebar(shell: &mut aiden_shell::host::ShellUi, saved: &Object) {
 pub fn persist(s: &mut App, key: &str, value: &str) {
     let mut state = load(s);
     state.insert(key.to_owned(), Value::from(value));
+    write(s, state);
+}
+
+/// Forgets one preference (`localStorage.removeItem`).
+pub fn remove(s: &mut App, key: &str) {
+    let mut state = load(s);
+    if state.remove(key).is_some() {
+        write(s, state);
+    }
+}
+
+fn write(s: &mut App, state: Object) {
     let path = s.paths.user_data.join(RUST_UI_STATE_FILE);
     crate::write_guard::check(&path, &s.paths);
     let options = WriteJson { space: Some(2), trailing_newline: true, write: WriteAtomic::default() };

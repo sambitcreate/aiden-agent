@@ -2,7 +2,8 @@
 //! sealed manual-code bootstrap, and the per-source attempt budget.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 
 use aiden_json::{Object, Value};
 use aiden_remote_crypto::{CryptoError, RandomSource, constant_time_eq, encode_base64url};
@@ -74,6 +75,142 @@ pub struct PairingDependencies {
     pub random: Arc<dyn RandomSource>,
 }
 
+/// Buckets a non-negative count the same way `aiden-analytics`'s `countBucket` does.
+pub const fn count_bucket(count: usize) -> &'static str {
+    match count {
+        0 => "0",
+        1 => "1",
+        2..=3 => "2-3",
+        4..=10 => "4-10",
+        _ => "11+",
+    }
+}
+
+/// The `phone_paired` analytics event payload (`transport` + bucketed `device_count`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PhonePairedEvent {
+    /// `"lan"` or `"tailscale"`.
+    pub transport: &'static str,
+    /// Bucketed active phone count: `"0"`, `"1"`, `"2-3"`, `"4-10"`, or `"11+"`.
+    pub device_count: &'static str,
+}
+
+/// Host analytics callback for `phone_paired`.
+pub type PhonePairedReporter = Arc<dyn Fn(PhonePairedEvent) + Send + Sync>;
+
+struct SeamState {
+    reporter: Option<PhonePairedReporter>,
+    generation: u64,
+}
+
+/// Host-neutral reporting seam for `phone_paired`, mirroring `analytics-report.ts`: captures the
+/// active sender before the background device count runs so a replacement sender cannot inherit an
+/// earlier pairing.
+pub struct PhonePairedSeam {
+    state: Mutex<SeamState>,
+    generation: AtomicU64,
+    in_flight: Mutex<usize>,
+    notify: tokio::sync::Notify,
+}
+
+impl Default for PhonePairedSeam {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl PhonePairedSeam {
+    /// Creates an empty seam with no active reporter.
+    pub fn new() -> Self {
+        Self {
+            state: Mutex::new(SeamState { reporter: None, generation: 0 }),
+            generation: AtomicU64::new(0),
+            in_flight: Mutex::new(0),
+            notify: tokio::sync::Notify::new(),
+        }
+    }
+
+    /// Replaces the active reporter (matching `setAnalyticsReporter`).
+    pub fn set_reporter(&self, next: Option<PhonePairedReporter>) {
+        let mut state = guard(&self.state);
+        state.reporter = next;
+        state.generation += 1;
+        self.generation.store(state.generation, Ordering::SeqCst);
+    }
+
+    /// Captures the active sender so a later `set_reporter` drops the delayed event.
+    pub fn capture_reporter(self: &Arc<Self>) -> PhonePairedReporter {
+        self.capture_if_set().unwrap_or_else(|| Arc::new(|_| {}))
+    }
+
+    fn capture_if_set(self: &Arc<Self>) -> Option<PhonePairedReporter> {
+        let (current, generation) = {
+            let state = guard(&self.state);
+            let current = state.reporter.clone()?;
+            (current, state.generation)
+        };
+        let seam = Arc::clone(self);
+        Some(Arc::new(move |event| {
+            let unchanged = seam.generation.load(Ordering::SeqCst) == generation
+                && guard(&seam.state).reporter.as_ref().is_some_and(|now| Arc::ptr_eq(now, &current));
+            if !unchanged {
+                return;
+            }
+            let call = std::panic::AssertUnwindSafe(|| current(event));
+            let _ignored = std::panic::catch_unwind(call);
+        }))
+    }
+
+    fn start_in_flight(self: &Arc<Self>) -> InFlightGuard {
+        *guard(&self.in_flight) += 1;
+        InFlightGuard { seam: Arc::clone(self) }
+    }
+
+    /// Waits until every background `phone_paired` report started on this seam has finished.
+    pub async fn settled(&self) {
+        loop {
+            let notified = self.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if *guard(&self.in_flight) == 0 {
+                return;
+            }
+            notified.await;
+        }
+    }
+}
+
+struct InFlightGuard {
+    seam: Arc<PhonePairedSeam>,
+}
+
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        let mut count = guard(&self.seam.in_flight);
+        *count = count.saturating_sub(1);
+        if *count == 0 {
+            self.seam.notify.notify_waiters();
+        }
+    }
+}
+
+static GLOBAL_PHONE_PAIRED_SEAM: LazyLock<Arc<PhonePairedSeam>> = LazyLock::new(|| Arc::new(PhonePairedSeam::new()));
+
+/// Registers the process-wide `phone_paired` analytics sender.
+pub fn set_phone_paired_reporter(next: Option<PhonePairedReporter>) {
+    GLOBAL_PHONE_PAIRED_SEAM.set_reporter(next);
+}
+
+/// Captures the current process-wide `phone_paired` analytics sender.
+pub fn capture_phone_paired_reporter() -> PhonePairedReporter {
+    GLOBAL_PHONE_PAIRED_SEAM.capture_reporter()
+}
+
+/// Waits until every background `phone_paired` report on the global seam has settled.
+pub async fn phone_paired_settled() {
+    GLOBAL_PHONE_PAIRED_SEAM.settled().await;
+}
+
 /// Host policy hooks and observers.
 #[derive(Clone)]
 pub struct PairingHooks {
@@ -89,6 +226,8 @@ pub struct PairingHooks {
     pub progress_capability_supported: Arc<dyn Fn(Capability) -> bool + Send + Sync>,
     /// `phone_paired` report: `(transport, phones in use)`. The analytics registry buckets it.
     pub phone_paired: Option<Arc<dyn Fn(&'static str, usize) + Send + Sync>>,
+    /// Optional isolated seam for `phone_paired` reporting; defaults to the process-wide seam.
+    pub analytics_seam: Option<Arc<PhonePairedSeam>>,
 }
 
 impl Default for PairingHooks {
@@ -100,6 +239,7 @@ impl Default for PairingHooks {
             host_capabilities_supported: Arc::new(|| false),
             progress_capability_supported: Arc::new(|_| true),
             phone_paired: None,
+            analytics_seam: None,
         }
     }
 }
@@ -671,14 +811,31 @@ impl PairingService {
         if device_type.is_desktop() {
             return;
         }
-        let Some(report) = self.hooks.phone_paired.clone() else { return };
+        let seam = self.hooks.analytics_seam.as_ref().unwrap_or(&GLOBAL_PHONE_PAIRED_SEAM);
+        let captured = seam.capture_if_set();
+        let hook = self.hooks.phone_paired.clone();
+        if captured.is_none() && hook.is_none() {
+            return;
+        }
         let Ok(handle) = tokio::runtime::Handle::try_current() else { return };
+        let in_flight = seam.start_in_flight();
         let devices = Arc::clone(&self.devices);
         handle.spawn(async move {
-            let Some(listing) = devices.list_devices() else { return };
-            if let Ok(devices) = listing.await {
-                let phones = devices.iter().filter(|d| d.revoked_at.is_none() && !d.device_type.is_desktop()).count();
+            let _guard = in_flight;
+            let phones = match devices.list_devices() {
+                Some(listing) => match listing.await {
+                    Ok(devices) => {
+                        devices.iter().filter(|d| d.revoked_at.is_none() && !d.device_type.is_desktop()).count()
+                    }
+                    Err(_) => return,
+                },
+                None => 0,
+            };
+            if let Some(report) = hook {
                 report(transport.as_str(), phones);
+            }
+            if let Some(report) = captured {
+                report(PhonePairedEvent { transport: transport.as_str(), device_count: count_bucket(phones) });
             }
         });
     }

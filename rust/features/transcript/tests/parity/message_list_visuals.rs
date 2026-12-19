@@ -432,3 +432,177 @@ fn refused_keep_tells_person_why_without_ipc_wrapper() {
     );
     assert!(!texts.iter().any(|t| t.contains("Error invoking remote method")), "IPC wrapper leaked: {texts:?}");
 }
+
+/// ts: an HTML visual offers Send to canvas only where design mode is available, and sending turns design mode on
+#[test]
+fn html_visual_offers_send_to_canvas_only_where_design_mode_available_and_sending_turns_design_mode_on() {
+    use aiden_feature_transcript::{DesignModeControls, DesignModeSource};
+
+    let saved_msgs = messages(json!([{
+        "id": "m-1",
+        "role": "assistant",
+        "content": "Board.",
+        "createdAt": 1,
+        "htmlArtifacts": [
+            { "version": 1, "kind": "html", "id": "html-live", "title": "Chart", "mimeType": "text/html", "size": 10, "mediaId": "media-live" }
+        ]
+    }]));
+
+    // Without design mode controls, Export stays the only trailing action.
+    let plain = mount(FakeHost::new("chat-saved", saved_msgs.clone()));
+    assert!(plain.by_role("button", "Export Chart").is_some());
+    assert!(plain.by_role("button", "Actions for Chart").is_none());
+
+    // Design mode belongs to another chat: this one cannot send there.
+    let mut other_host = FakeHost::new("chat-saved", saved_msgs.clone());
+    other_host.snapshot.design_mode = Some(DesignModeControls { chat_id: "chat-other".to_owned(), on: false });
+    let other = mount(other_host);
+    assert!(other.by_role("button", "Export Chart").is_some());
+    assert!(other.by_role("button", "Actions for Chart").is_none());
+
+    // Design mode available for this chat: Actions menu offers Export… and Send to canvas.
+    let mut host = FakeHost::new("chat-saved", saved_msgs);
+    host.snapshot.design_mode = Some(DesignModeControls { chat_id: "chat-saved".to_owned(), on: false });
+    let mut h = mount(host);
+    assert!(h.by_role("button", "Actions for Chart").is_some());
+    assert!(h.by_role("button", "Export Chart").is_none());
+    press(&mut h, "Actions for Chart");
+    h.settle();
+    assert!(h.by_role("menu", "Actions for Chart").is_some());
+    assert!(h.by_role("menuitem", "Export\u{2026}").is_some());
+    let send_item = h.by_role("menuitem", "Send to canvas").expect("Send to canvas menuitem");
+    h.click_node(&send_item);
+    h.settle();
+    assert!(h.by_role("status", "Sent to the canvas.").is_some(), "expected Sent to the canvas. status feedback");
+    assert_eq!(h.state().placed_design_artifacts, vec![("chat-saved".to_owned(), "media-live".to_owned(), None)]);
+    assert_eq!(h.state().design_mode_changes, vec![("chat-saved".to_owned(), true, DesignModeSource::Toggle)]);
+}
+
+/// ts: Send to canvas leaves design mode alone when it is on, and a canvas with no room says so
+#[test]
+fn send_to_canvas_leaves_design_mode_alone_when_on_and_canvas_with_no_room_says_so() {
+    use aiden_feature_transcript::{
+        DesignCanvasViewSize, DesignModeControls, PlaceDesignArtifactError, PlaceDesignArtifactResult,
+    };
+
+    let saved_msgs = messages(json!([{
+        "id": "m-1",
+        "role": "assistant",
+        "content": "Board.",
+        "createdAt": 1,
+        "htmlArtifacts": [
+            { "version": 1, "kind": "html", "id": "html-live", "title": "Chart", "mimeType": "text/html", "size": 10, "mediaId": "media-live" }
+        ]
+    }]));
+
+    let mut host = FakeHost::new("chat-saved", saved_msgs);
+    host.snapshot.design_mode = Some(DesignModeControls { chat_id: "chat-saved".to_owned(), on: true });
+    host.snapshot.design_canvas_view_size = Some(DesignCanvasViewSize { w: 1440, h: 900 });
+    host.place_design_artifact_reply =
+        Some(Ok(PlaceDesignArtifactResult::Already { frame_id: "frame-1".to_owned(), page: None }));
+    let mut h = mount(host);
+
+    press(&mut h, "Actions for Chart");
+    h.settle();
+    let send_item = h.by_role("menuitem", "Send to canvas").expect("Send to canvas");
+    h.click_node(&send_item);
+    h.settle();
+    assert!(h.elements().iter().any(|e| e.text.as_deref() == Some("That visual is already on the canvas.")));
+    assert_eq!(
+        h.state().placed_design_artifacts,
+        vec![("chat-saved".to_owned(), "media-live".to_owned(), Some(DesignCanvasViewSize { w: 1440, h: 900 }))]
+    );
+
+    // Already there on another page: the feedback names the page.
+    change(&mut h, |s| {
+        s.place_design_artifact_reply = Some(Ok(PlaceDesignArtifactResult::Already {
+            frame_id: "frame-1".to_owned(),
+            page: Some("Ideas".to_owned()),
+        }));
+    });
+    assert!(h.by_role("menu", "Actions for Chart").is_none());
+    press(&mut h, "Actions for Chart");
+    h.settle();
+    let send_item = h.by_role("menuitem", "Send to canvas").expect("Send to canvas");
+    h.click_node(&send_item);
+    h.settle();
+    assert!(
+        h.elements()
+            .iter()
+            .any(|e| e.text.as_deref()
+                == Some("That visual is already on the canvas, on the page \u{201c}Ideas\u{201d}."))
+    );
+
+    // Canvas full: explains why and leaves design mode untouched.
+    change(&mut h, |s| {
+        s.place_design_artifact_reply = Some(Ok(PlaceDesignArtifactResult::Error(PlaceDesignArtifactError::Full)));
+    });
+    assert!(h.by_role("menu", "Actions for Chart").is_none());
+    press(&mut h, "Actions for Chart");
+    h.settle();
+    let send_item = h.by_role("menuitem", "Send to canvas").expect("Send to canvas");
+    h.click_node(&send_item);
+    h.settle();
+    assert!(
+        h.by_role("alert", "The canvas has no room for another frame. Remove one and try again.").is_some(),
+        "expected no-room alert feedback"
+    );
+    assert!(h.state().design_mode_changes.is_empty(), "design mode was already on, and a refused send changes nothing");
+}
+
+#[test]
+fn send_to_canvas_disables_menu_item_while_busy_and_default_host_refuses_unimplemented_placement() {
+    use aiden_feature_transcript::{DesignModeControls, TranscriptActions, visuals::SEND_TO_CANVAS_FAILED};
+
+    // While visual_canvas_busy marks a visual in flight, "Send to canvas" is disabled and
+    // rejects duplicate presses.
+    let saved_msgs = messages(json!([{
+        "id": "m-1",
+        "role": "assistant",
+        "content": "Board.",
+        "createdAt": 1,
+        "htmlArtifacts": [
+            { "version": 1, "kind": "html", "id": "html-live", "title": "Chart", "mimeType": "text/html", "size": 10, "mediaId": "media-live" }
+        ]
+    }]));
+    let mut host = FakeHost::new("chat-saved", saved_msgs);
+    host.snapshot.design_mode = Some(DesignModeControls { chat_id: "chat-saved".to_owned(), on: false });
+    let mut h = mount(host);
+    h.update(|s, _| {
+        s.ui.visual_canvas_busy.insert("media-live".to_owned());
+    });
+    h.settle();
+
+    // Default TranscriptActions::place_design_artifact must return Err(SEND_TO_CANVAS_FAILED),
+    // never false Placed success.
+    struct MinimalActions;
+    impl TranscriptActions for MinimalActions {
+        fn transcript_effect(&mut self, _: aiden_transcript_core::effects::TranscriptEffect, _: &mut rune::Tx) {}
+        fn provider_failure_action(
+            &mut self,
+            _: &str,
+            _: aiden_shared::provider_failure::ProviderFailureAction,
+            _: &mut rune::Tx,
+        ) {
+        }
+        fn switch_model(&mut self, _: &mut rune::Tx) {}
+    }
+    h.update(|_, tx| {
+        let mut minimal = MinimalActions;
+        assert_eq!(
+            minimal.place_design_artifact("chat-saved", "media-live", None, tx),
+            Err(SEND_TO_CANVAS_FAILED.to_owned())
+        );
+    });
+
+    press(&mut h, "Actions for Chart");
+    h.settle();
+    let send_item = h.by_role("menuitem", "Send to canvas").expect("Send to canvas menuitem");
+    assert!(
+        crate::support::has_state(&h, "menuitem", "Send to canvas", "disabled"),
+        "Send to canvas must be disabled while placement is busy"
+    );
+    h.click_node(&send_item);
+    h.settle();
+    assert!(h.state().placed_design_artifacts.is_empty(), "busy guard must block duplicate placement");
+}

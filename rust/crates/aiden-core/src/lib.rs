@@ -25,4 +25,4 @@ pub use env::EnvSnapshot;
 pub use ids::{IdSource, RandomIds, SequentialIds};
 pub use opener::{OpenRequest, Opener, RecordingOpener};
 pub use platform::Platform;
-pub use utf16::{Utf16Index, utf16_len};
+pub use utf16::{Utf16Index, utf16_len, utf16_prefix};

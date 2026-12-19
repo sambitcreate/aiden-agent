@@ -34,6 +34,7 @@ pub mod revocation;
 pub mod state;
 pub mod streams;
 pub mod util;
+pub mod visuals;
 pub mod workspace_application;
 pub mod workspace_files;
 pub mod workspace_intake;

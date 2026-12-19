@@ -6,6 +6,25 @@ pub fn utf16_len(text: &str) -> usize {
     text.chars().map(char::len_utf16).sum()
 }
 
+/// The longest valid UTF-8 prefix of `text` whose UTF-16 length is at most `max_units`
+/// (matching JavaScript `text.slice(0, max_units)` without splitting a surrogate pair).
+pub fn utf16_prefix(text: &str, max_units: usize) -> &str {
+    if text.is_ascii() {
+        return &text[..max_units.min(text.len())];
+    }
+    let mut used = 0usize;
+    let mut end = 0usize;
+    for (byte, ch) in text.char_indices() {
+        let len = ch.len_utf16();
+        if used + len > max_units {
+            break;
+        }
+        used += len;
+        end = byte + ch.len_utf8();
+    }
+    &text[..end]
+}
+
 /// A lookup table from UTF-16 offsets to byte offsets for one string.
 #[derive(Debug, Clone)]
 pub struct Utf16Index {

@@ -346,6 +346,15 @@ pub struct TopBarTools {
     pub subagents_enabled: bool,
 }
 
+/// The design chat column the header sits in while design mode is on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DesignHeader {
+    /// The column's width, which the header's container queries measure.
+    pub width: f32,
+    /// The column ends at the window's trailing edge (the stacked layout), under the window controls.
+    pub trailing_edge: bool,
+}
+
 /// Which menu is open (one at a time, as Radix's modal menus behave).
 #[derive(Clone, Debug, PartialEq)]
 pub enum OpenMenu {
@@ -678,6 +687,20 @@ pub trait SidebarHost: ShellUiAccess {
     fn remote_sidebar(&self) -> Option<&SidebarRemoteRows> {
         None
     }
+    /// Design mode's scope (TS `scopeWorkspaceId`): the sidebar lists only this workspace's chats.
+    /// A scope with nothing in it shows the full list without ending the scope.
+    fn scope_workspace_id(&self) -> Option<String> {
+        None
+    }
+    /// The workspace "Show only <workspace>" offers back after All workspaces
+    /// (TS `restorableScopeWorkspaceId`).
+    fn restorable_scope_workspace_id(&self) -> Option<String> {
+        None
+    }
+    /// All workspaces was chosen in a scoped sidebar (TS `onClearScope`).
+    fn clear_sidebar_scope(&mut self, _tx: &mut Tx) {}
+    /// "Show only <workspace>" was chosen (TS `onRestoreScope`).
+    fn restore_sidebar_scope(&mut self, _tx: &mut Tx) {}
     /// Opens a paired computer's chat (`/host/$hostId/chat/$chatId`).
     fn open_remote_chat(&mut self, _host_id: &str, _chat_id: &str, _tx: &mut Tx) {}
     /// New chat on a paired computer, in one of its workspaces (`/host/$hostId/new`).
@@ -750,6 +773,11 @@ pub trait ChatTopBarHost: ShellUiAccess {
     /// `chat-toolbar`) measure the column, not the window.
     fn docked_right_panel_width(&self) -> f32 {
         0.0
+    }
+    /// The design chat column while design mode is on. The header then lets its title shrink to
+    /// nothing and folds Quick View and Terminal into "More workspace tools" when it is tight.
+    fn design_header(&self) -> Option<DesignHeader> {
+        None
     }
     fn toggle_quick_view(&mut self, _tx: &mut Tx) {}
     fn toggle_terminal(&mut self, _tx: &mut Tx) {}

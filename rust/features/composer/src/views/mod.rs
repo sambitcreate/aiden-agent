@@ -4,6 +4,7 @@ pub mod approvals;
 pub mod btw_card;
 pub mod context_breakdown;
 pub mod context_panel;
+pub mod design;
 pub mod follow_through_chips;
 pub mod goal_bar;
 pub mod grabbed_chips;

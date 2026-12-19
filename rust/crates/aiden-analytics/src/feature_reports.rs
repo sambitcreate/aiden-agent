@@ -6,6 +6,7 @@
 //! so a send never waits for it; the reporter captured before the lookup keeps the consent the
 //! action began under.
 
+use aiden_design_core::comments::attached_design_comment_count;
 use aiden_json::{Object, Value};
 
 use crate::report::{capture_analytics_reporter, report_analytics_event};
@@ -19,8 +20,30 @@ pub enum MessageOrigin {
     Lookup(Box<dyn FnOnce() -> Option<String> + Send>),
 }
 
+/// One chat message inspected for an `<attached-design-comments>` block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DesignCommentMessage<'a> {
+    /// Message role (`"user"`, `"assistant"`, etc.).
+    pub role: &'a str,
+    /// Raw text content of the message.
+    pub content: &'a str,
+}
+
 /// A desktop message that carried design-canvas comments: only how many, bucketed.
-pub fn report_design_comments_sent(comments: usize) {
+///
+/// Inspects the person's latest `user` message for an `<attached-design-comments>` block via
+/// [`attached_design_comment_count`] and reports only the bucketed count.
+pub fn report_design_comments_sent(messages: &[DesignCommentMessage<'_>]) {
+    let count = messages
+        .iter()
+        .rev()
+        .find(|message| message.role == "user")
+        .map_or(0, |message| attached_design_comment_count(message.content));
+    report_design_comment_count(count);
+}
+
+/// Reports a pre-counted number of attached design-canvas comments, bucketed (0 sends nothing).
+pub fn report_design_comment_count(comments: usize) {
     if comments > 0 {
         let mut props = Object::new();
         props.insert("count_bucket", count_bucket(comments as f64).into());

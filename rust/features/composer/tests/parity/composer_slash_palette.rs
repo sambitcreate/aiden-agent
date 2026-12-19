@@ -231,3 +231,130 @@ fn an_immediate_close_unmounts_the_palette_in_the_same_commit_while_a_normal_clo
     h.settle();
     assert!(palette(&h).is_none());
 }
+
+fn option_titles(h: &Harness<FakeComposerHost>) -> Vec<String> {
+    h.all_by_role("option").into_iter().map(|n| n.name().unwrap_or_default().to_owned()).collect()
+}
+
+fn mount_with_design(controls: Option<aiden_feature_composer::DesignModeControls>) -> Harness<FakeComposerHost> {
+    let mut host = FakeComposerHost::new();
+    host.snap.chat_id = "chat-1".to_owned();
+    host.design_mode_controls = controls;
+    let mut h = mount(host);
+    h.focus(COMPOSER_INPUT_KEY);
+    h
+}
+
+/// ts: /design is offered only in a chat that can use design mode
+#[test]
+fn design_is_offered_only_in_a_chat_that_can_use_design_mode() {
+    use aiden_feature_composer::DesignModeControls;
+
+    for controls in [None, Some(DesignModeControls { chat_id: "another-chat".to_owned(), on: false })] {
+        let mut h = mount_with_design(controls.clone());
+        h.type_text("/des");
+        h.settle();
+        assert!(
+            !option_titles(&h).iter().any(|t| t.contains("Design mode")),
+            "design should not be offered for controls {controls:?}"
+        );
+    }
+
+    let mut h = mount_with_design(Some(DesignModeControls { chat_id: "chat-1".to_owned(), on: false }));
+    h.type_text("/des");
+    h.settle();
+    assert!(option_titles(&h).iter().any(|t| t.contains("Design mode")));
+    assert!(h.state().design_mode_changes.is_empty());
+}
+
+/// ts: picking /design turns design mode on at once and clears the command
+#[test]
+fn picking_design_turns_design_mode_on_at_once_and_clears_the_command() {
+    use aiden_feature_composer::{DesignModeControls, DesignModeSource};
+
+    let mut h = mount_with_design(Some(DesignModeControls { chat_id: "chat-1".to_owned(), on: false }));
+    h.type_text("/design");
+    h.settle();
+    h.press("Enter");
+    h.settle();
+
+    assert_eq!(h.state().design_mode_changes, vec![(true, DesignModeSource::Slash)]);
+    assert_eq!(h.state().draft(), "", "the command is cleared");
+    assert!(palette(&h).is_none());
+    assert!(h.state().sent.is_empty());
+}
+
+/// ts: sending /design off turns design mode off, and any other word after /design is refused
+#[test]
+fn sending_design_off_turns_design_mode_off_and_any_other_word_after_design_is_refused() {
+    use aiden_feature_composer::{DesignModeControls, DesignModeSource};
+
+    let mut h = mount_with_design(Some(DesignModeControls { chat_id: "chat-1".to_owned(), on: false }));
+    h.type_text("/design please");
+    h.settle();
+    h.press("Enter");
+    h.settle();
+    assert!(h.state().design_mode_changes.is_empty(), "not a design mode change");
+    assert_eq!(h.state().draft(), "/design please", "the draft stays to fix");
+    assert!(h.state().sent.is_empty(), "and it is not sent as a message");
+
+    h.update(|s, _| {
+        s.state.edit = rune::TextEdit::new("/design off");
+        s.state.edit.set_caret("/design off".len());
+    });
+    h.settle();
+    h.focus(COMPOSER_INPUT_KEY);
+    h.press("Enter");
+    h.settle();
+    assert_eq!(h.state().design_mode_changes, vec![(false, DesignModeSource::Slash)]);
+    assert_eq!(h.state().draft(), "", "the command is cleared");
+    assert!(h.state().sent.is_empty());
+}
+
+/// ts: the context meter shows in a chat and hides while that chat is in design mode
+#[test]
+fn the_context_meter_shows_in_a_chat_and_hides_while_that_chat_is_in_design_mode() {
+    use aiden_composer_core::context_pressure::{ChatContextPressure, ContextPressureSource};
+    use aiden_feature_composer::{DesignModeControls, METER_KEY};
+
+    let pressure = ChatContextPressure {
+        context_tokens: 40_000.0,
+        context_window: 128_000.0,
+        input_budget_tokens: 100_000.0,
+        reserved_tokens: 28_000.0,
+        percent_of_window: 31.25,
+        percent_of_usable_input: 40.0,
+        should_compact: false,
+        message_tokens: 30_000.0,
+        static_tokens: 10_000.0,
+        provider_usage_tokens: None,
+        added_after_usage_anchor_tokens: None,
+        compressible_history_messages: 4.0,
+        source: ContextPressureSource::Estimated,
+        computed_at: 1_789_000_000_000.0,
+        breakdown: None,
+        prompt_cache: None,
+        last_cache_miss: None,
+    };
+
+    for (controls, shown) in [
+        (None, true),
+        (Some(DesignModeControls { chat_id: "chat-1".to_owned(), on: false }), true),
+        (Some(DesignModeControls { chat_id: "chat-1".to_owned(), on: true }), false),
+    ] {
+        let mut host = FakeComposerHost::new();
+        host.snap.chat_id = "chat-1".to_owned();
+        host.snap.show_context_meter = true;
+        host.snap.context = Some(pressure.clone());
+        host.design_mode_controls = controls.clone();
+        let h = mount(host);
+        let present = h.by_key(METER_KEY).is_some();
+        assert_eq!(
+            present,
+            shown,
+            "design mode {}: meter {}",
+            if controls.as_ref().is_some_and(|c| c.on) { "on" } else { "off" },
+            if present { "shown" } else { "hidden" }
+        );
+    }
+}

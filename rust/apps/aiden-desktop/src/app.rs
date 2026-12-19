@@ -163,6 +163,8 @@ pub enum AppEvent {
     ComputerUseChanged,
     /// The OS went back online after a drop (the window's `online` event; `online_signal`).
     WentOnline,
+    /// Design mode was toggled from an agent tool (`design_mode`) or runtime event.
+    DesignModeChanged { chat_id: String, enabled: bool },
 }
 
 /// State of the `⌘/` Keyboard shortcuts modal dialog (`KeyboardShortcutsDialog`).
@@ -310,6 +312,8 @@ pub struct Services {
     /// Local workspace HTML/PDF preview file server (lazy loopback server started only on preview).
     pub browser_files: Arc<aiden_browser::files::BrowserFileService>,
     _title_subscription: aiden_chats::Subscription,
+    /// `chatStore.onTitleChanged((chatId) => designTitleFollow.follow(chatId))`.
+    _design_title_subscription: aiden_chats::Subscription,
     pub rules: Arc<ToolApprovalRuleBook>,
     pub providers: ProviderBook,
     /// The provider key store, the models.dev catalog service and the pi.dev refresher.
@@ -409,6 +413,10 @@ pub struct Services {
     pub artifacts: Arc<crate::artifacts_ui::DesktopArtifacts>,
     /// NOTE G-subtools2: pending approval card bridge for ACP harness permission requests.
     pub acp_approvals: Arc<crate::turns::acp::DesktopAcpApprovals>,
+    /// Live Design Mode & Studio runtime (`v0.6`).
+    pub design: Arc<crate::design::DesktopDesignRuntime>,
+    /// Owned Tokio runtime backing `design` when launched outside an ambient runtime.
+    design_runtime_owner: Option<Arc<tokio::runtime::Runtime>>,
 }
 
 /// The desktop app's state.
@@ -630,6 +638,10 @@ pub struct App {
     pub artifacts_workspace_cache: Option<aiden_feature_transcript::artifacts_panel::ArtifactsWorkspace>,
     /// NOTE H2H-desktop-bots-mount: Bots sidebar, create flow, delete dialog, chat pane, and bubbles UI state.
     pub bots_ui: crate::bots::ui::BotsUiState,
+    /// Live per-window Design Mode pane (`DesktopDesignPane`, `v0.6`).
+    pub design_pane: crate::design::DesktopDesignPane,
+    /// Design mode's split, sidebar, banner and widening rules for the main window.
+    pub design_layout: crate::design::layout::DesignLayoutHost,
 }
 
 fn str_of<'a>(o: &'a Object, key: &str) -> Option<&'a str> {
@@ -1007,6 +1019,55 @@ impl Services {
         );
         bots.set_opener(Arc::clone(&env.opener));
         bots.runtime.set_mcp_manager(Arc::clone(&mcp));
+        let design_mode_enabled = env.env_snapshot.get("AIDEN_DESIGN_MODE").map(str::trim) != Some("0");
+        let design_live_enabled = design_mode_enabled
+            && env.env_snapshot.get("AIDEN_DESIGN_LIVE").map(str::trim) != Some("0")
+            && env.env_snapshot.get("AIDEN_E2E_DESIGN_LIVE_OFF_ALL").map(str::trim) != Some("1");
+        let create_images_enabled =
+            env.env_snapshot.get("AIDEN_EXPERIMENTAL_CREATE_IMAGES").map(str::trim) == Some("1");
+        let (design, design_runtime_owner) = crate::design::DesktopDesignRuntime::new_for_desktop_with_env(
+            &paths.user_data,
+            &paths.home,
+            &env.env_snapshot,
+        );
+        design.set_design_mode_enabled(design_mode_enabled);
+        design.set_design_live_enabled(design_live_enabled);
+        design.set_create_images_enabled(create_images_enabled);
+        design.bind_desktop_stores(Arc::clone(&chats), Arc::clone(&stores));
+        // A canvas page made for a chat follows the chat's title (`design-canvas/main.ts`).
+        let title_follow = Arc::downgrade(&design.title_follow);
+        let title_runtime = design.rt_handle.clone();
+        let design_title_subscription = chats.on_title_changed(move |chat_id| {
+            if let (Some(follow), Some(runtime)) = (title_follow.upgrade(), &title_runtime) {
+                let chat_id = chat_id.to_owned();
+                runtime.spawn(async move { follow.follow(&chat_id).await });
+            }
+        });
+        design.bind_browser(Arc::clone(&browser));
+        design.bind_generative_ui_artifacts(Arc::clone(extensions.generative_ui_artifacts()));
+        // Preload persisted workspaces (with real permissions) into the design directory before
+        // startup recovery runs.
+        if let Ok(doc) = stores.local.load()
+            && let Some(list) = doc.get("workspaces").and_then(Value::as_array)
+        {
+            for entry in list.iter().filter_map(Value::as_object) {
+                let Some(id) = entry.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
+                    continue;
+                };
+                let folder_path =
+                    entry.get("folderPath").and_then(Value::as_str).filter(|s| !s.is_empty()).map(PathBuf::from);
+                let no_workspace = entry.get("noWorkspace").and_then(Value::as_bool).unwrap_or(false);
+                let permission =
+                    crate::design::design_workspace_permission(entry.get("permission").and_then(Value::as_str));
+                design.register_workspace(crate::design::DesignWorkspaceRecord {
+                    id: id.to_owned(),
+                    folder_path,
+                    permission,
+                    no_workspace,
+                });
+            }
+        }
+        let _ = design.startup_recovery(&[]);
         Self {
             stores: Arc::clone(&stores),
             config,
@@ -1017,6 +1078,7 @@ impl Services {
             browser,
             browser_files,
             _title_subscription: title_subscription,
+            _design_title_subscription: design_title_subscription,
             rules,
             providers: provider_book,
             provider_services,
@@ -1165,6 +1227,8 @@ impl Services {
                 ui.clone(),
             )),
             acp_approvals,
+            design,
+            design_runtime_owner,
         }
     }
 }
@@ -1329,6 +1393,8 @@ impl App {
         // The v0.1 command table plus the Agent Slider's two step commands (REVIEW-W1-13).
         let mut kernel = crate::commands::kernel();
         crate::providers::register_slider_commands(&mut kernel);
+        let create_images_cap = services.design.create_images_enabled();
+        services.design.set_window_viewport(env.viewport.0.max(0.0) as u32, env.viewport.1.max(0.0) as u32);
         let mut app = Self {
             kernel: Rc::new(kernel),
             history: vec![Route::Home],
@@ -1351,6 +1417,7 @@ impl App {
                 caps: aiden_shell::host::NavCapabilities {
                     scheduled: true,
                     bots: services.bots.capabilities.bots,
+                    create_images: create_images_cap,
                     ..aiden_shell::host::NavCapabilities::V0_2
                 },
                 ..SidebarData::default()
@@ -1507,6 +1574,21 @@ impl App {
             artifacts_tab: aiden_feature_transcript::artifacts_panel::ArtifactsTabController::default(),
             artifacts_workspace_cache: None,
             bots_ui: crate::bots::ui::BotsUiState::new(paths.user_data.clone(), Arc::clone(&env.clock)),
+            design_pane: {
+                let wake = services.wake.clone();
+                let mut pane = crate::design::DesktopDesignPane::new(
+                    Arc::clone(&services.design),
+                    DOCUMENT_ID,
+                    Some(Arc::new(move || wake.wake())),
+                );
+                // A snapshot from a session that ended in design mode: the first chat shown
+                // either keeps it (a design chat) or gives the panel back.
+                pane.saved_workbench = crate::environment_ui::SavedWorkbench::restore(&saved_ui_state);
+                pane.last_design_active = pane.saved_workbench.is_some();
+                pane.restore_storage(&saved_ui_state);
+                pane
+            },
+            design_layout: crate::design::layout::DesignLayoutHost::restore(&saved_ui_state, env.viewport.0),
             paths,
             env,
             services,
@@ -1627,6 +1709,8 @@ impl App {
         crate::worktree_delete::reconcile_at_launch(self);
         // NOTE G-subcore: attach tokio runtime and reconcile crash-left subagent runs / chat deletions.
         self.services.subagents_core.start(runtime.handle().clone());
+        // NOTE I3C-M1: roll forward any crash-interrupted chat deletions across design canvases.
+        self.reconcile_pending_design_chat_deletions();
         // NOTE O-subcore6: background subagent runtime host bound onto the V2 control plane.
         self.services
             .subagents
@@ -1647,6 +1731,8 @@ impl App {
         // NOTE Fix-H1-devices-3: agent device tools and the agent-device PATH shim use this app's service.
         workspace_tools.devices = Some(Arc::clone(&self.devices.service));
         workspace_tools.telegram = Some(Arc::clone(&self.services.bots.telegram));
+        workspace_tools.design = Some(Arc::clone(&s.design));
+        workspace_tools.design_on_mode_change = Some(self.make_design_mode_change_fn());
         let skills = workspace_tools.skills.clone();
         let tools: Arc<WorkspaceTools> = Arc::new(workspace_tools);
         // A Bot searches the web with the same settings and saved keys as a chat.
@@ -1768,18 +1854,23 @@ impl App {
             runtime: Arc::new(pi_runtime.clone()),
             models: Arc::new(s.providers.clone()),
             tools: tools.clone(),
-            prompts: Arc::new(Prompt {
-                stores: s.stores.clone(),
+            prompts: Arc::new(DesignPromptSource {
+                inner: Prompt {
+                    stores: s.stores.clone(),
+                    chats: s.chats.clone(),
+                    tools,
+                    workspaces: s.chat_workspaces.clone(),
+                    memory: s.memory_facts.clone(),
+                    stable_heads: s.stable_heads.clone(),
+                    skills,
+                    extensions: Some(s.extensions.clone()),
+                    git_branch: Some(crate::turns::generation::git_branch_lookup(Arc::clone(&s.git))),
+                    // NOTE O-subui6: a chat-only started-chat ceiling states No Access.
+                    child_links: Some(Arc::clone(&s.child_chats.links)),
+                },
+                design: Arc::clone(&s.design),
                 chats: s.chats.clone(),
-                tools,
                 workspaces: s.chat_workspaces.clone(),
-                memory: s.memory_facts.clone(),
-                stable_heads: s.stable_heads.clone(),
-                skills,
-                extensions: Some(s.extensions.clone()),
-                git_branch: Some(crate::turns::generation::git_branch_lookup(Arc::clone(&s.git))),
-                // NOTE O-subui6: a chat-only started-chat ceiling states No Access.
-                child_links: Some(Arc::clone(&s.child_chats.links)),
             }),
             approvals: Arc::new(AskPolicy {
                 stores: s.stores.clone(),
@@ -2557,9 +2648,236 @@ impl App {
         if tokio::runtime::Handle::try_current().is_err() {
             crate::artifacts_ui::sync_artifacts(self);
         }
+        self.sync_design_mode_state(open.as_deref());
         // NOTE O-peers2: a remote chat's composer follows its host (question, readiness).
         crate::peers::sync_remote_composer(self);
         crate::remote_chat::sync_composer(self);
+    }
+
+    /// Whether Design Mode is enabled for this launch (`AIDEN_DESIGN_MODE != "0"`).
+    pub fn design_mode_enabled(&self) -> bool {
+        self.services.design.design_mode_enabled()
+    }
+
+    /// Whether Design Mode live apps & `DESIGN.md` are enabled (`AIDEN_DESIGN_LIVE != "0"`).
+    pub fn design_live_enabled(&self) -> bool {
+        self.services.design.design_live_enabled()
+    }
+
+    /// Whether Create Images Studio is enabled (`AIDEN_EXPERIMENTAL_CREATE_IMAGES == "1"`).
+    pub fn create_images_enabled(&self) -> bool {
+        self.services.design.create_images_enabled()
+    }
+
+    /// Reconciles crash-interrupted chat deletions from the durable subagent deletion journal
+    /// across design canvases (`recover_deleted_chat_canvas` + `reconcile_pending_chat_deletions`).
+    pub(crate) fn reconcile_pending_design_chat_deletions(&self) {
+        let journal =
+            crate::subagents_core::DesktopSubagentDeletionJournal::new(Arc::clone(&self.services.subagents_core));
+        let recovery = self.services.design.deleted_chat_recovery_for_store(Arc::clone(&self.services.chats), |err| {
+            eprintln!("aiden: design: startup canvas recovery failed ({err})");
+        });
+        if let Err(err) = aiden_chats::application::reconcile_pending_chat_deletions(&journal, |chat_id| {
+            aiden_chats::application::design::recover_deleted_chat_canvas(&recovery, chat_id)
+        }) {
+            eprintln!("aiden: design: pending chat deletion reconciliation failed ({err})");
+        }
+    }
+
+    /// Builds a `Send + Sync` closure that toggles Design Mode for a chat through the canonical
+    /// [`ChatApplicationService::set_design_mode`] path (handling workspace validation, entry page
+    /// placement, decline reset, grant revocation, and `DESIGN.md` watch cleanup).
+    pub(crate) fn make_design_mode_change_fn(&self) -> crate::design::DesignModeChangeFn {
+        let chat_app = self.chat_application();
+        let ui = self.services.ui.clone();
+        let design_rt = Arc::clone(&self.services.design);
+        Arc::new(move |chat_id: &str, enabled: bool| {
+            if enabled && !design_rt.design_mode_enabled() {
+                return Err("Design mode is disabled.".to_owned());
+            }
+            let options = aiden_chats::application::SetDesignModeOptions {
+                mutation: aiden_chats::application::ChatMutationOptions {
+                    reject_feature_owned: true,
+                    ..Default::default()
+                },
+                await_entry: false,
+            };
+            chat_app.set_design_mode(chat_id, enabled, &options)?;
+            design_rt.set_chat_design_mode(chat_id, enabled);
+            ui.send(UiEvent::App(AppEvent::DesignModeChanged { chat_id: chat_id.to_owned(), enabled }));
+            Ok(())
+        })
+    }
+
+    /// Builds the consent-card callback that enters Design Mode through [`ChatApplicationService::set_design_mode`].
+    pub(crate) fn make_design_mode_consent_enter_fn(&self) -> DesignModeConsentEnterFn {
+        let on_change = self.make_design_mode_change_fn();
+        let design_rt = Arc::clone(&self.services.design);
+        Arc::new(move |chat_id: &str| {
+            on_change(chat_id, true)?;
+            design_rt.design_mode_entered(chat_id);
+            Ok(())
+        })
+    }
+
+    /// Whether Design Mode is currently active for the open chat.
+    pub fn is_open_chat_design_mode_on(&self) -> bool {
+        self.design_mode_enabled() && self.open_chat_id().is_some_and(|id| self.design_pane.is_design_mode_on(id))
+    }
+
+    /// Turns Design Mode on or off for `chat_id`, persisting via [`ChatApplicationService::set_design_mode`]
+    /// and updating `design_pane` + `DesktopDesignRuntime`.
+    pub fn set_chat_design_mode(
+        &mut self,
+        chat_id: &str,
+        enabled: bool,
+        source: aiden_feature_design_mode::app_chrome::design_mode::DesignModeSource,
+    ) -> bool {
+        if enabled && !self.design_mode_enabled() {
+            return false;
+        }
+        let service = self.chat_application();
+        let was_on = self
+            .services
+            .chats
+            .get_meta(chat_id)
+            .ok()
+            .flatten()
+            .is_some_and(|m| m.get("designMode") == Some(&Value::Bool(true)));
+        let options = aiden_chats::application::SetDesignModeOptions {
+            mutation: aiden_chats::application::ChatMutationOptions {
+                reject_feature_owned: true,
+                ..Default::default()
+            },
+            await_entry: false,
+        };
+        match service.set_design_mode(chat_id, enabled, &options) {
+            Ok(_) => {
+                if enabled && !was_on {
+                    self.design_layout.note_entry(chat_id, source);
+                    self.services.wake.wake();
+                }
+                self.services.design.set_chat_design_mode(chat_id, enabled);
+                if let Some(save_id) = self.design_pane.set_design_mode(chat_id, enabled, source) {
+                    let meta = self.design_pane.mode_store.chat(chat_id).cloned();
+                    self.design_pane.mode_store.settle_save(
+                        save_id,
+                        aiden_feature_design_mode::app_chrome::design_mode::DesignModeSaveOutcome::Saved(meta),
+                    );
+                } else {
+                    self.design_pane.mode_store.apply_broadcast(chat_id, enabled);
+                }
+                if enabled && self.open_chat_id() == Some(chat_id) {
+                    let ws_id = crate::workspaces::chat_workspace_id(self, chat_id)
+                        .unwrap_or_else(|| aiden_chats::store::DEFAULT_WORKSPACE_ID.to_owned());
+                    let ws_path = self
+                        .workspaces
+                        .iter()
+                        .find(|w| w.id == ws_id)
+                        .and_then(|w| w.folder_path.as_deref())
+                        .filter(|p| !p.is_empty())
+                        .map(std::path::PathBuf::from);
+                    if !self.design_pane.is_mounted_for(chat_id, &ws_id) {
+                        self.design_pane.open_for_chat(chat_id, Some(&ws_id), ws_path.as_deref());
+                    }
+                    self.design_pane.shell.sync_effects();
+                }
+                self.sync();
+                if enabled && !was_on {
+                    self.services.design.design_mode_entered(chat_id);
+                }
+                true
+            }
+            Err(err) => {
+                self.toast_error_now(&err, None);
+                false
+            }
+        }
+    }
+
+    /// Toggles Design Mode on the open chat (`⇧⌘L`, top-bar button, or command palette).
+    pub fn toggle_open_chat_design_mode(
+        &mut self,
+        source: aiden_feature_design_mode::app_chrome::design_mode::DesignModeSource,
+    ) -> bool {
+        let Some(chat_id) = self.open_chat_id().map(str::to_owned) else {
+            return false;
+        };
+        let next = !self.design_pane.is_design_mode_on(&chat_id);
+        self.set_chat_design_mode(&chat_id, next, source)
+    }
+
+    fn sync_design_mode_state(&mut self, open_chat_id: Option<&str>) {
+        use aiden_design_canvas::canvas_tools::handlers::DesignWorkspacePermission;
+        use aiden_feature_design_mode::app_chrome::design_mode::{ChatDesignMeta, WorkspaceDesignMeta};
+        let ws_entries: Vec<(WorkspaceDesignMeta, DesignWorkspacePermission)> = self
+            .workspaces
+            .iter()
+            .map(|w| {
+                let perm = crate::design::design_workspace_permission(Some(&self.workspace_permission_for(&w.id)));
+                (
+                    WorkspaceDesignMeta {
+                        id: w.id.clone(),
+                        name: w.name.clone(),
+                        folder_path: w.folder_path.clone(),
+                        no_workspace: w.no_workspace,
+                    },
+                    perm,
+                )
+            })
+            .collect();
+        self.design_pane.sync_workspaces_with_permissions(ws_entries);
+
+        let Some(chat_id) = open_chat_id else {
+            self.transcript.design_mode = None;
+            self.transcript.design_canvas_view_size = None;
+            self.sync_design_workbench_suspension();
+            return;
+        };
+        if !self.design_mode_enabled() {
+            self.transcript.design_mode = None;
+            self.transcript.design_canvas_view_size = None;
+            self.sync_design_workbench_suspension();
+            return;
+        }
+        let meta = self.services.chats.get_meta(chat_id).ok().flatten();
+        if let Some(ref m) = meta {
+            let ws_id = aiden_chats::application::persisted_chat_workspace_id(m);
+            let title = m.get("title").and_then(Value::as_str).unwrap_or("New chat").to_owned();
+            let bot_id = m.get("botId").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned);
+            let owner_kind = m.get("owner").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned);
+            let design_mode = (m.get("designMode") == Some(&Value::Bool(true))).then_some(true);
+            self.design_pane.sync_chat_meta(ChatDesignMeta {
+                id: chat_id.to_owned(),
+                title,
+                workspace_id: Some(ws_id.clone()),
+                bot_id,
+                owner_kind,
+                design_mode,
+            });
+            let ws_path = self
+                .workspaces
+                .iter()
+                .find(|w| w.id == ws_id)
+                .and_then(|w| w.folder_path.as_deref())
+                .filter(|p| !p.is_empty())
+                .map(std::path::PathBuf::from);
+            if !self.design_pane.is_mounted_for(chat_id, &ws_id) {
+                self.design_pane.open_for_chat(chat_id, Some(&ws_id), ws_path.as_deref());
+            }
+        }
+        self.transcript.design_mode = self
+            .design_pane
+            .mode_store
+            .controls(Some(chat_id))
+            .map(|c| aiden_feature_transcript::host::DesignModeControls { chat_id: c.chat_id, on: c.on });
+        self.transcript.design_canvas_view_size = self
+            .design_pane
+            .view_state
+            .as_ref()
+            .and_then(|v| v.view_size)
+            .map(|vs| aiden_feature_transcript::host::DesignCanvasViewSize { w: vs.w as u32, h: vs.h as u32 });
+        self.sync_design_workbench_suspension();
     }
 
     /// The window's size now.
@@ -2582,8 +2900,10 @@ impl App {
         }
         self.viewport = size;
         self.composer.viewport = [size.0, size.1];
+        self.services.design.set_window_viewport(size.0.max(0.0) as u32, size.1.max(0.0) as u32);
         aiden_shell::split::set_viewport(self, size, tx);
         aiden_feature_settings::shell::set_viewport(self, size.0, tx);
+        crate::design::layout::window_resized(self);
         self.sync_window_controls("resize", tx);
     }
 
@@ -2670,10 +2990,18 @@ impl App {
             let _ = aiden_shell::sidebar::sync_inbox_view(self);
             return;
         }
-        // A retired surface and the studios (none ship in v0.1) land on the chat home with a
-        // replacing redirect (TS `redirectRetiredRoute`, `StudioCapabilityRoute`): the history
-        // gets home, never the redirected location.
-        let route = if matches!(route, Route::Retired | Route::Studio { .. }) { Route::Home } else { route };
+        // Retired surfaces (`/design`, `/design/*`) always redirect to the chat home with a
+        // replacing redirect; `/images` and `/images/*` open only when `AIDEN_EXPERIMENTAL_CREATE_IMAGES=1`.
+        let route = match route {
+            Route::Retired => Route::Home,
+            Route::Studio { feature: aiden_keymap::StudioFeature::CreateImages, pathname }
+                if self.create_images_enabled() =>
+            {
+                Route::Studio { feature: aiden_keymap::StudioFeature::CreateImages, pathname }
+            }
+            Route::Studio { .. } => Route::Home,
+            other => other,
+        };
         // A deleted chat is never reopened by a late navigation (`isChatCacheDeleted`).
         let route = match route {
             Route::Chat { chat_id } if self.is_chat_deleted(&chat_id) => Route::Home,
@@ -2816,6 +3144,7 @@ impl App {
     /// first active chat's workspace starts expanded. Both only add, so a person can still
     /// collapse either afterwards.
     fn expand_active_workspaces(&mut self, open: Option<&str>) {
+        let mut added = false;
         let draft = if open.is_none() && matches!(self.route(), Route::Home) {
             self.composer_snap.active_workspace_id.as_deref().map(|id| crate::workspaces::sidebar_group_id(self, id))
         } else {
@@ -2823,7 +3152,7 @@ impl App {
         };
         if draft != self.expanded_for_draft {
             if let Some(id) = &draft {
-                self.shell.expanded.insert(id.clone());
+                added |= self.shell.expanded.insert(id.clone());
             }
             self.expanded_for_draft = draft;
         }
@@ -2834,9 +3163,14 @@ impl App {
             }
             .map(|id| crate::workspaces::sidebar_group_id(self, &id));
             if let Some(id) = active.filter(|id| !id.is_empty()) {
-                self.shell.expanded.insert(id);
+                added |= self.shell.expanded.insert(id);
                 self.expansion_initialized = true;
             }
+        }
+        // The web stores every change to the set, not only a person's own toggles.
+        if added {
+            let ids = self.shell.expanded.iter().cloned().collect::<Vec<_>>().join(",");
+            crate::ui_state::persist(self, "aiden-agent.sidebar.v1:expandedWorkspaceIds", &ids);
         }
     }
 
@@ -3030,6 +3364,14 @@ impl App {
                 }
                 AppEvent::GitChanged { workspace_id } => self.git_changed(&workspace_id),
                 AppEvent::WentOnline => crate::online_signal::apply_went_online(self, tx),
+                AppEvent::DesignModeChanged { chat_id, enabled } => {
+                    self.services.design.set_chat_design_mode(&chat_id, enabled);
+                    self.design_pane.mode_store.apply_broadcast(&chat_id, enabled);
+                    self.sync();
+                    if enabled && self.open_chat_id() == Some(chat_id.as_str()) {
+                        self.design_pane.shell.sync_effects();
+                    }
+                }
                 AppEvent::ComputerUseChanged => {
                     // The access gate may have saved Always allow (`computerUseAlwaysAllow`).
                     self.reload_settings();
@@ -3229,6 +3571,7 @@ impl App {
                 &self.services.subagents_core,
             )),
             workspace_gate: crate::chat_application::DesktopWorkspaceMutationGate,
+            design: Arc::clone(&self.services.design),
         });
         deps.service()
     }
@@ -3658,6 +4001,168 @@ pub fn poll(s: &mut App, _now: f64, tx: &mut rune::Tx) -> bool {
         changed = true;
     }
     changed |= crate::browser_servers::poll(s);
+    changed |= crate::design::layout::poll(s, tx);
+    {
+        // The canvas counts as on screen only while the open chat is in design mode and its pane shows.
+        let canvas = s.is_open_chat_design_mode_on().then(|| s.open_chat_id().map(str::to_owned)).flatten();
+        let canvas_hidden = canvas.as_deref().map(|id| {
+            s.design_pane.stacked_seen.get()
+                && s.design_pane.stacked_pane(id) == aiden_feature_design_mode::panels::layout::DesignPane::Chat
+        });
+        let folder = canvas
+            .as_deref()
+            .and_then(|_| s.design_pane.runtime().workspace_record(&s.design_pane.shell.workspace_id))
+            .and_then(|w| w.folder_path);
+        s.design_pane.set_app_dark(s.applied.dark());
+        changed |= s.design_pane.sync_canvas_host(canvas_hidden, folder.as_deref(), now, tx);
+        for (key, value) in s.design_pane.take_storage_changes() {
+            crate::ui_state::persist(s, &key, &value);
+        }
+        let (design_changed, design_effects) = s.design_pane.poll_events(Some(tx));
+        if design_changed {
+            changed = true;
+        }
+        let engine = s.services.browser.engine();
+        changed |= s.design_pane.tick_pages(&engine, tx);
+        for effect in design_effects {
+            changed = true;
+            match effect {
+                crate::design::DesignPaneHostEffect::SetDesignModeRequested { chat_id, enabled } => {
+                    s.set_chat_design_mode(
+                        &chat_id,
+                        enabled,
+                        aiden_feature_design_mode::app_chrome::design_mode::DesignModeSource::Card,
+                    );
+                }
+                crate::design::DesignPaneHostEffect::ChatFindRequested { .. } => {
+                    s.transcript_ui.find.open(tx);
+                }
+                crate::design::DesignPaneHostEffect::DownloadBackupRequested { json } => {
+                    let options = rune::FileDialogOptions {
+                        title: "Save design canvas backup".to_owned(),
+                        directory: None,
+                        file_name: Some("design-canvas-backup.json".to_owned()),
+                        filters: vec![("JSON".to_owned(), vec!["json".to_owned()])],
+                    };
+                    tx.save_file(options, move |app: &mut App, result, _tx: &mut rune::Tx| {
+                        if let Ok(Some(path)) = result
+                            && let Err(err) = aiden_fs::write_file_atomic(
+                                &path,
+                                json.as_bytes(),
+                                aiden_fs::WriteAtomic {
+                                    mode: Some(0o600),
+                                    mkdir_mode: Some(0o700),
+                                    ..Default::default()
+                                },
+                            )
+                        {
+                            app.toast_error_now("Could not save canvas backup.", Some(&err.to_string()));
+                        }
+                    });
+                }
+                crate::design::DesignPaneHostEffect::CommentSaveSettled { save_id, token } => {
+                    crate::design::DesktopDesignPane::settle_composer_comment_save(s, save_id, token, tx);
+                }
+                crate::design::DesignPaneHostEffect::CopyClipboardRequested { text } => {
+                    tx.copy(text);
+                }
+                crate::design::DesignPaneHostEffect::OpenUrlRequested { url } => {
+                    // `openInBrowser` (design-canvas.tsx): Aiden's own browser panel, never the system's.
+                    let workspace_id = s.design_pane.shell.workspace_id.clone();
+                    if s.open_link_in_browser(&workspace_id, &url, None, tx).is_err() {
+                        s.toast_error_now("The Aiden browser couldn't open this link.", None);
+                    }
+                }
+                crate::design::DesignPaneHostEffect::AppsSnapshotUpdated { workspace_id, apps } => {
+                    let servers: Vec<aiden_browser::types::BrowserServer> = apps
+                        .iter()
+                        .filter(|app| {
+                            app.phase == aiden_design_core::design_app::DesignAppPhase::Running
+                                && app.origin.as_deref().is_some_and(|o| !o.is_empty())
+                        })
+                        .filter_map(|app| {
+                            let origin = app.origin.as_deref()?;
+                            let url = if origin.ends_with('/') { origin.to_owned() } else { format!("{origin}/") };
+                            let label = format!("{} · {} · design mode", app.framework_label, app.app_root);
+                            Some(aiden_browser::types::BrowserServer { url, label })
+                        })
+                        .collect();
+                    if let Some(merged) = s.browser.servers.set_design_servers(&workspace_id, &servers) {
+                        let state = s.services.browser.set_servers(&workspace_id, merged);
+                        if workspace_id == s.active_browser_workspace_id() {
+                            s.accept_browser_snapshot(state);
+                        }
+                    }
+                }
+                crate::design::DesignPaneHostEffect::Toast { kind, title, description } => {
+                    s.toast_now(kind, &title, description.as_deref());
+                }
+                crate::design::DesignPaneHostEffect::ConnectSettled { attempt, result } => {
+                    let sheet = &mut s.design_pane.app_chip.connect_sheet;
+                    let _ = sheet.finish_connect(&attempt, *result, &mut s.shell.layers);
+                }
+                crate::design::DesignPaneHostEffect::HostRequest(request) => match request {
+                    crate::design::DesignHostRequest::PickFile { options, reply } => {
+                        let dialog_opts = rune::FileDialogOptions {
+                            title: "Choose file".to_owned(),
+                            directory: (!options.default_path.as_os_str().is_empty()).then_some(options.default_path),
+                            file_name: None,
+                            filters: options.filters,
+                        };
+                        tx.open_file(dialog_opts, move |_app: &mut App, result: rune::FileDialogResult, _| {
+                            if let Ok(mut guard) = reply.lock()
+                                && let Some(sender) = guard.take()
+                            {
+                                drop(sender.send(result.ok().flatten()));
+                            }
+                        });
+                    }
+                    crate::design::DesignHostRequest::SaveFile { options, reply } => {
+                        let default_path = std::path::Path::new(&options.default_path);
+                        let dialog_opts = rune::FileDialogOptions {
+                            title: "Save file".to_owned(),
+                            directory: default_path
+                                .parent()
+                                .filter(|p| !p.as_os_str().is_empty())
+                                .map(std::path::Path::to_path_buf),
+                            file_name: default_path.file_name().and_then(|n| n.to_str()).map(str::to_owned),
+                            filters: options.filters,
+                        };
+                        tx.save_file(dialog_opts, move |_app: &mut App, result: rune::FileDialogResult, _| {
+                            if let Ok(mut guard) = reply.lock()
+                                && let Some(sender) = guard.take()
+                            {
+                                drop(sender.send(result.ok().flatten()));
+                            }
+                        });
+                    }
+                    crate::design::DesignHostRequest::CaptureCanvas { rect, reply } => {
+                        let look = crate::hosts::kit(s);
+                        let dark = s.env.dark;
+                        // At the window's own scale, as `capturePage` takes it.
+                        let picture = crate::design::export_render::capture_canvas(
+                            &mut s.design_pane.shell,
+                            rect,
+                            look,
+                            dark,
+                            tx.scale(),
+                        );
+                        if let Ok(mut guard) = reply.lock()
+                            && let Some(sender) = guard.take()
+                        {
+                            drop(sender.send(picture));
+                        }
+                    }
+                    crate::design::DesignHostRequest::WriteClipboardImage { png_bytes } => {
+                        match rune::ClipboardImage::from_png(png_bytes) {
+                            Some(png) => tx.copy_rich(rune::ClipboardContent::new("").with_image(png)),
+                            None => s.toast_error_now("Could not copy image to clipboard.", None),
+                        }
+                    }
+                },
+            }
+        }
+    }
     if was_closing && !s.terminal.is_closing() {
         changed = true;
     } else if s.terminal.is_closing() {
@@ -3694,10 +4199,12 @@ impl Drop for App {
         // `browserService.shutdown()` on quit: its file previews stop too.
         self.services.browser_files.shutdown();
         self.services.github.shutdown();
+        self.services.design.shutdown();
         if tokio::runtime::Handle::try_current().is_ok() {
             let artifacts = Arc::clone(&self.services.artifacts);
             let browser = Arc::clone(&self.services.browser);
             let mcp = Arc::clone(&self.services.mcp);
+            let design_rt = self.services.design_runtime_owner.take();
             drop(std::thread::spawn(move || {
                 for _ in 0..500 {
                     if Arc::strong_count(&artifacts) <= 1
@@ -3708,10 +4215,171 @@ impl Drop for App {
                     }
                     std::thread::park_timeout(std::time::Duration::from_millis(2));
                 }
-                drop((artifacts, browser, mcp));
+                drop((artifacts, browser, mcp, design_rt));
             }));
         }
         self.services.analytics.shutdown(None);
         self.services.analytics.mark_clean_exit();
+    }
+}
+
+impl aiden_feature_design_mode::canvas_shell::design_canvas_view::HasDesignCanvasShell for App {
+    fn shell(&self) -> &aiden_feature_design_mode::canvas_shell::design_canvas_state::DesignCanvasShell {
+        &self.design_pane.shell
+    }
+
+    fn shell_mut(&mut self) -> &mut aiden_feature_design_mode::canvas_shell::design_canvas_state::DesignCanvasShell {
+        &mut self.design_pane.shell
+    }
+
+    fn canvas_expanded(&self) -> Option<bool> {
+        crate::design::layout::expanded(self)
+    }
+
+    fn toggle_canvas_expanded(&mut self, tx: &mut rune::Tx) {
+        crate::design::layout::toggle_expanded(self, tx);
+    }
+}
+
+/// Consent-card callback that enters Design Mode through [`ChatApplicationService::set_design_mode`].
+pub(crate) type DesignModeConsentEnterFn = Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
+
+/// Runtime extension injecting the Design Mode system prompt section so prompt prefix-cache
+/// and `system_sections` accounting stay consistent (`m2`).
+struct DesignModePromptExtension {
+    prompt: String,
+}
+
+#[async_trait::async_trait]
+impl aiden_agent_runtime::RuntimeExtension for DesignModePromptExtension {
+    fn id(&self) -> &str {
+        "design-mode"
+    }
+
+    fn system_prompt(&self) -> Option<String> {
+        Some(self.prompt.clone())
+    }
+}
+
+/// Prompt wrapper that contributes the Design Mode system prompt section as a [`RuntimeExtension`]
+/// when design mode is active for the chat (`design_mode_prompt_section_for_turn`).
+struct DesignPromptSource {
+    inner: Prompt,
+    design: Arc<crate::design::DesktopDesignRuntime>,
+    chats: Arc<ChatStore>,
+    workspaces: Arc<Mutex<HashMap<String, (String, PathBuf)>>>,
+}
+
+impl DesignPromptSource {
+    fn design_section(&self, chat_id: &str) -> Option<String> {
+        if !self.design.design_mode_enabled() {
+            return None;
+        }
+        let design_on = self.design.is_chat_design_mode_on(chat_id)
+            || self
+                .chats
+                .get_meta(chat_id)
+                .ok()
+                .flatten()
+                .is_some_and(|m| m.get("designMode") == Some(&Value::Bool(true)));
+        if !design_on {
+            return None;
+        }
+        let section = crate::design::design_mode_prompt_section_for_turn(self.design.design_live_enabled());
+        (!section.is_empty()).then_some(section)
+    }
+
+    fn with_design_extension(
+        &self,
+        chat_id: &str,
+        mut extensions: Vec<Arc<dyn aiden_agent_runtime::RuntimeExtension>>,
+    ) -> Vec<Arc<dyn aiden_agent_runtime::RuntimeExtension>> {
+        if let Some(section) = self.design_section(chat_id)
+            && !extensions.iter().any(|e| e.id() == "design-mode")
+        {
+            extensions.push(Arc::new(DesignModePromptExtension { prompt: section }));
+        }
+        // NOTE W3-opus-live-frames-routes: route files Aiden writes land on the chat's canvas page.
+        let workspace = self.workspaces.lock().unwrap_or_else(PoisonError::into_inner).get(chat_id).cloned();
+        if self.design.design_mode_enabled()
+            && let Some((workspace_id, root)) = workspace
+            && let Some(routes) =
+                crate::design::WrittenRoutesExtension::for_turn(&self.design, chat_id, &workspace_id, root)
+        {
+            extensions.push(routes);
+        }
+        extensions
+    }
+}
+
+impl aiden_chat_orchestration::PromptSource for DesignPromptSource {
+    fn system_prompt(&self, chat_id: &str, model: &aiden_pi_ai::Model) -> String {
+        self.inner.system_prompt(chat_id, model)
+    }
+
+    fn system_sections(&self, chat_id: &str, model: &aiden_pi_ai::Model) -> Option<Object> {
+        self.inner.system_sections(chat_id, model)
+    }
+
+    fn side_call_workspace_revision(&self, chat_id: &str) -> Option<String> {
+        self.inner.side_call_workspace_revision(chat_id)
+    }
+
+    fn approved_memory_facts(
+        &self,
+        chat_id: &str,
+    ) -> Option<aiden_agent_runtime::side_call_prefix::ApprovedMemoryFacts> {
+        self.inner.approved_memory_facts(chat_id)
+    }
+
+    fn context_prompt_sections(&self, chat_id: &str, model: &aiden_pi_ai::Model) -> Option<Object> {
+        self.inner.context_prompt_sections(chat_id, model)
+    }
+
+    fn assemble_prompt_with_memory(
+        &self,
+        chat_id: &str,
+        model: &aiden_pi_ai::Model,
+        memory: Option<&dyn MemoryFactsPort>,
+    ) -> (String, Option<Object>) {
+        self.inner.assemble_prompt_with_memory(chat_id, model, memory)
+    }
+
+    fn plan_chat_turn_head(
+        &self,
+        chat_id: &str,
+        model: &aiden_pi_ai::Model,
+        memory: Option<&dyn MemoryFactsPort>,
+        branch: &[aiden_agent_runtime::SessionEntry],
+        prompt: bool,
+    ) -> Option<aiden_chat_orchestration::prompt::PromptHeadPlan> {
+        self.inner.plan_chat_turn_head(chat_id, model, memory, branch, prompt)
+    }
+
+    fn agents_instruction_refresher(
+        &self,
+        chat_id: &str,
+    ) -> Option<aiden_chat_orchestration::prompt::AgentsInstructionRefresher> {
+        self.inner.agents_instruction_refresher(chat_id)
+    }
+
+    fn turn_extensions(&self, chat_id: &str) -> Vec<Arc<dyn aiden_agent_runtime::RuntimeExtension>> {
+        self.with_design_extension(chat_id, self.inner.turn_extensions(chat_id))
+    }
+
+    fn turn_extensions_for(
+        &self,
+        chat_id: &str,
+        turn: &aiden_chat_orchestration::service::TurnExtensionContext<'_>,
+    ) -> Vec<Arc<dyn aiden_agent_runtime::RuntimeExtension>> {
+        self.with_design_extension(chat_id, self.inner.turn_extensions_for(chat_id, turn))
+    }
+
+    fn turn_tool_refusal(&self, chat_id: &str) -> Option<aiden_chat_orchestration::service::TurnToolRefusalFn> {
+        self.inner.turn_tool_refusal(chat_id)
+    }
+
+    fn on_tool_call_stream(&self, chat_id: &str, event: aiden_chat_orchestration::service::ToolCallStreamEvent) {
+        self.inner.on_tool_call_stream(chat_id, event);
     }
 }

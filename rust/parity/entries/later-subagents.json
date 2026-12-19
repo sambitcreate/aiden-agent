@@ -45,14 +45,7 @@
       "commit": "bc5766395",
       "sha256": "4e76cb831821604a34ee1737bc77060994e982fea4740abc8df3550a04297360"
     },
-    "reason": "O-subtools4 2026-12-12: the two Stop/detach cases moved to the desktop parity crate so they render the finished timeline through the real activity feed (aiden_feature_transcript::activity_feed FeedModel view, mounted headless): the header shows 1 issue, rows read Edit file cancelled / Run command stopped, as TS renderToStaticMarkup(ActivityFeed). The confined-writes case is excluded to v0.6 for its writtenPagePath asserts only. Production: DesktopAcpBridge::stream builds this host for every Antigravity turn.",
-    "excludedCases": [
-      {
-        "title": "confined agent file writes report ProducedFile provenance for live design pages and stop when access ends",
-        "milestone": "v0.6",
-        "reason": "Its two final asserts call writtenPagePath (main/services/design-canvas/written-pages.ts, design mode). Plan section 10: 'v0.6 design and serve | Design mode and Studios, `aiden serve` parity with `packages/cli` (control socket, admin commands, service install).' The confined-write provenance half (seen ProducedFile records, outside and no-access writes dropped) runs against production in rust/crates/aiden-acp/tests/parity/generation_host.rs."
-      }
-    ]
+    "reason": "All cases ported and green: the two Stop/detach cases render the finished timeline through the real activity feed (aiden_feature_transcript::activity_feed FeedModel view, mounted headless) in aiden-desktop; confined agent file writes report ProducedFile provenance and assert aiden_design_canvas::canvas_store::written_pages::written_page_path in aiden-acp. Production: DesktopAcpBridge::stream builds this host for every Antigravity turn."
   },
   {
     "ts": "main/services/acp/infrastructure.test.ts",
@@ -162,14 +155,7 @@
       "commit": "bc5766395",
       "sha256": "4545c17bf014975e915ffd02b5d6baaaa727d645741b1f8eee2f701b1de395c5"
     },
-    "reason": "O-subtools4 2026-12-12: every non-excluded case runs against the production AcpHarnessRuntime (heap retention measured in a child). The 300-diff case asserts the Remote journal (aiden_remote_host StreamService chat:timeline events) as TS does, and the desktop now mirrors an ACP turn timeline into a paired phone stream (DesktopAcpBridge.remote_mirror -> DesktopRemoteMirror::publish_generation). The symlinked-roots case is excluded to v0.6 for its pagesWrittenInChat asserts only; its provenance asserts still run.",
-    "excludedCases": [
-      {
-        "title": "symlinked roots, multiple writes to the same file, diff-less creations, and failed edits preserve exact producedFile provenance",
-        "milestone": "v0.6",
-        "reason": "Its last two asserts call pagesWrittenInChat (main/services/design-canvas/written-pages.ts, design mode). Plan section 10: 'v0.6 design and serve | Design mode and Studios, `aiden serve` parity with `packages/cli` (control socket, admin commands, service install).' The ACP provenance half (liveWrites + per-step producedFile) runs against production in rust/crates/aiden-acp/tests/parity/runtime.rs."
-      }
-    ]
+    "reason": "All cases ported and green against the production AcpHarnessRuntime (heap retention measured in a child). The 300-diff case asserts the Remote journal (aiden_remote_host StreamService chat:timeline events) as TS does, and the desktop mirrors an ACP turn timeline into a paired phone stream (DesktopAcpBridge.remote_mirror -> DesktopRemoteMirror::publish_generation). The symlinked-roots case asserts both producedFile provenance and aiden_design_canvas::canvas_store::written_pages::pages_written_in_chat."
   },
   {
     "ts": "main/services/acp/scratch-directory.test.ts",

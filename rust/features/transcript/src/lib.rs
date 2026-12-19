@@ -41,7 +41,8 @@ pub mod visuals;
 pub mod web_extract_recap;
 
 pub use host::{
-    AttachmentImage, ChromeInsets, FailureActions, InterruptedReply, TranscriptActions, TranscriptClock,
+    AttachmentImage, ChromeInsets, DesignCanvasViewSize, DesignModeControls, DesignModeSource, FailureActions,
+    InterruptedReply, PlaceDesignArtifactError, PlaceDesignArtifactResult, TranscriptActions, TranscriptClock,
     TranscriptHost, TranscriptSnapshot, TranscriptSource,
 };
 pub use list::{TranscriptChrome, sync, sync_with_tx};

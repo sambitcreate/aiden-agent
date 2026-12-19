@@ -1,14 +1,19 @@
 //! `createChatApplicationService(deps)` over the desktop's real stores: the one service the window
-//! deletes, renames and promotes chats through (`main/services/chat-application-service-main.ts`).
+//! deletes, renames, toggles design mode, and promotes chats through
+//! (`main/services/chat-application-service-main.ts`).
 //!
-//! Design mode, canvas, grants and style watches are v0.6 (plan section 10), so those dependencies
-//! are the trait's defaults. The generation side is the desktop's [`ChatDeletionGate`] (TS
-//! `llmClient.beginChatDeletion`) and the process-wide turn admission for the append fence.
+//! Design mode, canvas cleanup, carry, refused workspaces, grants, style watches, and entry page
+//! placement delegate to [`crate::design::DesktopDesignRuntime`]. The generation side is the
+//! desktop's [`ChatDeletionGate`] (TS `llmClient.beginChatDeletion`) and the process-wide turn
+//! admission for the append fence.
 
 use std::path::Path;
 use std::sync::Arc;
 
 use aiden_chat_orchestration::ChatTurnAdmission;
+use aiden_chats::application::design::{
+    DesignCanvasCarry, DesignChatCleanup, DesignPagesOnEntry, DesignRefusedWorkspacesPort,
+};
 use aiden_chats::application::{
     AppResult, ChatApplicationDeps, ChatApplicationStore, ChatDeletionJournal, ChatFollowThrough,
     ChatGenerationControl, ChatInboxStateStores, NoWorkspaceReservation, Release, StagedArtifactStore,
@@ -156,6 +161,8 @@ pub struct DesktopChatApplicationDeps {
     pub subagent_runs: crate::subagents_core::DesktopSubagentDeletionJournal,
     /// `workspaceMutationGate` (Attach is the desktop's own workspace flow).
     pub workspace_gate: DesktopWorkspaceMutationGate,
+    /// Live Design Mode & Studio runtime (cleanup, carry, refused workspaces, grants, entry).
+    pub design: Arc<crate::design::DesktopDesignRuntime>,
 }
 
 impl DesktopChatApplicationDeps {
@@ -264,5 +271,33 @@ impl ChatApplicationDeps for DesktopChatApplicationDeps {
 
     fn reserve_no_workspace(&self) -> Option<AppResult<NoWorkspaceReservation>> {
         None
+    }
+
+    fn design_canvas_cleanup(&self) -> Option<&dyn DesignChatCleanup> {
+        Some(self.design.chat_cleanup.as_ref())
+    }
+
+    fn design_canvas_carry(&self) -> Option<&dyn DesignCanvasCarry> {
+        Some(self.design.carry.as_ref())
+    }
+
+    fn revoke_design_grant(&self, chat_id: &str) {
+        self.design.revoke_design_grant(chat_id);
+    }
+
+    fn clear_design_styles_watch(&self, chat_id: &str) {
+        self.design.clear_design_styles_watch(chat_id);
+    }
+
+    fn forget_design_mode_decline(&self, chat_id: &str) {
+        self.design.forget_design_mode_decline(chat_id);
+    }
+
+    fn design_refused_workspaces(&self) -> Option<&dyn DesignRefusedWorkspacesPort> {
+        Some(&self.design.refused_workspaces)
+    }
+
+    fn design_pages_on_entry(&self) -> Option<&dyn DesignPagesOnEntry> {
+        Some(self.design.entry.as_ref())
     }
 }

@@ -52,6 +52,10 @@ pub struct FakeShell {
     pub duplicate: bool,
     /// NOTE(S-final3): draw a stand-in update banner (keyed `app-update-banner`) in the footer.
     pub update_banner: bool,
+    /// Design mode's scope: the open chat's workspace.
+    pub scope: Option<String>,
+    /// All workspaces was chosen, so the scope is only offered back.
+    pub scope_cleared: bool,
 }
 
 impl FakeShell {
@@ -71,6 +75,8 @@ impl FakeShell {
             workspace_path_format: None,
             duplicate: false,
             update_banner: false,
+            scope: None,
+            scope_cleared: false,
         }
     }
 
@@ -178,6 +184,18 @@ impl SidebarHost for FakeShell {
     }
     fn workspace_path_format(&self) -> Option<aiden_theme::WorkspacePathFormat> {
         self.workspace_path_format
+    }
+    fn scope_workspace_id(&self) -> Option<String> {
+        self.scope.clone().filter(|_| !self.scope_cleared)
+    }
+    fn restorable_scope_workspace_id(&self) -> Option<String> {
+        self.scope.clone().filter(|_| self.scope_cleared)
+    }
+    fn clear_sidebar_scope(&mut self, _tx: &mut Tx) {
+        self.scope_cleared = true;
+    }
+    fn restore_sidebar_scope(&mut self, _tx: &mut Tx) {
+        self.scope_cleared = false;
     }
 }
 

@@ -595,6 +595,21 @@ pub trait BrowserEngine: Send + Sync {
         Err(BrowserEngineError::SidecarUnavailable("This browser engine cannot draw guest pages.".to_owned()))
     }
 
+    /// Open one live design canvas frame ([`crate::design_page`]); starts the engine. Returns once
+    /// the page is loading; everything it asks and reports goes to the design page handler.
+    fn create_design_page(&self, _page: &crate::design_page::DesignPage) -> Result<(), BrowserEngineError> {
+        Err(BrowserEngineError::SidecarUnavailable("This browser engine cannot draw design pages.".to_owned()))
+    }
+
+    /// Who answers and hears the design pages' events. It runs on the engine's reader thread, so
+    /// it must not wait for the engine.
+    fn set_design_page_handler(&self, _handler: Option<crate::design_page::DesignPageHandler>) {}
+
+    /// Send a design page one answer or post, without waiting for a reply.
+    fn design_page_message(&self, _message: &crate::design_page::DesignPageMessage) -> Result<(), BrowserEngineError> {
+        Ok(())
+    }
+
     /// The guest events an offline guest page relayed since the last call
     /// ([`crate::guest_page::GuestPageEvent`]).
     fn take_guest_events(&self, _tab_id: &str) -> Vec<crate::guest_page::GuestPageEvent> {
@@ -690,6 +705,8 @@ struct SidecarProcess {
 pub struct SidecarBrowserEngine {
     popups: Arc<Mutex<Vec<EnginePopup>>>,
     guest_events: Arc<Mutex<HashMap<String, Vec<crate::guest_page::GuestPageEvent>>>>,
+    /// Answers and hears the design pages ([`BrowserEngine::set_design_page_handler`]).
+    design_handler: Arc<Mutex<Option<crate::design_page::DesignPageHandler>>>,
     /// NOTE O-browser14: each tab's unread `nav` events, in order.
     nav_events: Arc<Mutex<HashMap<String, Vec<EngineNavEvent>>>>,
     binary_path: Option<PathBuf>,
@@ -744,6 +761,7 @@ impl SidecarBrowserEngine {
             favicons: Arc::new(Mutex::new(HashMap::new())),
             popups: Arc::new(Mutex::new(Vec::new())),
             guest_events: Arc::new(Mutex::new(HashMap::new())),
+            design_handler: Arc::default(),
             nav_events: Arc::new(Mutex::new(HashMap::new())),
             profile_dir: None,
             ephemeral: false,
@@ -767,6 +785,7 @@ impl SidecarBrowserEngine {
             favicons: Arc::new(Mutex::new(HashMap::new())),
             popups: Arc::new(Mutex::new(Vec::new())),
             guest_events: Arc::new(Mutex::new(HashMap::new())),
+            design_handler: Arc::default(),
             nav_events: Arc::new(Mutex::new(HashMap::new())),
             profile_dir: None,
             ephemeral: false,
@@ -907,6 +926,7 @@ impl SidecarBrowserEngine {
             let popups_bg = Arc::clone(&self.popups);
             let guests_bg = Arc::clone(&self.guest_events);
             let navs_bg = Arc::clone(&self.nav_events);
+            let design_bg = Arc::clone(&self.design_handler);
             let mut page_seq: u64 = 0;
             // NOTE O-browser10: the sidecar reports `crashed`; each false -> true flip is one
             // `render-process-gone`.
@@ -1020,6 +1040,15 @@ impl SidecarBrowserEngine {
                                                     queue.remove(0);
                                                 }
                                                 queue.push(event);
+                                            }
+                                        }
+                                        design if design.starts_with("design_") => {
+                                            let handler = design_bg.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                                            if let Some(handler) = handler
+                                                && let Some(event) =
+                                                    crate::design_page::DesignPageEvent::parse(design, &val)
+                                            {
+                                                handler(event);
                                             }
                                         }
                                         // NOTE O-browser14: ordered navigation notifications.
@@ -1761,6 +1790,19 @@ impl BrowserEngine for SidecarBrowserEngine {
             }),
         )?;
         Ok(())
+    }
+
+    fn create_design_page(&self, page: &crate::design_page::DesignPage) -> Result<(), BrowserEngineError> {
+        self.rpc("create_design_page", page.params()).map(drop)
+    }
+
+    fn set_design_page_handler(&self, handler: Option<crate::design_page::DesignPageHandler>) {
+        *self.design_handler.lock().unwrap_or_else(|e| e.into_inner()) = handler;
+    }
+
+    fn design_page_message(&self, message: &crate::design_page::DesignPageMessage) -> Result<(), BrowserEngineError> {
+        let (method, params) = message.wire();
+        self.notify(method, params)
     }
 
     fn take_guest_events(&self, tab_id: &str) -> Vec<crate::guest_page::GuestPageEvent> {
@@ -5483,6 +5525,7 @@ mod tests {
             favicons: Arc::new(Mutex::new(HashMap::new())),
             popups: Arc::new(Mutex::new(Vec::new())),
             guest_events: Arc::new(Mutex::new(HashMap::new())),
+            design_handler: Arc::default(),
             nav_events: Arc::new(Mutex::new(HashMap::new())),
             profile_dir: None,
             ephemeral: false,

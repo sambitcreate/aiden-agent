@@ -159,6 +159,10 @@ pub struct TranscriptUi {
     pub visual_menu_open: Option<String>,
     /// Keep-in-Artifacts feedback per native visual id (`Ok("Kept in Artifacts.")` or `Err(reason)`).
     pub visual_keep_status: BTreeMap<String, Result<String, String>>,
+    /// Send-to-canvas feedback per HTML visual `media_id` (`Ok(msg)` or `Err(reason)`).
+    pub visual_canvas_status: BTreeMap<String, Result<String, String>>,
+    /// HTML visual `media_id`s with a Send-to-canvas placement currently in flight (`busy` guard).
+    pub visual_canvas_busy: BTreeSet<String>,
     /// A native visual's `<Disclosure>` open state flipped from its `open` default, keyed by the
     /// node key (`Disclosure`'s own React state; never saved with the visual).
     pub visual_disclosures_toggled: BTreeSet<String>,
@@ -303,6 +307,8 @@ impl Default for TranscriptUi {
             visual_html_errors: BTreeMap::new(),
             visual_menu_open: None,
             visual_keep_status: BTreeMap::new(),
+            visual_canvas_status: BTreeMap::new(),
+            visual_canvas_busy: BTreeSet::new(),
             visual_disclosures_toggled: BTreeSet::new(),
             link_prompt: None,
             link_opener: aiden_browser::link_opener::LinkOpenerState::new(

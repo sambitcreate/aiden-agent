@@ -14,6 +14,7 @@ distribution = []
 
 [dependencies]
 aiden-core.workspace = true
+aiden-design-core.workspace = true
 aiden-json.workspace = true
 aiden-net-trust.workspace = true
 aiden-pi-ai.workspace = true

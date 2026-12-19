@@ -177,6 +177,13 @@ pub enum ProfileFile {
     /// Telegram (v0.5): `telegram.json`, `telegram-runtime.json`, `telegram-threads.json`,
     /// `telegram-bot-bindings.json` and `telegram-bot-outbox/**`. Desktop only.
     TelegramState,
+    /// Design Studio assets (v0.6): `studio-assets/**` (`assets-v1.sqlite` and its `-wal`/`-shm`
+    /// sidecars plus stored asset files; `aiden-studio` store opened by the desktop design runtime).
+    StudioAssets,
+    /// Design canvas store (v0.6): `design-canvases/**` (`<workspaceId>.json`, the `.layout-v3`
+    /// marker/pending pointer and corrupt copies) and its pre-v3 sibling backup folder
+    /// `design-canvases-v2-backup/**`. Desktop only.
+    DesignCanvases,
     /// A workspace file changed by an approved tool call.
     WorkspaceFile,
 }
@@ -320,7 +327,10 @@ impl WriteAllowlist {
             | F::SubagentRunsV2
             // v0.5 desktop-only stores: Bots and Telegram.
             | F::BotState
-            | F::TelegramState => {
+            | F::TelegramState
+            // v0.6 desktop-only stores: Design Studio assets and the design canvas store.
+            | F::StudioAssets
+            | F::DesignCanvases => {
                 if desktop {
                     Allowed
                 } else {
@@ -477,6 +487,8 @@ pub fn classify(path: &Path, user_data: &Path, config_dir: &Path) -> Classified 
         | ["telegram.json" | "telegram-runtime.json" | "telegram-threads.json" | "telegram-bot-bindings.json"] => {
             F::TelegramState
         }
+        ["studio-assets", _, ..] => F::StudioAssets,
+        ["design-canvases", _, ..] | ["design-canvases-v2-backup", _, ..] => F::DesignCanvases,
         [name] if is_prompt_section_key_name(name) => F::PromptSectionKey,
         _ => return Classified::UnknownProfileFile,
     };
@@ -595,6 +607,9 @@ mod tests {
         // Plan 4.7 v0.5 desktop-only stores.
         (F::BotState, Allowed, Denied),
         (F::TelegramState, Allowed, Denied),
+        // Plan 4.7 v0.6 desktop-only stores: Design Studio assets and design canvases.
+        (F::StudioAssets, Allowed, Denied),
+        (F::DesignCanvases, Allowed, Denied),
         (F::WorkspaceFile, PerApproval, PerApproval),
     ];
 
@@ -638,6 +653,14 @@ mod tests {
             (cfg.join("bots.json"), Classified::UnknownProfileFile),
             (ud.join("telegram.json"), Classified::Known(F::TelegramState)),
             (ud.join("telegram-bot-outbox/o1.json"), Classified::Known(F::TelegramState)),
+            (ud.join("studio-assets/assets-v1.sqlite"), Classified::Known(F::StudioAssets)),
+            (ud.join("studio-assets/assets-v1.sqlite-wal"), Classified::Known(F::StudioAssets)),
+            (ud.join("studio-assets"), Classified::UnknownProfileFile),
+            (cfg.join("studio-assets/assets-v1.sqlite"), Classified::UnknownProfileFile),
+            (ud.join("design-canvases/.layout-v3"), Classified::Known(F::DesignCanvases)),
+            (ud.join("design-canvases/ws-1.json"), Classified::Known(F::DesignCanvases)),
+            (ud.join("design-canvases-v2-backup/ws-1.json"), Classified::Known(F::DesignCanvases)),
+            (cfg.join("design-canvases/ws-1.json"), Classified::UnknownProfileFile),
             (cfg.join("schedules.json"), Classified::UnknownProfileFile),
             (ud.join("SingletonLock"), Classified::UnknownProfileFile),
             (ud.join("rust-runs/r1/log.jsonl"), Classified::Known(F::RustRuns)),

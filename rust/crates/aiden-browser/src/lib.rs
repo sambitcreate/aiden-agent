@@ -20,6 +20,7 @@ pub mod core_helpers;
 pub mod crash_recovery;
 pub mod credential_boundary;
 pub mod credential_fields;
+pub mod design_page;
 pub mod discovery;
 pub mod engine;
 pub mod external_document;

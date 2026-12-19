@@ -58,6 +58,12 @@ pub const ROW_MENU: &str = "chat-menu";
 /// The Settings and Profile rows.
 pub const SETTINGS_KEY: &str = "sidebar-settings";
 pub const PROFILE_KEY: &str = "sidebar-profile";
+/// Design mode's scoped list (`data-sidebar-scope-list`), its All workspaces row, its workspace
+/// heading, and the row that scopes the full list again (`data-sidebar-restore-scope`).
+pub const SCOPE_LIST_KEY: &str = "sidebar-scope-list";
+pub const SCOPE_BACK_KEY: &str = "sidebar-scope-back";
+pub const SCOPE_HEADING_KEY: &str = "sidebar-scope-heading";
+pub const SCOPE_RESTORE_KEY: &str = "sidebar-restore-scope";
 
 /// Sentinel `workspace_id` for Bot summary rows projected into `SidebarData.chats` for the Inbox.
 pub const SIDEBAR_BOT_WORKSPACE_ID: &str = "__aiden_bot__";
@@ -148,6 +154,33 @@ pub struct SidebarModel {
     /// ⌘-number hints by chat id.
     pub hints: BTreeMap<String, String>,
     pub project_order: Vec<String>,
+    /// Design mode's one workspace, with every matching chat, while the list is scoped to it.
+    pub scope: Option<GroupModel>,
+    /// The workspace name "Show only …" offers back, after All workspaces.
+    pub restore_scope: Option<String>,
+}
+
+/// TS `scopedLocalSidebar` over the sidebar's own rows: the workspace `scope` shows and its
+/// group's id, or `None` while it is unregistered or has no saved chats.
+fn scoped_workspace(data: &crate::host::SidebarData, scope: Option<String>) -> Option<(String, SidebarWorkspace)> {
+    let scope = scope.filter(|s| !s.is_empty())?;
+    if !data.workspaces.iter().any(|w| w.id == scope) {
+        return None;
+    }
+    let group = sidebar_group_workspace_id(&scope, &data.workspaces);
+    let workspace = data.workspaces.iter().find(|w| w.id == group)?.clone();
+    data.chats
+        .iter()
+        .any(|c| {
+            !c.draft
+                && c.workspace_id != SIDEBAR_BOT_WORKSPACE_ID
+                && sidebar_group_workspace_id(&c.workspace_id, &data.workspaces) == group
+        })
+        .then_some((group, workspace))
+}
+
+fn scope_name(workspace: &SidebarWorkspace) -> String {
+    if workspace.no_workspace { NO_WORKSPACE_GROUP_LABEL.to_owned() } else { workspace.name.clone() }
 }
 
 /// Convert `SidebarData`'s local chats and Bot summaries into `InboxEntry` items for `aiden_shell::inbox_view`.
@@ -350,7 +383,16 @@ impl SidebarModel {
         let searching = !search.trim().is_empty();
         // Paired computers' rows join this computer's before organizing (TS `combineSidebarRows`
         // then `organizeSidebar`); the machine filter may hide this computer's.
-        let remote = h.remote_sidebar();
+        // A scope is a project on this computer, so paired computers' rows stay out of it, and it is
+        // one project's chats whatever view the person keeps.
+        let scope = scoped_workspace(data, h.scope_workspace_id());
+        let restore_scope = if scope.is_none() {
+            scoped_workspace(data, h.restorable_scope_workspace_id()).map(|(_, w)| scope_name(&w))
+        } else {
+            None
+        };
+        let view = if scope.is_some() { SidebarView::Projects } else { ui.view };
+        let remote = h.remote_sidebar().filter(|_| scope.is_none());
         let show_local = remote.is_none_or(|r| r.show_local);
         let mut projects = if show_local { local_sidebar_projects(&data.workspaces) } else { Vec::new() };
         let remote_projects: BTreeMap<&str, &crate::host::SidebarRemoteProject> =
@@ -377,8 +419,17 @@ impl SidebarModel {
         } else {
             (Vec::new(), Vec::new())
         };
+        let in_scope = |c: &SidebarChat| {
+            scope
+                .as_ref()
+                .is_none_or(|(group, _)| sidebar_group_workspace_id(&c.workspace_id, &data.workspaces) == *group)
+        };
+        if let Some((group, _)) = &scope {
+            projects.retain(|p| p.data.id == *group);
+        }
         let mut summaries: Vec<SidebarChatSummary<SidebarChat>> = saved
             .iter()
+            .filter(|c| in_scope(c))
             .map(|c| SidebarChatSummary {
                 key: c.id.clone(),
                 project_key: local_sidebar_project_key(&sidebar_group_workspace_id(&c.workspace_id, &data.workspaces)),
@@ -411,7 +462,7 @@ impl SidebarModel {
             projects: &projects,
             chats: &summaries,
             search: &search,
-            view: ui.view,
+            view,
             chat_sort: ui.chat_sort,
             project_sort: ui.project_sort,
             project_order: &ui.project_order,
@@ -445,7 +496,41 @@ impl SidebarModel {
         let mut sections = Vec::new();
         let mut inbox = None;
         let manual = ui.project_sort == SidebarProjectSort::Manual;
-        if ui.view == SidebarView::Projects {
+        let mut scope_group = None;
+        if let Some((group, workspace)) = &scope {
+            rows.push(RovingItem::new(SCOPE_BACK_KEY, "All workspaces"));
+            let scope_drafts: Vec<SidebarChat> =
+                drafts.iter().filter(|d| d.workspace_id == *group).map(|d| (*d).clone()).collect();
+            let chats: Vec<SidebarChat> = organized
+                .project_groups
+                .first()
+                .map(|g| g.chats.iter().map(|c| c.data.clone()).collect())
+                .unwrap_or_default();
+            for d in &scope_drafts {
+                rows.push(RovingItem::new(draft_key(&d.id), "New chat").current(open == Some(d.id.as_str())));
+            }
+            for c in &chats {
+                rows.push(RovingItem::new(chat_key(&c.id), c.title.clone()).current(is_open(c)));
+                selectable.push(c.id.clone());
+            }
+            let scoped = GroupModel {
+                project_key: local_sidebar_project_key(group),
+                can_move: (false, false),
+                latest: chats.first().map(|c| c.id.clone()),
+                total: chats.len(),
+                name: scope_name(workspace),
+                chats_group: workspace.no_workspace,
+                workspace: workspace.clone(),
+                expanded: true,
+                drafts: scope_drafts,
+                chats,
+                hidden: 0,
+                machine_labels: Vec::new(),
+                remote: None,
+            };
+            groups.push(scoped.clone());
+            scope_group = Some(scoped);
+        } else if view == SidebarView::Projects {
             for g in &organized.project_groups {
                 let ws = g.project.data.clone();
                 let remote_project = remote_projects.get(g.project.key.as_str()).map(|p| (*p).clone());
@@ -517,7 +602,7 @@ impl SidebarModel {
                     remote: remote_project,
                 });
             }
-        } else if ui.view == SidebarView::Inbox {
+        } else if view == SidebarView::Inbox {
             use crate::inbox_view::inbox_row_button_key;
             use aiden_shell_core::inbox::{INBOX_SECTIONS, InboxEntrySource};
 
@@ -578,12 +663,13 @@ impl SidebarModel {
                 sections.push(SectionModel { id: s.id.clone(), label: s.label.clone(), chats });
             }
         }
-        let empty = if ui.view == SidebarView::Projects { groups.is_empty() } else { sections.is_empty() };
+        let empty = if view == SidebarView::Projects { groups.is_empty() } else { sections.is_empty() };
         let state = match data.load {
+            _ if scope_group.is_some() => None,
             LoadState::Loading => Some(ListState::Loading),
             LoadState::Error => Some(ListState::Error),
             // Inbox renders its own empty / no-matches states inside `[data-inbox-view]`.
-            LoadState::Ready if ui.view == SidebarView::Inbox => None,
+            LoadState::Ready if view == SidebarView::Inbox => None,
             LoadState::Ready if empty && searching => Some(ListState::NoMatches),
             LoadState::Ready if empty => Some(ListState::Empty),
             LoadState::Ready => None,
@@ -594,6 +680,9 @@ impl SidebarModel {
             groups.clear();
             sections.clear();
             inbox = None;
+        }
+        if restore_scope.is_some() {
+            rows.insert(0, RovingItem::new(SCOPE_RESTORE_KEY, "Show only"));
         }
         let hints = selectable
             .iter()
@@ -611,7 +700,7 @@ impl SidebarModel {
             })
             .collect();
         Self {
-            view: ui.view,
+            view,
             searching,
             groups,
             sections,
@@ -621,6 +710,8 @@ impl SidebarModel {
             selectable,
             hints,
             project_order: organized.project_order,
+            scope: scope_group,
+            restore_scope,
         }
     }
 
@@ -1407,6 +1498,86 @@ fn group_el<H: SidebarHost>(
     })
 }
 
+/// A roving row that changes the scope (`SidebarListItem data-roving-item text-secondary`).
+fn scope_row<H: SidebarHost>(
+    key: &'static str,
+    title: &str,
+    glyph: &'static rune::Icon,
+    press: RowAction<H>,
+    tab_stop: Option<&str>,
+    shared: &Shared,
+    look: &Look,
+) -> El {
+    let focus = row_focus::<H>(key, shared.keys.clone());
+    list_item::<H>(key, title, Some(glyph), false, false, None, true, press, look)
+        .tab_index(if tab_stop == Some(key) { 0 } else { -1 })
+        .on_focus_change(move |s: &mut H, on, tx| focus(s, on, tx))
+}
+
+/// Design mode's sidebar (TS `renderScopedProject`): All workspaces, then the one workspace's
+/// heading, drawn like its row in the full list, and every chat in it.
+fn scoped_list<H: SidebarHost>(
+    h: &H,
+    cx: &Cx<H>,
+    model: &SidebarModel,
+    scope: &GroupModel,
+    tab_stop: Option<&str>,
+    shared: &Shared,
+    look: &Look,
+) -> El {
+    let p = &look.p;
+    let back = scope_row(
+        SCOPE_BACK_KEY,
+        "All workspaces",
+        &lucide::CHEVRON_LEFT,
+        Rc::new(|s: &mut H, tx: &mut Tx| s.clear_sidebar_scope(tx)),
+        tab_stop,
+        shared,
+        look,
+    );
+    let name = text(scope.name.clone()).font(look.t.regular).color(p.text).truncate().w_full().min_w(0.0);
+    let mut titles = col().grow(1.0).min_w(0.0).child(
+        row().key(SCOPE_HEADING_KEY).role("heading").level(2).label(scope.name.clone()).w_full().min_w(0.0).child(name),
+    );
+    let folder = scope.workspace.folder_path.as_deref().filter(|f| !f.is_empty() && !scope.chats_group);
+    if let Some(folder) = folder {
+        let format = h.workspace_path_format().unwrap_or(WorkspacePathFormat::Middle);
+        let path_key = format!("{SCOPE_HEADING_KEY}-path");
+        let char_width = (look.t.small.size * 0.45).max(1.0);
+        let budget =
+            cx.window_layout(&path_key).map_or(24, |r| ((r[2].max(0.0) / char_width).floor() as usize).clamp(24, 512));
+        titles = titles.child(
+            text(format_workspace_path(folder, format, budget))
+                .key(path_key)
+                .font(look.t.small)
+                .color(p.text3)
+                .truncate()
+                .w_full()
+                .min_w(0.0)
+                .help(folder.to_owned()),
+        );
+    }
+    let glyph = if scope.chats_group { &lucide::MESSAGE_CIRCLE } else { &lucide::FOLDER };
+    let heading = row()
+        .w_full()
+        .min_h(36.0)
+        .min_w(0.0)
+        .items_center()
+        .gap(10.0)
+        .px(10.0)
+        .py(6.0)
+        .child(icon(glyph, 18.0).color(p.text2).a11y_hidden())
+        .child(titles);
+    let mut chats = col().w_full().gap(2.0).child(heading);
+    for chat in scope.drafts.iter().chain(&scope.chats) {
+        chats = chats.child(chat_row_el(h, model, chat, false, tab_stop, shared, look));
+    }
+    if scope.drafts.is_empty() && scope.chats.is_empty() {
+        chats = chats.child(inline_state("sidebar-state", "No matches", "Try a different search.", false, look));
+    }
+    col().key(SCOPE_LIST_KEY).w_full().px(10.0).gap(12.0).child(back).child(chats)
+}
+
 #[allow(clippy::too_many_arguments, reason = "a trigger's parts")]
 fn menu_trigger_button<H: SidebarHost>(
     key: &str,
@@ -1644,7 +1815,24 @@ pub fn sidebar<H: SidebarHost>(h: &H, cx: &Cx<H>, look: &Look) -> El {
         c
     };
     let mut inbox_working_shelf: Option<El> = None;
-    if model.view == SidebarView::Projects {
+    if let Some(name) = &model.restore_scope {
+        // Padding, not margin: a virtual row is placed by its own box.
+        blocks.push((
+            SCOPE_RESTORE_KEY.to_owned(),
+            col().w_full().px(10.0).pb(12.0).child(scope_row(
+                SCOPE_RESTORE_KEY,
+                &format!("Show only {name}"),
+                &lucide::FOLDER,
+                Rc::new(|s: &mut H, tx: &mut Tx| s.restore_sidebar_scope(tx)),
+                tab_stop.as_deref(),
+                &shared,
+                look,
+            )),
+        ));
+    }
+    if let Some(scope) = &model.scope {
+        blocks.push((SCOPE_LIST_KEY.to_owned(), scoped_list(h, cx, &model, scope, tab_stop.as_deref(), &shared, look)));
+    } else if model.view == SidebarView::Projects {
         let head = list_title(section_header::<H>(
             "workspaces-header",
             "Workspaces",

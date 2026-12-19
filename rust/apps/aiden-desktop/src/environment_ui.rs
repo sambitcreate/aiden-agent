@@ -55,6 +55,8 @@ pub const ENVIRONMENT_WIDTH_STORAGE_KEY: &str = "aiden-agent.environment.width";
 pub const ENVIRONMENT_TABS_STORAGE_KEY: &str = "aiden-agent.environment.open-tabs-v1";
 pub const ENVIRONMENT_TAB_STORAGE_KEY: &str = "aiden-agent.environment.tab";
 
+use aiden_feature_design_mode::panels::layout::SAVED_WORKBENCH_STORAGE_KEY;
+
 pub const TOOLS_SURFACE_KEY: &str = "environment-tools-surface";
 pub const ENVIRONMENT_PANEL_KEY: &str = TOOLS_SURFACE_KEY;
 pub const TOOLS_HEADER_KEY: &str = "environment-tools-header";
@@ -749,7 +751,95 @@ fn save_workspace_permission_in(
         .map_err(|error| error.to_string())
 }
 
+/// What was open before design mode took the panel's room (`SavedWorkbench`), kept across a
+/// relaunch in `aiden-agent.design.saved-workbench`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SavedWorkbench {
+    pub tab: EnvironmentTab,
+    /// The chat whose `tab` this is, or `None` when no chat was open.
+    pub tab_owner: Option<String>,
+    pub tools_open: bool,
+    pub quick_view_open: bool,
+    pub width: f32,
+}
+
+impl SavedWorkbench {
+    /// Reads the saved snapshot; anything malformed is no snapshot.
+    pub fn restore(saved: &Object) -> Option<Self> {
+        let raw = saved.get(SAVED_WORKBENCH_STORAGE_KEY)?.as_str()?;
+        let value = aiden_json::parse(raw).ok()?;
+        let flag = |key: &str| value.get(key).and_then(Value::as_bool) == Some(true);
+        (value.get("version").and_then(Value::as_f64) == Some(1.0)).then_some(())?;
+        Some(Self {
+            tab: value.get("tab").and_then(Value::as_str).and_then(EnvironmentTab::parse)?,
+            tab_owner: value.get("tabOwner").and_then(Value::as_str).map(str::to_owned),
+            tools_open: flag("toolsOpen"),
+            quick_view_open: flag("quickViewOpen"),
+            width: value.get("width").and_then(Value::as_f64).filter(|w| w.is_finite())? as f32,
+        })
+    }
+
+    fn to_json(&self) -> String {
+        let mut out = Object::new();
+        out.insert("version", Value::from(1));
+        out.insert("tab", Value::from(self.tab.id()));
+        out.insert("tabOwner", self.tab_owner.as_deref().map_or(Value::Null, Value::from));
+        out.insert("toolsOpen", Value::from(self.tools_open));
+        out.insert("quickViewOpen", Value::from(self.quick_view_open));
+        out.insert("width", Value::from(f64::from(self.width.round())));
+        aiden_json::to_string(&Value::Object(out))
+    }
+}
+
 impl App {
+    /// `useDesignWorkbenchSuspension`: closes the Environment panel and Quick View while a design
+    /// chat shows, and gives back their tab, width and open state when it no longer does.
+    pub(crate) fn sync_design_workbench_suspension(&mut self) {
+        let active = self.is_open_chat_design_mode_on();
+        if active == self.design_pane.last_design_active {
+            return;
+        }
+        self.design_pane.last_design_active = active;
+        let open_chat = self.open_chat_id().map(str::to_owned);
+        if active {
+            // A snapshot that outlived a relaunch holds what was open before entry only while
+            // both surfaces are still closed; an open one means it is stale.
+            if self.design_pane.saved_workbench.is_none()
+                || self.environment_ui.tools_open
+                || self.environment_ui.quick_view_open
+            {
+                let snapshot = SavedWorkbench {
+                    tab: self.environment_ui.active_tab,
+                    tab_owner: open_chat,
+                    tools_open: self.environment_ui.tools_open,
+                    quick_view_open: self.environment_ui.quick_view_open,
+                    width: self.environment_ui.width,
+                };
+                ui_state::persist(self, SAVED_WORKBENCH_STORAGE_KEY, &snapshot.to_json());
+                self.design_pane.saved_workbench = Some(snapshot);
+            }
+            if self.environment_ui.tools_open {
+                self.browser_hide_native_pages();
+            }
+            self.environment_ui.tools_open = false;
+            self.environment_ui.quick_view_open = false;
+        } else if let Some(saved) = self.design_pane.saved_workbench.take() {
+            ui_state::remove(self, SAVED_WORKBENCH_STORAGE_KEY);
+            self.environment_ui.width = saved.width;
+            let same_owner = saved.tab_owner.is_none() || open_chat.is_none() || saved.tab_owner == open_chat;
+            if same_owner {
+                if !self.environment_ui.open_tabs.contains(&saved.tab) {
+                    self.environment_ui.open_tabs.push(saved.tab);
+                }
+                self.environment_ui.active_tab = saved.tab;
+            }
+            self.environment_ui.tools_open = saved.tools_open;
+            self.environment_ui.quick_view_open = saved.quick_view_open;
+        }
+        self.shell.docked_right_panel = self.environment_ui.is_docked(self.environment_container_width());
+        self.persist_environment_state();
+    }
+
     fn persist_environment_state(&mut self) {
         let open = if self.environment_ui.tools_open { "1" } else { "0" };
         let width = format!("{}", self.environment_ui.width.round() as i32);
@@ -773,7 +863,8 @@ impl App {
         Some(PathBuf::from(folder))
     }
 
-    /// Returns the workspace permission (`"full"`, `"ask"`, `"none"`) for `workspace_id`.
+    /// Returns the workspace permission (`"full"`, `"ask"`, `"none"`) for `workspace_id`; one with
+    /// no saved permission is `"ask"` (`config-store-core.ts` `normalizeWorkspace`).
     pub fn workspace_permission_for(&self, workspace_id: &str) -> String {
         self.services
             .stores
@@ -789,7 +880,7 @@ impl App {
                     .as_str()
                     .map(str::to_owned)
             })
-            .unwrap_or_else(|| "full".to_owned())
+            .unwrap_or_else(|| "ask".to_owned())
     }
 
     /// Updates the workspace permission in `<userData>/config.json` and refreshes state.
@@ -1706,7 +1797,7 @@ pub fn environment_surfaces(s: &App, cx: &rune::Cx<App>) -> Vec<El> {
     let cw = s.environment_container_width();
     let mode = s.environment_ui.surface_mode(cw);
     let mut out = vec![el().key(ENVIRONMENT_SURFACE_MODE_KEY).description(mode.as_str()).w(0.0).h(0.0)];
-    if s.environment_ui.tools_open && !s.environment_ui.is_docked(cw) {
+    if s.environment_ui.tools_open && (!s.environment_ui.is_docked(cw) || s.is_open_chat_design_mode_on()) {
         out.push(tools_surface(s, cw, false));
     }
     if s.environment_ui.quick_view_visible(cw) {

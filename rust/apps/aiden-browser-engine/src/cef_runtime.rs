@@ -5,8 +5,8 @@ use std::sync::mpsc::Sender;
 
 use cef::rc::Rc as _;
 use cef::{
-    App, BrowserProcessHandler, CefString, CommandLine, ImplApp, ImplBrowserProcessHandler, ImplCommandLine, Settings,
-    WrapApp, WrapBrowserProcessHandler, sys, wrap_app, wrap_browser_process_handler,
+    App, BrowserProcessHandler, CefString, CommandLine, ImplApp, ImplBrowserProcessHandler, ImplCommandLine,
+    SchemeRegistrar, Settings, WrapApp, WrapBrowserProcessHandler, sys, wrap_app, wrap_browser_process_handler,
 };
 
 use crate::profile::Profile;
@@ -106,6 +106,10 @@ wrap_app! {
     }
 
     impl App {
+        fn on_register_custom_schemes(&self, registrar: Option<&mut SchemeRegistrar>) {
+            crate::design_scheme::register(registrar);
+        }
+
         fn on_before_command_line_processing(
             &self,
             process_type: Option<&cef::CefStringUtf16>,

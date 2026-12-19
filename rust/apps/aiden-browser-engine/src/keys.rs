@@ -26,6 +26,38 @@ pub fn cef_mods(bits: u8) -> u32 {
     flags
 }
 
+/// An Edit menu command.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuEdit {
+    SelectAll,
+    Copy,
+    Cut,
+    Paste,
+    Undo,
+    Redo,
+}
+
+/// What ⌘ with `key` edits. On macOS a page leaves these keys to the app's Edit menu, which a page
+/// drawn off screen has none of; on other systems the page handles them itself.
+pub fn menu_edit(key: &str, modifiers: u32) -> Option<MenuEdit> {
+    let held = |flag| modifiers & event_flag(flag) != 0;
+    let shift = held(sys::cef_event_flags_t::EVENTFLAG_SHIFT_DOWN);
+    let other =
+        held(sys::cef_event_flags_t::EVENTFLAG_CONTROL_DOWN) || held(sys::cef_event_flags_t::EVENTFLAG_ALT_DOWN);
+    if !cfg!(target_os = "macos") || other || !held(sys::cef_event_flags_t::EVENTFLAG_COMMAND_DOWN) {
+        return None;
+    }
+    match (key.to_ascii_lowercase().as_str(), shift) {
+        ("a", false) => Some(MenuEdit::SelectAll),
+        ("c", false) => Some(MenuEdit::Copy),
+        ("x", false) => Some(MenuEdit::Cut),
+        ("v", false) => Some(MenuEdit::Paste),
+        ("z", false) => Some(MenuEdit::Undo),
+        ("z", true) => Some(MenuEdit::Redo),
+        _ => None,
+    }
+}
+
 pub fn send_key(host: &BrowserHost, down: bool, text: Option<&str>, named: Option<&str>, modifiers: u32) {
     if let Some(s) = text {
         for ch in s.chars() {
@@ -239,5 +271,22 @@ fn named_codes(name: &str) -> Option<(i32, i32, Option<u16>)> {
         "F11" => Some((0x7A, 103, None)),
         "F12" => Some((0x7B, 111, None)),
         _ => None,
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_edit_menus_keys_edit_the_page_and_other_chords_do_not() {
+        let edit = |key, bits| menu_edit(key, cef_mods(bits));
+        assert_eq!(edit("a", MOD_CMD), Some(MenuEdit::SelectAll));
+        assert_eq!(edit("z", MOD_CMD), Some(MenuEdit::Undo));
+        assert_eq!(edit("Z", MOD_CMD | MOD_SHIFT), Some(MenuEdit::Redo));
+        assert_eq!(edit("a", 0), None);
+        assert_eq!(edit("a", MOD_CTRL), None);
+        assert_eq!(edit("v", MOD_CMD | MOD_ALT), None);
+        assert_eq!(edit("b", MOD_CMD), None);
     }
 }

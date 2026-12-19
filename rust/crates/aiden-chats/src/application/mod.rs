@@ -6,11 +6,12 @@
 //! The TS service takes its collaborators as a dependency object; here they are the
 //! [`ChatApplicationDeps`] trait (optional TS dependencies are defaulted methods that keep the
 //! TS behaviour of an absent dependency) and the [`ChatApplicationStore`] port, implemented for
-//! [`ChatStore`]. Design mode, canvas, grant and styles-watch hooks are v0.6 (plan section 10:
-//! "Design mode and Studios") and are not part of this port; `setDesignMode` is not here either.
+//! [`ChatStore`]. Design-mode canvas cleanup, carry, grants, style watches, consent, entry
+//! placement, and cross-window refused-edit barriers plug in through the traits in [`design`].
 //! Idle prompt-cache warmers are a later feature (agent.md: "cache warming ... later"), so the
 //! deleted chat's warmer release is the defaulted [`ChatApplicationDeps::release_chat_cache_warmer`].
 
+pub mod design;
 pub mod operations;
 pub mod scratch;
 
@@ -26,6 +27,12 @@ use crate::store::{ChatStore, ChatStoreError, DEFAULT_WORKSPACE_ID, NewChat};
 use crate::title::assert_rename_allowed_from_chat;
 use crate::triage::ChatTriageStore;
 
+pub use design::{
+    DESIGN_MODE_UNAVAILABLE_MESSAGE, DeletedChatCanvasRecovery, DesignCanvasCarry, DesignCanvasCarryInput,
+    DesignCanvasCarryOutcome, DesignChatCleanup, DesignChatCleanupScope, DesignPagesOnEntry, DesignRefusedWorkspaces,
+    DesignRefusedWorkspacesPort, InvalidSaveSettlement, REFUSED_DESIGN_MOVE_ERROR, SetDesignModeOptions,
+    recover_deleted_chat_canvas,
+};
 pub use operations::{
     OwnedWorkspaceOperation, WorkspaceOperationAdmission, WorkspaceOperationDocumentOwner, WorkspaceOperationRegistry,
     admit_owned_workspace_operation,
@@ -138,6 +145,11 @@ pub trait ChatApplicationStore: Send + Sync {
         assert_current: ChatCheck<'_>,
         thinking_level: Option<Option<&str>>,
     ) -> AppResult<Object>;
+    /// `setDesignMode(id, enabled, assertCurrent)`.
+    fn set_design_mode(&self, id: &str, enabled: bool, assert_current: ChatCheck<'_>) -> AppResult<Object> {
+        let _ = (id, enabled, assert_current);
+        Err(DESIGN_MODE_UNAVAILABLE_MESSAGE.to_owned())
+    }
     /// `moveEmptyChatToWorkspace(id, workspaceId, assertCurrent)`.
     fn move_empty_chat_to_workspace(
         &self,
@@ -223,6 +235,10 @@ impl ChatApplicationStore for ChatStore {
         let fence = store_fence(assert_current);
         ChatStore::set_chat_model_selection(self, id, provider_id, model, Some(&fence), thinking_level)
             .map_err(|e| e.to_string())
+    }
+    fn set_design_mode(&self, id: &str, enabled: bool, assert_current: ChatCheck<'_>) -> AppResult<Object> {
+        let fence = store_fence(assert_current);
+        ChatStore::set_design_mode(self, id, enabled, &fence).map_err(|e| e.to_string())
     }
     fn move_empty_chat_to_workspace(
         &self,
@@ -539,6 +555,42 @@ pub trait ChatApplicationDeps: Send + Sync {
     fn report_analytics(&self, event: &str, props: Object) {
         let _ = (event, props);
     }
+    /// `designCanvasCleanup`: drops a deleted or moved chat's comments, view, claim and artifacts.
+    fn design_canvas_cleanup(&self) -> Option<&dyn DesignChatCleanup> {
+        None
+    }
+    /// `designCanvasCarry`: carries a No workspace chat's canvas into its target project workspace.
+    fn design_canvas_carry(&self) -> Option<&dyn DesignCanvasCarry> {
+        None
+    }
+    /// `designGrants.revokeChat(chatId)`: ends a chat's `aiden-design` grant.
+    fn revoke_design_grant(&self, chat_id: &str) {
+        let _ = chat_id;
+    }
+    /// `designStylesWatch.clearChat(chatId)`: clears a chat's `DESIGN.md` watches.
+    fn clear_design_styles_watch(&self, chat_id: &str) {
+        let _ = chat_id;
+    }
+    /// `designModeConsent.forgetDecline(chatId)`: forgets the person's "Not now" once they open
+    /// design mode themselves.
+    fn forget_design_mode_decline(&self, chat_id: &str) {
+        let _ = chat_id;
+    }
+    /// `designRefusedWorkspaces`: authoritative cross-window tracker of workspaces with refused
+    /// Design canvas edits and move-commit barriers.
+    fn design_refused_workspaces(&self) -> Option<&dyn DesignRefusedWorkspacesPort> {
+        None
+    }
+    /// `trackDesignOperation`: brackets chat mutations that may reach Design canvas cleanup,
+    /// carry, or entry placement from admission through settlement.
+    fn begin_design_operation(&self) -> Option<Release> {
+        None
+    }
+    /// `designPagesOnEntry(chat, workspaceRoot)`: runs once design mode turns on to claim the
+    /// chat's page and place earlier HTML pages.
+    fn design_pages_on_entry(&self) -> Option<&dyn DesignPagesOnEntry> {
+        None
+    }
 }
 
 /// `ChatApplicationMutationOptions`.
@@ -622,6 +674,9 @@ pub struct AttachToWorkspaceResult {
     pub copied_paths: Vec<String>,
     /// Where the chat was.
     pub old_workspace_id: String,
+    /// `Some(false)` when carrying the private Design canvas exceeded limits or failed; `None`
+    /// otherwise (matches TS `...(canvasCarried === false ? { canvasCarried } : {})`).
+    pub canvas_carried: Option<bool>,
 }
 
 /// `ChatDeletionSettlement`.
@@ -648,6 +703,22 @@ struct DeletionProgress {
     release_admission: bool,
     chat_removed: bool,
     roll_forward_published: bool,
+}
+
+struct ReleaseGuard(Option<Release>);
+
+impl ReleaseGuard {
+    fn new(release: Release) -> Self {
+        Self(Some(release))
+    }
+}
+
+impl Drop for ReleaseGuard {
+    fn drop(&mut self) {
+        if let Some(release) = self.0.take() {
+            release();
+        }
+    }
 }
 
 /// `createChatApplicationService(deps)`.
@@ -678,6 +749,10 @@ impl<D: ChatApplicationDeps + 'static> ChatApplicationService<D> {
 
     fn renderer(&self, chat: &Object) -> Object {
         self.store().renderer_chat(chat)
+    }
+
+    fn track_design_op(&self) -> Option<ReleaseGuard> {
+        self.deps.begin_design_operation().map(ReleaseGuard::new)
     }
 
     fn mark_reconciliation_required(&self, owner: &dyn ChatApplicationOwner) -> String {
@@ -859,6 +934,68 @@ impl<D: ChatApplicationDeps + 'static> ChatApplicationService<D> {
         Ok(self.renderer(&updated))
     }
 
+    /// `setDesignMode(chatId, enabled, options)`: turn design mode on or off for one chat. Needs a
+    /// project chat (a workspace with a folder, or a No workspace chat in Aiden's own folder).
+    /// Turning it off is always allowed and revokes the chat's design grant and style watches.
+    pub fn set_design_mode(
+        &self,
+        chat_id: &str,
+        enabled: bool,
+        options: &SetDesignModeOptions<'_>,
+    ) -> AppResult<Object> {
+        let _design_op = self.track_design_op();
+        let turned_on = std::cell::Cell::new(false);
+        let workspace_root = std::cell::RefCell::new(None::<String>);
+        let check = |chat: &Object| {
+            assert_rename_allowed_from_chat(chat, options.mutation.reject_feature_owned)?;
+            if let Some(assert) = options.mutation.assert_current {
+                assert(chat)?;
+            }
+            if !enabled {
+                return Ok(());
+            }
+            let workspace = self.deps.get_workspace(&persisted_chat_workspace_id(chat))?;
+            let Some(workspace) =
+                workspace.filter(|w| text(w, "folderPath").is_some_and(|p| !p.is_empty()) || flag(w, "noWorkspace"))
+            else {
+                return Err(DESIGN_MODE_UNAVAILABLE_MESSAGE.to_owned());
+            };
+            turned_on.set(!flag(chat, "designMode"));
+            *workspace_root.borrow_mut() = text(&workspace, "folderPath").filter(|p| !p.is_empty()).map(str::to_owned);
+            Ok(())
+        };
+        let updated = self.store().set_design_mode(chat_id, enabled, &check)?;
+        if !enabled {
+            self.deps.revoke_design_grant(chat_id);
+            self.deps.clear_design_styles_watch(chat_id);
+        } else {
+            self.deps.forget_design_mode_decline(chat_id);
+        }
+        if turned_on.get()
+            && let Some(root) = workspace_root.into_inner()
+            && self.deps.design_pages_on_entry().is_some()
+        {
+            if options.await_entry {
+                if let Some(entry) = self.deps.design_pages_on_entry()
+                    && let Err(error) = entry.on_entry(&updated, &root)
+                {
+                    self.deps.log_error("design", "Could not give the chat its page on the design canvas.", &error);
+                }
+            } else {
+                let deps = Arc::clone(&self.deps);
+                let chat_for_entry = updated.clone();
+                std::thread::spawn(move || {
+                    if let Some(entry) = deps.design_pages_on_entry()
+                        && let Err(error) = entry.on_entry(&chat_for_entry, &root)
+                    {
+                        deps.log_error("design", "Could not give the chat its page on the design canvas.", &error);
+                    }
+                });
+            }
+        }
+        Ok(self.renderer(&updated))
+    }
+
     /// `moveEmptyToWorkspace(chatId, workspaceId, options)`.
     pub fn move_empty_to_workspace(
         &self,
@@ -866,6 +1003,7 @@ impl<D: ChatApplicationDeps + 'static> ChatApplicationService<D> {
         workspace_id: &str,
         options: &ChatMutationOptions<'_>,
     ) -> AppResult<Object> {
+        let _design_op = self.track_design_op();
         let finish_move = self
             .deps
             .generation()
@@ -890,6 +1028,17 @@ impl<D: ChatApplicationDeps + 'static> ChatApplicationService<D> {
                 options.assert_current.map_or(Ok(()), |assert| assert(chat))
             };
             let moved = self.store().move_empty_chat_to_workspace(chat_id, workspace_id, &check)?;
+            // A grant names the old workspace root; the canvas asks again for the new one.
+            self.deps.revoke_design_grant(chat_id);
+            self.deps.clear_design_styles_watch(chat_id);
+            // The chat's view, comments, claim and artifacts on the old workspace's canvas
+            // are no one's now, and an empty page made for it goes.
+            let old_workspace_id = persisted_chat_workspace_id(&current);
+            if let Some(cleanup) = self.deps.design_canvas_cleanup()
+                && let Err(error) = cleanup.forget_chat(chat_id, &old_workspace_id, DesignChatCleanupScope::Move)
+            {
+                self.deps.log_error("design", "Could not clear the chat's view of its old workspace's canvas.", &error);
+            }
             Ok(self.renderer(&moved))
         })();
         if let Some(finish) = finish_follow_through {
@@ -964,6 +1113,7 @@ impl<D: ChatApplicationDeps + 'static> ChatApplicationService<D> {
         target: &AttachTarget,
         options: &AttachOptions<'_>,
     ) -> AppResult<AttachToWorkspaceResult> {
+        let _design_op = self.track_design_op();
         let to_no_workspace = *target == AttachTarget::NoWorkspace;
         if *target == AttachTarget::Workspace(ASSISTANT_WORKSPACE_ID.to_owned()) {
             return Err("A chat cannot move to the Assistant workspace.".to_owned());
@@ -1083,6 +1233,10 @@ impl<D: ChatApplicationDeps + 'static> ChatApplicationService<D> {
             Ok(())
         };
 
+        if self.deps.design_refused_workspaces().is_some_and(|refused| refused.has(&old_workspace_id)) {
+            return Err(REFUSED_DESIGN_MOVE_ERROR.to_owned());
+        }
+
         let shared_legacy_scratch = source_is_private && self.has_sibling_chats(&old_workspace_id, chat_id)?;
         assert_admitted(state)?;
         if shared_legacy_scratch && options.file_action == Some(AttachFileAction::Copy) {
@@ -1102,6 +1256,7 @@ impl<D: ChatApplicationDeps + 'static> ChatApplicationService<D> {
         }
 
         let mut copied_paths = Vec::new();
+        let mut copied = Vec::new();
         if carries_scratch
             && options.file_action == Some(AttachFileAction::Copy)
             && let Some(folder) = &old_folder
@@ -1111,24 +1266,40 @@ impl<D: ChatApplicationDeps + 'static> ChatApplicationService<D> {
                 copy_scratch_files_to_workspace_with_rollback(Path::new(folder), Path::new(&target_folder), &protected)
                     .map_err(|e| e.to_string())?;
             copied_paths.clone_from(&tx.copied_paths);
+            copied.clone_from(&tx.copied);
             state.rollback = Some(tx);
             assert_admitted(state)?;
         }
 
         let was_ephemeral = std::cell::Cell::new(false);
-        let check = |chat: &Object| {
-            assert_admitted(state)?;
-            Self::only_regular_or_temporary(chat, "Only regular or temporary chats can move to another workspace.")?;
-            if persisted_chat_workspace_id(chat) != old_workspace_id {
-                return Err("This chat's workspace changed before it could move.".to_owned());
-            }
-            was_ephemeral.set(flag(chat, "ephemeral"));
-            options.mutation.assert_current.map_or(Ok(()), |assert| assert(chat))
-        };
-        let updated = self
-            .store()
-            .attach_chat_to_workspace(chat_id, &target_workspace_id, &check)
-            .unwrap_or_else(|| Err("Moving chats between workspaces is not available.".to_owned()))?;
+        let updated = {
+            let move_commit_guard: std::cell::RefCell<Option<ReleaseGuard>> = std::cell::RefCell::new(None);
+            let check = |chat: &Object| {
+                assert_admitted(state)?;
+                Self::only_regular_or_temporary(
+                    chat,
+                    "Only regular or temporary chats can move to another workspace.",
+                )?;
+                if persisted_chat_workspace_id(chat) != old_workspace_id {
+                    return Err("This chat's workspace changed before it could move.".to_owned());
+                }
+                was_ephemeral.set(flag(chat, "ephemeral"));
+                if let Some(assert) = options.mutation.assert_current {
+                    assert(chat)?;
+                }
+                // Atomically verify no refusal exists and hold the move-commit barrier through the
+                // durable chat-store write so a concurrent invalid save cannot mark
+                // `old_workspace_id` while the workspace assignment is committing.
+                if let Some(refused) = self.deps.design_refused_workspaces() {
+                    let release = refused.begin_move_commit(&old_workspace_id)?;
+                    *move_commit_guard.borrow_mut() = Some(ReleaseGuard::new(release));
+                }
+                Ok(())
+            };
+            self.store()
+                .attach_chat_to_workspace(chat_id, &target_workspace_id, &check)
+                .unwrap_or_else(|| Err("Moving chats between workspaces is not available.".to_owned()))
+        }?;
         state.committed = true;
         state.rollback = None;
         if was_ephemeral.get() {
@@ -1150,7 +1321,10 @@ impl<D: ChatApplicationDeps + 'static> ChatApplicationService<D> {
         if let Err(error) = self.deps.record_workspace_attached(chat_id, &Value::Object(boundary)) {
             self.deps.log_error("chats", "Could not record workspace-attached Pi boundary.", &error);
         }
-        // Only workspace-scoped caches; never `releaseChatContext` (spending, interrupted waits).
+        // Only workspace-scoped caches, grants, and style watches; never `releaseChatContext`
+        // (spending, interrupted waits).
+        self.deps.revoke_design_grant(chat_id);
+        self.deps.clear_design_styles_watch(chat_id);
         self.deps.invalidate_chat_workspace_context(chat_id);
         if let Err(error) = self.deps.reset_chat_workspace_session(chat_id) {
             self.deps.log_error("chats", "Could not reset workspace session after attach.", &error);
@@ -1163,6 +1337,28 @@ impl<D: ChatApplicationDeps + 'static> ChatApplicationService<D> {
         if let Err(error) = cleared {
             self.deps.log_error("memory", "Could not clear old workspace memory index after attach.", &error);
         }
+        let mut canvas_carried: Option<bool> = None;
+        if carries_scratch && let Some(carry) = self.deps.design_canvas_carry() {
+            let label = text(&updated, "title").unwrap_or_default();
+            match carry.carry(&DesignCanvasCarryInput {
+                chat_id,
+                label,
+                from_workspace_id: &old_workspace_id,
+                to_workspace_id: &target_workspace_id,
+                copied: &copied,
+            }) {
+                Ok(DesignCanvasCarryOutcome::Carried | DesignCanvasCarryOutcome::Nothing) => {}
+                Ok(DesignCanvasCarryOutcome::TooLarge) => canvas_carried = Some(false),
+                Err(error) => {
+                    self.deps.log_error("design", "Could not bring this chat's canvas along after attach.", &error);
+                    canvas_carried = Some(false);
+                }
+            }
+        } else if let Some(cleanup) = self.deps.design_canvas_cleanup()
+            && let Err(error) = cleanup.forget_chat(chat_id, &old_workspace_id, DesignChatCleanupScope::Move)
+        {
+            self.deps.log_error("design", "Could not take the moved chat off its old canvas.", &error);
+        }
         if let Err(error) = self.deps.release_moved_chat_tasks(chat_id) {
             self.deps.log_error("schedule", "Could not unbind scheduled tasks from a moved chat.", &error);
         }
@@ -1171,7 +1367,7 @@ impl<D: ChatApplicationDeps + 'static> ChatApplicationService<D> {
         if source_is_private && let Err(error) = self.deps.after_chat_removed(&old_workspace_id) {
             self.deps.log_error("workspace", "Could not release old No workspace folder after attach.", &error);
         }
-        Ok(AttachToWorkspaceResult { chat: self.renderer(&updated), copied_paths, old_workspace_id })
+        Ok(AttachToWorkspaceResult { chat: self.renderer(&updated), copied_paths, old_workspace_id, canvas_carried })
     }
 
     /// `workspaceFolderChanged(workspace)`: each chat of a workspace whose missing folder was
@@ -1181,6 +1377,8 @@ impl<D: ChatApplicationDeps + 'static> ChatApplicationService<D> {
         let workspace_id = text(workspace, "id").unwrap_or_default();
         for meta in self.store().list(Some(workspace_id))? {
             let chat_id = text(&meta, "id").unwrap_or_default();
+            self.deps.revoke_design_grant(chat_id);
+            self.deps.clear_design_styles_watch(chat_id);
             self.deps.invalidate_chat_workspace_context(chat_id);
             if let Err(error) = self.deps.reset_chat_workspace_session(chat_id) {
                 self.deps.log_error("chats", "Could not reset a chat's session after its folder changed.", &error);
@@ -1224,6 +1422,7 @@ impl<D: ChatApplicationDeps + 'static> ChatApplicationService<D> {
     /// no durable tombstone can remain (completed or rolled back). A deletion that may still roll
     /// forward keeps its fences closed for startup reconciliation.
     pub fn remove(&self, chat_id: &str, options: &ChatMutationOptions<'_>) -> AppResult<()> {
+        let _design_op = self.track_design_op();
         if options.reject_feature_owned
             && let Some(target) = self.store().get(chat_id)?
         {
@@ -1364,7 +1563,17 @@ impl<D: ChatApplicationDeps + 'static> ChatApplicationService<D> {
             "Could not delete the chat's pull request links.",
             "Aiden could not delete this chat's pull request links.",
         )?;
+        deps.revoke_design_grant(chat_id);
+        deps.clear_design_styles_watch(chat_id);
         let workspace_id = persisted_chat_workspace_id(&current);
+        if let Some(cleanup) = deps.design_canvas_cleanup() {
+            step(
+                cleanup.forget_chat(chat_id, &workspace_id, DesignChatCleanupScope::Comments),
+                "design",
+                "Could not remove the chat's comments from its design canvas.",
+                "Aiden could not remove this chat's comments from its design canvas.",
+            )?;
+        }
         self.store().remove(chat_id, &|chat| {
             let chat = chat.ok_or_else(|| format!("Chat {chat_id} not found"))?;
             assert_rename_allowed_from_chat(chat, options.reject_feature_owned)?;
@@ -1373,6 +1582,20 @@ impl<D: ChatApplicationDeps + 'static> ChatApplicationService<D> {
         progress.chat_removed = true;
         // Gone whichever surface deleted it, so its idle cache warmer stops now.
         deps.release_chat_cache_warmer(chat_id);
+        // A canvas save or grant that passed its chat check before the remove committed may have
+        // landed since the first cleanup; repeat it.
+        deps.revoke_design_grant(chat_id);
+        deps.clear_design_styles_watch(chat_id);
+        // Its claim and artifact frames go only now, so a delete that failed keeps them.
+        if let Some(cleanup) = deps.design_canvas_cleanup()
+            && let Err(error) = cleanup.forget_chat(chat_id, &workspace_id, DesignChatCleanupScope::All)
+        {
+            deps.log_error(
+                "design",
+                "Could not remove the deleted chat's comments, page claim and artifacts from its design canvas.",
+                &error,
+            );
+        }
         forget_chat_inbox_state(deps.inbox_state(), chat_id, &|area, message, error| {
             deps.log_error(area, message, error);
         });

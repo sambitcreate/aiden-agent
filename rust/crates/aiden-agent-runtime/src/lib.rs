@@ -43,6 +43,7 @@
 pub mod codemode;
 mod codemode_vm;
 pub mod cut_off;
+pub mod design_notes;
 pub mod effects;
 pub mod harness;
 pub mod harness_context;
@@ -58,6 +59,12 @@ pub mod tool_discovery;
 pub mod tool_loop_guard;
 pub mod verification;
 
+pub use design_notes::{
+    CANVAS_STATUS_SECTION, DESIGN_INSPECT_PAGE_DATA_LINE, DESIGN_PAGE_INSPECT_NOTE_MAX_PAGES,
+    DESIGN_PAGE_INSPECT_SECTION, DESIGN_PAGE_INSPECT_WAIT_MS, WrittenPageReport, canvas_status_note_if_changed,
+    canvas_status_note_text, canvas_status_notes_in, design_inspect_note_text, design_inspect_notes_in,
+    with_canvas_status_note, with_design_inspect_note, with_journaled_canvas_status_note,
+};
 pub use harness::{
     Accounting, AppendEach, AppendMessages, BeforeDurableTurn, BeforeQueuedUser, CompactionTriggerEvent,
     CompactionTriggerKind, CompactionTriggerObserver, ContextProjectionObserver, ContinueEvent, DiagnosticObserver,

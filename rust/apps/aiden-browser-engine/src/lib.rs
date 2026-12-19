@@ -14,11 +14,13 @@
 
 mod cef_runtime;
 mod cookies;
+mod design_scheme;
 mod engine;
 mod handlers;
 pub mod helper;
 mod html_snapshot;
 mod keys;
+mod loopback_gate;
 #[cfg(target_os = "macos")]
 mod mac_app;
 #[cfg(target_os = "macos")]

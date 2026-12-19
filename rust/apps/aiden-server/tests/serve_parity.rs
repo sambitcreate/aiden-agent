@@ -1,0 +1,20 @@
+//! Integration tests porting `packages/cli/tests/parity.test.mjs` (all 120 TS test titles / 121 runtime cases).
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::too_many_lines,
+    clippy::disallowed_methods,
+    reason = "integration tests assert loudly and use real temp paths/timing"
+)]
+
+mod serve_parity {
+    pub mod bots_and_subagents;
+    pub mod cli_admin_and_credentials;
+    pub mod daemon_hooks_and_remote;
+    pub mod mcp_and_oauth;
+    pub mod schedules_and_watchdog;
+    pub mod sessions_usage_and_cache;
+    pub mod stores_and_lifecycle;
+    pub mod support;
+}

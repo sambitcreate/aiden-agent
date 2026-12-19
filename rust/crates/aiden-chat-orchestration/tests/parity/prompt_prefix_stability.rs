@@ -401,6 +401,20 @@ struct SyncUserAndState {
 impl AppendMessages for SyncUserAndState {
     async fn append(&self, session: &dyn SessionPort, messages: &[AgentMessage]) -> Result<(), AgentError> {
         let map_err = |e: aiden_agent_runtime::SessionError| AgentError::new(e.0);
+        for msg in messages {
+            session.append_message(msg).await.map_err(map_err)?;
+        }
+        Ok(())
+    }
+
+    async fn append_with_entries(
+        &self,
+        session: &dyn SessionPort,
+        _preceding_entries: &[(String, Value)],
+        messages: &[AgentMessage],
+        _visible_chat_message_id: Option<&str>,
+    ) -> Result<(), AgentError> {
+        let map_err = |e: aiden_agent_runtime::SessionError| AgentError::new(e.0);
         // Mirror syncChatMessagesToPiSession: skip everything if marker already in branch (retry).
         let branch = session.branch().await.map_err(map_err)?;
         let already_held = branch.iter().any(|e| match &e.kind {
@@ -418,17 +432,18 @@ impl AppendMessages for SyncUserAndState {
                 .append_custom_entry("aiden.chat-message-marker.v1", json!({ "chatMessageId": self.prompt_id }))
                 .await
                 .map_err(map_err)?;
-            session
-                .append_message(&AgentMessage::user_text(&self.prompt_content, self.prompt_ts))
-                .await
-                .map_err(map_err)?;
-            for f in &self.following_messages {
-                session.append_message(f).await.map_err(map_err)?;
-            }
-        }
-        for msg in messages {
-            if !matches!(msg, AgentMessage::User(_)) {
-                session.append_message(msg).await.map_err(map_err)?;
+            if messages.is_empty() {
+                session
+                    .append_message(&AgentMessage::user_text(&self.prompt_content, self.prompt_ts))
+                    .await
+                    .map_err(map_err)?;
+                for f in &self.following_messages {
+                    session.append_message(f).await.map_err(map_err)?;
+                }
+            } else {
+                for msg in messages {
+                    session.append_message(msg).await.map_err(map_err)?;
+                }
             }
         }
         Ok(())
@@ -792,7 +807,7 @@ impl PromptPrefixHarness {
                         prompt_content: prompt_content.clone(),
                         prompt_ts,
                         preceding_entries,
-                        following_messages,
+                        following_messages: following_messages.clone(),
                     }),
                     effects: None,
                 }),
@@ -809,7 +824,7 @@ impl PromptPrefixHarness {
         } else {
             RunInput::AppendAndRun {
                 message: AgentMessage::user_text(&prompt_content, prompt_ts),
-                following: Vec::new(),
+                following: following_messages,
             }
         };
         let outcome = harness
@@ -3073,4 +3088,141 @@ async fn screenshots_leave_earlier_messages_unchanged_until_the_ninth_which_cuts
     assert_eq!(carried(&requests[9]), vec![7, 8, 9], "the cut keeps the newest three");
     assert_eq!(carried(&requests[10]), vec![7, 8, 9, 10]);
     assert!(requests[10].carries(OLDER_COMPUTER_SCREENSHOT_NOTE), "a cut screenshot leaves its note");
+}
+
+/// ts: ${label}: two design turns whose DESIGN.md counts differ send the same system prompt and tools
+#[tokio::test]
+async fn two_design_turns_whose_design_md_counts_differ_send_the_same_system_prompt_and_tools() {
+    use aiden_chat_orchestration::prompt::{
+        DESIGN_CANVAS_EXTENSION_ID, DESIGN_LIVE_KILL_SWITCH, DesignAppRootsResult, DesignMdOffers, DesignMdReader,
+        DesignMdSummary, DesignMdTurn, DesignMdTurnDeps, DesignPromptMode, create_design_md_turn, design_live_enabled,
+        design_mode_prompt_section, with_canvas_status_note,
+    };
+    use aiden_core::EnvSnapshot;
+
+    // Live flag defaults on when `AIDEN_DESIGN_LIVE` is unset and respects the kill switch.
+    let live = design_live_enabled(&EnvSnapshot::empty());
+    assert!(live);
+    assert!(!design_live_enabled(&EnvSnapshot::from_pairs([(DESIGN_LIVE_KILL_SWITCH, "0")])));
+
+    // A linter stand-in: each line starting with `warn` is one warning.
+    let counting_lint = Arc::new(|content: &str| {
+        let warnings = content.split('\n').filter(|line| line.starts_with("warn")).count();
+        Ok(DesignMdSummary { errors: 0, warnings, infos: 0 })
+    });
+
+    for &(wire, mid, label) in &WIRES[..2] {
+        let workspace = tempfile::tempdir().expect("temp workspace");
+        let design_md_path = workspace.path().join("DESIGN.md");
+        fs::write(&design_md_path, "---\nname: App\n---\nwarn one\n").unwrap();
+
+        let reader = Arc::new(DesignMdReader::new(counting_lint.clone()));
+        let offers = Arc::new(DesignMdOffers::new());
+        let app_roots = Arc::new(|_: &std::path::Path| DesignAppRootsResult { roots: vec![".".to_owned()], more: 0 });
+        let design_turn = || {
+            create_design_md_turn(DesignMdTurnDeps {
+                workspace_root: workspace.path().to_path_buf(),
+                reader: Arc::clone(&reader),
+                offers: Arc::clone(&offers),
+                app_roots: app_roots.clone(),
+                offerable: false,
+                ask_offered: false,
+            })
+        };
+        let head = |turn: &DesignMdTurn| {
+            let canvas_tool = TestTool::admitted("canvas_read", "Read the design canvas.", "ok");
+            workspace_chat(
+                Some("main"),
+                ChatSystemPromptPermission::Ask,
+                workspace_tools(),
+                vec![PromptExtension {
+                    id: DESIGN_CANVAS_EXTENSION_ID.to_owned(),
+                    system_prompt: Some(design_mode_prompt_section(live, DesignPromptMode::Limited)),
+                    volatile_system_prompt: None,
+                    tools: vec![canvas_tool, AdmittedTool::new(turn.tool())],
+                    skills: Vec::new(),
+                    approved_facts_reader: None,
+                }],
+            )
+        };
+        let note_for =
+            |sentence: &str, ts: f64| with_canvas_status_note(&[], &format!("1 page, 0 frames. {sentence}"), ts).0;
+
+        let first = design_turn();
+        let first_sentence = first.status_sentence();
+        fs::write(&design_md_path, "---\nname: App\n---\nwarn one\nwarn two\nwarn three\n").unwrap();
+        let second = design_turn();
+        let second_sentence = second.status_sentence();
+        assert_eq!(first_sentence, r#"DESIGN.md: "DESIGN.md" (0 errors, 1 warning)."#, "{label}");
+        assert_eq!(second_sentence, r#"DESIGN.md: "DESIGN.md" (0 errors, 3 warnings)."#, "{label}");
+
+        let first_head = head(&first);
+        let second_head = head(&second);
+        assert_eq!(
+            second_head.system_prompt, first_head.system_prompt,
+            "{label}: the assembled system prompt is byte-identical"
+        );
+
+        let mut harness = PromptPrefixHarness::new(wire, mid);
+        let one = harness
+            .turn_inner(
+                "Summarize the project.",
+                false,
+                Some(&first_head),
+                None,
+                None,
+                Some(note_for(&first_sentence, 1_100.0)),
+                vec![text_reply("It is a small project.").into()],
+            )
+            .await;
+        let two = harness
+            .turn_inner(
+                "Now list the files.",
+                false,
+                Some(&second_head),
+                None,
+                None,
+                Some(note_for(&second_sentence, 1_200.0)),
+                vec![text_reply("Here they are.").into()],
+            )
+            .await;
+        let previous = one.last().unwrap();
+        let current = &two[0];
+
+        // The note is a section patch, which these wires fold into the system head: a changed
+        // count costs one miss there, as v1's canvas counts do, and the telemetry names the note
+        // as the only change.
+        assert_eq!(
+            transcript_difference_source(previous, current).as_deref(),
+            Some("system:design-canvas-status"),
+            "{label}: only the canvas note changed"
+        );
+        assert_eq!(current.wire[0], previous.wire[0], "{label}: the tool list is byte-identical");
+        assert!(current.carries("design_system"), "{label}: the tool stays declared");
+        assert!(
+            current.carries("The app's DESIGN.md is its design system's source of truth"),
+            "{label}: the flag-on section is in the prompt"
+        );
+        assert!(current.carries(&second_sentence), "{label}: the new counts reach the model");
+        assert!(
+            previous.carries(&first_sentence) && !previous.carries(&second_sentence),
+            "{label}: turn 1 carries only its own counts"
+        );
+
+        // Unchanged counts: llm-client's note adds nothing over the journal, so the next turn
+        // extends the last exactly.
+        let third = design_turn();
+        assert_eq!(third.status_sentence(), second_sentence, "{label}");
+        let journaled = harness.session.build_context().await.unwrap().messages;
+        let line = format!("1 page, 0 frames. {second_sentence}");
+        let (checked, added) = with_canvas_status_note(&journaled, &line, 1_300.0);
+        assert!(!added, "{label}: the journal already holds this note");
+        assert_eq!(checked.len(), journaled.len());
+        let third_head = head(&third);
+        let three = harness.turn_with_assembly("And the styles?", &third_head, vec![text_reply("Here.").into()]).await;
+        let before_third = &harness.requests[harness.requests.len() - 2];
+        let unchanged = &three[0];
+        assert_eq!(first_wire_mismatch(before_third, unchanged), None, "{label}: the prompt cache holds");
+        assert_eq!(transcript_difference_source(before_third, unchanged), None, "{label}: the prompt cache holds");
+    }
 }

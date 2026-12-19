@@ -1,0 +1,34 @@
+{
+  "version": 2,
+  "rules": [
+    {
+      "id": "rule0001",
+      "toolName": "run_command",
+      "pattern": "npm test",
+      "workspaceId": "w1",
+      "workspaceIdentity": {
+        "lexical": "/workspace",
+        "canonical": "/workspace",
+        "device": "1",
+        "inode": "2",
+        "birthtime": "3"
+      },
+      "workspaceLabel": "app",
+      "createdAt": "2026-11-20T00:00:00.000Z"
+    },
+    {
+      "id": "rule0002",
+      "toolName": "write_file",
+      "pattern": "src/b.ts",
+      "workspaceId": "w1",
+      "workspaceIdentity": {
+        "lexical": "/workspace",
+        "canonical": "/workspace",
+        "device": "1",
+        "inode": "2",
+        "birthtime": "3"
+      },
+      "createdAt": "2026-11-20T00:00:01.000Z"
+    }
+  ]
+}

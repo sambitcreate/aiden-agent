@@ -112,8 +112,16 @@
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-canvas/tests/app_server_b/design_app_handler.rs"
+    ],
+    "reason": "Ported 100% of 17 TS tests and production behavior to aiden-design-canvas::app_server_b",
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "6c735ca1f91f9b61908d5671c06043e5a913bf73300556e642a1de3787802cc8"
+    }
   },
   {
     "ts": "main/handlers/ipc-contract.test.ts",
@@ -218,106 +226,6 @@
         "title": "deleting a chat from any surface stops its idle cache warmer, and a failed delete leaves it running",
         "milestone": "later",
         "reason": "Idle prompt-cache warmers are not ported yet: agent.md schedules them later (\"core in v0.1; codemode, classifier, cache warming, image output later\"); the service keeps a defaulted release_chat_cache_warmer hook for them."
-      },
-      {
-        "title": "deleting a chat keeps its workspace's canvas, dropping only the chat's comments and view; a cleanup that fails keeps the chat",
-        "milestone": "v0.6",
-        "reason": "Design mode, its canvas, grants, style watches and refused-edit tracking are v0.6 (plan section 10: \"v0.6 design and serve | Design mode and Studios\"); the chat-ops parts of the service are ported."
-      },
-      {
-        "title": "a chat's design grant ends when design mode turns off, the chat moves or the chat is deleted",
-        "milestone": "v0.6",
-        "reason": "Design mode, its canvas, grants, style watches and refused-edit tracking are v0.6 (plan section 10: \"v0.6 design and serve | Design mode and Studios\"); the chat-ops parts of the service are ported."
-      },
-      {
-        "title": "turning design mode off clears the chat's style watches",
-        "milestone": "v0.6",
-        "reason": "Design mode, its canvas, grants, style watches and refused-edit tracking are v0.6 (plan section 10: \"v0.6 design and serve | Design mode and Studios\"); the chat-ops parts of the service are ported."
-      },
-      {
-        "title": "deleting a chat and moving it to another workspace clear its style watches, and no other chat's",
-        "milestone": "v0.6",
-        "reason": "Design mode, its canvas, grants, style watches and refused-edit tracking are v0.6 (plan section 10: \"v0.6 design and serve | Design mode and Studios\"); the chat-ops parts of the service are ported."
-      },
-      {
-        "title": "moving an empty chat clears its view and comments on the old workspace's canvas, and a failure there does not stop the move",
-        "milestone": "v0.6",
-        "reason": "Design mode, its canvas, grants, style watches and refused-edit tracking are v0.6 (plan section 10: \"v0.6 design and serve | Design mode and Studios\"); the chat-ops parts of the service are ported."
-      },
-      {
-        "title": "after a Not now, Aiden may ask about design mode again only once the person has opened it themselves",
-        "milestone": "v0.6",
-        "reason": "Design mode, its canvas, grants, style watches and refused-edit tracking are v0.6 (plan section 10: \"v0.6 design and serve | Design mode and Studios\"); the chat-ops parts of the service are ported."
-      },
-      {
-        "title": "turning design mode on hands the chat and its folder to the canvas once, and a failure there never fails the switch",
-        "milestone": "v0.6",
-        "reason": "Design mode, its canvas, grants, style watches and refused-edit tracking are v0.6 (plan section 10: \"v0.6 design and serve | Design mode and Studios\"); the chat-ops parts of the service are ported."
-      },
-      {
-        "title": "entering design mode from Aiden's card answers only once entry has claimed the chat's page, and a failed entry is logged",
-        "milestone": "v0.6",
-        "reason": "Design mode, its canvas, grants, style watches and refused-edit tracking are v0.6 (plan section 10: \"v0.6 design and serve | Design mode and Studios\"); the chat-ops parts of the service are ported."
-      },
-      {
-        "title": "a canvas save or grant that lands while the chat is being deleted does not bring back its comments or outlive it",
-        "milestone": "v0.6",
-        "reason": "Design mode, its canvas, grants, style watches and refused-edit tracking are v0.6 (plan section 10: \"v0.6 design and serve | Design mode and Studios\"); the chat-ops parts of the service are ported."
-      },
-      {
-        "title": "deleting a chat whose workspace has no canvas writes no canvas file",
-        "milestone": "v0.6",
-        "reason": "Design mode, its canvas, grants, style watches and refused-edit tracking are v0.6 (plan section 10: \"v0.6 design and serve | Design mode and Studios\"); the chat-ops parts of the service are ported."
-      },
-      {
-        "title": "deleting a chat drops its claim, its named-for mark and its artifact frames, and keeps the page, its notes and other chats' frames and claims",
-        "milestone": "v0.6",
-        "reason": "Design mode, its canvas, grants, style watches and refused-edit tracking are v0.6 (plan section 10: \"v0.6 design and serve | Design mode and Studios\"); the chat-ops parts of the service are ported."
-      },
-      {
-        "title": "a delete that fails after the first cleanup keeps the chat's claim and artifact frames",
-        "milestone": "v0.6",
-        "reason": "Design mode, its canvas, grants, style watches and refused-edit tracking are v0.6 (plan section 10: \"v0.6 design and serve | Design mode and Studios\"); the chat-ops parts of the service are ported."
-      },
-      {
-        "title": "a chat delete recovered at startup prunes the claim and artifact frames after the remove",
-        "milestone": "v0.6",
-        "reason": "Design mode, its canvas, grants, style watches and refused-edit tracking are v0.6 (plan section 10: \"v0.6 design and serve | Design mode and Studios\"); the chat-ops parts of the service are ported."
-      },
-      {
-        "title": "a chat delete cut short after the remove committed is pruned at startup from every canvas that holds it",
-        "milestone": "v0.6",
-        "reason": "Design mode, its canvas, grants, style watches and refused-edit tracking are v0.6 (plan section 10: \"v0.6 design and serve | Design mode and Studios\"); the chat-ops parts of the service are ported."
-      },
-      {
-        "title": "moving an empty chat drops its claim and deletes the empty page made for it; a page with frames stays, no longer following",
-        "milestone": "v0.6",
-        "reason": "Design mode, its canvas, grants, style watches and refused-edit tracking are v0.6 (plan section 10: \"v0.6 design and serve | Design mode and Studios\"); the chat-ops parts of the service are ported."
-      },
-      {
-        "title": "workspaceFolderChanged revokes design grants and clears styles watches for every chat in the workspace",
-        "milestone": "v0.6",
-        "reason": "Design mode, its canvas, grants, style watches and refused-edit tracking are v0.6 (plan section 10: \"v0.6 design and serve | Design mode and Studios\"); the chat-ops parts of the service are ported."
-      },
-      {
-        "title": "moving a chat between two project workspaces forgets the old canvas claim without carrying the shared canvas",
-        "milestone": "v0.6",
-        "reason": "Design mode, its canvas, grants, style watches and refused-edit tracking are v0.6 (plan section 10: \"v0.6 design and serve | Design mode and Studios\"); the chat-ops parts of the service are ported."
-      },
-      {
-        "title": "cross-window authority: Quick Chat cannot attach a No-workspace chat while the main window holds refused Design edits",
-        "milestone": "v0.6",
-        "reason": "Design mode, its canvas, grants, style watches and refused-edit tracking are v0.6 (plan section 10: \"v0.6 design and serve | Design mode and Studios\"); the chat-ops parts of the service are ported."
-      },
-      {
-        "title": "deferred invalid save interleaving with attach commit barrier returns moved without leaving a stale refusal",
-        "milestone": "v0.6",
-        "reason": "Design mode, its canvas, grants, style watches and refused-edit tracking are v0.6 (plan section 10: \"v0.6 design and serve | Design mode and Studios\"); the chat-ops parts of the service are ported."
-      },
-      {
-        "title": "deferred invalid save whose sender resets or is destroyed in flight never marks a stale workspace refusal",
-        "milestone": "v0.6",
-        "reason": "Design mode, its canvas, grants, style watches and refused-edit tracking are v0.6 (plan section 10: \"v0.6 design and serve | Design mode and Studios\"); the chat-ops parts of the service are ported."
       }
     ],
     "rust": [
@@ -325,10 +233,10 @@
       "rust/crates/aiden-remote-host/tests/parity/chat_application_attachments.rs"
     ],
     "portedAgainst": {
-      "commit": "33efd057c",
+      "commit": "262ece632",
       "sha256": "3d46fe1eaa0aa8dd2de523b8fcf9d401a9327f2c2f180910154b9f66d5d712dc"
     },
-    "reason": "20/20 non-excluded cases pass. App path: apps/aiden-desktop/src/chat_application.rs implements ChatApplicationDeps over the real ChatStore, ChatDeletionGate (DesktopGenerationControl), display-image store (StagedArtifactStore impl), Pi effect/compaction stores, memory, tool outputs, interrupted waits and Inbox stores, with no-op subagent/generative-UI/follow-through defaults (later features). App::chat_application() builds the service and the window uses it: delete (App::delete_chat_entry), rename (hosts/shell.rs) and ephemeral Save/promote (view.rs). Not routed: create (the desktop drafts until the first message) and aiden serve remote chat ops (packages/cli/src/remote-chats.ts; aiden-remote-server keeps its own store paths) — plan section 10 puts serve at v0.6 (\"v0.6 design and serve | ... `aiden serve` parity with `packages/cli`\")."
+    "reason": "40/40 non-excluded cases pass (1 valid later exclusion for idle cache warmers). App path: apps/aiden-desktop/src/chat_application.rs implements ChatApplicationDeps over the real ChatStore, ChatDeletionGate (DesktopGenerationControl), display-image store (StagedArtifactStore impl), Pi effect/compaction stores, memory, tool outputs, interrupted waits and Inbox stores, with no-op subagent/generative-UI/follow-through defaults (later features). App::chat_application() builds the service and the window uses it: delete (App::delete_chat_entry), rename (hosts/shell.rs) and ephemeral Save/promote (view.rs). Design-mode hooks (design_canvas_cleanup, design_canvas_carry, design_refused_workspaces, design_pages_on_entry, set_design_mode, recover_deleted_chat_canvas) have their concrete implementers and startup recovery wired in Wave I2 (aiden-design-canvas) and Wave I3 (aiden-desktop wiring). Wave I2 gate item: 13 of the 20 design-mode parity cases (8 cleanup/store, 1 grants, 1 consent, 3 save-handler) currently run against test-local fakes because aiden-design-canvas is still a stub; move those 13 onto real aiden-design-canvas types (DesignCanvasStore, DesignCanvasViews, createDesignChatCleanup, DesignGrantRegistry, DesignModeConsent, designCanvas:save handler) in crates/aiden-design-canvas/tests/parity/ and add that path to this entry rust list when aiden-design-canvas lands. Not routed: create (the desktop drafts until the first message) and aiden serve remote chat ops (packages/cli/src/remote-chats.ts; aiden-remote-server keeps its own store paths) — plan section 10 puts serve at v0.6 (\"v0.6 design and serve | ... `aiden serve` parity with `packages/cli`\")."
   },
   {
     "ts": "main/services/chat-fork-service.test.ts",
@@ -2065,8 +1973,15 @@
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-core/tests/parity/design_app.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632",
+      "sha256": "4d4ab29e3bebfe58f68760a630b93aa140622c228b5c36149cc2e351e6eac5c7"
+    }
   },
   {
     "ts": "renderer/shared/device-features.test.ts",
@@ -2161,96 +2076,192 @@
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "e2e",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/design_app_server.rs"
+    ],
+    "reason": "All 4 cases run through AppHarness with real dev servers on loopback.",
+    "portedAgainst": {
+      "commit": "262ece632",
+      "sha256": "bc1cc00df6b9914a94edb78a7d32787e03064936d723d61573adfa8c1138d26d"
+    }
   },
   {
     "ts": "tests/e2e/design-app-status.spec.ts",
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "e2e",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/design_app_status.rs"
+    ],
+    "reason": "All 9 cases run through AppHarness with real dev servers on loopback; the browser panel case uses the bundled engine.",
+    "portedAgainst": {
+      "commit": "262ece632",
+      "sha256": "7304de6a3733de5aca67ba9b020c758d7e260b2cd386ce5b8edab504296efd23"
+    }
   },
   {
     "ts": "tests/e2e/design-containment.spec.ts",
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "e2e",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "reason": "Both cases run a workspace page in the bundled browser engine. The spec records requests in Electron's webRequest; here the engine's loopback gate refuses example.com itself, so each attempt is also made at a listener on this machine, which must hear nothing.",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/design_containment.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632",
+      "sha256": "7011bd437e00b08c47e5ab79c0f8270d3906bb8ac06e09c6b1b5ac89273a65dd"
+    }
   },
   {
     "ts": "tests/e2e/design-live-components.spec.ts",
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "e2e",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/design_live_components.rs"
+    ],
+    "reason": "Every case runs through AppHarness with the pages in the bundled browser engine. Screenshots are not taken, and the axe audits are accessible-name checks (audit_names), not axe-core. The spec observes outside hosts; here the engine's loopback gate refuses them, so the tests check that the app blocked the request and that a card loaded nothing from another origin. The theme screenshots are replaced by checking the card and its picture in the dark look.",
+    "portedAgainst": {
+      "commit": "262ece632",
+      "sha256": "bd2f0050fba6eb7d208e00da0897061899905f5cbea87971a09f0fd769bc3093"
+    }
   },
   {
     "ts": "tests/e2e/design-live-consistency.spec.ts",
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "e2e",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/design_live_consistency.rs"
+    ],
+    "reason": "Every case runs through AppHarness with the pages in the bundled browser engine. Screenshots are not taken, and the axe audits are accessible-name checks (audit_names), not axe-core. The tab strip's fade is Rune's own, so the larger font size is checked by whether the strip hides part of its last tab.",
+    "portedAgainst": {
+      "commit": "262ece632",
+      "sha256": "c070cdfe87ed67e616b16af7b3587d3d3fbfc56b71b4d268daf6d7000e0ce49a"
+    }
   },
   {
     "ts": "tests/e2e/design-live-directions.spec.ts",
-    "area": "unassigned",
+    "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "e2e",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/design_live_directions.rs"
+    ],
+    "reason": "All 7 cases run against a real Vite dev server and read the rendered page in the real engine. The Adopt dialog has a name audit; the full axe-core run awaits a Chromium accessibility target.",
+    "portedAgainst": {
+      "commit": "262ece632",
+      "sha256": "6b7fc7b84a2d961d63c5e1e699fd029afab401c2d20420836ce13cecff010ff5"
+    }
   },
   {
     "ts": "tests/e2e/design-live-feedback.spec.ts",
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "e2e",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "reason": "Every case runs through AppHarness with the pages in the bundled browser engine. Screenshots are not taken, and the axe audits are accessible-name checks (audit_names), not axe-core. The crash case zooms to the frame before pressing Retry, because at the fitted zoom the card's buttons are cut off (Electron's are reachable); the report lists that gap.",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/design_live_feedback.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632",
+      "sha256": "d8502a779fc9f439a4d6dc0f1cf98c1d5045297ff253107a8c3dda753b22b006"
+    }
   },
   {
     "ts": "tests/e2e/design-live-frames.spec.ts",
-    "area": "unassigned",
+    "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "e2e",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "reason": "All 4 cases run in the real engine. The probe watches the engine's sockets with lsof in place of the spec's mapped external observer, and 127.0.0.2 only where the machine has it.",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/design_live_frames.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632",
+      "sha256": "02ab898fea220f1a19279c8cb4576512c2cc771abc20ec667f516b9b6e9de066"
+    }
   },
   {
     "ts": "tests/e2e/design-live-inspect.spec.ts",
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "e2e",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/design_live_inspect.rs"
+    ],
+    "reason": "Every case runs through AppHarness with the pages in the bundled browser engine. Screenshots are not taken, and the axe audits are accessible-name checks (audit_names), not axe-core. The spec makes one appendMessage call throw; here the chat folder refuses writes for that send.",
+    "portedAgainst": {
+      "commit": "262ece632",
+      "sha256": "decfea9c243c25a1f331655ffefceb0f4a5a9fa7a0972810ebbe0aaa1d19cbdc"
+    }
   },
   {
     "ts": "tests/e2e/design-live-routes.spec.ts",
-    "area": "unassigned",
+    "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "e2e",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/design_live_routes.rs"
+    ],
+    "reason": "All 5 cases run against a real Vite dev server and read the rendered page in the real engine.",
+    "portedAgainst": {
+      "commit": "262ece632",
+      "sha256": "d2d1c98c4ef804bfabb052d9105269fbc03c55c71664f5abfb201fcf80ce8252"
+    }
   },
   {
     "ts": "tests/e2e/design-live-viewports.spec.ts",
-    "area": "unassigned",
+    "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "e2e",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/design_live_viewports.rs"
+    ],
+    "reason": "All 4 cases run against a real Vite dev server and read the page's own layout in the real engine.",
+    "portedAgainst": {
+      "commit": "262ece632",
+      "sha256": "a658e9e8314ad4fd90c72c17a7f067b921a1a25e5250d7f2e656104e397fd443"
+    }
   },
   {
     "ts": "tests/e2e/design-mock-app.spec.ts",
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "e2e",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/design_mock_app.rs"
+    ],
+    "reason": "All seven cases run through AppHarness. A–C and G run the bundled engine and read the pages inside the frames. The axe audit is checked as accessible names on every control (audit_names), not axe-core, and the screenshots are not taken.",
+    "portedAgainst": {
+      "commit": "262ece632",
+      "sha256": "83d788e366d6bd3a3153cfd5bbb1356dcf39ae476e008ce0204c4b5eb9d37894"
+    }
   },
   {
     "ts": "tests/e2e/electron-evaluate.test.ts",

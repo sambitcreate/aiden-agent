@@ -115,6 +115,10 @@ members = [
     "crates/aiden-bot-routine-events",
     "crates/aiden-telegram",
     "crates/aiden-bot-handlers",
+    # v0.6 (Design mode, Studios, and aiden serve)
+    "crates/aiden-design-core",
+    "crates/aiden-studio",
+    "crates/aiden-design-canvas",
     # Tier 2: Rune feature crates (no cross-feature dependencies).
     "features/transcript",
     "features/composer",
@@ -134,6 +138,7 @@ members = [
     "features/bots",
     "features/bots-pages",
     "features/bot-bubbles",
+    "features/design-mode",
     # Tier 4: apps.
     "apps/aiden-desktop",
     "apps/aiden-server",
@@ -228,6 +233,9 @@ default-members = [
     "crates/aiden-bot-routine-events",
     "crates/aiden-telegram",
     "crates/aiden-bot-handlers",
+    "crates/aiden-design-core",
+    "crates/aiden-studio",
+    "crates/aiden-design-canvas",
     "features/transcript",
     "features/composer",
     "features/approvals",
@@ -246,6 +254,7 @@ default-members = [
     "features/bots",
     "features/bots-pages",
     "features/bot-bubbles",
+    "features/design-mode",
     "apps/aiden-desktop",
     "apps/aiden-server",
     "apps/aiden-sink",
@@ -349,6 +358,9 @@ aiden-bot-runtime = { path = "crates/aiden-bot-runtime" }
 aiden-bot-routine-events = { path = "crates/aiden-bot-routine-events" }
 aiden-telegram = { path = "crates/aiden-telegram" }
 aiden-bot-handlers = { path = "crates/aiden-bot-handlers" }
+aiden-design-core = { path = "crates/aiden-design-core" }
+aiden-studio = { path = "crates/aiden-studio" }
+aiden-design-canvas = { path = "crates/aiden-design-canvas" }
 aiden-feature-transcript = { path = "features/transcript" }
 aiden-feature-composer = { path = "features/composer" }
 aiden-feature-approvals = { path = "features/approvals" }
@@ -367,6 +379,7 @@ aiden-feature-devices = { path = "features/devices" }
 aiden-feature-bots = { path = "features/bots" }
 aiden-feature-bots-pages = { path = "features/bots-pages" }
 aiden-feature-bot-bubbles = { path = "features/bot-bubbles" }
+aiden-feature-design-mode = { path = "features/design-mode" }
 aiden-desktop = { path = "apps/aiden-desktop" }
 
 # Serialization. serde_json keeps object keys in insertion order, as JavaScript does.
@@ -451,6 +464,10 @@ rquickjs = "0.15.0"
 # JavaScript identifier classes (ID_Start / ID_Continue) for the admission scan's script lexer.
 unicode-id-start = "1.5.0"
 walkdir = "2.5.1"
+# Native OS filesystem watching (FSEvents on macOS, inotify on Linux) for Design Canvas & DESIGN.md.
+notify = "9.0.0"
+# Full YAML 1.2 spec-compliant parser with spans for DESIGN.md and workspace config files.
+saphyr-parser = "0.4.1"
 time = { version = "0.3.55", features = ["formatting", "parsing", "macros"] }
 image = { version = "0.25.10", default-features = false, features = ["png"] }
 

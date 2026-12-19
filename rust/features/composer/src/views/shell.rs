@@ -51,6 +51,12 @@ use super::question::{ask_user_question_composer, focus_proxy};
 use super::sr_only;
 use super::todo::todo_panel;
 use super::{css_mix, kit, shadows};
+use crate::design::{
+    DesignCommentSendToken, DesignCommentTray, DesignModeControls, DesignModeSource, MarkDesignCommentsResult,
+    design_comment_attachments, design_element_attachments, empty_design_chips_sentence,
+    empty_design_comments_sentence,
+};
+use crate::state::PendingDesignCommentSave;
 use crate::{ComposerHost, ComposerSlot, SendMode, SubmittedDraft};
 
 /// The message box's key.
@@ -59,18 +65,68 @@ pub const COMPOSER_INPUT_KEY: &str = "composer-input";
 pub const COMPOSER_KEY: &str = "composer";
 const SLASH_KEY: &str = "slash-palette";
 
+/// Whether an async `mark_design_comments_sent` save is pending for the currently open chat.
+pub(crate) fn comment_send_pending_for_open_chat<H: ComposerHost>(h: &H) -> bool {
+    let state = h.composer();
+    if !state.comment_send_pending {
+        return false;
+    }
+    match &state.pending_comment_save {
+        Some(prepared) => prepared.chat_id == h.snapshot().chat_id,
+        None => true,
+    }
+}
+
+/// Observes the open chat's workspace in the design element chip store outside of render, clearing
+/// chips if the chat moved to another workspace (`noteDesignElementChipsWorkspace`).
+pub fn sync_design_chip_workspace<H: ComposerHost>(h: &mut H) {
+    let chat_id = h.snapshot().chat_id.clone();
+    let workspace_id = h.snapshot().active_workspace_id.clone();
+    if let Some(store) = h.design_element_chip_store() {
+        store.borrow_mut().note_workspace(&chat_id, workspace_id.as_deref());
+    }
+}
+
+/// Active design mode controls for the open chat (`useDesignModeControls(chatId)`).
+pub(crate) fn active_design_controls<H: ComposerHost>(h: &H) -> Option<DesignModeControls> {
+    let controls = h.design_mode_controls()?;
+    (controls.chat_id == h.snapshot().chat_id).then_some(controls)
+}
+
+/// Active queued design comments tray for the open chat (`useDesignCommentTray(chatId)`).
+pub(crate) fn active_design_comment_tray<H: ComposerHost>(h: &H) -> Option<DesignCommentTray> {
+    let tray = h.design_comment_tray()?;
+    (tray.chat_id == h.snapshot().chat_id && !tray.comments.is_empty()).then_some(tray)
+}
+
+/// Whether pointed-at design element chips count, show and send (`designLive && designControls?.on`).
+pub(crate) fn element_chips_live<H: ComposerHost>(h: &H) -> bool {
+    h.design_live() && active_design_controls(h).is_some_and(|c| c.on)
+}
+
+pub(crate) fn has_active_design_comments<H: ComposerHost>(h: &H) -> bool {
+    active_design_comment_tray(h).is_some()
+}
+
+pub(crate) fn has_active_design_element_chips<H: ComposerHost>(h: &H) -> bool {
+    element_chips_live(h)
+        && h.design_element_chip_store().is_some_and(|store| !store.borrow().chips(&h.snapshot().chat_id).is_empty())
+}
+
 /// The commands v0.1 runs (the rest of the catalog is hidden, D10), plus the v0.2/v0.3 ones a
 /// desktop host runs (`visualize`, `btw`, `clone`, `copy`, `export`, `fork`, `worktree`, `goal`,
-/// `until`, `follow`).
+/// `until`, `follow`), plus `/design` when design mode is available for this chat.
 fn active_commands_for<H: ComposerHost>(h: &H) -> Vec<SlashCommandDefinition> {
     if !h.surfaces().slash_commands {
         return Vec::new();
     }
     let arg_cmds = h.supports_argument_slash_commands();
+    let design_offered = active_design_controls(h).is_some();
     SLASH_COMMANDS
         .iter()
         .filter(|c| {
             c.active_in_v0_1()
+                || (design_offered && c.name == "design")
                 || (arg_cmds
                     && matches!(
                         c.name,
@@ -216,6 +272,30 @@ fn pick_command<H: ComposerHost>(h: &mut H, session: &SlashSession, command: &Sl
             return;
         }
     }
+    if command.name == "design" {
+        let checked = aiden_slash::actions::validate_slash_command_argument(command, &session.argument);
+        if !checked.valid {
+            let reason = checked.reason.unwrap_or_else(|| "That command argument is invalid.".to_owned());
+            h.toast(&reason, None);
+            return;
+        }
+        let on = checked.value.as_deref() != Some("off");
+        if h.set_design_mode(on, DesignModeSource::Slash) {
+            let next_text = draft.get(..session.token_start).unwrap_or("").to_owned();
+            let caret = next_text.len();
+            {
+                let state = h.composer_mut();
+                state.edit = rune::TextEdit::new(&next_text);
+                state.edit.set_caret(caret);
+                state.slash = crate::SlashUi::default();
+                state.send_error = None;
+                state.client_send_blocked_reason = None;
+            }
+            h.persist_draft(&next_text);
+        }
+        tx.focus(COMPOSER_INPUT_KEY, false);
+        return;
+    }
     if slash_command_waits_for_argument(command) && session.argument.trim().is_empty() {
         let (completed, caret) = complete_slash_command_token(&draft, session.token_start, command);
         let state = h.composer_mut();
@@ -317,7 +397,7 @@ fn remaining_inline_bytes(attachments: &[aiden_protocol::Attachment]) -> u64 {
 /// Whether attachment intake is currently blocked (in-flight send, active read, or count/byte limits reached).
 pub fn attachment_intake_blocked<H: ComposerHost>(h: &H) -> bool {
     let state = h.composer();
-    if state.sending || state.attach_op.is_busy() {
+    if state.sending || comment_send_pending_for_open_chat(h) || state.attach_op.is_busy() {
         return true;
     }
     let slots = aiden_shared::attachment_contract::attachment_slots_remaining(state.attachments.len() as f64);
@@ -436,17 +516,38 @@ impl DetachedSubmission {
     }
 }
 
-/// Captures an in-flight submission when the composer unmounts before the host answers, so the
-/// pending send continuation can still settle `DraftStore` once it finishes.
+/// Captures an in-flight submission (including a parked async design-comment save) when the
+/// composer unmounts or switches chats before the host answers, so the pending send continuation
+/// can still settle `DraftStore` once it finishes and the newly opened chat is not blocked.
 pub fn detach_pending_send<H: ComposerHost>(h: &mut H) -> Option<DetachedSubmission> {
+    sync_design_chip_workspace(h);
     let current_text = h.composer().edit.text.clone();
-    let pending = h.composer_mut().pending_send.take()?;
-    h.composer_mut().sending = false;
+    let state = h.composer_mut();
+    let pending_send = state.pending_send.take();
+    state.sending = false;
+    let pending_comment = state.pending_comment_save.take();
+    state.comment_send_pending = false;
+    if let Some(prepared) = pending_comment {
+        let detached = DetachedSubmission {
+            chat_id: prepared.chat_id.clone(),
+            submitted_text: prepared.raw_text.clone(),
+            current_text: current_text.clone(),
+        };
+        state.detached_comment_saves.push_back(prepared);
+        return match pending_send {
+            Some(pending) => {
+                Some(DetachedSubmission { chat_id: pending.chat_id, submitted_text: pending.raw_text, current_text })
+            }
+            None => Some(detached),
+        };
+    }
+    let pending = pending_send?;
     Some(DetachedSubmission { chat_id: pending.chat_id, submitted_text: pending.raw_text, current_text })
 }
 
 /// Settles an in-flight send started by [`submit`]. On `Err`, restores the draft text,
-/// `@` mention chips, and attachments within the composer's count and inline-byte budgets.
+/// `@` mention chips, and attachments within the composer's count and inline-byte budgets, and
+/// rolls back any design comments / element chips taken for this send.
 pub fn settle_send<H: ComposerHost>(h: &mut H, result: Result<(), String>, tx: &mut Tx) {
     let pending = h.composer_mut().pending_send.take();
     h.composer_mut().sending = false;
@@ -454,6 +555,8 @@ pub fn settle_send<H: ComposerHost>(h: &mut H, result: Result<(), String>, tx: &
         Ok(()) => {
             let current_text = h.composer().edit.text.clone();
             let settled_chat_id = pending.as_ref().map(|p| p.chat_id.clone());
+            let comment_send = pending.as_ref().and_then(|p| p.design_comment_send);
+            let chip_send = pending.as_ref().and_then(|p| p.design_chip_send);
             let state = h.composer_mut();
             state.send_error = None;
             state.client_send_blocked_reason = None;
@@ -471,9 +574,19 @@ pub fn settle_send<H: ComposerHost>(h: &mut H, result: Result<(), String>, tx: &
             if let Some(chat_id) = settled_chat_id {
                 h.settle_draft_submission(&chat_id, true, &current_text);
             }
+            if let Some(token) = comment_send {
+                h.finish_design_comment_send(token, true);
+            }
+            if let Some(token) = chip_send
+                && let Some(store) = h.design_element_chip_store()
+            {
+                store.borrow_mut().finish_send(token, true);
+            }
         }
         Err(reason) => {
             let mut restored_for_persist: Option<String> = None;
+            let comment_send = pending.as_ref().and_then(|p| p.design_comment_send);
+            let chip_send = pending.as_ref().and_then(|p| p.design_chip_send);
             let state = h.composer_mut();
             state.send_error = Some(reason);
             if let Some(pending) = pending {
@@ -487,8 +600,10 @@ pub fn settle_send<H: ComposerHost>(h: &mut H, result: Result<(), String>, tx: &
                         state.mentions.push(mention);
                     }
                 }
+                // Restore only the person's own draft attachments; transient design comment /
+                // element attachments belong to the failed send and never enter the attachment row.
                 let combined =
-                    aiden_slash::core::failed_send_attachments(&pending.draft.attachments, &state.attachments, |a| {
+                    aiden_slash::core::failed_send_attachments(&pending.draft_attachments, &state.attachments, |a| {
                         a.id.as_str()
                     });
                 state.attachments = aiden_composer_core::attach::accept_composer_attachments(&[], &combined, true);
@@ -507,9 +622,219 @@ pub fn settle_send<H: ComposerHost>(h: &mut H, result: Result<(), String>, tx: &
             if let Some(restored_text) = restored_for_persist {
                 h.persist_draft(&restored_text);
             }
+            if let Some(token) = comment_send {
+                h.finish_design_comment_send(token, false);
+            }
+            if let Some(token) = chip_send
+                && let Some(store) = h.design_element_chip_store()
+            {
+                store.borrow_mut().finish_send(token, false);
+            }
         }
     }
     tx.focus(COMPOSER_INPUT_KEY, false);
+}
+
+/// Settles the sole in-flight asynchronous `mark_design_comments_sent` save started by [`submit`].
+///
+/// If more than one save is in flight concurrently (for example after switching chats), this
+/// function is a no-op to prevent settling the wrong chat with the wrong token — callers must
+/// settle by the `save_id` delivered to `ComposerHost::mark_design_comments_sent` using
+/// [`settle_design_comment_save_by_id`].
+pub fn settle_design_comment_save<H: ComposerHost>(h: &mut H, result: Option<DesignCommentSendToken>, tx: &mut Tx) {
+    let (prepared, detached) = {
+        let state = h.composer_mut();
+        let in_flight = usize::from(state.pending_comment_save.is_some()) + state.detached_comment_saves.len();
+        if in_flight > 1 {
+            return;
+        }
+        if let Some(pending) = state.pending_comment_save.take() {
+            state.comment_send_pending = false;
+            (pending, false)
+        } else if let Some(detached) = state.detached_comment_saves.pop_front() {
+            (detached, true)
+        } else {
+            state.comment_send_pending = false;
+            return;
+        }
+    };
+    finish_prepared_send(h, prepared, Some(result), detached, tx);
+}
+
+/// Settles a specific asynchronous `mark_design_comments_sent` save by its unique `save_id`
+/// (matching either the active `pending_comment_save` or a detached save from an earlier chat).
+pub fn settle_design_comment_save_by_id<H: ComposerHost>(
+    h: &mut H,
+    save_id: u64,
+    result: Option<DesignCommentSendToken>,
+    tx: &mut Tx,
+) {
+    let found = {
+        let state = h.composer_mut();
+        if state.pending_comment_save.as_ref().is_some_and(|p| p.save_id == save_id) {
+            state.comment_send_pending = false;
+            state.pending_comment_save.take().map(|p| (p, false))
+        } else if let Some(pos) = state.detached_comment_saves.iter().position(|p| p.save_id == save_id) {
+            state.detached_comment_saves.remove(pos).map(|p| (p, true))
+        } else {
+            None
+        }
+    };
+    if let Some((prepared, detached)) = found {
+        finish_prepared_send(h, prepared, Some(result), detached, tx);
+    }
+}
+
+/// Settles an asynchronous `mark_design_comments_sent` save for a specific `chat_id` when
+/// uniquely identified (matching either the active `pending_comment_save` or a detached save from
+/// a previously open chat). Prefer [`settle_design_comment_save_by_id`]; when more than one save
+/// for `chat_id` is in flight, this is a no-op so concurrent saves for the same chat cannot swap.
+pub fn settle_design_comment_save_for_chat<H: ComposerHost>(
+    h: &mut H,
+    chat_id: &str,
+    result: Option<DesignCommentSendToken>,
+    tx: &mut Tx,
+) {
+    let found = {
+        let state = h.composer_mut();
+        let detached_matches = state.detached_comment_saves.iter().filter(|p| p.chat_id == chat_id).count();
+        let active_match = usize::from(state.pending_comment_save.as_ref().is_some_and(|p| p.chat_id == chat_id));
+        if detached_matches + active_match > 1 {
+            None
+        } else if let Some(pos) = state.detached_comment_saves.iter().position(|p| p.chat_id == chat_id) {
+            state.detached_comment_saves.remove(pos).map(|p| (p, true))
+        } else if state.pending_comment_save.as_ref().is_some_and(|p| p.chat_id == chat_id) {
+            state.comment_send_pending = false;
+            state.pending_comment_save.take().map(|p| (p, false))
+        } else {
+            None
+        }
+    };
+    if let Some((prepared, detached)) = found {
+        finish_prepared_send(h, prepared, Some(result), detached, tx);
+    }
+}
+
+fn finish_prepared_send<H: ComposerHost>(
+    h: &mut H,
+    prepared: PendingDesignCommentSave,
+    comment_result: Option<Option<DesignCommentSendToken>>,
+    detached: bool,
+    tx: &mut Tx,
+) {
+    let live_composer = !detached && prepared.chat_id == h.snapshot().chat_id;
+    let comment_token = match comment_result {
+        Some(None) => {
+            const MSG: &str = "Couldn't save your design comments, so nothing was sent. Try again.";
+            if live_composer {
+                h.composer_mut().client_send_blocked_reason = Some(MSG.to_owned());
+            } else {
+                h.toast_error(MSG, None);
+            }
+            return;
+        }
+        Some(Some(token)) => Some(token),
+        None => None,
+    };
+    // Exactly the chips that went into the attachments; a chip added while `markSent` was pending
+    // stays for the next send.
+    let chip_token = if !prepared.peeked_chip_ids.is_empty() {
+        h.design_element_chip_store()
+            .and_then(|store| store.borrow_mut().take(&prepared.chat_id, &prepared.peeked_chip_ids))
+    } else {
+        None
+    };
+    if let Err(err) = h.mark_draft_submission(&prepared.chat_id, &prepared.submission_text) {
+        if let Some(token) = comment_token {
+            h.finish_design_comment_send(token, false);
+        }
+        if let Some(token) = chip_token
+            && let Some(store) = h.design_element_chip_store()
+        {
+            store.borrow_mut().finish_send(token, false);
+        }
+        if live_composer {
+            h.composer_mut().send_error = Some(err.clone());
+        }
+        h.toast_error(&err, None);
+        return;
+    }
+    let submitted = prepared.draft;
+    if !live_composer {
+        // The save was detached (or the open chat changed) while `mark_design_comments_sent` was
+        // in flight: send directly to `prepared.chat_id` without touching or clearing the open
+        // composer's draft (even if the user later returned to `prepared.chat_id` and typed more).
+        let outcome = h.send_to_chat(&prepared.chat_id, submitted, prepared.mode, prepared.visualize);
+        match outcome {
+            Ok(()) => {
+                let current_text = if prepared.chat_id == h.snapshot().chat_id {
+                    h.composer().edit.text.clone()
+                } else {
+                    String::new()
+                };
+                h.settle_draft_submission(&prepared.chat_id, true, &current_text);
+                if let Some(token) = comment_token {
+                    h.finish_design_comment_send(token, true);
+                }
+                if let Some(token) = chip_token
+                    && let Some(store) = h.design_element_chip_store()
+                {
+                    store.borrow_mut().finish_send(token, true);
+                }
+            }
+            Err(reason) => {
+                // Leave any unresolved draft marker intact (matching TS) and never clobber text
+                // typed after returning to `prepared.chat_id`.
+                if let Some(token) = comment_token {
+                    h.finish_design_comment_send(token, false);
+                }
+                if let Some(token) = chip_token
+                    && let Some(store) = h.design_element_chip_store()
+                {
+                    store.borrow_mut().finish_send(token, false);
+                }
+                h.toast_error(&reason, None);
+            }
+        }
+        return;
+    }
+    {
+        let state = h.composer_mut();
+        state.skill_selection = selected_skill_composer_reducer(
+            &state.skill_selection,
+            SelectedSkillComposerAction::SendStarted { submitted_revision: prepared.submitted_skill_revision },
+        );
+        let optimistic_skill_revision = state.skill_selection.revision;
+        state.sending = true;
+        state.pending_send = Some(crate::state::PendingSend {
+            chat_id: prepared.chat_id,
+            draft: submitted.clone(),
+            draft_attachments: prepared.draft_attachments,
+            raw_text: prepared.raw_text,
+            mentions: prepared.mentions,
+            optimistic_skill_revision,
+            design_comment_send: comment_token,
+            design_chip_send: chip_token,
+        });
+        state.edit = rune::TextEdit::new("");
+        state.attachments.clear();
+        state.mentions.clear();
+        state.grabbed_elements.clear();
+        state.grabbed_chip_open = None;
+        state.grabbed_chip_pinned = false;
+        state.history_palette_suppress = None;
+        state.client_send_blocked_reason = None;
+        state.send_error = None;
+    }
+    h.persist_draft("");
+    if prepared.visualize {
+        let res = h.send_with_options(submitted, prepared.mode, true);
+        settle_send(h, res, tx);
+    } else if let Some(result) = h.send_deferred(submitted, prepared.mode) {
+        settle_send(h, result, tx);
+    } else {
+        tx.focus(COMPOSER_INPUT_KEY, false);
+    }
 }
 
 /// Settles a Steer submission's [`SteerDraftOutcome`] from the runtime: rejected or unknown
@@ -555,6 +880,7 @@ fn submit_with_alternate<H: ComposerHost>(h: &mut H, tx: &mut Tx, alternate_busy
         let _ = commit_history(h, tx);
         return;
     }
+    sync_design_chip_workspace(h);
     let snap = h.snapshot();
     let state = h.composer();
     let text = state.edit.text.clone();
@@ -563,10 +889,34 @@ fn submit_with_alternate<H: ComposerHost>(h: &mut H, tx: &mut Tx, alternate_busy
     let grabbed_elements = state.grabbed_elements.clone();
     let selected_skill = state.skill_selection.selected.clone();
     let submitted_skill_revision = state.skill_selection.revision;
+    let has_design_comments = has_active_design_comments(h);
+    let has_design_chips = has_active_design_element_chips(h);
     if state.sending
-        || (text.trim().is_empty() && attachments.is_empty() && mentions.is_empty() && grabbed_elements.is_empty())
+        || comment_send_pending_for_open_chat(h)
+        || (text.trim().is_empty()
+            && attachments.is_empty()
+            && mentions.is_empty()
+            && grabbed_elements.is_empty()
+            && !has_design_comments
+            && !has_design_chips)
     {
         return;
+    }
+    // `/design` and `/design off` run directly when design mode is available for this chat.
+    if h.surfaces().slash_commands {
+        let active_cmds = active_commands_for(h);
+        if let Some((command, session)) = aiden_slash::core::parse_submitted_slash_command(&text, &active_cmds)
+            .filter(|(command, _)| command.name == "design")
+        {
+            let avail = h.slash_command_availability(command);
+            if !avail.available {
+                let reason = avail.reason.unwrap_or_else(|| "That command is unavailable right now.".to_owned());
+                h.composer_mut().client_send_blocked_reason = Some(reason);
+                return;
+            }
+            pick_command(h, &session, command, tx);
+            return;
+        }
     }
     if let Some(selected) = &selected_skill {
         let (active_ws, catalog) = active_skill_catalog(h);
@@ -784,48 +1134,108 @@ fn submit_with_alternate<H: ComposerHost>(h: &mut H, tx: &mut Tx, alternate_busy
         return;
     };
     let chat_id = h.snapshot().chat_id.clone();
-    let submission_text =
-        if mentions.is_empty() { text.clone() } else { message_with_mentions(text.trim(), &mentions) };
-    if let Err(err) = h.mark_draft_submission(&chat_id, &submission_text) {
-        h.composer_mut().send_error = Some(err.clone());
-        h.toast_error(&err, None);
+    let supports_images = !h.snapshot().text_only_model;
+    // Steer takes text only, so queued design comments and pointed-at elements wait for the next send.
+    let tray_comments = if mode != SendMode::Steer { active_design_comment_tray(h) } else { None };
+    let peeked_chips = if mode != SendMode::Steer && element_chips_live(h) {
+        h.design_element_chip_store().and_then(|store| store.borrow().peek(&chat_id))
+    } else {
+        None
+    };
+    let draft_attachments = attachments.clone();
+    let mut send_attachments = attachments;
+    let mut send_text = final_text;
+    if let Some(tray) = &tray_comments {
+        let seq = {
+            let st = h.composer_mut();
+            st.design_attachment_seq += 1;
+            st.design_attachment_seq
+        };
+        let Some(extra) = design_comment_attachments(tray, &send_attachments, supports_images, &format!("dc-{seq}"))
+        else {
+            h.composer_mut().client_send_blocked_reason =
+                Some("Remove some attachments to send your design comments with this message.".to_owned());
+            return;
+        };
+        send_attachments.extend(extra);
+        if send_text.trim().is_empty() {
+            send_text = empty_design_comments_sentence(tray.comments.len()).to_owned();
+        }
+    }
+    // The elements fit in the room the comments left; nothing is taken or marked until both fit.
+    if let Some(peeked) = &peeked_chips {
+        let seq = {
+            let st = h.composer_mut();
+            st.design_attachment_seq += 1;
+            st.design_attachment_seq
+        };
+        let Some(extra) = design_element_attachments(
+            &peeked.chips,
+            &peeked.crops,
+            &send_attachments,
+            supports_images,
+            &format!("de-{seq}"),
+        ) else {
+            h.composer_mut().client_send_blocked_reason =
+                Some("Remove some attachments to send the design elements you pointed at.".to_owned());
+            return;
+        };
+        send_attachments.extend(extra);
+        if send_text.trim().is_empty() {
+            send_text = empty_design_chips_sentence(&peeked.chips).to_owned();
+        }
+    }
+    if tray_comments.is_none()
+        && peeked_chips.is_none()
+        && send_text.trim().is_empty()
+        && draft_attachments.is_empty()
+        && grabbed_elements.is_empty()
+    {
         return;
     }
-    let submitted = SubmittedDraft { text: final_text, attachments, skill: selected_skill, grabbed_elements };
-    {
+    let submission_text =
+        if mentions.is_empty() { text.clone() } else { message_with_mentions(text.trim(), &mentions) };
+    let peeked_chip_ids: Vec<String> =
+        peeked_chips.as_ref().map(|p| p.chips.iter().map(|c| c.id().to_owned()).collect()).unwrap_or_default();
+    let submitted =
+        SubmittedDraft { text: send_text, attachments: send_attachments, skill: selected_skill, grabbed_elements };
+    let save_id = {
         let state = h.composer_mut();
-        state.skill_selection = selected_skill_composer_reducer(
-            &state.skill_selection,
-            SelectedSkillComposerAction::SendStarted { submitted_revision: submitted_skill_revision },
-        );
-        let optimistic_skill_revision = state.skill_selection.revision;
-        state.sending = true;
-        state.pending_send = Some(crate::state::PendingSend {
-            chat_id,
-            draft: submitted.clone(),
-            raw_text: text,
-            mentions,
-            optimistic_skill_revision,
-        });
-        state.edit = rune::TextEdit::new("");
-        state.attachments.clear();
-        state.mentions.clear();
-        state.grabbed_elements.clear();
-        state.grabbed_chip_open = None;
-        state.grabbed_chip_pinned = false;
-        state.history_palette_suppress = None;
-        state.client_send_blocked_reason = None;
-        state.send_error = None;
+        state.design_comment_save_seq = state.design_comment_save_seq.wrapping_add(1).max(1);
+        state.design_comment_save_seq
+    };
+    let prepared = PendingDesignCommentSave {
+        save_id,
+        chat_id: chat_id.clone(),
+        draft: submitted,
+        draft_attachments,
+        raw_text: text,
+        submission_text,
+        mentions,
+        submitted_skill_revision,
+        mode,
+        visualize,
+        peeked_chip_ids,
+    };
+    if let Some(tray) = tray_comments {
+        let ids: Vec<String> = tray.comments.iter().map(|c| c.id.clone()).collect();
+        h.composer_mut().comment_send_pending = true;
+        match h.mark_design_comments_sent(&chat_id, &ids, save_id) {
+            MarkDesignCommentsResult::Pending => {
+                let state = h.composer_mut();
+                if let Some(prev) = state.pending_comment_save.replace(prepared) {
+                    state.detached_comment_saves.push_back(prev);
+                }
+                return;
+            }
+            MarkDesignCommentsResult::Ready(result) => {
+                h.composer_mut().comment_send_pending = false;
+                finish_prepared_send(h, prepared, Some(result), false, tx);
+                return;
+            }
+        }
     }
-    h.persist_draft("");
-    if visualize {
-        let res = h.send_with_options(submitted, mode, true);
-        settle_send(h, res, tx);
-    } else if let Some(result) = h.send_deferred(submitted, mode) {
-        settle_send(h, result, tx);
-    } else {
-        tx.focus(COMPOSER_INPUT_KEY, false);
-    }
+    finish_prepared_send(h, prepared, None, false, tx);
 }
 
 /// The shell's capture-phase keys: prompt history browsing, `@` mention picker, slash palette,
@@ -1084,7 +1494,9 @@ fn shell_keys<H: ComposerHost>(h: &mut H, ev: &KeyEvent, tx: &mut Tx) -> bool {
         let draft_empty = st.edit.text.is_empty()
             && st.attachments.is_empty()
             && st.mentions.is_empty()
-            && st.grabbed_elements.is_empty();
+            && st.grabbed_elements.is_empty()
+            && !has_active_design_comments(h)
+            && !has_active_design_element_chips(h);
         if snap.is_generating && !snap.stopping && draft_empty {
             h.stop();
             return true;
@@ -1456,7 +1868,8 @@ fn slash_palette<H: ComposerHost + 'static>(host: &H, p: &Pal, t: &Type) -> El {
             }
         }
         _ => {
-            let command_count = SLASH_COMMANDS.iter().filter(|c| c.name != "design").count();
+            let design_offered = active_design_controls(host).is_some();
+            let command_count = SLASH_COMMANDS.iter().filter(|c| design_offered || c.name != "design").count();
             format!("{command_count} command{}.", if command_count == 1 { "" } else { "s" })
         }
     };
@@ -1966,8 +2379,10 @@ fn busy_can_submit<H: ComposerHost>(h: &H) -> bool {
     let has_draft = !state.edit.text.trim().is_empty()
         || !state.attachments.is_empty()
         || !state.mentions.is_empty()
-        || !state.grabbed_elements.is_empty();
-    has_draft && !snap.stopping && !state.sending
+        || !state.grabbed_elements.is_empty()
+        || has_active_design_comments(h)
+        || has_active_design_element_chips(h);
+    has_draft && !snap.stopping && !state.sending && !comment_send_pending_for_open_chat(h)
 }
 
 /// Opens the mode menu with the first enabled mode highlighted (Radix's keyboard open).
@@ -2252,7 +2667,9 @@ fn send_controls<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &T
     let has_draft = !state.edit.text.trim().is_empty()
         || !state.attachments.is_empty()
         || !state.mentions.is_empty()
-        || !state.grabbed_elements.is_empty();
+        || !state.grabbed_elements.is_empty()
+        || has_active_design_comments(host)
+        || has_active_design_element_chips(host);
     let mut out = row().items_center().gap(6.0);
     if snap.is_generating {
         let ink = aiden_ui::components::button::look(p, Variant::Filled, false).ink;
@@ -2278,7 +2695,13 @@ fn send_controls<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &T
                 .size(Size::Small)
                 .icon(&lucide::ARROW_UP)
                 .icon_only()
-                .disabled(!has_draft || !snap.ready || state.sending || voice_busy)
+                .disabled(
+                    !has_draft
+                        || !snap.ready
+                        || state.sending
+                        || comment_send_pending_for_open_chat(host)
+                        || voice_busy,
+                )
                 .on_press(|h: &mut H, tx| submit(h, tx))
                 .build(p, t),
         );
@@ -2319,6 +2742,9 @@ pub fn composer<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &Ty
         // The queue strip sits 4 pt over the shell's top edge, as the stack's bar does
         // (`-mb-1` on top of the dock's 6 pt gap).
         out = out.child(queued_row(host, p, t).mb(-10.0));
+    }
+    if has_active_design_comments(host) {
+        out = out.child(super::design::design_comment_tray(host, p, t));
     }
 
     if let Some(prompt) = &snap.question {
@@ -2538,7 +2964,8 @@ pub fn composer<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &Ty
     let meter_compact = state.shell_width > 0.0 && state.shell_width <= 460.0;
     let footer_wrap = state.shell_width > 0.0 && state.shell_width <= 420.0;
     let mut trailing = row().items_center().gap(6.0);
-    if snap.show_context_meter {
+    // Design mode uses a quieter composer beside the canvas, so it hides the context meter.
+    if snap.show_context_meter && !active_design_controls(host).is_some_and(|c| c.on) {
         trailing = trailing.child(context_meter_with_compact::<H>(
             snap.context.as_ref(),
             snap.compacting,
@@ -2589,6 +3016,9 @@ pub fn composer<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &Ty
         shell = shell.child(mention_chips(host, p, t));
     }
     if let Some(chips) = super::grabbed_chips::grabbed_chips(host, p, t) {
+        shell = shell.child(chips);
+    }
+    if let Some(chips) = super::design::design_element_chips(host, p, t) {
         shell = shell.child(chips);
     }
     if !crate::grab::visible_attachment_indices(state).is_empty() {

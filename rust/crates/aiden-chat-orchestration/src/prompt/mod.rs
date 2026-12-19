@@ -22,6 +22,7 @@
 //! in v0.1.
 
 pub mod assembly;
+pub mod design_notes;
 pub mod frozen_state;
 pub mod head;
 pub mod memory_ext;
@@ -35,6 +36,19 @@ pub use assembly::{
     WorkspaceChatBasePromptInput, assemble_chat_prompt, assemble_workspace_prompt_with_memory,
     build_workspace_chat_base_prompt, extension_skills_prompt, extension_volatile_system_prompt,
     resolve_contribution_snapshot,
+};
+pub use design_notes::{
+    CANVAS_STATUS_SECTION, DESIGN_INSPECT_PAGE_DATA_LINE, DESIGN_LIVE_KILL_SWITCH, DESIGN_MD_MAX_BYTES, DESIGN_MD_NAME,
+    DESIGN_MODE_KILL_SWITCH, DESIGN_MODE_SECTION, DESIGN_PAGE_INSPECT_NOTE_MAX_PAGES, DESIGN_PAGE_INSPECT_SECTION,
+    DESIGN_PAGE_INSPECT_WAIT_MS, DesignAppRootsFn, DesignAppRootsResult, DesignMdFailureStatus, DesignMdInvalidReason,
+    DesignMdLintFn, DesignMdOffer, DesignMdOffers, DesignMdReader, DesignMdRootEntry, DesignMdSource, DesignMdState,
+    DesignMdSummary, DesignMdTurn, DesignMdTurnDeps, DesignPromptMode, LIMITED_APP_PROMPT_MARKER,
+    LIVE_APP_PROMPT_MARKER, LIVE_DESIGN_MD_PROMPT_BULLET, LocatedDesignMd, WrittenPageReport,
+    canvas_status_note_if_changed, canvas_status_note_text, canvas_status_notes_in, create_design_md_turn,
+    design_inspect_note_text, design_inspect_notes_in, design_live_enabled, design_live_enabled_with,
+    design_md_offer_sentence, design_md_status_sentence, design_mode_enabled, design_mode_enabled_with,
+    design_mode_prompt_section, is_safe_workspace_relative_path, locate_design_md, with_canvas_status_note,
+    with_design_inspect_note, with_design_mode_section, with_journaled_canvas_status_note,
 };
 pub use frozen_state::{
     CHAT_HEAD_STATE_ENTRY, ChatHeadEntry, ChatStateRecord, ChatTurnState, ChatTurnStatePlan,

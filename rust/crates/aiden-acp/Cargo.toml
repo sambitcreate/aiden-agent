@@ -11,6 +11,7 @@ aiden-approvals.workspace = true
 aiden-composer-core.workspace = true
 aiden-config.workspace = true
 aiden-core.workspace = true
+aiden-design-canvas.workspace = true
 aiden-fs.workspace = true
 aiden-generation-core.workspace = true
 aiden-git = { path = "../aiden-git" }

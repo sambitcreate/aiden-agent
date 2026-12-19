@@ -506,7 +506,7 @@ hand-editable and merge-friendly; one entry per line block, sorted by `ts`.
 | --- | --- | --- |
 | `parity check` | Structural validation (below). Default mode in CI. | 1 on any error |
 | `parity check --strict` | Also fails on stale ports (TS changed since `portedAgainst`) and on unregistered TS files | 1 |
-| `parity check --milestone <m>` | Fails unless every `<m>` entry is `ported` or `not-applicable` and none of its `excludedCases` names `<m>`. Cumulative: an entry of an earlier milestone also fails when one of its `excludedCases` is deferred to a milestone after its own and at or before `<m>` (a v0.1 row with a case excluded to v0.2 fails `--milestone v0.2`). `cargo xtask ci` runs it with `GATE_MILESTONE` (currently `v0.5`) | 1 |
+| `parity check --milestone <m>` | Fails unless every `<m>` entry is `ported` or `not-applicable` and none of its `excludedCases` names `<m>`. Cumulative: an entry of an earlier milestone also fails when one of its `excludedCases` is deferred to a milestone after its own and at or before `<m>` (a v0.1 row with a case excluded to v0.2 fails `--milestone v0.2`). `cargo xtask ci` runs it with `GATE_MILESTONE` (currently `v0.6`) | 1 |
 | `parity verify --junit <path>` | Reads nextest's JUnit report and fails if any `/// ts:` test of a `ported` entry did not run and pass (catches `#[ignore]`, cfg-ed out, or filtered tests) | 1 |
 | `parity report [--json\|--markdown]` | Progress per area × milestone (files and cases), stale list; prints to stdout only | 0 |
 | `parity seed` / `parity sync` | Seed once; `sync` adds new TS files as `pending`/`unassigned` and marks deleted ones `ts-removed` (writes the ledger; never in CI) | 0 |
@@ -765,7 +765,7 @@ Ubuntu.
 ### 3.8 CI for the Rust workspace
 
 Landed in v0.2 (wave D). The jobs as they run are in [`docs/ci.md`](../../ci.md): required
-`rust-parity` (`parity check --strict --milestone v0.5` since 2026-12-17, matching `GATE_MILESTONE`; also runs
+`rust-parity` (`parity check --strict --milestone v0.6` since 2026-12-18, matching `GATE_MILESTONE`; also runs
 on TS test-file changes), `rust-static` and `rust-test` (Linux, `ci` and `e2e` profiles, then
 `parity verify`); report-only `rust-goldens-linux` (the 3.6.2 container) and `rust-macos` (golden
 profile on PRs, whole `cargo xtask ci` on `main`). The original proposal follows; where it differs,

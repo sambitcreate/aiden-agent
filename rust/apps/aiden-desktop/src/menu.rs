@@ -51,7 +51,29 @@ pub fn template(s: &App) -> Vec<MenuNode> {
         V0_2_COMMANDS.iter().copied().filter(|&id| s.kernel.commands.can_run(id, s)).collect();
     let input = MenuTemplateInput { platform, app_name: APP_NAME, bindings: &bindings, available: Some(&available) };
     let nodes = application_menu_template(&input);
-    CommandSurface::v0_2().filter_menu(drop_unavailable_actions(nodes))
+    let mut filtered = CommandSurface::v0_2().filter_menu(drop_unavailable_actions(nodes));
+    if s.design_mode_enabled() {
+        let enabled = !matches!(s.route(), aiden_shell_core::route::Route::Settings { .. })
+            && s.open_chat_id().is_some_and(|cid| s.design_pane.mode_store.available(Some(cid)));
+        let design_item = MenuNode {
+            label: Some("Toggle Design Mode".to_owned()),
+            accelerator: s.bindings().get(CommandId::DesignToggle).map(str::to_owned),
+            register_accelerator: Some(false),
+            enabled: Some(enabled),
+            command: Some((CommandId::DesignToggle, CommandItemMode::Shown)),
+            ..MenuNode::default()
+        };
+        if let Some(view_menu) = filtered.iter_mut().find(|n| n.name() == Some("View"))
+            && let Some(items) = view_menu.submenu.as_mut()
+        {
+            let insert_at = items
+                .iter()
+                .position(|n| n.command.is_some_and(|(id, _)| id == CommandId::EnvironmentToggle))
+                .map_or(items.len(), |i| i + 1);
+            items.insert(insert_at, design_item);
+        }
+    }
+    filtered
 }
 
 /// Drop menu actions v0.1 cannot run: the updater (zero update traffic in v0.1).
@@ -121,6 +143,14 @@ pub fn on_key(s: &mut App, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
 /// Runs a command the menu delivers, with the same gating the renderer applies to a menu click
 /// (`commandExecutionAllowed`: a foreign dialog only lets the palette through).
 pub fn deliver(s: &mut App, id: CommandId, tx: &mut Tx) -> bool {
+    if id == CommandId::DesignToggle {
+        if !s.design_mode_enabled() || s.modal_open() {
+            return false;
+        }
+        return s.toggle_open_chat_design_mode(
+            aiden_feature_design_mode::app_chrome::design_mode::DesignModeSource::Shortcut,
+        );
+    }
     if !CommandSurface::v0_2().dispatchable(id) {
         return false;
     }

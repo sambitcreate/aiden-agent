@@ -144,6 +144,11 @@ impl LoopbackPorts {
         }
     }
 
+    /// Every held port (`[...aidenLoopbackPorts]`).
+    pub fn ports(&self) -> Vec<u16> {
+        self.holders.lock().unwrap_or_else(PoisonError::into_inner).keys().copied().collect()
+    }
+
     /// `has(port)`.
     pub fn has(&self, port: u16) -> bool {
         self.holders.lock().unwrap_or_else(PoisonError::into_inner).contains_key(&port)

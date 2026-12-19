@@ -1,0 +1,30 @@
+[package]
+name = "aiden-studio"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Headless Studio assets store, image validation, delivery, startup, and request handling."
+
+[dependencies]
+aiden-core.workspace = true
+aiden-fs.workspace = true
+aiden-json.workspace = true
+base64.workspace = true
+flate2.workspace = true
+image = { workspace = true, features = ["jpeg", "webp"] }
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+url.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+aiden-testkit.workspace = true
+pretty_assertions.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

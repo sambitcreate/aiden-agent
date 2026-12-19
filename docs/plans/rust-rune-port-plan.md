@@ -2,14 +2,32 @@
 
 Written 2026-12-05 against main `bdb4b26c6` (`v0.72.0`, Pi `1.6.0`, Remote API revision 73).
 
-**Status:** **v0.5 Bots and media row done** (wave H, 2026-12-15 to 2026-12-17, macOS): every v0.5
-row is ported or not-applicable, `Review-Batch-4` to `Review-Batch-10` are done, and `GATE_MILESTONE`
-in `rust/xtask/src/main.rs` and the CI `rust-parity` job are gated on `--milestone v0.5` at
-`0 errors, 0 warnings`. Known v0.5 deviations are in section 8.7 (earlier: 8.4–8.6).
+**Status:** **v0.6 Design mode, Studios and `aiden serve` row done** (wave I, 2026-12-17 to 2026-12-18,
+macOS): every v0.6 row is ported or not-applicable and `GATE_MILESTONE` in `rust/xtask/src/main.rs`, the
+CI `rust-parity` job and `scripts/check-ci-policy.test.mjs` are gated on `--milestone v0.6` at
+`0 errors, 0 warnings`. Known v0.6 deviations are in section 8.8 (earlier: 8.4–8.7).
 
-- Ledger (2026-12-17; 2,025 entries in 36 shards): `1,464` ported, `2` partial (`later`), `513` pending
+- Ledger (2026-12-18; 2,025 entries in 36 shards): `1,695` ported, `3` partial (`later`), `281` pending
   (`later`), `46` not-applicable (`8` at v0.5: 6 Electron/WebAudio-only Live & MediaRecorder rows plus 2
-  Node `.mjs` Live spike/acceptance scripts).
+  Node `.mjs` Live spike/acceptance scripts); TS cases ported: `20,831/23,831`.
+- v0.6 (wave I, 2026-12-17 to 2026-12-18):
+  - **Design core, canvas and Studio:** `aiden-design-core`, `aiden-design-canvas`, `aiden-studio`, and
+    `aiden-feature-design-mode` (canvas shell, panels, nodes, inspect, app chrome, layout and page-host
+    surface); the desktop runtime and mount (`apps/aiden-desktop/src/design/**`: runtime, IPC, tools,
+    window, page host, generated DESIGN.md turn), a real in-frame page host over `aiden-browser`'s
+    `BrowserEngine` and Rune `NativeSurface` for App, File and Component frames (loads/HMR/errors,
+    inspect/measure/pick, loopback/WebSocket containment), the split/stacked design layout with working
+    divider and sidebar workspace scope, canvas drawing tools and note formatting bar, PNG/PDF/paper and
+    original-file downloads with Present, side-panel item properties/layers/code, live app and component
+    board servers/status chips/logs, consent owners and workspace permissions, DESIGN.md watch and
+    styles/consistency panels, component cards/snapshots, Studio assets and their profile allowlist.
+  - **`aiden serve` parity:** `aiden-server` parities `packages/cli` serve (serve loop, control/admin,
+    pairing and status paths, startup/commands) with its v0.6 ledger rows accepted.
+  - **E2E:** 17 Design/Studio Playwright specs (84 cases) ported through `AppHarness` to
+    `apps/aiden-desktop/tests/e2e/design_*.rs` and `studio_foundation.rs`, all `ported` at `v0.6` with no
+    exclusions, plus real-engine `design_page_host.rs` tests and the existing design/desktop regression
+    suites. `ts_titles` recognizes Playwright `live`/`mock` `test.extend` aliases (54 newly visible TS
+    cases).
 - v0.5 (wave H, 2026-12-15 to 2026-12-16):
   - **Webhooks:** scheduled-task inbound webhooks and trigger-book persistence/routing
     (`aiden-schedule`, `apps/aiden-desktop/src/scheduled_handlers.rs`, `scheduled_webhooks` e2e).
@@ -157,12 +175,15 @@ in `rust/xtask/src/main.rs` and the CI `rust-parity` job are gated on `--milesto
 - Goldens: the macOS and Linux golden profiles are not green (most stories differ in pixels; see
   tests.md 3.6.2), so both golden CI jobs are report-only. Settings goldens pass tree and rects for
   all 8 stories (`R-S-sweep`); transcript `long-chat`/`long-markdown` still fail on tree.
-- Known gaps: see sections 8.4 (v0.2), 8.5 (v0.3), 8.6 (v0.4) and 8.7 (v0.5).
+- Known gaps: see sections 8.4 (v0.2), 8.5 (v0.3), 8.6 (v0.4), 8.7 (v0.5) and 8.8 (v0.6).
 
-**Resume here (v0.6 next).** `GATE_MILESTONE` in `rust/xtask/src/main.rs`, `.github/workflows/ci.yml`
-(`rust-parity`), and `scripts/check-ci-policy.test.mjs` are gated on `v0.5` (`0 errors, 0 warnings`).
-Start the section 10 **v0.6** row ("Design mode and Studios, `aiden serve` parity with
-`packages/cli`"). Open carry-overs (sections 8.6–8.7; `.orch/reports/Review-Batch-{4..10}.md` have detail):
+**Resume here (v1.0 / later rows).** `GATE_MILESTONE` in `rust/xtask/src/main.rs`,
+`.github/workflows/ci.yml` (`rust-parity`), and `scripts/check-ci-policy.test.mjs` are gated on `v0.6`
+(`0 errors, 0 warnings`; v0.1–v0.6 all met). The v0.6 row shipped design mode, Studios and `aiden serve`
+parity; its deviations are in section 8.8. Remaining work is the v1.0 row (signed packaging/updates,
+Windows decision, full ledger, performance budgets, Electron retirement) plus `later` rows (3 partial
+entries and 281 pending entries, 3,000 TS cases; e.g. Create Images release readiness, chat-sidebar-scope
+and later integration rows). Open carry-overs (sections 8.4–8.8; `.orch/reports/` have detail):
 - Gaps against Electron in the Bot pages, listed in section 8.7.
 - App-level quit while a provider SSE stream stalls still waits on the blocking stream read (e2e
   closes open streams via `FakeProvider::close_open_streams`; app quit cancellation follow-up).
@@ -332,7 +353,7 @@ Owner = the build package (section 9) that writes the crate in v0.1.
 | `aiden-sink` | apps/aiden-sink | app | w1-design | Component story binary for primitive goldens |
 | `aiden-xtask` | xtask | tool | scaffold | `parity`, `arch-check`, `goldens`, `ci` |
 
-Later crates added in v0.2–v0.5 (all now workspace members in `rust/Cargo.toml`; see `rust/README.md`
+Later crates added in v0.2–v0.6 (all now workspace members in `rust/Cargo.toml`; see `rust/README.md`
 for the full crate map):
 - v0.2–v0.3: `aiden-mcp`, `aiden-mcp-oauth`, `aiden-skills`, `aiden-extensions`, `aiden-terminal`,
   `aiden-worktrees`, `aiden-github`, `aiden-composio`, `aiden-hooks`, `aiden-goals`,
@@ -347,8 +368,10 @@ for the full crate map):
   `aiden-bot-runtime`, `aiden-bot-routine-events`, `aiden-telegram`, `aiden-bot-handlers`,
   `aiden-feature-live`, `aiden-feature-devices`, `aiden-feature-bots`, `aiden-feature-bots-pages`,
   `aiden-feature-bot-bubbles`.
-- Remaining for v0.6+: Design mode / Studios (`aiden-design` and its feature crates) and `aiden serve`
-  parity with `packages/cli`.
+- v0.6: `aiden-design-core`, `aiden-design-canvas`, `aiden-studio`, `aiden-feature-design-mode`
+  (plus desktop `src/design/**` design runtime, page host and mount; see section 8.8).
+- Remaining for v1.0 / later: Create Images release readiness, remaining `later` integration rows and
+  packaging (signed macOS/Linux distribution, Windows decision).
 
 ### 2.3 Runtime model
 
@@ -684,7 +707,7 @@ and no `ts` path appears twice. Rust discovery walks `rust/crates/**`, `rust/fea
 xtask arch-check` enforces section 2.1. `cargo xtask ci` runs fmt check, clippy `-D warnings`,
 arch-check, `parity check`, `xtask test --profile ci` and `--profile e2e`, and `parity verify`
 over both JUnit reports (plus the `golden` profile on macOS), then enforces the
-`GATE_MILESTONE` gate (`--milestone v0.5` since 2026-12-17) as its final step (no bypass flag; v0.1, v0.2, v0.3, v0.4 and v0.5 are all met). The `check` summary
+`GATE_MILESTONE` gate (`--milestone v0.6` since 2026-12-18) as its final step (no bypass flag; v0.1, v0.2, v0.3, v0.4, v0.5 and v0.6 are all met). The `check` summary
 line also prints TS cases ported out of all tracked TS cases, because an entry is `ported` once
 its milestone's cases are, with later cases still excluded. The checker has its own tests on fixture trees in `rust/xtask/tests/`,
 including a port-of file under `features/`.
@@ -1136,6 +1159,32 @@ Known differences from Electron and remaining caveats from Reviews 4–10 (`.orc
   them is the owner's decision.
   (`Review-Batch-8`, `H2L-bots-bubbles-overlay-window`)
 
+### 8.8 v0.6 deviations
+
+Known differences and remaining caveats from the v0.6 wave (fixer/review reports under `.orch/reports/`):
+
+- **Design E2E harness substitutes:** the 17 ported Design/Studio E2E specs drive the in-process
+  `AppHarness` and real bundled `BrowserEngine` pages; screenshots are not written, and accessibility in
+  the live design specs is checked by the accessible-name audit (`audit_names`) rather than full axe-core
+  (which needs Chromium). Each ledger row records its own substitutes. The full desktop E2E binary should
+  run with a raised file-descriptor limit (or nextest) when executing all modules in one process.
+- **Live frame gaps:** page logins inside app frames are lost when Aiden restarts; modifier keys held
+  during a click/drag do not reach the page; component pages always use the light colour scheme; app/component
+  snapshot renders for export return an error until connected to the page host. A crashed server's Retry
+  button can be clipped at the fitted zoom (the e2e zooms in first), and an app frame re-mount does not
+  clear a previously reported error.
+- **Canvas/Tweaks/UI gaps:** the comment box has no Dictate button and Accent is a hex field without a
+  colour picker; "Show all" at narrow canvas zooms below the live threshold shows a loading shape; a frame
+  entered via the slash command does not mark canvas focus as the person's own action, and an entered
+  frame's accessible name carries an ` (entered)` suffix React does not add; `Images` → "New from Starter"
+  is still a placeholder toast; there is no canvas status note sent to the model (so no automatic
+  `DESIGN.md` draft offer), and live-image/component snapshot export still returns an error.
+- **Design runtime/serve:** `aiden-server` serve parity rows are accepted from Wave I1; remaining later
+  rows (Create Images release readiness, `chat-sidebar-scope` and other `later` integration entries) stay
+  at `later` in the ledger.
+- **Carry-over gaps:** known v0.5 deviations in section 8.7 (Bot pages, speech/Live/Remote caveats),
+  v0.4–v0.5 deviations in sections 8.6–8.7, report-only goldens, and older v0.2 caveats still stand.
+
 ## 9. Build plan for v0.1
 
 ### 9.0 Preflight (orchestrator, before the scaffold)
@@ -1253,8 +1302,13 @@ verify --junit` on both platforms; these are not package criteria.
 | v0.3 capabilities (**done** 2026-12-09) | Settings → Storage, scheduled tasks, git mutations, managed worktrees, GitHub, hooks, goals, check-backs, generative UI, voice and dictation, Composio, updater engines, PostHog in distribution builds, full desktop Remote host parity (Tailscale, pairing requests, workspaces, files, git, schedules, progress, host feed), Apps using Aiden. |
 | v0.4 peers and delegation (**done** 2026-12-14) | Peers (`aiden-peer`, Paired computers, host chips), subagents, child chats, codemode, MCP in the loop, browser (CEF sidecar on explicit use), artifacts, Computer Use, form fill, ACP harnesses. |
 | v0.5 Bots and media (**done** 2026-12-17) | Bots and Bot computers (Linux VMs only, on Apple silicon Macs per `host-platform-capabilities.ts`), isolated Bot browser workspaces/credentials, Remote Bots routes, speech, Read Aloud, Live voice, simulators (3D software viewer & macOS VideoToolbox H.264), webhooks, Bot Bubbles overlay windows, Settings & Onboarding wiring. |
-| v0.6 design and serve | Design mode and Studios, `aiden serve` parity with `packages/cli` (control socket, admin commands, service install). |
+| v0.6 design and serve (**done** 2026-12-18) | Design mode and Studios, `aiden serve` parity with `packages/cli` (control socket, admin commands, service install). |
 | v1.0 | Signed packaging and updates for macOS and Linux, Windows decision, full ledger (no `pending` entries), performance budgets, cutover plan for retiring the Electron app. |
+
+The v0.6 row is done (2026-12-18, wave I): design mode, Studios and `aiden serve` parity ship through the
+desktop/server paths, the 17 Design/Studio Playwright E2E specs (84 cases) are ported 1:1 at `v0.6` with
+no exclusions, `GATE_MILESTONE` and `rust-parity` enforce `--milestone v0.6` at `0 errors, 0 warnings`,
+and the deviations are in section 8.8.
 
 The v0.5 row is done (2026-12-17, wave H): every item ships in the desktop app with e2es through
 the app path, `GATE_MILESTONE` and `rust-parity` enforce `--milestone v0.5` at `0 errors, 0 warnings`,
@@ -1274,8 +1328,8 @@ Live voice v0.5; `aiden serve` v0.6).
 
 The v0.2 row is done (2026-12-07): every item above ships, with its ledger rows at `v0.2` and
 `ported` (wave D). Rows the plan places later stay `later` with a plan quote (for example
-`chat-sidebar-scope` v0.6, `pi-tool-discovery` and `context-pressure-tools` v0.4, the global
-shortcuts portal v0.3).
+`chat-sidebar-scope` later (`partial`), `pi-tool-discovery` and `context-pressure-tools` v0.4, the
+global shortcuts portal v0.3).
 
 ## 11. Risks
 

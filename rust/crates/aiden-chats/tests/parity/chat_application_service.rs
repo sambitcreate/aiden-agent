@@ -11,12 +11,16 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use aiden_chats::application::{
-    AppResult, AttachOptions, AttachTarget, ChatApplicationDeps, ChatApplicationOwner, ChatApplicationService,
-    ChatApplicationStore, ChatAttachmentFence, ChatCheck, ChatCreateFailure, ChatCreateInput, ChatCreateOptions,
-    ChatDeletionJournal, ChatFollowThrough, ChatGenerationControl, ChatInboxStateStore, ChatInboxStateStores,
-    ChatMutationOptions, ChatReconciliation, CreateCheck, InspectAttachFilesResult, PublicChatCreate, Release,
-    StagedArtifactStore, WorkspaceMutationAdmission, WorkspaceMutationAdmit, WorkspaceOperationDocumentOwner,
-    WorkspaceOperationRegistry, forget_chat_inbox_state, reconcile_pending_chat_deletions,
+    AppResult, AttachFileAction, AttachOptions, AttachTarget, AttachToWorkspaceResult, ChatApplicationDeps,
+    ChatApplicationOwner, ChatApplicationService, ChatApplicationStore, ChatAttachmentFence, ChatCheck,
+    ChatCreateFailure, ChatCreateInput, ChatCreateOptions, ChatDeletionJournal, ChatFollowThrough,
+    ChatGenerationControl, ChatInboxStateStore, ChatInboxStateStores, ChatMutationOptions, ChatReconciliation,
+    CreateCheck, DeletedChatCanvasRecovery, DesignCanvasCarry, DesignCanvasCarryInput, DesignCanvasCarryOutcome,
+    DesignChatCleanup, DesignChatCleanupScope, DesignPagesOnEntry, DesignRefusedWorkspaces,
+    DesignRefusedWorkspacesPort, InspectAttachFilesResult, InvalidSaveSettlement, PublicChatCreate,
+    REFUSED_DESIGN_MOVE_ERROR, Release, SetDesignModeOptions, StagedArtifactStore, WorkspaceMutationAdmission,
+    WorkspaceMutationAdmit, WorkspaceOperationDocumentOwner, WorkspaceOperationRegistry, forget_chat_inbox_state,
+    reconcile_pending_chat_deletions, recover_deleted_chat_canvas,
 };
 use aiden_chats::store::FirstMessageChat;
 use aiden_chats::triage::TriagePatch;
@@ -91,21 +95,28 @@ impl ChatApplicationOwner for Owner {
     }
 }
 
+type ListHook = Hook<Option<&'static str>, AppResult<Vec<Object>>>;
 type GetHook = Hook<&'static str, AppResult<Option<Object>>>;
 type CreateHook = Hook<(String, Option<String>, CreateCheck), AppResult<Object>>;
 type RenameHook = Box<dyn Fn(ChatCheck<'_>) -> AppResult<Object> + Send + Sync>;
+type SetDesignModeHook = Box<dyn Fn(&str, bool, ChatCheck<'_>) -> AppResult<Object> + Send + Sync>;
 type RemoveGuard<'a> = &'a dyn Fn(Option<&Object>) -> AppResult<()>;
 type RemoveHook = Box<dyn Fn(RemoveGuard<'_>) -> AppResult<()> + Send + Sync>;
 type PromoteHook = Box<dyn Fn(&str, ChatCheck<'_>) -> AppResult<Object> + Send + Sync>;
+type AttachHook = Box<dyn Fn(&str, &str, ChatCheck<'_>) -> AppResult<Object> + Send + Sync>;
+type LogErrorHook = Box<dyn Fn(&str, &str, &str) + Send + Sync>;
 
 /// The fixture's `chatStore`; every method defaults to the TS fixture's.
 #[derive(Default)]
 struct FakeStore {
+    list: Option<ListHook>,
     get: Option<GetHook>,
     create: Option<CreateHook>,
     rename: Option<RenameHook>,
+    set_design_mode: Option<SetDesignModeHook>,
     remove: Option<RemoveHook>,
     promote: Option<PromoteHook>,
+    attach: Option<AttachHook>,
     last_create_check: Mutex<Option<CreateCheck>>,
 }
 
@@ -114,8 +125,11 @@ fn leak(id: &str) -> &'static str {
 }
 
 impl ChatApplicationStore for FakeStore {
-    fn list(&self, _workspace_id: Option<&str>) -> AppResult<Vec<Object>> {
-        Ok(vec![chat("chat-1")])
+    fn list(&self, workspace_id: Option<&str>) -> AppResult<Vec<Object>> {
+        match &self.list {
+            Some(list) => list(workspace_id.map(leak)),
+            None => Ok(vec![chat("chat-1")]),
+        }
     }
     fn list_regular(&self, _workspace_id: Option<&str>) -> AppResult<Vec<Object>> {
         Ok(Vec::new())
@@ -151,6 +165,12 @@ impl ChatApplicationStore for FakeStore {
     ) -> AppResult<Object> {
         Ok(chat("chat-1"))
     }
+    fn set_design_mode(&self, id: &str, enabled: bool, assert_current: ChatCheck<'_>) -> AppResult<Object> {
+        match &self.set_design_mode {
+            Some(set_design_mode) => set_design_mode(id, enabled, assert_current),
+            None => Ok(chat("chat-1")),
+        }
+    }
     fn move_empty_chat_to_workspace(
         &self,
         id: &str,
@@ -167,6 +187,14 @@ impl ChatApplicationStore for FakeStore {
     }
     fn promote_ephemeral_chat(&self, id: &str, assert_current: ChatCheck<'_>) -> Option<AppResult<Object>> {
         self.promote.as_ref().map(|promote| promote(id, assert_current))
+    }
+    fn attach_chat_to_workspace(
+        &self,
+        id: &str,
+        workspace_id: &str,
+        assert_current: ChatCheck<'_>,
+    ) -> Option<AppResult<Object>> {
+        self.attach.as_ref().map(|attach| attach(id, workspace_id, assert_current))
     }
 }
 
@@ -366,6 +394,14 @@ struct Fixture {
     attachments: Option<AttachmentFence>,
     after_chat_removed: Option<Hook<&'static str, AppResult<()>>>,
     analytics: Arc<Mutex<Vec<(String, Object)>>>,
+    log_error: Option<LogErrorHook>,
+    design_canvas_cleanup: Option<Box<dyn DesignChatCleanup>>,
+    design_canvas_carry: Option<Box<dyn DesignCanvasCarry>>,
+    revoke_design_grant: Option<Hook<&'static str, ()>>,
+    clear_design_styles_watch: Option<Hook<&'static str, ()>>,
+    forget_design_mode_decline: Option<Hook<&'static str, ()>>,
+    design_refused_workspaces: Option<DesignRefusedWorkspaces>,
+    design_pages_on_entry: Option<Box<dyn DesignPagesOnEntry>>,
 }
 
 impl Fixture {
@@ -399,6 +435,14 @@ impl Fixture {
             attachments: None,
             after_chat_removed: None,
             analytics: Arc::default(),
+            log_error: None,
+            design_canvas_cleanup: None,
+            design_canvas_carry: None,
+            revoke_design_grant: None,
+            clear_design_styles_watch: None,
+            forget_design_mode_decline: None,
+            design_refused_workspaces: None,
+            design_pages_on_entry: None,
         }
     }
 
@@ -442,7 +486,11 @@ impl ChatApplicationDeps for Fixture {
     fn delete_pi_compaction_session(&self, _chat_id: &str) -> AppResult<()> {
         (self.compaction)(())
     }
-    fn log_error(&self, _area: &str, _message: &str, _error: &str) {}
+    fn log_error(&self, area: &str, message: &str, error: &str) {
+        if let Some(hook) = &self.log_error {
+            hook(area, message, error);
+        }
+    }
     fn is_protected_scratch_destination(&self, _relative_posix: &str, _full: &Path) -> bool {
         false
     }
@@ -483,6 +531,33 @@ impl ChatApplicationDeps for Fixture {
     }
     fn report_analytics(&self, event: &str, props: Object) {
         self.analytics.lock().unwrap().push((event.to_owned(), props));
+    }
+    fn design_canvas_cleanup(&self) -> Option<&dyn DesignChatCleanup> {
+        self.design_canvas_cleanup.as_deref()
+    }
+    fn design_canvas_carry(&self) -> Option<&dyn DesignCanvasCarry> {
+        self.design_canvas_carry.as_deref()
+    }
+    fn revoke_design_grant(&self, chat_id: &str) {
+        if let Some(hook) = &self.revoke_design_grant {
+            hook(leak(chat_id));
+        }
+    }
+    fn clear_design_styles_watch(&self, chat_id: &str) {
+        if let Some(hook) = &self.clear_design_styles_watch {
+            hook(leak(chat_id));
+        }
+    }
+    fn forget_design_mode_decline(&self, chat_id: &str) {
+        if let Some(hook) = &self.forget_design_mode_decline {
+            hook(leak(chat_id));
+        }
+    }
+    fn design_refused_workspaces(&self) -> Option<&dyn DesignRefusedWorkspacesPort> {
+        self.design_refused_workspaces.as_ref().map(|r| r as &dyn DesignRefusedWorkspacesPort)
+    }
+    fn design_pages_on_entry(&self) -> Option<&dyn DesignPagesOnEntry> {
+        self.design_pages_on_entry.as_deref()
     }
 }
 
@@ -1248,4 +1323,1571 @@ fn application_metadata_model_selection_and_workspace_lifecycle_methods_read_zer
         0,
         "no application metadata or workspace lifecycle call reads stored image bytes"
     );
+}
+
+// ---------------------------------------------------------------------------
+// Design-mode hooks, canvas cleanup/recovery, grants, consent & refused-edits
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct TestCanvasPage {
+    id: String,
+    name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    named_for: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct TestCanvasFrame {
+    id: String,
+    page_id: String,
+    kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    chat_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct TestCanvasComment {
+    id: String,
+    chat_id: String,
+    page_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct TestCanvasDoc {
+    revision: u64,
+    pages: Vec<TestCanvasPage>,
+    chat_pages: HashMap<String, String>,
+    frames: Vec<TestCanvasFrame>,
+    comments: Vec<TestCanvasComment>,
+}
+
+impl Default for TestCanvasDoc {
+    fn default() -> Self {
+        Self {
+            revision: 0,
+            pages: vec![TestCanvasPage { id: "page-1".to_owned(), name: "Page 1".to_owned(), named_for: None }],
+            chat_pages: HashMap::new(),
+            frames: Vec::new(),
+            comments: Vec::new(),
+        }
+    }
+}
+
+/// File-backed design canvas store used by the chat-application parity tests (writes `<ws>.json`
+/// only when a document actually changes; never creates a file for a workspace without a canvas).
+struct TestCanvasStore {
+    root: std::path::PathBuf,
+    lock: Mutex<()>,
+}
+
+impl TestCanvasStore {
+    fn new(root: impl Into<std::path::PathBuf>) -> Arc<Self> {
+        Arc::new(Self { root: root.into(), lock: Mutex::new(()) })
+    }
+
+    fn path_for(&self, workspace_id: &str) -> std::path::PathBuf {
+        self.root.join(format!("{workspace_id}.json"))
+    }
+
+    fn read_unlocked(&self, workspace_id: &str) -> TestCanvasDoc {
+        let path = self.path_for(workspace_id);
+        match std::fs::read_to_string(&path) {
+            Ok(raw) => serde_json::from_str(&raw).unwrap(),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => TestCanvasDoc::default(),
+            Err(err) => panic!("failed reading canvas {}: {err}", path.display()),
+        }
+    }
+
+    fn write_unlocked(&self, workspace_id: &str, doc: &TestCanvasDoc) {
+        std::fs::create_dir_all(&self.root).unwrap();
+        let raw = serde_json::to_string(doc).unwrap();
+        std::fs::write(self.path_for(workspace_id), raw).unwrap();
+    }
+
+    fn get(&self, workspace_id: &str) -> TestCanvasDoc {
+        let _guard = self.lock.lock().unwrap();
+        self.read_unlocked(workspace_id)
+    }
+
+    fn save(&self, workspace_id: &str, mut doc: TestCanvasDoc, expected_revision: u64) -> TestCanvasDoc {
+        let _guard = self.lock.lock().unwrap();
+        let current = self.read_unlocked(workspace_id);
+        assert_eq!(current.revision, expected_revision, "unexpected canvas revision");
+        doc.revision = current.revision + 1;
+        self.write_unlocked(workspace_id, &doc);
+        doc
+    }
+
+    fn update(&self, workspace_id: &str, mutate: impl FnOnce(TestCanvasDoc) -> TestCanvasDoc) -> TestCanvasDoc {
+        let _guard = self.lock.lock().unwrap();
+        let current = self.read_unlocked(workspace_id);
+        let mut next = mutate(current.clone());
+        if next == current {
+            return current;
+        }
+        next.revision = current.revision + 1;
+        self.write_unlocked(workspace_id, &next);
+        next
+    }
+
+    fn workspace_ids(&self) -> Vec<String> {
+        let _guard = self.lock.lock().unwrap();
+        let Ok(entries) = std::fs::read_dir(&self.root) else {
+            return Vec::new();
+        };
+        let mut ids: Vec<String> = entries
+            .filter_map(Result::ok)
+            .filter_map(|entry| {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                name.strip_suffix(".json").map(str::to_owned)
+            })
+            .collect();
+        ids.sort();
+        ids
+    }
+}
+
+#[derive(Default)]
+struct TestCanvasViews {
+    views: Mutex<HashMap<(String, String), String>>,
+}
+
+impl TestCanvasViews {
+    fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    fn report(&self, chat_id: &str, workspace_id: &str, page_id: &str) {
+        self.views.lock().unwrap().insert((chat_id.to_owned(), workspace_id.to_owned()), page_id.to_owned());
+    }
+
+    fn get(&self, chat_id: &str, workspace_id: &str) -> Option<String> {
+        self.views.lock().unwrap().get(&(chat_id.to_owned(), workspace_id.to_owned())).cloned()
+    }
+
+    fn forget(&self, chat_id: &str, workspace_id: &str) {
+        self.views.lock().unwrap().remove(&(chat_id.to_owned(), workspace_id.to_owned()));
+    }
+}
+
+/// Faithful port of `createDesignChatCleanup` (`main/services/design-canvas/cleanup.ts`) over
+/// `TestCanvasStore` + `TestCanvasViews`.
+struct TestDesignChatCleanup {
+    store: Arc<TestCanvasStore>,
+    views: Arc<TestCanvasViews>,
+}
+
+impl TestDesignChatCleanup {
+    fn new(store: Arc<TestCanvasStore>, views: Arc<TestCanvasViews>) -> Self {
+        Self { store, views }
+    }
+}
+
+impl DesignChatCleanup for TestDesignChatCleanup {
+    fn forget_chat(&self, chat_id: &str, workspace_id: &str, scope: DesignChatCleanupScope) -> AppResult<()> {
+        self.store.update(workspace_id, |mut doc| {
+            let made_pages: Vec<String> = doc
+                .pages
+                .iter()
+                .filter(|page| page.named_for.as_deref() == Some(chat_id))
+                .map(|page| page.id.clone())
+                .collect();
+            doc.comments.retain(|comment| comment.chat_id != chat_id);
+            if matches!(scope, DesignChatCleanupScope::All | DesignChatCleanupScope::Move) {
+                doc.chat_pages.remove(chat_id);
+                for page in &mut doc.pages {
+                    if page.named_for.as_deref() == Some(chat_id) {
+                        page.named_for = None;
+                    }
+                }
+                doc.frames.retain(|frame| !(frame.kind == "artifact" && frame.chat_id.as_deref() == Some(chat_id)));
+            }
+            if scope == DesignChatCleanupScope::Move {
+                for page_id in made_pages {
+                    let has_frames = doc.frames.iter().any(|frame| frame.page_id == page_id);
+                    let has_comments = doc.comments.iter().any(|comment| comment.page_id == page_id);
+                    let has_claims = doc.chat_pages.values().any(|claimed| claimed == &page_id);
+                    if !has_frames && !has_comments && !has_claims && doc.pages.len() > 1 {
+                        doc.pages.retain(|page| page.id != page_id);
+                    }
+                }
+            }
+            doc
+        });
+        self.views.forget(chat_id, workspace_id);
+        Ok(())
+    }
+}
+
+type CleanupHook = Box<dyn Fn(&str, &str, DesignChatCleanupScope) -> AppResult<()> + Send + Sync>;
+type CarryHook = Box<dyn Fn(&DesignCanvasCarryInput<'_>) -> AppResult<DesignCanvasCarryOutcome> + Send + Sync>;
+type EntryHook = Box<dyn Fn(&Object, &str) -> AppResult<()> + Send + Sync>;
+
+struct FnDesignCleanup(CleanupHook);
+
+impl DesignChatCleanup for FnDesignCleanup {
+    fn forget_chat(&self, chat_id: &str, workspace_id: &str, scope: DesignChatCleanupScope) -> AppResult<()> {
+        (self.0)(chat_id, workspace_id, scope)
+    }
+}
+
+struct FnDesignCarry(CarryHook);
+
+impl DesignCanvasCarry for FnDesignCarry {
+    fn carry(&self, input: &DesignCanvasCarryInput<'_>) -> AppResult<DesignCanvasCarryOutcome> {
+        (self.0)(input)
+    }
+}
+
+struct FnDesignPagesOnEntry(EntryHook);
+
+impl DesignPagesOnEntry for FnDesignPagesOnEntry {
+    fn on_entry(&self, chat: &Object, workspace_root: &str) -> AppResult<()> {
+        (self.0)(chat, workspace_root)
+    }
+}
+
+/// Faithful in-memory grant registry matching `DesignGrantRegistry`.
+#[derive(Default)]
+struct TestGrantRegistry {
+    next_id: AtomicUsize,
+    by_grant: Mutex<HashMap<String, (String, String)>>,
+    by_chat: Mutex<HashMap<String, String>>,
+}
+
+impl TestGrantRegistry {
+    fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    fn issue(&self, chat_id: &str, workspace_root: &str) -> String {
+        let mut by_grant = self.by_grant.lock().unwrap();
+        let mut by_chat = self.by_chat.lock().unwrap();
+        if let Some(existing) = by_chat.get(chat_id) {
+            if by_grant.get(existing).is_some_and(|(_, root)| root == workspace_root) {
+                return existing.clone();
+            }
+            by_grant.remove(existing);
+        }
+        let token = format!("grant-{}", self.next_id.fetch_add(1, Ordering::SeqCst));
+        by_grant.insert(token.clone(), (chat_id.to_owned(), workspace_root.to_owned()));
+        by_chat.insert(chat_id.to_owned(), token.clone());
+        token
+    }
+
+    fn resolve(&self, token: &str) -> Option<(String, String)> {
+        self.by_grant.lock().unwrap().get(token).cloned()
+    }
+
+    fn revoke_chat(&self, chat_id: &str) {
+        let mut by_grant = self.by_grant.lock().unwrap();
+        let mut by_chat = self.by_chat.lock().unwrap();
+        if let Some(grant) = by_chat.remove(chat_id) {
+            by_grant.remove(&grant);
+        }
+    }
+}
+
+/// Faithful consent-decline tracker matching `DesignModeConsent`.
+#[derive(Default)]
+struct TestDesignModeConsent {
+    next_id: AtomicUsize,
+    declined: Mutex<HashSet<String>>,
+    cards: Mutex<Vec<String>>,
+}
+
+impl TestDesignModeConsent {
+    fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    fn request(&self, chat_id: &str, aborted: bool) -> &'static str {
+        if self.declined.lock().unwrap().contains(chat_id) {
+            return "declined";
+        }
+        let request_id = format!("req-{}", self.next_id.fetch_add(1, Ordering::SeqCst));
+        self.cards.lock().unwrap().push(request_id);
+        if aborted { "unavailable" } else { "pending" }
+    }
+
+    fn answer_decline(&self, chat_id: &str) -> &'static str {
+        self.declined.lock().unwrap().insert(chat_id.to_owned());
+        "declined"
+    }
+
+    fn forget_decline(&self, chat_id: &str) {
+        self.declined.lock().unwrap().remove(chat_id);
+    }
+
+    fn card_count(&self) -> usize {
+        self.cards.lock().unwrap().len()
+    }
+}
+
+fn shared_canvas_with_comments() -> TestCanvasDoc {
+    TestCanvasDoc {
+        comments: ["chat-1", "chat-2"]
+            .into_iter()
+            .map(|chat_id| TestCanvasComment {
+                id: format!("from-{chat_id}"),
+                chat_id: chat_id.to_owned(),
+                page_id: "page-1".to_owned(),
+            })
+            .collect(),
+        ..Default::default()
+    }
+}
+
+fn seed_chat_on_canvas(store: &TestCanvasStore) {
+    store.update("workspace-1", |mut doc| {
+        doc.pages = vec![
+            TestCanvasPage { id: "page-1".to_owned(), name: "Page 1".to_owned(), named_for: None },
+            TestCanvasPage { id: "page-2".to_owned(), name: "Chat".to_owned(), named_for: Some("chat-1".to_owned()) },
+        ];
+        doc.chat_pages =
+            HashMap::from([("chat-1".to_owned(), "page-2".to_owned()), ("chat-2".to_owned(), "page-1".to_owned())]);
+        doc.frames = vec![
+            TestCanvasFrame {
+                id: "art-1".to_owned(),
+                page_id: "page-2".to_owned(),
+                kind: "artifact".to_owned(),
+                chat_id: Some("chat-1".to_owned()),
+            },
+            TestCanvasFrame {
+                id: "art-2".to_owned(),
+                page_id: "page-1".to_owned(),
+                kind: "artifact".to_owned(),
+                chat_id: Some("chat-2".to_owned()),
+            },
+            TestCanvasFrame {
+                id: "note-1".to_owned(),
+                page_id: "page-2".to_owned(),
+                kind: "note".to_owned(),
+                chat_id: Some("chat-1".to_owned()),
+            },
+        ];
+        doc
+    });
+}
+
+fn assert_chat_one_forgotten(after: &TestCanvasDoc) {
+    assert_eq!(after.chat_pages, HashMap::from([("chat-2".to_owned(), "page-1".to_owned())]));
+    assert_eq!(
+        after.pages,
+        vec![
+            TestCanvasPage { id: "page-1".to_owned(), name: "Page 1".to_owned(), named_for: None },
+            TestCanvasPage { id: "page-2".to_owned(), name: "Chat".to_owned(), named_for: None },
+        ],
+        "the page stays, no longer following the chat"
+    );
+    let frame_ids: Vec<&str> = after.frames.iter().map(|entry| entry.id.as_str()).collect();
+    assert_eq!(frame_ids, ["art-2", "note-1"]);
+}
+
+fn folder_workspace() -> Object {
+    obj(json!({
+        "id": "workspace-1",
+        "name": "Workspace",
+        "folderPath": "/work/site",
+        "permission": "ask",
+        "createdAt": 1,
+        "updatedAt": 1
+    }))
+}
+
+fn toggling_design_store() -> FakeStore {
+    let design_mode = Arc::new(AtomicBool::new(false));
+    FakeStore {
+        set_design_mode: Some(Box::new(move |id, enabled, assert_current| {
+            let mut current = chat_in(id, "workspace-1");
+            if design_mode.load(Ordering::SeqCst) {
+                current.insert("designMode", true.into());
+            }
+            assert_current(&current)?;
+            design_mode.store(enabled, Ordering::SeqCst);
+            if enabled {
+                current.insert("designMode", true.into());
+            } else {
+                current.remove("designMode");
+            }
+            Ok(current)
+        })),
+        ..Default::default()
+    }
+}
+
+/// ts: deleting a chat keeps its workspace's canvas, dropping only the chat's comments and view; a cleanup that fails keeps the chat
+#[test]
+fn deleting_a_chat_keeps_its_workspaces_canvas_dropping_only_the_chats_comments_and_view_a_cleanup_that_fails_keeps_the_chat()
+ {
+    let root = Scratch::new("aiden-chat-delete-canvas-");
+    let store = TestCanvasStore::new(root.join("canvases"));
+    let views = TestCanvasViews::new();
+    store.save("workspace-1", shared_canvas_with_comments(), 0);
+    views.report("chat-1", "workspace-1", "page-1");
+    views.report("chat-2", "workspace-1", "page-1");
+
+    let mut fixture = Fixture::new();
+    fixture.design_canvas_cleanup = Some(Box::new(TestDesignChatCleanup::new(Arc::clone(&store), Arc::clone(&views))));
+    fixture.service().remove("chat-1", &no_options()).unwrap();
+
+    let after = store.get("workspace-1");
+    let comment_ids: Vec<&str> = after.comments.iter().map(|c| c.id.as_str()).collect();
+    assert_eq!(comment_ids, ["from-chat-2"], "the other chat's comment stays");
+    assert_eq!(views.get("chat-1", "workspace-1"), None);
+    assert!(views.get("chat-2", "workspace-1").is_some());
+
+    let removed = Arc::new(AtomicBool::new(false));
+    let removed_flag = Arc::clone(&removed);
+    let mut failing = Fixture::new();
+    failing.design_canvas_cleanup = Some(Box::new(FnDesignCleanup(Box::new(|_, _, _| Err("disk failed".to_owned())))));
+    failing.store = Box::new(FakeStore {
+        remove: Some(Box::new(move |_| {
+            removed_flag.store(true, Ordering::SeqCst);
+            Ok(())
+        })),
+        ..Default::default()
+    });
+    assert_err_contains(failing.service().remove("chat-2", &no_options()), "design canvas");
+    assert!(!removed.load(Ordering::SeqCst));
+}
+
+/// ts: a chat's design grant ends when design mode turns off, the chat moves or the chat is deleted
+#[test]
+fn a_chats_design_grant_ends_when_design_mode_turns_off_the_chat_moves_or_the_chat_is_deleted() {
+    let grants = TestGrantRegistry::new();
+    let grants_hook = Arc::clone(&grants);
+    let mut fixture = Fixture::new();
+    fixture.revoke_design_grant = Some(Box::new(move |chat_id| grants_hook.revoke_chat(chat_id)));
+    let service = fixture.service();
+
+    let kept = grants.issue("chat-1", "/work/chat-1");
+    service.set_design_mode("chat-1", true, &SetDesignModeOptions::default()).unwrap();
+    assert!(grants.resolve(&kept).is_some(), "turning design mode on keeps the grant");
+    service.set_design_mode("chat-1", false, &SetDesignModeOptions::default()).unwrap();
+    assert_eq!(grants.resolve(&kept), None);
+
+    let moving = grants.issue("chat-2", "/work/chat-2");
+    let bystander = grants.issue("chat-3", "/work/chat-3");
+    service.move_empty_to_workspace("chat-2", "workspace-1", &no_options()).unwrap();
+    assert_eq!(grants.resolve(&moving), None);
+    assert!(grants.resolve(&bystander).is_some());
+
+    service.remove("chat-3", &no_options()).unwrap();
+    assert_eq!(grants.resolve(&bystander), None);
+}
+
+/// ts: turning design mode off clears the chat's style watches
+#[test]
+fn turning_design_mode_off_clears_the_chats_style_watches() {
+    let cleared = log();
+    let sink = Arc::clone(&cleared);
+    let mut fixture = Fixture::new();
+    fixture.clear_design_styles_watch = Some(Box::new(move |chat_id| push(&sink, chat_id)));
+    let service = fixture.service();
+
+    service.set_design_mode("chat-1", true, &SetDesignModeOptions::default()).unwrap();
+    assert!(entries(&cleared).is_empty(), "turning it on keeps them");
+    service.set_design_mode("chat-1", false, &SetDesignModeOptions::default()).unwrap();
+    assert_eq!(entries(&cleared), ["chat-1"]);
+}
+
+/// ts: deleting a chat and moving it to another workspace clear its style watches, and no other chat's
+#[test]
+fn deleting_a_chat_and_moving_it_to_another_workspace_clear_its_style_watches_and_no_other_chats() {
+    let cleared = log();
+    let sink = Arc::clone(&cleared);
+    let mut fixture = Fixture::new();
+    fixture.clear_design_styles_watch = Some(Box::new(move |chat_id| push(&sink, chat_id)));
+    let service = fixture.service();
+
+    service.move_empty_to_workspace("chat-2", "workspace-1", &no_options()).unwrap();
+    let moved_unique: HashSet<String> = entries(&cleared).into_iter().collect();
+    assert_eq!(moved_unique, HashSet::from(["chat-2".to_owned()]));
+
+    cleared.lock().unwrap().clear();
+    service.remove("chat-3", &no_options()).unwrap();
+    let removed_unique: HashSet<String> = entries(&cleared).into_iter().collect();
+    assert_eq!(removed_unique, HashSet::from(["chat-3".to_owned()]));
+}
+
+/// ts: moving an empty chat clears its view and comments on the old workspace's canvas, and a failure there does not stop the move
+#[test]
+fn moving_an_empty_chat_clears_its_view_and_comments_on_the_old_workspaces_canvas_and_a_failure_there_does_not_stop_the_move()
+ {
+    let forgotten: Arc<Mutex<Vec<(String, String)>>> = Arc::default();
+    let sink = Arc::clone(&forgotten);
+    let mut fixture = Fixture::new();
+    fixture.design_canvas_cleanup = Some(Box::new(FnDesignCleanup(Box::new(move |chat_id, workspace_id, _| {
+        sink.lock().unwrap().push((chat_id.to_owned(), workspace_id.to_owned()));
+        Ok(())
+    }))));
+    fixture.service().move_empty_to_workspace("chat-2", "workspace-1", &no_options()).unwrap();
+    assert_eq!(*forgotten.lock().unwrap(), [("chat-2".to_owned(), "workspace-1".to_owned())]);
+
+    let mut failing = Fixture::new();
+    failing.design_canvas_cleanup = Some(Box::new(FnDesignCleanup(Box::new(|_, _, _| Err("disk failed".to_owned())))));
+    let moved = failing.service().move_empty_to_workspace("chat-2", "workspace-1", &no_options()).unwrap();
+    assert_eq!(moved.get("id").and_then(Value::as_str), Some("chat-2"));
+}
+
+/// ts: after a Not now, Aiden may ask about design mode again only once the person has opened it themselves
+#[test]
+fn after_a_not_now_aiden_may_ask_about_design_mode_again_only_once_the_person_has_opened_it_themselves() {
+    let consent = TestDesignModeConsent::new();
+    let consent_hook = Arc::clone(&consent);
+    let mut fixture = Fixture::new();
+    fixture.forget_design_mode_decline = Some(Box::new(move |chat_id| consent_hook.forget_decline(chat_id)));
+    let service = fixture.service();
+
+    assert_eq!(consent.request("chat-1", false), "pending");
+    assert_eq!(consent.answer_decline("chat-1"), "declined");
+    service.set_design_mode("chat-1", false, &SetDesignModeOptions::default()).unwrap();
+    assert_eq!(consent.request("chat-1", false), "declined", "turning it off is not opening it");
+
+    service.set_design_mode("chat-1", true, &SetDesignModeOptions::default()).unwrap();
+    let again = consent.request("chat-1", true);
+    assert_eq!(consent.card_count(), 2, "a new card once the person opened design mode");
+    assert_eq!(again, "unavailable");
+}
+
+/// ts: turning design mode on hands the chat and its folder to the canvas once, and a failure there never fails the switch
+#[test]
+fn turning_design_mode_on_hands_the_chat_and_its_folder_to_the_canvas_once_and_a_failure_there_never_fails_the_switch()
+{
+    let recorded: Arc<Mutex<Vec<(String, String)>>> = Arc::default();
+    let (entry_tx, entry_rx) = mpsc::channel::<()>();
+    let entry_tx = Mutex::new(entry_tx);
+    let sink = Arc::clone(&recorded);
+    let mut fixture = Fixture::new();
+    fixture.workspaces = Box::new(|id| (id == "workspace-1").then(folder_workspace));
+    fixture.store = Box::new(toggling_design_store());
+    fixture.design_pages_on_entry = Some(Box::new(FnDesignPagesOnEntry(Box::new(move |entered, workspace_root| {
+        let chat_id = entered.get("id").and_then(Value::as_str).unwrap().to_owned();
+        sink.lock().unwrap().push((chat_id, workspace_root.to_owned()));
+        entry_tx.lock().unwrap().send(()).ok();
+        Ok(())
+    }))));
+    let service = fixture.service();
+    service.set_design_mode("chat-1", true, &SetDesignModeOptions::default()).unwrap();
+    service.set_design_mode("chat-1", true, &SetDesignModeOptions::default()).unwrap();
+    service.set_design_mode("chat-1", false, &SetDesignModeOptions::default()).unwrap();
+    entry_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+    assert!(entry_rx.recv_timeout(Duration::from_millis(30)).is_err(), "entry must run only once");
+    assert_eq!(*recorded.lock().unwrap(), [("chat-1".to_owned(), "/work/site".to_owned())]);
+
+    let logged = log();
+    let logged_sink = Arc::clone(&logged);
+    let (logged_tx, logged_rx) = mpsc::channel::<()>();
+    let logged_tx = Mutex::new(logged_tx);
+    let mut failing = Fixture::new();
+    failing.workspaces = Box::new(|id| (id == "workspace-1").then(folder_workspace));
+    failing.store = Box::new(toggling_design_store());
+    failing.design_pages_on_entry =
+        Some(Box::new(FnDesignPagesOnEntry(Box::new(|_, _| Err("disk failed".to_owned())))));
+    failing.log_error = Some(Box::new(move |_, message, _| {
+        push(&logged_sink, message);
+        logged_tx.lock().unwrap().send(()).ok();
+    }));
+    let turned_on = failing.service().set_design_mode("chat-1", true, &SetDesignModeOptions::default()).unwrap();
+    assert_eq!(turned_on.get("designMode"), Some(&Value::Bool(true)));
+    logged_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+    assert_eq!(entries(&logged).len(), 1);
+}
+
+/// ts: entering design mode from Aiden's card answers only once entry has claimed the chat's page, and a failed entry is logged
+#[test]
+fn entering_design_mode_from_aidens_card_answers_only_once_entry_has_claimed_the_chats_page_and_a_failed_entry_is_logged()
+ {
+    let (entered_tx, entered_rx) = mpsc::channel::<()>();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    let entered_tx = Mutex::new(entered_tx);
+    let release_rx = Mutex::new(release_rx);
+    let logged = log();
+    let finished = log();
+    let fail_entry = Arc::new(AtomicBool::new(false));
+
+    let logged_sink = Arc::clone(&logged);
+    let finished_sink = Arc::clone(&finished);
+    let fail_flag = Arc::clone(&fail_entry);
+    let mut fixture = Fixture::new();
+    fixture.workspaces = Box::new(|id| (id == "workspace-1").then(folder_workspace));
+    fixture.store = Box::new(FakeStore {
+        set_design_mode: Some(Box::new(|id, enabled, assert_current| {
+            let mut current = chat_in(id, "workspace-1");
+            assert_current(&current)?;
+            if enabled {
+                current.insert("designMode", true.into());
+            }
+            Ok(current)
+        })),
+        ..Default::default()
+    });
+    fixture.design_pages_on_entry = Some(Box::new(FnDesignPagesOnEntry(Box::new(move |entered, _| {
+        if fail_flag.load(Ordering::SeqCst) {
+            return Err("disk failed".to_owned());
+        }
+        let id = entered.get("id").and_then(Value::as_str).unwrap().to_owned();
+        if id == "chat-1" {
+            entered_tx.lock().unwrap().send(()).ok();
+            release_rx.lock().unwrap().recv().unwrap();
+        }
+        push(&finished_sink, id);
+        Ok(())
+    }))));
+    fixture.log_error = Some(Box::new(move |_, message, _| push(&logged_sink, message)));
+    let service = fixture.service();
+
+    let (done_tx, done_rx) = mpsc::channel::<AppResult<Object>>();
+    let worker = {
+        let service = service.clone();
+        std::thread::spawn(move || {
+            let res = service.set_design_mode(
+                "chat-1",
+                true,
+                &SetDesignModeOptions { await_entry: true, ..Default::default() },
+            );
+            done_tx.send(res).ok();
+        })
+    };
+    entered_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+    assert!(done_rx.recv_timeout(Duration::from_millis(30)).is_err(), "the answer waits for entry");
+    release_tx.send(()).unwrap();
+    let switched = done_rx.recv_timeout(Duration::from_secs(2)).unwrap().unwrap();
+    worker.join().unwrap();
+    assert_eq!(switched.get("designMode"), Some(&Value::Bool(true)));
+    assert_eq!(entries(&finished), ["chat-1"], "entry had finished when the switch answered");
+
+    // A failed entry is logged; the switch still answers.
+    fail_entry.store(true, Ordering::SeqCst);
+    let failed = service
+        .set_design_mode("chat-3", true, &SetDesignModeOptions { await_entry: true, ..Default::default() })
+        .unwrap();
+    assert_eq!(failed.get("designMode"), Some(&Value::Bool(true)));
+    assert_eq!(entries(&logged).len(), 1);
+}
+
+/// ts: a canvas save or grant that lands while the chat is being deleted does not bring back its comments or outlive it
+#[test]
+fn a_canvas_save_or_grant_that_lands_while_the_chat_is_being_deleted_does_not_bring_back_its_comments_or_outlive_it() {
+    let root = Scratch::new("aiden-chat-delete-race-");
+    let store = TestCanvasStore::new(root.path());
+    let grants = TestGrantRegistry::new();
+    let late_grant: Arc<Mutex<String>> = Arc::default();
+
+    let store_in_remove = Arc::clone(&store);
+    let grants_in_remove = Arc::clone(&grants);
+    let late_grant_sink = Arc::clone(&late_grant);
+    let grants_revoke = Arc::clone(&grants);
+    let mut fixture = Fixture::new();
+    fixture.design_canvas_cleanup =
+        Some(Box::new(TestDesignChatCleanup::new(Arc::clone(&store), TestCanvasViews::new())));
+    fixture.revoke_design_grant = Some(Box::new(move |chat_id| grants_revoke.revoke_chat(chat_id)));
+    fixture.store = Box::new(FakeStore {
+        // The chat still exists until remove commits, so in-flight IPC passes its checks.
+        remove: Some(Box::new(move |_| {
+            let current = store_in_remove.get("workspace-1");
+            store_in_remove.save("workspace-1", shared_canvas_with_comments(), current.revision);
+            *late_grant_sink.lock().unwrap() = grants_in_remove.issue("chat-1", "/work/site");
+            Ok(())
+        })),
+        ..Default::default()
+    });
+    fixture.service().remove("chat-1", &no_options()).unwrap();
+
+    let after = store.get("workspace-1");
+    let comment_ids: Vec<&str> = after.comments.iter().map(|c| c.id.as_str()).collect();
+    assert_eq!(comment_ids, ["from-chat-2"]);
+    assert_eq!(grants.resolve(&late_grant.lock().unwrap()), None);
+}
+
+/// ts: deleting a chat whose workspace has no canvas writes no canvas file
+#[test]
+fn deleting_a_chat_whose_workspace_has_no_canvas_writes_no_canvas_file() {
+    let root = Scratch::new("aiden-chat-delete-nocanvas-");
+    let store = TestCanvasStore::new(root.path());
+    let mut fixture = Fixture::new();
+    fixture.design_canvas_cleanup = Some(Box::new(TestDesignChatCleanup::new(store, TestCanvasViews::new())));
+    fixture.service().remove("chat-1", &no_options()).unwrap();
+    let json_files: Vec<String> = std::fs::read_dir(root.path())
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| name.ends_with(".json"))
+        .collect();
+    assert!(json_files.is_empty());
+}
+
+/// ts: deleting a chat drops its claim, its named-for mark and its artifact frames, and keeps the page, its notes and other chats' frames and claims
+#[test]
+fn deleting_a_chat_drops_its_claim_its_named_for_mark_and_its_artifact_frames_and_keeps_the_page_its_notes_and_other_chats_frames_and_claims()
+ {
+    let root = Scratch::new("aiden-chat-delete-claim-");
+    let store = TestCanvasStore::new(root.path());
+    seed_chat_on_canvas(&store);
+    let mut fixture = Fixture::new();
+    fixture.design_canvas_cleanup =
+        Some(Box::new(TestDesignChatCleanup::new(Arc::clone(&store), TestCanvasViews::new())));
+    fixture.service().remove("chat-1", &no_options()).unwrap();
+    assert_chat_one_forgotten(&store.get("workspace-1"));
+}
+
+/// ts: a delete that fails after the first cleanup keeps the chat's claim and artifact frames
+#[test]
+fn a_delete_that_fails_after_the_first_cleanup_keeps_the_chats_claim_and_artifact_frames() {
+    let root = Scratch::new("aiden-chat-delete-failed-");
+    let store = TestCanvasStore::new(root.path());
+    seed_chat_on_canvas(&store);
+    let mut failing = Fixture::new();
+    failing.design_canvas_cleanup =
+        Some(Box::new(TestDesignChatCleanup::new(Arc::clone(&store), TestCanvasViews::new())));
+    failing.store = Box::new(failing_remove("disk failed"));
+    assert_err_contains(failing.service().remove("chat-1", &no_options()), "disk failed");
+
+    let after = store.get("workspace-1");
+    assert_eq!(after.chat_pages.get("chat-1").map(String::as_str), Some("page-2"));
+    assert_eq!(after.pages[1].named_for.as_deref(), Some("chat-1"));
+    assert!(after.frames.iter().any(|entry| entry.id == "art-1"));
+}
+
+struct TestRecovery {
+    present: AtomicBool,
+    store: Arc<TestCanvasStore>,
+    cleanup: TestDesignChatCleanup,
+    at_remove: Mutex<Option<TestCanvasDoc>>,
+    removed: AtomicBool,
+}
+
+impl DeletedChatCanvasRecovery for TestRecovery {
+    fn get_meta(&self, _chat_id: &str) -> AppResult<Option<Object>> {
+        if self.present.load(Ordering::SeqCst) {
+            Ok(Some(obj(json!({ "workspaceId": "workspace-1" }))))
+        } else {
+            Ok(None)
+        }
+    }
+
+    fn remove(&self, _chat_id: &str) -> AppResult<()> {
+        *self.at_remove.lock().unwrap() = Some(self.store.get("workspace-1"));
+        self.present.store(false, Ordering::SeqCst);
+        self.removed.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+
+    fn cleanup(&self) -> &dyn DesignChatCleanup {
+        &self.cleanup
+    }
+
+    fn workspace_ids(&self) -> AppResult<Vec<String>> {
+        Ok(self.store.workspace_ids())
+    }
+
+    fn on_error(&self, error: &str) {
+        panic!("unexpected recovery error: {error}");
+    }
+}
+
+/// ts: a chat delete recovered at startup prunes the claim and artifact frames after the remove
+#[test]
+fn a_chat_delete_recovered_at_startup_prunes_the_claim_and_artifact_frames_after_the_remove() {
+    let root = Scratch::new("aiden-chat-delete-recovered-");
+    let store = TestCanvasStore::new(root.path());
+    seed_chat_on_canvas(&store);
+    let recovery = TestRecovery {
+        present: AtomicBool::new(true),
+        cleanup: TestDesignChatCleanup::new(Arc::clone(&store), TestCanvasViews::new()),
+        store: Arc::clone(&store),
+        at_remove: Mutex::new(None),
+        removed: AtomicBool::new(false),
+    };
+    recover_deleted_chat_canvas(&recovery, "chat-1").unwrap();
+    let at_remove = recovery.at_remove.lock().unwrap().clone().unwrap();
+    assert_eq!(
+        at_remove.chat_pages.get("chat-1").map(String::as_str),
+        Some("page-2"),
+        "only comments go before the remove commits"
+    );
+    assert_chat_one_forgotten(&store.get("workspace-1"));
+}
+
+/// ts: a chat delete cut short after the remove committed is pruned at startup from every canvas that holds it
+#[test]
+fn a_chat_delete_cut_short_after_the_remove_committed_is_pruned_at_startup_from_every_canvas_that_holds_it() {
+    let root = Scratch::new("aiden-chat-delete-recovered-late-");
+    let store = TestCanvasStore::new(root.path());
+    seed_chat_on_canvas(&store);
+    let untouched = store.update("workspace-2", |mut doc| {
+        doc.chat_pages.insert("chat-2".to_owned(), "page-1".to_owned());
+        doc
+    });
+    // The remove committed before the crash, so the chat's metadata and workspace are gone.
+    let recovery = TestRecovery {
+        present: AtomicBool::new(false),
+        cleanup: TestDesignChatCleanup::new(Arc::clone(&store), TestCanvasViews::new()),
+        store: Arc::clone(&store),
+        at_remove: Mutex::new(None),
+        removed: AtomicBool::new(false),
+    };
+    recover_deleted_chat_canvas(&recovery, "chat-1").unwrap();
+    assert!(recovery.removed.load(Ordering::SeqCst));
+    assert_chat_one_forgotten(&store.get("workspace-1"));
+    assert_eq!(store.get("workspace-2").revision, untouched.revision, "a canvas without the chat is not written");
+}
+
+/// ts: moving an empty chat drops its claim and deletes the empty page made for it; a page with frames stays, no longer following
+#[test]
+fn moving_an_empty_chat_drops_its_claim_and_deletes_the_empty_page_made_for_it_a_page_with_frames_stays_no_longer_following()
+ {
+    let root = Scratch::new("aiden-chat-move-claim-");
+    let store = TestCanvasStore::new(root.path());
+    store.update("workspace-1", |mut doc| {
+        doc.pages = vec![
+            TestCanvasPage { id: "page-1".to_owned(), name: "Page 1".to_owned(), named_for: None },
+            TestCanvasPage { id: "empty".to_owned(), name: "Chat".to_owned(), named_for: Some("chat-2".to_owned()) },
+            TestCanvasPage { id: "worked".to_owned(), name: "Chat 2".to_owned(), named_for: Some("chat-2".to_owned()) },
+        ];
+        doc.chat_pages =
+            HashMap::from([("chat-2".to_owned(), "empty".to_owned()), ("chat-3".to_owned(), "page-1".to_owned())]);
+        doc.frames = vec![TestCanvasFrame {
+            id: "kept".to_owned(),
+            page_id: "worked".to_owned(),
+            kind: "note".to_owned(),
+            chat_id: None,
+        }];
+        doc
+    });
+    let mut fixture = Fixture::new();
+    fixture.design_canvas_cleanup =
+        Some(Box::new(TestDesignChatCleanup::new(Arc::clone(&store), TestCanvasViews::new())));
+    fixture.workspaces =
+        Box::new(|id| Some(obj(json!({ "id": id, "name": id, "permission": "ask", "createdAt": 1, "updatedAt": 1 }))));
+    fixture.service().move_empty_to_workspace("chat-2", "workspace-2", &no_options()).unwrap();
+
+    let after = store.get("workspace-1");
+    assert_eq!(after.chat_pages, HashMap::from([("chat-3".to_owned(), "page-1".to_owned())]));
+    assert_eq!(
+        after.pages,
+        vec![
+            TestCanvasPage { id: "page-1".to_owned(), name: "Page 1".to_owned(), named_for: None },
+            TestCanvasPage { id: "worked".to_owned(), name: "Chat 2".to_owned(), named_for: None },
+        ]
+    );
+    let frame_ids: Vec<&str> = after.frames.iter().map(|entry| entry.id.as_str()).collect();
+    assert_eq!(frame_ids, ["kept"]);
+}
+
+/// ts: workspaceFolderChanged revokes design grants and clears styles watches for every chat in the workspace
+#[test]
+fn workspace_folder_changed_revokes_design_grants_and_clears_styles_watches_for_every_chat_in_the_workspace() {
+    let revoked = log();
+    let cleared_styles = log();
+    let revoked_sink = Arc::clone(&revoked);
+    let cleared_sink = Arc::clone(&cleared_styles);
+    let mut fixture = Fixture::new();
+    fixture.store = Box::new(FakeStore {
+        list: Some(Box::new(|workspace_id| {
+            if workspace_id == Some("workspace-1") {
+                Ok(vec![
+                    obj(
+                        json!({ "id": "chat-a", "workspaceId": "workspace-1", "title": "A", "createdAt": 1, "updatedAt": 1 }),
+                    ),
+                    obj(
+                        json!({ "id": "chat-b", "workspaceId": "workspace-1", "title": "B", "createdAt": 1, "updatedAt": 1 }),
+                    ),
+                ])
+            } else {
+                Ok(Vec::new())
+            }
+        })),
+        ..Default::default()
+    });
+    fixture.revoke_design_grant = Some(Box::new(move |chat_id| push(&revoked_sink, chat_id)));
+    fixture.clear_design_styles_watch = Some(Box::new(move |chat_id| push(&cleared_sink, chat_id)));
+
+    fixture
+        .service()
+        .workspace_folder_changed(&obj(json!({
+            "id": "workspace-1",
+            "name": "Project",
+            "folderPath": "/tmp/new-folder",
+            "permission": "ask",
+            "createdAt": 1,
+            "updatedAt": 2
+        })))
+        .unwrap();
+    assert_eq!(entries(&revoked), ["chat-a", "chat-b"]);
+    assert_eq!(entries(&cleared_styles), ["chat-a", "chat-b"]);
+}
+
+/// ts: moving a chat between two project workspaces forgets the old canvas claim without carrying the shared canvas
+#[test]
+fn moving_a_chat_between_two_project_workspaces_forgets_the_old_canvas_claim_without_carrying_the_shared_canvas() {
+    let root = Scratch::new("aiden-chat-move-ws-");
+    let dir_a = root.join("a");
+    let dir_b = root.join("b");
+    std::fs::create_dir_all(&dir_a).unwrap();
+    std::fs::create_dir_all(&dir_b).unwrap();
+
+    let forgotten: Arc<Mutex<Vec<(String, String, DesignChatCleanupScope)>>> = Arc::default();
+    let carried = Arc::new(AtomicUsize::new(0));
+    let ws_a = obj(json!({
+        "id": "workspace-a", "name": "A", "folderPath": dir_a.to_string_lossy(),
+        "permission": "ask", "createdAt": 1, "updatedAt": 1
+    }));
+    let ws_b = obj(json!({
+        "id": "workspace-b", "name": "B", "folderPath": dir_b.to_string_lossy(),
+        "permission": "ask", "createdAt": 1, "updatedAt": 1
+    }));
+    let move_chat = obj(json!({
+        "id": "chat-move-ws",
+        "workspaceId": "workspace-a",
+        "title": "Move me",
+        "providerId": "anthropic",
+        "model": "claude-sonnet-4-5",
+        "messages": [{ "id": "m1", "role": "user", "content": "hi", "createdAt": 1 }],
+        "createdAt": 1,
+        "updatedAt": 1
+    }));
+
+    let chat_for_get = move_chat.clone();
+    let chat_for_attach = move_chat.clone();
+    let carried_counter = Arc::clone(&carried);
+    let forgotten_sink = Arc::clone(&forgotten);
+    let mut fixture = Fixture::new();
+    fixture.store = Box::new(FakeStore {
+        get: Some(Box::new(move |id| Ok((id == "chat-move-ws").then(|| chat_for_get.clone())))),
+        list: Some(Box::new(|_| Ok(Vec::new()))),
+        attach: Some(Box::new(move |_, target_ws, assert_allowed| {
+            assert_allowed(&chat_for_attach)?;
+            let mut next = chat_for_attach.clone();
+            next.insert("workspaceId", target_ws.into());
+            Ok(next)
+        })),
+        ..Default::default()
+    });
+    fixture.workspaces = Box::new(move |id| match id {
+        "workspace-a" => Some(ws_a.clone()),
+        "workspace-b" => Some(ws_b.clone()),
+        _ => None,
+    });
+    fixture.design_canvas_carry = Some(Box::new(FnDesignCarry(Box::new(move |_| {
+        carried_counter.fetch_add(1, Ordering::SeqCst);
+        Ok(DesignCanvasCarryOutcome::Carried)
+    }))));
+    fixture.design_canvas_cleanup = Some(Box::new(FnDesignCleanup(Box::new(move |chat_id, ws_id, scope| {
+        forgotten_sink.lock().unwrap().push((chat_id.to_owned(), ws_id.to_owned(), scope));
+        Ok(())
+    }))));
+
+    fixture
+        .service()
+        .attach_to_workspace(
+            "chat-move-ws",
+            &AttachTarget::Workspace("workspace-b".to_owned()),
+            &AttachOptions::default(),
+        )
+        .unwrap();
+    assert_eq!(carried.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        *forgotten.lock().unwrap(),
+        [("chat-move-ws".to_owned(), "workspace-a".to_owned(), DesignChatCleanupScope::Move)]
+    );
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum TestSaveResult {
+    Saved { revision: u64 },
+    Invalid,
+    Moved { workspace_id: String },
+}
+
+/// Minimal `designCanvas:save` / `designCanvas:clearRefused` harness exercising the real
+/// [`DesignRefusedWorkspaces`] cross-window tracker and commit barrier.
+fn invoke_design_save(
+    refused: &DesignRefusedWorkspaces,
+    sender: &str,
+    sender_is_destroyed: impl Fn() -> bool,
+    expected_workspace_id: &str,
+    valid: bool,
+    before_result: impl FnOnce(),
+    mut current_workspace_id: impl FnMut() -> AppResult<Option<String>>,
+) -> AppResult<TestSaveResult> {
+    let captured_epoch = refused.sender_epoch(sender);
+    let Some(workspace_id) = current_workspace_id()? else {
+        return Ok(TestSaveResult::Invalid);
+    };
+    if expected_workspace_id != workspace_id {
+        refused.clear(sender, expected_workspace_id);
+        return Ok(TestSaveResult::Moved { workspace_id });
+    }
+    before_result();
+    if valid {
+        refused.clear(sender, &workspace_id);
+        return Ok(TestSaveResult::Saved { revision: 1 });
+    }
+    match refused.settle_invalid_save(
+        sender,
+        &workspace_id,
+        captured_epoch,
+        sender_is_destroyed,
+        current_workspace_id,
+    )? {
+        InvalidSaveSettlement::Invalid => Ok(TestSaveResult::Invalid),
+        InvalidSaveSettlement::Moved { workspace_id } => Ok(TestSaveResult::Moved { workspace_id }),
+    }
+}
+
+/// ts: cross-window authority: Quick Chat cannot attach a No-workspace chat while the main window holds refused Design edits
+#[test]
+fn cross_window_authority_quick_chat_cannot_attach_a_no_workspace_chat_while_the_main_window_holds_refused_design_edits()
+ {
+    let root = Scratch::new("aiden-chat-refused-xwin-");
+    let dir_no_ws = root.join("nows");
+    let dir_project = root.join("project");
+    std::fs::create_dir_all(&dir_no_ws).unwrap();
+    std::fs::create_dir_all(&dir_project).unwrap();
+
+    let ws_no_ws = obj(json!({
+        "id": "nows-1", "name": "No workspace", "folderPath": dir_no_ws.to_string_lossy(),
+        "permission": "ask", "noWorkspace": true, "createdAt": 1, "updatedAt": 1
+    }));
+    let ws_project = obj(json!({
+        "id": "ws-project", "name": "Project", "folderPath": dir_project.to_string_lossy(),
+        "permission": "ask", "createdAt": 1, "updatedAt": 1
+    }));
+    let live_chat = Arc::new(Mutex::new(obj(json!({
+        "id": "chat-nows", "workspaceId": "nows-1", "title": "Quick draft",
+        "providerId": "anthropic", "model": "claude-sonnet-4-5", "designMode": true,
+        "messages": [{ "id": "m1", "role": "user", "content": "hi", "createdAt": 1 }],
+        "createdAt": 1, "updatedAt": 1
+    }))));
+
+    let refused = DesignRefusedWorkspaces::new();
+    let carried = Arc::new(AtomicUsize::new(0));
+    let removed_old_workspace = Arc::new(AtomicUsize::new(0));
+
+    let chat_get = Arc::clone(&live_chat);
+    let chat_list = Arc::clone(&live_chat);
+    let chat_attach = Arc::clone(&live_chat);
+    let carried_counter = Arc::clone(&carried);
+    let removed_counter = Arc::clone(&removed_old_workspace);
+
+    let mut fixture = Fixture::new();
+    fixture.store = Box::new(FakeStore {
+        get: Some(Box::new(move |id| Ok((id == "chat-nows").then(|| chat_get.lock().unwrap().clone())))),
+        list: Some(Box::new(move |_| {
+            let chat = chat_list.lock().unwrap();
+            Ok(vec![obj(json!({
+                "id": chat.get("id"), "workspaceId": chat.get("workspaceId"),
+                "title": chat.get("title"), "createdAt": 1, "updatedAt": 1
+            }))])
+        })),
+        attach: Some(Box::new(move |_, target_ws, assert_allowed| {
+            let snapshot = chat_attach.lock().unwrap().clone();
+            assert_allowed(&snapshot)?;
+            let mut chat = chat_attach.lock().unwrap();
+            chat.insert("workspaceId", target_ws.into());
+            Ok(chat.clone())
+        })),
+        ..Default::default()
+    });
+    fixture.workspaces = Box::new(move |id| match id {
+        "nows-1" => Some(ws_no_ws.clone()),
+        "ws-project" => Some(ws_project.clone()),
+        _ => None,
+    });
+    fixture.design_canvas_carry = Some(Box::new(FnDesignCarry(Box::new(move |_| {
+        carried_counter.fetch_add(1, Ordering::SeqCst);
+        Ok(DesignCanvasCarryOutcome::Carried)
+    }))));
+    fixture.design_refused_workspaces = Some(refused.clone());
+    fixture.after_chat_removed = Some(Box::new(move |_| {
+        removed_counter.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }));
+    let service = fixture.service();
+
+    let current_ws = || Ok(live_chat.lock().unwrap().get("workspaceId").and_then(Value::as_str).map(str::to_owned));
+
+    // Main window triggers save_refused on the No-workspace canvas.
+    let res = invoke_design_save(&refused, "main-window", || false, "nows-1", false, || {}, current_ws).unwrap();
+    assert_eq!(res, TestSaveResult::Invalid);
+    assert!(refused.has("nows-1"));
+
+    // Quick Chat (separate window) attempts to attach the No-workspace chat to a project: main rejects it.
+    assert_err_contains(
+        service.attach_to_workspace(
+            "chat-nows",
+            &AttachTarget::Workspace("ws-project".to_owned()),
+            &AttachOptions::default(),
+        ),
+        "Resolve or discard the unsaved Design canvas error",
+    );
+    assert_eq!(live_chat.lock().unwrap().get("workspaceId").and_then(Value::as_str), Some("nows-1"));
+    assert_eq!(carried.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        removed_old_workspace.load(Ordering::SeqCst),
+        0,
+        "hidden No workspace is not torn down while refused edits exist"
+    );
+
+    // Quick Chat cannot clear the main window's refusal lock.
+    refused.clear("quick-chat-window", "nows-1");
+    assert!(refused.has("nows-1"));
+    assert_err_contains(
+        service.attach_to_workspace(
+            "chat-nows",
+            &AttachTarget::Workspace("ws-project".to_owned()),
+            &AttachOptions::default(),
+        ),
+        "Resolve or discard the unsaved Design canvas error",
+    );
+
+    // Main window reload/reset automatically releases its refusal lock.
+    refused.reset_sender("main-window");
+    assert!(!refused.has("nows-1"));
+
+    // Refuse again, then verify a succeeding save clears it; refuse a third time, then clear explicitly.
+    invoke_design_save(&refused, "main-window", || false, "nows-1", false, || {}, current_ws).unwrap();
+    assert!(refused.has("nows-1"));
+    let valid_save = invoke_design_save(&refused, "main-window", || false, "nows-1", true, || {}, current_ws).unwrap();
+    assert!(matches!(valid_save, TestSaveResult::Saved { .. }));
+    assert!(!refused.has("nows-1"));
+
+    invoke_design_save(&refused, "main-window", || false, "nows-1", false, || {}, current_ws).unwrap();
+    assert!(refused.has("nows-1"));
+    refused.clear("main-window", "nows-1");
+    assert!(!refused.has("nows-1"));
+
+    // Once the main window cleared its refusal, Quick Chat's attach succeeds cleanly.
+    let attached = service
+        .attach_to_workspace("chat-nows", &AttachTarget::Workspace("ws-project".to_owned()), &AttachOptions::default())
+        .unwrap();
+    assert_eq!(attached.chat.get("workspaceId").and_then(Value::as_str), Some("ws-project"));
+    assert_eq!(carried.load(Ordering::SeqCst), 1);
+    assert_eq!(removed_old_workspace.load(Ordering::SeqCst), 1);
+}
+
+/// ts: deferred invalid save interleaving with attach commit barrier returns moved without leaving a stale refusal
+#[test]
+fn deferred_invalid_save_interleaving_with_attach_commit_barrier_returns_moved_without_leaving_a_stale_refusal() {
+    let root = Scratch::new("aiden-chat-refused-race-");
+    let dir_no_ws = root.join("nows");
+    let dir_project = root.join("project");
+    std::fs::create_dir_all(&dir_no_ws).unwrap();
+    std::fs::create_dir_all(&dir_project).unwrap();
+
+    let ws_no_ws = obj(json!({
+        "id": "nows-race", "name": "No workspace", "folderPath": dir_no_ws.to_string_lossy(),
+        "permission": "ask", "noWorkspace": true, "createdAt": 1, "updatedAt": 1
+    }));
+    let ws_project = obj(json!({
+        "id": "ws-project", "name": "Project", "folderPath": dir_project.to_string_lossy(),
+        "permission": "ask", "createdAt": 1, "updatedAt": 1
+    }));
+    let live_chat = Arc::new(Mutex::new(obj(json!({
+        "id": "chat-race", "workspaceId": "nows-race", "title": "Race chat",
+        "providerId": "anthropic", "model": "claude-sonnet-4-5", "designMode": true,
+        "messages": [{ "id": "m1", "role": "user", "content": "hi", "createdAt": 1 }],
+        "createdAt": 1, "updatedAt": 1
+    }))));
+
+    let refused = DesignRefusedWorkspaces::new();
+    let (save_entered_tx, save_entered_rx) = mpsc::channel::<()>();
+    let (release_save_tx, release_save_rx) = mpsc::channel::<()>();
+    let (post_check_tx, post_check_rx) = mpsc::channel::<()>();
+    let (release_write_tx, release_write_rx) = mpsc::channel::<()>();
+    let post_check_tx = Mutex::new(post_check_tx);
+    let release_write_rx = Mutex::new(release_write_rx);
+
+    let chat_get = Arc::clone(&live_chat);
+    let chat_list = Arc::clone(&live_chat);
+    let chat_attach = Arc::clone(&live_chat);
+    let mut fixture = Fixture::new();
+    fixture.store = Box::new(FakeStore {
+        get: Some(Box::new(move |id| Ok((id == "chat-race").then(|| chat_get.lock().unwrap().clone())))),
+        list: Some(Box::new(move |_| {
+            let chat = chat_list.lock().unwrap();
+            Ok(vec![obj(json!({
+                "id": chat.get("id"), "workspaceId": chat.get("workspaceId"),
+                "title": chat.get("title"), "createdAt": 1, "updatedAt": 1
+            }))])
+        })),
+        attach: Some(Box::new(move |_, target_ws, assert_allowed| {
+            let snapshot = chat_attach.lock().unwrap().clone();
+            assert_allowed(&snapshot)?;
+            // Pause right after the final check returned and BEFORE the durable workspace write commits.
+            post_check_tx.lock().unwrap().send(()).ok();
+            release_write_rx.lock().unwrap().recv().unwrap();
+            let mut chat = chat_attach.lock().unwrap();
+            chat.insert("workspaceId", target_ws.into());
+            Ok(chat.clone())
+        })),
+        ..Default::default()
+    });
+    fixture.workspaces = Box::new(move |id| match id {
+        "nows-race" => Some(ws_no_ws.clone()),
+        "ws-project" => Some(ws_project.clone()),
+        _ => None,
+    });
+    fixture.design_refused_workspaces = Some(refused.clone());
+    let service = fixture.service();
+
+    let (save_done_tx, save_done_rx) = mpsc::channel::<TestSaveResult>();
+    let save_thread = {
+        let refused = refused.clone();
+        let live_chat = Arc::clone(&live_chat);
+        std::thread::spawn(move || {
+            let result = invoke_design_save(
+                &refused,
+                "main",
+                || false,
+                "nows-race",
+                false,
+                || {
+                    save_entered_tx.send(()).unwrap();
+                    release_save_rx.recv().unwrap();
+                },
+                || Ok(live_chat.lock().unwrap().get("workspaceId").and_then(Value::as_str).map(str::to_owned)),
+            )
+            .unwrap();
+            save_done_tx.send(result.clone()).ok();
+            result
+        })
+    };
+    save_entered_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+
+    let attach_thread = {
+        let service = service.clone();
+        std::thread::spawn(move || {
+            service
+                .attach_to_workspace(
+                    "chat-race",
+                    &AttachTarget::Workspace("ws-project".to_owned()),
+                    &AttachOptions::default(),
+                )
+                .unwrap()
+        })
+    };
+    post_check_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+    assert!(refused.is_move_committing("nows-race"));
+
+    // Release the invalid save while attach is paused between assertAllowed and the durable write.
+    release_save_tx.send(()).unwrap();
+    assert!(
+        save_done_rx.recv_timeout(Duration::from_millis(20)).is_err(),
+        "invalid save waits on the commit barrier instead of settling mid-commit"
+    );
+    assert!(!refused.has("nows-race"), "invalid save waits on the commit barrier instead of marking mid-commit");
+
+    // Allow the durable write to commit: attach succeeds, save resolves `moved`, and no stale refusal remains.
+    release_write_tx.send(()).unwrap();
+    let attached = attach_thread.join().unwrap();
+    let save_result = save_thread.join().unwrap();
+    assert_eq!(attached.chat.get("workspaceId").and_then(Value::as_str), Some("ws-project"));
+    assert_eq!(save_result, TestSaveResult::Moved { workspace_id: "ws-project".to_owned() });
+    assert!(!refused.has("nows-race"));
+}
+
+/// ts: deferred invalid save whose sender resets or is destroyed in flight never marks a stale workspace refusal
+#[test]
+fn deferred_invalid_save_whose_sender_resets_or_is_destroyed_in_flight_never_marks_a_stale_workspace_refusal() {
+    let refused = DesignRefusedWorkspaces::new();
+
+    // Case 1: Sender reloads/resets while `store.save` is awaiting.
+    let (started1_tx, started1_rx) = mpsc::channel::<()>();
+    let (release1_tx, release1_rx) = mpsc::channel::<()>();
+    let save1 = {
+        let refused = refused.clone();
+        std::thread::spawn(move || {
+            invoke_design_save(
+                &refused,
+                "reloaded",
+                || false,
+                "nows-dead",
+                false,
+                || {
+                    started1_tx.send(()).unwrap();
+                    release1_rx.recv().unwrap();
+                },
+                || Ok(Some("nows-dead".to_owned())),
+            )
+            .unwrap()
+        })
+    };
+    started1_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+    // Reset fires BEFORE `store.save` resolves invalid.
+    refused.reset_sender("reloaded");
+    release1_tx.send(()).unwrap();
+    assert_eq!(save1.join().unwrap(), TestSaveResult::Invalid);
+    assert!(!refused.has("nows-dead"), "reset during await prevents marking refusal");
+
+    // Case 2: Sender is destroyed while `store.save` is awaiting (even without an extra reset event).
+    let destroyed = Arc::new(AtomicBool::new(false));
+    let (started2_tx, started2_rx) = mpsc::channel::<()>();
+    let (release2_tx, release2_rx) = mpsc::channel::<()>();
+    let save2 = {
+        let refused = refused.clone();
+        let destroyed = Arc::clone(&destroyed);
+        std::thread::spawn(move || {
+            invoke_design_save(
+                &refused,
+                "dying",
+                move || destroyed.load(Ordering::SeqCst),
+                "nows-dead",
+                false,
+                || {
+                    started2_tx.send(()).unwrap();
+                    release2_rx.recv().unwrap();
+                },
+                || Ok(Some("nows-dead".to_owned())),
+            )
+            .unwrap()
+        })
+    };
+    started2_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+    destroyed.store(true, Ordering::SeqCst);
+    release2_tx.send(()).unwrap();
+    assert_eq!(save2.join().unwrap(), TestSaveResult::Invalid);
+    assert!(!refused.has("nows-dead"), "destroyed sender never leaves a stale refusal lock");
+}
+
+#[test]
+fn attach_releases_move_commit_barrier_when_store_write_fails() {
+    let root = Scratch::new("aiden-chat-barrier-fail-");
+    let dir_no_ws = root.join("nows");
+    let dir_project = root.join("project");
+    std::fs::create_dir_all(&dir_no_ws).unwrap();
+    std::fs::create_dir_all(&dir_project).unwrap();
+
+    let ws_no_ws = obj(json!({
+        "id": "nows-fail", "name": "No workspace", "folderPath": dir_no_ws.to_string_lossy(),
+        "permission": "ask", "noWorkspace": true, "createdAt": 1, "updatedAt": 1
+    }));
+    let ws_project = obj(json!({
+        "id": "ws-project", "name": "Project", "folderPath": dir_project.to_string_lossy(),
+        "permission": "ask", "createdAt": 1, "updatedAt": 1
+    }));
+    let chat = obj(json!({
+        "id": "chat-fail", "workspaceId": "nows-fail", "title": "Fail write",
+        "providerId": "anthropic", "model": "claude-sonnet-4-5", "designMode": true,
+        "messages": [{ "id": "m1", "role": "user", "content": "hi", "createdAt": 1 }],
+        "createdAt": 1, "updatedAt": 1
+    }));
+
+    let refused = DesignRefusedWorkspaces::new();
+    let refused_in_attach = refused.clone();
+    let chat_get = chat.clone();
+    let chat_attach = chat.clone();
+    let mut fixture = Fixture::new();
+    fixture.store = Box::new(FakeStore {
+        get: Some(Box::new(move |id| Ok((id == "chat-fail").then(|| chat_get.clone())))),
+        list: Some(Box::new(|_| Ok(Vec::new()))),
+        attach: Some(Box::new(move |_, _, assert_allowed| {
+            assert_allowed(&chat_attach)?;
+            assert!(
+                refused_in_attach.is_move_committing("nows-fail"),
+                "barrier must be active during durable store write"
+            );
+            Err("disk full".to_owned())
+        })),
+        ..Default::default()
+    });
+    fixture.workspaces = Box::new(move |id| match id {
+        "nows-fail" => Some(ws_no_ws.clone()),
+        "ws-project" => Some(ws_project.clone()),
+        _ => None,
+    });
+    fixture.design_refused_workspaces = Some(refused.clone());
+
+    assert_err_contains(
+        fixture.service().attach_to_workspace(
+            "chat-fail",
+            &AttachTarget::Workspace("ws-project".to_owned()),
+            &AttachOptions::default(),
+        ),
+        "disk full",
+    );
+    assert!(!refused.is_move_committing("nows-fail"), "barrier must be released when store write fails");
+    let release = refused.begin_move_commit("nows-fail").expect("subsequent barrier succeeds");
+    release();
+}
+
+#[test]
+fn attach_rolls_back_copied_files_when_refusal_arrives_before_move_commit() {
+    let root = Scratch::new("aiden-chat-refusal-rollback-");
+    let dir_no_ws = root.join("nows");
+    let dir_project = root.join("project");
+    std::fs::create_dir_all(&dir_no_ws).unwrap();
+    std::fs::create_dir_all(&dir_project).unwrap();
+    std::fs::write(dir_no_ws.join("draft.txt"), "hello").unwrap();
+
+    let ws_no_ws = obj(json!({
+        "id": "nows-copy", "name": "No workspace", "folderPath": dir_no_ws.to_string_lossy(),
+        "permission": "ask", "noWorkspace": true, "createdAt": 1, "updatedAt": 1
+    }));
+    let ws_project = obj(json!({
+        "id": "ws-project", "name": "Project", "folderPath": dir_project.to_string_lossy(),
+        "permission": "ask", "createdAt": 1, "updatedAt": 1
+    }));
+    let chat = obj(json!({
+        "id": "chat-copy", "workspaceId": "nows-copy", "title": "Copy race",
+        "providerId": "anthropic", "model": "claude-sonnet-4-5", "designMode": true,
+        "messages": [{ "id": "m1", "role": "user", "content": "hi", "createdAt": 1 }],
+        "createdAt": 1, "updatedAt": 1
+    }));
+
+    let refused = DesignRefusedWorkspaces::new();
+    let chat_get = chat.clone();
+    let chat_attach = chat.clone();
+    let mut fixture = Fixture::new();
+    fixture.store = Box::new(FakeStore {
+        get: Some(Box::new(move |id| Ok((id == "chat-copy").then(|| chat_get.clone())))),
+        list: Some(Box::new(|_| Ok(Vec::new()))),
+        attach: Some(Box::new(move |_, target_ws, assert_allowed| {
+            assert_allowed(&chat_attach)?;
+            let mut next = chat_attach.clone();
+            next.insert("workspaceId", target_ws.into());
+            Ok(next)
+        })),
+        ..Default::default()
+    });
+    fixture.workspaces = Box::new(move |id| match id {
+        "nows-copy" => Some(ws_no_ws.clone()),
+        "ws-project" => Some(ws_project.clone()),
+        _ => None,
+    });
+    fixture.design_refused_workspaces = Some(refused.clone());
+
+    let copied_dest = dir_project.join("draft.txt");
+    let refused_hook = refused.clone();
+    let copied_dest_hook = copied_dest.clone();
+    let inject_refusal = move |_chat: &Object| -> AppResult<()> {
+        assert!(copied_dest_hook.exists(), "scratch file should be copied before final check");
+        refused_hook.mark("main-window", "nows-copy");
+        Ok(())
+    };
+    let err = fixture.service().attach_to_workspace(
+        "chat-copy",
+        &AttachTarget::Workspace("ws-project".to_owned()),
+        &AttachOptions {
+            file_action: Some(AttachFileAction::Copy),
+            mutation: ChatMutationOptions { assert_current: Some(&inject_refusal), ..Default::default() },
+            owner: None,
+        },
+    );
+    assert_err_contains(err, REFUSED_DESIGN_MOVE_ERROR);
+    assert!(!copied_dest.exists(), "copied scratch file must be rolled back when move commit is refused");
+    assert!(dir_no_ws.join("draft.txt").exists(), "original scratch file must stay intact");
+    assert!(!refused.is_move_committing("nows-copy"));
+}
+
+#[test]
+fn attach_reports_canvas_carried_false_when_carry_is_too_large_or_fails() {
+    let run_case = |outcome: AppResult<DesignCanvasCarryOutcome>| -> (AttachToWorkspaceResult, Vec<String>) {
+        let root = Scratch::new("aiden-chat-carry-outcome-");
+        let dir_no_ws = root.join("nows");
+        let dir_project = root.join("project");
+        std::fs::create_dir_all(&dir_no_ws).unwrap();
+        std::fs::create_dir_all(&dir_project).unwrap();
+
+        let ws_no_ws = obj(json!({
+            "id": "nows-carry", "name": "No workspace", "folderPath": dir_no_ws.to_string_lossy(),
+            "permission": "ask", "noWorkspace": true, "createdAt": 1, "updatedAt": 1
+        }));
+        let ws_project = obj(json!({
+            "id": "ws-project", "name": "Project", "folderPath": dir_project.to_string_lossy(),
+            "permission": "ask", "createdAt": 1, "updatedAt": 1
+        }));
+        let chat = obj(json!({
+            "id": "chat-carry", "workspaceId": "nows-carry", "title": "Carry test",
+            "providerId": "anthropic", "model": "claude-sonnet-4-5", "designMode": true,
+            "messages": [{ "id": "m1", "role": "user", "content": "hi", "createdAt": 1 }],
+            "createdAt": 1, "updatedAt": 1
+        }));
+
+        let chat_get = chat.clone();
+        let chat_attach = chat.clone();
+        let mut fixture = Fixture::new();
+        let errors = log();
+        let errors_sink = Arc::clone(&errors);
+        fixture.log_error = Some(Box::new(move |area, message, error| {
+            push(&errors_sink, format!("{area}: {message} ({error})"));
+        }));
+        fixture.store = Box::new(FakeStore {
+            get: Some(Box::new(move |id| Ok((id == "chat-carry").then(|| chat_get.clone())))),
+            list: Some(Box::new(|_| Ok(Vec::new()))),
+            attach: Some(Box::new(move |_, target_ws, assert_allowed| {
+                assert_allowed(&chat_attach)?;
+                let mut next = chat_attach.clone();
+                next.insert("workspaceId", target_ws.into());
+                Ok(next)
+            })),
+            ..Default::default()
+        });
+        fixture.workspaces = Box::new(move |id| match id {
+            "nows-carry" => Some(ws_no_ws.clone()),
+            "ws-project" => Some(ws_project.clone()),
+            _ => None,
+        });
+        fixture.design_canvas_carry = Some(Box::new(FnDesignCarry(Box::new(move |_| outcome.clone()))));
+        let res = fixture
+            .service()
+            .attach_to_workspace(
+                "chat-carry",
+                &AttachTarget::Workspace("ws-project".to_owned()),
+                &AttachOptions::default(),
+            )
+            .unwrap();
+        (res, entries(&errors))
+    };
+
+    let (too_large, too_large_errors) = run_case(Ok(DesignCanvasCarryOutcome::TooLarge));
+    assert_eq!(too_large.canvas_carried, Some(false));
+    assert!(too_large_errors.is_empty());
+
+    let (failed, failed_errors) = run_case(Err("canvas disk error".to_owned()));
+    assert_eq!(failed.canvas_carried, Some(false));
+    assert!(failed_errors.iter().any(|e| e.contains("canvas disk error")));
+
+    let (carried, _) = run_case(Ok(DesignCanvasCarryOutcome::Carried));
+    assert_eq!(carried.canvas_carried, None);
+    let (nothing, _) = run_case(Ok(DesignCanvasCarryOutcome::Nothing));
+    assert_eq!(nothing.canvas_carried, None);
+}
+
+#[test]
+fn design_refused_workspaces_unregisters_sender_and_allows_reentrant_destroyed_callback() {
+    let refused = DesignRefusedWorkspaces::new();
+    refused.reset_sender("win-1");
+    assert_eq!(refused.sender_epoch("win-1"), 1);
+    refused.mark("win-1", "ws-1");
+    assert!(refused.has("ws-1"));
+
+    // Calling back into `refused` from `sender_is_destroyed` must not deadlock.
+    let epoch = refused.sender_epoch("win-2");
+    let refused_cb = refused.clone();
+    let settlement = refused
+        .settle_invalid_save(
+            "win-2",
+            "ws-2",
+            epoch,
+            move || {
+                let _ = refused_cb.has("ws-2");
+                let _ = refused_cb.sender_epoch("win-2");
+                false
+            },
+            || Ok(Some("ws-2".to_owned())),
+        )
+        .unwrap();
+    assert_eq!(settlement, InvalidSaveSettlement::Invalid);
+    assert!(refused.has("ws-2"));
+
+    // Unregistering a closed window drops both its refusals and its epoch entry.
+    refused.unregister_sender("win-1");
+    assert!(!refused.has("ws-1"));
+    assert_eq!(refused.sender_epoch("win-1"), 0);
+    assert!(refused.has("ws-2"), "other windows remain untouched");
 }

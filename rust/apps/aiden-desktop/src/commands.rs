@@ -206,6 +206,29 @@ pub fn handlers() -> Vec<CommandHandler<App>> {
         CommandHandler::new(CommandId::AssistantOpen, |s: &mut App, tx| {
             crate::live::trigger_from_shortcut(s, tx);
         }),
+        CommandHandler::new(CommandId::DesignToggle, |s: &mut App, _| {
+            s.toggle_open_chat_design_mode(
+                aiden_feature_design_mode::app_chrome::design_mode::DesignModeSource::Shortcut,
+            );
+        })
+        .enabled_when(|s| {
+            s.design_mode_enabled()
+                && !matches!(s.route(), Route::Settings { .. })
+                && s.open_chat_id().is_some_and(|cid| s.design_pane.mode_store.available(Some(cid)))
+        }),
+        CommandHandler::new(CommandId::DesignExpand, crate::design::layout::toggle_expanded).enabled_when(|s| {
+            crate::design::layout::expanded(s).is_some() && !matches!(s.route(), Route::Settings { .. })
+        }),
+        CommandHandler::new(CommandId::DesignCanvasFind, |s: &mut App, tx| {
+            s.design_pane.shell.open_find(Some(tx));
+        })
+        .enabled_when(|s| {
+            s.design_live_enabled() && s.is_open_chat_design_mode_on() && !matches!(s.route(), Route::Settings { .. })
+        }),
+        CommandHandler::new(CommandId::ImagesOpen, |s: &mut App, _| {
+            s.navigate(Route::parse("/images"));
+        })
+        .enabled_when(App::create_images_enabled),
     ];
     out.extend(jumps![
         ChatJump1 => 1, ChatJump2 => 2, ChatJump3 => 3, ChatJump4 => 4, ChatJump5 => 5,
@@ -214,34 +237,46 @@ pub fn handlers() -> Vec<CommandHandler<App>> {
     out
 }
 
-/// The assembled kernel over the v0.2 surface. Commands outside it are never registered.
+/// Commands dispatched by the desktop window: the v0.2 surface plus Design Mode and Create Images.
+fn desktop_dispatchable(id: CommandId) -> bool {
+    CommandSurface::v0_2().dispatchable(id)
+        || matches!(
+            id,
+            CommandId::DesignToggle | CommandId::DesignExpand | CommandId::DesignCanvasFind | CommandId::ImagesOpen
+        )
+}
+
+/// The assembled kernel over the desktop command surface. Commands outside it are never registered.
 pub fn kernel() -> Kernel<App> {
-    let surface = CommandSurface::v0_2();
-    let mut builder: KernelBuilder<App> = Kernel::builder(surface);
+    let mut builder: KernelBuilder<App> = Kernel::builder(CommandSurface::full());
     for handler in handlers() {
-        if CommandSurface::v0_2().dispatchable(handler.id) {
+        if desktop_dispatchable(handler.id) {
             // A duplicate id would be a programming error in the table above; the first wins.
             builder.add_command(handler).ok();
         }
     }
-    match builder.build() {
-        Ok(kernel) => kernel,
-        Err(_) => {
-            Kernel::builder(CommandSurface::v0_2()).build().unwrap_or_else(|_| unreachable!("an empty kernel builds"))
+    let Ok(kernel) = builder.build() else {
+        // An empty overlay table never fails `resolve`; return an empty kernel without panicking.
+        let mut fallback: KernelBuilder<App> = Kernel::builder(CommandSurface::full());
+        loop {
+            if let Ok(k) = fallback.build() {
+                return k;
+            }
+            fallback = Kernel::builder(CommandSurface::full());
         }
-    }
+    };
+    kernel
 }
 
 /// The command the key runs, if any, given what has focus.
 pub fn command_for_key(s: &App, ev: &KeyEvent, tx: &Tx) -> Option<CommandId> {
     let dom = aiden_kernel::rune_input::from_tx(ev, tx, s.env.platform);
-    let editable = is_text_field(tx.focused());
+    let editable = is_typing(s, tx);
     let terminal = tx.focus_within(crate::terminal::TERMINAL_DRAWER_KEY);
     let flags =
         DispatchFlags { editable, terminal, modal: s.modal_open(), repeat: dom.repeat, ..DispatchFlags::default() };
     let platform = KeyboardPlatform::from_host(s.env.platform);
-    resolve_command_for_key_event(&dom.event, s.bindings(), &flags, platform)
-        .filter(|id| CommandSurface::v0_2().dispatchable(*id))
+    resolve_command_for_key_event(&dom.event, s.bindings(), &flags, platform).filter(|id| desktop_dispatchable(*id))
 }
 
 /// The v0.1 window's text fields, by the key of the focused input: a command that is not
@@ -270,23 +305,68 @@ pub fn is_text_field(focused: Option<&str>) -> bool {
     text_field_keys().iter().any(|key| leaf == key) || leaf.ends_with("-input") || leaf.ends_with("-filter")
 }
 
+/// Whether a person is typing: in one of the window's fields, or in the words of a canvas item.
+/// (Rune names no focused key for a field whose words hold a link, so the canvas is asked by path.)
+pub fn is_typing(s: &App, tx: &Tx) -> bool {
+    is_text_field(tx.focused()) || s.design_pane.shell.typing_in_item(tx)
+}
+
 /// Runs the command a key press names. True when one ran.
 pub fn dispatch_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    // ⌘B in a note is bold, not the sidebar: the note's field hears its marks first.
+    if s.is_open_chat_design_mode_on() && s.design_pane.shell.format_key(ev, tx) {
+        return true;
+    }
+    if s.is_open_chat_design_mode_on()
+        && aiden_feature_design_mode::canvas_shell::design_canvas_view::handle_design_canvas_global_key(s, ev, tx)
+    {
+        return true;
+    }
     if let Some(id) = command_for_key(s, ev, tx) {
         let kernel = s.kernel.clone();
         return kernel.commands.dispatch(id, s, tx);
     }
     let dom = aiden_kernel::rune_input::from_tx(ev, tx, s.env.platform);
-    let editable = is_text_field(tx.focused());
+    let editable = is_typing(s, tx);
+    // ⌥S keeps the measurement on screen (`DesignInspect`'s window keydown). On a Mac the key's
+    // own character is another letter, so the physical key counts.
+    if s.is_open_chat_design_mode_on()
+        && dom.event.alt_key
+        && let Some(code) = dom.event.code.as_deref()
+    {
+        let input = aiden_feature_design_mode::inspect::WindowKeyInput {
+            editable_target: editable,
+            ctrl: dom.event.ctrl_key,
+            meta: dom.event.meta_key,
+            shift: dom.event.shift_key,
+            alt: true,
+            repeat: dom.repeat,
+            composing: false,
+        };
+        if s.design_pane.shell.on_window_keydown(code, input) {
+            return true;
+        }
+    }
     let terminal = tx.focus_within(crate::terminal::TERMINAL_DRAWER_KEY);
     let flags =
         DispatchFlags { editable, terminal, modal: s.modal_open(), repeat: dom.repeat, ..DispatchFlags::default() };
     let platform = KeyboardPlatform::from_host(s.env.platform);
-    if resolve_command_for_key_event(&dom.event, s.bindings(), &flags, platform) == Some(CommandId::AssistantOpen) {
-        crate::live::trigger_from_shortcut(s, tx);
-        return true;
+    match resolve_command_for_key_event(&dom.event, s.bindings(), &flags, platform) {
+        Some(CommandId::AssistantOpen) => {
+            crate::live::trigger_from_shortcut(s, tx);
+            true
+        }
+        Some(CommandId::DesignToggle)
+            if s.design_mode_enabled()
+                && !matches!(s.route(), Route::Settings { .. })
+                && s.open_chat_id().is_some_and(|cid| s.design_pane.mode_store.available(Some(cid))) =>
+        {
+            s.toggle_open_chat_design_mode(
+                aiden_feature_design_mode::app_chrome::design_mode::DesignModeSource::Shortcut,
+            )
+        }
+        _ => false,
     }
-    false
 }
 
 #[cfg(test)]

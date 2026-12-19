@@ -359,12 +359,69 @@ impl TranscriptActions for App {
     ) {
         crate::artifacts_ui::on_artifact_ui_action(self, action, tx);
     }
-    fn keep_ui_visual(&mut self, chat_id: &str, message_id: &str, visual_id: &str, _tx: &mut Tx) -> Result<(), String> {
+    fn keep_ui_visual(&mut self, chat_id: &str, message_id: &str, visual_id: &str, tx: &mut Tx) -> Result<(), String> {
         let res = self.services.artifacts.keep_visual_sync(chat_id, message_id, visual_id);
         if res.is_ok() {
             crate::artifacts_ui::sync_artifacts(self);
+            self.open_environment_tab(crate::environment_ui::EnvironmentTab::Artifacts, tx);
         }
         res
+    }
+    fn place_design_artifact(
+        &mut self,
+        chat_id: &str,
+        media_id: &str,
+        view_size: Option<aiden_feature_transcript::host::DesignCanvasViewSize>,
+        tx: &mut Tx,
+    ) -> Result<aiden_feature_transcript::host::PlaceDesignArtifactResult, String> {
+        use aiden_feature_transcript::host::{PlaceDesignArtifactError, PlaceDesignArtifactResult};
+        let reply = self.services.design.place_artifact(
+            crate::app::DOCUMENT_ID,
+            chat_id,
+            media_id,
+            view_size.map(|vs| (vs.w, vs.h)),
+        )?;
+        let _ = self.design_pane.poll_events(Some(tx));
+        if let Some(status) = reply.get("status").and_then(serde_json::Value::as_str) {
+            let frame_id = reply.get("frameId").and_then(serde_json::Value::as_str).unwrap_or("").to_owned();
+            if status == "placed" {
+                return Ok(PlaceDesignArtifactResult::Placed { frame_id });
+            }
+            if status == "already" {
+                let page = reply.get("page").and_then(serde_json::Value::as_str).map(str::to_owned);
+                return Ok(PlaceDesignArtifactResult::Already { frame_id, page });
+            }
+        }
+        match reply.get("error").and_then(serde_json::Value::as_str) {
+            Some("missing") => Ok(PlaceDesignArtifactResult::Error(PlaceDesignArtifactError::Missing)),
+            Some("unsafe") => Ok(PlaceDesignArtifactResult::Error(PlaceDesignArtifactError::Unsafe)),
+            Some("full") => Ok(PlaceDesignArtifactResult::Error(PlaceDesignArtifactError::Full)),
+            Some(other) => Err(other.to_owned()),
+            None => Err(aiden_feature_transcript::visuals::SEND_TO_CANVAS_FAILED.to_owned()),
+        }
+    }
+    fn set_design_mode(
+        &mut self,
+        chat_id: &str,
+        enabled: bool,
+        source: aiden_feature_transcript::host::DesignModeSource,
+        _tx: &mut Tx,
+    ) {
+        let mapped = match source {
+            aiden_feature_transcript::host::DesignModeSource::Toggle => {
+                aiden_feature_design_mode::app_chrome::design_mode::DesignModeSource::Toggle
+            }
+            aiden_feature_transcript::host::DesignModeSource::Shortcut => {
+                aiden_feature_design_mode::app_chrome::design_mode::DesignModeSource::Shortcut
+            }
+            aiden_feature_transcript::host::DesignModeSource::Slash => {
+                aiden_feature_design_mode::app_chrome::design_mode::DesignModeSource::Slash
+            }
+            aiden_feature_transcript::host::DesignModeSource::Card => {
+                aiden_feature_design_mode::app_chrome::design_mode::DesignModeSource::Card
+            }
+        };
+        self.set_chat_design_mode(chat_id, enabled, mapped);
     }
 }
 
@@ -426,7 +483,11 @@ impl TranscriptHost for App {
         MarkdownTheme::new(&self.applied, self.applied.reduce_motion)
     }
     fn chat_max_width(&self) -> Option<f32> {
-        self.appearance.chat_width.max_width_px()
+        self.chat_column_max_width()
+    }
+    /// The stacked design layout covers the conversation with the canvas (`bodyHidden`).
+    fn body_replacement_slot(&self) -> Option<El> {
+        self.design_canvas_covers_chat().then(rune::el)
     }
     fn chrome_insets(&self) -> aiden_feature_transcript::ChromeInsets {
         aiden_feature_transcript::ChromeInsets {

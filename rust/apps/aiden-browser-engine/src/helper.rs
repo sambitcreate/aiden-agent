@@ -6,8 +6,8 @@
 use cef::rc::Rc as _;
 use cef::{
     App, Browser, CefString, DictionaryValue, Frame, ImplApp, ImplBrowser, ImplDictionaryValue,
-    ImplRenderProcessHandler, ImplV8Context, RenderProcessHandler, V8Context, WrapApp, WrapRenderProcessHandler,
-    wrap_app, wrap_render_process_handler,
+    ImplRenderProcessHandler, ImplV8Context, RenderProcessHandler, SchemeRegistrar, V8Context, WrapApp,
+    WrapRenderProcessHandler, wrap_app, wrap_render_process_handler,
 };
 
 static PRINT_GATED: std::sync::Mutex<Vec<i32>> = std::sync::Mutex::new(Vec::new());
@@ -70,6 +70,10 @@ wrap_app! {
     pub struct AidenHelperCefApp;
 
     impl App {
+        fn on_register_custom_schemes(&self, registrar: Option<&mut SchemeRegistrar>) {
+            crate::design_scheme::register(registrar);
+        }
+
         fn render_process_handler(&self) -> Option<RenderProcessHandler> {
             Some(AidenHelperRenderProcessHandler::new())
         }

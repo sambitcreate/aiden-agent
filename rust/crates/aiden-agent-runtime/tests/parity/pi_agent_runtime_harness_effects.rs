@@ -12,9 +12,11 @@ use aiden_agent_runtime::harness_contributions::{
 };
 use aiden_agent_runtime::session::SessionPort;
 use aiden_agent_runtime::{
-    AppendEach, AppendMessages, EffectBinding, HostFaultKind, OutcomeKind, RunInput, RunOptions,
+    AppendEach, AppendMessages, CANVAS_STATUS_SECTION, EffectBinding, HostFaultKind, OutcomeKind, RunInput, RunOptions,
+    canvas_status_notes_in, with_canvas_status_note, with_journaled_canvas_status_note,
 };
-use aiden_agent_testkit::{FakeTool, FauxStep, clock, text_reply, tool_reply};
+use aiden_agent_testkit::{FakeTool, FauxStep, clock, memory_session, text_reply, tool_reply};
+use aiden_compaction::chat_sync::append_pi_messages;
 use aiden_core::FakeClock;
 use aiden_fs::StoreError;
 use aiden_fs::store::CacheFence;
@@ -94,23 +96,6 @@ impl AppendMessages for FailOnToolResultAppend {
     }
 }
 
-const CANVAS_STATUS_SECTION: &str = "design-canvas-status";
-
-fn canvas_notes_in(messages: &[AgentMessage]) -> Vec<String> {
-    messages
-        .iter()
-        .filter_map(|m| match m {
-            AgentMessage::System(sys) => sys
-                .sections
-                .as_ref()
-                .and_then(|sections| sections.get(CANVAS_STATUS_SECTION))
-                .and_then(Value::as_str)
-                .map(str::to_owned),
-            _ => None,
-        })
-        .collect()
-}
-
 struct DurableSectionHooks {
     patched: Mutex<bool>,
 }
@@ -137,18 +122,7 @@ impl AgentHooks for DurableSectionHooks {
             tools_removed: None,
             timestamp: 7.0,
         }));
-        // `withCanvasStatusNote(copied, "The canvas has 1 frame.", 8)`: an empty-content system
-        // message carrying the note only in its `design-canvas-status` section.
-        let mut durable_sections = Object::new();
-        durable_sections
-            .insert(CANVAS_STATUS_SECTION, Value::from("Design canvas when this was noted: The canvas has 1 frame."));
-        messages.push(AgentMessage::System(SystemMessage {
-            content: MessageContent::Text(String::new()),
-            sections: Some(durable_sections),
-            tools_added: None,
-            tools_removed: None,
-            timestamp: 8.0,
-        }));
+        let (messages, _) = with_canvas_status_note(&messages, "The canvas has 1 frame.", 8.0);
         Ok(Some(TurnUpdate {
             context: Some(AgentContext { messages, tools: turn.context.tools.clone() }),
             ..TurnUpdate::default()
@@ -219,6 +193,86 @@ fn volatile_memory_follows_every_cache_stable_prompt_and_skill_contribution() {
     assert!(base < authority && authority < skill && skill < memory);
 }
 
+/// ts: a design turn's canvas note reaches its first request and the journal, so the next turn's unchanged counts add nothing
+#[tokio::test]
+async fn a_design_turns_canvas_note_reaches_its_first_request_and_the_journal_so_the_next_turns_unchanged_counts_add_nothing()
+ {
+    let session = memory_session("canvas-note-start");
+    append_pi_messages(session.as_ref(), &[AgentMessage::user_text("Sketch a pricing page", 1.0)], None).await.unwrap();
+    let mut warnings: Vec<String> = Vec::new();
+    let initial_context = session.build_context().await.unwrap().messages;
+    let start = with_journaled_canvas_status_note(
+        session.as_ref(),
+        &initial_context,
+        "The canvas has 2 frames, 0 open comments.",
+        2.0,
+        |error| warnings.push(error.0.clone()),
+    )
+    .await;
+    let requests = Arc::new(Mutex::new(Vec::<String>::new()));
+    let record = |out: Arc<Mutex<Vec<String>>>, reply_msg: aiden_pi_ai::AssistantMessage| {
+        FauxStep::Build(Box::new(move |msgs: &[Message]| {
+            out.lock().unwrap().push(format!("{msgs:?}"));
+            reply_msg.clone()
+        }))
+    };
+    let m = managed(
+        vec![record(requests.clone(), text_reply("Here is the layout."))],
+        Managed { initial_session: Some(session.clone()), messages: start, ..Managed::default() },
+    );
+    let result = m
+        .harness
+        .run_managed(
+            RunInput::AppendAndRun { message: AgentMessage::user_text("Tighten it", 3.0), following: Vec::new() },
+            RunOptions::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(result.kind, OutcomeKind::Completed);
+    {
+        let reqs = requests.lock().unwrap();
+        assert_eq!(reqs.len(), 1);
+        assert!(reqs[0].contains("Design canvas when this was noted: The canvas has 2 frames, 0 open comments."));
+    }
+    assert!(warnings.is_empty());
+
+    // The next turn rebuilds its transcript from the journal: the same counts add no note, so that
+    // request starts with the same transcript.
+    let next = session.build_context().await.unwrap().messages;
+    assert_eq!(
+        canvas_status_notes_in(&next),
+        vec!["Design canvas when this was noted: The canvas has 2 frames, 0 open comments."]
+    );
+    let unchanged = with_journaled_canvas_status_note(
+        session.as_ref(),
+        &next,
+        "The canvas has 2 frames, 0 open comments.",
+        4.0,
+        |error| warnings.push(error.0.clone()),
+    )
+    .await;
+    assert_eq!(unchanged.len(), next.len());
+    assert_eq!(canvas_status_notes_in(&session.build_context().await.unwrap().messages).len(), 1);
+
+    // A changed count adds one note after the turn it follows.
+    let changed = with_journaled_canvas_status_note(
+        session.as_ref(),
+        &next,
+        "The canvas has 3 frames, 1 open comment.",
+        5.0,
+        |error| warnings.push(error.0.clone()),
+    )
+    .await;
+    assert_eq!(changed.len(), next.len() + 1);
+    assert_eq!(
+        canvas_status_notes_in(&session.build_context().await.unwrap().messages),
+        vec![
+            "Design canvas when this was noted: The canvas has 2 frames, 0 open comments.",
+            "Design canvas when this was noted: The canvas has 3 frames, 1 open comment.",
+        ]
+    );
+}
+
 /// ts: a section patch the host declares durable is journaled where it was added mid-reply, and other patches stay per-run
 #[tokio::test]
 async fn a_section_patch_the_host_declares_durable_is_journaled_where_it_was_added_mid_reply_and_other_patches_stay_per_run()
@@ -257,7 +311,7 @@ async fn a_section_patch_the_host_declares_durable_is_journaled_where_it_was_add
     }
 
     let journal = m.session.build_context().await.unwrap().messages;
-    assert_eq!(canvas_notes_in(&journal), vec!["Design canvas when this was noted: The canvas has 1 frame."]);
+    assert_eq!(canvas_status_notes_in(&journal), vec!["Design canvas when this was noted: The canvas has 1 frame."]);
     assert!(!format!("{journal:?}").contains("PER_RUN_SECTION"));
     let roles: Vec<_> = journal.iter().map(AgentMessage::role).collect();
     assert_eq!(&roles[roles.len() - 3..], &["toolResult", "system", "assistant"]);

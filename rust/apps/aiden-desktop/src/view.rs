@@ -42,7 +42,7 @@ fn not_found(s: &App) -> El {
 /// border-box (Tailwind preflight), so the gutter sits inside it.
 fn chat_column(s: &App, content: El, pane_width: f32) -> El {
     use aiden_feature_transcript::list::column_gutter_for;
-    let max_width = s.appearance.chat_width.max_width_px();
+    let max_width = s.chat_column_max_width();
     let el = content.w_full().px(column_gutter_for(pane_width, max_width));
     match max_width {
         Some(max_w) => el.max_w(max_w),
@@ -169,6 +169,70 @@ fn composer_dock(s: &App, cx: &Cx<App>) -> El {
     }
     if let Some(pill) = crate::subagents_ui::subagent_composer_pill_slot(s) {
         column = column.child(col().w_full().pb(8.0).child(pill));
+    }
+    // Design Mode consent cards (`designCanvas:consent` and `designApp:consent`).
+    if let Some(chat_id) = s.open_chat_id() {
+        if let Some(req) = s.design_pane.mode_consent_store.waiting_for(Some(chat_id)) {
+            use aiden_feature_design_mode::app_chrome::mode_consent::{
+                DesignModeConsentChoice, design_mode_consent_card_view,
+            };
+            let answering = s.design_pane.mode_consent_store.answering(&req.request_id);
+            let on_answer: aiden_feature_design_mode::app_chrome::mode_consent::ModeConsentAnswerHandler<App> =
+                std::rc::Rc::new(|app: &mut App, req_id: &str, choice: DesignModeConsentChoice, _tx: &mut Tx| {
+                    if !app.design_pane.mode_consent_store.begin_answer(req_id, choice, &mut app.design_pane.mode_store)
+                    {
+                        return;
+                    }
+                    let enter = choice == DesignModeConsentChoice::Enter;
+                    if enter && let Some(chat_id) = app.open_chat_id().map(str::to_owned) {
+                        app.design_layout.note_entry(
+                            &chat_id,
+                            aiden_feature_design_mode::app_chrome::design_mode::DesignModeSource::Card,
+                        );
+                    }
+                    let on_enter = app.make_design_mode_consent_enter_fn();
+                    app.design_pane.ipc().borrow().answer_mode_consent_async(req_id, enter, move |cid| on_enter(&cid));
+                });
+            column = column.child(
+                col().w_full().pb(8.0).child(design_mode_consent_card_view::<App>(req, answering, on_answer, &p, &t)),
+            );
+        }
+        if !s.design_pane.app_consent_store.waiting_for(Some(chat_id)).is_empty() {
+            use aiden_feature_design_mode::app_chrome::app_consent::design_app_consent_cards_view;
+            use aiden_feature_design_mode::app_chrome::types::DesignAppConsentAnswer;
+            let on_answer: aiden_feature_design_mode::app_chrome::app_consent::AppConsentAnswerHandler<App> =
+                std::rc::Rc::new(|app: &mut App, req_id: &str, choice: DesignAppConsentAnswer, _tx: &mut Tx| {
+                    if !app.design_pane.app_consent_store.begin_answer(req_id, choice) {
+                        return;
+                    }
+                    let allow = choice == DesignAppConsentAnswer::Allow;
+                    let accepted = app.design_pane.ipc().borrow().answer_app_consent(req_id, allow);
+                    app.design_pane.app_consent_store.finish_answer(req_id, Ok(accepted));
+                });
+            column = column.child(design_app_consent_cards_view::<App>(
+                &s.design_pane.app_consent_store,
+                chat_id,
+                on_answer,
+                &p,
+                &t,
+            ));
+        }
+    }
+    if s.is_open_chat_design_mode_on()
+        && s.open_chat_id().is_some_and(|cid| !s.design_pane.composer_chips(cid).chips.is_empty())
+    {
+        column = column.child(aiden_feature_design_mode::panels::element_chips::design_element_chips_view::<App>(
+            s,
+            aiden_feature_design_mode::panels::element_chips::DesignElementChipsHooks {
+                state: |app: &App| &app.design_pane.shell.element_chips_ui,
+                state_mut: |app: &mut App| &mut app.design_pane.shell.element_chips_ui,
+                on_focus_composer: |_app: &mut App, tx: &mut Tx| {
+                    tx.focus(COMPOSER_INPUT_KEY, true);
+                },
+            },
+            &p,
+            &t,
+        ));
     }
     // `useApprovalShortcuts`: ⌘↩ allows the waiting approval once and ⌘⌫ denies it while the
     // message box is empty (the card and the message box share this footer).
@@ -548,12 +612,28 @@ fn shortcuts_dialog(s: &App) -> Option<El> {
     let surface = CommandSurface::v0_2();
     let mut bindings = s.bindings().clone();
     for cmd in aiden_keymap::COMMANDS {
-        if !surface.has(cmd.id) {
+        let design_or_images = matches!(
+            cmd.id,
+            aiden_keymap::CommandId::DesignToggle
+                | aiden_keymap::CommandId::DesignExpand
+                | aiden_keymap::CommandId::DesignCanvasFind
+                | aiden_keymap::CommandId::ImagesOpen
+        );
+        if !surface.has(cmd.id) && !design_or_images {
             bindings.set(cmd.id, None);
         }
     }
     let query = &state.query.text;
-    let sections = shortcut_sheet(&bindings, |_| false, kp, query);
+    let sections = shortcut_sheet(
+        &bindings,
+        |cap| match cap {
+            aiden_keymap::CommandCapability::DesignMode => s.design_mode_enabled(),
+            aiden_keymap::CommandCapability::DesignLive => s.design_live_enabled(),
+            aiden_keymap::CommandCapability::CreateImages => s.create_images_enabled(),
+        },
+        kp,
+        query,
+    );
 
     let search = ListSearch {
         key: "shortcuts-dialog-search",
@@ -703,15 +783,380 @@ fn shortcuts_dialog(s: &App) -> Option<El> {
     ))
 }
 
-fn wrap_chat_workspace(s: &App, _cx: &Cx<App>, body: El) -> El {
+fn design_app_chip_handlers(s: &App) -> Option<aiden_feature_design_mode::app_chrome::app_chip::ChipViewHandlers<App>> {
+    use aiden_feature_design_mode::app_chrome::app_chip::{
+        CHIP_TRIGGER_KEY, ChipMenuCommand, ChipViewHandlers, DesignAppAction, DesignBoardAction,
+    };
+    use aiden_feature_design_mode::app_chrome::app_logs::LogDrawerKind;
+    use aiden_feature_design_mode::app_chrome::app_sheets::{ChooseSheetHandlers, ConnectSheetHandlers};
+    use std::rc::Rc;
+
+    if !s.design_live_enabled() {
+        return None;
+    }
+    Some(ChipViewHandlers {
+        on_toggle_menu: Rc::new(|app: &mut App, highlight_first: bool, tx: &mut Tx| {
+            let open = !app.design_pane.app_chip.menu.open;
+            if open {
+                app.design_pane.app_chip.open_menu(&mut app.shell.layers, highlight_first);
+            } else {
+                let _ = app.design_pane.app_chip.close_menu(&mut app.shell.layers, false, tx);
+            }
+        }),
+        on_dismiss_menu: Rc::new(|app: &mut App, tx: &mut Tx| {
+            let _ = app.design_pane.app_chip.close_menu(&mut app.shell.layers, false, tx);
+        }),
+        on_command: Rc::new(|app: &mut App, cmd: ChipMenuCommand, tx: &mut Tx| {
+            let Some(chat_id) = app.open_chat_id().map(str::to_owned) else { return };
+            let ws_id = crate::workspaces::chat_workspace_id(app, &chat_id)
+                .unwrap_or_else(|| aiden_chats::store::DEFAULT_WORKSPACE_ID.to_owned());
+            let _ = app.design_pane.app_chip.close_menu(&mut app.shell.layers, false, tx);
+            match cmd {
+                ChipMenuCommand::AppAction { app_root, action } => {
+                    if app.design_pane.app_chip.begin_action(&app_root, action) {
+                        match action {
+                            DesignAppAction::Start | DesignAppAction::Connect => {
+                                app.design_pane.ipc().borrow().start_app_async(&ws_id, &chat_id, &app_root);
+                            }
+                            DesignAppAction::Retry => {
+                                app.design_pane.ipc().borrow().retry_app_async(&ws_id, &chat_id, &app_root);
+                            }
+                            DesignAppAction::Stop | DesignAppAction::Disconnect => {
+                                app.design_pane.ipc().borrow().stop_app_async(&ws_id, &app_root);
+                            }
+                            DesignAppAction::Restart => {
+                                app.design_pane.ipc().borrow().restart_app_async(&ws_id, &chat_id, &app_root);
+                            }
+                        }
+                    }
+                }
+                ChipMenuCommand::AppFixWithAiden { app_root } => {
+                    app.design_pane.ipc().borrow().app_fix_logs_async(&ws_id, &app_root);
+                }
+                ChipMenuCommand::BoardAction { app_root, action } => {
+                    let prev_phase = app
+                        .design_pane
+                        .app_chip
+                        .board_snapshot
+                        .as_ref()
+                        .and_then(|s| s.boards.iter().find(|b| b.app_root == app_root))
+                        .map_or(aiden_design_core::design_app::DesignAppPhase::Stopped, |b| b.phase);
+                    app.design_pane.app_chip.begin_board_action(&app_root);
+                    match action {
+                        DesignBoardAction::Start | DesignBoardAction::Restart => {
+                            app.design_pane.ipc().borrow().restart_board_async(&chat_id, &ws_id, &app_root, prev_phase);
+                        }
+                        DesignBoardAction::Stop => {
+                            app.design_pane.ipc().borrow().stop_board_async(&ws_id, &app_root, prev_phase);
+                        }
+                        DesignBoardAction::Retry => {
+                            app.design_pane.ipc().borrow().retry_board_async(&chat_id, &ws_id, &app_root, prev_phase);
+                        }
+                    }
+                }
+                ChipMenuCommand::BoardFixWithAiden { app_root } => {
+                    app.design_pane.app_chip.fix_board_with_aiden(&app_root);
+                }
+                ChipMenuCommand::Scaffold => {
+                    if app.design_pane.app_chip.begin_scaffold() {
+                        let page_id = app.design_pane.app_chip.page_id.clone().unwrap_or_default();
+                        app.design_pane.ipc().borrow().scaffold_app_async(&ws_id, &chat_id, &page_id);
+                    }
+                }
+                ChipMenuCommand::OpenChoose => {
+                    app.design_pane.app_chip.choose_sheet.open(&mut app.shell.layers, None);
+                }
+                ChipMenuCommand::OpenConnect { filter_root } => {
+                    let read_id = app.design_pane.app_chip.connect_sheet.open(&mut app.shell.layers, None, filter_root);
+                    app.design_pane.begin_connect_scan(&ws_id, read_id);
+                }
+                ChipMenuCommand::AppConnectAgain { app_root } => {
+                    let read_id =
+                        app.design_pane.app_chip.connect_sheet.open(&mut app.shell.layers, None, Some(app_root));
+                    app.design_pane.begin_connect_scan(&ws_id, read_id);
+                }
+                ChipMenuCommand::AppShowLogs { app_root } => {
+                    let now = app.now();
+                    let reduced = app.applied.reduce_motion;
+                    app.design_pane.open_logs_drawer(
+                        &ws_id,
+                        &app_root,
+                        LogDrawerKind::App,
+                        Some(CHIP_TRIGGER_KEY),
+                        &mut app.shell.layers,
+                        reduced,
+                        now as f64,
+                    );
+                    tx.focus_when_shown(aiden_feature_design_mode::app_chrome::app_logs::LOGS_OUTPUT_KEY, false);
+                }
+                ChipMenuCommand::BoardShowLogs { app_root } => {
+                    let now = app.now();
+                    let reduced = app.applied.reduce_motion;
+                    app.design_pane.open_logs_drawer(
+                        &ws_id,
+                        &app_root,
+                        LogDrawerKind::Board,
+                        Some(CHIP_TRIGGER_KEY),
+                        &mut app.shell.layers,
+                        reduced,
+                        now as f64,
+                    );
+                    tx.focus_when_shown(aiden_feature_design_mode::app_chrome::app_logs::LOGS_OUTPUT_KEY, false);
+                }
+            }
+        }),
+        choose_handlers: ChooseSheetHandlers {
+            on_run: Rc::new(|app: &mut App, app_root: &str, _tx: &mut Tx| {
+                let Some(chat_id) = app.open_chat_id().map(str::to_owned) else { return };
+                let ws_id = crate::workspaces::chat_workspace_id(app, &chat_id)
+                    .unwrap_or_else(|| aiden_chats::store::DEFAULT_WORKSPACE_ID.to_owned());
+                app.design_pane.app_chip.choose_sheet.close(&mut app.shell.layers);
+                app.design_pane.ipc().borrow().choose_app_async(&ws_id, &chat_id, app_root, None);
+            }),
+            on_close: Rc::new(|app: &mut App, _tx: &mut Tx| {
+                app.design_pane.app_chip.choose_sheet.close(&mut app.shell.layers);
+            }),
+        },
+        connect_handlers: ConnectSheetHandlers {
+            on_connect: Rc::new(|app: &mut App, server, _tx: &mut Tx| {
+                let Some(chat_id) = app.open_chat_id().map(str::to_owned) else { return };
+                let ws_id = crate::workspaces::chat_workspace_id(app, &chat_id)
+                    .unwrap_or_else(|| aiden_chats::store::DEFAULT_WORKSPACE_ID.to_owned());
+                let attempt = app.design_pane.app_chip.connect_sheet.begin_connect(&server);
+                app.design_pane.ipc().borrow().connect_app_async(&ws_id, &chat_id, attempt);
+            }),
+            on_refresh: Rc::new(|app: &mut App, _tx: &mut Tx| {
+                let Some(chat_id) = app.open_chat_id().map(str::to_owned) else { return };
+                let ws_id = crate::workspaces::chat_workspace_id(app, &chat_id)
+                    .unwrap_or_else(|| aiden_chats::store::DEFAULT_WORKSPACE_ID.to_owned());
+                let read_id = app.design_pane.app_chip.connect_sheet.begin_scan();
+                app.design_pane.begin_connect_scan(&ws_id, read_id);
+                app.design_pane.ipc().borrow().refresh_snapshots_async(&ws_id);
+            }),
+            on_show_all: Rc::new(|app: &mut App, _tx: &mut Tx| {
+                app.design_pane.app_chip.connect_sheet.show_all_servers();
+            }),
+            on_close: Rc::new(|app: &mut App, _tx: &mut Tx| {
+                app.design_pane.app_chip.connect_sheet.close(&mut app.shell.layers);
+            }),
+        },
+    })
+}
+
+fn design_top_bar_controls(s: &App, stacked: bool) -> Option<El> {
+    if !s.design_mode_enabled() {
+        return None;
+    }
+    let bar_chat_id = s.top.chat_id.as_deref()?;
+    let (p, t, m) = kit(s);
+    let platform = KeyboardPlatform::from_host(s.env.platform);
+    let override_binding = s.bindings().get(aiden_keymap::CommandId::DesignToggle);
+    let on_toggle: aiden_feature_design_mode::app_chrome::top_bar::DesignModeToggleHandler<App> =
+        std::rc::Rc::new(|app: &mut App, enabled, source, _tx: &mut Tx| {
+            if let Some(chat_id) = app.open_chat_id().map(str::to_owned) {
+                app.set_chat_design_mode(&chat_id, enabled, source);
+            }
+        });
+    let chip_handlers = design_app_chip_handlers(s);
+    let controls = s.design_pane.top_bar_controls::<App>(
+        Some(bar_chat_id),
+        s.viewport(),
+        platform,
+        override_binding,
+        on_toggle,
+        chip_handlers,
+        &p,
+        &t,
+        &m,
+    );
+    let pane_switch = if stacked {
+        use aiden_feature_design_mode::panels::layout::{DesignPane as LayoutPane, LAYOUT_PANE_SWITCH_KEY};
+        use aiden_ui::components::controls::{Choice, segmented};
+        let chat_owned = bar_chat_id.to_owned();
+        let pane = s.design_pane.stacked_pane(bar_chat_id);
+        let choices = [
+            Choice { value: "chat".to_owned(), label: "Chat".to_owned() },
+            Choice { value: "canvas".to_owned(), label: "Canvas".to_owned() },
+        ];
+        Some(segmented::<App>(
+            LAYOUT_PANE_SWITCH_KEY,
+            "Design mode view",
+            &choices,
+            pane.as_str(),
+            move |app: &mut App, val: &str| {
+                let next = if val == "canvas" { LayoutPane::Canvas } else { LayoutPane::Chat };
+                app.design_pane.set_stacked_pane(&chat_owned, next);
+            },
+            &p,
+            &t,
+        ))
+    } else {
+        None
+    };
+    match (pane_switch, controls) {
+        (None, None) => None,
+        (Some(sw), None) => Some(sw),
+        (None, Some(c)) => Some(c),
+        (Some(sw), Some(c)) => Some(row().key("design-top-bar-group").items_center().gap(6.0).child(sw).child(c)),
+    }
+}
+
+/// The chat's header: the top bar with the Design controls, over the wider-window banner.
+const CHAT_HEADER_KEY: &str = "chat-header";
+
+fn attach_design_top_bar(s: &App, mut top_bar: El) -> El {
+    let layout = crate::design::layout::resolved(s);
+    let stacked = layout.mode == aiden_feature_design_mode::panels::layout::DesignLayoutMode::Stacked;
+    if let Some(controls) = design_top_bar_controls(s, stacked) {
+        top_bar = top_bar.child(controls);
+    }
+    let (p, t, _) = kit(s);
+    let mut header = col().key(CHAT_HEADER_KEY).w_full().child(top_bar);
+    if let Some(banner) = crate::design::layout::banner(s, &p, &t) {
+        header = header.child(banner);
+    }
+    header
+}
+
+fn design_logs_drawer_overlay(s: &App, p: &aiden_ui::Pal, t: &aiden_ui::Type) -> Option<El> {
+    use aiden_feature_design_mode::app_chrome::app_chip::ChipSnapshotState;
+    use aiden_feature_design_mode::app_chrome::app_logs::{LogsDrawerHandlers, design_app_logs_drawer_view};
+    let target = s.design_pane.logs_drawer.shown.as_ref()?;
+    let app_status = match &s.design_pane.app_chip.snapshot {
+        ChipSnapshotState::Ready(snap) => snap.snapshot.apps.iter().find(|a| a.app_root == target.app_root),
+        _ => None,
+    };
+    let board_status = s
+        .design_pane
+        .app_chip
+        .board_snapshot
+        .as_ref()
+        .and_then(|snap| snap.boards.iter().find(|b| b.app_root == target.app_root));
+    let drawer = design_app_logs_drawer_view::<App>(
+        &s.design_pane.logs_drawer,
+        app_status,
+        board_status,
+        LogsDrawerHandlers {
+            on_close: std::rc::Rc::new(|app: &mut App, tx: &mut Tx| {
+                let now = app.now();
+                let reduced = app.applied.reduce_motion;
+                let opener = app.design_pane.logs_drawer.opener_key.clone();
+                app.design_pane.logs_drawer.close(&mut app.shell.layers, &[], reduced, now as f64);
+                if let Some(key) = opener {
+                    tx.focus(key, false);
+                }
+            }),
+            on_jump: std::rc::Rc::new(|app: &mut App, _tx: &mut Tx| {
+                app.design_pane.logs_drawer.jump_to_latest();
+            }),
+        },
+        p,
+        t,
+    )?;
+    // Over the canvas (`.design-app-logs`): 40% of its height, 160 px at least and 60% at most, with
+    // 56 px below it so the bottom-right zoom controls stay visible and take clicks.
+    let canvas_h = s.design_pane.canvas_size_seen.get().map_or(0.0, |(_, h)| h as f32);
+    let height = (canvas_h * 0.4).max(160.0).min((canvas_h * 0.6).max(160.0));
+    Some(
+        col()
+            .key("design-app-logs-host")
+            .pin(Some(12.0), None, Some(12.0), Some(56.0))
+            .h(height)
+            .child(drawer.w_full().h_full()),
+    )
+}
+
+fn images_studio_view(s: &App, pathname: &str) -> El {
+    let (p, t, m) = kit(s);
+    let is_detail = pathname != "/images" && pathname.starts_with("/images/");
+    if is_detail {
+        return col()
+            .key("images-workflow-detail")
+            .role("main")
+            .w_full()
+            .h_full()
+            .items_center()
+            .justify_center()
+            .padding(24.0)
+            .child(text("This workflow could not be opened").font(t.strong).color(p.text).align(rune::Align::Center));
+    }
+    let starter = Button::<App>::new("images-new-from-starter", "New from Starter")
+        .variant(aiden_ui::components::button::Variant::Accent)
+        .size(Size::Small)
+        .reduced(m.reduced)
+        .on_press(|app: &mut App, _tx: &mut Tx| {
+            app.toast_now(aiden_ui::toast::ToastKind::Info, "Starter image workflow is ready.", None);
+        })
+        .build(&p, &t);
+    col()
+        .key("images-studio-home")
+        .role("main")
+        .w_full()
+        .h_full()
+        .items_center()
+        .justify_center()
+        .gap(12.0)
+        .padding(24.0)
+        .child(text("No image workflows yet").font(t.strong).color(p.text))
+        .child(starter)
+}
+
+fn wrap_chat_workspace(s: &App, cx: &Cx<App>, body: El) -> El {
     // The terminal drawer sits under the chat (`chat-pane.tsx`); its toggle lives in the top
     // bar's workspace tools, and Quick View is drawn by `environment_ui`.
     let body_slot = col().key("chat-workspace-body").grow(1.0).min_h(0.0).w_full().child(body);
     let mut main_col = col().key("chat-workspace-main").grow(1.0).min_w(0.0).h_full().min_h(0.0).child(body_slot);
-    if let Some(drawer) = crate::terminal::drawer(s) {
+    if !s.design_canvas_covers_chat()
+        && let Some(drawer) = crate::terminal::drawer(s)
+    {
         main_col = main_col.child(drawer);
     }
-    row().key("chat-workspace-frame").w_full().h_full().min_h(0.0).child(main_col)
+    use aiden_feature_design_mode::panels::layout::DesignLayoutMode;
+    let layout = crate::design::layout::resolved(s);
+    let stacked = layout.mode == DesignLayoutMode::Stacked;
+    s.design_pane.stacked_seen.set(stacked);
+    // The chat keeps one place in the tree in every layout, so entering, leaving or switching
+    // panes never remounts the conversation (`DesignShell`).
+    let chat = col().key("design-chat-column").min_w(0.0).h_full().min_h(0.0).child(main_col);
+    let chat = if layout.mode == DesignLayoutMode::Split { chat.w(layout.chat_width) } else { chat.grow(1.0) };
+    let frame = row().key("chat-workspace-frame").w_full().h_full().min_h(0.0).child(chat);
+    if layout.mode == DesignLayoutMode::Off || (stacked && !s.design_canvas_covers_chat()) {
+        return frame;
+    }
+    let (p, t, m) = kit(s);
+    if let Some(r) = cx.window_layout(aiden_feature_design_mode::canvas_core::canvas_focus_requests::CANVAS_REGION_KEY)
+        && s.design_pane.observe_canvas_size((f64::from(r[2]), f64::from(r[3])))
+    {
+        s.services.wake.wake();
+    }
+    if s.design_pane.shell.presentation.is_some() {
+        // A presentation fills the window (`presentation_overlay`); its pane waits underneath.
+        return frame;
+    }
+    let canvas_el = crate::design::DesktopDesignPane::view_with::<App>(s, &p, &t, &m);
+    let mut canvas = col().key("design-canvas-column").min_w(0.0).min_h(0.0).child(canvas_el);
+    if let Some(logs) = design_logs_drawer_overlay(s, &p, &t) {
+        canvas = canvas.child(logs);
+    }
+    if stacked {
+        // Below the header, so the Chat | Canvas switch and the banner stay in reach.
+        let top = cx.layout_size(CHAT_HEADER_KEY).map_or(aiden_shell::look::HEADER_BAND, |size| size[1]);
+        return frame.child(canvas.pin(Some(0.0), Some(top), Some(0.0), Some(0.0)).paint_order(1));
+    }
+    frame.child(crate::design::layout::divider(layout, &p)).child(canvas.grow(1.0).h_full())
+}
+
+/// The canvas over everything else in the window while it presents.
+fn presentation_overlay(s: &App) -> Option<El> {
+    use aiden_feature_design_mode::panels::layout::DesignLayoutMode;
+    s.design_pane.shell.presentation.as_ref()?;
+    if crate::design::layout::resolved(s).mode == DesignLayoutMode::Off {
+        return None;
+    }
+    let (p, t, m) = kit(s);
+    let canvas = crate::design::DesktopDesignPane::view_with::<App>(s, &p, &t, &m);
+    let cover = col().key("design-presenting").w_full().h_full().fill(p.background);
+    Some(cover.child(canvas.grow(1.0).min_h(0.0)))
 }
 
 /// The window.
@@ -736,9 +1181,14 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         Route::Home => chat_shell(s, cx, wrap_chat_workspace(s, cx, draft_page(s, cx))),
         Route::Chat { .. } => {
             if chat_is_empty(s) {
-                chat_shell(s, cx, wrap_chat_workspace(s, cx, chat_page(s, cx)))
+                chat_shell_with_top_bar(s, cx, |top_bar| {
+                    let header = attach_design_top_bar(s, top_bar);
+                    let page = chat_page(s, cx).grow(1.0).min_h(0.0);
+                    wrap_chat_workspace(s, cx, col().w_full().h_full().min_h(0.0).child(header).child(page))
+                })
             } else {
                 chat_shell_with_top_bar(s, cx, |top_bar| {
+                    let top_bar = attach_design_top_bar(s, top_bar);
                     wrap_chat_workspace(s, cx, chat_page_with_top_bar(s, cx, top_bar))
                 })
             }
@@ -766,10 +1216,13 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         Route::NotFound { pathname } if crate::bots::ui::parse_bots_route(pathname).is_some() => {
             chat_shell(s, cx, crate::bots::ui::route_view(s, cx, pathname))
         }
+        Route::Studio { feature: aiden_keymap::StudioFeature::CreateImages, pathname } if s.create_images_enabled() => {
+            chat_shell(s, cx, images_studio_view(s, pathname))
+        }
         Route::NotFound { .. } | Route::Retired | Route::Studio { .. } => not_found(s),
     };
     let cw = s.environment_container_width();
-    let page = if is_chat_route && s.environment_ui.is_docked(cw) {
+    let page = if is_chat_route && !s.is_open_chat_design_mode_on() && s.environment_ui.is_docked(cw) {
         row()
             .key("environment-workbench")
             .w_full()
@@ -789,7 +1242,28 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         .h_full()
         .fill(p.window_base)
         .on_key(|s: &mut App, ev, tx| {
+            if s.is_open_chat_design_mode_on()
+                && aiden_feature_design_mode::canvas_shell::design_canvas_view::handle_design_canvas_global_key(
+                    s, ev, tx,
+                )
+            {
+                return true;
+            }
             if ev.key == rune::Key::Escape {
+                if s.design_pane.logs_drawer.open {
+                    let now = s.now();
+                    let reduced = s.applied.reduce_motion;
+                    if s.design_pane.logs_drawer.handle_escape(
+                        &mut s.shell.layers,
+                        aiden_ui::layers::EscapeKey::ESCAPE,
+                        &[],
+                        reduced,
+                        now as f64,
+                        tx,
+                    ) {
+                        return true;
+                    }
+                }
                 return crate::environment_ui::handle_escape(s, tx);
             }
             // NOTE Gate-rest2: `BrowserPanel`'s window-level Shift+Cmd+G (bubble phase).
@@ -799,6 +1273,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         // A background or hidden window keeps the terminal cursor steady (no blink wakeups).
         .on_window_focus(|s: &mut App, focused, _tx| {
             s.terminal.window_active = focused;
+            s.design_pane.set_window_focused(focused);
             s.services.subagents.notifications.set_window_focused(focused);
             s.services.bots.runtime.services.set_window_focused(focused);
             crate::bots::chat_sync::window_focus(s, focused);
@@ -828,6 +1303,11 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     }
     if let Some(cards) = crate::app_controls::app_controls_overlay(s) {
         root = root.child(cards);
+    }
+    if matches!(s.route(), Route::Home | Route::Chat { .. })
+        && let Some(shown) = presentation_overlay(s)
+    {
+        root = root.child(layer(shown));
     }
     let mut win_controls = if s.window_chrome == aiden_shared::window_chrome::WindowChrome::Aiden {
         let look = aiden_shell::look::Look::of(

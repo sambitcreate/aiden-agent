@@ -105,7 +105,15 @@
     "area": "design",
     "spec": "docs/plans/rust-rune-port/design.md",
     "kind": "e2e",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/design_live_styles.rs"
+    ],
+    "reason": "All seven cases run through AppHarness; C, D, E and H, I run the bundled engine and read the running page. B's DOM marker is checked as the canvas's own runtime (same probe store and sync session) after the save. page.reload() is the canvas unmounting and mounting again over the running main side, and the app is stopped and started with the status chip's own Stop and Start. The axe audit is checked as accessible names on every control (audit_names), not axe-core, and the screenshots are not taken.",
+    "portedAgainst": {
+      "commit": "262ece632",
+      "sha256": "d01347b0e10d1de559bb1b718400a9c7d39fa1970383f3688603c86af6795eea"
+    }
   }
 ]

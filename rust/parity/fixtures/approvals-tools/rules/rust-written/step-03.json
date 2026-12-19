@@ -1,0 +1,58 @@
+{
+  "version": 2,
+  "rules": [
+    {
+      "id": "rule0001",
+      "toolName": "run_command",
+      "pattern": "npm test",
+      "workspaceId": "w1",
+      "workspaceIdentity": {
+        "lexical": "/workspace",
+        "canonical": "/workspace",
+        "device": "1",
+        "inode": "2",
+        "birthtime": "3"
+      },
+      "workspaceLabel": "app",
+      "createdAt": "2026-11-20T00:00:00.000Z"
+    },
+    {
+      "id": "rule0002",
+      "toolName": "write_file",
+      "pattern": "src/b.ts",
+      "workspaceId": "w1",
+      "workspaceIdentity": {
+        "lexical": "/workspace",
+        "canonical": "/workspace",
+        "device": "1",
+        "inode": "2",
+        "birthtime": "3"
+      },
+      "createdAt": "2026-11-20T00:00:01.000Z"
+    }
+  ],
+  "botRules": [
+    {
+      "id": "rule0003",
+      "botId": "bot-1",
+      "target": {
+        "kind": "connection",
+        "serverId": "gmail",
+        "tool": "send_email"
+      },
+      "label": "Gmail · Send email",
+      "createdAt": "2026-11-20T00:00:02.000Z",
+      "uses": 0
+    }
+  ],
+  "botGrantOperations": [
+    {
+      "operationId": "op-1",
+      "botId": "bot-1",
+      "targetKey": "[\"connection\",\"gmail\",\"send_email\"]",
+      "ruleId": "rule0003",
+      "status": "published",
+      "publishedAt": "2026-11-20T00:00:03.000Z"
+    }
+  ]
+}

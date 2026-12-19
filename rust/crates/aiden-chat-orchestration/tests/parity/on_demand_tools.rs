@@ -1,8 +1,7 @@
 //! port-of: main/services/on-demand-tools.test.ts
 //!
-//! The creative/design-tool cases (`render_ui`, `visualize_guide`, design canvas) are excluded to
-//! the milestones that ship those tools (generative UI v0.3, design mode v0.6); every remaining
-//! case drives the real `OnDemandTools` controller through `RuntimeHarness`.
+//! Every case drives the real `OnDemandTools` controller (including through `RuntimeHarness`,
+//! generative UI load notes, and the design-chat canvas everyday/on-demand tool split).
 
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
@@ -625,6 +624,65 @@ fn visual_and_design_tools_tell_the_model_when_to_load_them_without_a_cut_off_li
     }
     let design_line = lines.iter().find(|l| l.starts_with("- design_mode:")).unwrap();
     assert!(design_line.contains("app screens") || design_line.contains("several directions"), "{design_line}");
+}
+
+/// ts: a design chat starts with the everyday canvas tools and loads the page and duplicate tools when it needs them
+#[test]
+fn a_design_chat_starts_with_the_everyday_canvas_tools_and_loads_the_page_and_duplicate_tools_when_it_needs_them() {
+    use aiden_chat_orchestration::prompt::on_demand::{
+        DESIGN_CANVAS_EVERYDAY_TOOL_NAMES, DESIGN_CANVAS_ON_DEMAND_TOOL_NAMES, apply_design_canvas_on_demand_summaries,
+        default_on_demand_tool_names,
+    };
+
+    // 4a: design_inspect, where design_app is offered, is an everyday tool too.
+    let mut canvas: Vec<AdmittedTool> = DESIGN_CANVAS_EVERYDAY_TOOL_NAMES
+        .iter()
+        .chain(DESIGN_CANVAS_ON_DEMAND_TOOL_NAMES.iter())
+        .map(|name| {
+            let description = match *name {
+                "canvas_page" => "Add, rename, duplicate (with everything on it), delete (with its frames; never the last), move (step -1 or 1), show, or use (make it this chat's own page and show it) a design canvas page, named by name or id.",
+                "canvas_duplicate" => "Copy any frame beside it (right unless side says). A group or artboard comes with its members and the arrows between them.",
+                _ => "Design canvas tool.",
+            };
+            FixtureTool::plain(name, description)
+        })
+        .collect();
+    canvas = apply_design_canvas_on_demand_summaries(canvas);
+
+    let mut all_tools = vec![FixtureTool::plain("read_file", "Read.")];
+    all_tools.extend(canvas);
+    let loading = create_on_demand_tools(&all_tools, &default_on_demand_tool_names()).unwrap();
+
+    let first = names(&loading.initial_tools(&[], &[], &[]));
+    for everyday in
+        ["canvas_read", "canvas_place_frame", "canvas_update_frame", "canvas_build", "canvas_inspect", "design_inspect"]
+    {
+        assert!(first.iter().any(|name| name == everyday), "{everyday} is declared from the start");
+    }
+    assert!(!first.iter().any(|name| name == "canvas_page") && !first.iter().any(|name| name == "canvas_duplicate"));
+
+    let lines: Vec<&str> = loading
+        .loader
+        .description()
+        .lines()
+        .filter(|line| line.starts_with("- canvas_page:") || line.starts_with("- canvas_duplicate:"))
+        .collect();
+    assert_eq!(lines.len(), 2);
+    for line in &lines {
+        assert!(!line.ends_with('…'), "each has a whole catalog line: {line}");
+    }
+
+    let loaded = vec![AgentMessage::Assistant(faux_assistant_message(
+        vec![faux_tool_call(
+            "1",
+            LOAD_TOOLS_TOOL_NAME,
+            json!({ "names": ["canvas_duplicate"] }).as_object().unwrap().clone(),
+        )],
+        StopReason::ToolUse,
+        1.0,
+    ))];
+    let later = names(&loading.initial_tools(&loaded, &[], &[]));
+    assert!(later.iter().any(|name| name == "canvas_duplicate") && !later.iter().any(|name| name == "canvas_page"));
 }
 
 /// ts: loading a visual tool answers with its guide in the same step, and a guide part two loaded tools share comes once

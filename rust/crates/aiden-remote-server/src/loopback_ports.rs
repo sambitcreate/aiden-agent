@@ -40,6 +40,11 @@ impl LoopbackPorts {
         self.lock().contains_key(&port)
     }
 
+    /// Every held port (`[...aidenLoopbackPorts]`).
+    pub fn ports(&self) -> Vec<u16> {
+        self.lock().keys().copied().collect()
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<u16, usize>> {
         self.holders.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }

@@ -171,6 +171,10 @@ pub struct WorkspaceTools {
     pub devices: Option<Arc<Mutex<aiden_devices::device_runtime::DeviceService>>>,
     /// Direct Telegram delivery for a Telegram-run chat turn.
     pub telegram: Option<Arc<crate::bots::telegram::DesktopTelegram>>,
+    /// Live Design Mode & Studio runtime (`canvas_*`, `design_system`, `design_app`, `design_mode`).
+    pub design: Option<Arc<crate::design::DesktopDesignRuntime>>,
+    /// Callback invoked when the `design_mode` agent tool toggles design mode on a chat.
+    pub design_on_mode_change: Option<crate::design::DesignModeChangeFn>,
 }
 
 /// Builds [`WorkspaceTools`] from the desktop [`Services`](crate::app::Services) and [`LaunchEnv`](crate::app::LaunchEnv).
@@ -208,6 +212,8 @@ pub fn workspace_tools(services: &crate::app::Services, env: &crate::app::Launch
         browser_files: Some(Arc::clone(&services.browser_files)),
         devices: None,
         telegram: None,
+        design: Some(Arc::clone(&services.design)),
+        design_on_mode_change: None,
     }
 }
 
@@ -304,8 +310,22 @@ impl ToolCatalog for WorkspaceTools {
         chat_id: &str,
         context: aiden_agent_core::AgentContext,
     ) -> aiden_agent_core::AgentContext {
-        match &self.browser {
+        let context = match &self.browser {
             Some(browser) => crate::browser_tool_port::prepare_browser_discovery(browser, chat_id, context),
+            None => context,
+        };
+        // `enteredCanvasTools.prepare(current)`: once design mode is on, the canvas tools join.
+        match &self.design {
+            Some(design) => {
+                let excluded = self.turn_audiences.of(chat_id).excluded_tool_names;
+                crate::design::tools::prepare_entered_canvas_tools(
+                    design,
+                    chat_id,
+                    &|name| excluded.contains(name),
+                    self.clock.now_ms() as f64,
+                    context,
+                )
+            }
             None => context,
         }
     }
@@ -984,6 +1004,52 @@ impl WorkspaceTools {
                 }),
             };
             tools.extend(device_agent_tools(&context).into_iter().filter(|tool| !excluded.contains(tool.name())));
+        }
+        // A turn that may not have the canvas tools never inherits an earlier turn's held ones.
+        if let Some(design) = &self.design {
+            design.hold_canvas_tools(chat_id, None);
+            if turn.is_some() {
+                drop(design.design_md_turns.take(chat_id));
+            }
+        }
+        // Live Design Mode tools (`canvas_*`, `design_system`, `design_app`, `design_mode`).
+        if let Some(design) = &self.design
+            && design.design_mode_enabled()
+            && let Some(ws_root) = save_folder.clone()
+            && let Some(ws_id) = workspace_id.as_deref().filter(|id| !id.trim().is_empty())
+        {
+            let meta = self.chats.get_meta(chat_id).ok().flatten();
+            let is_bot = meta.as_ref().and_then(|m| m.get("botId")).and_then(Value::as_str).is_some();
+            let is_assistant = ws_id == "assistant";
+            let is_remote =
+                turn.is_some_and(|t| t.owner.kind == aiden_generation_core::contracts::GenerationOwnerKind::Remote);
+            if !is_bot && !is_assistant && !is_remote && permission.as_deref() != Some("none") {
+                let design_mode = design.is_chat_design_mode_on(chat_id)
+                    || meta.as_ref().is_some_and(|m| m.get("designMode") == Some(&Value::Bool(true)));
+                let ws_perm = crate::design::launch_workspace_permission(crate::design::design_workspace_permission(
+                    permission.as_deref(),
+                ));
+                let audience = self.turn_audiences.of(chat_id);
+                let input = crate::design::DesignTurnToolsInput {
+                    chat_id: chat_id.to_owned(),
+                    workspace_id: ws_id.to_owned(),
+                    workspace_root: ws_root,
+                    design_mode,
+                    design_live: design.design_live_enabled(),
+                    sees_images: turn.and_then(|t| t.supports_images).unwrap_or(true),
+                    permission: ws_perm,
+                    view_state: design.open_view_state(chat_id),
+                    attended: !audience.windowless(),
+                    may_place_frames: !audience.excludes("canvas_place_frame"),
+                    on_design_mode_change: self.design_on_mode_change.clone(),
+                };
+                if !design_mode {
+                    design.hold_canvas_tools(chat_id, Some(input.clone()));
+                }
+                let design_tools = crate::design::build_design_turn_tools(design, input);
+                let excluded = self.turn_audiences.of(chat_id).excluded_tool_names;
+                tools.extend(design_tools.into_iter().filter(|tool| !excluded.contains(tool.name())));
+            }
         }
         if let Some(retention) = retention {
             // `toolNames`: the generation's tools; the reader is appended last and never shadowed.
@@ -2163,6 +2229,8 @@ mod tests {
             browser_files: None,
             devices: None,
             telegram: None,
+            design: None,
+            design_on_mode_change: None,
         };
 
         let tools = catalog.tools("c1");
@@ -2274,6 +2342,8 @@ mod tests {
             browser_files: None,
             devices: None,
             telegram: None,
+            design: None,
+            design_on_mode_change: None,
         };
         let names = |tools: &[Arc<dyn AgentTool>]| -> Vec<String> {
             tools
@@ -2359,6 +2429,8 @@ mod tests {
             browser_files: None,
             devices: None,
             telegram: None,
+            design: None,
+            design_on_mode_change: None,
         };
 
         let tools = catalog.tools("c1");
@@ -2945,6 +3017,8 @@ mod tests {
             browser_files: None,
             devices: None,
             telegram: None,
+            design: None,
+            design_on_mode_change: None,
         };
         let names = |chat_id: &str| -> Vec<String> {
             catalog.tools(chat_id).iter().map(|tool| tool.name().to_owned()).collect()

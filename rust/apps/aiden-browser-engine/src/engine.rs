@@ -18,8 +18,10 @@ use crate::handlers::{
     TabFindHandler, TabLifeSpanHandler, TabLoadHandler, TabMeta, TabPermissionHandler, TabRenderHandler,
     TabRequestHandler, ViewRectState, bgra_to_png,
 };
-use crate::keys::{cef_mods, send_key};
+use crate::keys::{MenuEdit, cef_mods, menu_edit, send_key};
 use crate::protocol::{DownloadInfo, EnginePageInfo, WireCookie};
+
+mod design_page;
 
 const BASE_BG_COLOR: u32 = 0xFFFF_FFFF;
 
@@ -118,6 +120,8 @@ pub struct EngineManager {
     /// Electron's `loadURL` starts its navigation after the call (`did-start-navigation` never
     /// fires inside it). CEF's `LoadURL` would otherwise run `OnBeforeBrowse` inside the request.
     queued_loads: Vec<(String, String)>,
+    /// The design canvas pages ([`design_page`]).
+    design: design_page::DesignPages,
 }
 
 /// NOTE O-browser14: a navigation, reload or history step whose reply waits for its load.
@@ -195,6 +199,7 @@ impl EngineManager {
             pending_loads: Vec::new(),
             cdp_scripts: HashMap::new(),
             queued_loads: Vec::new(),
+            design: design_page::DesignPages::default(),
         }
     }
 
@@ -509,6 +514,10 @@ impl EngineManager {
                 )
             }
             "create_page" => (self.cmd_create_page(params), true),
+            "create_design_page" => (self.cmd_create_design_page(&params), true),
+            "design_net_reply" | "design_fetch_reply" | "design_headers_reply" | "design_post" | "design_own_ports" => {
+                (self.cmd_design_message(method, &params), true)
+            }
             "record_start" => (self.cmd_record_start(params), true),
             "record_stop" => (self.cmd_record_stop(params), true),
             "navigate" => (self.cmd_navigate(params), true),
@@ -1144,6 +1153,7 @@ impl EngineManager {
             }
             self.close_recorder(&session.recorder_id);
         }
+        self.close_design_page(tab_id);
         self.auto_stopped.remove(tab_id);
         self.isolated_worlds.retain(|(tab, _), _| tab != tab_id);
         self.slot_sizes.remove(tab_id);
@@ -1708,6 +1718,19 @@ impl EngineManager {
         let named = params.get("named").and_then(Value::as_str);
         let mods = cef_mods(params.get("mods").and_then(Value::as_u64).unwrap_or(0) as u8);
         send_key(&tab.host, down, text, named, mods);
+        if down
+            && let Some(edit) = text.and_then(|key| menu_edit(key, mods))
+            && let Some(frame) = tab.browser.focused_frame()
+        {
+            match edit {
+                MenuEdit::SelectAll => frame.select_all(),
+                MenuEdit::Copy => frame.copy(),
+                MenuEdit::Cut => frame.cut(),
+                MenuEdit::Paste => frame.paste(),
+                MenuEdit::Undo => frame.undo(),
+                MenuEdit::Redo => frame.redo(),
+            }
+        }
         Ok(json!({ "ok": true }))
     }
 

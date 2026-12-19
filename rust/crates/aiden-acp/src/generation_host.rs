@@ -8,8 +8,11 @@ use aiden_composer_core::ask_user_question::{
     AskUserQuestion, AskUserQuestionAnswer, AskUserQuestionOption, AskUserQuestionResponse,
 };
 use aiden_core::{Clock, SystemClock};
+pub use aiden_design_canvas::canvas_store::written_pages::{
+    RouteWrittenFileSinks, pages_written_in_chat, route_written_file, written_file_path, written_page_path,
+};
 use aiden_generation_core::timeline::GenerationTimelineProjector;
-use aiden_json::{Object as Map, Value};
+use aiden_json::{Object as Map, Value, json};
 use aiden_pi_ai::Tool;
 use async_trait::async_trait;
 use tokio_util::sync::CancellationToken;
@@ -55,6 +58,37 @@ pub struct ProducedFileRecord {
     pub relative_path: String,
     pub operation: String,
     pub bytes: usize,
+}
+
+impl ProducedFileRecord {
+    /// First-party tool name matching this file mutation (`write_file` or `edit_file`).
+    pub fn tool_name(&self) -> &'static str {
+        if self.operation == "written" { "write_file" } else { "edit_file" }
+    }
+
+    /// Serializes this record to the JSON object carried under `producedFile`.
+    pub fn to_produced_file_value(&self) -> Value {
+        json!({
+            "relativePath": self.relative_path,
+            "operation": self.operation,
+            "bytes": self.bytes,
+        })
+    }
+
+    /// Wraps this record in the tool-result details object `{ "producedFile": ... }`.
+    pub fn to_details_value(&self) -> Value {
+        json!({ "producedFile": self.to_produced_file_value() })
+    }
+
+    /// Workspace-relative `design/**/*.html` path when this write targets a live design page.
+    pub fn written_page_path(&self) -> Option<String> {
+        written_page_path(self.tool_name(), Some(&self.to_details_value()))
+    }
+
+    /// Routes this write into the design-canvas written-page/route/component sinks.
+    pub fn route_written_file(&self, sinks: RouteWrittenFileSinks<'_>) {
+        route_written_file(self.tool_name(), Some(&self.to_details_value()), sinks);
+    }
 }
 
 pub trait GenerationTimelinePort: Send + Sync {

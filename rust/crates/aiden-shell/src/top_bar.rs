@@ -31,6 +31,12 @@ pub const ENVIRONMENT_TOGGLE_KEY: &str = "environment-toggle";
 
 /// Below this header content width the individual tool buttons fold into "More workspace tools".
 const COMPACT_TOOLBAR_CONTENT_WIDTH: f32 = 680.0;
+/// Design mode's header is tight below this content width: Quick View and Terminal move into the
+/// overflow menu (`TIGHT_TOOLBAR_CONTENT_WIDTH`).
+const TIGHT_TOOLBAR_CONTENT_WIDTH: f32 = 480.0;
+/// The overflow menu's rows for the folded buttons.
+const QUICK_VIEW_ITEM: &str = "quick-view";
+const TERMINAL_ITEM: &str = "terminal";
 /// At or below this header content width the workspace chip hides so the title stays readable
 /// (styles.css `@container chat-toolbar (max-width: 560px) { .workspace-chip { display: none } }`).
 const HIDE_CHIP_CONTENT_WIDTH: f32 = 560.0;
@@ -149,6 +155,9 @@ fn workspace_chip_for<H: ShellHost>(h: &H, chip: &ChipData, look: &Look) -> El {
 }
 
 fn header_content_width<H: ShellHost>(h: &H, left_pad: f32, right_pad: f32) -> f32 {
+    if let Some(design) = h.design_header() {
+        return (design.width - left_pad - right_pad).max(0.0);
+    }
     let ui = h.ui();
     let split = ui.split.state();
     let sidebar_taken = if split.collapsed || split.compact() { 0.0 } else { split.rendered_width() };
@@ -161,6 +170,9 @@ fn header_content_width<H: ShellHost>(h: &H, left_pad: f32, right_pad: f32) -> f
 /// keeps its plain `px-4`.
 fn header_right_pad<H: ShellHost>(h: &H) -> f32 {
     let ui = h.ui();
+    if h.design_header().is_some_and(|design| !design.trailing_edge) {
+        return 16.0;
+    }
     if ui.docked_right_panel || h.docked_right_panel_width() > 0.0 {
         16.0
     } else {
@@ -217,6 +229,7 @@ fn workspace_tool_buttons<H: ShellHost>(
     chat_id: Option<&str>,
     tools: &TopBarTools,
     compact: bool,
+    tight: bool,
     editors_group: Option<El>,
     look: &Look,
 ) -> El {
@@ -235,7 +248,7 @@ fn workspace_tool_buttons<H: ShellHost>(
     let mut group = row().key(TOOL_BUTTONS_KEY).items_center().gap(2.0);
     // 1. Quick View toggle (leads the workspace tools).
     let qv_label = if tools.quick_view_open { "Hide Quick View" } else { "Show Quick View" };
-    group = group.child(
+    let quick_view = {
         Button::<H>::new(QUICK_VIEW_TOGGLE_KEY, qv_label)
             .variant(Variant::Bar)
             .size(Size::Small)
@@ -250,13 +263,16 @@ fn workspace_tool_buttons<H: ShellHost>(
             })
             .build(p, t)
             .checked(tools.quick_view_open)
-            .help(qv_label.to_owned()),
-    );
+            .help(qv_label.to_owned())
+    };
+    if !tight {
+        group = group.child(quick_view);
+    }
     // Chat-scoped strip for presence-animated folder tools (Terminal, Review, Files): switching
     // chats changes the strip key so any mid-slide entrance/exit ends at once with no animation.
     let mut strip = row().key(format!("{TOOL_BUTTONS_KEY}-strip-{chat_suffix}")).items_center().gap(2.0);
     // 2. Terminal toggle (only when folder & folder access).
-    if tools.has_folder && tools.has_folder_access {
+    if !tight && tools.has_folder && tools.has_folder_access {
         let term_label = if tools.terminal_open { "Hide terminal" } else { "Show terminal" };
         let focus_key = TERMINAL_TOGGLE_KEY.to_owned();
         let btn = Button::<H>::new(TERMINAL_TOGGLE_KEY, term_label)
@@ -384,6 +400,8 @@ pub fn chat_top_bar<H: ShellHost>(h: &H, inset: Option<f32>, look: &Look) -> El 
     let content_w = header_content_width(h, left_pad - 12.0, right_pad);
     let hide_chip = tools.is_some() && content_w <= HIDE_CHIP_CONTENT_WIDTH;
     let compact_tools = content_w < COMPACT_TOOLBAR_CONTENT_WIDTH;
+    let design = h.design_header().is_some();
+    let tight = design && content_w < TIGHT_TOOLBAR_CONTENT_WIDTH;
     let open = ui.menu_open(&OpenMenu::Title);
     // The generated-title reveal plays in the chat's sidebar row, not here (TS
     // `GeneratedTitleReveal` lives in `chat-sidebar.tsx`): the header shows the new title whole.
@@ -411,7 +429,8 @@ pub fn chat_top_bar<H: ShellHost>(h: &H, inset: Option<f32>, look: &Look) -> El 
     } else {
         text(data.title.clone()).key(TITLE_KEY).font(look.t.button).color(p.text).truncate().help(data.title.clone())
     };
-    let title_min_w = if tools.is_some() { TITLE_MIN_WIDTH_WITH_ACCESSORY } else { 0.0 };
+    // The design chat column keeps every control, so its title gives way first.
+    let title_min_w = if tools.is_some() && !design { TITLE_MIN_WIDTH_WITH_ACCESSORY } else { 0.0 };
     // A row, so the trigger inside shrinks with the heading (`h1.min-w-0 truncate`) instead of
     // overflowing onto the chip. When the chat has lineage (`startedBy` or `forkedFrom`), React
     // wraps the title trigger and `ChatLineageLine` in a vertical block under the title (`chat-pane.tsx:4477-4507`).
@@ -517,7 +536,15 @@ pub fn chat_top_bar<H: ShellHost>(h: &H, inset: Option<f32>, look: &Look) -> El 
         &look.t,
     );
     if let Some(tools) = &tools {
-        bar = bar.child(workspace_tool_buttons(h, data.chat_id.as_deref(), tools, compact_tools, editors_group, look));
+        bar = bar.child(workspace_tool_buttons(
+            h,
+            data.chat_id.as_deref(),
+            tools,
+            compact_tools,
+            tight,
+            editors_group,
+            look,
+        ));
     } else if let Some(group) = editors_group {
         bar = bar.child(group);
     }
@@ -630,8 +657,19 @@ pub fn workspace_tools_menu<H: ShellHost>(h: &H, _cx: &Cx<H>, look: &Look) -> Op
         28.0
     };
     let right_pad = header_right_pad(h);
-    let compact = header_content_width(h, left_pad, right_pad) < COMPACT_TOOLBAR_CONTENT_WIDTH;
+    let content_w = header_content_width(h, left_pad, right_pad);
+    let compact = content_w < COMPACT_TOOLBAR_CONTENT_WIDTH;
     let mut entries = Vec::new();
+    // As `chat_top_bar` measures it: without the `gap-3` that `left_pad` carries here.
+    if h.design_header().is_some() && content_w + 12.0 < TIGHT_TOOLBAR_CONTENT_WIDTH {
+        let label = if tools.quick_view_open { "Hide Quick View" } else { "Show Quick View" };
+        entries.push(MenuEntry::Item(MenuItem::new(QUICK_VIEW_ITEM, label).icon(&lucide::PANEL_RIGHT)));
+        if tools.has_folder && tools.has_folder_access {
+            let label = if tools.terminal_open { "Hide terminal" } else { "Show terminal" };
+            entries.push(MenuEntry::Item(MenuItem::new(TERMINAL_ITEM, label).icon(&lucide::SQUARE_TERMINAL)));
+        }
+        entries.push(MenuEntry::Separator);
+    }
     if compact {
         for tab in TOOL_BUTTON_ORDER {
             if tool_available(&tools, tab) {
@@ -656,6 +694,8 @@ pub fn workspace_tools_menu<H: ShellHost>(h: &H, _cx: &Cx<H>, look: &Look) -> Op
             "files" => TopBarToolTab::Files,
             "context" => TopBarToolTab::Context,
             "subagents" => TopBarToolTab::Subagents,
+            QUICK_VIEW_ITEM => return ChatTopBarHost::toggle_quick_view(s, tx),
+            TERMINAL_ITEM => return ChatTopBarHost::toggle_terminal(s, tx),
             _ => return,
         };
         ChatTopBarHost::open_workspace_tool_from_menu(s, tab, tx);

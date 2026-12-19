@@ -4,1590 +4,3054 @@
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-canvas/tests/canvas_tools/sender_resets.rs"
+    ],
+    "reason": "Ported 100% of 6 TS tests and production SenderResets registry to aiden-design-canvas::canvas_tools::sender_resets",
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "ddfd6daf89eaa3308ab05314010469b349e5893f2099f31ae5629a2f7c199c3c"
+    }
   },
   {
     "ts": "main/handlers/design-canvas.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "source-contract",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-canvas/tests/canvas_tools/design_canvas_handlers_a.rs",
+      "rust/crates/aiden-design-canvas/tests/canvas_tools/design_canvas_handlers_b.rs",
+      "rust/crates/aiden-design-canvas/tests/canvas_tools/design_canvas_handlers_c.rs"
+    ],
+    "reason": "Ported 100% of 174 TS tests and all 34 designCanvas:* IPC handlers to aiden-design-canvas::canvas_tools::handlers",
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "69daf74672138d0aabd81bda34a1b11f30b334d05caed605d0a1897252af724b"
+    }
   },
   {
     "ts": "main/services/design-canvas/app-frames/app-bridge-main.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-canvas/tests/app_frames/app_bridge_main.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "32fdc7dbbf8c958efd6675a0c075d0a695afd367b11af10d6636e705ad0976e1"
+    }
   },
   {
     "ts": "main/services/design-canvas/app-frames/app-bridge-source.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-canvas/tests/app_frames/app_bridge_source.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "78d2ceb89793efb4409424ca19983e2716128b8e4328e49dbdb6309f4297f8d6"
+    }
   },
   {
     "ts": "main/services/design-canvas/app-frames/app-export-core.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-canvas/tests/app_frames/app_export_core.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "113e01da749796819f99d3a235df45f56f435637f67826616c4c3efa2047cff3"
+    }
   },
   {
     "ts": "main/services/design-canvas/app-frames/app-frame-errors.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-canvas/tests/app_frames/app_frame_errors.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "0ccf148cebfdf7e3e77e36212348f431c242a924f8bbe9be8a9174cc22a76faf"
+    }
   },
   {
     "ts": "main/services/design-canvas/app-frames/app-frame-guard.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-canvas/tests/app_frames/app_frame_guard.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "d675526b1ed0e9dbec184a2a4bfd80135a4fda403f1bd0e4dcd274188726ae90"
+    }
   },
   {
     "ts": "main/services/design-canvas/app-frames/app-frame-registry.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-canvas/tests/app_frames/app_frame_registry.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "4beb60863c0f037173cdb024686c1dfe8fcc7a5ecab2f772046813347ce6b79c"
+    }
   },
   {
     "ts": "main/services/design-canvas/app-frames/app-frame-switches.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-canvas/tests/app_frames/app_frame_switches.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "f7c59ef642c04c2e66a54b9e4aac6798bca7be454859274b8c90f084f90ab263"
+    }
   },
   {
     "ts": "main/services/design-canvas/app-frames/app-inspect-core.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-canvas/tests/app_frames/app_inspect_core.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "3b5a4924e4b1406d0b561d03b27b95e15920ff2685964e432c9032a8bce909a8"
+    }
   },
   {
     "ts": "main/services/design-canvas/app-frames/app-inspect.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-canvas/tests/app_frames/app_inspect.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "8757b5bdc57cd9a781958c35e0ceb6b50d2f6344daca44801588e30d1be1136f"
+    }
   },
   {
     "ts": "main/services/design-canvas/app-frames/app-network-main.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-canvas/tests/app_frames/app_network_main.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "683baccd54ae3af7f95c3d1ea57b412c29768d761c7d5c6b509cfaf3e20b30c7"
+    }
   },
   {
     "ts": "main/services/design-canvas/app-frames/app-network-policy.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-canvas/tests/app_frames/app_network_policy.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "50e879021f8aaccb0feff9c0bdb38b67528e2d1f9fa77e6b568d6c925f4ade73"
+    }
   },
   {
     "ts": "main/services/design-canvas/app-frames/app-save-watch.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-canvas/tests/app_frames/app_save_watch.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "3299f68a48b96b826d0c391f409e47cb2299a4b9d52b8feaa54962d1ad26135a"
+    }
   },
   {
     "ts": "main/services/design-canvas/app-frames/app-sw-origins.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-canvas/tests/app_frames/app_sw_origins.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "f14e1d433c54b3668ca00cd923616c0399f6dea9893c0a1184c7161c6ceb4166"
+    }
   },
   {
     "ts": "main/services/design-canvas/app-frames/element-source.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-canvas/tests/app_frames/element_source.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "7af532d7785b190ca5b00ca0c8c3eec783c609923dfc52a1882dc4dbd8e3b0a1"
+    }
   },
   {
     "ts": "main/services/design-canvas/app-frames/react-source-walk.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-canvas/tests/app_frames/react_source_walk.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "7b456165fa1b788952f45516348893403a8c22f98fff0ef021f185bb894ac169"
+    }
   },
   {
     "ts": "main/services/design-canvas/app-frames/running-app-origin.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-canvas/tests/app_frames/running_app_origin.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "57fd745b7dbd6e44166062f543512c9433db088863328aeb55cf2d35acc07702"
+    }
   },
   {
     "ts": "main/services/design-canvas/app-frames/scan-core-source.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-canvas/tests/app_frames/scan_core_source.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "cfccfca01fa8577dd6261bb96fd88b2963b105d8c36a7667a6321bba39f170f7"
+    }
   },
   {
     "ts": "main/services/design-canvas/app-frames/tokens-core-source.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-canvas/tests/app_frames/tokens_core_source.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "7a351e3b05dc1ffd7b3a3c1ae7598e5b3a03865b48f0a24864e16f4a164e8213"
+    }
   },
   {
     "ts": "main/services/design-canvas/app-labels.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-canvas/tests/canvas_tools/app_labels.rs"
+    ],
+    "reason": "Ported 100% of 1 TS test and production design_picker_apps/design_app_label behavior to aiden-design-canvas::canvas_tools::app_labels",
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "90c3d7092ed805b9340ec2252dc633feaa9417df4427a1c48ddcb89eeca8c2ad"
+    }
   },
   {
     "ts": "main/services/design-canvas/app-page-ledger.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "source-contract",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-canvas/tests/canvas_tools/app_page_ledger.rs"
+    ],
+    "reason": "Ported 100% of 40 TS tests and production PageFileLedger, lock_all_with, and rollback_while_locked behavior to aiden-design-canvas::canvas_tools::app_page_ledger",
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "df98f5f90f1db9fae1225975103fa3e52585a25d28578d8f6c6e167befbe066f"
+    }
   },
   {
     "ts": "main/services/design-canvas/app-server/app-adopt-core.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-canvas/tests/app_server_a/app_adopt_core.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632",
+      "sha256": "bf950d1692beb18fb815051431d7b481e083f4d91584578857582b0382165dfe"
+    }
   },
   {
     "ts": "main/services/design-canvas/app-server/app-attach-process.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending",
+    "milestone": "v0.6",
+    "status": "ported",
     "platforms": [
       "macos"
-    ]
+    ],
+    "rust": [
+      "rust/crates/aiden-design-canvas/tests/app_server_a/app_attach_process.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632",
+      "sha256": "039d4304f9f4b516e56b7f92256b7ca23e1ca58ddeb23cae60f70d6dc75aa633"
+    }
   },
   {
     "ts": "main/services/design-canvas/app-server/app-attach.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-canvas/tests/app_server_a/app_attach.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632",
+      "sha256": "b4bf2385e05dd80ca57fc72f053001e03f76db323a6794565863fa53856d31fb"
+    }
   },
   {
     "ts": "main/services/design-canvas/app-server/app-consent.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-canvas/tests/app_server_a/app_consent.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632",
+      "sha256": "09d7aa3929b242d1ccca92350ee026ce54e0d280fb092bc9c05f870e6e12f032"
+    }
   },
   {
     "ts": "main/services/design-canvas/app-server/app-detect.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-canvas/tests/app_server_a/app_detect.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632",
+      "sha256": "3e84216378306b935cca25990ef537fa8757274be1c6b2a9b5dcff603042c833"
+    }
   },
   {
     "ts": "main/services/design-canvas/app-server/app-fingerprint.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-canvas/tests/app_server_a/app_fingerprint.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632",
+      "sha256": "4b1f3006591fcad91e7cf8c25ace09cd9fecb9a69dc3176ea458701d9bc58f31"
+    }
   },
   {
     "ts": "main/services/design-canvas/app-server/app-launch-core.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-canvas/tests/app_server_a/app_launch_core.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632",
+      "sha256": "ca49f938c52eb245661ed705f43dba99132bf8bc44ecbdeb15058fb49e7a4cf6"
+    }
   },
   {
     "ts": "main/services/design-canvas/app-server/app-page-files-core.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "source-contract",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-canvas/tests/app_server_a/app_page_files_core.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632",
+      "sha256": "7f589d3f7d8f38030bfc05f22663838a0c2d446f37e9585edd24f2f95da58a2b"
+    }
   },
   {
     "ts": "main/services/design-canvas/app-server/app-page-files.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "source-contract",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-canvas/tests/app_server_a/app_page_files.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632",
+      "sha256": "4ae1f5a227e87236b3f4137606f1a760c1f7402f8c773e0dca4258c3e7d0cffc"
+    }
   },
   {
     "ts": "main/services/design-canvas/app-server/app-ports.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-canvas/tests/app_server_a/app_ports.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632",
+      "sha256": "efc76396fa44de2532494ebd35ad6324ec909e1b4c3cd0342e553ab52912c256"
+    }
   },
   {
     "ts": "main/services/design-canvas/app-server/app-records.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-canvas/tests/app_server_a/app_records.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632",
+      "sha256": "684f25f8331a1e35512d86557411d06029783723faf9cef54da50fc66c801885"
+    }
   },
   {
     "ts": "main/services/design-canvas/app-server/app-routes-core.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-canvas/tests/app_server_a/app_routes_core.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632",
+      "sha256": "58c52de0c3aefbdfb60c0355f05f9c82b842ea1833bb5029b0a98bb2a11243d6"
+    }
   },
   {
     "ts": "main/services/design-canvas/app-server/app-routes.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-canvas/tests/app_server_b/app_routes.rs"
+    ],
+    "reason": "Ported 100% of 16 TS tests and production behavior to aiden-design-canvas::app_server_b",
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "cbdfc9139adfb4b529871866edfdf5c7284bd021b7b510c66d6c9425fa9b5854"
+    }
   },
   {
     "ts": "main/services/design-canvas/app-server/app-server-core.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-canvas/tests/app_server_b/app_server_core.rs"
+    ],
+    "reason": "Ported 100% of 46 TS tests and production behavior to aiden-design-canvas::app_server_b",
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "4ff38bfa42941b6ccfe6d9582fe2b7a01b2513293c345d47c1ce2d444cc25b80"
+    }
   },
   {
     "ts": "main/services/design-canvas/app-server/app-server-main.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-canvas/tests/app_server_b/app_server_main.rs"
+    ],
+    "reason": "Ported 100% of 139 TS tests and production behavior to aiden-design-canvas::app_server_b",
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "141033d54f6c96b4c39341a3103d7aa2a38b6451a9d348f0373b2ea7534a81e4"
+    }
   },
   {
     "ts": "main/services/design-canvas/app-server/app-server-process.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "contract",
-    "milestone": "later",
-    "status": "pending",
+    "milestone": "v0.6",
+    "status": "ported",
     "platforms": [
       "macos"
-    ]
+    ],
+    "rust": [
+      "rust/crates/aiden-design-canvas/tests/app_server_b/app_server_process.rs"
+    ],
+    "reason": "Ported 100% of 15 TS tests and production behavior to aiden-design-canvas::app_server_b",
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "18a71cc1cdf1f793cddb9b35d820fe1aa6fc9d2050fb0d8f8fc05b416fa20551"
+    }
   },
   {
     "ts": "main/services/design-canvas/app-server/app-tool.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-canvas/tests/app_server_b/app_tool.rs"
+    ],
+    "reason": "Ported 100% of 37 TS tests and production behavior to aiden-design-canvas::app_server_b",
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "98b15ee19e558da5f753dbc8f0f7322d1816c57490c30231083d2ee5812ff073"
+    }
   },
   {
     "ts": "main/services/design-canvas/app-server/app-toolchain.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-canvas/tests/app_server_b/app_toolchain.rs"
+    ],
+    "reason": "Ported 100% of 11 TS tests and production behavior to aiden-design-canvas::app_server_b",
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "6db4036cbf2b43f237f90d37d39480beeb55d70904a6f67678aeab3570cd2b47"
+    }
   },
   {
     "ts": "main/services/design-canvas/app-server/design-app-template.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "source-contract",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-canvas/tests/app_server_b/design_app_template.rs"
+    ],
+    "reason": "Ported 100% of 25 TS tests and production behavior to aiden-design-canvas::app_server_b",
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "c31f0ec5a5167cdcaa1f14b83afdd9c69fdc74e036651be02d8e1a36f134c6ab"
+    }
   },
   {
     "ts": "main/services/design-canvas/app-server/mock-app-core.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-canvas/tests/app_server_b/mock_app_core.rs"
+    ],
+    "reason": "Ported 100% of 9 TS tests and production behavior to aiden-design-canvas::app_server_b",
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "f97cf36f81ffea54f0446652bfb2d66646d4196ef0df121e03a1a066ada4bc6d"
+    }
   },
   {
     "ts": "main/services/design-canvas/app-server/mock-app.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "source-contract",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-canvas/tests/app_server_b/mock_app.rs"
+    ],
+    "reason": "Ported 100% of 19 TS tests and production behavior to aiden-design-canvas::app_server_b",
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "b0779eeeff3be0d0403e1f0f74e16a6ab5ec2851e172d40983e7f12e79a25b96"
+    }
   },
   {
     "ts": "main/services/design-canvas/app-server/mock-route-path.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "contract",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-canvas/tests/app_server_b/mock_route_path.rs"
+    ],
+    "reason": "Ported 100% of 2 TS tests and production behavior to aiden-design-canvas::app_server_b",
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "9b938c90312d08dde513476d62b602089a3789773a32d7ffbf8b6ecbc7c30ea9"
+    }
   },
   {
     "ts": "main/services/design-canvas/artifact-frames.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-canvas/tests/canvas_tools/artifact_frames.rs"
+    ],
+    "reason": "Ported 100% of 13 TS tests and production place_artifact_on_canvas and place_images_on_canvas behavior to aiden-design-canvas::canvas_tools::artifact_frames",
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "4624f2fdf6615576c92896310c26a08f7c7737d4f1301e70fe962bba95cbb569"
+    }
   },
   {
     "ts": "main/services/design-canvas/bridge-source.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-canvas/tests/canvas_tools/bridge_source.rs"
+    ],
+    "reason": "Ported 100% of 19 TS tests and production iframe design bridge behavior to aiden-design-canvas::canvas_tools::bridge_source",
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "41bd5c536f3ba8786c387af0a2f1e77c16d2700f61611394adf11c49aaf2fdf9"
+    }
   },
   {
     "ts": "main/services/design-canvas/canvas-config.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-canvas/tests/canvas_store/canvas_config.rs"
+    ],
+    "reason": "Ported canvas-config parser, confined reader, atomic CAS writer, and all 25 TS tests to aiden-design-canvas::canvas_store::canvas_config (v0.6).",
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "2545592cc0bdd60b084374f3cb5b6a1d0beccc65f2f93b413ff2d5f279bcb2f7"
+    }
   },
   {
     "ts": "main/services/design-canvas/canvas-snapshots.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-canvas/tests/canvas_store/canvas_snapshots.rs"
+    ],
+    "reason": "Ported DesignCanvasSnapshots and all 2 TS tests to aiden-design-canvas::canvas_store::canvas_snapshots (v0.6).",
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "66d613ead57625cc23b8ca417974988d940ee9ab30212b6da7bc81476802e465"
+    }
   },
   {
     "ts": "main/services/design-canvas/canvas-tools.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-canvas/tests/canvas_tools/canvas_tools_a.rs",
+      "rust/crates/aiden-design-canvas/tests/canvas_tools/canvas_tools_b.rs",
+      "rust/crates/aiden-design-canvas/tests/canvas_tools/canvas_tools_c.rs"
+    ],
+    "reason": "Ported 100% of 142 TS tests and all 12 production design canvas agent tools to aiden-design-canvas::canvas_tools::tools",
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "ee12b4602b29f8afc26e69d4966927e2ce9b5c0d67572b1759de155b9c2d4417"
+    }
   },
   {
     "ts": "main/services/design-canvas/carry.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-canvas/tests/canvas_store/carry.rs"
+    ],
+    "reason": "Ported DesignCanvasCarryService (implementing aiden_chats::application::design::DesignCanvasCarry) and all 7 TS tests to aiden-design-canvas::canvas_store::carry (v0.6).",
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "d4e8056d79c454c054fd69ad40a201caedcc2f86b4ab07290894af276c17efc7"
+    }
   },
   {
     "ts": "main/services/design-canvas/cleanup.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-canvas/tests/canvas_store/cleanup.rs"
+    ],
+    "reason": "Ported DesignChatCleanupService, DesignDeletedChatCanvasRecovery, DesignWorkspaceCleanupService (implementing DesignChatCleanup and DeletedChatCanvasRecovery) and all 4 TS tests to aiden-design-canvas::canvas_store::cleanup (v0.6).",
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "aa0a456f792698092bdce90b90df9c2847d946ac6093b3cff59867eec2a48722"
+    }
   },
   {
     "ts": "main/services/design-canvas/components/board-fingerprint.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-canvas/tests/components/board_fingerprint.rs"
+    ],
+    "reason": "Ported board-fingerprint and all 3 TS tests to aiden-design-canvas::components::board_fingerprint (v0.6).",
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "b0caee26469b5744ea341d3c162ae47fda9fd3a85a606ece4ae157913d715cec"
+    }
   },
   {
     "ts": "main/services/design-canvas/components/board-runner.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-canvas/tests/components/board_runner.rs"
+    ],
+    "reason": "Ported board-runner (app-vite + bundled-vite Vite harness, plugin stripping, serve guard, next/font/google rewrite, loopback/TLS guards) and all 10 TS tests to aiden-design-canvas::components::board_runner (v0.6).",
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "01533d963bc0ca7fd3e223fb3714c9e64ff2263531d6d039d5d87dfebb81c8cf"
+    }
   },
   {
     "ts": "main/services/design-canvas/components/board-runtime.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-canvas/tests/components/board_runtime.rs"
+    ],
+    "reason": "Ported board-runtime + board-runtime-install and all 10 TS tests to aiden-design-canvas::components::board_runtime (v0.6).",
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "74f6595c384830e4bf13360aff471e3f06b33e8f634829b207bbfb4fe56aa9c7"
+    }
   },
   {
     "ts": "main/services/design-canvas/components/board-server-main.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-canvas/tests/components/board_server_main.rs"
+    ],
+    "reason": "Ported board-server-main lifecycle, consent, presence grace, exposure, and bundled-vite flows and all 7 TS tests to aiden-design-canvas::components::board_server_main (v0.6).",
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "28b499798341edfa254b25e575073785d6036c931f5409776754fd2f7aec9014"
+    }
   },
   {
     "ts": "main/services/design-canvas/components/component-discovery-core.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-canvas/tests/components/component_discovery_core.rs"
+    ],
+    "reason": "Ported linear JSX-safe component-discovery-core scanner and all 6 TS tests to aiden-design-canvas::components::component_discovery_core (v0.6).",
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "6b59b5063e83111815b1287435541afa33e50f70057f5a34b779af23418e625e"
+    }
   },
   {
     "ts": "main/services/design-canvas/components/component-discovery.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-canvas/tests/components/component_discovery.rs"
+    ],
+    "reason": "Ported component-discovery service, setup resolution, React realpath check, and 5s cache and all 5 TS tests to aiden-design-canvas::components::component_discovery (v0.6).",
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "db3109dc5d9f47d6f30b0efbbe5ba222a1ab3ec4939f421c382eb6cf02fac28f"
+    }
   },
   {
     "ts": "main/services/design-canvas/components/component-snapshot-queue.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-canvas/tests/components/component_snapshot_queue.rs"
+    ],
+    "reason": "Ported component-snapshot-queue concurrency-1 FIFO, supersedence, 24-cap eviction, and zoom-gate behavior and all 9 TS tests to aiden-design-canvas::components::component_snapshot_queue (v0.6).",
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "563af3f0803b4d9ad9e6fadb9707d25915012090a372073ae007a01363223438"
+    }
   },
   {
     "ts": "main/services/design-canvas/components/design-board-runner-resources.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-canvas/tests/components/design_board_runner_resources.rs"
+    ],
+    "reason": "Ported design-board-runner-resources manifest/lockfile/npmrc and zero-network Next.js shim checks and both TS tests to aiden-design-canvas::components (v0.6).",
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "c59c27b734d3b43017c4c2ceaaef28c7412ec929901bf76dc15dde2e1e0e13a9"
+    }
   },
   {
     "ts": "main/services/design-canvas/components/place-component-cards.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-canvas/tests/components/place_component_cards.rs"
+    ],
+    "reason": "Ported place-component-cards grid placement and page-cap truncation and both TS tests to aiden-design-canvas::components::place_component_cards (v0.6).",
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "0619785bfc245851ded2f8754fc1e48118a74ff2daccaf3d87139836cccb25a0"
+    }
   },
   {
     "ts": "main/services/design-canvas/components/tsconfig-paths-core.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-canvas/tests/components/tsconfig_paths_core.rs"
+    ],
+    "reason": "Ported tsconfig-paths-core JSONC stripper, confined extends chain, and alias sorting and all 4 TS tests to aiden-design-canvas::components::tsconfig_paths (v0.6).",
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "c36e4b11b6f555839f9cb3dd005b572d340c19508c06bd8cb876268f75496ed2"
+    }
   },
   {
     "ts": "main/services/design-canvas/design-md/component-refs.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-canvas/tests/design_md/component_refs.rs"
+    ],
+    "reason": "Ported DESIGN.md component-ref extraction, 3-state confined resolution, and watch-target resolution (4/4 TS tests) to aiden-design-canvas::design_md::component_refs; Wave I3 aiden-desktop wiring consumes this module.",
+    "portedAgainst": {
+      "commit": "262ece632",
+      "sha256": "96c3b32fb1446ea327dac8932d55dc518f30d0a23a6b53d8138d81179d7c325d"
+    }
   },
   {
     "ts": "main/services/design-canvas/design-md/draft.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-canvas/tests/design_md/draft.rs"
+    ],
+    "reason": "Ported starter DESIGN.md draft builder, 32 KiB colour trimming, live-token merge, and workspace draft target helpers (10/10 TS tests) to aiden-design-canvas::design_md::draft; Wave I3 aiden-desktop wiring consumes this module.",
+    "portedAgainst": {
+      "commit": "262ece632",
+      "sha256": "8338f5a58c44cc916a14d113b8b6a990e27bb778d64607876a7171309674db07"
+    }
   },
   {
     "ts": "main/services/design-canvas/design-md/drift-names.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "source-contract",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-canvas/tests/design_md/drift_names.rs"
+    ],
+    "reason": "Ported DESIGN.md CSS-variable/Tailwind export drift-name parity against aiden-design-core::code_drift (2/2 TS tests) to aiden-design-canvas::design_md::linter; Wave I3 aiden-desktop wiring consumes this module.",
+    "portedAgainst": {
+      "commit": "262ece632",
+      "sha256": "3babcfd85e7dbd9989d63d01537f79ef80da2ffaf5aaabbdba744c607121f2f3"
+    }
   },
   {
     "ts": "main/services/design-canvas/design-md/lint-client.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-canvas/tests/design_md/lint_client.rs"
+    ],
+    "reason": "Ported @google/design.md 0.4.0 linter/emitters, bounded 2+16 worker pool, timeouts, cancellation, and env scrubbing (15/15 TS tests) to aiden-design-canvas::design_md::lint_client and linter; Wave I3 aiden-desktop wiring consumes this module.",
+    "portedAgainst": {
+      "commit": "262ece632",
+      "sha256": "87dd3cdcf61749b3f00abb7b1033bfbf14711076839910ca49757483acc48def"
+    }
   },
   {
     "ts": "main/services/design-canvas/design-md/live-tokens.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-canvas/tests/design_md/live_tokens.rs"
+    ],
+    "reason": "Ported live CSS custom-property token snapshot conversion and file/live merge helpers (5/5 TS tests) to aiden-design-canvas::design_md::live_tokens; Wave I3 aiden-desktop wiring consumes this module.",
+    "portedAgainst": {
+      "commit": "262ece632",
+      "sha256": "99c95912a95695309cbac1556254454891918d0e00b21ba82008c96c597b95a8"
+    }
   },
   {
     "ts": "main/services/design-canvas/design-md/locate.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-canvas/tests/design_md/locate.rs"
+    ],
+    "reason": "Ported DESIGN.md upward lookup, .aiden/canvas.json overrides, credential/symlink refusal, and app-root caching (21/21 TS tests) to aiden-design-canvas::design_md::locate; Wave I3 aiden-desktop wiring consumes this module.",
+    "portedAgainst": {
+      "commit": "262ece632",
+      "sha256": "34c57215cae942216ea035706cefeb547892adb8a67552452f8d0f96a6650a29"
+    }
   },
   {
     "ts": "main/services/design-canvas/design-md/offers.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-canvas/tests/design_md/offers.rs"
+    ],
+    "reason": "Ported HMAC-keyed per-workspace DESIGN.md draft offer tracking and turn settlement (2/2 TS tests) to aiden-design-canvas::design_md::offers; Wave I3 aiden-desktop wiring consumes this module.",
+    "portedAgainst": {
+      "commit": "262ece632",
+      "sha256": "3f370ff3d0511b59f8c0a4ccaabd77cdc15a7efbc2fa55aa1875a96d3fa3628e"
+    }
   },
   {
     "ts": "main/services/design-canvas/design-md/prose.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-canvas/tests/design_md/prose.rs"
+    ],
+    "reason": "Ported linear-time bounded Overview and Do's and Don'ts Markdown prose extraction (9/9 TS tests) to aiden-design-canvas::design_md::prose; Wave I3 aiden-desktop wiring consumes this module.",
+    "portedAgainst": {
+      "commit": "262ece632",
+      "sha256": "4add9eedb2247aa1cb27a0eff002a6050357132dabe5de921dbac43a15eff9ef"
+    }
   },
   {
     "ts": "main/services/design-canvas/design-md/reader.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-canvas/tests/design_md/reader.rs"
+    ],
+    "reason": "Ported pinned O_NOFOLLOW DESIGN.md reader, Aiden duplicate-section/unresolved-ref findings, LRU caching, broadcast coalescing, 5-min retry, and bucketed analytics (31/31 TS tests) to aiden-design-canvas::design_md::reader; Wave I3 aiden-desktop wiring consumes this module.",
+    "portedAgainst": {
+      "commit": "262ece632",
+      "sha256": "67b733a7d342d11529100ef3bc7151f4b38021b09c6f834c10519978eb724f49"
+    }
   },
   {
     "ts": "main/services/design-canvas/design-md/sections.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-canvas/tests/design_md/sections.rs"
+    ],
+    "reason": "Ported DESIGN.md section alias mapping and canonical section ordering (1/1 TS test) to aiden-design-canvas::design_md::sections; Wave I3 aiden-desktop wiring consumes this module.",
+    "portedAgainst": {
+      "commit": "262ece632",
+      "sha256": "1c1175693732db42a649d86180d270b3ba1a196d37fb04b3cdd27426c83367d6"
+    }
   },
   {
     "ts": "main/services/design-canvas/design-md/status.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-canvas/tests/design_md/status.rs"
+    ],
+    "reason": "Ported DESIGN.md status-note sentence formatting and draft-offer prompt formatting (6/6 TS tests) to aiden-design-canvas::design_md::status; Wave I3 aiden-desktop wiring consumes this module.",
+    "portedAgainst": {
+      "commit": "262ece632",
+      "sha256": "fd9f1928e2360482c64f47ad4c79503d2f5d21907840c3361f28945ebd7205fc"
+    }
   },
   {
     "ts": "main/services/design-canvas/design-md/style-scan.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-canvas/tests/design_md/style_scan.rs"
+    ],
+    "reason": "Ported CSS/SCSS/Less, Tailwind JS literal, and Token JSON design-system scanning with strict safety filters and linear-time name shortening (18/18 TS tests) to aiden-design-canvas::design_md::style_scan; Wave I3 aiden-desktop wiring consumes this module.",
+    "portedAgainst": {
+      "commit": "262ece632",
+      "sha256": "bcff8421f45a2c7c98b0bdf95562a49e96338ec275a1ea088c0420661896d0c3"
+    }
   },
   {
     "ts": "main/services/design-canvas/design-md/tool.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-canvas/tests/design_md/tool.rs"
+    ],
+    "reason": "Ported the design_system agent tool (read/lint/export/draft, 20-call turn cap, 64 KiB binary-search data fencing, stillAvailable gating) (23/23 TS tests) to aiden-design-canvas::design_md::tool; Wave I3 aiden-desktop wiring consumes this module.",
+    "portedAgainst": {
+      "commit": "262ece632",
+      "sha256": "e147ee100f3d5c600f239ecd3b780fcc5bc47c20e45ebb25bf47b223dac36ff3"
+    }
   },
   {
     "ts": "main/services/design-canvas/design-md/turn-wiring.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-canvas/tests/design_md/turn_wiring.rs"
+    ],
+    "reason": "Ported DESIGN.md turn-wiring gates (designOfferable, designStylesPlaceable, designMdLive, designMdTurnDeps, createDesignNoteOffers) (7/7 TS tests) to aiden-design-canvas::design_md::turn_wiring; Wave I3 aiden-desktop wiring consumes this module.",
+    "portedAgainst": {
+      "commit": "262ece632",
+      "sha256": "693843ab1d2972b77869309d0d08e86331ef28e0dc0bdb116f9bf01766cf64a2"
+    }
   },
   {
     "ts": "main/services/design-canvas/design-md/turn.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "source-contract",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-canvas/tests/design_md/turn.rs"
+    ],
+    "reason": "Ported per-turn DESIGN.md orchestration, status/canvas_read budgets, draft analytics, Styles frame placement, and prompt-section transitions (18/18 TS tests) to aiden-design-canvas::design_md::turn; Wave I3 aiden-desktop wiring consumes this module.",
+    "portedAgainst": {
+      "commit": "262ece632",
+      "sha256": "3e251aeb61ece5e71ab781ba29e7c40d4e5e5d1f26596949d6bb2a6837274327"
+    }
   },
   {
     "ts": "main/services/design-canvas/design-md/watcher.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-canvas/tests/design_md/watcher.rs"
+    ],
+    "reason": "Ported confined pinned DESIGN.md folder watcher with O_NOFOLLOW_ANY/proc-fd pinning, 64-folder cap, ref-watch eviction, seq monotonicity, and 150ms debounce (36/36 TS tests) to aiden-design-canvas::design_md::watcher; Wave I3 aiden-desktop wiring consumes this module.",
+    "portedAgainst": {
+      "commit": "262ece632",
+      "sha256": "2727f7a0c8f1304ad237d07238fee5ec97abe2e50a7551b2cd80c848fea35d37"
+    }
   },
   {
     "ts": "main/services/design-canvas/design-mode-exit.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-canvas/tests/canvas_tools/design_mode_exit.rs"
+    ],
+    "reason": "Ported 100% of 2 TS tests and production design mode exit teardown behavior to aiden-design-canvas::canvas_tools::design_mode_exit",
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "168930a7f2275dc8d45aeabfe3870f7a179de757bd395b79466bee48e6446b63"
+    }
   },
   {
     "ts": "main/services/design-canvas/design-mode-tool.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-canvas/tests/canvas_tools/design_mode_tool.rs"
+    ],
+    "reason": "Ported 100% of 10 TS tests and production enter_design_mode tool and consent card flow to aiden-design-canvas::canvas_tools::design_mode_tool",
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "d66f7ea7736853b9729a214da511539ef95fec02cb7a2a300fe1ab5a6b6958e4"
+    }
   },
   {
     "ts": "main/services/design-canvas/frame-navigation.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-canvas/tests/canvas_tools/frame_navigation.rs"
+    ],
+    "reason": "Ported 100% of 3 TS tests and production design frame navigation guard to aiden-design-canvas::canvas_tools::frame_navigation",
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "30c9481ac91fad2861e2f35453928e8c34d60975badc65dddbb89d8f542b1793"
+    }
   },
   {
     "ts": "main/services/design-canvas/grants.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-canvas/tests/canvas_store/grants.rs"
+    ],
+    "reason": "Ported DesignGrantRegistry and all 5 TS tests to aiden-design-canvas::canvas_store::grants (v0.6).",
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "cfbea7923dc88064459259927c6e642ef3df9e45f4b4cb8d173ad0922c9baf16"
+    }
   },
   {
     "ts": "main/services/design-canvas/inspect.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-canvas/tests/canvas_tools/inspect.rs"
+    ],
+    "reason": "Ported 100% of 19 TS tests and production inspect_design_page, probe script, console collector, and WrittenPageInspector to aiden-design-canvas::canvas_tools::inspect",
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "2a1f96bcbfa93f78510514dd2ba1f0ec25397604b5dbf4558724f99430094743"
+    }
   },
   {
     "ts": "main/services/design-canvas/liveness.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-canvas/tests/canvas_store/liveness.rs"
+    ],
+    "reason": "Ported create_design_live_chats and its TS test to aiden-design-canvas::canvas_store::liveness (v0.6).",
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "602b5bfbe18d45a1b906f9bf323a121d7854d44e21fcac5fd71192dd67bb7a78"
+    }
   },
   {
     "ts": "main/services/design-canvas/mock-home.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-canvas/tests/canvas_tools/mock_home.rs"
+    ],
+    "reason": "Ported 100% of 4 TS tests and production place_mock_home_frame behavior to aiden-design-canvas::canvas_tools::mock_home",
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "d21a785d209fabc25948941e24465b6ebd14282f536292ac53d6f9b64b3db817"
+    }
   },
   {
     "ts": "main/services/design-canvas/offer-log.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-canvas/tests/canvas_store/offer_log.rs"
+    ],
+    "reason": "Ported OfferLog (HMAC-SHA256, 0600 key, 1000-entry LRU) and all 4 TS tests to aiden-design-canvas::canvas_store::offer_log (v0.6).",
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "7cac6bc1cb046071f726e638f6555bd3e47cbb8f658f7424b22fb2ffa91d95cb"
+    }
   },
   {
     "ts": "main/services/design-canvas/protocol.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-canvas/tests/canvas_store/protocol.rs"
+    ],
+    "reason": "Ported design protocol handler, bridge injection, O_NOFOLLOW reader, offline policy/session, and all 18 TS tests to aiden-design-canvas::canvas_store::{protocol,offline_policy} (v0.6).",
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "d0c1b562f0fec762eee1e9c16742db65b251a9388a1b7a79a25048cbd56f08a6"
+    }
   },
   {
     "ts": "main/services/design-canvas/resolve-core.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-canvas/tests/canvas_store/resolve_core.rs"
+    ],
+    "reason": "Ported resolve_design_file (lexical refusal, canonical containment, MIME/dotfile checks, 8 MiB cap) and all 12 TS tests to aiden-design-canvas::canvas_store::resolve_core (v0.6).",
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "942b440c11fc9b3a87e904d9a7184b172cafdad32206e932af5dcc77f8795d92"
+    }
   },
   {
     "ts": "main/services/design-canvas/retired-design-system-offers.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-canvas/tests/canvas_store/retired_design_system_offers.rs"
+    ],
+    "reason": "Ported clean_up_retired_design_system_offers and all 2 TS tests to aiden-design-canvas::canvas_store::retired_design_system_offers (v0.6).",
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "dedb99921bbe2e03d07758b9c85a796d705611894fbbc5e8b0127cb19118ca60"
+    }
   },
   {
     "ts": "main/services/design-canvas/skill.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-canvas/tests/canvas_tools/skill.rs"
+    ],
+    "reason": "Ported 100% of 6 TS tests and production design canvas skill and prompt builders to aiden-design-canvas::canvas_tools::skill",
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "09daa8b5d91c8015176e713b14b9d3e3d195bd909b28906030e5290496ed50a5"
+    }
   },
   {
     "ts": "main/services/design-canvas/store.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-canvas/tests/canvas_store/store.rs"
+    ],
+    "reason": "Ported store (v2 backup migration, 16 MiB cap, atomic 0600 writes, FIFO chain, DesignChatCanvases) and all 54 TS tests to aiden-design-canvas::canvas_store::store (v0.6).",
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "d889eda075bf0ca3fd8fb61a98ba16fdc6ec26acc7847759aab0a32486b09e2f"
+    }
   },
   {
     "ts": "main/services/design-canvas/styles-frames.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-canvas/tests/canvas_tools/styles_frames.rs"
+    ],
+    "reason": "Ported 100% of 11 TS tests and production place_styles_frame and place_drafted_styles_frame behavior to aiden-design-canvas::canvas_tools::styles_frames",
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "36d8a1e01c42fd71abc83c9922066d71ef585af5e09b3ba00010590915500b60"
+    }
   },
   {
     "ts": "main/services/design-canvas/text-write.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-canvas/tests/canvas_tools/text_write.rs"
+    ],
+    "reason": "Ported 100% of 4 TS tests and production replace_workspace_text behavior to aiden-design-canvas::canvas_tools::text_write",
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "5d6150f7cabc3ab28b3864253bc4fba6f1a5c4b48cdb79f2b9dcc59e742b117e"
+    }
   },
   {
     "ts": "main/services/design-canvas/title-follow.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-canvas/tests/canvas_store/title_follow.rs"
+    ],
+    "reason": "Ported DesignTitleFollowService and all 9 TS tests to aiden-design-canvas::canvas_store::title_follow (v0.6).",
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "42017445b228f209cc67945c4203fa3309a37531b82cc69c853c1fb31b11a1a6"
+    }
   },
   {
     "ts": "main/services/design-canvas/views.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-canvas/tests/canvas_store/views.rs"
+    ],
+    "reason": "Ported views, lazy-main shutdown drain, and all 38 TS tests to aiden-design-canvas::canvas_store::{views,lazy_main} (v0.6).",
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "6ad7aa23e26cdf75b0f11cf83075184ac8c27f25edee20577d60ae6b772f4854"
+    }
   },
   {
     "ts": "main/services/design-canvas/watch.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-canvas/tests/canvas_store/watch.rs"
+    ],
+    "reason": "Ported DesignFileWatcher (debounce, own-write suppression, neighbour walk, clock offset, teardown) and all 30 TS tests to aiden-design-canvas::canvas_store::watch (v0.6).",
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "6b4e81dc329d71fe611aa6c70afa2d8e01923dd68a91f9e42299f89e5da2ff6c"
+    }
   },
   {
     "ts": "main/services/design-canvas/written-pages.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-canvas/tests/canvas_store/written_pages.rs"
+    ],
+    "reason": "Ported written-pages, entry (implementing aiden_chats::application::design::DesignPagesOnEntry), lazy-claim, and all 52 TS tests to aiden-design-canvas::canvas_store::{written_pages,entry,lazy_claim} (v0.6).",
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "498d4d5078deceb07c7f489aa659ea2f77937b8a32ad4a25fe22ea9920b8d41e"
+    }
   },
   {
     "ts": "main/services/design-canvas/zoom-gate.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-canvas/tests/canvas_store/zoom_gate.rs"
+    ],
+    "reason": "Ported DesignZoomGate and all 6 TS tests to aiden-design-canvas::canvas_store::zoom_gate (v0.6).",
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "c407992b1994244f0326a99be45094c908fbe2789a8c6c6da55c5f4193af2beb"
+    }
   },
   {
     "ts": "main/services/studio-assets/delivery-core.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-studio/tests/parity/delivery_core.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632",
+      "sha256": "e71c4f29fca19dbba8dc007a4966249ba9b94d2eb3d11b930a53af0e736c3f5f"
+    },
+    "reason": "7/7 cases ported and passing against aiden_studio::delivery (StudioAssetGrants, studio_asset_grant_token). No non-test callers yet; consumed by Wave I2 (aiden-design-canvas) and Wave I3 (aiden-desktop wiring)."
   },
   {
     "ts": "main/services/studio-assets/image-validation-core.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-studio/tests/parity/image_validation_core.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632",
+      "sha256": "ce671e3ec3380fc6fc5303990c2b6c1e9f7e8b7452e4db6351c40cc367b5f088"
+    },
+    "reason": "6/6 cases ported and passing against aiden_studio::image_validation (validate_studio_image, sniff_studio_image_type, display_image_dimensions). No non-test callers yet; consumed by Wave I2 (aiden-design-canvas) and Wave I3 (aiden-desktop wiring)."
   },
   {
     "ts": "main/services/studio-assets/request-handler.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-studio/tests/parity/request_handler.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632",
+      "sha256": "337a490420506d190df764e3dd832d94cee026eebd50b616c6f901bba020ba6a"
+    },
+    "reason": "9/9 cases ported and passing against aiden_studio::request_handler (create_studio_asset_request_handler). No non-test callers yet; consumed by Wave I2 (aiden-design-canvas) and Wave I3 (aiden-desktop wiring)."
   },
   {
     "ts": "main/services/studio-assets/startup-core.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-studio/tests/parity/startup_core.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632",
+      "sha256": "3f326d328792ec26825d153e20145e70477f7ee83f2e4619f03b370bd94ae211"
+    },
+    "reason": "3/3 cases ported and passing against aiden_studio::startup (install_studio_asset_protocol, start_studio_assets). No non-test callers yet; consumed by Wave I2 (aiden-design-canvas) and Wave I3 (aiden-desktop wiring)."
   },
   {
     "ts": "main/services/studio-assets/store.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-studio/tests/parity/store.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632",
+      "sha256": "b5560adfcb51bdda39184a1478141af964e874137653d3463787ef7b2f648771"
+    },
+    "reason": "33/33 parity cases ported and passing against aiden_studio::store (StudioAssetStore) plus unit tests for NativeStudioThumbnailer (PNG, JPEG, WebP) and store concurrency/panic guards. No non-test callers yet; consumed by Wave I2 (aiden-design-canvas) and Wave I3 (aiden-desktop wiring)."
   },
   {
     "ts": "main/services/studio/feature-flags.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-core/tests/parity/feature_flags.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632",
+      "sha256": "df5cfa9f764cd9dde7c4f2cc211291a0fc224a18b262b8f9176ec8c5cfae5235"
+    }
   },
   {
     "ts": "renderer/canvas/canvas-controls.test.tsx",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/features/design-mode/tests/canvas_core/canvas_controls.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "5196b516284dc0a885459ea9f8c56d8bddc0023ac6b4445a113f84fdf54bbf53"
+    }
   },
   {
     "ts": "renderer/canvas/canvas-keymap-core.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/features/design-mode/tests/canvas_core/canvas_keymap_core.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "1bad6af6191290aa0b419d094b9d5c77e65add860e8c875e8823c45a48a8ff19"
+    }
   },
   {
     "ts": "renderer/design/app-adopt.test.tsx",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/features/design-mode/tests/app_actions/app_adopt.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "1c560f89d303a79bcf9a14d66943b275b1ea82085c938ddb5b7fabf793f0ff6d"
+    }
   },
   {
     "ts": "renderer/design/app-frame-error-card.test.tsx",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/features/design-mode/tests/frame_helpers/app_frame_error_card.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "b391d0b7fc45b69d0e34e873274aaf75bb9c1826ba3cb1a8a48d9bb5d6a0b8c9"
+    }
   },
   {
     "ts": "renderer/design/app-frame-feedback.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/features/design-mode/tests/frame_helpers/app_frame_feedback.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "28511467015df18541e3d6c791a7894945f46a040d743b6661858ce1873c5c86"
+    }
   },
   {
     "ts": "renderer/design/app-frame-menus.test.tsx",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/features/design-mode/tests/app_actions/app_frame_menus.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "4f72afc135b3829f5f90148c0b9378f555089d6cd3d6224e21006b2b85a986e2"
+    }
   },
   {
     "ts": "renderer/design/app-frame-messages.test.tsx",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/features/design-mode/tests/frame_helpers/app_frame_messages.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "4f47363894a02c78368f7507aa1d5e571657a87dc4a98339e75fb5b3a5d69fb7"
+    }
   },
   {
     "ts": "renderer/design/app-page-actions.test.tsx",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/features/design-mode/tests/app_actions/app_page_actions.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "99f6668949161881cd1d642c939195b10087f6262de6f8a9c202a4d71d94c469"
+    }
   },
   {
     "ts": "renderer/design/app-route-picker.test.tsx",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/features/design-mode/tests/app_actions/app_route_picker.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "d7ca56f936407dd8d2aeb2795c857b22cb76f71a92725623122fafc4795c570a"
+    }
   },
   {
     "ts": "renderer/design/app-text-edits.test.tsx",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/features/design-mode/tests/app_actions/app_text_edits.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "9669f14c382fc41332f43646d50042005005c4a57203a738461bfe78a5ed6b9e"
+    }
   },
   {
     "ts": "renderer/design/app-tokens.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/features/design-mode/tests/frame_helpers/app_tokens.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "8967d8cb0c88fc36edde3c9324e80aac51c92af3e67826fe40baa8ce61734001"
+    }
   },
   {
     "ts": "renderer/design/app-viewport-ruler.test.tsx",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/features/design-mode/tests/frame_helpers/app_viewport_ruler.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "3a8d79cc5e93303284b5b4ae831b7bd63a16e096e42ff19458cb93ae0d4b964b"
+    }
   },
   {
     "ts": "renderer/design/canvas-adapter-core.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/features/design-mode/tests/canvas_core/canvas_adapter_core.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "f4c62047f052a27f9a577feb36ee8954a22419391ceeddcbde6dd8145333383d"
+    }
   },
   {
     "ts": "renderer/design/canvas-focus-requests.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/features/design-mode/tests/canvas_core/canvas_focus_requests.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "5a86410b63ccd37469d4974cf68cf49ff9cf09fd2e3cdedc85660946b3912920"
+    }
   },
   {
     "ts": "renderer/design/canvas-history-core.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/features/design-mode/tests/canvas_core/canvas_history_core.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "e9d9295b742c9a9b90b90e2202dd83d33c8fe72e16a9de0fbd33b23aaba91ee7"
+    }
   },
   {
     "ts": "renderer/design/canvas-keymap-core.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/features/design-mode/tests/canvas_core/design_canvas_keymap_core.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "651e07ddb3a6c5a81d3911cad0edefa1b3a42020887ce6d7695c36964e67024e"
+    }
   },
   {
     "ts": "renderer/design/comment-geometry.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/features/design-mode/tests/canvas_core/comment_geometry.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "fa7a635638d2ccc0f8dc42b487dda2d0ed03e1cc8820ccc37cf225430c168601"
+    }
   },
   {
     "ts": "renderer/design/component-card-picker.test.tsx",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/features/design-mode/tests/panels/component_card_picker.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "bc75cc7d9eec2365a03d97d6ca36a86f8b12dfca4a76df43110ff0239dff2f67"
+    }
   },
   {
     "ts": "renderer/design/component-snapshots.test.tsx",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/features/design-mode/tests/frame_helpers/component_snapshots.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "6411a974b02e46424aeb290cf7267497b238adc011edf67a20f72c6ad4da702f"
+    }
   },
   {
     "ts": "renderer/design/consistency-check.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/features/design-mode/tests/canvas_core/consistency_check.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "06b5f3fb1e9fb747464486457a4fae7a73622e3a49a735725759926c944991c5"
+    }
   },
   {
     "ts": "renderer/design/copy-image.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/features/design-mode/tests/canvas_core/copy_image.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "ec66a39eba6fbde3f7896aa15259cc6d4205dada7946765b1606fcd1b4e8590b"
+    }
   },
   {
     "ts": "renderer/design/design-app-chip.test.tsx",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/features/design-mode/tests/app_chrome/design_app_chip.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "2d0abd3c1817bd32c0523eebd5a1faa62bd00b7ffbee6756ce54740c922e26fa"
+    }
   },
   {
     "ts": "renderer/design/design-app-consent.test.tsx",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/features/design-mode/tests/app_chrome/design_app_consent.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "35421d993d051c36fabde2cf88ae40b681bac52cd15a95c0251522ba39f57946"
+    }
   },
   {
     "ts": "renderer/design/design-app-logs.test.tsx",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/features/design-mode/tests/app_chrome/design_app_logs.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "924647b3c965231c42a2008b6288778c318cf6ba0a2afe4e4e9a77b1b7724189"
+    }
   },
   {
     "ts": "renderer/design/design-app-sheets.test.tsx",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/features/design-mode/tests/app_chrome/design_app_sheets.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "5ca7fb42ba5a6eed776727bf39ce45d080c306f8e03cd704ab962f44363e1f62"
+    }
   },
   {
     "ts": "renderer/design/design-board-client.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/features/design-mode/tests/canvas_core/design_board_client.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "5a36c22c450743ab81103f43d0174ce3a6359a3f6631faaef2fb38428f042d08"
+    }
   },
   {
     "ts": "renderer/design/design-canvas-region.test.tsx",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/features/design-mode/tests/panels/design_canvas_region.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "7443fcc097984770eabc923a6c5d6825117b5edb87cad6f21b046a238841e9ab"
+    }
   },
   {
     "ts": "renderer/design/design-canvas.test.tsx",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/features/design-mode/tests/canvas_shell/design_canvas.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "5afcabc2e71a5135ba256fed3fe6ae509387b6a2fad9c773b60f822126f306de"
+    }
   },
   {
     "ts": "renderer/design/design-consistency-panel.test.tsx",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/features/design-mode/tests/panels/design_consistency_panel.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "89974bed7ad9091bdde0233d07dd2469198bcd5913f6d2b89f098210fd7ec390"
+    }
   },
   {
     "ts": "renderer/design/design-element-chips.test.tsx",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/features/design-mode/tests/panels/design_element_chips.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "04124418ae7a83f55fb18776d31636fcf1978fd97e845cf7576008c88d06eb67"
+    }
   },
   {
     "ts": "renderer/design/design-find.test.tsx",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/features/design-mode/tests/panels/design_find.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "c035ec2d395af5f92cb17dcd00f1a797a76db0ff4349b6f0d15f2204f2945e45"
+    }
   },
   {
     "ts": "renderer/design/design-inspect.test.tsx",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/features/design-mode/tests/inspect/design_inspect.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "7c0c2ac832d02d95bd53936a23c04b891d115222c4d111ace409356381d56bd6"
+    }
   },
   {
     "ts": "renderer/design/design-layout.test.tsx",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/features/design-mode/tests/panels/design_layout.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "741e1dad795ed5623a8bc6652ed186d50a8ac42405ef75d5d401e4d7cb69910a"
+    }
   },
   {
     "ts": "renderer/design/design-mode-consent.test.tsx",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/features/design-mode/tests/app_chrome/design_mode_consent.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "eca76addf84bcbc7555bcd1703ebb8bc2fc4792ccba59995c6be962147323c19"
+    }
   },
   {
     "ts": "renderer/design/design-side-panel-arrange.test.tsx",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/features/design-mode/tests/panels/design_side_panel_arrange.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "c9fc61178c8df949d56c552d5d77af5e6aaf2ee8e435f00756d4a9d5dae1c1b9"
+    }
   },
   {
     "ts": "renderer/design/design-side-panel-layers.test.tsx",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/features/design-mode/tests/panels/design_side_panel_layers.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "f5d48ec20e6f449a441c3cb497c2dbe9477360258d6198230d14df9af1b72d71"
+    }
   },
   {
     "ts": "renderer/design/design-toolbar.test.tsx",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/features/design-mode/tests/panels/design_toolbar.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "666ecfefff89817c601330eb7be5a00ea1c7e0f817ed503ba26fc79ba507a6a3"
+    }
   },
   {
     "ts": "renderer/design/design-tweaks-panel.test.tsx",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/features/design-mode/tests/panels/design_tweaks_panel.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "9f5a9169265c8c61c530a640538cbd11a1f4247dfcc5acb4ffb61eb8c37da601"
+    }
   },
   {
     "ts": "renderer/design/direction-chips.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/features/design-mode/tests/canvas_core/direction_chips.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "a89376bfb777ee9760ce44d70b2170882ce1deee9b1d41a3dac118c50ffc6812"
+    }
   },
   {
     "ts": "renderer/design/element-chip-store.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/features/design-mode/tests/canvas_core/element_chip_store.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "6127f06a1e239c8ff06c7692ce68154630078e6a4c2ee03fdd81211a77f4bd00"
+    }
   },
   {
     "ts": "renderer/design/font-availability.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/features/design-mode/tests/canvas_core/font_availability.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "94d67674d15744ce62b2d3b7e8e212882ab8ec81c167aefbae18e16c4c423372"
+    }
   },
   {
     "ts": "renderer/design/frame-probe.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/features/design-mode/tests/frame_helpers/frame_probe.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "fe8abb4ad30cfbf8a286e61c9b30c5fd804c412ecfa3cee8ff8b19168c7ceeff"
+    }
   },
   {
     "ts": "renderer/design/frame-search.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/features/design-mode/tests/frame_helpers/frame_search.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "9a3e7bb31ebeec5aeaf7b2baf8659760e2b4f9323700555bb244be51e1e5da42"
+    }
   },
   {
     "ts": "renderer/design/frame-snapshots.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/features/design-mode/tests/frame_helpers/frame_snapshots.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "c9e16a9c71e5df3a2946c982bf9b58d366747d848c2d5b49c9decb31a4b641c5"
+    }
   },
   {
     "ts": "renderer/design/handoff-chips.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/features/design-mode/tests/canvas_core/handoff_chips.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "b6803406990c3031594edf63a945d8c65ab9cd21917ffa27831e3d1a270c8969"
+    }
   },
   {
     "ts": "renderer/design/kept-measures.test.tsx",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/features/design-mode/tests/inspect/kept_measures.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "5a0064e2dc13cdf1d092ac3ac0e628ed27710557f7913e9876957ad2b9c3375b"
+    }
   },
   {
     "ts": "renderer/design/layers-core.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/features/design-mode/tests/canvas_core/layers_core.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "4c750398eed26363754a6dcbe91a9a72878a901b638c9cf0f283b3965a09e6f2"
+    }
   },
   {
     "ts": "renderer/design/live-set-core.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/features/design-mode/tests/canvas_core/live_set_core.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "1489b6da32b84ac93b3794d759463012ade8741dfd13e4b46071d8f5488739d9"
+    }
   },
   {
     "ts": "renderer/design/measure-geometry.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/features/design-mode/tests/canvas_core/measure_geometry.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "4fc82bdebe37fce2d0aac6aab3db6e4ac511597065be72c86c82f595c891a471"
+    }
   },
   {
     "ts": "renderer/design/nodes/app-node.test.tsx",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/features/design-mode/tests/nodes/app_node.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "860536035cb25aa4bb28485f3b86c7c7d92185e34d25282acbadb8ab1eef1ff2"
+    }
   },
   {
     "ts": "renderer/design/nodes/component-node.test.tsx",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/features/design-mode/tests/nodes/component_node.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "cd785fa9d5f4c441cb3189920565ef7dd2b7c48cd514502a3fe94258c699baef"
+    }
   },
   {
     "ts": "renderer/design/nodes/file-node.test.tsx",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/features/design-mode/tests/nodes/file_node.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "1e3f378be740ef778f154150afc17bb3d0731d8b18012eb5972d915794478727"
+    }
   },
   {
     "ts": "renderer/design/nodes/styles-node.test.tsx",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/features/design-mode/tests/nodes/styles_node.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "d01df638bf97a7b9e59cd2050636b4d8e3334f4a711e5661e7be799762bb0c3c"
+    }
   },
   {
     "ts": "renderer/design/page-text-edits.test.tsx",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/features/design-mode/tests/app_actions/page_text_edits.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "e50fbc4bc1a196c1c1ded75abfa4d417a9a1037207a598ff5edcbcde4ca64165"
+    }
   },
   {
     "ts": "renderer/design/rich-text-dom.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/features/design-mode/tests/canvas_core/rich_text_dom.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "b4a91bf1a9dcbc0115120bf24e100320580524d120df456b9be4ee2315edc17e"
+    }
   },
   {
     "ts": "renderer/design/styles-frame-data.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/features/design-mode/tests/frame_helpers/styles_frame_data.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "e9ee6e0015be0fd49f5314838be3a32296650b74fa1545cb3b9394f7d09f7d8b"
+    }
   },
   {
     "ts": "renderer/design/tweak-versions.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/features/design-mode/tests/frame_helpers/tweak_versions.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "feb5d8b3c85143c2a3d15ab6c67897c10f010c6d4a3ada4d34976fc804bd5abe"
+    }
   },
   {
     "ts": "renderer/design/use-app-save-feedback.test.tsx",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/features/design-mode/tests/frame_helpers/use_app_save_feedback.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "ad7af5addcac38d6a89bae26311cd7ba5d4c3b9b9bb78c9f4efb86dd6d593054"
+    }
   },
   {
     "ts": "renderer/design/use-design-canvas.test.tsx",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/features/design-mode/tests/canvas_shell/use_design_canvas.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "548b0d3110f6a3a45bc4d6599d54de342b602e7fd41755bdb8d26c9d5a6a584a"
+    }
   },
   {
     "ts": "renderer/design/use-design-view.test.tsx",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/features/design-mode/tests/canvas_shell/use_design_view.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "a9db04deaad083c09839bb740c893836d9deedc64da232e935083a8e985c0b03"
+    }
   },
   {
     "ts": "renderer/lib/design-mode.test.tsx",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/features/design-mode/tests/app_chrome/design_mode.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632ce74decd7c46dd71a452a3976fb5f3c",
+      "sha256": "b7a1b3010dd12fca7afea3aa0c951a74456a17ee26ded0c4ccd8afcc2c83689d"
+    }
   },
   {
     "ts": "renderer/shared/design-canvas/app-bridge-messages.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-core/tests/parity/app_bridge_messages.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632",
+      "sha256": "6f430ba0dcd1ae6c637d4467fe02e8210b31ab52bcafbfc5fdf4610ac70b9684"
+    }
   },
   {
     "ts": "renderer/shared/design-canvas/app-devices.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-core/tests/parity/app_devices.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632",
+      "sha256": "46df950cd997478480588bc99b3bedc0c663bfd95a5fd1d25900ec441a6cfff1"
+    }
   },
   {
     "ts": "renderer/shared/design-canvas/app-directions.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-core/tests/parity/app_directions.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632",
+      "sha256": "3546e1b4969c0e82f8b70ea181eec4b252de3c71077b3451abb502fa0b002cbe"
+    }
   },
   {
     "ts": "renderer/shared/design-canvas/app-frame-errors.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-core/tests/parity/app_frame_errors.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632",
+      "sha256": "6efe90354c833ae6b2391eab1431e4af3166e315c216e5e9a85b9127aa2dd5fb"
+    }
   },
   {
     "ts": "renderer/shared/design-canvas/app-frame.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-core/tests/parity/app_frame.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632",
+      "sha256": "27f90df4ecfd798888be80d6009b84a0a42d1ce6fcb241cdfd694436d8dda1b3"
+    }
   },
   {
     "ts": "renderer/shared/design-canvas/app-routes.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-core/tests/parity/app_routes.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632",
+      "sha256": "5f3ea6060fcf61cd0dbc498def8310d84960da6b74b4ff3905084c7a593c5129"
+    }
   },
   {
     "ts": "renderer/shared/design-canvas/app-saved.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-core/tests/parity/app_saved.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632",
+      "sha256": "b9ba1da67cff0e9647dbd28d3e0842c7de61f2dc72290fc85780d005e1c0d84b"
+    }
   },
   {
     "ts": "renderer/shared/design-canvas/app-scan-messages.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-core/tests/parity/app_scan_messages.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632",
+      "sha256": "f488812cc71478b7c7a51a8f8179c29eef47b8c9f2247b21e756abbc93e68c91"
+    }
   },
   {
     "ts": "renderer/shared/design-canvas/app-variants.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-core/tests/parity/app_variants.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632",
+      "sha256": "7e1a1053c79990c76768aada065fb2023c2d76f03f971f5b138a372ff97f15d5"
+    }
   },
   {
     "ts": "renderer/shared/design-canvas/arrange.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-core/tests/parity/arrange.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632",
+      "sha256": "90956ef8c2996423ffaee0bf11ae24bce362b821ac3c08f00d44c559c82fb608"
+    }
   },
   {
     "ts": "renderer/shared/design-canvas/canvas-summary.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-core/tests/parity/canvas_summary.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632",
+      "sha256": "51510c18e1eefad8e4353a2aa5a97298884571debf2b3d12887a12a574945f28"
+    }
   },
   {
     "ts": "renderer/shared/design-canvas/chat-pages.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-core/tests/parity/chat_pages.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632",
+      "sha256": "8c135ecf64a9f25a31e28aea9ee2d9579aff35c49cf70ee21bc90b5d40d75087"
+    }
   },
   {
     "ts": "renderer/shared/design-canvas/code-drift.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-core/tests/parity/code_drift.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632",
+      "sha256": "eaf6bd956f5438fa6e23627da4195aa278db57eaab044ff25f3f24872c93c7d2"
+    }
   },
   {
     "ts": "renderer/shared/design-canvas/comments.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-core/tests/parity/comments.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632",
+      "sha256": "2a12c1e756a2a37eb1af93518f5c30e14dd05e6513eaa133064b3b10a2de6346"
+    }
   },
   {
     "ts": "renderer/shared/design-canvas/component-frame.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-core/tests/parity/component_frame.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632",
+      "sha256": "02ce7954a3e3032959d15a12aa0142b350f4af7068ef19e3c7d50b82d9574f34"
+    }
   },
   {
     "ts": "renderer/shared/design-canvas/connectors.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-core/tests/parity/connectors.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632",
+      "sha256": "bb3b1a2f463abf959c217253178741d4c2e49e8802cbc95ee8bac64157e57d91"
+    }
   },
   {
     "ts": "renderer/shared/design-canvas/consistency.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-core/tests/parity/consistency.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632",
+      "sha256": "284a41c2648013457504285bf304936dceb568c200e56a70520a6737641860b9"
+    }
   },
   {
     "ts": "renderer/shared/design-canvas/design-tokens.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-core/tests/parity/design_tokens.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632",
+      "sha256": "a0fb692babb79946eb4086edae19deb8c806e18f26ce1226fc0f4b4f96bf8c74"
+    }
   },
   {
     "ts": "renderer/shared/design-canvas/drawing.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-core/tests/parity/drawing.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632",
+      "sha256": "972353ff6e1b6f28e496c732ae30e9872a326b4e1aca5f994387d6780dff4bb1"
+    }
   },
   {
     "ts": "renderer/shared/design-canvas/element-chips.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-core/tests/parity/element_chips.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632",
+      "sha256": "b1b0827f90e958ffb7ef0a495d3b4a17575953c244a9b651362091cc5b8d5260"
+    }
   },
   {
     "ts": "renderer/shared/design-canvas/frame-export.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-core/tests/parity/frame_export.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632",
+      "sha256": "df3d0479c30912825f2f0383b0828d2db769323395abb83782b0db03ee75fa4b"
+    }
   },
   {
     "ts": "renderer/shared/design-canvas/inspect-values.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-core/tests/parity/inspect_values.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632",
+      "sha256": "1c66c623b646cfd880620576df43c2007c712ad264be939183cad743aa8d009b"
+    }
   },
   {
     "ts": "renderer/shared/design-canvas/measures.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-core/tests/parity/measures.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632",
+      "sha256": "95a6819d812a9f2934d180f5cacb442fb20ee00a00b7e88ce207df7f13a12855"
+    }
   },
   {
     "ts": "renderer/shared/design-canvas/page-text.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-core/tests/parity/page_text.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632",
+      "sha256": "9094fdfdab215fe64166a551fc81a16e9ba526282c169b01e5a5c36efe4d559b"
+    }
   },
   {
     "ts": "renderer/shared/design-canvas/pages.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-core/tests/parity/pages.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632",
+      "sha256": "ed1eaf90cdb562c5956f39fbd3cbc2022f0fbb2ce174b440ab3593d8f85c6f3d"
+    }
   },
   {
     "ts": "renderer/shared/design-canvas/ready-for-dev.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-core/tests/parity/ready_for_dev.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632",
+      "sha256": "ead9204b929e3b7a66d5265b2146be9d8d210277318cae062e5ae6b67aa251f3"
+    }
   },
   {
     "ts": "renderer/shared/design-canvas/rich-text.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-core/tests/parity/rich_text.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632",
+      "sha256": "82a058fe2b7c32d70c0a5322011be4abe73e7d8c5bfb95c1e4d940b245379da4"
+    }
   },
   {
     "ts": "renderer/shared/design-canvas/schema.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-core/tests/parity/schema.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632",
+      "sha256": "c9d0ad32c8126d190f4726125b2c6c4ef3cd0550202de24736ee7b7401965174"
+    }
   },
   {
     "ts": "renderer/shared/design-canvas/styles-frame.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-core/tests/parity/styles_frame.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632",
+      "sha256": "350ba227d2936bc45a954f29f8e83b2565e590f0d9abd217ae947facfad6f697"
+    }
   },
   {
     "ts": "renderer/shared/design-canvas/text-edit.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-core/tests/parity/text_edit.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632",
+      "sha256": "6b5806716255c9ac0d8dffc11d84ac81048c7fb95546964be0824c089a768fba"
+    }
   },
   {
     "ts": "renderer/shared/design-canvas/tweaks.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-core/tests/parity/tweaks.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632",
+      "sha256": "1044227e6d1305277cd26185045bad76a72721b8a65afc46eb59fab8cc5f1c62"
+    }
   },
   {
     "ts": "renderer/shared/design-canvas/view.test.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-core/tests/parity/view.rs"
+    ],
+    "portedAgainst": {
+      "commit": "262ece632",
+      "sha256": "ad46414933cea99b57b20e6add420c518c2f0b6d8c7f18eedce76a7170381f9e"
+    }
   },
   {
     "ts": "tests/e2e/design-canvas.spec.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "e2e",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/design_canvas.rs"
+    ],
+    "reason": "All ten cases run through AppHarness. The five live-page cases (notes and pages with edits on disk, comments on a page's element, the Tweaks tab, the Tweaks panel, and words edited in a page) run the bundled engine and read the running page; they need macOS. page.reload() is the app relaunched over the same data. Show all checks, as the spec does, an image named after each version's copy; with a narrow canvas that is the loading shape, because the fit falls below the zoom at which pages run. Screenshots are not taken.",
+    "portedAgainst": {
+      "commit": "262ece632",
+      "sha256": "12fc66a461ff938fcbf8b18f1a43248f1be3c87f66eccd8ab4ffed697d1e261d"
+    }
   },
   {
     "ts": "tests/e2e/design-mode.spec.ts",
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "e2e",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/design_mode.rs"
+    ],
+    "reason": "All three cases ported 1:1 over the real App: the consent card, the split layout with sidebar scope, workbench hand-back and keyboard divider, and the narrow split/stacked layouts with the widen banner. A reload is a relaunch that reopens the design chat from the sidebar, because Rune starts at Home.",
+    "portedAgainst": {
+      "commit": "262ece632",
+      "sha256": "dd48e68d0adb7d217935124ad5cdda1d407e4f91ee220d21971900739a7200b1"
+    }
   },
   {
     "ts": "tests/e2e/lmstudio-chat-attachments.live.spec.ts",
@@ -1620,7 +3084,15 @@
     "area": "design-mode",
     "spec": "docs/plans/rust-rune-port/tests.md",
     "kind": "e2e",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/studio_foundation.rs"
+    ],
+    "reason": "Both cases run through AppHarness. Vite lazy-chunk counts have no counterpart in one binary; the tests check that no studio view is mounted instead.",
+    "portedAgainst": {
+      "commit": "262ece632",
+      "sha256": "0eec0785e4eba42f406b869b5ec8a69a11ccd2877245dd1e53a79ff942c0621b"
+    }
   }
 ]

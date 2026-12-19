@@ -71,6 +71,8 @@ pub struct Managed {
     pub session: Option<WrapSession>,
     /// Wraps the journal shared with both the harness and the compaction coordinator.
     pub shared_session: Option<WrapSession>,
+    /// Existing session to reuse instead of creating a fresh `MemorySession` (`options.session`).
+    pub initial_session: Option<Arc<MemorySession>>,
     pub effects: Option<EffectBinding>,
     pub extras: HarnessExtras,
     pub model: Option<Model>,
@@ -95,6 +97,7 @@ impl Default for Managed {
             append: None,
             session: None,
             shared_session: None,
+            initial_session: None,
             effects: None,
             extras: HarnessExtras::default(),
             model: None,
@@ -126,7 +129,7 @@ pub fn managed(steps: Vec<FauxStep>, options: Managed) -> ManagedHarness {
         None => FauxModel::new(steps),
     }
     .with_clock(clk.clone());
-    let session = memory_session("managed");
+    let session = options.initial_session.unwrap_or_else(|| memory_session("managed"));
     let shared: Arc<dyn SessionPort> = match options.shared_session {
         Some(wrap) => wrap(session.clone()),
         None => session.clone(),

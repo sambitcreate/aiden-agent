@@ -59,6 +59,13 @@ impl SettingsHost for App {
     fn retained_binding(&self, id: aiden_keymap::CommandId) -> Option<String> {
         App::retained_binding(self, id)
     }
+    fn command_capability(&self, capability: aiden_keymap::CommandCapability) -> bool {
+        match capability {
+            aiden_keymap::CommandCapability::DesignMode => self.design_mode_enabled(),
+            aiden_keymap::CommandCapability::DesignLive => self.design_live_enabled(),
+            aiden_keymap::CommandCapability::CreateImages => self.create_images_enabled(),
+        }
+    }
     /// `shortcut:set-recording`: release global shortcuts while the recorder captures a chord.
     fn set_shortcut_recording(&mut self, recording: bool) {
         crate::menu::set_shortcut_recording(self, recording);

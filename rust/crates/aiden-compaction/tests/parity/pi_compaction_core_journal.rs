@@ -1396,6 +1396,87 @@ async fn disabled_skills_project_visible_history_without_old_expanded_inputs_res
     assert!(json_of(&session.entries().await.unwrap()).contains("HIDDEN_SKILL_INSTRUCTIONS"));
 }
 
+/// ts: with skills off, the design canvas notes a turn journaled are in the next turn's context, so unchanged counts add nothing
+#[tokio::test]
+async fn with_skills_off_the_design_canvas_notes_a_turn_journaled_are_in_the_next_turns_context_so_unchanged_counts_add_nothing()
+ {
+    use aiden_agent_runtime::{
+        WrittenPageReport, canvas_status_notes_in, design_inspect_notes_in, with_design_inspect_note,
+        with_journaled_canvas_status_note,
+    };
+
+    let session = memory_session("compaction-test");
+    let first = vec![chat("u1", "user", "Sketch a pricing page", 10.0)];
+    sync_chat_messages_to_pi_session(session.as_ref(), &first, &model(), &no_overrides(), &empty(), &no_preceding())
+        .await
+        .unwrap();
+    let turn_one = project_visible_history_without_skills(session.clone(), &first, &model()).await.unwrap();
+    let mut warnings: Vec<String> = Vec::new();
+    let line = "The canvas has 2 frames, 0 open comments.";
+    let turn_one_ctx = turn_one.build_context().await.unwrap().messages;
+    let sent_first = with_journaled_canvas_status_note(&turn_one, &turn_one_ctx, line, 11.0, |error| {
+        warnings.push(error.0.clone());
+    })
+    .await;
+    assert_eq!(canvas_status_notes_in(&sent_first), vec![format!("Design canvas when this was noted: {line}")]);
+
+    // The reply, an old skill tool call, and the next request.
+    session
+        .append_message(&aiden_agent_core::AgentMessage::Assistant(aiden_agent_testkit::tool_reply(&[(
+            "skill-call",
+            "skill_review",
+            json!({}),
+        )])))
+        .await
+        .unwrap();
+    session.append_message(&skill_tool_result("skill-call", "HIDDEN_SKILL_RESULT", 12.0)).await.unwrap();
+
+    // Mid-reply, the report on a page the turn wrote is journaled as it is sent.
+    let inspect_notes = with_design_inspect_note(
+        &[],
+        &[WrittenPageReport {
+            path: "design/pricing.html".to_owned(),
+            frame_id: None,
+            findings: vec!["line 4 of design/pricing.html: ReferenceError: x is not defined".to_owned()],
+        }],
+        13.0,
+    );
+    let inspect_note = inspect_notes.into_iter().next().expect("inspect note");
+    session.append_message(&inspect_note).await.unwrap();
+
+    let second = vec![
+        chat("u1", "user", "Sketch a pricing page", 10.0),
+        chat("a1", "assistant", "Here is the layout", 20.0),
+        chat("u2", "user", "Tighten it", 30.0),
+    ];
+    sync_chat_messages_to_pi_session(session.as_ref(), &second, &model(), &no_overrides(), &empty(), &no_preceding())
+        .await
+        .unwrap();
+
+    let turn_two = project_visible_history_without_skills(session.clone(), &second, &model()).await.unwrap();
+    let context = turn_two.build_context().await.unwrap().messages;
+    assert!(!json_of_messages(&context).contains("HIDDEN_SKILL"));
+    // The note sits where the first turn sent it, so that request's prefix holds.
+    assert_eq!(&context[..sent_first.len()], sent_first.as_slice());
+    let projected_inspect = design_inspect_notes_in(&context);
+    assert_eq!(projected_inspect, vec![inspect_note], "the page report stays in the history the next turn sends");
+    let sent_second = with_journaled_canvas_status_note(&turn_two, &context, line, 31.0, |error| {
+        warnings.push(error.0.clone());
+    })
+    .await;
+    assert_eq!(sent_second.len(), context.len(), "unchanged counts add no note");
+    let changed = with_journaled_canvas_status_note(
+        &turn_two,
+        &context,
+        "The canvas has 3 frames, 0 open comments.",
+        32.0,
+        |error| warnings.push(error.0.clone()),
+    )
+    .await;
+    assert_eq!(canvas_status_notes_in(&changed).len(), 2);
+    assert!(warnings.is_empty());
+}
+
 /// ts: with skills off, the on-demand tools a turn declared are still recorded for the next turn, and a newer record wins
 #[tokio::test]
 async fn with_skills_off_the_on_demand_tools_a_turn_declared_are_still_recorded_for_the_next_turn_and_a_newer_record_wins()

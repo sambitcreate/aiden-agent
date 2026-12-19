@@ -49,7 +49,7 @@ impl ComposerHost for App {
             local_context: true,
         })
     }
-    fn send(&mut self, draft: SubmittedDraft, mode: SendMode) -> Result<(), String> {
+    fn send(&mut self, mut draft: SubmittedDraft, mode: SendMode) -> Result<(), String> {
         // NOTE R-peers: on `/host/<id>/…` the composer's Send goes to that computer.
         // NOTE O-peers3: a remote chat sends, queues and steers on its host (`remoteComposerActions`).
         if let Some(result) = crate::remote_chat::send(self, &draft, mode) {
@@ -66,11 +66,19 @@ impl ComposerHost for App {
                 }
                 let prepared = crate::workspaces::prepare_no_workspace_send(self)?;
                 let chat_id = self.composer_chat_id();
-                if let Err(err) =
-                    self.send_message_with_grabbed(&draft.text, draft.attachments, draft.skill, &draft.grabbed_elements)
-                {
-                    crate::workspaces::rollback_no_workspace_send(self, &chat_id, prepared);
-                    return Err(err);
+                let sent = attach_design_element_chips(self, &chat_id, &mut draft).and_then(|had_chips| {
+                    let SubmittedDraft { text, attachments, skill, grabbed_elements } = draft;
+                    self.send_message_with_grabbed(&text, attachments, skill, &grabbed_elements).map(|()| had_chips)
+                });
+                let had_design_chips = match sent {
+                    Ok(had_chips) => had_chips,
+                    Err(err) => {
+                        crate::workspaces::rollback_no_workspace_send(self, &chat_id, prepared);
+                        return Err(err);
+                    }
+                };
+                if had_design_chips {
+                    self.design_pane.element_chips.clear(&chat_id);
                 }
                 // A new turn with an empty queue resumes it, as `startGeneration` does.
                 let chat_id = self.composer_chat_id();
@@ -83,14 +91,19 @@ impl ComposerHost for App {
                 let chat_id = self.composer_chat_id();
                 if !self.open_chat_busy() && !self.turns.manual_compacting.contains_key(&chat_id) {
                     let prepared = crate::workspaces::prepare_no_workspace_send(self)?;
-                    if let Err(err) = self.send_message_with_grabbed(
-                        &draft.text,
-                        draft.attachments,
-                        draft.skill,
-                        &draft.grabbed_elements,
-                    ) {
-                        crate::workspaces::rollback_no_workspace_send(self, &chat_id, prepared);
-                        return Err(err);
+                    let sent = attach_design_element_chips(self, &chat_id, &mut draft).and_then(|had_chips| {
+                        let SubmittedDraft { text, attachments, skill, grabbed_elements } = draft;
+                        self.send_message_with_grabbed(&text, attachments, skill, &grabbed_elements).map(|()| had_chips)
+                    });
+                    let had_design_chips = match sent {
+                        Ok(had_chips) => had_chips,
+                        Err(err) => {
+                            crate::workspaces::rollback_no_workspace_send(self, &chat_id, prepared);
+                            return Err(err);
+                        }
+                    };
+                    if had_design_chips {
+                        self.design_pane.element_chips.clear(&chat_id);
                     }
                     let chat_id = self.composer_chat_id();
                     if queue::queued_count(self, &chat_id) == 0 && queue::paused(self, &chat_id) {
@@ -98,7 +111,12 @@ impl ComposerHost for App {
                     }
                     return Ok(());
                 }
-                queue_draft(self, draft)
+                let had_design_chips = attach_design_element_chips(self, &chat_id, &mut draft)?;
+                queue_draft(self, draft)?;
+                if had_design_chips {
+                    self.design_pane.element_chips.clear(&chat_id);
+                }
+                Ok(())
             }
             SendMode::Steer => {
                 if !draft.attachments.is_empty() || !draft.grabbed_elements.is_empty() {
@@ -446,6 +464,21 @@ impl ComposerHost for App {
                     }
                 }
             }
+            // `/design [off]`: enter or leave Design Mode for the open chat.
+            "design" => {
+                if !self.design_mode_enabled() {
+                    return;
+                }
+                let arg = argument.trim().to_ascii_lowercase();
+                let enable = arg != "off";
+                if let Some(chat_id) = self.open_chat_id().map(str::to_owned) {
+                    let _ = self.set_chat_design_mode(
+                        &chat_id,
+                        enable,
+                        aiden_feature_design_mode::app_chrome::design_mode::DesignModeSource::Slash,
+                    );
+                }
+            }
             _ => {}
         }
     }
@@ -504,6 +537,7 @@ impl ComposerHost for App {
                 _ => Some("This chat has no folder.".to_owned()),
             },
             goal_blocked_reason: None,
+            design_mode_available: ComposerHost::design_mode_controls(self).is_some(),
             ..aiden_slash::actions::SlashCommandActionContext::default()
         };
         aiden_slash::actions::slash_command_availability(command, &context)
@@ -890,6 +924,131 @@ impl ComposerHost for App {
     fn set_until_goal(&mut self, chat_id: &str, command: &str) -> Result<(), String> {
         self.set_goal_check(chat_id, command).map(|_| ())
     }
+
+    // -------------------------------------------------------------------------------------
+    // Design Mode controls, comment tray, and element chips (`v0.6`).
+
+    fn design_mode_controls(&self) -> Option<aiden_feature_composer::DesignModeControls> {
+        if !self.design_mode_enabled() {
+            return None;
+        }
+        let chat_id = self.open_chat_id()?;
+        self.design_pane
+            .mode_store
+            .controls(Some(chat_id))
+            .map(|c| aiden_feature_composer::DesignModeControls { chat_id: c.chat_id, on: c.on })
+    }
+
+    fn set_design_mode(&mut self, enabled: bool, source: aiden_feature_composer::DesignModeSource) -> bool {
+        let Some(chat_id) = self.open_chat_id().map(str::to_owned) else {
+            return false;
+        };
+        let mapped = match source {
+            aiden_feature_composer::DesignModeSource::Toggle => {
+                aiden_feature_design_mode::app_chrome::design_mode::DesignModeSource::Toggle
+            }
+            aiden_feature_composer::DesignModeSource::Shortcut => {
+                aiden_feature_design_mode::app_chrome::design_mode::DesignModeSource::Shortcut
+            }
+            aiden_feature_composer::DesignModeSource::Slash => {
+                aiden_feature_design_mode::app_chrome::design_mode::DesignModeSource::Slash
+            }
+            aiden_feature_composer::DesignModeSource::Card => {
+                aiden_feature_design_mode::app_chrome::design_mode::DesignModeSource::Card
+            }
+        };
+        self.set_chat_design_mode(&chat_id, enabled, mapped)
+    }
+
+    fn design_live(&self) -> bool {
+        self.design_live_enabled()
+    }
+
+    fn design_comment_tray(&self) -> Option<aiden_feature_composer::DesignCommentTray> {
+        if !self.design_mode_enabled() {
+            return None;
+        }
+        let chat_id = self.open_chat_id()?;
+        self.design_pane.queued_comment_tray(chat_id)
+    }
+
+    fn mark_design_comments_sent(
+        &mut self,
+        chat_id: &str,
+        ids: &[String],
+        save_id: u64,
+    ) -> aiden_feature_composer::MarkDesignCommentsResult {
+        self.design_pane.mark_comments_sent(chat_id, ids, save_id)
+    }
+
+    fn finish_design_comment_send(&mut self, token: aiden_feature_composer::DesignCommentSendToken, accepted: bool) {
+        let _ = self.design_pane.finish_comment_send(token, accepted);
+    }
+
+    fn remove_design_comment(&mut self, id: &str) {
+        self.design_pane.remove_comment(id);
+    }
+
+    fn open_design_comment(&mut self, id: &str) {
+        self.design_pane.shell.open_existing_comment(id, None);
+    }
+}
+
+/// Puts the chips the person pointed at on the draft: `Design elements.txt` and a picture of each
+/// one that fits (`designElementAttachments` in `composer.tsx`). Whether there were any.
+fn attach_design_element_chips(app: &App, chat_id: &str, draft: &mut SubmittedDraft) -> Result<bool, String> {
+    use aiden_feature_design_mode::canvas_core::element_chip_store::{
+        DesignAttachment, DesignAttachmentKind, design_element_attachments,
+    };
+    use aiden_protocol::{Attachment, AttachmentKind, JsString};
+    if !app.design_mode_enabled() {
+        return Ok(false);
+    }
+    let peeked = app.design_pane.composer_chips(chat_id);
+    if peeked.chips.is_empty() {
+        return Ok(false);
+    }
+    let existing: Vec<DesignAttachment> = draft
+        .attachments
+        .iter()
+        .map(|a| DesignAttachment {
+            id: a.id.clone(),
+            name: a.name.to_string(),
+            kind: match a.kind {
+                AttachmentKind::Image => DesignAttachmentKind::Image,
+                AttachmentKind::Text => DesignAttachmentKind::Text,
+            },
+            mime_type: a.mime_type.clone(),
+            text: a.text.as_ref().map(ToString::to_string),
+            data: a.data.clone(),
+            size: a.size as u64,
+        })
+        .collect();
+    let supports_images = !app.composer_snap.text_only_model;
+    let id = app.env.ids.uuid();
+    let extra = design_element_attachments(&peeked.chips, &peeked.crops, &existing, supports_images, &id)
+        .ok_or("Remove some attachments to send the design elements you pointed at.")?;
+    draft.attachments.extend(extra.into_iter().map(|a| Attachment {
+        id: a.id,
+        name: JsString::from(a.name.as_str()),
+        mime_type: a.mime_type,
+        kind: match a.kind {
+            DesignAttachmentKind::Image => AttachmentKind::Image,
+            DesignAttachmentKind::Text => AttachmentKind::Text,
+        },
+        size: a.size as f64,
+        data: a.data,
+        sha256: None,
+        width: None,
+        height: None,
+        url: None,
+        text: a.text.map(JsString::from),
+        extra: Default::default(),
+    }));
+    if draft.text.trim().is_empty() {
+        aiden_design_core::element_chips::empty_design_chips_sentence(&peeked.chips).clone_into(&mut draft.text);
+    }
+    Ok(true)
 }
 
 /// Reads one dropped or picked file as an attachment (`main/services/attachments.ts`): images as

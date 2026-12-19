@@ -41,6 +41,7 @@ mod chat_application_attachments;
 mod host_run_registry;
 mod host_runs;
 mod peer_project_clone_host_limits;
+mod server_visuals;
 mod support;
 mod workspace_intake;
 mod workspace_intake_handlers;

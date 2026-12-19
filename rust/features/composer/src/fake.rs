@@ -180,6 +180,8 @@ pub struct FakeComposerHost {
     pub until_goals: Vec<(String, String)>,
     /// Visualize flag for each send (parallel to `sent`).
     pub sent_visualize: Vec<bool>,
+    /// Target `chat_id` recorded alongside every send (`send`, `send_deferred`, `send_with_options`, `send_to_chat`).
+    pub sent_chats: Vec<(String, SubmittedDraft, SendMode)>,
     /// The mic (`None` hides it, like a host without voice input; the desktop always shows it).
     pub voice: Option<crate::ComposerVoiceInput>,
     /// Optional explicit composer surfaces (`None` defaults to local surfaces honoring `slash_commands_enabled`).
@@ -196,6 +198,34 @@ pub struct FakeComposerHost {
     pub draft_store: Option<SharedDraftStore>,
     /// Optional deferred `onSend` callback invoked by `send_deferred` before returning `None`.
     pub on_send_deferred: Option<DeferredSendHandler>,
+    /// Design mode controls for the open chat (`useDesignModeControls`).
+    pub design_mode_controls: Option<crate::design::DesignModeControls>,
+    /// Recorded `set_design_mode(enabled, source)` calls.
+    pub design_mode_changes: Vec<(bool, crate::design::DesignModeSource)>,
+    /// Whether live design apps are enabled (`useAppCapabilities().designLive`).
+    pub design_live: bool,
+    /// Queued design comments tray (`useDesignCommentTray`).
+    pub design_comment_tray: Option<crate::design::DesignCommentTray>,
+    /// Recorded design comment lifecycle events (`"marked ..."`, `"send"`, `"done"`, `"undo"`).
+    pub design_comment_events: Vec<String>,
+    /// When true, `mark_design_comments_sent` returns `Ready(None)` (canvas save failed).
+    pub fail_next_design_comment_mark_sent: bool,
+    /// When true, `mark_design_comments_sent` returns `Pending` until settled via
+    /// [`crate::settle_design_comment_save_by_id`] (recording the `save_id` in
+    /// `pending_design_comment_save_ids`).
+    pub defer_next_design_comment_mark_sent: bool,
+    /// `save_id`s received when `mark_design_comments_sent` returned `Pending`.
+    pub pending_design_comment_save_ids: Vec<u64>,
+    /// Monotonic token counter for `mark_design_comments_sent`.
+    pub design_comment_next_token: u64,
+    /// Shared per-chat store of pointed-at design element / error chips.
+    pub design_element_chips: Option<std::rc::Rc<std::cell::RefCell<crate::design::DesignElementChipStore>>>,
+    /// Recorded `finish_design_comment_send(token, accepted)` calls.
+    pub finished_design_comment_tokens: Vec<(crate::design::DesignCommentSendToken, bool)>,
+    /// Recorded `remove_design_comment(id)` calls.
+    pub removed_design_comments: Vec<String>,
+    /// Recorded `open_design_comment(id)` calls.
+    pub opened_design_comments: Vec<String>,
 }
 
 impl std::fmt::Debug for FakeComposerHost {
@@ -280,6 +310,7 @@ impl Default for FakeComposerHost {
             has_folder_access: true,
             until_goals: Vec::new(),
             sent_visualize: Vec::new(),
+            sent_chats: Vec::new(),
             voice: None,
             surfaces: None,
             host_skills: None,
@@ -287,6 +318,19 @@ impl Default for FakeComposerHost {
             live_chat_access: None,
             draft_store: None,
             on_send_deferred: None,
+            design_mode_controls: None,
+            design_mode_changes: Vec::new(),
+            design_live: false,
+            design_comment_tray: None,
+            design_comment_events: Vec::new(),
+            fail_next_design_comment_mark_sent: false,
+            defer_next_design_comment_mark_sent: false,
+            pending_design_comment_save_ids: Vec::new(),
+            design_comment_next_token: 0,
+            finished_design_comment_tokens: Vec::new(),
+            design_element_chips: None,
+            removed_design_comments: Vec::new(),
+            opened_design_comments: Vec::new(),
         }
     }
 }
@@ -362,6 +406,9 @@ impl AppFeedback for FakeComposerHost {
     fn toast(&mut self, title: &str, _description: Option<&str>) {
         self.toasts.push(title.to_owned());
     }
+    fn toast_error(&mut self, title: &str, _description: Option<&str>) {
+        self.toasts.push(title.to_owned());
+    }
 }
 impl AppOverlays for FakeComposerHost {}
 
@@ -383,6 +430,9 @@ impl ComposerHost for FakeComposerHost {
     }
     fn send(&mut self, draft: SubmittedDraft, mode: SendMode) -> Result<(), String> {
         self.send_attempts += 1;
+        if self.design_comment_tray.is_some() {
+            self.design_comment_events.push("send".to_owned());
+        }
         if let Some(reason) = self.fail_next_send.take() {
             return Err(reason);
         }
@@ -390,11 +440,13 @@ impl ComposerHost for FakeComposerHost {
             let id = format!("queued-{}", self.snap.queued.len() + 1);
             self.snap.queued.push(QueuedChatMessage::text(&id, &draft.text));
         }
+        self.sent_chats.push((self.snap.chat_id.clone(), draft.clone(), mode));
         self.sent.push((draft, mode));
         Ok(())
     }
     fn send_deferred(&mut self, draft: SubmittedDraft, mode: SendMode) -> Option<Result<(), String>> {
         if let Some(mut handler) = self.on_send_deferred.take() {
+            self.sent_chats.push((self.snap.chat_id.clone(), draft.clone(), mode));
             self.sent.push((draft.clone(), mode));
             handler(&draft, mode);
             self.on_send_deferred = Some(handler);
@@ -402,6 +454,7 @@ impl ComposerHost for FakeComposerHost {
         }
         if self.defer_next_send {
             self.defer_next_send = false;
+            self.sent_chats.push((self.snap.chat_id.clone(), draft.clone(), mode));
             self.sent.push((draft, mode));
             return None;
         }
@@ -430,6 +483,7 @@ impl ComposerHost for FakeComposerHost {
     fn select_workspace(&mut self, id: &str) {
         self.selected.push(id.to_owned());
         self.snap.active_workspace_id = Some(id.to_owned());
+        crate::sync_design_chip_workspace(self);
     }
     fn create_scratch_workspace(&mut self) {
         self.scratch_created += 1;
@@ -712,12 +766,98 @@ impl ComposerHost for FakeComposerHost {
         Ok(())
     }
     fn send_with_options(&mut self, draft: SubmittedDraft, mode: SendMode, visualize: bool) -> Result<(), String> {
+        self.sent_chats.push((self.snap.chat_id.clone(), draft.clone(), mode));
         self.sent.push((draft, mode));
         self.sent_visualize.push(visualize);
         Ok(())
     }
+    fn send_to_chat(
+        &mut self,
+        chat_id: &str,
+        draft: SubmittedDraft,
+        mode: SendMode,
+        visualize: bool,
+    ) -> Result<(), String> {
+        if chat_id == self.snap.chat_id {
+            if visualize {
+                return self.send_with_options(draft, mode, true);
+            }
+            return self.send(draft, mode);
+        }
+        self.send_attempts += 1;
+        if self.design_comment_tray.as_ref().is_some_and(|t| t.chat_id == chat_id)
+            || draft.attachments.iter().any(|a| a.name.as_str() == "Design comments.txt")
+        {
+            self.design_comment_events.push("send".to_owned());
+        }
+        if let Some(reason) = self.fail_next_send.take() {
+            return Err(reason);
+        }
+        self.sent_chats.push((chat_id.to_owned(), draft.clone(), mode));
+        self.sent.push((draft, mode));
+        if visualize {
+            self.sent_visualize.push(true);
+        }
+        Ok(())
+    }
     fn live_chat_access(&self) -> bool {
         self.live_chat_access.unwrap_or(true)
+    }
+    fn design_mode_controls(&self) -> Option<crate::design::DesignModeControls> {
+        self.design_mode_controls.clone()
+    }
+    fn set_design_mode(&mut self, enabled: bool, source: crate::design::DesignModeSource) -> bool {
+        let Some(controls) = self.design_mode_controls.as_mut() else {
+            return false;
+        };
+        if controls.chat_id != self.snap.chat_id {
+            return false;
+        }
+        self.design_mode_changes.push((enabled, source));
+        controls.on = enabled;
+        true
+    }
+    fn design_live(&self) -> bool {
+        self.design_live
+    }
+    fn design_comment_tray(&self) -> Option<crate::design::DesignCommentTray> {
+        self.design_comment_tray.clone()
+    }
+    fn mark_design_comments_sent(
+        &mut self,
+        _chat_id: &str,
+        ids: &[String],
+        save_id: u64,
+    ) -> crate::design::MarkDesignCommentsResult {
+        self.design_comment_events.push(format!("marked {}", ids.join(",")));
+        if self.fail_next_design_comment_mark_sent {
+            self.fail_next_design_comment_mark_sent = false;
+            return crate::design::MarkDesignCommentsResult::Ready(None);
+        }
+        if self.defer_next_design_comment_mark_sent {
+            self.defer_next_design_comment_mark_sent = false;
+            self.pending_design_comment_save_ids.push(save_id);
+            return crate::design::MarkDesignCommentsResult::Pending;
+        }
+        self.design_comment_next_token += 1;
+        crate::design::MarkDesignCommentsResult::Ready(Some(crate::design::DesignCommentSendToken(
+            self.design_comment_next_token,
+        )))
+    }
+    fn finish_design_comment_send(&mut self, token: crate::design::DesignCommentSendToken, accepted: bool) {
+        self.finished_design_comment_tokens.push((token, accepted));
+        self.design_comment_events.push(if accepted { "done" } else { "undo" }.to_owned());
+    }
+    fn remove_design_comment(&mut self, id: &str) {
+        self.removed_design_comments.push(id.to_owned());
+    }
+    fn open_design_comment(&mut self, id: &str) {
+        self.opened_design_comments.push(id.to_owned());
+    }
+    fn design_element_chip_store(
+        &self,
+    ) -> Option<std::rc::Rc<std::cell::RefCell<crate::design::DesignElementChipStore>>> {
+        self.design_element_chips.clone()
     }
 }
 

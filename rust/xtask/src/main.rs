@@ -17,7 +17,7 @@ use aiden_xtask::update_model_capabilities::{
 use aiden_xtask::{aiden_rules, arch, ledger, runner, seed};
 
 /// The milestone `ci` gates on (master plan 8.1).
-const GATE_MILESTONE: &str = "v0.5";
+const GATE_MILESTONE: &str = "v0.6";
 
 /// Gate errors `ci` prints before pointing at `parity check --milestone`.
 const GATE_SUMMARY_LINES: usize = 50;
@@ -42,7 +42,7 @@ const USAGE: &str = "usage: cargo xtask <command>
                                         live list (offline; never fetches)
   build-browser-engine [--release]      build and bundle the CEF 156.4.0 Aiden Browser Engine sidecar
   ci                                    fmt, clippy, arch-check, aiden-rules, catalog check, parity
-                                        check, tests, then the v0.1 milestone gate (fails until met)
+                                        check, tests, then the GATE_MILESTONE gate (v0.6; fails until met)
 
 Global: --root <repo> runs against another checkout (tests use fixture trees).";
 

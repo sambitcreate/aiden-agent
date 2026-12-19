@@ -394,6 +394,11 @@ pub(crate) fn unregister_loopback_port(port: u16) {
     }
 }
 
+/// Every loopback port Aiden's proxies, device hub and agent daemon hold.
+pub fn proxy_loopback_ports() -> Vec<u16> {
+    loopback_ports_set().lock().map(|set| set.iter().copied().collect()).unwrap_or_default()
+}
+
 /// Returns `true` while Aiden holds `port` (a proxy, the device hub or its agent daemon).
 pub fn is_proxy_loopback_port(port: u16) -> bool {
     loopback_ports_set().lock().ok().is_some_and(|s| s.contains(&port))

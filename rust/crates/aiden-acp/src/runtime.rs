@@ -27,6 +27,7 @@ use crate::client_files::{
 };
 use crate::connection::{AcpClientCapabilityOptions, AcpClientHandlers, AcpConnection};
 use crate::errors::{AcpHarnessError, AcpHarnessErrorCode, abort_error, is_abort_error};
+use crate::generation_host::ProducedFileRecord;
 use crate::harness::{
     AcpHarnessDefinition, AcpHostPermission, AcpLaunchPurpose, AcpModelProjection, AcpPermissionClassification,
 };
@@ -1452,14 +1453,12 @@ impl AcpHarnessRuntime {
                     if let (Some(w), Some(tp)) = (&written, &target_path)
                         && matches!(started_tool_name.as_str(), "write_file" | "edit_file")
                     {
-                        obj.insert(
-                            "producedFile".to_owned(),
-                            json!({
-                                "relativePath": tp,
-                                "operation": if started_tool_name == "write_file" { "written" } else { "edited" },
-                                "bytes": w.bytes,
-                            }),
-                        );
+                        let record = ProducedFileRecord {
+                            relative_path: tp.clone(),
+                            operation: if started_tool_name == "write_file" { "written" } else { "edited" }.to_owned(),
+                            bytes: w.bytes,
+                        };
+                        obj.insert("producedFile".to_owned(), record.to_produced_file_value());
                     }
                     Value::Object(obj)
                 });

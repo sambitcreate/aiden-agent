@@ -8,7 +8,7 @@ use aiden_acp::client_files::{AcpRoot, AcpRootIdentity};
 use aiden_acp::generation_host::{
     AcpGenerationHost, AcpGenerationHostOptions, CanHostAcpHarnessInput, GenerationApprovalPort,
     GenerationApprovalPrompt, GenerationApprovalScope, GenerationQuestionPort, GenerationToolApprovalOutcome,
-    ProducedFileRecord, can_host_acp_harness, create_acp_generation_host, question_for,
+    ProducedFileRecord, can_host_acp_harness, create_acp_generation_host, question_for, written_page_path,
 };
 use aiden_acp::harness::{AcpHostPermission, AcpQuestion, AcpQuestionOption};
 use aiden_acp::host::{
@@ -17,7 +17,6 @@ use aiden_acp::host::{
 use aiden_composer_core::ask_user_question::{
     AskUserQuestion, AskUserQuestionAnswer, AskUserQuestionResponse, parse_ask_user_question_prompt,
 };
-use aiden_generation_core::recaps::parse_produced_file;
 use aiden_generation_core::timeline::GenerationTimelineProjector;
 use aiden_json::{Object as Map, Value, json};
 use aiden_pi_ai::Tool;
@@ -527,27 +526,10 @@ fn confined_agent_file_writes_report_produced_file_provenance_for_live_design_pa
             ProducedFileRecord { relative_path: "design/home.html".into(), operation: "edited".into(), bytes: 16 },
         ]
     );
-    // TS reads these through design mode's `writtenPagePath` (`design-canvas/written-pages.ts`,
-    // plan section 10 "v0.6 design and serve"; the ledger excludes the case to v0.6). Each record
-    // must at least be a valid ProducedFile for the step's tool, which is what that helper reads.
-    let pf0 = json!({
-        "relativePath": seen_list[0].relative_path,
-        "operation": seen_list[0].operation,
-        "bytes": seen_list[0].bytes,
-    });
-    let pf1 = json!({
-        "relativePath": seen_list[1].relative_path,
-        "operation": seen_list[1].operation,
-        "bytes": seen_list[1].bytes,
-    });
-    assert_eq!(
-        parse_produced_file(Some(&pf0), "write_file")
-            .and_then(|v| v.get("relativePath").and_then(Value::as_str).map(str::to_owned)),
-        Some("design/home.html".to_owned())
-    );
-    assert_eq!(
-        parse_produced_file(Some(&pf1), "edit_file")
-            .and_then(|v| v.get("relativePath").and_then(Value::as_str).map(str::to_owned)),
-        Some("design/home.html".to_owned())
-    );
+    let details0 = seen_list[0].to_details_value();
+    let details1 = seen_list[1].to_details_value();
+    assert_eq!(written_page_path("write_file", Some(&details0)).as_deref(), Some("design/home.html"));
+    assert_eq!(written_page_path("edit_file", Some(&details1)).as_deref(), Some("design/home.html"));
+    assert_eq!(seen_list[0].written_page_path().as_deref(), Some("design/home.html"));
+    assert_eq!(seen_list[1].written_page_path().as_deref(), Some("design/home.html"));
 }

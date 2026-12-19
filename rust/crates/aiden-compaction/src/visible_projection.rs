@@ -6,14 +6,15 @@
 //! messages and only appends the durable entries written after the projection was created, so new
 //! messages (including normal tool pairs) land in the real journal and are seen by the next turn.
 //!
-//! The design-canvas notes (`withJournaledCanvasStatusNote`, `withDesignInspectNote`), workspace
-//! attached notes that the TS projection also replays are later milestones (design mode v0.6,
-//! workspace moves v0.3); this port carries visible messages, a fork's ready summary
-//! ([`project_visible_history_without_skills_with_fork_summary`]) and the on-demand declaration
-//! record.
+//! This port carries visible messages, a fork's ready summary
+//! ([`project_visible_history_without_skills_with_fork_summary`]), design-canvas notes
+//! (`withJournaledCanvasStatusNote`, `withDesignInspectNote`), and the on-demand declaration
+//! record; workspace-attached transition notes remain a separate milestone.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
+use aiden_agent_runtime::design_notes::{CANVAS_STATUS_SECTION, DESIGN_PAGE_INSPECT_SECTION};
 use aiden_agent_runtime::session::{
     EntryKind, ProjectedSession, SessionContext, SessionEntry, SessionError, SessionPort, build_context_entries,
 };
@@ -32,8 +33,50 @@ pub const ON_DEMAND_DECLARED_ENTRY: &str = "aiden.on-demand-declared.v1";
 pub const VISIBLE_MESSAGE_PREFIX: &str = "visible-skill-free-";
 /// The synthetic id prefix of a message's chat-marker.
 pub const VISIBLE_MARKER_PREFIX: &str = "visible-skill-free-marker-";
+/// The synthetic id prefix of a carried-forward design-canvas note.
+pub const VISIBLE_NOTE_PREFIX: &str = "visible-skill-free-note-";
 /// The synthetic id of the carried-forward on-demand declaration.
 pub const VISIBLE_ON_DEMAND_ID: &str = "visible-skill-free-on-demand-declared";
+
+fn marker_id(data: &Value) -> Option<&str> {
+    data.get("chatMessageId").and_then(Value::as_str).filter(|id| !id.is_empty())
+}
+
+fn is_design_canvas_note(message: &aiden_agent_core::AgentMessage) -> bool {
+    let aiden_agent_core::AgentMessage::System(system) = message else {
+        return false;
+    };
+    system.sections.as_ref().is_some_and(|sections| {
+        sections.contains_key(CANVAS_STATUS_SECTION) || sections.contains_key(DESIGN_PAGE_INSPECT_SECTION)
+    })
+}
+
+/// `canvasStatusNotesByMessage(branch)`: design-canvas notes (`design-canvas-status` and
+/// `design-page-inspect`) on `branch`, keyed by the visible chat message whose
+/// `aiden.chat-message.v1` marker precedes them.
+fn canvas_status_notes_by_message(branch: &[SessionEntry]) -> HashMap<String, Vec<SessionEntry>> {
+    let mut notes: HashMap<String, Vec<SessionEntry>> = HashMap::new();
+    let mut after: Option<String> = None;
+    for entry in branch {
+        if let EntryKind::Custom { custom_type, data } = &entry.kind
+            && custom_type == AIDEN_CHAT_MESSAGE_MARKER
+            && let Some(id) = marker_id(data)
+        {
+            after = Some(id.to_owned());
+        }
+        let EntryKind::Message { message } = &entry.kind else {
+            continue;
+        };
+        let Some(after_id) = after.as_ref() else {
+            continue;
+        };
+        if !is_design_canvas_note(message) {
+            continue;
+        }
+        notes.entry(after_id.clone()).or_default().push(entry.clone());
+    }
+    notes
+}
 
 /// `onDemandDeclaredOfBranch`: the on-demand list the latest run on `branch` recorded, or none.
 pub fn on_demand_declared_of_branch(branch: &[SessionEntry]) -> Vec<String> {
@@ -140,6 +183,7 @@ pub async fn project_visible_history_without_skills_with_fork_summary(
     let fork_summary = crate::fork_summary_journal::ready_fork_summary(fork_summary);
     let original_leaf = session.leaf_id().await?;
     let durable_branch = session.branch().await?;
+    let notes_after = canvas_status_notes_by_message(&durable_branch);
     let messages: Vec<&ChatMessage> =
         visible_messages.iter().filter(|message| message.hook_blocked.is_none()).collect();
     let mut visible: Vec<SessionEntry> = Vec::with_capacity(messages.len() * 2 + 1);
@@ -182,6 +226,21 @@ pub async fn project_visible_history_without_skills_with_fork_summary(
                     }),
                 },
             });
+        }
+        // Design canvas notes earlier turns sent stay where they were, so a turn whose counts are
+        // unchanged adds no note and the prefix holds.
+        if let Some(notes) = notes_after.get(&message.id) {
+            for note in notes {
+                let EntryKind::Message { message: note_message } = &note.kind else {
+                    continue;
+                };
+                visible.push(SessionEntry {
+                    id: format!("{VISIBLE_NOTE_PREFIX}{}", note.id),
+                    parent_id: None,
+                    timestamp: note.timestamp,
+                    kind: EntryKind::Message { message: note_message.clone() },
+                });
+            }
         }
     }
     // A run's declaration holds only tool names. Carried forward, the next run declares them in

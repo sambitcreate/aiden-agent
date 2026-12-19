@@ -248,14 +248,7 @@
       "commit": "bdb4b26c6",
       "sha256": "cbc55e4ccbc8a36446e81e63a756f3995be81fa1cccf69b96aa501270a40a33c"
     },
-    "excludedCases": [
-      {
-        "title": "a design turn's canvas note reaches its first request and the journal, so the next turn's unchanged counts add nothing",
-        "reason": "design mode is v0.6",
-        "milestone": "v0.6"
-      }
-    ],
-    "reason": "All v0.1 cases ported and pass. v0.2: the legacy-journal thinking-level case (aiden-agent-runtime agent + journal) and the two passive-observer cases (RuntimeExtension::on_event, run from a per-extension PassiveObserver subscription in RuntimeHarness::with_extras, faults as extension_observer that never fail the turn) are ported. 15 v0.2 exclusions remain, each naming its missing feature: 13 Pi extension hosting cases, custom tool disabling (contribution snapshots), and the AGENTS case (no desktop AGENTS.md wiring). The tool-search meter and browser disclosure cases moved to v0.4 with their codemode/browser siblings."
+    "reason": "All cases ported and pass with no remaining exclusions: v0.1 core runtime harness, v0.2 legacy-journal thinking-level, passive-observer, Pi extension hosting, custom tool disabling, and AGENTS cases, v0.4 codemode/tool-search meter and browser disclosure cases, and v0.6 design-canvas status and durable section-patch cases (aiden-agent-runtime::design_notes::with_journaled_canvas_status_note and canvas_status_notes_in)."
   },
   {
     "ts": "main/services/pi-compaction-core.test.ts",
@@ -278,11 +271,6 @@
         "title": "a local compaction keeps a retained tail whose state update carries a memory fact",
         "reason": "the VCC local compaction engine (pi-vcc) is later; v0.1 ships the LLM engine only",
         "milestone": "later"
-      },
-      {
-        "title": "with skills off, the design canvas notes a turn journaled are in the next turn's context, so unchanged counts add nothing",
-        "reason": "design mode is v0.6",
-        "milestone": "v0.6"
       },
       {
         "title": "${mode} small-model compaction reduces retained content and survives restart",
@@ -341,7 +329,7 @@
         "naCategory": "electron-source-grep"
       }
     ],
-    "reason": "Every non-excluded case passes. The Pi 0.87.1 v4 journal, chat synchronization/transactions/visible-turn lease, private store (quarantine, index, history inspection, deletion, reconciliation), the v3→v4 promotion (migratePiSessionJournal: owner-only .v3-backup, content-free receipt, staged context validation, disposable empty-migration and 0.84.4-backup artifacts, corrupt-legacy quarantine on open), the coordinator committed-failed-turn repair and retry reconciliation, and the skills visible projection (C-skills) are ported. aiden_compaction::PersistentSessions is the desktop and server session factory over PiCompactionSessionStore, rooted at <userData>/rust-runs/pi-compaction-sessions (D11, v0.1 rust-runs journals migrated once), and Rust turns write the aiden.chat-message.v1 markers (AppendEach batch+marker transaction, StartTurnParams.visible_message_id, Sessions::mark_visible_message). Remaining excluded: VCC local compaction (later), design-mode canvas (v0.6), and two Electron source-grep cases (n/a)."
+    "reason": "Every non-excluded case passes. The Pi 0.87.1 v4 journal, chat synchronization/transactions/visible-turn lease, private store (quarantine, index, history inspection, deletion, reconciliation), the v3→v4 promotion (migratePiSessionJournal: owner-only .v3-backup, content-free receipt, staged context validation, disposable empty-migration and 0.84.4-backup artifacts, corrupt-legacy quarantine on open), the coordinator committed-failed-turn repair and retry reconciliation, the skills visible projection (C-skills), and the v0.6 design-mode canvas status/inspect note replay case (with skills off) are ported. aiden_compaction::PersistentSessions is the desktop and server session factory over PiCompactionSessionStore, rooted at <userData>/rust-runs/pi-compaction-sessions (D11, v0.1 rust-runs journals migrated once), and Rust turns write the aiden.chat-message.v1 markers (AppendEach batch+marker transaction, StartTurnParams.visible_message_id, Sessions::mark_visible_message). Remaining excluded: 11 VCC local compaction cases (later) and 1 Electron source-grep case (n/a)."
   },
   {
     "ts": "main/services/pi-runtime-effect-store.test.ts",
@@ -398,13 +386,6 @@
     "kind": "source-contract",
     "milestone": "v0.1",
     "status": "ported",
-    "excludedCases": [
-      {
-        "title": "${label}: two design turns whose DESIGN.md counts differ send the same system prompt and tools",
-        "milestone": "v0.6",
-        "reason": "plan 8.2 / section 10: Design mode is v0.6"
-      }
-    ],
     "rust": [
       "rust/crates/aiden-chat-orchestration/tests/parity/prompt_prefix_stability.rs",
       "rust/crates/aiden-bot-runtime/tests/parity/prompt_prefix_stability.rs"
@@ -413,6 +394,6 @@
       "commit": "9e47da2a0",
       "sha256": "20dc9e348b2abe43745f002189fdeb72a03d98d07a9fc7fd2208a524366b73a3"
     },
-    "reason": "v0.1 cases compare real wire payloads (anthropic-messages, openai-responses) with TS-generated bytes from rust/tools/ts-fixtures/agent/orchestration-prefix.mjs. v0.2 wave B adds on-demand tool loading, driven through aiden_chat_orchestration::prompt::on_demand (OnDemandTools::initial_tools at turn start and OnDemandTools::prepare in the harness prepareNextTurn), with head_tools, load_tools and the held-back classify tool asserted on rendered payloads. The v0.2 Google-wire case renders every request through aiden_pi_ai::api::google_generative_ai, checked byte for byte against rust/parity/fixtures/provider-protocol/google-golden.json. O-agent2 (v0.4): production late MCP admission — McpManager::turn_tools_deferring (aiden-chat-orchestration/src/mcp.rs) runs admit_mcp_server_discovery with the 1500 ms window (Direct servers awaited), and the desktop codemode lane (apps/aiden-desktop/src/turns/tools.rs WorkspaceTools::mcp_turn) uses it: McpTurnTools.late feeds HarnessExtras.late_deferred_tools, the codemode/tool_search settled() hooks, the section's 'More services may still be connecting' line and RunApproval::with_late_connectors. The case 'an MCP server admitted mid-turn ...' now runs 1:1: the harness takes lateMcp {tools, pending}, renders the section through ChatMcpServersSection (inventory = runtime callable_tools, journaled section recorded), codemode goes through harness callable_tools/execute_nested_tool_call, all four wires incl. Google, and asserts transcript source 'system:mcp-servers' via a port of diffPromptPrefix/fingerprintPromptPrefix. That needed aiden-agent-runtime RuntimeHarness::install_messages made 1:1 with TS installCompactedMessages ([getCurrentSystemMessage(state), ...non-system]). 'a remote-audience turn and a turn on this computer' now uses TS chatTools (codemode, computer_use, workspace_artifact, hooks via chat_tool_offers) with TS descriptions, all four wires incl. Google, and checks the transcript comparison too; createAidenAppTools lives in aiden-desktop (app_controls.rs), which this crate cannot depend on (arch-check), so its five tools are declared with the TS names and descriptions, identical for both audiences as in TS. networkCalls == 0 is structural: the Rust harness renders payloads with build_request and has no fetch path (as in every other case in this file)."
+    "reason": "v0.1 cases compare real wire payloads (anthropic-messages, openai-responses) with TS-generated bytes from rust/tools/ts-fixtures/agent/orchestration-prefix.mjs. v0.2 wave B adds on-demand tool loading, driven through aiden_chat_orchestration::prompt::on_demand (OnDemandTools::initial_tools at turn start and OnDemandTools::prepare in the harness prepareNextTurn), with head_tools, load_tools and the held-back classify tool asserted on rendered payloads. The v0.2 Google-wire case renders every request through aiden_pi_ai::api::google_generative_ai, checked byte for byte against rust/parity/fixtures/provider-protocol/google-golden.json. O-agent2 (v0.4): production late MCP admission — McpManager::turn_tools_deferring (aiden-chat-orchestration/src/mcp.rs) runs admit_mcp_server_discovery with the 1500 ms window (Direct servers awaited), and the desktop codemode lane (apps/aiden-desktop/src/turns/tools.rs WorkspaceTools::mcp_turn) uses it: McpTurnTools.late feeds HarnessExtras.late_deferred_tools, the codemode/tool_search settled() hooks, the section's 'More services may still be connecting' line and RunApproval::with_late_connectors. The case 'an MCP server admitted mid-turn ...' now runs 1:1: the harness takes lateMcp {tools, pending}, renders the section through ChatMcpServersSection (inventory = runtime callable_tools, journaled section recorded), codemode goes through harness callable_tools/execute_nested_tool_call, all four wires incl. Google, and asserts transcript source 'system:mcp-servers' via a port of diffPromptPrefix/fingerprintPromptPrefix. That needed aiden-agent-runtime RuntimeHarness::install_messages made 1:1 with TS installCompactedMessages ([getCurrentSystemMessage(state), ...non-system]). 'a remote-audience turn and a turn on this computer' now uses TS chatTools (codemode, computer_use, workspace_artifact, hooks via chat_tool_offers) with TS descriptions, all four wires incl. Google, and checks the transcript comparison too; createAidenAppTools lives in aiden-desktop (app_controls.rs), which this crate cannot depend on (arch-check), so its five tools are declared with the TS names and descriptions, identical for both audiences as in TS. networkCalls == 0 is structural: the Rust harness renders payloads with build_request and has no fetch path (as in every other case in this file). v0.6: the design-turn DESIGN.md prefix stability case ('two design turns whose DESIGN.md counts differ send the same system prompt and tools') is ported via aiden_chat_orchestration::prompt::design_notes (design_mode_prompt_section, DesignMdReader, create_design_md_turn, with_canvas_status_note, and the static design_system declaration across turns)."
   }
 ]

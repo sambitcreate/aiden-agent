@@ -32,8 +32,8 @@ use aiden_ui::typo::weight;
 use rune::{El, TextStyle, Tx, col, el, row, text};
 
 use crate::host::{
-    AttachmentImage, HtmlVisualDraft, HtmlVisualItem, TranscriptActions, TranscriptHost, TranscriptSnapshot,
-    TranscriptSource,
+    AttachmentImage, DesignModeSource, HtmlVisualDraft, HtmlVisualItem, PlaceDesignArtifactError,
+    PlaceDesignArtifactResult, TranscriptActions, TranscriptHost, TranscriptSnapshot, TranscriptSource,
 };
 use crate::ui::TranscriptUi;
 
@@ -44,6 +44,56 @@ pub enum AidenUiEvaluatedAction {
     Run { name: String, args: Vec<serde_json::Value> },
     /// `compose(text)` with evaluated draft text.
     Compose { text: String },
+}
+
+/// Fallback error when `designCanvas:placeArtifact` rejects without a message.
+pub const SEND_TO_CANVAS_FAILED: &str = "Aiden couldn't send that visual to the canvas.";
+
+/// Settles a `place_design_artifact` call: clears the busy guard, turns design mode on when
+/// placement succeeded and design mode was off, and stores the status/alert feedback.
+pub fn settle_place_design_artifact<H: TranscriptHost>(
+    h: &mut H,
+    chat_id: &str,
+    media_id: &str,
+    design_mode_already_on: bool,
+    result: Result<PlaceDesignArtifactResult, String>,
+    tx: &mut Tx,
+) {
+    h.transcript_ui_mut().visual_canvas_busy.remove(media_id);
+    let feedback = match result {
+        Ok(reply) => {
+            let outcome = send_to_canvas_outcome(&reply);
+            if outcome.is_ok() && !design_mode_already_on {
+                h.set_design_mode(chat_id, true, DesignModeSource::Toggle, tx);
+            }
+            outcome
+        }
+        Err(raw) => {
+            let stripped = strip_ipc_error_prefix(&raw);
+            Err(if stripped.is_empty() { SEND_TO_CANVAS_FAILED.to_owned() } else { stripped.to_owned() })
+        }
+    };
+    h.transcript_ui_mut().visual_canvas_status.insert(media_id.to_owned(), feedback);
+}
+
+/// What the person is told once a Send to canvas request comes back (`sendToCanvasOutcome`).
+pub fn send_to_canvas_outcome(result: &PlaceDesignArtifactResult) -> Result<String, String> {
+    match result {
+        PlaceDesignArtifactResult::Placed { .. } => Ok("Sent to the canvas.".to_owned()),
+        PlaceDesignArtifactResult::Already { page: Some(page), .. } if !page.is_empty() => {
+            Ok(format!("That visual is already on the canvas, on the page \u{201c}{page}\u{201d}."))
+        }
+        PlaceDesignArtifactResult::Already { .. } => Ok("That visual is already on the canvas.".to_owned()),
+        PlaceDesignArtifactResult::Error(PlaceDesignArtifactError::Missing) => {
+            Err("That visual is no longer in this chat.".to_owned())
+        }
+        PlaceDesignArtifactResult::Error(PlaceDesignArtifactError::Unsafe) => {
+            Err("That visual can't go on the canvas because Aiden can't confirm it's safe.".to_owned())
+        }
+        PlaceDesignArtifactResult::Error(PlaceDesignArtifactError::Full) => {
+            Err("The canvas has no room for another frame. Remove one and try again.".to_owned())
+        }
+    }
 }
 
 /// Strip Electron/IPC wrapper prefixes from a refused keep/artifact error message
@@ -468,7 +518,31 @@ pub fn html_visual_view<H: TranscriptHost + 'static>(
             tx.focus(&close_btn_key, false);
         })
         .build(p, t);
-    let export = export_button::<H>(item, &format!("html-artifact-export-{}", item.media_id), theme);
+    let snap = host.transcript();
+    let design_controls = snap.design_mode.as_ref().filter(|c| c.chat_id == snap.chat_id).cloned();
+    let menu_id = format!("html:{}", item.media_id);
+    let menu_open = design_controls.is_some() && ui.visual_menu_open.as_deref() == Some(menu_id.as_str());
+
+    let trailing_action = if design_controls.is_some() {
+        let menu_id_toggle = menu_id.clone();
+        Button::<H>::new(format!("html-artifact-actions-{}", item.media_id), format!("Actions for {}", item.title))
+            .icon(&lucide::ELLIPSIS)
+            .icon_only()
+            .variant(Variant::Transparent)
+            .size(Size::Small)
+            .reduced(theme.reduced_motion)
+            .on_press(move |h, _tx| {
+                let ui = h.transcript_ui_mut();
+                if ui.visual_menu_open.as_deref() == Some(menu_id_toggle.as_str()) {
+                    ui.visual_menu_open = None;
+                } else {
+                    ui.visual_menu_open = Some(menu_id_toggle.clone());
+                }
+            })
+            .build(p, t)
+    } else {
+        export_button::<H>(item, &format!("html-artifact-export-{}", item.media_id), theme)
+    };
 
     let height = state.map_or(INITIAL_VISUAL_HEIGHT, |s| s.height);
     let focused = state.is_some_and(|s| s.guest_focused);
@@ -569,7 +643,88 @@ pub fn html_visual_view<H: TranscriptHost + 'static>(
         );
     }
 
-    card.child(caption(format!("{key}-caption"), &item.title, vec![expand, export], theme))
+    card = card.child(caption(format!("{key}-caption"), &item.title, vec![expand, trailing_action], theme));
+    if menu_open && let Some(controls) = design_controls {
+        let media_export = item.media_id.clone();
+        let title_export = item.title.clone();
+        let media_canvas = item.media_id.clone();
+        let view_size = snap.design_canvas_view_size;
+        let canvas_busy = ui.visual_canvas_busy.contains(&item.media_id);
+        let mut send_to_canvas_item = row()
+            .key(format!("html-artifact-{}-menu-canvas", item.media_id))
+            .role("menuitem")
+            .label("Send to canvas")
+            .disabled(canvas_busy)
+            .focusable(!canvas_busy)
+            .min_h(28.0)
+            .items_center()
+            .px(S2)
+            .py(S1)
+            .radius(RADII.control)
+            .fill(aiden_ui::pal::CLEAR)
+            .hover_fill(if canvas_busy { aiden_ui::pal::CLEAR } else { p.list_hover })
+            .child(text("Send to canvas").font(t.small).color(p.text));
+        if canvas_busy {
+            send_to_canvas_item = send_to_canvas_item.opacity(DISABLED_OPACITY);
+        } else {
+            send_to_canvas_item = send_to_canvas_item.on_press_tx(move |h: &mut H, tx: &mut Tx| {
+                if h.transcript_ui().visual_canvas_busy.contains(&media_canvas) {
+                    return;
+                }
+                h.transcript_ui_mut().visual_menu_open = None;
+                h.transcript_ui_mut().visual_canvas_busy.insert(media_canvas.clone());
+                let result = h.place_design_artifact(&controls.chat_id, &media_canvas, view_size, tx);
+                settle_place_design_artifact(h, &controls.chat_id, &media_canvas, controls.on, result, tx);
+            });
+        }
+        card = card.child(
+            col()
+                .key(format!("html-artifact-{}-menu", item.media_id))
+                .role("menu")
+                .label(format!("Actions for {}", item.title))
+                .padding(S1)
+                .gap(S0_5)
+                .radius(RADII.card)
+                .fill(p.popover)
+                .child(
+                    row()
+                        .key(format!("html-artifact-{}-menu-export", item.media_id))
+                        .role("menuitem")
+                        .label("Export\u{2026}")
+                        .focusable(true)
+                        .min_h(28.0)
+                        .items_center()
+                        .px(S2)
+                        .py(S1)
+                        .radius(RADII.control)
+                        .fill(aiden_ui::pal::CLEAR)
+                        .hover_fill(p.list_hover)
+                        .on_press_tx(move |h: &mut H, tx: &mut Tx| {
+                            h.transcript_ui_mut().visual_menu_open = None;
+                            h.export_html_visual(&media_export, &title_export, tx);
+                        })
+                        .child(text("Export\u{2026}").font(t.small).color(p.text)),
+                )
+                .child(send_to_canvas_item),
+        );
+    }
+    if let Some(status) = ui.visual_canvas_status.get(&item.media_id) {
+        let (msg, color, role, live) = match status {
+            Ok(m) => (m.as_str(), p.text2, "status", rune::LiveRegion::Polite),
+            Err(m) => (m.as_str(), p.status[Tone::Red as usize].ink, "alert", rune::LiveRegion::Assertive),
+        };
+        card = card.child(
+            text(msg.to_owned())
+                .key(format!("html-artifact-{}-canvas-status", item.media_id))
+                .role(role)
+                .live_region(live)
+                .label(msg.to_owned())
+                .font(t.small)
+                .color(color)
+                .mt(S0_5),
+        );
+    }
+    card
 }
 
 /// `section.showPopover()` for an expanded HTML visual: the same frame in the top layer

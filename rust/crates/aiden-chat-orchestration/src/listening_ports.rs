@@ -5,8 +5,15 @@
 //! holds is never counted (children can inherit a listening socket from Aiden).
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::io::Read;
 use std::net::{Ipv4Addr, Ipv6Addr};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread;
+use std::time::Duration;
+
+use aiden_core::{Clock, SystemClock};
 
 const LISTEN_STATE: &str = "0A";
 const LSOF_TIMEOUT_MS: u64 = 2_000;
@@ -118,7 +125,8 @@ fn linux_listening_ports(pids: &[u32]) -> BTreeMap<u32, Vec<u16>> {
     let mut by_process = BTreeMap::new();
     let mut listening = BTreeMap::new();
     for file in ["/proc/net/tcp", "/proc/net/tcp6"] {
-        if let Ok(table) = std::fs::read_to_string(file) {
+        if let Ok(bytes) = std::fs::read(file) {
+            let table = String::from_utf8_lossy(&bytes);
             listening.extend(parse_proc_net_tcp(&table));
         }
     }
@@ -153,12 +161,22 @@ fn mac_listening_ports(pids: &[u32]) -> BTreeMap<u32, Vec<u16>> {
     all.extend_from_slice(pids);
     all.push(self_pid);
     let list = all.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
-    let Ok(output) =
-        Command::new("/usr/sbin/lsof").args(["-nP", "-a", "-iTCP", "-sTCP:LISTEN", "-p", &list, "-Fpn"]).output()
-    else {
-        return BTreeMap::new();
+    let args = vec![
+        "-nP".to_owned(),
+        "-a".to_owned(),
+        "-iTCP".to_owned(),
+        "-sTCP:LISTEN".to_owned(),
+        "-p".to_owned(),
+        list,
+        "-Fpn".to_owned(),
+    ];
+    let exec =
+        exec_bounded_raw("/usr/sbin/lsof", &args, ExecLimits { timeout_ms: LSOF_TIMEOUT_MS, max_buffer: 1024 * 1024 });
+    let stdout = match exec.result {
+        ExecResult::Ok { stdout, .. } => stdout,
+        ExecResult::Err { .. } if !exec.partial_stdout.is_empty() => exec.partial_stdout,
+        ExecResult::Err { .. } => return BTreeMap::new(),
     };
-    let stdout = String::from_utf8_lossy(&output.stdout);
     let found = parse_lsof_listening(&stdout);
     pids.iter().map(|&pid| (pid, ports_of_processes(&found, &[pid], self_pid))).collect()
 }
@@ -274,6 +292,262 @@ pub trait SocketReaderDeps: Send + Sync {
     fn read_link(&self, path: &str) -> Result<String, FsError>;
     /// Whether `pid` currently exists.
     fn process_exists(&self, pid: u32) -> bool;
+}
+
+struct BoundedExec {
+    result: ExecResult,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    partial_stdout: String,
+}
+
+fn read_bounded_stream<R: Read + Send + 'static>(
+    mut stream: R,
+    max_buffer: usize,
+    buf: Arc<Mutex<Vec<u8>>>,
+    overflowed: Arc<AtomicBool>,
+    signal: Arc<(Mutex<usize>, Condvar)>,
+) -> thread::JoinHandle<()> {
+    thread::spawn(move || {
+        let mut chunk = [0u8; 8192];
+        loop {
+            match stream.read(&mut chunk) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    let mut out = buf.lock().unwrap_or_else(|e| e.into_inner());
+                    if out.len().saturating_add(n) > max_buffer {
+                        overflowed.store(true, Ordering::Release);
+                        break;
+                    }
+                    out.extend_from_slice(&chunk[..n]);
+                }
+            }
+        }
+        let (lock, cvar) = &*signal;
+        let mut done = lock.lock().unwrap_or_else(|e| e.into_inner());
+        *done += 1;
+        cvar.notify_all();
+    })
+}
+
+fn snapshot_buf(buf: &Mutex<Vec<u8>>) -> Vec<u8> {
+    buf.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+fn wait_readers_until(
+    signal: &(Mutex<usize>, Condvar),
+    expected: usize,
+    clock: &SystemClock,
+    deadline: Duration,
+) -> bool {
+    let (lock, cvar) = signal;
+    let mut done = lock.lock().unwrap_or_else(|e| e.into_inner());
+    while *done < expected {
+        let Some(remaining) = deadline.checked_sub(clock.monotonic()).filter(|d| !d.is_zero()) else {
+            return false;
+        };
+        let (guard, _) = cvar.wait_timeout(done, remaining).unwrap_or_else(|e| e.into_inner());
+        done = guard;
+    }
+    true
+}
+
+fn kill_and_reap(child: &mut std::process::Child) {
+    drop(child.kill());
+    drop(child.wait());
+}
+
+fn exec_bounded_raw(file: &str, args: &[String], limits: ExecLimits) -> BoundedExec {
+    let mut child = match Command::new(file)
+        .args(args)
+        .env("LC_ALL", "C")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+    {
+        Ok(child) => child,
+        Err(_) => return BoundedExec { result: ExecResult::Err { reason: "error" }, partial_stdout: String::new() },
+    };
+    let overflowed = Arc::new(AtomicBool::new(false));
+    let signal = Arc::new((Mutex::new(0usize), Condvar::new()));
+    let stdout_buf = Arc::new(Mutex::new(Vec::new()));
+    let stderr_buf = Arc::new(Mutex::new(Vec::new()));
+    let mut expected_readers = 0usize;
+    let stdout_handle = child.stdout.take().map(|s| {
+        expected_readers += 1;
+        read_bounded_stream(s, limits.max_buffer, Arc::clone(&stdout_buf), Arc::clone(&overflowed), Arc::clone(&signal))
+    });
+    let stderr_handle = child.stderr.take().map(|s| {
+        expected_readers += 1;
+        read_bounded_stream(s, limits.max_buffer, Arc::clone(&stderr_buf), Arc::clone(&overflowed), Arc::clone(&signal))
+    });
+    let clock = SystemClock::new();
+    let deadline = clock.monotonic() + Duration::from_millis(limits.timeout_ms);
+    let status = loop {
+        if overflowed.load(Ordering::Acquire) {
+            kill_and_reap(&mut child);
+            return BoundedExec {
+                result: ExecResult::Err { reason: "max-buffer" },
+                partial_stdout: String::from_utf8_lossy(&snapshot_buf(&stdout_buf)).into_owned(),
+            };
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                let Some(remaining) = deadline.checked_sub(clock.monotonic()).filter(|d| !d.is_zero()) else {
+                    kill_and_reap(&mut child);
+                    return BoundedExec {
+                        result: ExecResult::Err { reason: "timeout" },
+                        partial_stdout: String::from_utf8_lossy(&snapshot_buf(&stdout_buf)).into_owned(),
+                    };
+                };
+                let (lock, cvar) = &*signal;
+                let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                if !overflowed.load(Ordering::Acquire) {
+                    drop(cvar.wait_timeout(guard, remaining.min(Duration::from_millis(10))));
+                }
+            }
+            Err(_) => {
+                kill_and_reap(&mut child);
+                return BoundedExec {
+                    result: ExecResult::Err { reason: "error" },
+                    partial_stdout: String::from_utf8_lossy(&snapshot_buf(&stdout_buf)).into_owned(),
+                };
+            }
+        }
+    };
+    let drained = wait_readers_until(&signal, expected_readers, &clock, deadline);
+    if drained {
+        if let Some(h) = stdout_handle {
+            drop(h.join());
+        }
+        if let Some(h) = stderr_handle {
+            drop(h.join());
+        }
+    }
+    let stdout_bytes = snapshot_buf(&stdout_buf);
+    let stderr_bytes = snapshot_buf(&stderr_buf);
+    if overflowed.load(Ordering::Acquire) {
+        return BoundedExec {
+            result: ExecResult::Err { reason: "max-buffer" },
+            partial_stdout: String::from_utf8_lossy(&stdout_bytes).into_owned(),
+        };
+    }
+    if !drained {
+        return BoundedExec {
+            result: ExecResult::Err { reason: "timeout" },
+            partial_stdout: String::from_utf8_lossy(&stdout_bytes).into_owned(),
+        };
+    }
+    let stdout = String::from_utf8_lossy(&stdout_bytes).into_owned();
+    let Some(exit_code) = status.code() else {
+        return BoundedExec { result: ExecResult::Err { reason: "timeout" }, partial_stdout: stdout };
+    };
+    BoundedExec {
+        result: ExecResult::Ok { stdout, stderr: String::from_utf8_lossy(&stderr_bytes).into_owned(), exit_code },
+        partial_stdout: String::new(),
+    }
+}
+
+fn exec_bounded(file: &str, args: &[String], limits: ExecLimits) -> ExecResult {
+    exec_bounded_raw(file, args, limits).result
+}
+
+fn fs_error_from_io(error: &std::io::Error) -> FsError {
+    #[cfg(unix)]
+    if error.raw_os_error() == Some(rustix::io::Errno::PERM.raw_os_error()) {
+        return FsError::new("EPERM");
+    }
+    match error.kind() {
+        std::io::ErrorKind::NotFound => FsError::new("ENOENT"),
+        std::io::ErrorKind::PermissionDenied => FsError::new("EACCES"),
+        _ => FsError::new("EIO"),
+    }
+}
+
+fn process_alive(pid: u32) -> bool {
+    #[cfg(unix)]
+    {
+        let Ok(raw) = i32::try_from(pid) else {
+            return false;
+        };
+        let Some(p) = rustix::process::Pid::from_raw(raw) else {
+            return false;
+        };
+        match rustix::process::test_kill_process(p) {
+            Ok(()) => true,
+            Err(err) => err == rustix::io::Errno::PERM,
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        false
+    }
+}
+
+/// Real OS implementation of [`SocketReaderDeps`] (`defaultSocketReaderDeps`).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct DefaultSocketReaderDeps;
+
+/// Returns the default OS-backed [`SocketReaderDeps`].
+pub fn default_socket_reader_deps() -> DefaultSocketReaderDeps {
+    DefaultSocketReaderDeps
+}
+
+impl SocketReaderDeps for DefaultSocketReaderDeps {
+    fn platform(&self) -> &str {
+        #[cfg(target_os = "macos")]
+        {
+            "darwin"
+        }
+        #[cfg(target_os = "linux")]
+        {
+            "linux"
+        }
+        #[cfg(target_os = "windows")]
+        {
+            "win32"
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+        {
+            std::env::consts::OS
+        }
+    }
+
+    fn self_pid(&self) -> u32 {
+        std::process::id()
+    }
+
+    fn exec(&self, file: &str, args: &[String], limits: ExecLimits) -> ExecResult {
+        exec_bounded(file, args, limits)
+    }
+
+    fn read_file(&self, path: &str) -> Result<String, FsError> {
+        std::fs::read(path)
+            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+            .map_err(|err| fs_error_from_io(&err))
+    }
+
+    fn read_dir(&self, path: &str) -> Result<Vec<String>, FsError> {
+        let entries = std::fs::read_dir(path).map_err(|err| fs_error_from_io(&err))?;
+        let mut names = Vec::new();
+        for entry in entries {
+            let entry = entry.map_err(|err| fs_error_from_io(&err))?;
+            names.push(entry.file_name().to_string_lossy().into_owned());
+        }
+        Ok(names)
+    }
+
+    fn read_link(&self, path: &str) -> Result<String, FsError> {
+        std::fs::read_link(path)
+            .map(|target| target.to_string_lossy().into_owned())
+            .map_err(|err| fs_error_from_io(&err))
+    }
+
+    fn process_exists(&self, pid: u32) -> bool {
+        process_alive(pid)
+    }
 }
 
 /// Outcome of [`listening_sockets_by_process`].
@@ -1102,7 +1376,10 @@ pub fn process_environment_marks(pids: &[u32], prefix: &str, deps: &dyn SocketRe
                     let Some((pid_str, rest)) = trimmed.split_once(' ') else {
                         continue;
                     };
-                    if let Ok(pid) = pid_str.parse::<u32>() {
+                    if !pid_str.is_empty()
+                        && pid_str.bytes().all(|b| b.is_ascii_digit())
+                        && let Ok(pid) = pid_str.parse::<u32>()
+                    {
                         by_pid.insert(pid, rest.to_owned());
                     }
                 }
@@ -1134,5 +1411,193 @@ pub fn process_environment_marks(pids: &[u32], prefix: &str, deps: &dyn SocketRe
             EnvironmentMarks::Ok { marked, unreadable, gone, changed }
         }
         _ => EnvironmentMarks::Err { reason: "unsupported platform".to_owned() },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    static SPAWN_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    #[cfg(unix)]
+    fn sh(script: &str) -> Vec<String> {
+        vec!["-c".to_owned(), script.to_owned()]
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn exec_bounded_success_captures_stdout_stderr_and_zero_exit() {
+        let _guard = SPAWN_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let deps = default_socket_reader_deps();
+        let res = deps.exec(
+            "/bin/sh",
+            &sh("printf 'hello out'; printf 'hello err' >&2"),
+            ExecLimits { timeout_ms: 2_000, max_buffer: 4096 },
+        );
+        assert_eq!(
+            res,
+            ExecResult::Ok { stdout: "hello out".to_owned(), stderr: "hello err".to_owned(), exit_code: 0 }
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn exec_bounded_nonzero_exit_preserves_output_and_exit_code() {
+        let _guard = SPAWN_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let deps = default_socket_reader_deps();
+        let res = deps.exec(
+            "/bin/sh",
+            &sh("printf 'out'; printf 'err' >&2; exit 7"),
+            ExecLimits { timeout_ms: 2_000, max_buffer: 4096 },
+        );
+        assert_eq!(res, ExecResult::Ok { stdout: "out".to_owned(), stderr: "err".to_owned(), exit_code: 7 });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn exec_bounded_timeout_kills_child_and_preserves_partial_stdout() {
+        let _guard = SPAWN_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let clock = SystemClock::new();
+        let start = clock.monotonic();
+        let raw = exec_bounded_raw(
+            "/bin/sh",
+            &sh("echo before-timeout; sleep 5"),
+            ExecLimits { timeout_ms: 150, max_buffer: 4096 },
+        );
+        let elapsed = clock.monotonic().saturating_sub(start);
+        assert_eq!(raw.result, ExecResult::Err { reason: "timeout" });
+        assert!(elapsed < Duration::from_secs(2), "timeout took {elapsed:?}");
+        assert!(raw.partial_stdout.contains("before-timeout"), "partial_stdout={:?}", raw.partial_stdout);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn exec_bounded_timeout_bounds_reader_wait_when_grandchild_holds_stdout_open() {
+        let _guard = SPAWN_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let clock = SystemClock::new();
+        let start = clock.monotonic();
+        let raw =
+            exec_bounded_raw("/bin/sh", &sh("sleep 1 & echo hi"), ExecLimits { timeout_ms: 150, max_buffer: 4096 });
+        let elapsed = clock.monotonic().saturating_sub(start);
+        assert_eq!(raw.result, ExecResult::Err { reason: "timeout" });
+        assert!(elapsed < Duration::from_secs(2), "reader wait exceeded deadline: {elapsed:?}");
+        assert!(raw.partial_stdout.contains("hi"), "partial_stdout={:?}", raw.partial_stdout);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn exec_bounded_max_buffer_overflow_returns_max_buffer_and_keeps_partial_stdout() {
+        let _guard = SPAWN_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let raw = exec_bounded_raw(
+            "/bin/sh",
+            &sh("printf '%012000d' 0"),
+            ExecLimits { timeout_ms: 2_000, max_buffer: 9_000 },
+        );
+        assert_eq!(raw.result, ExecResult::Err { reason: "max-buffer" });
+        assert!(raw.partial_stdout.len() <= 9_000);
+        assert!(!raw.partial_stdout.is_empty(), "expected first chunk preserved before overflow");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn exec_bounded_signal_termination_returns_timeout_and_preserves_partial_stdout() {
+        let _guard = SPAWN_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let raw = exec_bounded_raw(
+            "/bin/sh",
+            &sh("echo before-signal; kill -9 $$"),
+            ExecLimits { timeout_ms: 2_000, max_buffer: 4096 },
+        );
+        assert_eq!(raw.result, ExecResult::Err { reason: "timeout" });
+        assert!(raw.partial_stdout.contains("before-signal"), "partial_stdout={:?}", raw.partial_stdout);
+    }
+
+    #[test]
+    fn exec_bounded_spawn_failure_returns_error() {
+        #[cfg(unix)]
+        let _guard = SPAWN_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let deps = default_socket_reader_deps();
+        let res = deps.exec(
+            "/nonexistent/aiden-listening-ports-missing-bin",
+            &[],
+            ExecLimits { timeout_ms: 500, max_buffer: 4096 },
+        );
+        assert_eq!(res, ExecResult::Err { reason: "error" });
+    }
+
+    #[test]
+    fn fs_error_from_io_maps_posix_codes() {
+        assert_eq!(fs_error_from_io(&std::io::Error::from(std::io::ErrorKind::NotFound)), FsError::new("ENOENT"));
+        assert_eq!(
+            fs_error_from_io(&std::io::Error::from(std::io::ErrorKind::PermissionDenied)),
+            FsError::new("EACCES")
+        );
+        assert_eq!(fs_error_from_io(&std::io::Error::from(std::io::ErrorKind::BrokenPipe)), FsError::new("EIO"));
+        #[cfg(unix)]
+        {
+            let eperm = std::io::Error::from_raw_os_error(rustix::io::Errno::PERM.raw_os_error());
+            assert_eq!(fs_error_from_io(&eperm), FsError::new("EPERM"));
+            let eacces = std::io::Error::from_raw_os_error(rustix::io::Errno::ACCESS.raw_os_error());
+            assert_eq!(fs_error_from_io(&eacces), FsError::new("EACCES"));
+        }
+    }
+
+    #[test]
+    fn default_deps_fs_reads_lossy_utf8_and_reports_enoent() {
+        let deps = default_socket_reader_deps();
+        assert_eq!(deps.self_pid(), std::process::id());
+        #[cfg(target_os = "macos")]
+        assert_eq!(deps.platform(), "darwin");
+        #[cfg(target_os = "linux")]
+        assert_eq!(deps.platform(), "linux");
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let environ_file = dir.path().join("environ");
+        std::fs::write(&environ_file, b"PATH=/bin\0BAD=\xff\xfe\0AIDEN_BACKGROUND_JOB=job_1\0").expect("write");
+
+        let text = deps.read_file(environ_file.to_str().expect("utf8 path")).expect("lossy read");
+        assert!(text.split('\0').any(|entry| entry == "AIDEN_BACKGROUND_JOB=job_1"));
+        assert!(text.contains('\u{FFFD}'));
+
+        let entries = deps.read_dir(dir.path().to_str().expect("utf8 dir")).expect("read_dir");
+        assert!(entries.iter().any(|name| name == "environ"));
+
+        #[cfg(unix)]
+        {
+            let link_path = dir.path().join("cwd");
+            std::os::unix::fs::symlink(&environ_file, &link_path).expect("symlink");
+            let target = deps.read_link(link_path.to_str().expect("utf8 link")).expect("read_link");
+            assert_eq!(target, environ_file.to_str().expect("utf8 path"));
+        }
+
+        let missing = dir.path().join("does-not-exist");
+        let missing_str = missing.to_str().expect("utf8 missing");
+        assert_eq!(deps.read_file(missing_str), Err(FsError::new("ENOENT")));
+        assert_eq!(deps.read_dir(missing_str), Err(FsError::new("ENOENT")));
+        assert_eq!(deps.read_link(missing_str), Err(FsError::new("ENOENT")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn default_deps_process_exists_checks_live_and_reaped_pids() {
+        let _guard = SPAWN_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let deps = default_socket_reader_deps();
+        assert!(deps.process_exists(std::process::id()));
+        assert!(!deps.process_exists(0));
+        assert!(!deps.process_exists(u32::MAX));
+
+        let mut short = Command::new("/bin/sh")
+            .args(["-c", "sleep 5"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn child");
+        let pid = short.id();
+        assert!(deps.process_exists(pid), "live child {pid} should exist");
+        drop(short.kill());
+        drop(short.wait());
+        assert!(!deps.process_exists(pid), "reaped child {pid} should not exist");
     }
 }

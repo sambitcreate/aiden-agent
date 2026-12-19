@@ -705,206 +705,10 @@
       "rust/crates/aiden-chat-orchestration/tests/parity/chat_orchestration_listening_ports.rs"
     ],
     "portedAgainst": {
-      "commit": "bc5766395",
+      "commit": "262ece632",
       "sha256": "32032e8d98ee0fa19d290b88d44bfddf6874a0cb84c7039c342b164dd926c228"
     },
-    "excludedCases": [
-      {
-        "title": "lsof sockets keep their address",
-        "milestone": "v0.6",
-        "reason": "Ported and passing in chat_orchestration_listening_ports.rs, but its only production caller in TS is design mode: parseLsofListeningSockets (the address-keeping socket reader) is called from main/services/design-canvas (app-attach.ts, app-launch-core.ts) and BackgroundJobs.designSockets, never from chat background jobs, whose ports go through defaultListeningPortsByProcess (Rust BackgroundJobs::refresh_ports -> default_listening_ports). Design mode and Studios are v0.6 (plan section 10); the case is reached when that lands."
-      },
-      {
-        "title": "the lsof reader asks for numeric addresses and ports, listening TCP only, for exactly the pids",
-        "milestone": "v0.6",
-        "reason": "Ported and passing in chat_orchestration_listening_ports.rs, but its only production caller in TS is design mode: listeningSocketsByProcess (the address-keeping socket reader) is called from main/services/design-canvas (app-attach.ts, app-launch-core.ts) and BackgroundJobs.designSockets, never from chat background jobs, whose ports go through defaultListeningPortsByProcess (Rust BackgroundJobs::refresh_ports -> default_listening_ports). Design mode and Studios are v0.6 (plan section 10); the case is reached when that lands."
-      },
-      {
-        "title": "/proc tcp and tcp6 rows give addresses",
-        "milestone": "v0.6",
-        "reason": "Ported and passing in chat_orchestration_listening_ports.rs, but its only production caller in TS is design mode: parseProcNetTcpSockets (the address-keeping socket reader) is called from main/services/design-canvas (app-attach.ts, app-launch-core.ts) and BackgroundJobs.designSockets, never from chat background jobs, whose ports go through defaultListeningPortsByProcess (Rust BackgroundJobs::refresh_ports -> default_listening_ports). Design mode and Studios are v0.6 (plan section 10); the case is reached when that lands."
-      },
-      {
-        "title": "isLoopbackAddress accepts 127.0.0.0/8, ::1 and ::ffff:127.x, and refuses *, 0.0.0.0, ::, 192.168.1.10 and localhost",
-        "milestone": "v0.6",
-        "reason": "Ported and passing in chat_orchestration_listening_ports.rs, but its only production caller in TS is design mode: isLoopbackAddress (design app-launch-core) is called from main/services/design-canvas (app-attach.ts, app-launch-core.ts) and BackgroundJobs.designSockets, never from chat background jobs, whose ports go through defaultListeningPortsByProcess (Rust BackgroundJobs::refresh_ports -> default_listening_ports). Design mode and Studios are v0.6 (plan section 10); the case is reached when that lands."
-      },
-      {
-        "title": "the ps tree gives the group and every descendant by parent pid",
-        "milestone": "v0.6",
-        "reason": "Ported and passing in chat_orchestration_listening_ports.rs, but its only production caller in TS is design mode: jobProcessTree (design jobs' owned pids and strays) is called from main/services/design-canvas (app-attach.ts, app-launch-core.ts) and BackgroundJobs.designSockets, never from chat background jobs, whose ports go through defaultListeningPortsByProcess (Rust BackgroundJobs::refresh_ports -> default_listening_ports). Design mode and Studios are v0.6 (plan section 10); the case is reached when that lands."
-      },
-      {
-        "title": "processTable parses ps and fails closed",
-        "milestone": "v0.6",
-        "reason": "Ported and passing in chat_orchestration_listening_ports.rs, but its only production caller in TS is design mode: processTable (ps rows for design jobs, design strays and attach) is called from main/services/design-canvas (app-attach.ts, app-launch-core.ts) and BackgroundJobs.designSockets, never from chat background jobs, whose ports go through defaultListeningPortsByProcess (Rust BackgroundJobs::refresh_ports -> default_listening_ports). Design mode and Studios are v0.6 (plan section 10); the case is reached when that lands."
-      },
-      {
-        "title": "on macOS, a timeout, a maxBuffer overrun or lsof's own error fails closed, never an empty list",
-        "milestone": "v0.6",
-        "reason": "Ported and passing in chat_orchestration_listening_ports.rs, but its only production caller in TS is design mode: listeningSocketsByProcess (the address-keeping socket reader) is called from main/services/design-canvas (app-attach.ts, app-launch-core.ts) and BackgroundJobs.designSockets, never from chat background jobs, whose ports go through defaultListeningPortsByProcess (Rust BackgroundJobs::refresh_ports -> default_listening_ports). Design mode and Studios are v0.6 (plan section 10); the case is reached when that lands."
-      },
-      {
-        "title": "lsof exiting 1 with output is a success",
-        "milestone": "v0.6",
-        "reason": "Ported and passing in chat_orchestration_listening_ports.rs, but its only production caller in TS is design mode: listeningSocketsByProcess (the address-keeping socket reader) is called from main/services/design-canvas (app-attach.ts, app-launch-core.ts) and BackgroundJobs.designSockets, never from chat background jobs, whose ports go through defaultListeningPortsByProcess (Rust BackgroundJobs::refresh_ports -> default_listening_ports). Design mode and Studios are v0.6 (plan section 10); the case is reached when that lands."
-      },
-      {
-        "title": "a socket Aiden holds is left out on macOS",
-        "milestone": "v0.6",
-        "reason": "Ported and passing in chat_orchestration_listening_ports.rs, but its only production caller in TS is design mode: listeningSocketsByProcess (the address-keeping socket reader) is called from main/services/design-canvas (app-attach.ts, app-launch-core.ts) and BackgroundJobs.designSockets, never from chat background jobs, whose ports go through defaultListeningPortsByProcess (Rust BackgroundJobs::refresh_ports -> default_listening_ports). Design mode and Studios are v0.6 (plan section 10); the case is reached when that lands."
-      },
-      {
-        "title": "on Linux, sockets come from the tables and each pid's fds, with addresses",
-        "milestone": "v0.6",
-        "reason": "Ported and passing in chat_orchestration_listening_ports.rs, but its only production caller in TS is design mode: listeningSocketsByProcess (the address-keeping socket reader) is called from main/services/design-canvas (app-attach.ts, app-launch-core.ts) and BackgroundJobs.designSockets, never from chat background jobs, whose ports go through defaultListeningPortsByProcess (Rust BackgroundJobs::refresh_ports -> default_listening_ports). Design mode and Studios are v0.6 (plan section 10); the case is reached when that lands."
-      },
-      {
-        "title": "on Linux, an unreadable table fails closed",
-        "milestone": "v0.6",
-        "reason": "Ported and passing in chat_orchestration_listening_ports.rs, but its only production caller in TS is design mode: listeningSocketsByProcess (the address-keeping socket reader) is called from main/services/design-canvas (app-attach.ts, app-launch-core.ts) and BackgroundJobs.designSockets, never from chat background jobs, whose ports go through defaultListeningPortsByProcess (Rust BackgroundJobs::refresh_ports -> default_listening_ports). Design mode and Studios are v0.6 (plan section 10); the case is reached when that lands."
-      },
-      {
-        "title": "on Linux with IPv6 disabled, a missing tcp6 table is an empty one; a missing tcp table still fails",
-        "milestone": "v0.6",
-        "reason": "Ported and passing in chat_orchestration_listening_ports.rs, but its only production caller in TS is design mode: listeningSocketsByProcess (the address-keeping socket reader) is called from main/services/design-canvas (app-attach.ts, app-launch-core.ts) and BackgroundJobs.designSockets, never from chat background jobs, whose ports go through defaultListeningPortsByProcess (Rust BackgroundJobs::refresh_ports -> default_listening_ports). Design mode and Studios are v0.6 (plan section 10); the case is reached when that lands."
-      },
-      {
-        "title": "an unreadable fd folder fails only the job that owns that pid",
-        "milestone": "v0.6",
-        "reason": "Ported and passing in chat_orchestration_listening_ports.rs, but its only production caller in TS is design mode: listeningSocketsByProcess (the address-keeping socket reader) is called from main/services/design-canvas (app-attach.ts, app-launch-core.ts) and BackgroundJobs.designSockets, never from chat background jobs, whose ports go through defaultListeningPortsByProcess (Rust BackgroundJobs::refresh_ports -> default_listening_ports). Design mode and Studios are v0.6 (plan section 10); the case is reached when that lands."
-      },
-      {
-        "title": "more than 4 096 open fds fails closed for that pid",
-        "milestone": "v0.6",
-        "reason": "Ported and passing in chat_orchestration_listening_ports.rs, but its only production caller in TS is design mode: listeningSocketsByProcess (the address-keeping socket reader) is called from main/services/design-canvas (app-attach.ts, app-launch-core.ts) and BackgroundJobs.designSockets, never from chat background jobs, whose ports go through defaultListeningPortsByProcess (Rust BackgroundJobs::refresh_ports -> default_listening_ports). Design mode and Studios are v0.6 (plan section 10); the case is reached when that lands."
-      },
-      {
-        "title": "three jobs cost one ps and one lsof call",
-        "milestone": "v0.6",
-        "reason": "Ported and passing in chat_orchestration_listening_ports.rs, but its only production caller in TS is design mode: readJobSockets (design jobs and attach roots: BackgroundJobs.designSockets) is called from main/services/design-canvas (app-attach.ts, app-launch-core.ts) and BackgroundJobs.designSockets, never from chat background jobs, whose ports go through defaultListeningPortsByProcess (Rust BackgroundJobs::refresh_ports -> default_listening_ports). Design mode and Studios are v0.6 (plan section 10); the case is reached when that lands."
-      },
-      {
-        "title": "a failed ps or socket read fails every job it covers; a per-pid failure fails only its job",
-        "milestone": "v0.6",
-        "reason": "Ported and passing in chat_orchestration_listening_ports.rs, but its only production caller in TS is design mode: readJobSockets (design jobs and attach roots: BackgroundJobs.designSockets) is called from main/services/design-canvas (app-attach.ts, app-launch-core.ts) and BackgroundJobs.designSockets, never from chat background jobs, whose ports go through defaultListeningPortsByProcess (Rust BackgroundJobs::refresh_ports -> default_listening_ports). Design mode and Studios are v0.6 (plan section 10); the case is reached when that lands."
-      },
-      {
-        "title": "processTable reads the uid column and skips a line without it",
-        "milestone": "v0.6",
-        "reason": "Ported and passing in chat_orchestration_listening_ports.rs, but its only production caller in TS is design mode: processTable (ps rows for design jobs, design strays and attach) is called from main/services/design-canvas (app-attach.ts, app-launch-core.ts) and BackgroundJobs.designSockets, never from chat background jobs, whose ports go through defaultListeningPortsByProcess (Rust BackgroundJobs::refresh_ports -> default_listening_ports). Design mode and Studios are v0.6 (plan section 10); the case is reached when that lands."
-      },
-      {
-        "title": "processTable asks ps for pid, ppid, pgid and uid",
-        "milestone": "v0.6",
-        "reason": "Ported and passing in chat_orchestration_listening_ports.rs, but its only production caller in TS is design mode: processTable (ps rows for design jobs, design strays and attach) is called from main/services/design-canvas (app-attach.ts, app-launch-core.ts) and BackgroundJobs.designSockets, never from chat background jobs, whose ports go through defaultListeningPortsByProcess (Rust BackgroundJobs::refresh_ports -> default_listening_ports). Design mode and Studios are v0.6 (plan section 10); the case is reached when that lands."
-      },
-      {
-        "title": "with identity, one ps also reads each process's start time and command, so an exec or a reused pid shows while padding doesn't",
-        "milestone": "v0.6",
-        "reason": "Ported and passing in chat_orchestration_listening_ports.rs, but its only production caller in TS is design mode: processTable (ps rows for design jobs, design strays and attach) is called from main/services/design-canvas (app-attach.ts, app-launch-core.ts) and BackgroundJobs.designSockets, never from chat background jobs, whose ports go through defaultListeningPortsByProcess (Rust BackgroundJobs::refresh_ports -> default_listening_ports). Design mode and Studios are v0.6 (plan section 10); the case is reached when that lands."
-      },
-      {
-        "title": "readJobSockets gives an attach root's rows their identity",
-        "milestone": "v0.6",
-        "reason": "Ported and passing in chat_orchestration_listening_ports.rs, but its only production caller in TS is design mode: readJobSockets (design jobs and attach roots: BackgroundJobs.designSockets) is called from main/services/design-canvas (app-attach.ts, app-launch-core.ts) and BackgroundJobs.designSockets, never from chat background jobs, whose ports go through defaultListeningPortsByProcess (Rust BackgroundJobs::refresh_ports -> default_listening_ports). Design mode and Studios are v0.6 (plan section 10); the case is reached when that lands."
-      },
-      {
-        "title": "processSubtree is a pid and its descendants by parent pid, not its process group",
-        "milestone": "v0.6",
-        "reason": "Ported and passing in chat_orchestration_listening_ports.rs, but its only production caller in TS is design mode: processSubtree (attach roots) is called from main/services/design-canvas (app-attach.ts, app-launch-core.ts) and BackgroundJobs.designSockets, never from chat background jobs, whose ports go through defaultListeningPortsByProcess (Rust BackgroundJobs::refresh_ports -> default_listening_ports). Design mode and Studios are v0.6 (plan section 10); the case is reached when that lands."
-      },
-      {
-        "title": "parseLsofCwd maps each pid to its folder, spaces and unicode included, skipping malformed lines",
-        "milestone": "v0.6",
-        "reason": "Ported and passing in chat_orchestration_listening_ports.rs, but its only production caller in TS is design mode: parseLsofCwd (processFolders) is called from main/services/design-canvas (app-attach.ts, app-launch-core.ts) and BackgroundJobs.designSockets, never from chat background jobs, whose ports go through defaultListeningPortsByProcess (Rust BackgroundJobs::refresh_ports -> default_listening_ports). Design mode and Studios are v0.6 (plan section 10); the case is reached when that lands."
-      },
-      {
-        "title": "processFolders on macOS runs one lsof for the uid and keeps only the pids asked for",
-        "milestone": "v0.6",
-        "reason": "Ported and passing in chat_orchestration_listening_ports.rs, but its only production caller in TS is design mode: processFolders (design app-attach) is called from main/services/design-canvas (app-attach.ts, app-launch-core.ts) and BackgroundJobs.designSockets, never from chat background jobs, whose ports go through defaultListeningPortsByProcess (Rust BackgroundJobs::refresh_ports -> default_listening_ports). Design mode and Studios are v0.6 (plan section 10); the case is reached when that lands."
-      },
-      {
-        "title": "processFolders on macOS reads every process of the uid for a list too long to name",
-        "milestone": "v0.6",
-        "reason": "Ported and passing in chat_orchestration_listening_ports.rs, but its only production caller in TS is design mode: processFolders (design app-attach) is called from main/services/design-canvas (app-attach.ts, app-launch-core.ts) and BackgroundJobs.designSockets, never from chat background jobs, whose ports go through defaultListeningPortsByProcess (Rust BackgroundJobs::refresh_ports -> default_listening_ports). Design mode and Studios are v0.6 (plan section 10); the case is reached when that lands."
-      },
-      {
-        "title": "processFolders on macOS: stderr is incomplete with partial and a failure without; a timeout always fails",
-        "milestone": "v0.6",
-        "reason": "Ported and passing in chat_orchestration_listening_ports.rs, but its only production caller in TS is design mode: processFolders (design app-attach) is called from main/services/design-canvas (app-attach.ts, app-launch-core.ts) and BackgroundJobs.designSockets, never from chat background jobs, whose ports go through defaultListeningPortsByProcess (Rust BackgroundJobs::refresh_ports -> default_listening_ports). Design mode and Studios are v0.6 (plan section 10); the case is reached when that lands."
-      },
-      {
-        "title": "processFolders on Linux reads /proc/<pid>/cwd for exactly the pids given and skips EACCES and ENOENT",
-        "milestone": "v0.6",
-        "reason": "Ported and passing in chat_orchestration_listening_ports.rs, but its only production caller in TS is design mode: processFolders (design app-attach) is called from main/services/design-canvas (app-attach.ts, app-launch-core.ts) and BackgroundJobs.designSockets, never from chat background jobs, whose ports go through defaultListeningPortsByProcess (Rust BackgroundJobs::refresh_ports -> default_listening_ports). Design mode and Studios are v0.6 (plan section 10); the case is reached when that lands."
-      },
-      {
-        "title": "processFolders refuses more than maxPids processes",
-        "milestone": "v0.6",
-        "reason": "Ported and passing in chat_orchestration_listening_ports.rs, but its only production caller in TS is design mode: processFolders (design app-attach) is called from main/services/design-canvas (app-attach.ts, app-launch-core.ts) and BackgroundJobs.designSockets, never from chat background jobs, whose ports go through defaultListeningPortsByProcess (Rust BackgroundJobs::refresh_ports -> default_listening_ports). Design mode and Studios are v0.6 (plan section 10); the case is reached when that lands."
-      },
-      {
-        "title": "processNames keeps the last path segment of comm, cut to 64 characters, and fails closed",
-        "milestone": "v0.6",
-        "reason": "Ported and passing in chat_orchestration_listening_ports.rs, but its only production caller in TS is design mode: processNames (design app-attach) is called from main/services/design-canvas (app-attach.ts, app-launch-core.ts) and BackgroundJobs.designSockets, never from chat background jobs, whose ports go through defaultListeningPortsByProcess (Rust BackgroundJobs::refresh_ports -> default_listening_ports). Design mode and Studios are v0.6 (plan section 10); the case is reached when that lands."
-      },
-      {
-        "title": "portHolders on macOS asks lsof for the uid's listeners on the port and fails closed on stderr",
-        "milestone": "v0.6",
-        "reason": "Ported and passing in chat_orchestration_listening_ports.rs, but its only production caller in TS is design mode: portHolders (design app-attach) is called from main/services/design-canvas (app-attach.ts, app-launch-core.ts) and BackgroundJobs.designSockets, never from chat background jobs, whose ports go through defaultListeningPortsByProcess (Rust BackgroundJobs::refresh_ports -> default_listening_ports). Design mode and Studios are v0.6 (plan section 10); the case is reached when that lands."
-      },
-      {
-        "title": "portHolders on Linux maps the port's listening inode to this uid's process and never reads another uid's",
-        "milestone": "v0.6",
-        "reason": "Ported and passing in chat_orchestration_listening_ports.rs, but its only production caller in TS is design mode: portHolders (design app-attach) is called from main/services/design-canvas (app-attach.ts, app-launch-core.ts) and BackgroundJobs.designSockets, never from chat background jobs, whose ports go through defaultListeningPortsByProcess (Rust BackgroundJobs::refresh_ports -> default_listening_ports). Design mode and Studios are v0.6 (plan section 10); the case is reached when that lands."
-      },
-      {
-        "title": "portHolders on Linux skips an unreadable process only while the readable ones account for every socket on the port",
-        "milestone": "v0.6",
-        "reason": "Ported and passing in chat_orchestration_listening_ports.rs, but its only production caller in TS is design mode: portHolders (design app-attach) is called from main/services/design-canvas (app-attach.ts, app-launch-core.ts) and BackgroundJobs.designSockets, never from chat background jobs, whose ports go through defaultListeningPortsByProcess (Rust BackgroundJobs::refresh_ports -> default_listening_ports). Design mode and Studios are v0.6 (plan section 10); the case is reached when that lands."
-      },
-      {
-        "title": "listeningSocketsByProcess with partial keeps what lsof read next to a diagnostic",
-        "milestone": "v0.6",
-        "reason": "Ported and passing in chat_orchestration_listening_ports.rs, but its only production caller in TS is design mode: listeningSocketsByProcess (the address-keeping socket reader) is called from main/services/design-canvas (app-attach.ts, app-launch-core.ts) and BackgroundJobs.designSockets, never from chat background jobs, whose ports go through defaultListeningPortsByProcess (Rust BackgroundJobs::refresh_ports -> default_listening_ports). Design mode and Studios are v0.6 (plan section 10); the case is reached when that lands."
-      },
-      {
-        "title": "readJobSockets answers jobs and attach roots from one ps and two socket reads",
-        "milestone": "v0.6",
-        "reason": "Ported and passing in chat_orchestration_listening_ports.rs, but its only production caller in TS is design mode: readJobSockets (design jobs and attach roots: BackgroundJobs.designSockets) is called from main/services/design-canvas (app-attach.ts, app-launch-core.ts) and BackgroundJobs.designSockets, never from chat background jobs, whose ports go through defaultListeningPortsByProcess (Rust BackgroundJobs::refresh_ports -> default_listening_ports). Design mode and Studios are v0.6 (plan section 10); the case is reached when that lands."
-      },
-      {
-        "title": "a diagnostic on one side's socket read never fails the other",
-        "milestone": "v0.6",
-        "reason": "Ported and passing in chat_orchestration_listening_ports.rs, but its only production caller in TS is design mode: readJobSockets (design jobs and attach roots: BackgroundJobs.designSockets) is called from main/services/design-canvas (app-attach.ts, app-launch-core.ts) and BackgroundJobs.designSockets, never from chat background jobs, whose ports go through defaultListeningPortsByProcess (Rust BackgroundJobs::refresh_ports -> default_listening_ports). Design mode and Studios are v0.6 (plan section 10); the case is reached when that lands."
-      },
-      {
-        "title": "an attach root whose pid is gone answers with no sockets and no rows",
-        "milestone": "v0.6",
-        "reason": "Ported and passing in chat_orchestration_listening_ports.rs, but its only production caller in TS is design mode: readJobSockets (design jobs and attach roots: BackgroundJobs.designSockets) is called from main/services/design-canvas (app-attach.ts, app-launch-core.ts) and BackgroundJobs.designSockets, never from chat background jobs, whose ports go through defaultListeningPortsByProcess (Rust BackgroundJobs::refresh_ports -> default_listening_ports). Design mode and Studios are v0.6 (plan section 10); the case is reached when that lands."
-      },
-      {
-        "title": "portHolders on Linux fails closed when an unreadable process is right above the outermost holder it found",
-        "milestone": "v0.6",
-        "reason": "Ported and passing in chat_orchestration_listening_ports.rs, but its only production caller in TS is design mode: portHolders (design app-attach) is called from main/services/design-canvas (app-attach.ts, app-launch-core.ts) and BackgroundJobs.designSockets, never from chat background jobs, whose ports go through defaultListeningPortsByProcess (Rust BackgroundJobs::refresh_ports -> default_listening_ports). Design mode and Studios are v0.6 (plan section 10); the case is reached when that lands."
-      },
-      {
-        "title": "on Linux, an attach root whose subtree holds another user's unreadable process answers its rows with the failed read",
-        "milestone": "v0.6",
-        "reason": "Ported and passing in chat_orchestration_listening_ports.rs, but its only production caller in TS is design mode: readJobSockets (design jobs and attach roots: BackgroundJobs.designSockets) is called from main/services/design-canvas (app-attach.ts, app-launch-core.ts) and BackgroundJobs.designSockets, never from chat background jobs, whose ports go through defaultListeningPortsByProcess (Rust BackgroundJobs::refresh_ports -> default_listening_ports). Design mode and Studios are v0.6 (plan section 10); the case is reached when that lands."
-      },
-      {
-        "title": "processEnvironmentMarks on Linux reads each /proc/<pid>/environ and fails closed per process",
-        "milestone": "v0.6",
-        "reason": "Ported and passing in chat_orchestration_listening_ports.rs, but its only production caller in TS is design mode: processEnvironmentMarks (design app-attach) is called from main/services/design-canvas (app-attach.ts, app-launch-core.ts) and BackgroundJobs.designSockets, never from chat background jobs, whose ports go through defaultListeningPortsByProcess (Rust BackgroundJobs::refresh_ports -> default_listening_ports). Design mode and Studios are v0.6 (plan section 10); the case is reached when that lands."
-      },
-      {
-        "title": "processEnvironmentMarks on macOS compares ps -E with plain ps, so an environment ps can't show is unreadable",
-        "milestone": "v0.6",
-        "reason": "Ported and passing in chat_orchestration_listening_ports.rs, but its only production caller in TS is design mode: processEnvironmentMarks (design app-attach) is called from main/services/design-canvas (app-attach.ts, app-launch-core.ts) and BackgroundJobs.designSockets, never from chat background jobs, whose ports go through defaultListeningPortsByProcess (Rust BackgroundJobs::refresh_ports -> default_listening_ports). Design mode and Studios are v0.6 (plan section 10); the case is reached when that lands."
-      }
-    ]
+    "reason": "44/44 cases ported (43 cross-platform plus the Linux-only real inherited-socket test over default_listening_ports). aiden_chat_orchestration::listening_ports provides default_socket_reader_deps, read_job_sockets, port_holders, process_environment_marks, process_folders, process_names, and listening_sockets_by_process; production consumers land in Wave I2 (aiden-design-canvas dev-server discovery and loopback watch) and Wave I3 (aiden-desktop wiring)."
   },
   {
     "ts": "main/services/follow-through/notice-delivery.test.ts",
@@ -1936,19 +1740,12 @@
     "kind": "unit",
     "milestone": "v0.2",
     "status": "ported",
-    "excludedCases": [
-      {
-        "title": "a design chat starts with the everyday canvas tools and loads the page and duplicate tools when it needs them",
-        "milestone": "v0.6",
-        "reason": "design canvas tools are design mode (plan v0.6 design and Studios)."
-      }
-    ],
     "rust": [
       "rust/crates/aiden-chat-orchestration/tests/parity/on_demand_tools.rs"
     ],
-    "reason": "aiden_chat_orchestration::prompt::on_demand (OnDemandTools, create_on_demand_tools, prepare/initial_tools/declared_names, on_demand_declared_names) drives chat prompt assembly; desktop turns/generation.rs and aiden-server runtime.rs pass allowOnDemandTools = !preparedBotContext (true) like llm-client.ts, and as in chat-prompt-assembly.ts the controller engages only when codemode is declared, so it stays inert on the real run path until codemode (plan section 10 v0.4 \"codemode, MCP in the loop\").",
+    "reason": "14/14 cases ported. aiden_chat_orchestration::prompt::on_demand (OnDemandTools, create_on_demand_tools, prepare/initial_tools/declared_names, on_demand_declared_names, apply_design_canvas_on_demand_summaries, withheld_until_loaded) drives chat prompt assembly; desktop turns/generation.rs and aiden-server runtime.rs pass allowOnDemandTools = !preparedBotContext (true) like llm-client.ts, and as in chat-prompt-assembly.ts the controller engages only when codemode is declared, so it stays inert on the real run path until codemode (plan section 10 v0.4 \"codemode, MCP in the loop\"). Design-canvas on-demand helpers (apply_design_canvas_on_demand_summaries, withheld_until_loaded) have their production consumers in Wave I2 (aiden-design-canvas) and Wave I3 (aiden-desktop wiring); Wave I2 gate item: run the design-canvas tool-list parity case over the real createDesignCanvasTools in aiden-design-canvas and drop the duplicate DESIGN_CANVAS_*_TOOL_NAMES constants.",
     "portedAgainst": {
-      "commit": "ea7a26c34",
+      "commit": "262ece632",
       "sha256": "80da2ebe1b06bf19354720b4372b17dbb8d92c2e65cd4b2d3089ac7b73a63730"
     }
   },
@@ -3288,8 +3085,16 @@
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "e2e",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.6",
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/design_live_board_tools.rs"
+    ],
+    "reason": "All three cases run through AppHarness with the bundled engine. Copy as image decodes the copied picture: its size, and that the page's part holds more than one colour's worth of pixels. The axe audit is checked as accessible names on every control (audit_names), not axe-core, and the screenshots are not taken.",
+    "portedAgainst": {
+      "commit": "262ece632",
+      "sha256": "62e356313e3ab813d02d0001f1a28f3b5d71cdaa5fbfb4f7c3765c841b118dab"
+    }
   },
   {
     "ts": "tests/e2e/follow-through-lifecycle.spec.ts",
