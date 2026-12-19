@@ -196,3 +196,162 @@ test("DataStore.load coalesces concurrent beforeAccess checks on cache hits", as
   assert.equal((await store.load()).value, 7);
   assert.equal(accessCalls, 3);
 });
+
+test("DataStore.update skips disk writes when the serialized document is unchanged", async (t) => {
+  const root = await temporaryDirectory(t, "aiden-data-store-noop-");
+  const file = path.join(root, "state.json");
+  let dirSyncs = 0;
+  const store = new DataStore<{ count: number }>("state.json", { count: 0 }, () => root, {
+    compact: true,
+    syncDirectory: async () => {
+      dirSyncs += 1;
+    },
+  });
+  await store.update((draft) => {
+    draft.count = 1;
+  });
+  const firstIno = (await fs.stat(file)).ino;
+  assert.equal(dirSyncs, 1);
+
+  await store.update(() => undefined);
+  assert.equal((await fs.stat(file)).ino, firstIno, "no-op update must not replace the file");
+  assert.equal(dirSyncs, 1, "no-op update must not fsync the directory");
+
+  await store.update((draft) => {
+    draft.count = 2;
+  });
+  assert.equal(dirSyncs, 2);
+  assert.deepEqual(JSON.parse(await fs.readFile(file, "utf8")), { count: 2 });
+});
+
+test("DataStore with fsync: false writes atomically without directory fsyncs", async (t) => {
+  const root = await temporaryDirectory(t, "aiden-data-store-nofsync-");
+  const file = path.join(root, "cache.json");
+  let dirSyncs = 0;
+  const store = new DataStore<{ ok: boolean }>("cache.json", { ok: false }, () => root, {
+    compact: true,
+    fsync: false,
+    syncDirectory: async () => {
+      dirSyncs += 1;
+    },
+  });
+  await store.update((draft) => {
+    draft.ok = true;
+  });
+  assert.equal(dirSyncs, 0);
+  assert.deepEqual(JSON.parse(await fs.readFile(file, "utf8")), { ok: true });
+});
+
+test("DataStore.update does not elide when mode is permissive, disk was altered, or directory fsync failed", async (t) => {
+  const root = await temporaryDirectory(t, "aiden-data-store-elide-safety-");
+  const file = path.join(root, "private.json");
+  let failSync = false;
+  let dirSyncs = 0;
+  const store = new DataStore<{ count: number }>("private.json", { count: 0 }, () => root, {
+    compact: true,
+    fileMode: 0o600,
+    reloadBeforeWrite: false,
+    syncDirectory: async () => {
+      dirSyncs += 1;
+      if (failSync) throw new Error("synthetic directory sync failure");
+    },
+  });
+
+  await store.update((draft) => {
+    draft.count = 1;
+  });
+  assert.equal(dirSyncs, 1);
+
+  // 1. Permissive file mode must be re-hardened instead of elided.
+  await fs.chmod(file, 0o644);
+  await store.update(() => undefined);
+  assert.equal((await fs.stat(file)).mode & 0o777, 0o600, "permissive file must be re-hardened");
+  assert.equal(dirSyncs, 2);
+
+  // 2. Externally edited file must be restored when reloadBeforeWrite is false.
+  await fs.writeFile(file, '{"count":9}\n', { mode: 0o600 });
+  await store.update(() => undefined);
+  assert.deepEqual(JSON.parse(await fs.readFile(file, "utf8")), { count: 1 });
+  assert.equal(dirSyncs, 3);
+
+  // 3. Externally deleted file must be recreated instead of elided.
+  await fs.rm(file);
+  await store.update(() => undefined);
+  assert.deepEqual(JSON.parse(await fs.readFile(file, "utf8")), { count: 1 });
+  assert.equal(dirSyncs, 4);
+
+  // 4. Failed post-rename syncDirectory must be retried on the next byte-identical write.
+  failSync = true;
+  await assert.rejects(
+    store.update((draft) => {
+      draft.count = 2;
+    }),
+    /synthetic directory sync failure/u,
+  );
+  assert.equal(dirSyncs, 5);
+  failSync = false;
+  await store.update(() => undefined);
+  assert.equal(dirSyncs, 6, "pending directory fsync must be retried on identical write");
+
+  // 5. Subsequent truly identical healthy write elides again.
+  const healthyIno = (await fs.stat(file)).ino;
+  await store.update(() => undefined);
+  assert.equal((await fs.stat(file)).ino, healthyIno);
+  assert.equal(dirSyncs, 6);
+});
+
+test("DataStore.update does not elide when destination pathname is replaced while elision descriptor is open", async (t) => {
+  const root = await temporaryDirectory(t, "aiden-data-store-elide-race-");
+  const file = path.join(root, "state.json");
+  let replaceOnNextElision = false;
+  let dirSyncs = 0;
+  const store = new DataStore<{ count: number }>("state.json", { count: 0 }, () => root, {
+    compact: true,
+    fileMode: 0o600,
+    syncDirectory: async () => {
+      dirSyncs += 1;
+    },
+    beforeElisionRecheck: async () => {
+      if (!replaceOnNextElision) return;
+      replaceOnNextElision = false;
+      const replacement = path.join(root, "external-replacement.tmp");
+      await fs.writeFile(replacement, '{"count":999}\n', { mode: 0o600 });
+      await fs.rename(replacement, file);
+    },
+  });
+
+  await store.update((draft) => {
+    draft.count = 1;
+  });
+  assert.equal(dirSyncs, 1);
+
+  replaceOnNextElision = true;
+  await store.update(() => undefined);
+  assert.equal(dirSyncs, 2, "must not elide after external atomic replacement");
+  assert.deepEqual(JSON.parse(await fs.readFile(file, "utf8")), { count: 1 });
+});
+
+test("DataStore.update with lastGoodBackup does not elide when .last-good backup is missing", async (t) => {
+  const root = await temporaryDirectory(t, "aiden-data-store-lastgood-elide-");
+  const file = path.join(root, "state.json");
+  const backup = `${file}.last-good`;
+  let dirSyncs = 0;
+  const store = new DataStore<{ count: number }>("state.json", { count: 0 }, () => root, {
+    compact: true,
+    fileMode: 0o600,
+    lastGoodBackup: true,
+    syncDirectory: async () => {
+      dirSyncs += 1;
+    },
+  });
+
+  await store.update((draft) => {
+    draft.count = 7;
+  });
+  const syncsAfterFirstWrite = dirSyncs;
+  await fs.rm(backup);
+
+  await store.update(() => undefined);
+  assert.ok(dirSyncs > syncsAfterFirstWrite, "missing .last-good must prevent elision");
+  assert.deepEqual(JSON.parse(await fs.readFile(backup, "utf8")), { count: 7 });
+});

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdtemp, rm, stat, readFile, writeFile, symlink } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, stat, readFile, writeFile, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type AssistantMessage } from "@earendil-works/pi-ai";
@@ -44,7 +44,7 @@ test("retained output survives restart but never crosses chat, authority, tool, 
       ["chat-a", scope, new Set(["read_file"])],
     ] as const)
       await assert.rejects(reopened.read(chat, authority, tools, handle, 0, 8_000), /unavailable/u);
-    assert.equal((await stat(join(root, "tool-output-spills.json"))).mode & 0o777, 0o600);
+    assert.equal((await stat(join(root, "tool-output-spills-v2.json"))).mode & 0o777, 0o600);
     await assert.rejects(store.read("chat-a", scope, new Set(["run_command"]), "../secret", 0, 1));
     await assert.rejects(store.read("chat-a", scope, new Set(["run_command"]), handle, 0, 8_001));
     await assert.rejects(
@@ -63,7 +63,10 @@ test("retained output survives restart but never crosses chat, authority, tool, 
       /unavailable/u,
     );
     await reopened.pruneExpired();
-    assert.deepEqual(JSON.parse(await readFile(join(root, "tool-output-spills.json"), "utf8")), []);
+    assert.deepEqual(
+      JSON.parse(await readFile(join(root, "tool-output-spills-v2.json"), "utf8")),
+      [],
+    );
     now = 1_000;
     await reopened.deleteByChat("chat-a");
     await assert.rejects(
@@ -204,10 +207,24 @@ test("global retention is bounded and non-source tool executions cannot spill pr
       store.read("a", scope, new Set(["run_command"]), first, 0, 1),
       /unavailable/u,
     );
-    const records = JSON.parse(await readFile(join(root, "tool-output-spills.json"), "utf8")) as {
-      text: string;
+    const records = JSON.parse(
+      await readFile(join(root, "tool-output-spills-v2.json"), "utf8"),
+    ) as {
+      handle: string;
+      length: number;
+      text?: string;
     }[];
-    assert.ok(records.reduce((sum, row) => sum + row.text.length, 0) <= 4_000_000);
+    assert.ok(records.reduce((sum, row) => sum + (row.text?.length ?? row.length), 0) <= 4_000_000);
+    assert.equal(
+      records.every((row) => row.text === undefined),
+      true,
+      "payload text must live in per-handle blob files rather than the rewritten v2 index",
+    );
+    await assert.rejects(
+      stat(join(root, "tool-output-spills-blobs", `${first}.txt`)),
+      { code: "ENOENT" },
+      "evicted output blob must be removed from disk",
+    );
     const tools = createDurableToolOutputs({
       tools: [
         {
@@ -232,7 +249,7 @@ test("global retention is bounded and non-source tool executions cannot spill pr
     const result = await tools[0]!.execute("child", {});
     assert.match(JSON.stringify(result.content), /no retained output/u);
     assert.doesNotMatch(
-      await readFile(join(root, "tool-output-spills.json"), "utf8"),
+      await readFile(join(root, "tool-output-spills-v2.json"), "utf8"),
       /private-child/u,
     );
     const mcp = await executeMcpAgentTool(async () => ({
@@ -550,6 +567,240 @@ test("text-only MCP image projection preserves scoped output recovery through tr
     );
     current = false;
     await assert.rejects(tools[1]!.execute("revoked", { handle }), /revoked/u);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("ToolOutputStore reads legacy inline entries, sweeps orphan blobs, and rejects symlinked blob directories", async () => {
+  const root = await mkdtemp(join(tmpdir(), "aiden-spill-legacy-"));
+  try {
+    const scope = toolOutputScope("legacy-scope");
+    const legacyHandle = "11111111-1111-4111-8111-111111111111";
+    const now = 50_000;
+    await writeFile(
+      join(root, "tool-output-spills.json"),
+      JSON.stringify([
+        {
+          handle: legacyHandle,
+          chat: toolOutputScope("chat-legacy"),
+          scope,
+          tool: "run_command",
+          text: "legacy inline output",
+          createdAt: now,
+        },
+      ]),
+      { mode: 0o600 },
+    );
+    const store = new ToolOutputStore(
+      () => root,
+      () => now + 100,
+    );
+    assert.match(
+      await store.read("chat-legacy", scope, new Set(["run_command"]), legacyHandle, 0, 100),
+      /legacy inline output/u,
+    );
+
+    // Putting a new large output keeps the v2 index tiny while storing payload in its own blob
+    // and leaving the legacy v1 file strictly v1-compatible (inline text only).
+    const nextHandle = await store.put(
+      "chat-legacy",
+      scope,
+      "run_command",
+      "A".repeat(100_000),
+      () => true,
+    );
+    const indexSize = (await stat(join(root, "tool-output-spills-v2.json"))).size;
+    assert.ok(indexSize < 2_000, `expected small v2 index, got ${indexSize} bytes`);
+    const legacyDisk = JSON.parse(
+      await readFile(join(root, "tool-output-spills.json"), "utf8"),
+    ) as Array<{ handle: string; text?: string; length?: number }>;
+    assert.equal(legacyDisk.length, 1);
+    assert.equal(legacyDisk[0]?.text, "legacy inline output");
+    assert.equal(legacyDisk[0]?.length, undefined);
+
+    // An orphan blob left from a crash is cleaned up on pruneExpired().
+    const orphanHandle = "22222222-2222-4222-8222-222222222222";
+    const orphanPath = join(root, "tool-output-spills-blobs", `${orphanHandle}.txt`);
+    await writeFile(orphanPath, "stale", { mode: 0o600 });
+    await store.pruneExpired();
+    await assert.rejects(stat(orphanPath), { code: "ENOENT" });
+    assert.match(
+      await store.read("chat-legacy", scope, new Set(["run_command"]), nextHandle, 0, 16),
+      /AAAAAAAAAAAAAAAA/u,
+    );
+
+    // A symlinked blob directory fails closed.
+    const symlinkRoot = await mkdtemp(join(tmpdir(), "aiden-spill-symlink-"));
+    try {
+      const outside = join(symlinkRoot, "outside");
+      await writeFile(outside, "nope");
+      await symlink(outside, join(symlinkRoot, "tool-output-spills-blobs"));
+      const symlinkStore = new ToolOutputStore(() => symlinkRoot);
+      await assert.rejects(
+        symlinkStore.put("chat-a", scope, "run_command", "data", () => true),
+        /storage directory is invalid/u,
+      );
+    } finally {
+      await rm(symlinkRoot, { recursive: true, force: true });
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("concurrent put() and deleteByChat()/pruneExpired() never sweep live committed blobs", async () => {
+  const root = await mkdtemp(join(tmpdir(), "aiden-spill-concurrent-"));
+  try {
+    const store = new ToolOutputStore(() => root);
+    const scope = toolOutputScope("concurrent-scope");
+    await store.put("chat-gone", scope, "run_command", "to-delete", () => true);
+
+    const handles: string[] = [];
+    await Promise.all([
+      store.deleteByChat("chat-gone"),
+      ...Array.from({ length: 8 }, async (_, i) => {
+        const handle = await store.put("chat-live", scope, "run_command", `live-${i}`, () => true);
+        handles.push(handle);
+      }),
+      store.pruneExpired(),
+    ]);
+
+    for (const [index, handle] of handles.entries()) {
+      const content = await store.read("chat-live", scope, new Set(["run_command"]), handle, 0, 64);
+      assert.match(content, new RegExp(`live-\\d`, "u"), `live handle ${index} must stay readable`);
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("ToolOutputStore retains the blob when index publication throws during post-rename directory fsync", async () => {
+  const root = await mkdtemp(join(tmpdir(), "aiden-spill-post-rename-sync-"));
+  try {
+    let failNextSync = true;
+    const store = new ToolOutputStore(
+      () => root,
+      () => 100_000,
+      "tool-output-spills.json",
+      {
+        syncDirectory: async () => {
+          if (failNextSync) {
+            failNextSync = false;
+            throw new Error("synthetic post-rename syncDirectory failure");
+          }
+        },
+      },
+    );
+    const scope = toolOutputScope("sync-failure");
+    await assert.rejects(
+      store.put("chat-sync", scope, "run_command", "retained-after-sync-error", () => true),
+      /synthetic post-rename syncDirectory failure/u,
+    );
+
+    const rows = JSON.parse(
+      await readFile(join(root, "tool-output-spills-v2.json"), "utf8"),
+    ) as Array<{ handle: string }>;
+    assert.equal(rows.length, 1);
+    const publishedHandle = rows[0]!.handle;
+
+    // Both the in-process store and a fresh restarted store must still read the retained blob.
+    assert.match(
+      await store.read("chat-sync", scope, new Set(["run_command"]), publishedHandle, 0, 64),
+      /retained-after-sync-error/u,
+    );
+    const restarted = new ToolOutputStore(
+      () => root,
+      () => 100_050,
+    );
+    assert.match(
+      await restarted.read("chat-sync", scope, new Set(["run_command"]), publishedHandle, 0, 64),
+      /retained-after-sync-error/u,
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("ToolOutputStore migrates intermediate mixed v1 externalized rows into the v2 index idempotently", async () => {
+  const root = await mkdtemp(join(tmpdir(), "aiden-spill-mixed-v1-"));
+  try {
+    const scope = toolOutputScope("mixed-v1");
+    const inlineHandle = "33333333-3333-4333-8333-333333333333";
+    const externalHandle = "44444444-4444-4444-8444-444444444444";
+    const externalBody = "intermediate externalized tool output payload";
+    const now = 200_000;
+
+    await mkdir(join(root, "tool-output-spills-blobs"), { recursive: true, mode: 0o700 });
+    await writeFile(join(root, "tool-output-spills-blobs", `${externalHandle}.txt`), externalBody, {
+      mode: 0o600,
+    });
+    await writeFile(
+      join(root, "tool-output-spills.json"),
+      JSON.stringify([
+        {
+          handle: inlineHandle,
+          chat: toolOutputScope("chat-mixed"),
+          scope,
+          tool: "run_command",
+          text: "legacy inline payload",
+          createdAt: now - 50,
+        },
+        {
+          handle: externalHandle,
+          chat: toolOutputScope("chat-mixed"),
+          scope,
+          tool: "run_command",
+          length: externalBody.length,
+          createdAt: now,
+        },
+      ]),
+      { mode: 0o600 },
+    );
+
+    const store = new ToolOutputStore(
+      () => root,
+      () => now + 100,
+    );
+    assert.match(
+      await store.read("chat-mixed", scope, new Set(["run_command"]), externalHandle, 0, 100),
+      /intermediate externalized tool output payload/u,
+    );
+    assert.match(
+      await store.read("chat-mixed", scope, new Set(["run_command"]), inlineHandle, 0, 100),
+      /legacy inline payload/u,
+    );
+
+    // Verify legacy file now contains only inline rows and v2 contains the migrated row.
+    const legacyAfter = JSON.parse(
+      await readFile(join(root, "tool-output-spills.json"), "utf8"),
+    ) as Array<{ handle: string; text?: string; length?: number }>;
+    assert.deepEqual(
+      legacyAfter.map((row) => row.handle),
+      [inlineHandle],
+    );
+    const v2After = JSON.parse(
+      await readFile(join(root, "tool-output-spills-v2.json"), "utf8"),
+    ) as Array<{ handle: string; length: number }>;
+    assert.deepEqual(
+      v2After.map((row) => row.handle),
+      [externalHandle],
+    );
+
+    // Restart and prune must keep both migrated externalized output and inline output readable.
+    const restarted = new ToolOutputStore(
+      () => root,
+      () => now + 200,
+    );
+    await restarted.pruneExpired();
+    assert.match(
+      await restarted.read("chat-mixed", scope, new Set(["run_command"]), externalHandle, 0, 100),
+      /intermediate externalized tool output payload/u,
+    );
+    assert.match(
+      await restarted.read("chat-mixed", scope, new Set(["run_command"]), inlineHandle, 0, 100),
+      /legacy inline payload/u,
+    );
   } finally {
     await rm(root, { recursive: true, force: true });
   }
