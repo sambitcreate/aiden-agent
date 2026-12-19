@@ -1280,6 +1280,13 @@ export function ChatPane({ chatId }: { chatId: string }) {
     request: number;
   } | null>(null);
   const revealRequestCounterRef = React.useRef(0);
+  const activeRevealMessage = React.useMemo(
+    () =>
+      revealMessage?.chatId === chatId
+        ? { messageId: revealMessage.messageId, request: revealMessage.request }
+        : null,
+    [chatId, revealMessage],
+  );
 
   const handleJumpToMessage = React.useCallback(
     async (messageId: string) => {
@@ -6161,11 +6168,7 @@ export function ChatPane({ chatId }: { chatId: string }) {
                 onLoadNewer={openedDraft ? undefined : handleLoadNewer}
                 onJumpToOldest={openedDraft ? undefined : handleJumpToOldest}
                 onJumpToNewest={openedDraft ? undefined : handleJumpToNewest}
-                revealMessage={
-                  revealMessage?.chatId === chatId
-                    ? { messageId: revealMessage.messageId, request: revealMessage.request }
-                    : null
-                }
+                revealMessage={activeRevealMessage}
                 forkSummary={
                   forkSummary
                     ? {

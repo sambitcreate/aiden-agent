@@ -1185,3 +1185,68 @@ test("MessageList hides streaming reply when active prompt is evicted (hasNewer)
     cleanup();
   }
 });
+
+test("MessageList does not re-jump to a previously revealed message when new messages append", () => {
+  const initialMessages = longChat(100);
+  const view = render(
+    <ScrollArea focusRegion="chat">
+      <MessageList
+        chatId="chat-reveal-once"
+        messages={initialMessages}
+        revealMessage={{ messageId: "msg-0", request: 1 }}
+        streamingText={null}
+        streamingReasoning={null}
+        timeline={null}
+        liveSubagents={[]}
+        subagentsEnabled={false}
+        onOpenSubagent={() => undefined}
+        agentActivity={null}
+        error={null}
+      />
+    </ScrollArea>,
+  );
+  const scroller = view.container.querySelector<HTMLElement>("[data-scroll-top]")!;
+  assert.ok(scroller, "expected scroll viewport");
+  assert.equal(scroller.scrollTop, 0, "initial reveal scrolls to oldest message");
+
+  // User scrolls back to the bottom.
+  Object.defineProperty(scroller, "clientHeight", { value: 600, configurable: true });
+  Object.defineProperty(scroller, "scrollHeight", { value: 12_000, configurable: true });
+  scroller.scrollTop = 11_400;
+  fireEvent.scroll(scroller);
+
+  // Appending a new turn while the same revealMessage request remains mounted
+  // must keep the viewport at the bottom instead of yanking back to msg-0.
+  const nextMessages: ChatMessage[] = [
+    ...initialMessages,
+    {
+      id: "msg-100",
+      role: "user",
+      content: "Continue at the newest edge",
+      createdAt: 100_000,
+    },
+  ];
+  view.rerender(
+    <ScrollArea focusRegion="chat">
+      <MessageList
+        chatId="chat-reveal-once"
+        messages={nextMessages}
+        revealMessage={{ messageId: "msg-0", request: 1 }}
+        streamingText={null}
+        streamingReasoning={null}
+        timeline={null}
+        liveSubagents={[]}
+        subagentsEnabled={false}
+        onOpenSubagent={() => undefined}
+        agentActivity={null}
+        error={null}
+      />
+    </ScrollArea>,
+  );
+  assert.equal(
+    scroller.scrollTop,
+    11_400,
+    "appending a message must not re-apply an already handled revealMessage request",
+  );
+  cleanup();
+});

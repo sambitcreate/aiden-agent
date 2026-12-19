@@ -1645,6 +1645,7 @@ export const MessageList = React.memo(function MessageList({
   const forkMenuHandlerRef = React.useRef<DelegatedForkMenuHandle | null>(null);
   const skipNextAnchorRef = React.useRef(false);
   const pendingEdgeScrollRef = React.useRef<"top" | "bottom" | null>(null);
+  const handledRevealRef = React.useRef<{ chatId: string; request: number } | null>(null);
   const isBrowser = typeof window !== "undefined";
   const gapPx = compact ? 16 : 20;
   const isVirtualized = isBrowser && messages.length > VIRTUALIZE_MESSAGE_THRESHOLD;
@@ -2416,10 +2417,17 @@ export const MessageList = React.memo(function MessageList({
   // check-aiden-rules: allow no-unreasoned-state-sync syncs virtual scroll window with DOM scrollTop when revealing a target message
   React.useLayoutEffect(() => {
     if (!isBrowser || !revealMessage) return;
+    if (
+      handledRevealRef.current?.chatId === chatId &&
+      handledRevealRef.current.request === revealMessage.request
+    ) {
+      return;
+    }
     const targetIndex = messages.findIndex((message) => message.id === revealMessage.messageId);
     if (targetIndex < 0) return;
     const scroller = transcriptRef.current?.closest<HTMLElement>("[data-scroll-top]");
     if (!scroller) return;
+    handledRevealRef.current = { chatId, request: revealMessage.request };
     const viewportHeight =
       scroller.clientHeight > 0 ? scroller.clientHeight : DEFAULT_VIRTUAL_VIEWPORT_HEIGHT;
     if (isVirtualized && virtualLayoutRef.current) {
