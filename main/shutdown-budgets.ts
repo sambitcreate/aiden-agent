@@ -54,6 +54,7 @@ export const SHUTDOWN_BUDGET_MS = {
   imageRuns: 5_000,
   studioAssets: 2_000,
   piRuntimeEffects: 2_000,
+  memoryStore: 2_000,
   browser: 3_000,
   botComputers: 5_000,
   // Recordings get 2 s, SSH hosts 5 s and the local `daemon stop` helper 10 s.
@@ -119,6 +120,7 @@ export const SHUTDOWN_HARD_CEILING_MS = (() => {
     b.terminalHistory + b.terminalDaemon,
     b.imageRuns + b.studioAssets,
     b.piRuntimeEffects,
+    b.memoryStore,
     b.browser,
     b.botComputers,
     b.devices,

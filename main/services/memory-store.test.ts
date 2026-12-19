@@ -1349,7 +1349,7 @@ test("deleteSourceChat uses indexed SEARCH plans without full-table SCANs", asyn
   );
 });
 
-test("SQLite WAL uses FULL sync durability and caps main-process busy timeout at 100 ms while CLI stores keep 5,000 ms", async (t) => {
+test("SQLite WAL uses NORMAL sync durability and caps main-process busy timeout at 100 ms while CLI stores keep 5,000 ms", async (t) => {
   const root = await mkdtemp(path.join(os.tmpdir(), "aiden-memory-pragmas-"));
   const legacyRoot = await mkdtemp(path.join(os.tmpdir(), "aiden-memory-legacy-"));
   const cliStore = new MemoryStore({ root: () => root });
@@ -1393,8 +1393,8 @@ test("SQLite WAL uses FULL sync durability and caps main-process busy timeout at
   spy.mock.restore();
 
   assert.deepEqual(observed, [
-    { busyTimeout: 5_000, synchronous: 2, journalMode: "wal" },
-    { busyTimeout: MAIN_MEMORY_BUSY_TIMEOUT_MS, synchronous: 2, journalMode: "wal" },
+    { busyTimeout: 5_000, synchronous: 1, journalMode: "wal" },
+    { busyTimeout: MAIN_MEMORY_BUSY_TIMEOUT_MS, synchronous: 1, journalMode: "wal" },
   ]);
 
   const acquireWriteLock = () =>
@@ -1575,4 +1575,286 @@ test("appending 1 message via memoryMetadataForChat over a 4,000-document worksp
     );
   }
   assert.equal((await store.recall(workspace, "obsidiananchor1000")).length, 1);
+});
+
+test("deferred FTS5 worker indexes queued document inserts, updates, and deletes with clean FTS5 integrity", async (t) => {
+  const { store, root } = await fixture(t, 10_000);
+  await store.replaceChatMetadata(workspace, "chat-worker", [
+    {
+      id: "doc-1",
+      kind: "transcript",
+      text: "Initial zirconium architecture notes.",
+      chatId: "chat-worker",
+      sourceId: "m-1",
+      createdAt: 1_000,
+    },
+    {
+      id: "doc-2",
+      kind: "artifact",
+      text: "Artifact cobalt blueprint summary.",
+      chatId: "chat-worker",
+      sourceId: "a-1",
+      createdAt: 2_000,
+    },
+  ]);
+
+  const dbFile = path.join(root, "memory-v1.sqlite");
+  const inspector = new DatabaseSync(dbFile);
+  t.after(() => inspector.close());
+
+  const triggerNames = (
+    inspector
+      .prepare(
+        "SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'memory_documents' ORDER BY name",
+      )
+      .all() as Array<{ name: string }>
+  ).map((row) => row.name);
+  assert.deepEqual(triggerNames, [
+    "memory_documents_fts_queue_ad",
+    "memory_documents_fts_queue_ai",
+    "memory_documents_fts_queue_au",
+  ]);
+
+  assert.equal(await store.waitForDocumentIndexDrain(5_000), true);
+  assert.equal((await store.recall(workspace, "zirconium")).length, 1);
+  assert.equal((await store.recall(workspace, "cobalt blueprint")).length, 1);
+
+  // Edit doc-1 and delete doc-2, then verify FTS5 updates and integrity-check.
+  await store.replaceChatMetadata(workspace, "chat-worker", [
+    {
+      id: "doc-1",
+      kind: "transcript",
+      text: "Revised titanium architecture notes.",
+      chatId: "chat-worker",
+      sourceId: "m-1",
+      createdAt: 1_000,
+    },
+  ]);
+  assert.equal(await store.waitForDocumentIndexDrain(5_000), true);
+  assert.deepEqual(await store.recall(workspace, "zirconium"), []);
+  assert.deepEqual(await store.recall(workspace, "cobalt blueprint"), []);
+  assert.equal((await store.recall(workspace, "titanium")).length, 1);
+
+  const pending = inspector
+    .prepare("SELECT count(*) AS n FROM memory_documents_fts_queue")
+    .get() as { n: number };
+  assert.equal(Number(pending.n), 0);
+  assert.doesNotThrow(() => {
+    inspector.exec(
+      "INSERT INTO memory_documents_fts(memory_documents_fts) VALUES ('integrity-check')",
+    );
+  });
+});
+
+test("reopening after an unclean shutdown resumes draining pending FTS5 queue rows", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "aiden-memory-crash-recovery-"));
+  const store1 = new MemoryStore({ root: () => root, now: () => 5_000 });
+  t.after(async () => {
+    await store1.close();
+    await rm(root, { recursive: true, force: true });
+  });
+
+  await store1.list(workspace);
+  await store1.close();
+
+  // Simulate an unclean exit where rows were committed to memory_documents (and
+  // queued by the trigger) before the worker could drain them.
+  const dbFile = path.join(root, "memory-v1.sqlite");
+  const raw = new DatabaseSync(dbFile);
+  try {
+    raw
+      .prepare(
+        `
+        INSERT INTO memory_documents (
+          id, scope_kind, scope_id, kind, normalized_text, source_chat_id, source_id, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      `,
+      )
+      .run(
+        "crash-doc-1",
+        workspace.kind,
+        workspace.id,
+        "transcript",
+        "Recovered nebula checkpoint payload.",
+        "chat-crash",
+        "m-crash-1",
+        5_000,
+      );
+    const queuedBefore = raw
+      .prepare("SELECT count(*) AS n FROM memory_documents_fts_queue")
+      .get() as { n: number };
+    assert.equal(Number(queuedBefore.n), 1);
+  } finally {
+    raw.close();
+  }
+
+  const store2 = new MemoryStore({ root: () => root, now: () => 6_000 });
+  t.after(async () => {
+    await store2.close();
+  });
+
+  await store2.list(workspace);
+  assert.equal(await store2.waitForDocumentIndexDrain(5_000), true);
+  const hits = await store2.recall(workspace, "nebula checkpoint");
+  assert.equal(hits.length, 1);
+  assert.equal(hits[0]?.citation, "transcript:chat-crash/m-crash-1");
+});
+
+test("opening a legacy database drops inline memory_documents triggers and preserves existing FTS5 hits", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "aiden-memory-legacy-triggers-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+
+  const dbFile = path.join(root, "memory-v1.sqlite");
+  const legacy = new DatabaseSync(dbFile);
+  try {
+    legacy.exec(`
+      PRAGMA journal_mode = WAL;
+      CREATE TABLE memory_documents (
+        id TEXT PRIMARY KEY,
+        scope_kind TEXT NOT NULL CHECK (scope_kind IN ('bot', 'workspace')),
+        scope_id TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('transcript', 'artifact')),
+        normalized_text TEXT NOT NULL,
+        source_chat_id TEXT NOT NULL,
+        source_id TEXT NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE VIRTUAL TABLE memory_documents_fts USING fts5(
+        normalized_text,
+        content='memory_documents',
+        content_rowid='rowid',
+        tokenize='unicode61 remove_diacritics 2'
+      );
+      CREATE TRIGGER memory_documents_ai AFTER INSERT ON memory_documents BEGIN
+        INSERT INTO memory_documents_fts(rowid, normalized_text) VALUES (new.rowid, new.normalized_text);
+      END;
+      CREATE TRIGGER memory_documents_ad AFTER DELETE ON memory_documents BEGIN
+        INSERT INTO memory_documents_fts(memory_documents_fts, rowid, normalized_text)
+          VALUES ('delete', old.rowid, old.normalized_text);
+      END;
+    `);
+    legacy
+      .prepare(
+        `
+        INSERT INTO memory_documents (
+          id, scope_kind, scope_id, kind, normalized_text, source_chat_id, source_id, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      `,
+      )
+      .run(
+        "legacy-doc-1",
+        workspace.kind,
+        workspace.id,
+        "transcript",
+        "Legacy solstice transcript entry.",
+        "chat-legacy",
+        "m-1",
+        1_000,
+      );
+  } finally {
+    legacy.close();
+  }
+
+  const store = new MemoryStore({ root: () => root, now: () => 2_000 });
+  t.after(() => store.close());
+
+  const existingHits = await store.recall(workspace, "solstice");
+  assert.equal(existingHits.length, 1);
+
+  await store.replaceChatMetadata(workspace, "chat-new", [
+    {
+      id: "new-doc-1",
+      kind: "transcript",
+      text: "Fresh equinox transcript entry.",
+      chatId: "chat-new",
+      sourceId: "m-2",
+      createdAt: 2_000,
+    },
+  ]);
+  assert.equal(await store.waitForDocumentIndexDrain(5_000), true);
+  assert.equal((await store.recall(workspace, "equinox")).length, 1);
+
+  await store.close();
+  const verify = new DatabaseSync(dbFile);
+  t.after(() => verify.close());
+  const oldTriggers = verify
+    .prepare(
+      "SELECT name FROM sqlite_master WHERE type = 'trigger' AND name IN ('memory_documents_ai', 'memory_documents_ad')",
+    )
+    .all();
+  assert.equal(oldTriggers.length, 0);
+  assert.doesNotThrow(() => {
+    verify.exec(
+      "INSERT INTO memory_documents_fts(memory_documents_fts) VALUES ('integrity-check')",
+    );
+  });
+});
+
+test("concurrent desktop and CLI writes with background FTS5 indexing complete without SQLITE_BUSY and drain cleanly on close", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "aiden-memory-concurrent-"));
+  const legacyRoot = await mkdtemp(path.join(os.tmpdir(), "aiden-memory-concurrent-legacy-"));
+  const desktopStore = createMainMemoryStore({
+    root: () => root,
+    userDataPath: async () => legacyRoot,
+    listWorkspaces: async () => [],
+  });
+  const cliStore = new MemoryStore({ root: () => root });
+  t.after(async () => {
+    await desktopStore.close();
+    await cliStore.close();
+    await rm(root, { recursive: true, force: true });
+    await rm(legacyRoot, { recursive: true, force: true });
+  });
+
+  // Warm both stores (in production desktop and CLI are separate OS processes).
+  await desktopStore.list(workspace);
+  await cliStore.list(workspace);
+
+  for (let round = 0; round < 3; round += 1) {
+    await Promise.all([
+      desktopStore.replaceChatMetadata(
+        workspace,
+        `desktop-chat-${round}`,
+        Array.from({ length: 100 }, (_, index) => ({
+          id: `desktop-doc-${round}-${index}`,
+          kind: "transcript" as const,
+          text: `Desktop concurrent token alpha${round}x${index} in shared memory store.`,
+          chatId: `desktop-chat-${round}`,
+          sourceId: `dm-${round}-${index}`,
+          createdAt: 1_000 + round * 1_000 + index,
+        })),
+      ),
+      cliStore.replaceChatMetadata(
+        workspace,
+        `cli-chat-${round}`,
+        Array.from({ length: 100 }, (_, index) => ({
+          id: `cli-doc-${round}-${index}`,
+          kind: "transcript" as const,
+          text: `CLI concurrent token omega${round}x${index} in shared memory store.`,
+          chatId: `cli-chat-${round}`,
+          sourceId: `cm-${round}-${index}`,
+          createdAt: 2_000 + round * 1_000 + index,
+        })),
+      ),
+    ]);
+  }
+
+  assert.equal(await desktopStore.waitForDocumentIndexDrain(5_000), true);
+  assert.equal((await desktopStore.recall(workspace, "alpha2x99")).length, 1);
+  assert.equal((await cliStore.recall(workspace, "omega2x99")).length, 1);
+
+  await desktopStore.close();
+  await cliStore.close();
+
+  const verify = new DatabaseSync(path.join(root, "memory-v1.sqlite"));
+  t.after(() => verify.close());
+  const pending = verify.prepare("SELECT count(*) AS n FROM memory_documents_fts_queue").get() as {
+    n: number;
+  };
+  assert.equal(Number(pending.n), 0);
+  assert.doesNotThrow(() => {
+    verify.exec(
+      "INSERT INTO memory_documents_fts(memory_documents_fts) VALUES ('integrity-check')",
+    );
+  });
 });

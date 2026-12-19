@@ -179,6 +179,7 @@ import {
 } from "./services/subagents/subagent-packaged-soak-core.js";
 import { subagentsEnabled } from "./services/subagents/feature-flag.js";
 import { piRuntimeEffectStore } from "./services/pi-runtime-effect-store.js";
+import { memoryStore } from "./services/memory-store-main.js";
 import { displayImageArtifactStore } from "./services/display-image-artifact-store.js";
 import { toolOutputStore } from "./services/tool-output-store.js";
 import { generativeUiArtifactStore } from "./services/generative-ui-artifact-store.js";
@@ -1209,6 +1210,15 @@ async function runShutdownAndQuit(settingsPrepared: boolean): Promise<void> {
     label: "Pi runtime effect journal",
     budgetMs: SHUTDOWN_BUDGET_MS.piRuntimeEffects,
     run: () => piRuntimeEffectStore.close(),
+  });
+
+  processTeardownRegistry.register({
+    order: TEARDOWN_ORDER.PARALLEL_SUBSYSTEMS,
+    parallelGroup: "subsystems",
+    scope: "memory",
+    label: "Memory store",
+    budgetMs: SHUTDOWN_BUDGET_MS.memoryStore,
+    run: () => memoryStore.close(),
   });
 
   processTeardownRegistry.register({

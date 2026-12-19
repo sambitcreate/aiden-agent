@@ -554,6 +554,16 @@ const sqlitePreflightWorkerResult = await build({
 });
 validateExternalImports([sqlitePreflightWorkerResult.metafile]);
 
+// Standalone Node worker_threads entry for off-thread MemoryStore FTS5 indexing.
+const memoryFtsIndexerWorkerResult = await build({
+  ...commonBuildOptions(),
+  banner: {},
+  entryPoints: [resolve(pkgDir, "../../main/services/memory-fts-indexer-worker.ts")],
+  outfile: join(appDir, "memory-fts-indexer-worker.js"),
+  splitting: false,
+});
+validateExternalImports([memoryFtsIndexerWorkerResult.metafile]);
+
 // Every output that carries one of the resolving modules must sit in the
 // lazy entries' directory, or a variable import resolves to a missing file.
 for (const resolver of [

@@ -1,3 +1,7 @@
+import {
+  MEMORY_FTS_INDEXER_CLOSE_DRAIN_TIMEOUT_MS,
+  MemoryFtsIndexerClient,
+} from "./memory-fts-indexer-client.js";
 import { initializeSqliteReclamation, reclaimSqlitePages } from "./sqlite-reclamation.js";
 import { randomUUID } from "node:crypto";
 import { chmodSync, realpathSync } from "node:fs";
@@ -81,6 +85,7 @@ const MAX_SCOPE_DOCUMENTS = 5_000;
 const MAX_CHAT_DOCUMENTS = 1_000;
 const MAX_PREPARED_CHAT_CACHES = 64;
 const DEFAULT_BUSY_TIMEOUT_MS = 5_000;
+const DEFAULT_RECALL_DRAIN_TIMEOUT_MS = 2_000;
 const SECRET_LIKE =
   /(?:-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:api[_ -]?key|secret|password)\s*[:=]|\bbearer(?:\s*[:=]\s*|\s+)[A-Za-z0-9._~+/-]{12,}|\bsk-[A-Za-z0-9_-]{16,}|\bgh[pousr]_[A-Za-z0-9]{20,}|\b(?:AKIA|ASIA)[A-Z0-9]{16}\b|\bAIza[A-Za-z0-9_-]{20,}|\bxox[baprs]-[A-Za-z0-9-]{10,}|\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|https?:\/\/[^\s/:@]+:[^\s@/]+@)/iu;
 const FORBIDDEN_MEMORY_CONTENT =
@@ -209,6 +214,7 @@ export interface MemoryImportSource {
 export class MemoryStore {
   private database?: DatabaseSync;
   private databaseFile?: string;
+  private ftsIndexer?: MemoryFtsIndexerClient;
   private readonly securedPaths = new Set<string>();
   private opening?: Promise<DatabaseSync>;
   private openGeneration = 0;
@@ -234,8 +240,8 @@ export class MemoryStore {
       }
     >
   >();
-  /** Stored row mirror per scoped chat, invalidated whenever PRAGMA data_version changes. */
-  private cachedDataVersion?: number;
+  /** Stored row mirror per scoped chat, invalidated whenever memory_documents changes externally. */
+  private cachedDocSeq?: number;
   private readonly chatDocumentCache = new Map<
     string,
     Map<
@@ -257,6 +263,11 @@ export class MemoryStore {
       /** SQLite lock wait cap in milliseconds; defaults to 5,000 ms for shared CLI stores. */
       busyTimeoutMs?: number;
       /**
+       * Maximum time `recall()` waits for the background FTS5 worker to drain
+       * queued document updates before querying `memory_documents_fts`.
+       */
+      recallDrainTimeoutMs?: number;
+      /**
        * Legacy databases absorbed into this store. Each source scope is
        * copied once per (file fingerprint, source scope, destination scope)
        * — a downgraded surface that keeps writing to its old location is
@@ -275,6 +286,48 @@ export class MemoryStore {
 
   private now(): number {
     return this.options.now?.() ?? Date.now();
+  }
+
+  private recallDrainTimeoutMs(): number {
+    const configured = this.options.recallDrainTimeoutMs;
+    return configured !== undefined && Number.isSafeInteger(configured) && configured >= 0
+      ? configured
+      : DEFAULT_RECALL_DRAIN_TIMEOUT_MS;
+  }
+
+  private hasPendingDocumentIndex(database: DatabaseSync): boolean {
+    try {
+      return (
+        this.statement(
+          database,
+          "SELECT 1 AS pending FROM memory_documents_fts_queue LIMIT 1",
+        ).get() !== undefined
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  private ensureFtsIndexer(): MemoryFtsIndexerClient | undefined {
+    if (!this.databaseFile) return undefined;
+    this.ftsIndexer ??= new MemoryFtsIndexerClient(this.databaseFile);
+    return this.ftsIndexer;
+  }
+
+  private nudgeDocumentIndexer(): void {
+    this.ensureFtsIndexer()?.nudge();
+  }
+
+  /**
+   * Wait up to `timeoutMs` for the background FTS5 worker to drain queued
+   * `memory_documents` updates into `memory_documents_fts`.
+   */
+  async waitForDocumentIndexDrain(timeoutMs = this.recallDrainTimeoutMs()): Promise<boolean> {
+    const database = this.database;
+    if (!database || !this.hasPendingDocumentIndex(database)) return true;
+    const indexer = this.ensureFtsIndexer();
+    if (!indexer) return false;
+    return indexer.drain(timeoutMs);
   }
 
   private async db(): Promise<DatabaseSync> {
@@ -314,7 +367,7 @@ export class MemoryStore {
     database.exec(`
       PRAGMA foreign_keys = ON;
       PRAGMA journal_mode = WAL;
-      PRAGMA synchronous = FULL;
+      PRAGMA synchronous = NORMAL;
       CREATE TABLE IF NOT EXISTS memory_facts (
         id TEXT PRIMARY KEY,
         scope_kind TEXT NOT NULL CHECK (scope_kind IN ('bot', 'workspace')),
@@ -385,12 +438,27 @@ export class MemoryStore {
         content_rowid='rowid',
         tokenize='unicode61 remove_diacritics 2'
       );
-      CREATE TRIGGER IF NOT EXISTS memory_documents_ai AFTER INSERT ON memory_documents BEGIN
-        INSERT INTO memory_documents_fts(rowid, normalized_text) VALUES (new.rowid, new.normalized_text);
+      DROP TRIGGER IF EXISTS memory_documents_ai;
+      DROP TRIGGER IF EXISTS memory_documents_ad;
+      CREATE TABLE IF NOT EXISTS memory_documents_fts_queue (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+        op TEXT NOT NULL CHECK (op IN ('insert', 'delete')),
+        doc_rowid INTEGER NOT NULL,
+        normalized_text TEXT NOT NULL
+      );
+      CREATE TRIGGER IF NOT EXISTS memory_documents_fts_queue_ai AFTER INSERT ON memory_documents BEGIN
+        INSERT INTO memory_documents_fts_queue (op, doc_rowid, normalized_text)
+          VALUES ('insert', new.rowid, new.normalized_text);
       END;
-      CREATE TRIGGER IF NOT EXISTS memory_documents_ad AFTER DELETE ON memory_documents BEGIN
-        INSERT INTO memory_documents_fts(memory_documents_fts, rowid, normalized_text)
+      CREATE TRIGGER IF NOT EXISTS memory_documents_fts_queue_ad AFTER DELETE ON memory_documents BEGIN
+        INSERT INTO memory_documents_fts_queue (op, doc_rowid, normalized_text)
           VALUES ('delete', old.rowid, old.normalized_text);
+      END;
+      CREATE TRIGGER IF NOT EXISTS memory_documents_fts_queue_au AFTER UPDATE OF normalized_text ON memory_documents BEGIN
+        INSERT INTO memory_documents_fts_queue (op, doc_rowid, normalized_text)
+          VALUES ('delete', old.rowid, old.normalized_text);
+        INSERT INTO memory_documents_fts_queue (op, doc_rowid, normalized_text)
+          VALUES ('insert', new.rowid, new.normalized_text);
       END;
     `);
     const factColumns = database.prepare("PRAGMA table_info(memory_facts)").all() as Array<{
@@ -428,6 +496,9 @@ export class MemoryStore {
       throw new Error("The memory store was closed while it was opening.");
     }
     this.database = database;
+    if (this.hasPendingDocumentIndex(database)) {
+      this.nudgeDocumentIndexer();
+    }
     return database;
   }
 
@@ -1047,15 +1118,14 @@ export class MemoryStore {
     let mutated = false;
     try {
       const now = this.now();
-      const { data_version: dataVersion } = this.statement(
+      const seqRow = this.statement(
         database,
-        "PRAGMA data_version",
-      ).get() as {
-        data_version: number;
-      };
-      if (this.cachedDataVersion !== dataVersion) {
+        "SELECT seq FROM sqlite_sequence WHERE name = 'memory_documents_fts_queue'",
+      ).get() as { seq: number } | undefined;
+      const docSeq = Number(seqRow?.seq ?? 0);
+      if (this.cachedDocSeq !== docSeq) {
         this.chatDocumentCache.clear();
-        this.cachedDataVersion = dataVersion;
+        this.cachedDocSeq = docSeq;
       }
       let storedById = this.chatDocumentCache.get(cacheKey);
       if (!storedById) {
@@ -1190,6 +1260,13 @@ export class MemoryStore {
           mutated = true;
         }
       }
+      if (mutated) {
+        const afterSeqRow = this.statement(
+          database,
+          "SELECT seq FROM sqlite_sequence WHERE name = 'memory_documents_fts_queue'",
+        ).get() as { seq: number } | undefined;
+        this.cachedDocSeq = Number(afterSeqRow?.seq ?? docSeq);
+      }
       database.exec("COMMIT");
       for (let index = 0; index < toDeleteIds.length; index += 1) {
         storedById.delete(toDeleteIds[index]!);
@@ -1222,6 +1299,7 @@ export class MemoryStore {
     }
     if (mutated) {
       this.repairPrivateModes();
+      this.nudgeDocumentIndexer();
     }
     return {
       accepted: prepared.length,
@@ -1240,6 +1318,9 @@ export class MemoryStore {
     const facts = await this.search(valid, query, capped);
     if (facts.length >= capped) {
       return facts.map(({ text, citation, rank }) => ({ kind: "fact", text, citation, rank }));
+    }
+    if (this.hasPendingDocumentIndex(database)) {
+      await this.waitForDocumentIndexDrain(this.recallDrainTimeoutMs());
     }
     const rows = this.statement(
       database,
@@ -1322,12 +1403,16 @@ export class MemoryStore {
   async deleteSourceChatDocuments(chatId: string): Promise<void> {
     const database = await this.db();
     const sourceChatId = safeId(chatId, "source chat");
-    this.statement(database, "DELETE FROM memory_documents WHERE source_chat_id = ?").run(
-      sourceChatId,
-    );
+    const result = this.statement(
+      database,
+      "DELETE FROM memory_documents WHERE source_chat_id = ?",
+    ).run(sourceChatId);
     this.preparedDocuments.delete(sourceChatId);
     this.chatDocumentCache.clear();
     this.repairPrivateModes();
+    if (Number(result.changes) > 0) {
+      this.nudgeDocumentIndexer();
+    }
   }
 
   /**
@@ -1343,6 +1428,7 @@ export class MemoryStore {
     const scopeArgs = valid ? [valid.kind, valid.id] : [];
     database.exec("BEGIN IMMEDIATE");
     let removed = 0;
+    let removedDocuments = 0;
     try {
       this.statement(
         database,
@@ -1358,10 +1444,11 @@ export class MemoryStore {
         `DELETE FROM memory_facts WHERE provenance_kind = 'chat_message' AND source_chat_id = ?${inScope}`,
       ).run(sourceChatId, ...scopeArgs);
       removed = Number(facts.changes);
-      this.statement(
+      const docs = this.statement(
         database,
         `DELETE FROM memory_documents WHERE source_chat_id = ?${inScope}`,
       ).run(sourceChatId, ...scopeArgs);
+      removedDocuments = Number(docs.changes);
       database.exec("COMMIT");
     } catch (error) {
       database.exec("ROLLBACK");
@@ -1370,6 +1457,9 @@ export class MemoryStore {
     this.preparedDocuments.delete(sourceChatId);
     this.chatDocumentCache.clear();
     this.repairPrivateModes();
+    if (removedDocuments > 0) {
+      this.nudgeDocumentIndexer();
+    }
     return removed;
   }
 
@@ -1449,8 +1539,20 @@ export class MemoryStore {
     this.openGeneration += 1;
     this.preparedDocuments.clear();
     this.chatDocumentCache.clear();
-    this.cachedDataVersion = undefined;
-    if (this.database) reclaimSqlitePages(this.database);
+    this.cachedDocSeq = undefined;
+    const indexer = this.ftsIndexer;
+    this.ftsIndexer = undefined;
+    if (indexer) {
+      await indexer.close({ drainTimeoutMs: MEMORY_FTS_INDEXER_CLOSE_DRAIN_TIMEOUT_MS });
+    }
+    if (this.database) {
+      try {
+        this.database.exec("PRAGMA wal_checkpoint(PASSIVE)");
+      } catch {
+        // Best-effort passive checkpoint: a concurrent CLI handle must not block close.
+      }
+      reclaimSqlitePages(this.database);
+    }
     this.database?.close();
     this.database = undefined;
     this.repairPrivateModes();
