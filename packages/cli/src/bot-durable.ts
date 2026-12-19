@@ -462,6 +462,7 @@ export async function createCliDurableBots(profileDir: string, ports: CliDurable
                         prompt: input.prompt,
                         schedule: input.schedule,
                         enabled: true,
+                        modelAuthoredPrompt: true,
                       }),
                     enable: (id, routineId, patch) => liveRoutines!.enable(id, routineId, patch),
                     update: (id, routineId, patch) =>
@@ -556,17 +557,36 @@ export async function createCliDurableBots(profileDir: string, ports: CliDurable
             };
           // An MCP descriptor is treated conservatively: all connection calls
           // ask the person, including providers without effect annotations.
-          return {
-            allowed: true,
-            ...(mcpAgentToolDescriptor(tool)
-              ? { approval: { summary: `Allow ${tool.label ?? name}?` } }
-              : {}),
-          };
+          // Nobody is watching an unattended routine turn, so refuse rather
+          // than waiting forever for an approval that has no consumer.
+          if (mcpAgentToolDescriptor(tool)) {
+            if (!botTurnAttended(call?.requestIds ?? [])) {
+              return {
+                allowed: false,
+                reason:
+                  "This connection step needs the person to approve it, and nobody is watching a routine run.",
+              };
+            }
+            return {
+              allowed: true,
+              approval: { summary: `Allow ${tool.label ?? name}?` },
+            };
+          }
+          return { allowed: true };
         }),
       requestApproval: async (request) => {
+        const requestIds = request.owner?.inputs.map((input) => input.requestId) ?? [];
+        if (!botTurnAttended(requestIds)) {
+          return {
+            id: request.waitId,
+            authorizationFingerprint: request.authorizationFingerprint,
+            answer: "deny",
+            source: "expiry",
+          };
+        }
         const window = await messages.announceWaiting(
           request.botId,
-          request.owner?.inputs.map((input) => input.requestId) ?? [],
+          requestIds,
           request.summary,
           request.waitId,
         );

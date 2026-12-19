@@ -32,8 +32,6 @@ export interface PushRelayEnv {
   APNS_TEAM_ID?: string;
   APNS_TOPIC?: string;
   FCM_SERVICE_ACCOUNT_JSON?: string;
-  /** Optional shared bearer token required on `POST /v1/send` when configured. */
-  RELAY_AUTH_TOKEN?: string;
   PER_TOKEN?: RateLimiterBinding;
   PER_IP?: RateLimiterBinding;
 }
@@ -90,18 +88,6 @@ async function readBoundedBody(request: Request, maxBytes: number): Promise<stri
   }
 }
 
-function timingSafeStringEqual(a: string, b: string): boolean {
-  const enc = new TextEncoder();
-  const ab = enc.encode(a);
-  const bb = enc.encode(b);
-  const maxLen = Math.max(ab.byteLength, bb.byteLength);
-  let diff = ab.byteLength ^ bb.byteLength;
-  for (let i = 0; i < maxLen; i += 1) {
-    diff |= (ab[i] ?? 0) ^ (bb[i] ?? 0);
-  }
-  return diff === 0;
-}
-
 function apnsShouldInvalidateToken(status: number, responseBody: string): boolean {
   if (status !== 403) return false;
   try {
@@ -149,13 +135,6 @@ export function createPushRelayHandler(deps: PushRelayHandlerDeps = {}) {
       const url = new URL(request.url);
       if (request.method !== "POST" || url.pathname !== "/v1/send") {
         return jsonResponse(404, { status: "not_found" });
-      }
-      if (env.RELAY_AUTH_TOKEN) {
-        const auth = request.headers.get("authorization") ?? "";
-        const expected = `Bearer ${env.RELAY_AUTH_TOKEN}`;
-        if (!timingSafeStringEqual(auth, expected)) {
-          return jsonResponse(401, { status: "unauthorized" });
-        }
       }
       const contentType = request.headers.get("content-type") ?? "";
       if (!contentType.toLowerCase().startsWith("application/json")) {

@@ -136,8 +136,9 @@ export async function botRoutinePorts(): Promise<BotRoutineExecutorPorts> {
         .join("\n\n");
     },
     consumeNoUpdate: async (botId, requestId) => {
-      if (botRoutineNoUpdateTracker.consume(botId, requestId)) return true;
-      return runtime.hasRoutineNoUpdate(botId, requestId).catch(() => false);
+      const inMemory = botRoutineNoUpdateTracker.consume(botId, requestId);
+      const persisted = await runtime.consumeRoutineNoUpdate(botId, requestId).catch(() => false);
+      return inMemory || persisted;
     },
     fingerprint: async (botId) =>
       (await import("./bot-learning/learning-main.js")).botFingerprint(botId),

@@ -12379,6 +12379,69 @@ test("revision 75 push registration routes require push:alerts, Idempotency-Key,
     });
     assert.equal(noRegTest.status, 409);
 
+    // 409 on Live Activity register before push registration
+    const noRegLa = await fetch(`${base}/device/push/live-activities/run-99`, {
+      method: "PUT",
+      headers: { ...authHeaders, "idempotency-key": "push-key-00000002la" },
+      body: JSON.stringify({ token: "e".repeat(64) }),
+    });
+    assert.equal(noRegLa.status, 409);
+    assert.equal((await noRegLa.json()).error?.code, "push_not_enabled");
+
+    // 400 on Live Activity register for an Android push registration
+    const androidIssued = await state.issueDevice({
+      name: "Pixel",
+      type: "android",
+      clientVersion: "1.0",
+    });
+    const androidHeaders = {
+      authorization: `Bearer ${androidIssued.credential}`,
+      "aiden-protocol-version": "1",
+      "content-type": "application/json",
+    };
+    assert.equal(
+      (
+        await fetch(`${base}/device/capabilities`, {
+          method: "POST",
+          headers: androidHeaders,
+          body: JSON.stringify({ accepts: ["push:alerts", "runs:observe"] }),
+        })
+      ).status,
+      200,
+    );
+    assert.equal(
+      (
+        await fetch(`${base}/device/push`, {
+          method: "PUT",
+          headers: { ...androidHeaders, "idempotency-key": "push-key-android-0001" },
+          body: JSON.stringify({
+            platform: "android",
+            token: "fcm-token-android-1234567890",
+            previewKey: Buffer.alloc(32, 8).toString("base64"),
+            preferences: pushBody.preferences,
+          }),
+        })
+      ).status,
+      200,
+    );
+    const androidLa = await fetch(`${base}/device/push/live-activities/run-99`, {
+      method: "PUT",
+      headers: { ...androidHeaders, "idempotency-key": "push-key-android-0002" },
+      body: JSON.stringify({ token: "e".repeat(64) }),
+    });
+    assert.equal(androidLa.status, 400);
+    assert.equal((await androidLa.json()).error?.code, "invalid_request");
+    assert.equal(
+      (
+        await fetch(`${base}/device/push`, {
+          method: "DELETE",
+          headers: { ...androidHeaders, "idempotency-key": "push-key-android-0003" },
+        })
+      ).status,
+      200,
+    );
+    liveTokens.length = 0;
+
     // 400 without Idempotency-Key
     const noKey = await fetch(`${base}/device/push`, {
       method: "PUT",
@@ -12414,19 +12477,30 @@ test("revision 75 push registration routes require push:alerts, Idempotency-Key,
     });
     assert.equal(conflictPut.status, 409);
 
-    // 202 test push + idempotent replay does not send twice
-    const testRes = await fetch(`${base}/device/push/test`, {
-      method: "POST",
-      headers: { ...authHeaders, "idempotency-key": "push-key-00000004" },
-    });
+    // 202 test push + concurrent identical Idempotency-Key retries execute only once
+    const [testRes, testConcurrent] = await Promise.all([
+      fetch(`${base}/device/push/test`, {
+        method: "POST",
+        headers: { ...authHeaders, "idempotency-key": "push-key-00000004" },
+      }),
+      fetch(`${base}/device/push/test`, {
+        method: "POST",
+        headers: { ...authHeaders, "idempotency-key": "push-key-00000004" },
+      }),
+    ]);
     assert.equal(testRes.status, 202);
+    assert.equal(testConcurrent.status, 202);
     assert.equal(testSentTo, issued.device.id);
     const testReplay = await fetch(`${base}/device/push/test`, {
       method: "POST",
       headers: { ...authHeaders, "idempotency-key": "push-key-00000004" },
     });
     assert.equal(testReplay.status, 202);
-    assert.equal(testSendCount, 1, "idempotent replay must not send a second test push");
+    assert.equal(
+      testSendCount,
+      1,
+      "concurrent and sequential idempotent replays must not send twice",
+    );
 
     // Live activity register rejects unauthorized/hidden chat run and attaches response headers on 204
     const laHidden = await fetch(`${base}/device/push/live-activities/run-hidden`, {

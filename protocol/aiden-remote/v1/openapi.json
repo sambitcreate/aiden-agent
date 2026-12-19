@@ -535,7 +535,7 @@
       "put": {
         "operationId": "registerLiveActivityPushToken",
         "x-aiden-capability": "push:alerts",
-        "description": "Contract revision 75. Register an iOS Live Activity push token for an active run. Requires push:alerts, chat:read, runs:observe, authorized access to the run's chat, and Idempotency-Key.",
+        "description": "Contract revision 75. Register an iOS Live Activity push token for an active run. Requires push:alerts, an active iOS push registration (409 push_not_enabled if unregistered; 400 invalid_request if non-iOS), chat:read, runs:observe, authorized access to the run's chat, and Idempotency-Key.",
         "parameters": [
           {
             "$ref": "#/components/parameters/IdempotencyKey"

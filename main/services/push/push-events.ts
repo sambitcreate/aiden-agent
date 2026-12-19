@@ -6,7 +6,7 @@ import type { HostRunPendingPrompt, HostRunSummary } from "../host-run-registry.
 import { redactRemoteText } from "../aiden-remote-bot-session.js";
 import { phoneMayAllow } from "../aiden-remote-host-runs.js";
 import { BOT_ROUTINE_FAILED_PREVIEW } from "../scheduled-bot-routines.js";
-import type { PushAlertKind } from "./push-relay-contract.js";
+import type { LiveActivityContentState, PushAlertKind } from "./push-relay-contract.js";
 import type { PushPreview } from "./push-seal.js";
 
 export interface AidenRemotePushPreferences {
@@ -312,7 +312,7 @@ export function eventForBotRoutineDelivery(input: {
 export type LiveActivityPushUpdate = {
   event: "update" | "end";
   priority: 5 | 10;
-  contentState: Record<string, unknown>;
+  contentState: LiveActivityContentState;
   staleDate?: number;
   dismissalDate?: number;
   alertKind?: "completed" | "failed";
@@ -355,6 +355,9 @@ export function liveActivityPushFor(
   }
 
   // Wait states push immediately at priority 10.
+  // Never place private identifiers (`run_id`, `approval_id`, `question_id`) in
+  // unsealed Live Activity `contentState`; those travel exclusively inside the
+  // end-to-end AES-256-GCM sealed alert push.
   if (summary.state === "needs_approval") {
     const approvalId = summary.pendingApprovalIds[0];
     const prevApprovalId = previous?.pendingApprovalIds[0];
@@ -366,8 +369,6 @@ export function liveActivityPushFor(
       contentState: {
         v: 1,
         status: "needs_approval",
-        ...(approvalId ? { approval_id: approvalId } : {}),
-        ...(summary.origin !== "remote" ? { run_id: summary.runId } : {}),
         started_at: startedAt,
         updated_at: updatedAt,
       },
@@ -385,8 +386,6 @@ export function liveActivityPushFor(
       contentState: {
         v: 1,
         status: "needs_input",
-        ...(questionId ? { question_id: questionId } : {}),
-        ...(summary.origin !== "remote" ? { run_id: summary.runId } : {}),
         started_at: startedAt,
         updated_at: updatedAt,
       },

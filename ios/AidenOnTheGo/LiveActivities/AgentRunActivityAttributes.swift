@@ -66,13 +66,12 @@ struct AgentRunActivityAttributes: ActivityAttributes {
 
         // iOS persists running activities across app updates, so state encoded
         // by an older build (without `toolCallCount` or `approval`) must still decode.
-        // Also supports the compact APNs Live Activity push payload shape
-        // (`{v, status, approval_id?, run_id?, started_at, updated_at, final?}`).
+        // Also supports the compact, non-identifying APNs Live Activity push
+        // payload shape (`{v, status, started_at, updated_at, final?}` — never
+        // carries private approval, question, or run identifiers).
         private enum PushCodingKeys: String, CodingKey {
             case v
             case status
-            case approvalID = "approval_id"
-            case runID = "run_id"
             case startedAt = "started_at"
             case updatedAt = "updated_at"
             case isFinal = "final"
@@ -98,11 +97,8 @@ struct AgentRunActivityAttributes: ActivityAttributes {
                     version == 1 ? Self.statusFromCompactPush(rawStatus) : .thinking
                 let startedEpoch = try push.decodeIfPresent(Double.self, forKey: .startedAt) ?? 0
                 let updatedEpoch = try push.decodeIfPresent(Double.self, forKey: .updatedAt) ?? startedEpoch
-                let approvalID = try push.decodeIfPresent(String.self, forKey: .approvalID)
-                let runID = try push.decodeIfPresent(String.self, forKey: .runID)
                 let isFinal = try push.decodeIfPresent(Bool.self, forKey: .isFinal)
                     ?? (mappedStatus == .complete || mappedStatus == .failed || mappedStatus == .cancelled)
-                let approval = approvalID.map { AgentRunApprovalTarget(approvalID: $0, runID: runID) }
                 self.init(
                     sessionID: "",
                     sessionTitle: "",
@@ -115,7 +111,7 @@ struct AgentRunActivityAttributes: ActivityAttributes {
                     isFinal: isFinal,
                     errorSummary: nil,
                     toolCallCount: 0,
-                    approval: approval
+                    approval: nil
                 )
                 // Clear the default sanitizer fallback ("Aiden chat") so
                 // `AgentRunTextPresentation.make` keeps `attributesTitle`.

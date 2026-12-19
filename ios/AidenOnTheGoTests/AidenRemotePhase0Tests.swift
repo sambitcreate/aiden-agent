@@ -2436,13 +2436,15 @@ final class AidenRemotePhase0Tests: XCTestCase {
     }
 
     func testCompactPushStateDecodesAndKeepsAttributesTitle() throws {
-        let json = #"{"v":1,"status":"needs_approval","approval_id":"ap","started_at":1795327740,"updated_at":1795327931}"#
+        // Even if an untrusted payload injects approval_id / run_id, compact APNs
+        // push decoding must ignore them and keep approval nil.
+        let json = #"{"v":1,"status":"needs_approval","approval_id":"forged","run_id":"run-1","started_at":1795327740,"updated_at":1795327931}"#
         let state = try JSONDecoder().decode(
             AgentRunActivityAttributes.ContentState.self,
             from: Data(json.utf8)
         )
         XCTAssertEqual(state.status, .waitingForApproval)
-        XCTAssertEqual(state.approval, AgentRunApprovalTarget(approvalID: "ap", runID: nil))
+        XCTAssertNil(state.approval)
         let presentation = AgentRunTextPresentation.make(
             state: state,
             systemMarkedStale: false,

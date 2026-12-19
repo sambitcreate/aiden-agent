@@ -3065,3 +3065,25 @@ test("initialize isolates per-bot state publication errors and still publishes r
     await service.shutdown();
   }
 });
+
+test("consumeRoutineNoUpdate atomically consumes persisted markers once so retries with the same requestId are not silenced", async () => {
+  const profile = await tempProfile();
+  const service = await serviceFor(profile, createFauxModels(), {
+    knownBotIds: async () => new Set(["bot:quiet"]),
+  });
+  try {
+    await service.initialize();
+    const requestId = "bot-routine:task-1:1700000000000";
+    assert.equal(await service.consumeRoutineNoUpdate("bot:quiet", requestId), false);
+    await service.appendEntry("bot:quiet", "aiden.routine-no-update", { requestId });
+    assert.equal(await service.consumeRoutineNoUpdate("bot:quiet", requestId), true);
+    // Second consumption (e.g. retry after restart with the same requestId) must return false.
+    assert.equal(await service.consumeRoutineNoUpdate("bot:quiet", requestId), false);
+    // A fresh marker on a later attempt can be consumed once again.
+    await service.appendEntry("bot:quiet", "aiden.routine-no-update", { requestId });
+    assert.equal(await service.consumeRoutineNoUpdate("bot:quiet", requestId), true);
+    assert.equal(await service.consumeRoutineNoUpdate("bot:quiet", requestId), false);
+  } finally {
+    await service.shutdown();
+  }
+});

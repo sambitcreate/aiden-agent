@@ -3839,6 +3839,10 @@ export function createAidenRemoteRequestHandler(
     string,
     { fingerprint: string; status: number; body?: unknown }
   >();
+  const pushIdempotencyInFlight = new Map<
+    string,
+    { fingerprint: string; promise: Promise<{ status: number; body?: unknown }> }
+  >();
   const runPushIdempotent = async (
     deviceId: string,
     scope: string,
@@ -3861,18 +3865,39 @@ export function createAidenRemoteRequestHandler(
       }
       return { status: cached.status, ...(cached.body !== undefined ? { body: cached.body } : {}) };
     }
-    const result = await execute();
-    pushIdempotency.set(cacheKey, {
-      fingerprint,
-      status: result.status,
-      ...(result.body !== undefined ? { body: result.body } : {}),
-    });
-    while (pushIdempotency.size > MAX_PUSH_IDEMPOTENCY_ENTRIES) {
-      const oldest = pushIdempotency.keys().next().value;
-      if (oldest === undefined) break;
-      pushIdempotency.delete(oldest);
+    const inFlight = pushIdempotencyInFlight.get(cacheKey);
+    if (inFlight) {
+      if (inFlight.fingerprint !== fingerprint) {
+        throw new AidenRemoteServiceError(
+          "idempotency_conflict",
+          "This Idempotency-Key was already used with a different request.",
+          409,
+        );
+      }
+      return inFlight.promise;
     }
-    return result;
+    const promise = (async () => {
+      const result = await execute();
+      pushIdempotency.set(cacheKey, {
+        fingerprint,
+        status: result.status,
+        ...(result.body !== undefined ? { body: result.body } : {}),
+      });
+      while (pushIdempotency.size > MAX_PUSH_IDEMPOTENCY_ENTRIES) {
+        const oldest = pushIdempotency.keys().next().value;
+        if (oldest === undefined) break;
+        pushIdempotency.delete(oldest);
+      }
+      return result;
+    })();
+    pushIdempotencyInFlight.set(cacheKey, { fingerprint, promise });
+    try {
+      return await promise;
+    } finally {
+      if (pushIdempotencyInFlight.get(cacheKey)?.promise === promise) {
+        pushIdempotencyInFlight.delete(cacheKey);
+      }
+    }
   };
   const writeNoContent = (res: ServerResponse): void => {
     const { "content-type": _contentType, ...headers } = responseHeaders();
@@ -4377,6 +4402,23 @@ export function createAidenRemoteRequestHandler(
             key,
             parsed,
             async () => {
+              const registration = (await dependencies.devices.listPushDevices?.())?.find(
+                (entry) => entry.deviceId === device.id,
+              );
+              if (!registration) {
+                throw new AidenRemoteServiceError(
+                  "push_not_enabled",
+                  "Turn on push notifications for this iOS device before registering a Live Activity.",
+                  409,
+                );
+              }
+              if (registration.push.platform !== "ios") {
+                throw new AidenRemoteServiceError(
+                  "invalid_request",
+                  "Live Activity push updates are only supported on iOS devices.",
+                  400,
+                );
+              }
               dependencies.push!.registerLiveActivity(device.id, runId, parsed.token);
               return { status: 204 };
             },

@@ -63,7 +63,7 @@ object AidenPushContent {
         val info = preview.userInfo ?: emptyMap()
         val actions = buildList {
             if (kind == "approval" && info["approvalID"] != null && info["chatID"] != null) {
-                if (info["canAllow"] != "false" && preview.category != "aiden.run.approval.deny") {
+                if (info["canAllow"] == "true" && preview.category != "aiden.run.approval.deny") {
                     add(AidenPushAction(AidenPushActionKind.APPROVE, "Approve", info))
                 }
                 add(AidenPushAction(AidenPushActionKind.DENY, "Deny", info))

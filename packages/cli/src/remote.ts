@@ -75,7 +75,10 @@ import {
 } from "../../../main/services/aiden-remote-inbox-hints.js";
 import { AIDEN_PUSH_RELAY_ORIGIN } from "../../../main/services/push/push-relay-origin.js";
 import { createPushSender } from "../../../main/services/push/push-client.js";
-import { eventForBotRoutineDelivery } from "../../../main/services/push/push-events.js";
+import {
+  eventForBotIssue,
+  eventForBotRoutineDelivery,
+} from "../../../main/services/push/push-events.js";
 import { createPushService, type PushService } from "../../../main/services/push/push-service.js";
 import { AidenRemoteChatProgressService } from "../../../main/services/aiden-remote-chat-progress.js";
 import { createChatProgressAuthorizer } from "../../../main/services/aiden-remote-chat-progress-authorize.js";
@@ -555,22 +558,37 @@ export async function createCliRemote(
       });
       pushService = push;
       bots.setPushDeliverySink((row) => {
-        if (row.quiet || (row.class !== "routine_result" && row.class !== "digest")) return;
+        if (row.quiet) return;
         void bots.botStore
           .get(row.botId)
           .then((bot) => {
             if (!bot) return;
-            const event = eventForBotRoutineDelivery({
-              id: row.id,
-              botId: row.botId,
-              botName: bot.name,
-              routineName: row.title,
-              body: row.body,
-              ...(row.status ? { status: row.status } : {}),
-              quiet: row.quiet,
-              instanceId,
-            });
-            if (event) return push.notify(event);
+            if (row.class === "issue") {
+              const reminder = row.title.startsWith("Reminder:");
+              const event = eventForBotIssue({
+                id: row.id,
+                botId: row.botId,
+                botName: bot.name,
+                body: row.body,
+                asking: !row.quiet,
+                reminder,
+                ...(row.requiredCapability ? { requiredCapability: row.requiredCapability } : {}),
+                instanceId,
+              });
+              if (event) return push.notify(event);
+            } else if (row.class === "routine_result" || row.class === "digest") {
+              const event = eventForBotRoutineDelivery({
+                id: row.id,
+                botId: row.botId,
+                botName: bot.name,
+                routineName: row.title,
+                body: row.body,
+                ...(row.status ? { status: row.status } : {}),
+                quiet: row.quiet,
+                instanceId,
+              });
+              if (event) return push.notify(event);
+            }
             return undefined;
           })
           .catch(() => undefined);

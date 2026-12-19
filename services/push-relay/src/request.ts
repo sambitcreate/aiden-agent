@@ -1,11 +1,13 @@
 // Strict request validator for POST /v1/send on the stateless push relay.
 
 import {
+  LIVE_ACTIVITY_STATUSES,
   PUSH_ALERT_KINDS,
   PUSH_RELAY_MAX_CATEGORY_CHARS,
   PUSH_RELAY_MAX_SEALED_CHARS,
   PUSH_RELAY_MAX_THREAD_CHARS,
   PUSH_RELAY_MAX_TOKEN_CHARS,
+  type LiveActivityContentState,
   type PushAlertKind,
   type RelaySendRequest,
 } from "../../../main/services/push/push-relay-contract.js";
@@ -70,30 +72,14 @@ function isValidSealed(value: unknown): value is string {
   );
 }
 
-const LIVE_ACTIVITY_STATUSES = new Set([
-  "working",
-  "needs_approval",
-  "needs_input",
-  "done",
-  "failed",
-  "cancelled",
-]);
+const LIVE_ACTIVITY_STATUS_SET = new Set<string>(LIVE_ACTIVITY_STATUSES);
 
-const LIVE_ACTIVITY_STATE_KEYS = new Set([
-  "v",
-  "status",
-  "approval_id",
-  "question_id",
-  "run_id",
-  "started_at",
-  "updated_at",
-  "final",
-]);
+const LIVE_ACTIVITY_STATE_KEYS = new Set(["v", "status", "started_at", "updated_at", "final"]);
 
-function isValidLiveActivityContentState(value: unknown): value is Record<string, unknown> {
+function isValidLiveActivityContentState(value: unknown): value is LiveActivityContentState {
   if (!isPlainObject(value) || !hasOnlyKeys(value, LIVE_ACTIVITY_STATE_KEYS)) return false;
   if (value.v !== 1) return false;
-  if (typeof value.status !== "string" || !LIVE_ACTIVITY_STATUSES.has(value.status)) return false;
+  if (typeof value.status !== "string" || !LIVE_ACTIVITY_STATUS_SET.has(value.status)) return false;
   if (
     value.started_at !== undefined &&
     (typeof value.started_at !== "number" ||
@@ -110,9 +96,6 @@ function isValidLiveActivityContentState(value: unknown): value is Record<string
   ) {
     return false;
   }
-  if (value.approval_id !== undefined && !isNonEmptyString(value.approval_id, 128)) return false;
-  if (value.question_id !== undefined && !isNonEmptyString(value.question_id, 128)) return false;
-  if (value.run_id !== undefined && !isNonEmptyString(value.run_id, 128)) return false;
   if (value.final !== undefined && typeof value.final !== "boolean") return false;
   return true;
 }

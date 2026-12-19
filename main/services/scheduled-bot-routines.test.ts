@@ -2387,3 +2387,41 @@ test("Bot routine executor decouples recordRun failures from delivery, settleRou
   assert.equal(h.session.deliveries.length, 1, "routine delivery must still fire");
   assert.equal(broadcasts.length, 1, "bots:changed broadcast must still fire");
 });
+
+test("person-configured approvedReadActions round-trips through parse and service create/update while rejecting unsafe slugs", async () => {
+  const parsedCreate = parseBotRoutineCreate({
+    botId: "bot-chef",
+    name: "Inbox brief",
+    schedule: { kind: "daily", time: "08:00" },
+    prompt: "Summarize unread mail.",
+    approvedReadActions: ["gmail_fetch_emails", "calendar_list_events"],
+  });
+  assert.deepEqual(parsedCreate.approvedReadActions, [
+    "gmail_fetch_emails",
+    "calendar_list_events",
+  ]);
+  assert.throws(
+    () =>
+      parseBotRoutineCreate({
+        botId: "bot-chef",
+        name: "Unsafe",
+        schedule: { kind: "daily", time: "08:00" },
+        prompt: "Send mail.",
+        approvedReadActions: ["gmail_send_email"],
+      }),
+    /read-only/iu,
+  );
+
+  const h = harness();
+  const created = await h.routines.create(parsedCreate);
+  assert.deepEqual(created.approvedReadActions, ["gmail_fetch_emails", "calendar_list_events"]);
+
+  const parsedUpdate = parseBotRoutineUpdate({
+    botId: "bot-chef",
+    id: created.id,
+    expectedUpdatedAt: created.updatedAt,
+    approvedReadActions: [],
+  });
+  const updated = await h.routines.update(parsedUpdate);
+  assert.equal(updated.approvedReadActions, undefined);
+});

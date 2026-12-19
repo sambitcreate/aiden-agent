@@ -21,6 +21,35 @@ export type PushKind = PushAlertKind | "live_activity";
 
 export const PUSH_KINDS: readonly PushKind[] = [...PUSH_ALERT_KINDS, "live_activity"];
 
+export const LIVE_ACTIVITY_STATUSES = [
+  "working",
+  "needs_approval",
+  "needs_input",
+  "done",
+  "failed",
+  "cancelled",
+] as const;
+
+export type LiveActivityStatus = (typeof LIVE_ACTIVITY_STATUSES)[number];
+
+/**
+ * Strictly non-identifying Live Activity push state.
+ *
+ * Apple delivers APNs `liveactivity` updates directly to ActivityKit without
+ * invoking a Notification Service Extension, so they cannot carry an
+ * AES-256-GCM `sealed` blob. To preserve the relay privacy boundary, this
+ * explicit exception allows ONLY coarse status enums and epoch timestamps —
+ * never chat titles, prompts, `run_id`, `approval_id`, or `question_id`
+ * (those identifiers travel exclusively inside end-to-end sealed alert pushes).
+ */
+export interface LiveActivityContentState {
+  v: 1;
+  status: LiveActivityStatus;
+  started_at?: number;
+  updated_at?: number;
+  final?: boolean;
+}
+
 export type RelaySendRequest =
   | {
       platform: "ios";
@@ -39,7 +68,7 @@ export type RelaySendRequest =
       token: string;
       kind: "live_activity";
       event: "update" | "end";
-      contentState: Record<string, unknown>;
+      contentState: LiveActivityContentState;
       staleDate?: number;
       dismissalDate?: number;
       alertKind?: "completed" | "failed";

@@ -1456,6 +1456,15 @@ test("device push registration persists across reload, skips desktops, and clear
   assert.equal(listed[0]?.deviceId, phone.device.id);
   assert.equal(listed[0]?.push.token, push.token);
 
+  // Conditional clear ignores stale tokens and clears only when expectedToken matches.
+  const rotatedToken = "d".repeat(64);
+  await restored.registry.setDevicePush(phone.device.id, { ...push, token: rotatedToken });
+  assert.equal(await restored.registry.clearDevicePush(phone.device.id, push.token), false);
+  assert.equal((await restored.registry.listPushDevices())[0]?.push.token, rotatedToken);
+  assert.equal(await restored.registry.clearDevicePush(phone.device.id, rotatedToken), true);
+  assert.deepEqual(await restored.registry.listPushDevices(), []);
+
+  await restored.registry.setDevicePush(phone.device.id, push);
   assert.equal(await restored.registry.revokeDevice(phone.device.id), true);
   assert.deepEqual(await restored.registry.listPushDevices(), []);
 });

@@ -129,7 +129,7 @@ test("returns 429 when a rate limiter rejects and never echoes request data in e
   assert.deepEqual(JSON.parse(invalidText), { status: "invalid" });
 });
 
-test("rejects invalid UTF-8 with 400, normalizes iOS token case in PER_TOKEN, enforces RELAY_AUTH_TOKEN, and evicts expired APNs JWT on 403", async () => {
+test("rejects invalid UTF-8 with 400, normalizes iOS token case in PER_TOKEN, and evicts expired APNs JWT on 403", async () => {
   const seenKeys: string[] = [];
   const seenAuthHeaders: string[] = [];
   let clock = 1_700_000_000_000;
@@ -159,7 +159,6 @@ test("rejects invalid UTF-8 with 400, normalizes iOS token case in PER_TOKEN, en
   const utf8Res = await handler.fetch(badUtf8, baseEnv());
   assert.equal(utf8Res.status, 400);
 
-  // RELAY_AUTH_TOKEN enforcement
   const payload = {
     platform: "ios",
     environment: "production",
@@ -169,11 +168,7 @@ test("rejects invalid UTF-8 with 400, normalizes iOS token case in PER_TOKEN, en
     pairing: "0123456789abcdef",
     sealed: Buffer.from("sealed-secret").toString("base64"),
   };
-  const unauthRes = await handler.fetch(sendReq(payload), baseEnv({ RELAY_AUTH_TOKEN: "s3cr3t" }));
-  assert.equal(unauthRes.status, 401);
-
-  const envWithAuth = baseEnv({
-    RELAY_AUTH_TOKEN: "s3cr3t",
+  const envWithLimit = baseEnv({
     PER_TOKEN: {
       limit: async ({ key }) => {
         seenKeys.push(key);
@@ -181,24 +176,15 @@ test("rejects invalid UTF-8 with 400, normalizes iOS token case in PER_TOKEN, en
       },
     },
   });
-  const authedReq = () =>
-    new Request("https://push.example.test/v1/send", {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        authorization: "Bearer s3cr3t",
-      },
-      body: JSON.stringify(payload),
-    });
 
   // First call gets 403 ExpiredProviderToken -> evicts cached JWT
-  const r1 = await handler.fetch(authedReq(), envWithAuth);
+  const r1 = await handler.fetch(sendReq(payload), envWithLimit);
   assert.equal(r1.status, 502);
   assert.equal(seenKeys[0], `ios:${"abcd".repeat(16)}`);
 
   // Advance clock by 1 second (well within 50m cache TTL): evicted token MUST be re-minted
   clock += 1_000;
-  const r2 = await handler.fetch(authedReq(), envWithAuth);
+  const r2 = await handler.fetch(sendReq(payload), envWithLimit);
   assert.equal(r2.status, 200);
   assert.notEqual(
     seenAuthHeaders[0],

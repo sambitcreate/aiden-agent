@@ -39,7 +39,8 @@ export interface RegisteredPushDevice {
 
 export interface PushRegistry {
   listPushDevices(): Promise<RegisteredPushDevice[]> | RegisteredPushDevice[];
-  clearDevicePush(deviceId: string): Promise<void>;
+  /** Clear push registration for `deviceId`; when `expectedToken` is given, clear only if the stored token still matches. */
+  clearDevicePush(deviceId: string, expectedToken?: string): Promise<boolean | void>;
 }
 
 export interface PushService {
@@ -75,6 +76,7 @@ export function createPushService(deps: {
   const now = deps.now ?? Date.now;
   const dedupeKeys = new Set<string>();
   const lastRunSummaries = new Map<string, HostRunSummary>();
+  const runChangeTails = new Map<string, Promise<void>>();
   // runId -> Map<deviceId, token>
   const liveActivities = new Map<string, Map<string, string>>();
   let disposed = false;
@@ -148,8 +150,12 @@ export function createPushService(deps: {
           };
     const outcome = await deps.sender.send(request).catch(() => "dropped" as const);
     if (outcome === "gone") {
-      await deps.registry.clearDevicePush(device.deviceId).catch(() => undefined);
-      revokeDevice(device.deviceId);
+      const cleared = await deps.registry
+        .clearDevicePush(device.deviceId, device.push.token)
+        .catch(() => false);
+      if (cleared !== false) {
+        revokeDevice(device.deviceId);
+      }
     }
     return outcome;
   }
@@ -210,113 +216,138 @@ export function createPushService(deps: {
       return outcome === "sent";
     },
 
-    async noteRunChange(summary, removed, lookup): Promise<void> {
-      if (disposed) return;
-      if (removed) {
-        lastRunSummaries.delete(summary.runId);
-        liveActivities.delete(summary.runId);
-        return;
-      }
-      if (lookup.chatAllowed) {
-        const allowed = await Promise.resolve(lookup.chatAllowed(summary.chatId)).catch(
-          () => false,
-        );
-        if (!allowed) return;
-      }
-      const previous = lastRunSummaries.get(summary.runId);
+    noteRunChange(summary, removed, lookup): Promise<void> {
+      if (disposed) return Promise.resolve();
       const snapshot: HostRunSummary = {
         ...summary,
         pendingApprovalIds: [...summary.pendingApprovalIds],
         pendingQuestionIds: [...summary.pendingQuestionIds],
       };
-      lastRunSummaries.set(summary.runId, snapshot);
-
       const promptSnapshots = new Map<string, HostRunPendingPrompt | undefined>();
-      for (const id of [...snapshot.pendingApprovalIds, ...snapshot.pendingQuestionIds]) {
-        promptSnapshots.set(id, lookup.prompt(id));
-      }
-
-      const liveUpdate = liveActivityPushFor(snapshot, previous, now());
-      const baseEvents = eventsForRunChange(snapshot, previous, {
-        instanceId: lookup.instanceId,
-        chatTitle: () => "Aiden",
-        prompt: (id) => promptSnapshots.get(id),
-      });
-      if (!liveUpdate && baseEvents.length === 0) return;
-
-      const suppressedTerminalDevices = new Set<string>();
-
-      if (liveUpdate) {
-        const tokens = liveActivities.get(snapshot.runId);
-        if (tokens && tokens.size > 0) {
-          const devices = await Promise.resolve(deps.registry.listPushDevices()).catch(() => []);
-          const byId = new Map(devices.map((device) => [device.deviceId, device]));
-          await Promise.all(
-            [...tokens.entries()].map(async ([deviceId, token]) => {
-              const device = byId.get(deviceId);
-              if (
-                !device ||
-                device.push.platform !== "ios" ||
-                !device.capabilities.includes("push:alerts") ||
-                !device.capabilities.includes("chat:read") ||
-                !device.capabilities.includes("runs:observe")
-              ) {
-                return;
-              }
-              const alertAllowed =
-                liveUpdate.alertKind === "completed"
-                  ? device.push.preferences.responseReady === true
-                  : liveUpdate.alertKind === "failed"
-                    ? device.push.preferences.runFailed === true
-                    : false;
-              const outcome = await deps.sender
-                .send({
-                  platform: "ios",
-                  environment: device.push.apnsEnvironment ?? "production",
-                  token,
-                  kind: "live_activity",
-                  event: liveUpdate.event,
-                  contentState: liveUpdate.contentState,
-                  ...(liveUpdate.staleDate !== undefined
-                    ? { staleDate: liveUpdate.staleDate }
-                    : {}),
-                  ...(liveUpdate.dismissalDate !== undefined
-                    ? { dismissalDate: liveUpdate.dismissalDate }
-                    : {}),
-                  ...(liveUpdate.alertKind !== undefined && alertAllowed
-                    ? { alertKind: liveUpdate.alertKind }
-                    : {}),
-                  priority: liveUpdate.priority,
-                })
-                .catch(() => "dropped" as const);
-              if (outcome === "sent" && liveUpdate.event === "end") {
-                suppressedTerminalDevices.add(deviceId);
-              } else if (outcome === "gone") {
-                tokens.delete(deviceId);
-              }
-            }),
-          );
-          if (liveUpdate.event === "end") {
-            liveActivities.delete(snapshot.runId);
-          }
+      if (!removed) {
+        for (const id of [...snapshot.pendingApprovalIds, ...snapshot.pendingQuestionIds]) {
+          promptSnapshots.set(id, lookup.prompt(id));
         }
       }
+      const runId = snapshot.runId;
+      const previousTail = runChangeTails.get(runId) ?? Promise.resolve();
+      const nextTail = previousTail
+        .catch(() => undefined)
+        .then(async () => {
+          if (disposed) return;
+          if (removed) {
+            lastRunSummaries.delete(runId);
+            liveActivities.delete(runId);
+            return;
+          }
+          const previousBeforeAwait = lastRunSummaries.get(runId);
+          if (previousBeforeAwait && snapshot.lastSequence <= previousBeforeAwait.lastSequence) {
+            return;
+          }
+          if (lookup.chatAllowed) {
+            const allowed = await Promise.resolve(lookup.chatAllowed(snapshot.chatId)).catch(
+              () => false,
+            );
+            if (!allowed || disposed) return;
+          }
+          const previous = lastRunSummaries.get(runId);
+          if (previous && snapshot.lastSequence <= previous.lastSequence) {
+            return;
+          }
+          lastRunSummaries.set(runId, snapshot);
 
-      if (baseEvents.length === 0) return;
-      const resolvedTitle =
-        (await Promise.resolve(lookup.chatTitle(snapshot.chatId)).catch(() => "Aiden")) || "Aiden";
-      const events = eventsForRunChange(snapshot, previous, {
-        instanceId: lookup.instanceId,
-        chatTitle: () => resolvedTitle,
-        prompt: (id) => promptSnapshots.get(id),
-      });
-      for (const event of events) {
-        const skip =
-          event.kind === "completed" || event.kind === "failed"
-            ? suppressedTerminalDevices
-            : undefined;
-        await notify(event, skip);
-      }
+          const liveUpdate = liveActivityPushFor(snapshot, previous, now());
+          const baseEvents = eventsForRunChange(snapshot, previous, {
+            instanceId: lookup.instanceId,
+            chatTitle: () => "Aiden",
+            prompt: (id) => promptSnapshots.get(id),
+          });
+          if (!liveUpdate && baseEvents.length === 0) return;
+
+          const suppressedTerminalDevices = new Set<string>();
+
+          if (liveUpdate) {
+            const tokens = liveActivities.get(runId);
+            if (tokens && tokens.size > 0) {
+              const devices = await Promise.resolve(deps.registry.listPushDevices()).catch(
+                () => [],
+              );
+              const byId = new Map(devices.map((device) => [device.deviceId, device]));
+              await Promise.all(
+                [...tokens.entries()].map(async ([deviceId, token]) => {
+                  const device = byId.get(deviceId);
+                  if (
+                    !device ||
+                    device.push.platform !== "ios" ||
+                    !device.capabilities.includes("push:alerts") ||
+                    !device.capabilities.includes("chat:read") ||
+                    !device.capabilities.includes("runs:observe")
+                  ) {
+                    return;
+                  }
+                  const alertAllowed =
+                    liveUpdate.alertKind === "completed"
+                      ? device.push.preferences.responseReady === true
+                      : liveUpdate.alertKind === "failed"
+                        ? device.push.preferences.runFailed === true
+                        : false;
+                  const outcome = await deps.sender
+                    .send({
+                      platform: "ios",
+                      environment: device.push.apnsEnvironment ?? "production",
+                      token,
+                      kind: "live_activity",
+                      event: liveUpdate.event,
+                      contentState: liveUpdate.contentState,
+                      ...(liveUpdate.staleDate !== undefined
+                        ? { staleDate: liveUpdate.staleDate }
+                        : {}),
+                      ...(liveUpdate.dismissalDate !== undefined
+                        ? { dismissalDate: liveUpdate.dismissalDate }
+                        : {}),
+                      ...(liveUpdate.alertKind !== undefined && alertAllowed
+                        ? { alertKind: liveUpdate.alertKind }
+                        : {}),
+                      priority: liveUpdate.priority,
+                    })
+                    .catch(() => "dropped" as const);
+                  if (outcome === "sent" && liveUpdate.event === "end") {
+                    suppressedTerminalDevices.add(deviceId);
+                  } else if (outcome === "gone" && tokens.get(deviceId) === token) {
+                    tokens.delete(deviceId);
+                  }
+                }),
+              );
+              if (liveUpdate.event === "end") {
+                liveActivities.delete(runId);
+              }
+            }
+          }
+
+          if (baseEvents.length === 0) return;
+          const resolvedTitle =
+            (await Promise.resolve(lookup.chatTitle(snapshot.chatId)).catch(() => "Aiden")) ||
+            "Aiden";
+          const events = eventsForRunChange(snapshot, previous, {
+            instanceId: lookup.instanceId,
+            chatTitle: () => resolvedTitle,
+            prompt: (id) => promptSnapshots.get(id),
+          });
+          for (const event of events) {
+            const skip =
+              event.kind === "completed" || event.kind === "failed"
+                ? suppressedTerminalDevices
+                : undefined;
+            await notify(event, skip);
+          }
+        })
+        .finally(() => {
+          if (runChangeTails.get(runId) === nextTail) {
+            runChangeTails.delete(runId);
+          }
+        });
+      runChangeTails.set(runId, nextTail);
+      return nextTail;
     },
 
     registerLiveActivity(deviceId: string, runId: string, token: string): void {

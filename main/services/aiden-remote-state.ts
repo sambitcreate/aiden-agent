@@ -1186,13 +1186,16 @@ export class AidenRemoteStateRegistry {
     return structuredClone(result);
   }
 
-  async clearDevicePush(deviceId: string): Promise<void> {
-    if (!boundedString(deviceId, 128)) return;
-    await this.mutateIfChanged((draft) => {
+  async clearDevicePush(deviceId: string, expectedToken?: string): Promise<boolean> {
+    if (!boundedString(deviceId, 128)) return false;
+    return this.mutateIfChanged((draft) => {
       const device = draft.devices.find((candidate) => candidate.id === deviceId);
-      if (!device || device.push === undefined) return { changed: false, value: undefined };
+      if (!device || device.push === undefined) return { changed: false, value: false };
+      if (expectedToken !== undefined && device.push.token !== expectedToken) {
+        return { changed: false, value: false };
+      }
       delete device.push;
-      return { changed: true, value: undefined };
+      return { changed: true, value: true };
     });
   }
 

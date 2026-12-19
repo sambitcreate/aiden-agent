@@ -118,4 +118,19 @@ test("rejects unknown kinds, unknown keys, oversize sealed, bad environment, and
     }),
     null,
   );
+  // Live Activity updates must never carry private run/approval/question identifiers.
+  for (const forbidden of [{ run_id: "run-1" }, { approval_id: "ap-1" }, { question_id: "q-1" }]) {
+    assert.equal(
+      parseRelaySendRequest({
+        platform: "ios",
+        environment: "production",
+        token: VALID_IOS_TOKEN,
+        kind: "live_activity",
+        event: "update",
+        contentState: { v: 1, status: "needs_approval", ...forbidden },
+        priority: 10,
+      }),
+      null,
+    );
+  }
 });

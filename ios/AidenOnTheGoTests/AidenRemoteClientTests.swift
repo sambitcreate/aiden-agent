@@ -9310,9 +9310,9 @@ extension AidenRemoteClientTests {
     @MainActor
     func testDerivedNegotiableAllowSetPersistsAll67CapabilitiesAndChunksAbove960Bytes() throws {
         XCTAssertEqual(AidenRemoteCapability.pairingBound.count, 15)
-        XCTAssertEqual(AidenRemoteCapability.negotiable.count, 52)
+        XCTAssertEqual(AidenRemoteCapability.negotiable.count, 53)
         let allPhone = Set(AidenRemoteCapability.phoneNegotiable)
-        XCTAssertEqual(allPhone.count, 67)
+        XCTAssertEqual(allPhone.count, 68)
         XCTAssertEqual(allPhone, AidenRemoteCapability.pairingBound.union(AidenRemoteCapability.negotiable))
         XCTAssertTrue(AidenRemoteCapability.pairingBound.isDisjoint(with: AidenRemoteCapability.negotiable))
         let progress: [AidenRemoteCapability] = [
@@ -9380,10 +9380,12 @@ extension AidenRemoteClientTests {
         try store.updateNegotiatedDeviceCapabilities(all67, confirmedBy: confirmedServer)
 
         let reloaded = try XCTUnwrap(AidenInstallationStore(keychain: keychain).activeInstallation)
-        XCTAssertEqual(Set(reloaded.deviceCapabilities).count, 67)
+        XCTAssertEqual(Set(reloaded.deviceCapabilities).count, Set(all67).count)
+        XCTAssertEqual(Set(reloaded.deviceCapabilities).count, 68)
         for expected in [
             AidenRemoteCapability.inboxEvents,
             .runsPromptSnapshot,
+            .pushAlerts,
             .liveVoice,
             .botLastActive,
             .botMemoryText,

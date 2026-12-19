@@ -348,8 +348,12 @@ export interface BotSessionService {
   awaitReply(botId: string, submissionId: string, signal: AbortSignal): Promise<BotReplyOutcome>;
   /** Keep the submission's answer for audit but hide it from the chat, preview and unread. */
   markSilent(botId: string, submissionId: string): Promise<void>;
-  /** True when the durable conversation recorded a `routine_no_update` marker for `requestId`. */
-  hasRoutineNoUpdate(botId: string, requestId: string): Promise<boolean>;
+  /**
+   * Atomically consume an unconsumed durable `routine_no_update` marker for
+   * `requestId` so a restart fallback is strictly one-shot and cannot silence
+   * a later retry with the same request ID.
+   */
+  consumeRoutineNoUpdate(botId: string, requestId: string): Promise<boolean>;
   /**
    * Pause the Bot (idempotent: the first pause's time and origin stay). A
    * running turn is closed and left interrupted, so its questions, hand-offs
@@ -2112,27 +2116,42 @@ export async function createBotSessionService(
       });
     },
 
-    async hasRoutineNoUpdate(botId, requestId) {
+    async consumeRoutineNoUpdate(botId, requestId) {
       if (deleted.has(botId) || !requestId) return false;
       const { conversation } = await openBot(botId);
       return conversation.commit(async (tx) => {
+        if (deleted.has(botId) || shuttingDown) return false;
+        let unconsumed = false;
         let cursor: Cursor | undefined;
         do {
-          const page = await tx.scanEntries({ conversationId: conversation.id }, 500, cursor);
+          const page = await tx.scanEntries(
+            { conversationId: conversation.id, order: "ascending" },
+            500,
+            cursor,
+          );
           for (const entry of page.items) {
             if (
-              entry.kind === "aiden.routine-no-update" &&
-              entry.data &&
-              typeof entry.data === "object" &&
-              !Array.isArray(entry.data) &&
-              (entry.data as { requestId?: unknown }).requestId === requestId
+              !entry.data ||
+              typeof entry.data !== "object" ||
+              Array.isArray(entry.data) ||
+              (entry.data as { requestId?: unknown }).requestId !== requestId
             ) {
-              return true;
+              continue;
+            }
+            if (entry.kind === "aiden.routine-no-update") {
+              unconsumed = true;
+            } else if (entry.kind === "aiden.routine-no-update-consumed") {
+              unconsumed = false;
             }
           }
           cursor = page.next;
         } while (cursor !== undefined);
-        return false;
+        if (!unconsumed) return false;
+        await tx.appendEntry(conversation.id, {
+          kind: "aiden.routine-no-update-consumed",
+          data: { requestId },
+        });
+        return true;
       }, ctx);
     },
 

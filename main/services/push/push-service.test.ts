@@ -171,7 +171,7 @@ test("pushes live activity update and end, and skips duplicate completion alert 
   };
   await service.noteRunChange(base, false, lookup);
   await service.noteRunChange(
-    { ...base, state: "needs_approval", pendingApprovalIds: ["ap-1"] },
+    { ...base, lastSequence: 2, state: "needs_approval", pendingApprovalIds: ["ap-1"] },
     false,
     lookup,
   );
@@ -179,7 +179,11 @@ test("pushes live activity update and end, and skips duplicate completion alert 
   assert.ok(sent.some((r) => r.kind === "approval"));
 
   sent.length = 0;
-  await service.noteRunChange({ ...base, state: "done", pendingApprovalIds: [] }, false, lookup);
+  await service.noteRunChange(
+    { ...base, lastSequence: 3, state: "done", pendingApprovalIds: [] },
+    false,
+    lookup,
+  );
   assert.equal(
     sent.length,
     1,
@@ -241,4 +245,148 @@ test("noteRunChange enforces chatAllowed isolation and requires runs:observe for
   });
   const liveSends = sent.filter((r) => r.kind === "live_activity");
   assert.equal(liveSends.length, 1, "only device with runs:observe receives Live Activity push");
+});
+
+test("stale 410 from an old token does not clear a newer registration or revoke its Live Activity", async () => {
+  const key = randomBytes(32);
+  let storedToken = "a".repeat(64);
+  const clearCalls: Array<{ deviceId: string; expectedToken?: string }> = [];
+  let releaseOldSend: (() => void) | undefined;
+  const sentTokens: string[] = [];
+
+  const service = createPushService({
+    registry: {
+      listPushDevices: () => [
+        {
+          ...makeDevice("dev-rotate", "ios", key),
+          push: { ...makeDevice("dev-rotate", "ios", key).push, token: storedToken },
+        },
+      ],
+      clearDevicePush: async (deviceId, expectedToken) => {
+        clearCalls.push({ deviceId, expectedToken });
+        if (expectedToken !== undefined && expectedToken !== storedToken) return false;
+        storedToken = "";
+        return true;
+      },
+    },
+    sender: {
+      send: async (req) => {
+        sentTokens.push(req.token);
+        if (req.token === "a".repeat(64)) {
+          await new Promise<void>((resolve) => {
+            releaseOldSend = resolve;
+          });
+          return "gone";
+        }
+        return "sent";
+      },
+    },
+    now: () => 1_795_327_700_000,
+  });
+
+  service.registerLiveActivity("dev-rotate", "run-keep", "f".repeat(64));
+  const pendingSend = service.notify(
+    eventForBotRoutineDelivery({
+      id: "r-stale-410",
+      botId: "bot-1",
+      botName: "Scout",
+      routineName: "Check",
+      body: "Update",
+      instanceId: "mac-1",
+    })!,
+  );
+  // Wait for send to be in flight, then simulate phone re-registering a new token.
+  await new Promise((resolve) => setImmediate(resolve));
+  storedToken = "b".repeat(64);
+  releaseOldSend?.();
+  await pendingSend;
+
+  assert.equal(clearCalls.length, 1);
+  assert.equal(clearCalls[0]?.expectedToken, "a".repeat(64));
+  assert.equal(storedToken, "b".repeat(64), "newer token must survive stale 410");
+
+  // Live Activity token must also remain intact because the registration was not cleared.
+  await service.noteRunChange(
+    {
+      runId: "run-keep",
+      chatId: "chat-1",
+      origin: "renderer",
+      state: "done",
+      startedAt: "2026-12-01T12:00:00.000Z",
+      updatedAt: "2026-12-01T12:00:05.000Z",
+      lastSequence: 2,
+      pendingApprovalIds: [],
+      pendingQuestionIds: [],
+    },
+    false,
+    { instanceId: "mac-1", chatTitle: () => "Chat", prompt: () => undefined },
+  );
+  assert.ok(sentTokens.includes("f".repeat(64)), "Live Activity token must survive stale 410");
+});
+
+test("noteRunChange serializes per run and rejects out-of-order stale lastSequence summaries", async () => {
+  const key = randomBytes(32);
+  const sent: RelaySendRequest[] = [];
+  const service = createPushService({
+    registry: {
+      listPushDevices: () => [makeDevice("dev-seq", "ios", key)],
+      clearDevicePush: async () => undefined,
+    },
+    sender: {
+      send: async (req) => {
+        sent.push(req);
+        return "sent";
+      },
+    },
+    now: () => 1_795_327_700_000,
+  });
+
+  let releaseFirstCheck: (() => void) | undefined;
+  let checkCount = 0;
+  const base: HostRunSummary = {
+    runId: "run-seq",
+    chatId: "chat-1",
+    origin: "renderer",
+    state: "working",
+    startedAt: "2026-12-01T12:00:00.000Z",
+    updatedAt: "2026-12-01T12:00:05.000Z",
+    lastSequence: 1,
+    pendingApprovalIds: [],
+    pendingQuestionIds: [],
+  };
+  const lookup = {
+    instanceId: "mac-1",
+    chatAllowed: async () => {
+      checkCount += 1;
+      if (checkCount === 1) {
+        await new Promise<void>((resolve) => {
+          releaseFirstCheck = resolve;
+        });
+      }
+      return true;
+    },
+    chatTitle: () => "Seq chat",
+    prompt: () => undefined,
+  };
+
+  // Emit seq 3 (terminal done) before releasing, then concurrently emit older seq 2 (needs_approval).
+  const pTerminal = service.noteRunChange(
+    { ...base, lastSequence: 3, state: "done" },
+    false,
+    lookup,
+  );
+  const pStale = service.noteRunChange(
+    { ...base, lastSequence: 2, state: "needs_approval", pendingApprovalIds: ["ap-old"] },
+    false,
+    lookup,
+  );
+  await new Promise((resolve) => setImmediate(resolve));
+  releaseFirstCheck?.();
+  await Promise.all([pTerminal, pStale]);
+
+  assert.deepEqual(
+    sent.map((r) => r.kind),
+    ["completed"],
+    "stale lower-sequence summary must not emit approval or overwrite terminal state",
+  );
 });

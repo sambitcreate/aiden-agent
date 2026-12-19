@@ -7777,12 +7777,14 @@ test("revision 75 adds push:alerts opt-in, strict push registration and live act
   );
   assert.throws(() => protocol.parseAidenRemoteLiveActivityToken({ token: "not-hex!" }));
 
-  const spec = (await json("openapi.json")) as { paths: Record<string, any> };
-  assert.equal(spec.paths["/device/push"].put["x-aiden-capability"], "push:alerts");
-  assert.equal(spec.paths["/device/push"].delete["x-aiden-capability"], "push:alerts");
-  assert.equal(spec.paths["/device/push/test"].post["x-aiden-capability"], "push:alerts");
+  const spec = (await json("openapi.json")) as {
+    paths: Record<string, Record<string, Record<string, unknown>>>;
+  };
+  assert.equal(spec.paths["/device/push"]?.put?.["x-aiden-capability"], "push:alerts");
+  assert.equal(spec.paths["/device/push"]?.delete?.["x-aiden-capability"], "push:alerts");
+  assert.equal(spec.paths["/device/push/test"]?.post?.["x-aiden-capability"], "push:alerts");
   assert.equal(
-    spec.paths["/device/push/live-activities/{runId}"].put["x-aiden-capability"],
+    spec.paths["/device/push/live-activities/{runId}"]?.put?.["x-aiden-capability"],
     "push:alerts",
   );
 });

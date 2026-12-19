@@ -44,7 +44,7 @@ test("live activity payload sets topic suffix and alert only for alertKind", () 
     token: "b".repeat(64),
     kind: "live_activity" as const,
     event: "update" as const,
-    contentState: { v: 1, status: "needs_approval" },
+    contentState: { v: 1 as const, status: "needs_approval" as const },
     staleDate: 1795328000,
     priority: 10 as const,
   };

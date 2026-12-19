@@ -9,6 +9,7 @@ import {
   type BotRoutineFailure,
 } from "../../renderer/shared/bot-routine-failure.js";
 import { formatBotRoutineLabel } from "../../renderer/shared/bot-routine-label.js";
+import { parseBotRoutineApprovedReadActions } from "../../renderer/shared/bot-routine-read-scope.js";
 import {
   parseBotRoutineSchedule,
   type BotRoutineSchedule,
@@ -866,6 +867,8 @@ export interface BotRoutine {
   overdueSince?: number;
   /** The Bot set this one-time routine for itself (`wake_up`); the person can only cancel it. */
   wakeUp?: { setAt: number };
+  /** Person-approved strictly read-only connector action slugs allowed unattended on this routine. */
+  approvedReadActions?: string[];
   updatedAt: number;
 }
 
@@ -875,6 +878,8 @@ export interface BotRoutineCreateInput {
   schedule: BotRoutineSchedule;
   prompt: string;
   timezone?: string;
+  /** Optional person-approved read-only connector action slugs for unattended runs. */
+  approvedReadActions?: string[];
   /**
    * Main-only (never parsed from IPC or Remote): the Bot proposal being
    * accepted. Creating twice with the same id returns the first routine.
@@ -897,6 +902,8 @@ export interface BotRoutineUpdateInput {
   prompt?: string;
   timezone?: string;
   enabled?: boolean;
+  /** Optional person-approved read-only connector action slugs (`[]` clears existing). */
+  approvedReadActions?: string[];
 }
 
 export interface BotRoutineDeleteInput {
@@ -951,14 +958,24 @@ function timezone(value: unknown): string | undefined {
 }
 
 export function parseBotRoutineCreate(value: unknown): BotRoutineCreateInput {
-  const fields = record(value, ["botId", "name", "schedule", "prompt"], ["timezone"], "routine");
+  const fields = record(
+    value,
+    ["botId", "name", "schedule", "prompt"],
+    ["timezone", "approvedReadActions"],
+    "routine",
+  );
   const zone = timezone(fields.timezone);
+  const approvedReadActions =
+    fields.approvedReadActions !== undefined
+      ? (parseBotRoutineApprovedReadActions(fields.approvedReadActions) ?? [])
+      : undefined;
   return {
     botId: parseBotRoutineBotId(fields.botId),
     name: text(fields.name, "routine name", BOT_ROUTINE_NAME_LIMIT),
     schedule: parseBotRoutineSchedule(fields.schedule),
     prompt: text(fields.prompt, "routine message", BOT_ROUTINE_PROMPT_LIMIT),
     ...(zone ? { timezone: zone } : {}),
+    ...(approvedReadActions && approvedReadActions.length > 0 ? { approvedReadActions } : {}),
   };
 }
 
@@ -966,7 +983,7 @@ export function parseBotRoutineUpdate(value: unknown): BotRoutineUpdateInput {
   const fields = record(
     value,
     ["botId", "id", "expectedUpdatedAt"],
-    ["name", "schedule", "prompt", "timezone", "enabled"],
+    ["name", "schedule", "prompt", "timezone", "enabled", "approvedReadActions"],
     "routine update",
   );
   if (
@@ -979,6 +996,10 @@ export function parseBotRoutineUpdate(value: unknown): BotRoutineUpdateInput {
   if (fields.enabled !== undefined && typeof fields.enabled !== "boolean")
     invalid("routine update");
   const zone = timezone(fields.timezone);
+  const approvedReadActions =
+    fields.approvedReadActions !== undefined
+      ? (parseBotRoutineApprovedReadActions(fields.approvedReadActions) ?? [])
+      : undefined;
   return {
     botId: parseBotRoutineBotId(fields.botId),
     id: routineId(fields.id),
@@ -994,6 +1015,7 @@ export function parseBotRoutineUpdate(value: unknown): BotRoutineUpdateInput {
       : {}),
     ...(zone ? { timezone: zone } : {}),
     ...(fields.enabled !== undefined ? { enabled: fields.enabled } : {}),
+    ...(approvedReadActions !== undefined ? { approvedReadActions } : {}),
   };
 }
 
@@ -1105,6 +1127,9 @@ export function projectBotRoutine(
       ? { overdueSince: task.nextRunAt }
       : {}),
     ...(task.wakeUp ? { wakeUp: { setAt: task.wakeUp.setAt } } : {}),
+    ...(task.approvedReadActions?.length
+      ? { approvedReadActions: [...task.approvedReadActions] }
+      : {}),
     updatedAt: task.updatedAt,
   };
 }
@@ -1187,6 +1212,9 @@ export function createBotRoutineService(dependencies: BotRoutineServiceDependenc
         ...(input.wakeUp !== undefined ? { wakeUp: input.wakeUp } : {}),
         ...(input.enabled === false ? { enabled: false } : {}),
         ...(input.modelAuthoredPrompt === true ? { modelAuthoredPrompt: true } : {}),
+        ...(input.approvedReadActions !== undefined
+          ? { approvedReadActions: input.approvedReadActions }
+          : {}),
         notify: true,
       });
       dependencies.notifyChanged({ botId: input.botId, routineId: task.id });
@@ -1213,6 +1241,9 @@ export function createBotRoutineService(dependencies: BotRoutineServiceDependenc
           ...(input.enabled !== undefined ? { enabled: input.enabled } : {}),
           // A person editing the prompt in UI/IPC/Remote takes ownership of the prompt text.
           ...(input.prompt !== undefined ? { modelAuthoredPrompt: false } : {}),
+          ...(input.approvedReadActions !== undefined
+            ? { approvedReadActions: input.approvedReadActions }
+            : {}),
         },
         { expectedUpdatedAt: existing.updatedAt },
       );

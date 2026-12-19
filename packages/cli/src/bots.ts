@@ -15,7 +15,10 @@ import { createBotRoutineProposalService } from "../../../main/services/bot-rout
 import { createBotWakeUps } from "../../../main/services/bot-wake-ups/wake-ups.js";
 import { renderBotRoutineNotes } from "../../../main/services/bot-routine-notes.js";
 import { renderActiveBotWaits } from "../../../main/services/bot-waits/store.js";
-import { createBotDeliveryLog } from "../../../main/services/bot-delivery/log.js";
+import {
+  createBotDeliveryLog,
+  type BotDeliveryClass,
+} from "../../../main/services/bot-delivery/log.js";
 import { createBotDeliveryFunnel } from "../../../main/services/bot-delivery/funnel.js";
 import { countedToday, createBotDeliveryGate } from "../../../main/services/bot-delivery/gate.js";
 import { resolveBotInterruptions } from "../../../renderer/shared/bots.js";
@@ -617,13 +620,14 @@ export async function createCliBots(
     | ((row: {
         id: string;
         botId: string;
-        class: string;
+        class: BotDeliveryClass;
         title: string;
         body: string;
         status?: "succeeded" | "failed" | "info";
         dedupeKey: string;
         routineId?: string;
         requestId?: string;
+        requiredCapability?: string;
         quiet?: boolean;
       }) => void)
     | undefined;
@@ -638,20 +642,26 @@ export async function createCliBots(
     }),
     botName: async (botId) => (await botStore.get(botId))?.name,
     inFront: () => false,
-    mac: async (input) => {
-      pushDeliverySink?.({
-        id: input.requestId ?? input.dedupeKey,
-        botId: input.botId,
-        class: input.class,
-        title: input.title,
-        body: input.body,
-        ...(input.status ? { status: input.status } : {}),
-        dedupeKey: input.dedupeKey,
-        ...(input.routineTask?.id ? { routineId: input.routineTask.id } : {}),
-        ...(input.requestId ? { requestId: input.requestId } : {}),
-        ...(input.quiet ? { quiet: true } : {}),
-      });
+    push: (input) => {
+      try {
+        pushDeliverySink?.({
+          id: input.requestId ?? input.dedupeKey,
+          botId: input.botId,
+          class: input.class,
+          title: input.title,
+          body: input.body,
+          ...(input.status ? { status: input.status } : {}),
+          dedupeKey: input.dedupeKey,
+          ...(input.routineTask?.id ? { routineId: input.routineTask.id } : {}),
+          ...(input.requestId ? { requestId: input.requestId } : {}),
+          ...(input.requiredCapability ? { requiredCapability: input.requiredCapability } : {}),
+          ...(input.quiet ? { quiet: true } : {}),
+        });
+      } catch {
+        // Push fan-out is best-effort and never blocks local delivery.
+      }
     },
+    mac: async () => undefined,
     now: Date.now,
   });
   let deliveryFlushTimer: ReturnType<typeof setTimeout> | undefined;
@@ -765,8 +775,11 @@ export async function createCliBots(
             .join("\n\n");
         },
         consumeNoUpdate: async (botId, requestId) => {
-          if (durable.noUpdateTracker.consume(botId, requestId)) return true;
-          return runtime.hasRoutineNoUpdate(botId, requestId).catch(() => false);
+          const inMemory = durable.noUpdateTracker.consume(botId, requestId);
+          const persisted = await runtime
+            .consumeRoutineNoUpdate(botId, requestId)
+            .catch(() => false);
+          return inMemory || persisted;
         },
         hookCwd: async (botId) => (await managedWorkspace.resolve(botId)).homePath,
         hookReport: (botId, lines) => {

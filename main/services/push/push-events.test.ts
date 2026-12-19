@@ -201,7 +201,21 @@ test("liveActivityPushFor pushes wait transitions and terminal ends, but never p
   assert.equal(waitPush?.event, "update");
   assert.equal(waitPush?.priority, 10);
   assert.equal(waitPush?.contentState.status, "needs_approval");
-  assert.equal(waitPush?.contentState.approval_id, "ap-1");
+  assert.deepEqual(Object.keys(waitPush?.contentState ?? {}).sort(), [
+    "started_at",
+    "status",
+    "updated_at",
+    "v",
+  ]);
+  assert.equal("approval_id" in (waitPush?.contentState ?? {}), false);
+  assert.equal("run_id" in (waitPush?.contentState ?? {}), false);
+
+  const asking = summary({ state: "needs_input", pendingQuestionIds: ["q-1"] });
+  const askPush = liveActivityPushFor(asking, working2, 1_795_327_605_000);
+  assert.equal(askPush?.event, "update");
+  assert.equal(askPush?.contentState.status, "needs_input");
+  assert.equal("question_id" in (askPush?.contentState ?? {}), false);
+  assert.equal("run_id" in (askPush?.contentState ?? {}), false);
 
   const resumed = liveActivityPushFor(working2, waiting, 1_795_327_610_000);
   assert.equal(resumed?.event, "update");
