@@ -306,3 +306,59 @@ test("Calendar save authorization retains the same source lease through the call
   held.release();
   assert.equal(f.counts().releases, before.releases + 1);
 });
+
+test("Calendar host releases a late admission immediately when aborted before admit resolves", async () => {
+  let finishAdmit!: (admission: BotConnectorSourceAdmission) => void;
+  let admitStarted!: () => void;
+  const admitPending = new Promise<void>((resolve) => {
+    admitStarted = resolve;
+  });
+  let releasedObserved!: () => void;
+  const releasePromise = new Promise<void>((resolve) => {
+    releasedObserved = resolve;
+  });
+  let releases = 0,
+    clients = 0,
+    revalidations = 0;
+  const host = createComposioCalendarHost({
+    transport: () => createComposioCalendarTransport(),
+    server: async () => ({ id: SERVER }) as McpServer,
+    preflight: async () => {},
+    isPaused: async () => false,
+    now: () => NOW,
+    admit: () => {
+      admitStarted();
+      return new Promise<BotConnectorSourceAdmission>((resolve) => {
+        finishAdmit = resolve;
+      });
+    },
+    connection: async () => {
+      throw new Error("late work must stop");
+    },
+    withClient: async () => {
+      clients++;
+      throw new Error("late work must stop");
+    },
+  });
+  const controller = new AbortController();
+  const pending = host.discover("bot", SERVER, controller.signal, async () => {});
+  await admitPending;
+  controller.abort(new Error("cancelled-during-admit"));
+  await assert.rejects(pending, /cancelled-during-admit/u);
+  assert.equal(releases, 0);
+  finishAdmit({
+    signal: new AbortController().signal,
+    revalidateBeforeEffect: async () => {
+      revalidations++;
+    },
+    release: () => {
+      releases++;
+      releasedObserved();
+    },
+  });
+  await releasePromise;
+  await Promise.resolve();
+  assert.equal(releases, 1);
+  assert.equal(revalidations, 0);
+  assert.equal(clients, 0);
+});
