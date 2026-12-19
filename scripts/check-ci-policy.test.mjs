@@ -12,7 +12,13 @@ import process from "node:process";
 import { fileURLToPath } from "node:url";
 import { AREA_NAMES } from "./ci-changes.mjs";
 import { discoverSpecs } from "./ci-e2e-shards.mjs";
-import { isDarwinDivergentE2ESpec, readE2ESpecMap } from "./ci-related-tests.mjs";
+import {
+  isDarwinDivergentE2ESpec,
+  isDarwinDivergentUnitTest,
+  readE2ESpecMap,
+  unitTestHasDarwinPlatformBranch,
+  unitTestHasLinuxPlatformBranch,
+} from "./ci-related-tests.mjs";
 import { PLAN_DECISIONS, REQUIRED_JOB_RULES } from "./ci-required.mjs";
 import {
   PROJECT_ROOT,
@@ -21,6 +27,7 @@ import {
   validateRegistry,
 } from "./ci-test-registry.mjs";
 import { REQUIRED_HELPERS } from "./verify-linux-package.mjs";
+import { assertOpencodePtyArtifactManifest } from "./opencode-pty-pins.mjs";
 
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
 const packageJsonUrl = new URL("../package.json", import.meta.url);
@@ -40,6 +47,7 @@ const CI_CHECKED_TSCONFIGS = [
   "tests/e2e/tsconfig.json",
   "packages/cli/tsconfig.json",
 ];
+const LOCAL_SPLIT_TSCONFIGS = ["tsconfig.main.json", "tsconfig.renderer.json"];
 const TRACKED_TYPESCRIPT_PATH = /\.(?:tsx?|[cm]ts)$/u;
 const STANDALONE_FIXTURE_AND_TEMPLATE_TS_PREFIXES = [
   // Bundled Vite + React design-app starter copied into user workspaces (uses its own JSX runtime and Vite env).
@@ -280,6 +288,7 @@ function assertAndroidProvenance(workflow) {
 
   const orderedSteps = [
     "Verify Android",
+    "Verify Android release",
     "Run Android Compose UI tests",
     "Assemble installable debug APK",
     "Record APK checksum",
@@ -298,6 +307,361 @@ function assertAndroidProvenance(workflow) {
 
 test("Android keeps validation and publishes attested installable artifacts only on main", async () => {
   assertAndroidProvenance(await readFile(workflowUrl, "utf8"));
+});
+
+function stripKotlinComments(source) {
+  return source.replace(/\/\*[\s\S]*?\*\//gu, "").replace(/\/\/[^\n]*/gu, "");
+}
+
+function extractBraceBlock(source, headerRegex, label) {
+  const match = headerRegex.exec(source);
+  assert.ok(match, `Missing ${label} block in android/app/build.gradle.kts`);
+  const openBrace = match.index + match[0].length - 1;
+  let depth = 0;
+  for (let index = openBrace; index < source.length; index += 1) {
+    const ch = source[index];
+    if (ch === "{") depth += 1;
+    else if (ch === "}") {
+      depth -= 1;
+      if (depth === 0) return source.slice(openBrace + 1, index);
+    }
+  }
+  assert.fail(`Unterminated ${label} block in android/app/build.gradle.kts`);
+}
+
+const ANDROID_INFORMATIONAL_LINT_CHECKS = [
+  "AndroidGradlePluginVersion",
+  "GradleDependency",
+  "NewerVersionAvailable",
+  "OldTargetApi",
+];
+
+function assertEffectiveBooleanSetting(block, propertyName, message) {
+  const assignments = [
+    ...block.matchAll(new RegExp(`\\b${propertyName}\\s*=\\s*([^\\n;]+)`, "gu")),
+  ];
+  assert.ok(assignments.length > 0, message);
+  assert.ok(
+    assignments.every((match) => match[1].trim() === "true"),
+    message,
+  );
+}
+
+function extractKotlinPropertyDeclaration(source, propertyName) {
+  const declarations = [...source.matchAll(new RegExp(`^val\\s+${propertyName}\\s*=`, "gmu"))];
+  assert.equal(
+    declarations.length,
+    1,
+    `android/app/build.gradle.kts must declare exactly one top-level ${propertyName} property`,
+  );
+  const lines = source.split("\n");
+  const startIndex = lines.findIndex((line) =>
+    new RegExp(`^val\\s+${propertyName}\\s*=`, "u").test(line),
+  );
+  assert.ok(startIndex >= 0, `Missing ${propertyName} property declaration`);
+  const declarationLines = [lines[startIndex]];
+  for (let index = startIndex + 1; index < lines.length; index += 1) {
+    const line = lines[index];
+    if (line.trim() === "" || !/^\s/u.test(line)) break;
+    declarationLines.push(line);
+  }
+  return declarationLines.join("\n").trim();
+}
+
+function assertAndroidFatalWarningGates(gradleSource) {
+  const cleaned = stripKotlinComments(gradleSource);
+  const androidBlock = extractBraceBlock(cleaned, /\bandroid\s*\{/u, "android");
+  const lintBlock = extractBraceBlock(androidBlock, /\blint\s*\{/u, "android.lint");
+
+  assertEffectiveBooleanSetting(
+    lintBlock,
+    "abortOnError",
+    "android/app/build.gradle.kts lint block must set abortOnError = true",
+  );
+  assertEffectiveBooleanSetting(
+    lintBlock,
+    "warningsAsErrors",
+    "android/app/build.gradle.kts lint block must set warningsAsErrors = true",
+  );
+  assertEffectiveBooleanSetting(
+    lintBlock,
+    "checkDependencies",
+    "android/app/build.gradle.kts lint block must set checkDependencies = true",
+  );
+  for (const [forbidden, message] of [
+    [
+      /\bbaseline\b/u,
+      "android/app/build.gradle.kts lint block must not suppress warnings with a baseline file",
+    ],
+    [
+      /\blintConfig\b/u,
+      "android/app/build.gradle.kts lint block must not load an external lintConfig",
+    ],
+    [/\bdisable\b/u, "android/app/build.gradle.kts lint block must not disable lint checks"],
+  ]) {
+    assert.doesNotMatch(lintBlock, forbidden, message);
+  }
+
+  assert.equal(
+    [...lintBlock.matchAll(/\binformational\b/gu)].length,
+    1,
+    "android/app/build.gradle.kts lint block must keep only the pinned informational checks",
+  );
+  const informationalSet = /\binformational\s*\+=\s*setOf\(([\s\S]*?)\)/u.exec(lintBlock);
+  assert.ok(
+    informationalSet,
+    "android/app/build.gradle.kts lint block must set informational += setOf(...) with the pinned checks",
+  );
+  assert.equal(
+    informationalSet[1].replace(/"[^"]*"/gu, "").replace(/[\s,]/gu, ""),
+    "",
+    "android/app/build.gradle.kts lint block informational entries must be string literals",
+  );
+  const informationalIds = [...informationalSet[1].matchAll(/"([^"]+)"/gu)].map(
+    (match) => match[1],
+  );
+  assert.deepEqual(
+    informationalIds.toSorted(),
+    ANDROID_INFORMATIONAL_LINT_CHECKS.toSorted(),
+    "android/app/build.gradle.kts lint block must keep exactly the pinned informational checks",
+  );
+
+  const warningsProperty = extractKotlinPropertyDeclaration(cleaned, "aidenAllWarningsAsErrors");
+  assert.match(
+    warningsProperty,
+    /\b(?:findProperty|gradleProperty)\(\s*"aidenAllWarningsAsErrors"\s*\)/u,
+    "android/app/build.gradle.kts aidenAllWarningsAsErrors must read the Gradle property",
+  );
+  assert.match(
+    warningsProperty,
+    /toBooleanStrictOrNull\(\)/u,
+    "android/app/build.gradle.kts aidenAllWarningsAsErrors must accept only true or false",
+  );
+  assert.match(
+    warningsProperty,
+    /\?:\s*true\s*$/u,
+    "android/app/build.gradle.kts aidenAllWarningsAsErrors must default to true",
+  );
+
+  const kotlinBlock = extractBraceBlock(cleaned, /\bkotlin\s*\{/u, "kotlin");
+  const compilerOptionsBlock = extractBraceBlock(
+    kotlinBlock,
+    /\bcompilerOptions\s*\{/u,
+    "kotlin.compilerOptions",
+  );
+  const kotlinWarningAssignments = [
+    ...compilerOptionsBlock.matchAll(
+      /\ballWarningsAsErrors(?:\.set\(\s*([^)]+)\s*\)|\s*=\s*([^\n;]+))/gu,
+    ),
+  ];
+  assert.ok(
+    kotlinWarningAssignments.length > 0 &&
+      kotlinWarningAssignments.every(
+        (match) => (match[1] ?? match[2]).trim() === "aidenAllWarningsAsErrors",
+      ),
+    "android/app/build.gradle.kts kotlin.compilerOptions must bind allWarningsAsErrors to the aidenAllWarningsAsErrors property whose default is true",
+  );
+}
+
+test("Android build enforces fatal Lint and Kotlin compiler warnings without a lint baseline", async () => {
+  const workflow = await readFile(workflowUrl, "utf8");
+  const androidJob = workflowJob(workflow, "android");
+  const verifyStep = workflowStep(androidJob, "Verify Android");
+  assert.match(verifyStep, /:app:lintDebug\b/u, "Verify Android step must run :app:lintDebug");
+  const releaseStep = workflowStep(androidJob, "Verify Android release");
+  assert.match(
+    releaseStep,
+    /:app:lintRelease\b/u,
+    "Verify Android release step must run :app:lintRelease",
+  );
+  assert.match(
+    releaseStep,
+    /:app:assembleRelease\b/u,
+    "Verify Android release step must run :app:assembleRelease",
+  );
+  assert.doesNotMatch(
+    releaseStep,
+    /^ {8}if:/mu,
+    "Verify Android release step must run on every Android change",
+  );
+
+  const gradleSource = await readFile(
+    new URL("../android/app/build.gradle.kts", import.meta.url),
+    "utf8",
+  );
+  assertAndroidFatalWarningGates(gradleSource);
+
+  const replaceOnce = (source, before, after) => {
+    assert.ok(source.includes(before), `Expected mutation target ${JSON.stringify(before)}`);
+    return source.replace(before, after);
+  };
+  const kotlinBindingPattern = /\ballWarningsAsErrors(?:\.set\([^)]*\)|\s*=\s*[^\n;]+)/u;
+  const kotlinBinding = gradleSource.match(kotlinBindingPattern)?.[0];
+  assert.ok(kotlinBinding, "Expected Kotlin allWarningsAsErrors binding");
+  const replaceKotlinBinding = (replacement) =>
+    gradleSource.replace(kotlinBindingPattern, replacement);
+
+  for (const [label, mutated, pattern] of [
+    [
+      "disabled abortOnError",
+      replaceOnce(gradleSource, "abortOnError = true", "abortOnError = false"),
+      /abortOnError = true/u,
+    ],
+    [
+      "overridden abortOnError",
+      replaceOnce(
+        gradleSource,
+        "abortOnError = true",
+        "abortOnError = true\n      abortOnError = false",
+      ),
+      /abortOnError = true/u,
+    ],
+    [
+      "disabled warningsAsErrors",
+      replaceOnce(gradleSource, "warningsAsErrors = true", "warningsAsErrors = false"),
+      /warningsAsErrors = true/u,
+    ],
+    [
+      "overridden warningsAsErrors",
+      replaceOnce(
+        gradleSource,
+        "warningsAsErrors = true",
+        "warningsAsErrors = true\n      warningsAsErrors = false",
+      ),
+      /warningsAsErrors = true/u,
+    ],
+    [
+      "commented out warningsAsErrors",
+      replaceOnce(gradleSource, "warningsAsErrors = true", "// warningsAsErrors = true"),
+      /warningsAsErrors = true/u,
+    ],
+    [
+      "disabled checkDependencies",
+      replaceOnce(gradleSource, "checkDependencies = true", "checkDependencies = false"),
+      /checkDependencies = true/u,
+    ],
+    [
+      "overridden checkDependencies",
+      replaceOnce(
+        gradleSource,
+        "checkDependencies = true",
+        "checkDependencies = true\n      checkDependencies = false",
+      ),
+      /checkDependencies = true/u,
+    ],
+    [
+      "added lint baseline suppression",
+      replaceOnce(
+        gradleSource,
+        "checkDependencies = true",
+        'checkDependencies = true\n      baseline = file("lint-baseline.xml")',
+      ),
+      /baseline/u,
+    ],
+    [
+      "added disabled lint check",
+      replaceOnce(
+        gradleSource,
+        "checkDependencies = true",
+        'checkDependencies = true\n      disable += "MissingTranslation"',
+      ),
+      /disable/u,
+    ],
+    [
+      "replaced informational with disabled lint check",
+      replaceOnce(gradleSource, "informational += setOf(", "disable += setOf("),
+      /disable/u,
+    ],
+    [
+      "added external lint configuration",
+      replaceOnce(
+        gradleSource,
+        "checkDependencies = true",
+        'checkDependencies = true\n      lintConfig = file("lint.xml")',
+      ),
+      /lintConfig/u,
+    ],
+    [
+      "added extra informational lint check",
+      replaceOnce(gradleSource, '"OldTargetApi"', '"OldTargetApi",\n        "MissingTranslation"'),
+      /informational/u,
+    ],
+    [
+      "dropped pinned informational lint check",
+      replaceOnce(gradleSource, '"OldTargetApi"', '"NewerVersionAvailable"'),
+      /informational/u,
+    ],
+    [
+      "added second informational assignment",
+      replaceOnce(
+        gradleSource,
+        "checkDependencies = true",
+        'checkDependencies = true\n      informational += setOf("MissingTranslation")',
+      ),
+      /informational/u,
+    ],
+    [
+      "set Kotlin allWarningsAsErrors default to false",
+      replaceOnce(gradleSource, "?: true", "?: false"),
+      /aidenAllWarningsAsErrors/u,
+    ],
+    [
+      "hardcoded Kotlin allWarningsAsErrors to true",
+      replaceKotlinBinding("allWarningsAsErrors.set(true)"),
+      /aidenAllWarningsAsErrors/u,
+    ],
+    [
+      "disabled Kotlin allWarningsAsErrors",
+      replaceKotlinBinding("allWarningsAsErrors.set(false)"),
+      /aidenAllWarningsAsErrors/u,
+    ],
+    [
+      "overridden Kotlin allWarningsAsErrors via set(false)",
+      replaceKotlinBinding(`${kotlinBinding}\n        allWarningsAsErrors.set(false)`),
+      /aidenAllWarningsAsErrors/u,
+    ],
+    [
+      "overridden Kotlin allWarningsAsErrors via = false",
+      replaceKotlinBinding(`${kotlinBinding}\n        allWarningsAsErrors = false`),
+      /aidenAllWarningsAsErrors/u,
+    ],
+  ]) {
+    assert.throws(() => assertAndroidFatalWarningGates(mutated), pattern, label);
+  }
+});
+
+test("Android Kotlin allWarningsAsErrors property defaults to true and accepts either compilerOptions spelling", async () => {
+  const gradleSource = await readFile(
+    new URL("../android/app/build.gradle.kts", import.meta.url),
+    "utf8",
+  );
+  const propertyDeclaration = extractKotlinPropertyDeclaration(
+    stripKotlinComments(gradleSource),
+    "aidenAllWarningsAsErrors",
+  );
+  assert.match(propertyDeclaration, /\?:\s*true\s*$/u, "the guarded default must be true");
+  assert.doesNotThrow(() => assertAndroidFatalWarningGates(gradleSource));
+
+  const kotlinBindingPattern = /\ballWarningsAsErrors(?:\.set\([^)]*\)|\s*=\s*[^\n;]+)/u;
+  const alternateSpelling = gradleSource.replace(
+    kotlinBindingPattern,
+    "allWarningsAsErrors = aidenAllWarningsAsErrors",
+  );
+  assert.doesNotThrow(
+    () => assertAndroidFatalWarningGates(alternateSpelling),
+    "guard accepts the property assignment spelling as well as .set(...)",
+  );
+  assert.throws(
+    () =>
+      assertAndroidFatalWarningGates(
+        alternateSpelling.replace(
+          "allWarningsAsErrors = aidenAllWarningsAsErrors",
+          "allWarningsAsErrors = false",
+        ),
+      ),
+    /aidenAllWarningsAsErrors/u,
+    "property assignment spelling still rejects a literal value",
+  );
 });
 
 test("Android APK checksum manifest matches the extracted upload-artifact layout", async () => {
@@ -595,7 +959,11 @@ test("every native Rust crate enforces cargo fmt -- --check and cargo clippy --l
     const parsed = extractJsCargoSurface(payloadFile, mutatedSource);
     return surfaces.map((surface) =>
       surface.id === payloadFile
-        ? { id: payloadFile, references: parsed.stringLiterals, invocations: parsed.invocations }
+        ? {
+            id: payloadFile,
+            references: parsed.stringLiterals,
+            invocations: parsed.invocations,
+          }
         : surface,
     );
   };
@@ -615,7 +983,11 @@ test("every native Rust crate enforces cargo fmt -- --check and cargo clippy --l
     );
 
   assert.throws(
-    () => assertRustCrateGuardrails({ crates: [...crates, "unguarded-crate"], surfaces }),
+    () =>
+      assertRustCrateGuardrails({
+        crates: [...crates, "unguarded-crate"],
+        surfaces,
+      }),
     /native\/unguarded-crate\/Cargo\.toml is not covered/u,
   );
   assert.throws(
@@ -1175,6 +1547,9 @@ test("desktop E2E and unit work are sharded with independent Apple and iOS check
   const subagentSmokeVerify = jobs.verify.steps.findIndex(
     (step) => step.run === "npm run test:subagent-worker-smoke:run",
   );
+  const workflowSmokeVerify = jobs.verify.steps.findIndex(
+    (step) => step.run === "npm run test:workflow-script-worker-smoke:run",
+  );
   const diagnosticsVerify = jobs.verify.steps.findIndex(
     (step) => step.run === "npm run test:e2e:diagnostics:production:run",
   );
@@ -1183,8 +1558,9 @@ test("desktop E2E and unit work are sharded with independent Apple and iOS check
       rebuildVerifyNative > restoreVerify &&
       smokeVerify > rebuildVerifyNative &&
       subagentSmokeVerify > rebuildVerifyNative &&
+      workflowSmokeVerify > rebuildVerifyNative &&
       diagnosticsVerify > rebuildVerifyNative,
-    "jobs.verify must restore linux-desktop-build.tar and rebuild darwin C helpers before running Electron smokes and production diagnostics",
+    "jobs.verify must restore linux-desktop-build.tar and rebuild darwin C helpers before running Electron smokes, workflow worker smoke, and production diagnostics",
   );
   const linuxDistStep = jobs.linux.steps.find(
     (step) => step.name === "Build, install, and verify Linux distributions",
@@ -1254,21 +1630,151 @@ test("every darwin-divergent E2E spec appears in map.macos or map.hostOnly", () 
     if (file in syntheticFiles) return syntheticFiles[file];
     throw new Error(`missing ${file}`);
   };
-  assert.equal(isDarwinDivergentE2ESpec("skip-darwin.spec.ts", { readFile: readSynthetic }), true);
   assert.equal(
-    isDarwinDivergentE2ESpec("native-branch.spec.ts", { readFile: readSynthetic }),
+    isDarwinDivergentE2ESpec("skip-darwin.spec.ts", {
+      readFile: readSynthetic,
+    }),
     true,
   );
   assert.equal(
-    isDarwinDivergentE2ESpec("spread-darwin.spec.ts", { readFile: readSynthetic }),
+    isDarwinDivergentE2ESpec("native-branch.spec.ts", {
+      readFile: readSynthetic,
+    }),
     true,
   );
   assert.equal(
-    isDarwinDivergentE2ESpec("shared-modifier.spec.ts", { readFile: readSynthetic }),
+    isDarwinDivergentE2ESpec("spread-darwin.spec.ts", {
+      readFile: readSynthetic,
+    }),
+    true,
+  );
+  assert.equal(
+    isDarwinDivergentE2ESpec("shared-modifier.spec.ts", {
+      readFile: readSynthetic,
+    }),
     false,
   );
   assert.equal(
-    isDarwinDivergentE2ESpec("both-desktop.spec.ts", { readFile: readSynthetic }),
+    isDarwinDivergentE2ESpec("both-desktop.spec.ts", {
+      readFile: readSynthetic,
+    }),
+    false,
+  );
+});
+
+test("core-git, runtime-subagents, and renderer-other hold zero unallowlisted Darwin-divergent unit tests", () => {
+  const registry = readRegistry();
+  const allowlist = new Set(
+    (registry.darwinDivergentUnitAllowlist ?? []).map((entry) => entry.file),
+  );
+  const validation = validateRegistry();
+  assert.deepEqual(validation.darwinDivergentUnitAllowlist, [...allowlist].sort());
+  const nonMacLanes = registry.lanes.filter((lane) => lane.name !== "macos");
+  const misplaced = [];
+  for (const lane of nonMacLanes) {
+    for (const file of lane.files) {
+      if (allowlist.has(file)) continue;
+      if (isDarwinDivergentUnitTest(file)) {
+        misplaced.push(`${lane.name}:${file}`);
+      }
+    }
+  }
+  assert.deepEqual(
+    misplaced,
+    [],
+    `Darwin-divergent unit tests must belong to lanes.macos: ${misplaced.join(", ")}`,
+  );
+
+  const syntheticUnitFiles = {
+    "main/services/skip-darwin.test.ts":
+      'import test from "node:test";\ntest("x", { skip: process.platform !== "darwin" }, () => {});\n',
+    "main/services/skip-apfs.test.ts":
+      'import test from "node:test";\ntest("x", async (t) => { if (!(await caseInsensitive(dir))) { t.skip("case-sensitive"); return; } });\n',
+    "main/services/darwin-assert.test.ts":
+      'import test from "node:test";\ntest("x", () => { if (process.platform === "darwin") { assert.ok(true); } });\n',
+    "main/services/win-skip.test.ts":
+      'import test from "node:test";\ntest("x", { skip: process.platform === "win32" }, () => {});\n',
+    "main/services/linux-only-skip.test.ts":
+      'import test from "node:test";\ntest("x", { skip: process.platform !== "linux" }, () => {});\n',
+    "main/services/env-cleanup.test.ts":
+      'import test from "node:test";\ntest("x", () => { if (process.platform === "darwin") delete env.__CF_USER_TEXT_ENCODING; });\n',
+    "main/services/darwin-label.test.ts":
+      'import test from "node:test";\ntest("x", () => { const noun = process.platform === "darwin" ? "Mac" : "computer"; assert.ok(noun); });\n',
+    "main/services/darwin-else.test.ts":
+      'import test from "node:test";\ntest("x", () => { if (process.platform === "darwin") { assert.ok(true); } else { throw new Error("linux"); } });\n',
+    "main/services/linux-label.test.ts":
+      'import test from "node:test";\ntest("x", () => { const kind = process.platform === "linux" ? "a" : "b"; assert.ok(kind); });\n',
+  };
+  const readSyntheticUnit = (file) => {
+    if (file in syntheticUnitFiles) return syntheticUnitFiles[file];
+    throw new Error(`missing ${file}`);
+  };
+  assert.equal(
+    isDarwinDivergentUnitTest("main/services/skip-darwin.test.ts", { readFile: readSyntheticUnit }),
+    true,
+  );
+  assert.equal(
+    isDarwinDivergentUnitTest("main/services/skip-apfs.test.ts", { readFile: readSyntheticUnit }),
+    true,
+  );
+  assert.equal(
+    isDarwinDivergentUnitTest("main/services/darwin-assert.test.ts", {
+      readFile: readSyntheticUnit,
+    }),
+    true,
+  );
+  assert.equal(
+    isDarwinDivergentUnitTest("main/services/win-skip.test.ts", { readFile: readSyntheticUnit }),
+    false,
+  );
+  assert.equal(
+    isDarwinDivergentUnitTest("main/services/linux-only-skip.test.ts", {
+      readFile: readSyntheticUnit,
+    }),
+    false,
+  );
+  assert.equal(
+    isDarwinDivergentUnitTest("main/services/env-cleanup.test.ts", {
+      readFile: readSyntheticUnit,
+    }),
+    false,
+  );
+  // The bare-comparison detector catches runtime-only platform branches without
+  // flagging them as Darwin-divergent unit tests.
+  assert.equal(
+    isDarwinDivergentUnitTest("main/services/darwin-label.test.ts", {
+      readFile: readSyntheticUnit,
+    }),
+    false,
+  );
+  assert.equal(
+    unitTestHasDarwinPlatformBranch("main/services/darwin-label.test.ts", {
+      readFile: readSyntheticUnit,
+    }),
+    true,
+  );
+  assert.equal(
+    unitTestHasLinuxPlatformBranch("main/services/darwin-else.test.ts", {
+      readFile: readSyntheticUnit,
+    }),
+    true,
+  );
+  assert.equal(
+    unitTestHasLinuxPlatformBranch("main/services/linux-label.test.ts", {
+      readFile: readSyntheticUnit,
+    }),
+    true,
+  );
+  assert.equal(
+    unitTestHasLinuxPlatformBranch("main/services/linux-only-skip.test.ts", {
+      readFile: readSyntheticUnit,
+    }),
+    true,
+  );
+  assert.equal(
+    unitTestHasLinuxPlatformBranch("main/services/darwin-label.test.ts", {
+      readFile: readSyntheticUnit,
+    }),
     false,
   );
 });
@@ -1371,19 +1877,46 @@ test("every release build and publisher requires main even on manual dispatch", 
   assert.ok(e2eStep, "release macos-e2e job must run sharded Electron E2E");
   assert.equal(e2eStep["continue-on-error"], undefined);
 
+  const macosBuildModelCatalogIndex = jobs["macos-build"].steps.findIndex(
+    (step) => step.run === "npm run test:model-catalog",
+  );
+  assert.ok(
+    macosBuildModelCatalogIndex >= 0,
+    "release macos-build job must run npm run test:model-catalog",
+  );
+  assert.equal(
+    jobs["macos-build"].steps[macosBuildModelCatalogIndex]["continue-on-error"],
+    undefined,
+  );
+
   const diagSteps = jobs["macos-e2e-diagnostics"].steps;
   const workerSmokeIndex = diagSteps.findIndex(
     (step) => step.run === "npm run test:subagent-worker-smoke:run",
+  );
+  const workflowWorkerSmokeIndex = diagSteps.findIndex(
+    (step) => step.run === "npm run test:workflow-script-worker-smoke:run",
   );
   const prodDiagIndex = diagSteps.findIndex(
     (step) => step.run === "npm run test:e2e:diagnostics:production",
   );
   assert.ok(
-    workerSmokeIndex >= 0 && prodDiagIndex > workerSmokeIndex,
-    "release macos-e2e-diagnostics job must run subagent worker smoke and production diagnostics",
+    workerSmokeIndex >= 0 &&
+      workflowWorkerSmokeIndex > workerSmokeIndex &&
+      prodDiagIndex > workflowWorkerSmokeIndex,
+    "release macos-e2e-diagnostics job must run subagent worker smoke, workflow script worker smoke, and production diagnostics",
   );
   assert.equal(diagSteps[workerSmokeIndex]["continue-on-error"], undefined);
+  assert.equal(diagSteps[workflowWorkerSmokeIndex]["continue-on-error"], undefined);
   assert.equal(diagSteps[prodDiagIndex]["continue-on-error"], undefined);
+
+  const linuxReleaseVerifyStep = jobs["linux-release"].steps.find((step) =>
+    String(step.run ?? "").includes("npm run test:linux-contracts"),
+  );
+  assert.ok(
+    linuxReleaseVerifyStep &&
+      String(linuxReleaseVerifyStep.run).includes("npm run test:model-catalog"),
+    "release linux-release job must run npm run test:model-catalog",
+  );
 });
 
 test("server-bundle workflow runs CLI tests on a keyless bundle before building and packing the keyed tarball", async () => {
@@ -1395,6 +1928,11 @@ test("server-bundle workflow runs CLI tests on a keyless bundle before building 
       String(step.run ?? "").includes("npm run cli:build") &&
       String(step.run ?? "").includes("npm --prefix packages/cli test"),
   );
+  const workerSmokeIndex = steps.findIndex(
+    (step) =>
+      step.run ===
+      "node scripts/workflow-script-worker-smoke.mjs packages/cli/dist/app/workflow-script-host.cjs",
+  );
   const keyedDistIndex = steps.findIndex((step) => step.run === "npm run cli:dist");
   const packIndex = steps.findIndex((step) =>
     String(step.run ?? "").includes("npm pack ./packages/cli"),
@@ -1403,10 +1941,21 @@ test("server-bundle workflow runs CLI tests on a keyless bundle before building 
   assert.equal(steps[keylessTestIndex].env?.AIDEN_POSTHOG_PROJECT_KEY, undefined);
   assert.doesNotMatch(steps[keylessTestIndex].run, /AIDEN_POSTHOG_PROJECT_KEY/u);
   assert.ok(
-    keyedDistIndex > keylessTestIndex,
-    "keyed cli:dist build must follow keyless CLI test execution",
+    workerSmokeIndex > keylessTestIndex && keyedDistIndex > workerSmokeIndex,
+    "server-bundle must smoke keyless workflow-script-host.cjs before keyed cli:dist build",
   );
+  assert.equal(steps[workerSmokeIndex].env?.AIDEN_POSTHOG_PROJECT_KEY, undefined);
+  assert.equal(steps[workerSmokeIndex]["continue-on-error"], undefined);
   assert.ok(packIndex > keyedDistIndex, "npm pack must follow keyed cli:dist build");
+
+  const cliDockerfile = await readFile(
+    new URL("../packages/cli/Dockerfile", import.meta.url),
+    "utf8",
+  );
+  assert.match(
+    cliDockerfile,
+    /RUN node scripts\/workflow-script-worker-smoke\.mjs packages\/cli\/dist\/app\/workflow-script-host\.cjs/u,
+  );
 });
 
 const PINNED_UPLOAD_ARTIFACT = "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02";
@@ -1867,7 +2416,9 @@ test("publish Linux staging selects each architecture's highest attempt across p
 
     const dupWorkspace = path.join(errorRoot, "dup-ws");
     const dupTemp = path.join(errorRoot, "dup-temp");
-    await mkdir(path.join(dupWorkspace, "release", "distribution"), { recursive: true });
+    await mkdir(path.join(dupWorkspace, "release", "distribution"), {
+      recursive: true,
+    });
     await writeFile(
       path.join(dupWorkspace, "release", "distribution", "latest-linux.yml"),
       "preexisting",
@@ -2577,7 +3128,6 @@ test("provenance policy rejects bypasses, incomplete subjects, ordering regressi
 
 test("CI supersedes older PR and main runs, keeps dispatches independent, and keeps portable static checks on Linux", async () => {
   const workflow = parse(await readFile(workflowUrl, "utf8"));
-  const serverBundleWorkflow = parse(await readFile(serverBundleWorkflowUrl, "utf8"));
   const packageJson = JSON.parse(await readFile(packageJsonUrl, "utf8"));
   assert.equal(
     workflow.concurrency["cancel-in-progress"],
@@ -2608,6 +3158,14 @@ test("CI supersedes older PR and main runs, keeps dispatches independent, and ke
   assert.match(packageJson.scripts["type-check"], /\btsc --noEmit\b/u);
   assert.match(packageJson.scripts["type-check"], /\bnpm run type-check:scripts\b/u);
   assert.match(
+    packageJson.scripts["type-check:main"],
+    /\btsc --noEmit --project tsconfig\.main\.json$/u,
+  );
+  assert.match(
+    packageJson.scripts["type-check:renderer"],
+    /\btsc --noEmit --project tsconfig\.renderer\.json$/u,
+  );
+  assert.match(
     packageJson.scripts["type-check:scripts"],
     /\btsc --noEmit --project scripts\/tsconfig\.json$/u,
   );
@@ -2616,9 +3174,27 @@ test("CI supersedes older PR and main runs, keeps dispatches independent, and ke
     /\btsc --noEmit --project tests\/e2e\/tsconfig\.json$/u,
   );
   assert.match(packageJson.scripts["test:cli"], /\bnpm --prefix packages\/cli run type-check\b/u);
+  for (const [name, job] of Object.entries(workflow.jobs))
+    assert.ok(job["timeout-minutes"] > 0, name);
+  assert.equal(workflow.jobs.timings["continue-on-error"], true);
+  assert.equal(workflow.jobs.timings.permissions.actions, "read");
+  assert.deepEqual(workflow.jobs.timings.needs, ["required", "linux-required", "ios-27"]);
+});
+
+test("CLI lint runs from the repository root in test:cli, server-bundle.yml, and packages/cli/Dockerfile", async () => {
+  const packageJson = JSON.parse(await readFile(packageJsonUrl, "utf8"));
+  assert.match(packageJson.scripts["test:cli"], /\bnpm --prefix packages\/cli run lint\b/u);
+  const cliPackageJson = JSON.parse(
+    await readFile(new URL("../packages/cli/package.json", import.meta.url), "utf8"),
+  );
+  assert.match(cliPackageJson.scripts?.lint ?? "", /^cd \.\.\/\.\. && eslint packages\/cli$/u);
+  const serverBundleWorkflow = parse(await readFile(serverBundleWorkflowUrl, "utf8"));
   const bundleSteps = serverBundleWorkflow.jobs.bundle.steps;
   const bundleInstallIndex = bundleSteps.findIndex((step) =>
     step.run?.includes("npm ci --prefix packages/cli"),
+  );
+  const bundleLintIndex = bundleSteps.findIndex(
+    (step) => step.run === "npm --prefix packages/cli run lint",
   );
   const bundleTypeCheckIndex = bundleSteps.findIndex(
     (step) => step.run === "npm --prefix packages/cli run type-check",
@@ -2626,15 +3202,27 @@ test("CI supersedes older PR and main runs, keeps dispatches independent, and ke
   const bundleBuildIndex = bundleSteps.findIndex((step) => step.run === "npm run cli:dist");
   assert.ok(
     bundleInstallIndex >= 0 &&
+      bundleInstallIndex < bundleLintIndex &&
+      bundleLintIndex < bundleBuildIndex,
+    "server-bundle.yml must run packages/cli lint after install and before building cli:dist",
+  );
+  assert.ok(
+    bundleInstallIndex >= 0 &&
       bundleInstallIndex < bundleTypeCheckIndex &&
       bundleTypeCheckIndex < bundleBuildIndex,
     "server-bundle.yml must run packages/cli type-check after install and before building cli:dist",
   );
-  for (const [name, job] of Object.entries(workflow.jobs))
-    assert.ok(job["timeout-minutes"] > 0, name);
-  assert.equal(workflow.jobs.timings["continue-on-error"], true);
-  assert.equal(workflow.jobs.timings.permissions.actions, "read");
-  assert.deepEqual(workflow.jobs.timings.needs, ["required", "linux-required", "ios-27"]);
+  const cliDockerfile = await readFile(
+    new URL("../packages/cli/Dockerfile", import.meta.url),
+    "utf8",
+  );
+  const copyConfigIndex = cliDockerfile.search(/^COPY\s+.*\beslint\.config\.js\b/mu);
+  const dockerLintIndex = cliDockerfile.search(/\bnpm run lint --prefix packages\/cli\b/u);
+  const dockerBuildIndex = cliDockerfile.search(/\bnpm run build --prefix packages\/cli\b/u);
+  assert.ok(
+    copyConfigIndex >= 0 && copyConfigIndex < dockerLintIndex && dockerLintIndex < dockerBuildIndex,
+    "packages/cli/Dockerfile must copy eslint.config.js and run packages/cli lint before building",
+  );
 });
 
 test("verify:static, type-check heap limits, and contributor docs stay in parity with ci.yml static and policy gates", async () => {
@@ -2643,12 +3231,39 @@ test("verify:static, type-check heap limits, and contributor docs stay in parity
   const manifest = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
   const { scripts, dependencies = {}, devDependencies = {} } = manifest;
 
+  for (const [label, job] of [
+    ["ci.yml jobs.policy", workflow.jobs.policy],
+    ["ci.yml jobs.unit", workflow.jobs.unit],
+    ["release.yml jobs.unit", releaseWorkflow.jobs.unit],
+  ]) {
+    const checkoutStep = job.steps.find((step) => step.uses?.startsWith("actions/checkout@"));
+    assert.ok(checkoutStep, `${label} must check out source`);
+    assert.equal(checkoutStep.with?.["fetch-depth"], 0, `${label} must fetch full commit history`);
+    assert.equal(checkoutStep.with?.filter, "blob:none", `${label} must use blobless clone`);
+  }
+
+  const prefixedCiGateMap = new Map([["packages/cli:type-check", "type-check:cli"]]);
   const extractNpmRunScripts = (job) =>
-    job.steps
-      .flatMap((step) =>
-        [...String(step.run ?? "").matchAll(/npm run ([\w:-]+)/gu)].map((match) => match[1]),
-      )
-      .filter((name) => name !== "ci");
+    job.steps.flatMap((step) => {
+      const gates = [];
+      for (const rawLine of String(step.run ?? "").split(/\r?\n/u)) {
+        const line = rawLine.trim();
+        if (!line || line.startsWith("#")) continue;
+        for (const segment of line.split("&&")) {
+          const match = segment.trim().match(/^npm(?:\s+--prefix\s+([^\s]+))?\s+run\s+([\w:-]+)$/u);
+          if (!match) continue;
+          const [, prefix, scriptName] = match;
+          if (!prefix) {
+            gates.push(scriptName);
+            continue;
+          }
+          const normalizedPrefix = prefix.replaceAll("\\", "/").replace(/^\.\//u, "");
+          const key = `${normalizedPrefix}:${scriptName}`;
+          gates.push(prefixedCiGateMap.get(key) ?? key);
+        }
+      }
+      return gates;
+    });
 
   const ciStaticAndPolicyGates = [
     ...extractNpmRunScripts(workflow.jobs.policy),
@@ -2659,12 +3274,17 @@ test("verify:static, type-check heap limits, and contributor docs stay in parity
     "format:check",
     "type-check",
     "type-check:e2e",
+    "type-check:cli",
+    "check:rust",
     "lint",
     "check:aiden-rules",
+    "check:frozen-migrations",
   ]);
 
   const { STATIC_VERIFICATION_GATES } = await import("./run-verify-static.mjs");
   assert.equal(scripts["verify:static"], "node scripts/run-verify-static.mjs");
+  assert.equal(scripts["type-check:cli"], "node scripts/run-cli-type-check.mjs");
+  assert.equal(scripts["check:rust"], "node scripts/check-rust-static.mjs");
   assert.deepEqual(STATIC_VERIFICATION_GATES, ciStaticAndPolicyGates);
   assert.equal(scripts.prepare, "node scripts/install-git-hooks.mjs");
   for (const forbiddenPkg of ["husky", "lefthook", "simple-git-hooks", "lint-staged"]) {
@@ -2685,13 +3305,32 @@ test("verify:static, type-check heap limits, and contributor docs stay in parity
     /--max-old-space-size=6144/u,
     "type-check must set 6144 MB heap limit",
   );
-  for (const scriptName of ["type-check:scripts", "type-check:e2e"]) {
+  for (const scriptName of [
+    "type-check:main",
+    "type-check:renderer",
+    "type-check:scripts",
+    "type-check:e2e",
+  ]) {
     assert.match(
       scripts[scriptName] ?? "",
       /--max-old-space-size=4096/u,
       `${scriptName} must set 4096 MB heap limit`,
     );
   }
+  const { CLI_HEAP_FLAG } = await import("./run-cli-type-check.mjs");
+  assert.equal(
+    CLI_HEAP_FLAG,
+    "--max-old-space-size=4096",
+    "type-check:cli must set 4096 MB heap limit",
+  );
+  const cliManifest = JSON.parse(
+    await readFile(new URL("../packages/cli/package.json", import.meta.url), "utf8"),
+  );
+  assert.equal(
+    cliManifest.scripts?.["type-check"],
+    "tsc --noEmit",
+    "packages/cli type-check script must run tsc --noEmit",
+  );
 
   const releaseTypeCheckStep = releaseWorkflow.jobs["macos-build"].steps.find(
     (step) => step.name === "Verify TypeScript",
@@ -2712,6 +3351,71 @@ test("verify:static, type-check heap limits, and contributor docs stay in parity
   const hooksDoc = await readFile(new URL("../docs/hooks.md", import.meta.url), "utf8");
   assert.match(hooksDoc, /\.githooks\b/u, "docs/hooks.md must clarify repository .githooks");
   assert.match(hooksDoc, /\bverify:static\b/u, "docs/hooks.md must reference verify:static");
+  for (const gate of ciStaticAndPolicyGates) {
+    assert.ok(hooksDoc.includes(gate), `docs/hooks.md must document ${gate}`);
+  }
+});
+
+test("pre-commit shouldRunCiPolicy covers every policy surface enforced by test:ci-policy", async () => {
+  const { shouldRunCiPolicy } = await import("./run-pre-commit.mjs");
+  const modified = (stagedPath) => ({
+    present: new Map([[stagedPath, { status: "M", mode: "100644" }]]),
+    deleted: new Set(),
+  });
+  const added = (stagedPath) => ({
+    present: new Map([[stagedPath, { status: "A", mode: "100644" }]]),
+    deleted: new Set(),
+  });
+
+  const mustTriggerModified = [
+    "eslint.config.js",
+    "eslint.config.mjs",
+    "eslint.config.cjs",
+    ".oxfmtrc.json",
+    ".oxfmtrc.jsonc",
+    ".git-blame-ignore-revs",
+    "tests/e2e/settings-unification.spec.ts",
+    "tests/e2e/nested/feature.spec.ts",
+    "packages/cli/package.json",
+    "packages/cli/package-lock.json",
+    "packages/cli/Dockerfile",
+    "packages/cli/Dockerfile.dockerignore",
+    "native/linux-managed-payload/Cargo.toml",
+    "native/linux-managed-payload/Cargo.lock",
+    "native/apple-foundation-models/Package.swift",
+    "ios/AidenOnTheGoUITests/LaunchTests.swift",
+    "tools/uncovered.ts",
+    "benchmarks/uncovered.mts",
+    "packages/cli/scripts/uncovered.ts",
+  ];
+  for (const stagedPath of mustTriggerModified) {
+    assert.equal(
+      shouldRunCiPolicy(modified(stagedPath)),
+      true,
+      `Expected modified ${stagedPath} to trigger test:ci-policy in pre-commit`,
+    );
+  }
+  assert.equal(
+    shouldRunCiPolicy(added("tools/new-uncovered.cts")),
+    true,
+    "Expected added uncovered .cts file to trigger test:ci-policy in pre-commit",
+  );
+
+  const shouldNotTriggerModified = [
+    "main/services/example.ts",
+    "renderer/components/example.tsx",
+    "packages/cli/src/example.ts",
+    "resources/design-app-template/src/App.tsx",
+    "tests/fixtures/sample-app/src/index.ts",
+    "README.md",
+  ];
+  for (const stagedPath of shouldNotTriggerModified) {
+    assert.equal(
+      shouldRunCiPolicy(modified(stagedPath)),
+      false,
+      `Did not expect ordinary modified ${stagedPath} to trigger test:ci-policy`,
+    );
+  }
 });
 
 test("every git-tracked TypeScript file belongs to a CI-checked tsconfig.json project", () => {
@@ -2726,6 +3430,42 @@ test("every git-tracked TypeScript file belongs to a CI-checked tsconfig.json pr
   assertAllTrackedTypeScriptFilesCovered(repoRoot, trackedPaths);
 });
 
+test("local split tsconfig.main.json and tsconfig.renderer.json parse cleanly and cover root tsconfig.json", () => {
+  const rootCovered = [...collectCoveredTypeScriptFiles(repoRoot, ["tsconfig.json"])].sort();
+  const splitCovered = [...collectCoveredTypeScriptFiles(repoRoot, LOCAL_SPLIT_TSCONFIGS)].sort();
+  assert.deepEqual(
+    splitCovered,
+    rootCovered,
+    "tsconfig.main.json + tsconfig.renderer.json must cover the exact same files as root tsconfig.json",
+  );
+
+  const seenBuildInfo = new Set();
+  for (const relativeConfig of ["tsconfig.json", ...LOCAL_SPLIT_TSCONFIGS]) {
+    const configPath = path.resolve(repoRoot, relativeConfig);
+    const readResult = ts.readConfigFile(configPath, ts.sys.readFile);
+    assert.equal(readResult.error, undefined, `Failed to read ${relativeConfig}`);
+    const parsed = ts.parseJsonConfigFileContent(
+      readResult.config,
+      ts.sys,
+      path.dirname(configPath),
+      undefined,
+      configPath,
+    );
+    assert.equal(parsed.options.incremental, true, `${relativeConfig} must enable incremental`);
+    assert.ok(
+      typeof parsed.options.tsBuildInfoFile === "string" &&
+        parsed.options.tsBuildInfoFile.includes("build/tsbuildinfo/"),
+      `${relativeConfig} must write tsBuildInfoFile under build/tsbuildinfo/`,
+    );
+    assert.equal(
+      seenBuildInfo.has(parsed.options.tsBuildInfoFile),
+      false,
+      `${relativeConfig} must use a distinct tsBuildInfoFile`,
+    );
+    seenBuildInfo.add(parsed.options.tsBuildInfoFile);
+  }
+});
+
 test("orphan TypeScript policy rejects uncovered tracked .ts and .mts paths", async () => {
   const tempRoot = await mkdtemp(path.join(os.tmpdir(), "aiden-tsconfig-policy-"));
   try {
@@ -2737,6 +3477,7 @@ test("orphan TypeScript policy rejects uncovered tracked .ts and .mts paths", as
     }
     const baselineCovered = [
       "main/covered.ts",
+      "renderer/covered.ts",
       "scripts/covered.mts",
       "docs/research/covered.ts",
       "tests/generative-ui/covered.spec.ts",
@@ -3651,7 +4392,7 @@ test("workflows and repository shell scripts contain zero standalone ! commands 
   }
 });
 
-test("all five Linux packaging jobs verify aiden-agent and all 7 native ELF helpers fail-closed", async () => {
+test("all five Linux packaging jobs verify aiden-agent and all 8 native ELF helpers fail-closed", async () => {
   const [ciRaw, releaseRaw, installersRaw] = await Promise.all([
     readFile(workflowUrl, "utf8"),
     readFile(releaseWorkflowUrl, "utf8"),
@@ -3695,7 +4436,7 @@ test("all five Linux packaging jobs verify aiden-agent and all 7 native ELF help
     "/opt/Aiden Agent/aiden-agent",
     ...REQUIRED_HELPERS.map((helper) => `/opt/Aiden Agent/Helpers/${helper}`),
   ];
-  assert.equal(expectedBinaries.length, 8);
+  assert.equal(expectedBinaries.length, 9);
 
   for (const [label, runScript] of targets) {
     assert.equal(typeof runScript, "string", `${label}: missing packaging verification step`);
@@ -3767,7 +4508,9 @@ test("all five Linux packaging jobs verify aiden-agent and all 7 native ELF help
       );
 
       for (const missingTarget of ["aiden-agent", "Helpers/aiden-subagent-shell-runner"]) {
-        const missingRun = runHarness({ MOCK_LDD_MISSING_TARGET: missingTarget });
+        const missingRun = runHarness({
+          MOCK_LDD_MISSING_TARGET: missingTarget,
+        });
         assert.equal(missingRun.status, 1, `${label} missing library on ${missingTarget}`);
         assert.match(missingRun.stderr, /libmissing\.so\.1 => not found/u);
       }
@@ -3828,7 +4571,11 @@ test("iOS failure summary steps fail closed without || true while skipping absen
       const runStep = (extraEnv = {}) =>
         spawnSync("bash", [scriptPath], {
           encoding: "utf8",
-          env: { ...process.env, PATH: `${binDir}:${process.env.PATH}`, ...extraEnv },
+          env: {
+            ...process.env,
+            PATH: `${binDir}:${process.env.PATH}`,
+            ...extraEnv,
+          },
         });
 
       assert.equal(
@@ -3840,7 +4587,12 @@ test("iOS failure summary steps fail closed without || true while skipping absen
       await mkdir(path.join(bundlesDir, "AidenOnTheGoSimulator.xcresult"));
       const valid = runStep({
         MOCK_XCRUN_STDOUT: JSON.stringify({
-          testFailures: [{ testName: "AidenTests.testExample", failureText: "Expected 1\nGot 2" }],
+          testFailures: [
+            {
+              testName: "AidenTests.testExample",
+              failureText: "Expected 1\nGot 2",
+            },
+          ],
         }),
       });
       assert.equal(valid.status, 0, valid.stderr);
@@ -3970,4 +4722,32 @@ test("workflow failure receipts require explicit details argument and gate relea
       name,
     );
   }
+});
+
+test("opencode-pty manifest matches build script pins and every CI/release packaging path runs terminal:vendor", async () => {
+  const [manifestRaw, ciWorkflow, releaseWorkflow, pkg] = await Promise.all([
+    readFile(new URL("../resources/terminal/opencode-pty-artifact.json", import.meta.url), "utf8"),
+    readFile(workflowUrl, "utf8"),
+    readFile(releaseWorkflowUrl, "utf8"),
+    readPackageManifest(),
+  ]);
+
+  // 1. Artifact manifest matches scripts/opencode-pty-pins.mjs.
+  const manifest = JSON.parse(manifestRaw);
+  assertOpencodePtyArtifactManifest(manifest);
+
+  // 2. Every packaging path vendors opencode-pty before electron-builder.
+  const ciLinuxStep = workflowStep(ciWorkflow, "Build, install, and verify Linux distributions");
+  const vendorIndex = ciLinuxStep.indexOf("npm run terminal:vendor");
+  const builderIndex = ciLinuxStep.indexOf("electron-builder --linux");
+  assert.ok(
+    vendorIndex !== -1 && builderIndex !== -1 && vendorIndex < builderIndex,
+    "CI Linux x64 packaging must run npm run terminal:vendor before electron-builder",
+  );
+  assert.match(ciLinuxStep, /npm run dist:linux/u);
+  assert.match(releaseWorkflow, /npm run dist:linux/u);
+  assert.match(releaseWorkflow, /npm run dist\b/u);
+  assert.match(pkg.scripts["dist:linux"], /npm run terminal:vendor/u);
+  assert.match(pkg.scripts["package:linux"], /npm run terminal:vendor/u);
+  assert.match(pkg.scripts.package, /npm run terminal:vendor/u);
 });

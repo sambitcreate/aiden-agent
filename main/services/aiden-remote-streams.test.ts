@@ -1745,7 +1745,7 @@ function inputFixture(
     messageId?: string;
   }>,
 ) {
-  let now = 1_000;
+  const now = 1_000;
   const calls: Array<Record<string, unknown>> = [];
   const service = new AidenRemoteStreamService({
     now: () => now,
@@ -2189,12 +2189,19 @@ test("remote question prompts bind to their stream and resolve once", async () =
   assert.equal(pending?.questions.length, 2);
   assert.equal(pending?.expiresAt, "1970-01-01T00:05:01.000Z");
   assert.equal(service.status("device-1", "stream-1").state, "waiting_for_approval");
-  assert.equal(service.questionChatId("device-1", "q-prompt-1"), "chat-1");
-  assert.throws(
-    () => service.questionChatId("device-2", "q-prompt-1"),
+  await assert.rejects(
+    () =>
+      service.respondQuestion(
+        "device-2",
+        "q-prompt-1",
+        { cancelled: true, answers: [] },
+        "wrong-device-question-key-01",
+        inputPassthrough,
+      ),
     (error: unknown) => (error as { code?: string }).code === "question_expired",
   );
 
+  let accessedChatId: string | undefined;
   const resolved = await service.respondQuestion(
     "device-1",
     "q-prompt-1",
@@ -2206,8 +2213,12 @@ test("remote question prompts bind to their stream and resolve once", async () =
       ],
     },
     "question-answer-key-01",
-    inputPassthrough,
+    async (chatId, action) => {
+      accessedChatId = chatId;
+      return action();
+    },
   );
+  assert.equal(accessedChatId, "chat-1");
   assert.equal(resolved.promptId, "q-prompt-1");
   assert.equal(settled.length, 1);
   assert.equal(service.pendingQuestion("device-1", "stream-1"), null);
@@ -2367,8 +2378,16 @@ test("remote questions expire and are dropped on terminal state", async () => {
   const owner = service.create("device-1", "stream-1", "chat-1", "turn-1");
   owner.owner.send("chat:questionnaire", QUESTION_PROMPT);
   now = 1_000 + 5 * 60 * 1_000;
-  assert.throws(
-    () => service.questionChatId("device-1", "q-prompt-1"),
+  assert.equal(service.pendingQuestion("device-1", "stream-1"), null);
+  await assert.rejects(
+    () =>
+      service.respondQuestion(
+        "device-1",
+        "q-prompt-1",
+        { cancelled: true, answers: [] },
+        "expired-question-key-01",
+        inputPassthrough,
+      ),
     (error: unknown) => (error as { code?: string }).code === "question_expired",
   );
   assert.deepEqual(settled, ["q-prompt-1:true"]);
@@ -2382,13 +2401,20 @@ test("remote questions expire and are dropped on terminal state", async () => {
   assert.equal(service.pendingQuestion("device-1", "stream-2")?.promptId, "q-prompt-2");
   owner2.owner.send("chat:done", { chat: { messages: [{ id: "a-1", role: "assistant" }] } });
   assert.equal(service.pendingQuestion("device-1", "stream-2"), null);
-  assert.throws(
-    () => service.questionChatId("device-1", "q-prompt-2"),
+  await assert.rejects(
+    () =>
+      service.respondQuestion(
+        "device-1",
+        "q-prompt-2",
+        { cancelled: true, answers: [] },
+        "dropped-question-key-01",
+        inputPassthrough,
+      ),
     (error: unknown) => (error as { code?: string }).code === "question_expired",
   );
 });
 
-test("remote questions expire at the agent deadline, never later than the Remote lifetime", () => {
+test("remote questions expire at the agent deadline, never later than the Remote lifetime", async () => {
   let now = Date.parse("2026-09-27T10:00:00.000Z");
   const settled: string[] = [];
   const service = new AidenRemoteStreamService({
@@ -2410,8 +2436,16 @@ test("remote questions expire at the agent deadline, never later than the Remote
     "2026-09-27T10:01:00.000Z",
   );
   now = Date.parse("2026-09-27T10:01:00.000Z");
-  assert.throws(
-    () => service.questionChatId("device-1", "q-prompt-1"),
+  assert.equal(service.pendingQuestion("device-1", "stream-1"), null);
+  await assert.rejects(
+    () =>
+      service.respondQuestion(
+        "device-1",
+        "q-prompt-1",
+        { cancelled: true, answers: [] },
+        "deadline-question-key-01",
+        inputPassthrough,
+      ),
     (error: unknown) => (error as { code?: string }).code === "question_expired",
   );
   // The host is asked to settle it, which the coordinator records as a timeout.
@@ -2533,8 +2567,15 @@ test("revocation settles a revoked device's pending question without waiting for
 
   await service.revokeDevice("device-1");
   assert.deepEqual(settled, ["q-prompt-1:true"]);
-  assert.throws(
-    () => service.questionChatId("device-1", "q-prompt-1"),
+  await assert.rejects(
+    () =>
+      service.respondQuestion(
+        "device-1",
+        "q-prompt-1",
+        { cancelled: true, answers: [] },
+        "revoked-question-key-01",
+        inputPassthrough,
+      ),
     (error: unknown) => (error as { code?: string }).code === "question_expired",
   );
   assert.equal(service.pendingQuestion("device-2", "stream-2")?.promptId, "q-prompt-2");
@@ -2963,19 +3004,20 @@ test("image prompts cannot be authorized through a truncated Remote summary", as
 test("an older client's stream cancel stops a running Bot chat turn without the Bot stop route", async () => {
   // Bot chats run turns through the chat stream route, so a client that has not
   // adopted POST /bots/{id}/stop still stops the run with POST /streams/{id}/cancel.
-  let run: ReturnType<AidenRemoteStreamService["create"]> | undefined;
+  const runRef: { current?: ReturnType<AidenRemoteStreamService["create"]> } = {};
   const runStops: string[] = [];
   const service = new AidenRemoteStreamService({
     now: () => 1_000,
     cancel: (streamId) => {
       runStops.push(streamId);
       // The host run aborts and reports its own terminal back to the stream.
-      run?.owner.send("chat:done", { streamId, chat: { messages: [] } });
+      runRef.current?.owner.send("chat:done", { streamId, chat: { messages: [] } });
       return true;
     },
     approve: () => false,
   });
-  run = service.create("device-1", "stream-bot-1", "bot-chat-1", "turn-1");
+  const run = service.create("device-1", "stream-bot-1", "bot-chat-1", "turn-1");
+  runRef.current = run;
   run.owner.send("chat:delta", { streamId: "stream-bot-1", delta: "Working" });
 
   const cancelled = await service.cancel("device-1", "stream-bot-1", "older-client-stop-0001");
@@ -3549,5 +3591,80 @@ test("AidenRemoteStreamJournal persists live and archive files and restores merg
     assert.equal(restoredDone.streams[0]?.state, "done");
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("desktop timeline revisions, timeline-step deltas, and command-output frames persist cleanly in the Remote stream journal", async () => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-remote-timeline-delta-"));
+  try {
+    const journal = new AidenRemoteStreamJournal("streams.json", () => directory);
+    const service = new AidenRemoteStreamService({
+      now: () => 2_000,
+      cancel: () => true,
+      approve: () => true,
+      persistCoalesceMs: 0,
+      persist: (write) => journal.save(write),
+    });
+    const owner = service.create("device-1", "stream-delta", "chat-1", "turn-1");
+    const step = {
+      id: "tool-1",
+      order: 0,
+      kind: "tool" as const,
+      toolCallId: "call-1",
+      toolName: "run_command",
+      label: "Run command",
+      status: "pending" as const,
+      startedAt: 2_000,
+      updatedAt: 2_000,
+      contentOffset: 0,
+    };
+    const timeline = {
+      version: 3 as const,
+      generationId: "stream-delta",
+      status: "running" as const,
+      startedAt: 2_000,
+      steps: [step],
+    };
+    owner.owner.send("chat:timeline", { streamId: "stream-delta", revision: 1, timeline });
+    owner.owner.send("chat:timeline-step", {
+      streamId: "stream-delta",
+      revision: 2,
+      step: { ...step, status: "running", updatedAt: 2_050 },
+    });
+    owner.owner.send("chat:command-output", {
+      streamId: "stream-delta",
+      toolCallId: "call-1",
+      kind: "append",
+      text: "OPENAI_API_KEY=sk-secret-must-never-journal\n",
+      truncated: false,
+      finished: false,
+    });
+    owner.owner.send("chat:done", {
+      streamId: "stream-delta",
+      chat: { messages: [{ id: "assistant-1", role: "assistant" }] },
+    });
+
+    await service.settlePersistence();
+
+    const reloaded = await new AidenRemoteStreamJournal("streams.json", () => directory).load();
+    const record = reloaded.streams.find((entry) => entry.streamId === "stream-delta");
+    assert.ok(record, "expected stream record to persist and reload cleanly");
+    const timelineEvents = record.events.filter((event) => event.type === "timeline");
+    assert.equal(timelineEvents.length, 2);
+    for (const event of timelineEvents) {
+      assert.deepEqual(Object.keys(event.payload), ["timeline"]);
+      parseAidenRemoteStreamEvent(event);
+    }
+    const secondTimeline = timelineEvents[1]!.payload.timeline as {
+      steps: Array<{ status: string }>;
+    };
+    assert.equal(secondTimeline.steps[0]?.status, "running");
+    assert.doesNotMatch(JSON.stringify(record), /sk-secret-must-never-journal/u);
+    assert.equal(
+      record.events.some((event) => (event.type as string) === "timeline_step"),
+      false,
+    );
+  } finally {
+    await fs.rm(directory, { recursive: true, force: true });
   }
 });

@@ -1,10 +1,5 @@
 import * as React from "react";
-import { ArrowDownToLine, Square } from "lucide-react";
 import { cn } from "../lib/ui-utils";
-import {
-  subagentDetailGrowthAction,
-  subagentDetailIsAwayFromLatest,
-} from "../lib/subagent-panel-state";
 import { SUBAGENT_HELPER_TONE_DOT, subagentHelperTone } from "../lib/subagent-helper-chat-state";
 import { subagentModelLine, useSubagentModelCatalog } from "../lib/subagent-model-name";
 import { formatSubagentUsageDetailBreakdown } from "../lib/subagent-usage-format";
@@ -27,6 +22,13 @@ import {
 } from "../shared/subagent-context-usage";
 import { Markdown } from "./markdown";
 import { subagentStateLabel } from "./subagent-chips";
+import {
+  SubagentControlErrorCallout,
+  SubagentHelperRefreshErrorCallout,
+  SubagentJumpToLatestButton,
+  SubagentStopButton,
+  useSubagentAutoScroll,
+} from "./subagent-pane-controls";
 import { Button, Callout, ErrorBoundary, Text } from "./ui";
 import { CopyButton } from "./copy-button";
 
@@ -167,11 +169,12 @@ export function SubagentDetail({
   className,
   ref: headingRef,
 }: SubagentDetailProps) {
-  const scrollRef = React.useRef<HTMLDivElement | null>(null);
-  const userNavigatedRef = React.useRef(false);
-  const followGrowthRef = React.useRef(false);
-  const previousRunRef = React.useRef<{ runId: string; revision: number } | null>(null);
-  const [awayFromLatest, setAwayFromLatest] = React.useState(false);
+  const { scrollRef, awayFromLatest, updateScrollPosition, markUserNavigation, jumpToLatest } =
+    useSubagentAutoScroll({
+      runId: run.runId,
+      revision: run.revision,
+      resetPosition: "top",
+    });
   const endedAt = run.finishedAt ?? now;
   const state = subagentStateLabel(run.state);
   const modelLine = subagentModelLine(run, useSubagentModelCatalog());
@@ -187,103 +190,12 @@ export function SubagentDetail({
     run.state === "needs_attention";
   const canStop = run.version === 2 && run.execution === "foreground" && active && onStop;
   const stopLabel = run.version === 2 && run.depth === 1 ? "Stop subtree" : "Stop subagent";
-  const invokeControl = async () => {
-    if (stopPending) return;
-    if (!onStop) return;
-    try {
-      await onStop(run);
-    } catch {
-      // The owner boundary retains and presents control failures. A detail
-      // instance must not create a second, selection-scoped error source.
-    }
-  };
-  const updateScrollPosition = React.useCallback(() => {
-    const element = scrollRef.current;
-    if (!element) return;
-    const away = subagentDetailIsAwayFromLatest(
-      element.scrollHeight,
-      element.clientHeight,
-      element.scrollTop,
-    );
-    if (!away && userNavigatedRef.current) {
-      userNavigatedRef.current = false;
-      followGrowthRef.current = true;
-    }
-    setAwayFromLatest(userNavigatedRef.current && away);
-  }, []);
-
-  React.useLayoutEffect(() => {
-    const element = scrollRef.current;
-    if (!element || typeof window === "undefined") return;
-    const next = { runId: run.runId, revision: run.revision };
-    const action = subagentDetailGrowthAction(
-      previousRunRef.current,
-      next,
-      userNavigatedRef.current,
-    );
-    previousRunRef.current = next;
-    if (action === "reset") {
-      userNavigatedRef.current = false;
-      followGrowthRef.current = false;
-      element.scrollTop = 0;
-      setAwayFromLatest(false);
-    } else if (action === "follow") {
-      followGrowthRef.current = true;
-      element.scrollTop = element.scrollHeight;
-      setAwayFromLatest(false);
-    } else {
-      updateScrollPosition();
-    }
-    const frame = window.requestAnimationFrame(updateScrollPosition);
-    return () => window.cancelAnimationFrame(frame);
-  }, [run.revision, run.runId, updateScrollPosition]);
-
-  React.useEffect(() => {
-    const element = scrollRef.current;
-    if (!element || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(() => {
-      if (followGrowthRef.current && !userNavigatedRef.current) {
-        element.scrollTop = element.scrollHeight;
-        setAwayFromLatest(false);
-        return;
-      }
-      updateScrollPosition();
-    });
-    observer.observe(element);
-    if (element.firstElementChild) observer.observe(element.firstElementChild);
-    return () => observer.disconnect();
-  }, [updateScrollPosition]);
-
-  const jumpToLatest = () => {
-    const element = scrollRef.current;
-    if (!element) return;
-    const reduceMotion = document.documentElement.dataset.reduceMotion === "true";
-    element.scrollTo({ top: element.scrollHeight, behavior: reduceMotion ? "auto" : "smooth" });
-    userNavigatedRef.current = false;
-    followGrowthRef.current = true;
-    setAwayFromLatest(false);
-  };
-
-  const markUserNavigation = () => {
-    userNavigatedRef.current = true;
-    followGrowthRef.current = false;
-  };
 
   const staleActive = presentation?.state === "stale_active";
-  const stopButton = canStop ? (
-    <Button
-      variant="muted"
-      size="small"
-      disabled={stopPending}
-      aria-label={stopPending ? `Stopping ${run.label}` : `${stopLabel} ${run.label}`}
-      aria-busy={stopPending ? true : undefined}
-      onClick={() => void invokeControl()}
-      className="motion-reduce:transition-none"
-    >
-      <Square aria-hidden="true" className="size-3" />
-      {stopPending ? "Stopping…" : stopLabel}
-    </Button>
-  ) : null;
+  const stopButton =
+    canStop && onStop ? (
+      <SubagentStopButton run={run} label={stopLabel} onStop={onStop} stopPending={stopPending} />
+    ) : null;
 
   return (
     <article className={cn("relative flex h-full min-h-0 flex-col", className)}>
@@ -423,21 +335,10 @@ export function SubagentDetail({
               Refreshing saved activity…
             </Text>
           ) : refreshError && refreshErrorKind === "conversation" ? (
-            <Callout role="note" data-subagent-helper-refresh-error="true">
-              <Text as="p" variant="small" color="secondary">
-                Couldn't load this helper's conversation. What's shown may be out of date.
-              </Text>
-              {onRetryRefresh ? (
-                <Button
-                  variant="muted"
-                  size="small"
-                  onClick={onRetryRefresh}
-                  className="mt-2 w-fit self-start motion-reduce:transition-none"
-                >
-                  Try again
-                </Button>
-              ) : null}
-            </Callout>
+            <SubagentHelperRefreshErrorCallout
+              message="Couldn't load this helper's conversation. What's shown may be out of date."
+              onRetryRefresh={onRetryRefresh}
+            />
           ) : refreshError ? (
             <Callout role="note" data-subagent-detail-refresh-error="true">
               <Text variant="small-strong">Showing the last available activity</Text>
@@ -467,14 +368,10 @@ export function SubagentDetail({
           ) : null}
 
           {stopError ? (
-            <Callout color="red" role="note" data-subagent-control-error="true">
-              <Text variant="small-strong" color="red">
-                Subagent action failed
-              </Text>
-              <Text as="p" variant="small" color="secondary">
-                {stopError} Try again if the run is still available.
-              </Text>
-            </Callout>
+            <SubagentControlErrorCallout
+              title="Subagent action failed"
+              message={`${stopError} Try again if the run is still available.`}
+            />
           ) : null}
 
           <section aria-labelledby={`subagent-task-${run.runId}`}>
@@ -648,18 +545,7 @@ export function SubagentDetail({
         </div>
       </div>
 
-      {awayFromLatest ? (
-        <Button
-          variant="glass"
-          size="small"
-          className="absolute bottom-3 right-3 motion-reduce:transition-none"
-          onClick={jumpToLatest}
-          data-subagent-jump-latest="true"
-        >
-          <ArrowDownToLine aria-hidden="true" className="size-3.5" />
-          Jump to latest
-        </Button>
-      ) : null}
+      <SubagentJumpToLatestButton visible={awayFromLatest} onClick={jumpToLatest} />
     </article>
   );
 }

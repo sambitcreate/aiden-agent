@@ -1,7 +1,6 @@
 // Renders the transcript: persisted messages + the in-progress streaming reply.
 
 import * as React from "react";
-import { flushSync } from "react-dom";
 import { Button, Callout, Text } from "./ui-core";
 import { useScrollAreaContentGrowth } from "./ui-scroll-area";
 import { cn } from "../lib/ui-utils";
@@ -22,7 +21,7 @@ import {
   type DelegatedForkMenuHandle,
   type MessageForkAction,
 } from "./fork-message-button";
-import { CHAT_TRANSCRIPT_FLUSH_EVENT } from "./chat-find-bar";
+import { CHAT_TRANSCRIPT_FLUSH_EVENT } from "./use-chat-find";
 import { openContextMenuFromKeyboard } from "../lib/keyboard-context-menu";
 import { MessageActions } from "./message-actions";
 import type { ChatForkPosition } from "../shared/chat-copy-contract";
@@ -222,6 +221,18 @@ interface MessageListProps {
   onForkWithSummary?: (messageId: string, position: ChatForkPosition) => void;
   /** This fork's summary card, placed after the last copied message. */
   forkSummary?: { afterMessageId: string; node: React.ReactNode };
+  /** True when older messages exist before `messages[0]` and can be paged in. */
+  hasOlder?: boolean;
+  /** True when newer messages exist after `messages[last]` (viewing history). */
+  hasNewer?: boolean;
+  /** Load the previous page of older messages when scrolling near the top. */
+  onLoadOlder?: () => void;
+  /** Load the next page of newer messages when scrolling near the bottom while viewing history. */
+  onLoadNewer?: () => void;
+  /** Jump directly to the oldest page when pressing `Home`. */
+  onJumpToOldest?: () => void;
+  /** Jump directly to the newest page when pressing `End` while viewing history. */
+  onJumpToNewest?: () => void;
   /**
    * Save to Downloads and Copy image on settled replies. They read the chat
    * this Mac stores, so a chat stored on a paired host turns them off.
@@ -1089,6 +1100,7 @@ const SettledMessageRow = React.memo(function SettledMessageRow({
     <div
       data-transcript-reply={assistant ? "" : undefined}
       data-live-item=""
+      data-message-id={message ? message.id : undefined}
       data-fork-message-id={fork && message ? message.id : undefined}
       data-fork-kind={fork ? (assistant ? "fork" : "edit") : undefined}
       data-fork-has-summary={fork?.onForkWithSummary ? "true" : undefined}
@@ -1367,10 +1379,13 @@ const EMPTY_STRING_ARRAY: readonly string[] = [];
 export const INITIAL_MOUNTED_MESSAGE_COUNT = 30;
 export const PROGRESSIVE_MOUNT_SLICE_SIZE = 40;
 const TOP_FLUSH_THRESHOLD_PX = 400;
+const BOTTOM_LOAD_THRESHOLD_PX = 400;
 
 interface PrependScrollAnchorProps {
   chatId: string;
   startIndex: number;
+  firstMessageId: string | undefined;
+  messages: readonly ChatMessage[];
   transcriptRef: React.RefObject<HTMLDivElement | null>;
   skipNextAnchorRef: React.RefObject<boolean>;
 }
@@ -1378,6 +1393,23 @@ interface PrependScrollAnchorProps {
 interface PrependScrollSnapshot {
   scrollHeight: number;
   scrollTop: number;
+  anchorId: string | undefined;
+  anchorOffsetBefore: number | null;
+  hasElementGeometry: boolean;
+  direction: "prepend" | "evict-top";
+}
+
+function findMessageRowElement(
+  transcript: HTMLElement | null,
+  messageId: string | undefined,
+): HTMLElement | null {
+  if (!transcript || !messageId) return null;
+  const rows = transcript.querySelectorAll<HTMLElement>("[data-message-id]");
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i]!;
+    if (row.dataset.messageId === messageId) return row;
+  }
+  return null;
 }
 
 class PrependScrollAnchor extends React.Component<PrependScrollAnchorProps> {
@@ -1385,14 +1417,47 @@ class PrependScrollAnchor extends React.Component<PrependScrollAnchorProps> {
     prevProps: PrependScrollAnchorProps,
   ): PrependScrollSnapshot | null {
     if (this.props.skipNextAnchorRef.current) return null;
-    if (prevProps.chatId !== this.props.chatId || this.props.startIndex >= prevProps.startIndex) {
+    if (prevProps.chatId !== this.props.chatId) {
+      return null;
+    }
+    const localPrepend = this.props.startIndex < prevProps.startIndex;
+    const asyncPrepend =
+      prevProps.firstMessageId !== undefined &&
+      this.props.firstMessageId !== undefined &&
+      prevProps.firstMessageId !== this.props.firstMessageId &&
+      this.props.messages.some(
+        (message, idx) => idx > 0 && message.id === prevProps.firstMessageId,
+      );
+    const topEviction =
+      !localPrepend &&
+      !asyncPrepend &&
+      prevProps.firstMessageId !== undefined &&
+      this.props.firstMessageId !== undefined &&
+      prevProps.firstMessageId !== this.props.firstMessageId &&
+      prevProps.messages.some(
+        (message, idx) => idx > 0 && message.id === this.props.firstMessageId,
+      );
+    if (!localPrepend && !asyncPrepend && !topEviction) {
       return null;
     }
     const scroller = this.props.transcriptRef.current?.closest<HTMLElement>("[data-scroll-top]");
     if (!scroller) return null;
+    const anchorId = topEviction
+      ? this.props.firstMessageId
+      : (prevProps.messages[prevProps.startIndex]?.id ?? prevProps.firstMessageId);
+    const anchorEl = findMessageRowElement(this.props.transcriptRef.current, anchorId);
+    const anchorRect = anchorEl?.getBoundingClientRect();
+    const scrollerRect = scroller.getBoundingClientRect();
+    const hasElementGeometry = Boolean(
+      anchorRect && (anchorRect.height > 0 || anchorRect.top !== 0 || scrollerRect.height > 0),
+    );
     return {
       scrollHeight: scroller.scrollHeight,
       scrollTop: scroller.scrollTop,
+      anchorId,
+      anchorOffsetBefore: anchorRect ? anchorRect.top - scrollerRect.top : null,
+      hasElementGeometry,
+      direction: topEviction ? "evict-top" : "prepend",
     };
   }
 
@@ -1405,9 +1470,35 @@ class PrependScrollAnchor extends React.Component<PrependScrollAnchorProps> {
     if (!snapshot) return;
     const scroller = this.props.transcriptRef.current?.closest<HTMLElement>("[data-scroll-top]");
     if (!scroller) return;
+    if (snapshot.anchorId && snapshot.anchorOffsetBefore !== null) {
+      const anchorElAfter = findMessageRowElement(
+        this.props.transcriptRef.current,
+        snapshot.anchorId,
+      );
+      if (anchorElAfter) {
+        const anchorRectAfter = anchorElAfter.getBoundingClientRect();
+        const scrollerRectAfter = scroller.getBoundingClientRect();
+        const anchorOffsetAfter = anchorRectAfter.top - scrollerRectAfter.top;
+        const elementDelta = anchorOffsetAfter - snapshot.anchorOffsetBefore;
+        const hasGeometry =
+          snapshot.hasElementGeometry ||
+          elementDelta !== 0 ||
+          anchorRectAfter.height > 0 ||
+          anchorRectAfter.top !== 0;
+        if (hasGeometry) {
+          if (elementDelta !== 0) {
+            scroller.scrollTop = Math.max(0, scroller.scrollTop + elementDelta);
+          }
+          return;
+        }
+      }
+    }
     const delta = scroller.scrollHeight - snapshot.scrollHeight;
-    if (delta > 0) {
-      scroller.scrollTop = snapshot.scrollTop + delta;
+    if (
+      (snapshot.direction === "prepend" && delta > 0) ||
+      (snapshot.direction === "evict-top" && delta < 0)
+    ) {
+      scroller.scrollTop = Math.max(0, snapshot.scrollTop + delta);
     }
   }
 
@@ -1452,6 +1543,12 @@ export const MessageList = React.memo(function MessageList({
   forkDisabledReason = null,
   onForkWithSummary,
   forkSummary,
+  hasOlder = false,
+  hasNewer = false,
+  onLoadOlder,
+  onLoadNewer,
+  onJumpToOldest,
+  onJumpToNewest,
   forkBeforeFirstPrompt = true,
   storedImageActions = true,
   draftWorktreeSend,
@@ -1483,6 +1580,7 @@ export const MessageList = React.memo(function MessageList({
   const transcriptRef = React.useRef<HTMLDivElement | null>(null);
   const forkMenuHandlerRef = React.useRef<DelegatedForkMenuHandle | null>(null);
   const skipNextAnchorRef = React.useRef(false);
+  const pendingEdgeScrollRef = React.useRef<"top" | "bottom" | null>(null);
   const isBrowser = typeof window !== "undefined";
   const [mountWindow, setMountWindow] = React.useState<{
     chatId: string;
@@ -1821,9 +1919,17 @@ export const MessageList = React.memo(function MessageList({
   const startedFrom = liveRunRef.current
     ? messages.find((message) => message.id === liveRunRef.current?.promptId)
     : undefined;
+  // When newer messages exist below the current sliding window (`hasNewer`),
+  // the active prompt at the newest edge has been evicted from view — never
+  // attach the streaming reply to an unrelated older turn at `messages[last]`.
+  const liveRowInWindow = streamingRowVisible && (!hasNewer || settlingIndex >= 0);
   const promptMessageForLiveRow =
     startedFrom ??
-    (settlingIndex >= 0 ? messages[settlingIndex - 1] : messages[messages.length - 1]);
+    (settlingIndex >= 0
+      ? messages[settlingIndex - 1]
+      : hasNewer
+        ? undefined
+        : messages[messages.length - 1]);
   const hasAnyStreamingText = usingLiveStore
     ? listLayout!.hasStreamingText || Boolean(liveTurnContext?.detachedActive)
     : streamingText !== null;
@@ -1861,8 +1967,8 @@ export const MessageList = React.memo(function MessageList({
   }
   const liveBaseKey = replyRowKey(promptMessageForLiveRow);
   let liveKey = liveBaseKey;
-  if (streamingRowVisible) {
-    if (!liveRunRef.current && promptMessageForLiveRow) {
+  if (liveRowInWindow) {
+    if (!liveRunRef.current && promptMessageForLiveRow && !hasNewer) {
       liveRunRef.current = { promptId: promptMessageForLiveRow.id, handoffId: null };
     }
     if (liveRunRef.current && settlingMessageId) liveRunRef.current.handoffId = settlingMessageId;
@@ -1884,7 +1990,7 @@ export const MessageList = React.memo(function MessageList({
     }
     liveKeyRef.current = { base: liveBaseKey, key: liveKey };
     if (settlingMessageId) handedOffKeysRef.current.set(settlingMessageId, liveKey);
-  } else {
+  } else if (!streamingRowVisible) {
     liveKeyRef.current = null;
   }
 
@@ -1923,7 +2029,7 @@ export const MessageList = React.memo(function MessageList({
     return liveSubagents.length > 0 ? liveSubagents.map((run) => run.runId) : EMPTY_STRING_ARRAY;
   }, [liveSubagents, storeSubagentIdsKey, streamingRowVisible, usingLiveStore]);
 
-  const liveRow = streamingRowVisible ? (
+  const liveRow = liveRowInWindow ? (
     usingLiveStore ? (
       <SettledMessageRow
         key={liveKey}
@@ -2001,21 +2107,44 @@ export const MessageList = React.memo(function MessageList({
     return () => scrollContent.removeEventListener(CHAT_TRANSCRIPT_FLUSH_EVENT, onFlush);
   }, [effectiveStartIndex, flushAllMessages, isBrowser]);
 
+  const onLoadOlderRef = React.useRef(onLoadOlder);
+  const onLoadNewerRef = React.useRef(onLoadNewer);
+  const onJumpToOldestRef = React.useRef(onJumpToOldest);
+  const onJumpToNewestRef = React.useRef(onJumpToNewest);
+  React.useLayoutEffect(() => {
+    onLoadOlderRef.current = onLoadOlder;
+    onLoadNewerRef.current = onLoadNewer;
+    onJumpToOldestRef.current = onJumpToOldest;
+    onJumpToNewestRef.current = onJumpToNewest;
+  }, [onJumpToNewest, onJumpToOldest, onLoadNewer, onLoadOlder]);
+
   React.useEffect(() => {
-    if (!isBrowser || effectiveStartIndex === 0) return;
+    if (!isBrowser || (effectiveStartIndex === 0 && !hasOlder && !hasNewer)) return;
     const scroller = transcriptRef.current?.closest<HTMLElement>("[data-scroll-top]");
     if (!scroller) return;
     const onScroll = () => {
       const scrollable = scroller.scrollHeight > scroller.clientHeight + 2;
+      if (!scrollable) return;
       const pinnedBottom = scroller.scrollTop >= scroller.scrollHeight - scroller.clientHeight - 2;
-      if (scrollable && !pinnedBottom && scroller.scrollTop <= TOP_FLUSH_THRESHOLD_PX) {
-        flushSync(() => flushAllMessages(false));
+      if (!pinnedBottom && scroller.scrollTop <= TOP_FLUSH_THRESHOLD_PX) {
+        if (effectiveStartIndex > 0) {
+          flushAllMessages(false);
+        } else if (hasOlder && onLoadOlderRef.current) {
+          onLoadOlderRef.current();
+        }
+      } else if (
+        hasNewer &&
+        onLoadNewerRef.current &&
+        scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <=
+          BOTTOM_LOAD_THRESHOLD_PX
+      ) {
+        onLoadNewerRef.current();
       }
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (
         event.defaultPrevented ||
-        event.key !== "Home" ||
+        (event.key !== "Home" && event.key !== "End") ||
         event.altKey ||
         event.ctrlKey ||
         event.metaKey ||
@@ -2028,8 +2157,22 @@ export const MessageList = React.memo(function MessageList({
         if (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/u.test(target.tagName)) return;
         if (!scroller.contains(target) && target !== document.body) return;
       }
-      flushSync(() => flushAllMessages(true));
-      scroller.scrollTop = 0;
+      if (event.key === "Home") {
+        if (hasOlder && onJumpToOldestRef.current) {
+          skipNextAnchorRef.current = true;
+          pendingEdgeScrollRef.current = "top";
+          scroller.scrollTop = 0;
+          onJumpToOldestRef.current();
+        } else if (effectiveStartIndex > 0) {
+          flushAllMessages(true);
+          scroller.scrollTop = 0;
+        }
+      } else if (event.key === "End" && hasNewer && onJumpToNewestRef.current) {
+        skipNextAnchorRef.current = true;
+        pendingEdgeScrollRef.current = "bottom";
+        scroller.scrollTop = scroller.scrollHeight;
+        onJumpToNewestRef.current();
+      }
     };
     scroller.addEventListener("scroll", onScroll, { passive: true });
     document.addEventListener("keydown", onKeyDown);
@@ -2037,7 +2180,21 @@ export const MessageList = React.memo(function MessageList({
       scroller.removeEventListener("scroll", onScroll);
       document.removeEventListener("keydown", onKeyDown);
     };
-  }, [effectiveStartIndex, flushAllMessages, isBrowser]);
+  }, [effectiveStartIndex, flushAllMessages, hasNewer, hasOlder, isBrowser]);
+
+  React.useLayoutEffect(() => {
+    const pendingEdge = pendingEdgeScrollRef.current;
+    if (!pendingEdge) return;
+    const scroller = transcriptRef.current?.closest<HTMLElement>("[data-scroll-top]");
+    if (!scroller) return;
+    if (pendingEdge === "top" && !hasOlder) {
+      scroller.scrollTop = 0;
+      pendingEdgeScrollRef.current = null;
+    } else if (pendingEdge === "bottom" && !hasNewer) {
+      scroller.scrollTop = scroller.scrollHeight;
+      pendingEdgeScrollRef.current = null;
+    }
+  }, [hasNewer, hasOlder, messages]);
 
   React.useEffect(() => {
     if (!isBrowser || effectiveStartIndex === 0) return;
@@ -2093,6 +2250,8 @@ export const MessageList = React.memo(function MessageList({
             <PrependScrollAnchor
               chatId={chatId}
               startIndex={effectiveStartIndex}
+              firstMessageId={messages[0]?.id}
+              messages={messages}
               transcriptRef={transcriptRef}
               skipNextAnchorRef={skipNextAnchorRef}
             />
@@ -2144,7 +2303,7 @@ export const MessageList = React.memo(function MessageList({
                 settlingMessageId={settlingMessageId}
                 settledRowKeys={settledRowKeys}
                 liveRow={liveRow}
-                streamingRowVisible={streamingRowVisible}
+                streamingRowVisible={liveRowInWindow}
                 settlingIndex={settlingIndex}
                 liveSubagentRunIds={liveSubagentRunIds}
               />
@@ -2154,6 +2313,7 @@ export const MessageList = React.memo(function MessageList({
                 liveTurnContext={liveTurnContext}
                 agentActivity={agentActivity}
                 hasStreamingText={streamingText !== null}
+                suppressLiveActivity={hasNewer && settlingIndex < 0}
                 error={error}
                 showDraftWorktreeSend={showDraftWorktreeSend}
                 draftWorktreeSend={draftWorktreeSend}
@@ -2356,6 +2516,7 @@ const LiveTurnSlot = React.memo(function LiveTurnSlot({
   liveTurnContext,
   agentActivity: agentActivityProp,
   hasStreamingText: hasStreamingTextProp,
+  suppressLiveActivity = false,
   error: errorProp,
   showDraftWorktreeSend,
   draftWorktreeSend,
@@ -2365,6 +2526,7 @@ const LiveTurnSlot = React.memo(function LiveTurnSlot({
   liveTurnContext?: LiveTurnMessageListContext;
   agentActivity: AgentActivity | null;
   hasStreamingText: boolean;
+  suppressLiveActivity?: boolean;
   error: string | null;
   showDraftWorktreeSend: boolean;
   draftWorktreeSend?: ActiveWorktreeSend;
@@ -2473,7 +2635,7 @@ const LiveTurnSlot = React.memo(function LiveTurnSlot({
           view={draftWorktreeSend.view}
           onDecide={draftWorktreeSend.decide}
         />
-      ) : (
+      ) : suppressLiveActivity ? null : (
         <AgentActivityTransition
           activity={agentActivity}
           // A reply still arriving keeps the line's place while a tool or reasoning row

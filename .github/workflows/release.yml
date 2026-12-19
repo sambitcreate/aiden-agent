@@ -118,6 +118,9 @@ jobs:
       - name: Verify branding, updater, and release policy
         run: npm run test:branding
 
+      - name: Verify model catalog contracts
+        run: npm run test:model-catalog
+
       - name: Build production bundles once
         run: npm run build
 
@@ -163,6 +166,9 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+          filter: blob:none
 
       - name: Use Node.js 22
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
@@ -353,6 +359,9 @@ jobs:
 
       - name: Verify subagent inference worker in pinned Electron
         run: npm run test:subagent-worker-smoke:run
+
+      - name: Verify workflow script worker sandbox
+        run: npm run test:workflow-script-worker-smoke:run
 
       - name: Verify production-profile diagnostics support workflow
         id: e2e_diagnostics
@@ -629,6 +638,7 @@ jobs:
           npm run format:check
           npm run lint
           npm run test:diagnostics
+          npm run test:model-catalog
           npm run test:linux-contracts
           npm run test:linux-native
 
@@ -655,7 +665,8 @@ jobs:
             "/opt/Aiden Agent/Helpers/aiden-lease-flock" \
             "/opt/Aiden Agent/Helpers/aiden-subagent-run-store" \
             "/opt/Aiden Agent/Helpers/aiden-subagent-file-mutator" \
-            "/opt/Aiden Agent/Helpers/aiden-subagent-shell-runner"; do
+            "/opt/Aiden Agent/Helpers/aiden-subagent-shell-runner" \
+            "/opt/Aiden Agent/Helpers/opencode-pty"; do
             ldd_output="$(ldd "$binary")" || {
               printf '%s\n' "$binary" "$ldd_output" >&2
               exit 1

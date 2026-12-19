@@ -78,8 +78,11 @@ export async function serve(
     await serveOwned(agentDir, signal, options);
   } finally {
     if (logRotationTimer) clearInterval(logRotationTimer);
-    stopRecording();
-    release();
+    try {
+      await stopRecording();
+    } finally {
+      release();
+    }
   }
 }
 async function serveOwned(

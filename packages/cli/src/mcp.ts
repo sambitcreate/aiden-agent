@@ -15,7 +15,14 @@ import {
 } from "../../../main/services/subagents/subagent-mcp-bounded-fetch.js";
 import { connectMcpClient, createMcpClient } from "../../../main/services/mcp-client.js";
 import { createMcpRemoteTransport } from "../../../main/services/mcp-remote-transport.js";
-import { createMcpStdioTransport } from "../../../main/services/mcp-stdio-transport.js";
+import {
+  attachMcpTransportStderr,
+  createMcpStdioTransport,
+} from "../../../main/services/mcp-stdio-transport.js";
+import {
+  openMcpServerSecretScope,
+  type McpServerSecretScope,
+} from "../../../main/services/mcp-secret-groups.js";
 import {
   AIDEN_MCP_CLIENT_METADATA_URL,
   MCP_OAUTH_LOOPBACK_PORT,
@@ -632,6 +639,7 @@ function untilSignal<T>(pending: Promise<T>, signal: AbortSignal): Promise<T> {
  */
 export function createCliMcpPool(agentDir: string, options: { child?: boolean } = {}) {
   const clients = new Map<string, PoolEntry>();
+  const secretScopes = new Map<string, McpServerSecretScope>();
   const inventories = createMcpToolInventoryCache<McpInventory>();
   const incarnation = createCredentialIncarnations(agentDir);
   let closed = false;
@@ -645,16 +653,22 @@ export function createCliMcpPool(agentDir: string, options: { child?: boolean } 
       throw new Error("MCP inventory exceeds 32 unique servers.");
     return servers;
   }
-  async function connection(server: McpServer) {
+  async function connection(server: McpServer, signal?: AbortSignal) {
+    const throwIfAborted = () => {
+      if (signal?.aborted) throw signal.reason ?? new Error("MCP operation cancelled.");
+    };
+    throwIfAborted();
     if (closed) throw new Error("MCP runtime is closed.");
     const current = (await listServers()).find(({ id }) => id === server.id);
+    throwIfAborted();
     if (!current?.enabled || JSON.stringify(current) !== JSON.stringify(server))
       throw new Error("MCP connection changed or was disabled.");
     const key = `${JSON.stringify(current)}\0${await incarnation(current)}`;
+    throwIfAborted();
     if (closed) throw new Error("MCP runtime is closed.");
     // Synchronous from here to clients.set: concurrent callers share one attempt.
     const cached = clients.get(server.id);
-    if (cached?.key === key) return cached.pending;
+    if (cached?.key === key) return signal ? untilSignal(cached.pending, signal) : cached.pending;
     const entry: PoolEntry = { key, pending: undefined as unknown as Promise<McpClient> };
     // Published before the attempt runs, so its synchronous prefix already sees itself as current.
     clients.set(server.id, entry);
@@ -663,12 +677,14 @@ export function createCliMcpPool(agentDir: string, options: { child?: boolean } 
         await (cached.attempt ?? (await cached.pending.catch(() => undefined)))
           ?.close()
           .catch(() => {});
+        throwIfAborted();
         if (closed || clients.get(server.id) !== entry)
           throw new Error("MCP connection was closed or superseded.");
       }
       // An OAuth server without a stored sign-in is never contacted: no MCP
       // request, discovery or registration happens until `aiden mcp login`.
       const resolved = server.oauth ? await withClientSecret(agentDir, server) : server;
+      throwIfAborted();
       if (
         server.oauth &&
         !mcpOAuthSignInState(
@@ -678,9 +694,16 @@ export function createCliMcpPool(agentDir: string, options: { child?: boolean } 
       ) {
         throw new Error(`Sign in with aiden mcp login ${server.id}.`);
       }
+      throwIfAborted();
       // Shutdown or a newer attempt may have landed during the credential reads; start nothing then.
       if (closed || clients.get(server.id) !== entry)
         throw new Error("MCP connection was closed or superseded.");
+      let secretScope = secretScopes.get(server.id);
+      if (!secretScope) {
+        secretScope = openMcpServerSecretScope(server.id);
+        secretScopes.set(server.id, secretScope);
+      }
+      secretScope.replace(resolved);
       const client = createMcpClient("aiden-cli", VERSION);
       entry.attempt = client;
       inventories.watch(client);
@@ -711,7 +734,12 @@ export function createCliMcpPool(agentDir: string, options: { child?: boolean } 
                   if (clients.get(server.id) === entry) clients.delete(server.id);
                 },
               });
-        await connectMcpClient(client, transport, { timeoutMs: 10_000 });
+        try {
+          await connectMcpClient(client, transport, { timeoutMs: 10_000, signal });
+        } catch (error) {
+          throw attachMcpTransportStderr(error, transport);
+        }
+        throwIfAborted();
         if (closed || clients.get(server.id) !== entry)
           throw new Error("MCP connection was closed or superseded.");
         entry.client = client;
@@ -734,7 +762,7 @@ export function createCliMcpPool(agentDir: string, options: { child?: boolean } 
     signal?: AbortSignal,
     fresh = false,
   ): Promise<McpInventory & { client: McpClient }> {
-    const client = await connection(server);
+    const client = await connection(server, signal);
     const assertCurrent = () => {
       if (closed || clients.get(server.id)?.client !== client)
         throw new Error("MCP connection changed or was closed.");
@@ -893,6 +921,8 @@ export function createCliMcpPool(agentDir: string, options: { child?: boolean } 
       await Promise.allSettled(entries.map(async ({ attempt }) => attempt?.close()));
       await Promise.allSettled(entries.map(async ({ pending }) => (await pending).close()));
       clients.clear();
+      for (const scope of secretScopes.values()) scope.release();
+      secretScopes.clear();
     },
   };
 }

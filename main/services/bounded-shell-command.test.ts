@@ -97,3 +97,42 @@ test("the deadline still stops a command that never exits", posixOnly, async () 
   assert.equal(result.timedOut, true);
   assert.ok(Date.now() - started < 5_000);
 });
+
+test("onChunk streams UTF-8 decoded stdout and stderr before process exit", posixOnly, async () => {
+  const chunks: Array<{ stream: "stdout" | "stderr"; text: string; at: number }> = [];
+  let exitedAt = 0;
+  const result = await run(
+    `node -e '
+      process.stdout.write(Buffer.from([0xf0, 0x9f]));
+      setTimeout(() => {
+        process.stdout.write(Buffer.from([0x9a, 0x80, 0x0a]));
+        process.stderr.write("err-line\\n");
+      }, 60);
+      setTimeout(() => {
+        process.stdout.write("second\\n");
+      }, 140);
+    '`,
+    {
+      timeoutMs: 5_000,
+      onChunk: (chunk) => {
+        chunks.push({ ...chunk, at: Date.now() });
+      },
+    },
+  );
+  exitedAt = Date.now();
+  assert.equal(result.exitCode, 0);
+  assert.equal(result.stdout, "🚀\nsecond\n");
+  assert.equal(result.stderr, "err-line\n");
+  assert.ok(chunks.length >= 2, "expected multiple streaming chunks");
+  assert.ok(chunks[0]!.at < exitedAt - 30, "first chunk must arrive before process exit");
+  const streamedStdout = chunks
+    .filter((c) => c.stream === "stdout")
+    .map((c) => c.text)
+    .join("");
+  const streamedStderr = chunks
+    .filter((c) => c.stream === "stderr")
+    .map((c) => c.text)
+    .join("");
+  assert.equal(streamedStdout, "🚀\nsecond\n");
+  assert.equal(streamedStderr, "err-line\n");
+});

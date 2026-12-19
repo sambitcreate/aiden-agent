@@ -1,270 +1,236 @@
-import { constants as fsConstants } from "node:fs";
-import * as fs from "node:fs/promises";
-import * as path from "node:path";
+import { randomUUID } from "node:crypto";
+import type { Stats } from "node:fs";
+import {
+  chmodSync,
+  closeSync,
+  constants,
+  existsSync,
+  fstatSync,
+  linkSync,
+  lstatSync,
+  openSync,
+  readdirSync,
+  realpathSync,
+  unlinkSync,
+} from "node:fs";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { syncDirectory } from "./durable-fs.js";
 import {
   PiVerificationStore,
   VERIFICATION_RETENTION_MS,
   verificationIdentity,
   verificationSnapshot,
 } from "./pi-verification-store.js";
+import { ensurePrivateDirectory } from "./private-storage.js";
+import { decodeUtf8, readRegularFile } from "./regular-file-read.js";
+import { initializeSqliteReclamation, reclaimSqlitePages } from "./sqlite-reclamation.js";
 import { WorkflowEvidenceStore } from "./workflow-evidence-store.js";
 import { toolOutputScope } from "./tool-output-store.js";
-import { DataStore } from "./data-store.js";
-import { syncDirectory } from "./durable-fs.js";
-import { decodeUtf8, readRegularFile } from "./regular-file-read.js";
-import { createSerialQueue } from "../shared/serial-queue.js";
 import {
   MAX_PI_RUNTIME_EFFECTS,
   MAX_PI_RUNTIME_OPERATIONS,
   digestPiRuntimeEffectArguments,
-  emptyPiRuntimeEffectDatabase,
   isPiRuntimeEffectTerminal,
-  isPiRuntimeOperationTerminal,
-  parseDurablePiRuntimeEffect,
+  isSafePiRuntimeIdentity,
   parseDurablePiRuntimeEffectDatabase,
   parseDurablePiRuntimeEffectOwner,
-  parseDurablePiRuntimeOperation,
   parseStartPiRuntimeOperationInput,
-  isSafePiRuntimeIdentity,
   piRuntimeTerminalDigest,
   snapshotPiRuntimeEffectArguments,
   type DurablePiRuntimeEffect,
   type DurablePiRuntimeEffectDatabase,
   type DurablePiRuntimeEffectOwner,
+  type DurablePiRuntimeEffectState,
   type DurablePiRuntimeOperation,
   type DurablePiRuntimeOperationState,
   type FinishPiRuntimeEffectInput,
+  type PiRuntimeJson,
   type PreparePiRuntimeEffectInput,
   type StartPiRuntimeOperationInput,
 } from "./pi-runtime-effect-core.js";
-import { piRuntimeReplayPolicy } from "./pi-runtime-tool.js";
+import { piRuntimeReplayPolicy, type PiRuntimeReplayPolicy } from "./pi-runtime-tool.js";
 
+const DEFAULT_SQLITE_FILENAME = "pi-runtime-effects-v1.sqlite";
+const DEFAULT_LEGACY_FILENAME = "pi-runtime-effects.json";
 const MAX_STORE_BYTES = 8 * 1024 * 1024;
-const STORE_WRITE_HEADROOM_BYTES = 512 * 1024;
-const WAL_COMPACT_MAX_ENTRIES = 128;
-const WAL_COMPACT_MAX_BYTES = 256 * 1024;
+const STORE_WRITE_HEADROOM_BYTES = 256 * 1024;
 const STARTUP_CANCELLED = piRuntimeTerminalDigest("startup_cancelled_before_dispatch");
 const STARTUP_UNKNOWN = piRuntimeTerminalDigest("startup_never_replay_outcome_unknown");
 const STARTUP_INTERRUPTED = piRuntimeTerminalDigest("startup_safe_replay_not_resumed");
 const EXPLICIT_CANCELLED = piRuntimeTerminalDigest("cancelled_before_dispatch");
 const TERMINAL_WRITE_UNKNOWN = piRuntimeTerminalDigest("terminal_persistence_failed_unknown");
 
+/** SQLITE_CORRUPT (11) and SQLITE_NOTADB (26) indicate a damaged database file. */
+const DAMAGED_SQLITE_CODES = new Set([11, 26]);
+/** Primary SQLite result codes that mean storage is unavailable rather than damaged. */
+const UNAVAILABLE_SQLITE_CODES: Readonly<Record<number, string>> = {
+  5: "SQLITE_BUSY",
+  8: "SQLITE_READONLY",
+  10: "SQLITE_IOERR",
+  13: "SQLITE_FULL",
+  14: "SQLITE_CANTOPEN",
+};
+const MIGRATION_TEMP_STALE_MS = 5 * 60 * 1000;
+
+const SCHEMA_SQL = `
+  CREATE TABLE metadata (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    revision INTEGER NOT NULL CHECK (revision >= 0)
+  );
+  CREATE TABLE operations (
+    operation_id TEXT PRIMARY KEY,
+    run_id TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    chat_id TEXT NOT NULL,
+    lane TEXT NOT NULL CHECK (lane IN ('foreground', 'child')),
+    contribution_revision INTEGER NOT NULL CHECK (contribution_revision >= 0),
+    state TEXT NOT NULL CHECK (state IN ('running', 'completed', 'app_cancelled', 'provider_failed', 'host_failed', 'interrupted')),
+    started_at REAL NOT NULL CHECK (started_at >= 0),
+    updated_at REAL NOT NULL CHECK (updated_at >= started_at)
+  );
+  CREATE INDEX operations_by_chat ON operations(chat_id);
+  CREATE INDEX operations_by_updated_at ON operations(updated_at, operation_id);
+  CREATE INDEX operations_running ON operations(state) WHERE state = 'running';
+  CREATE TABLE effects (
+    effect_id TEXT PRIMARY KEY,
+    operation_id TEXT NOT NULL REFERENCES operations(operation_id) ON DELETE CASCADE,
+    run_id TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    chat_id TEXT NOT NULL,
+    lane TEXT NOT NULL CHECK (lane IN ('foreground', 'child')),
+    turn_id TEXT NOT NULL,
+    tool_call_id TEXT NOT NULL,
+    tool_name TEXT NOT NULL,
+    replay TEXT NOT NULL CHECK (replay IN ('safe', 'never')),
+    state TEXT NOT NULL CHECK (state IN ('prepared', 'dispatch_started', 'completed', 'remote_error', 'cancelled_before_dispatch', 'unknown', 'interrupted')),
+    argument_digest TEXT NOT NULL,
+    arguments_json TEXT,
+    prepared_at REAL NOT NULL CHECK (prepared_at >= 0),
+    updated_at REAL NOT NULL CHECK (updated_at >= prepared_at),
+    terminal_digest TEXT,
+    recovery_recorded_at REAL CHECK (recovery_recorded_at IS NULL OR recovery_recorded_at >= updated_at),
+    UNIQUE (operation_id, turn_id, tool_call_id),
+    CHECK ((replay = 'never' AND arguments_json IS NULL) OR (replay = 'safe' AND arguments_json IS NOT NULL)),
+    CHECK (
+      (state IN ('prepared', 'dispatch_started') AND terminal_digest IS NULL) OR
+      (state NOT IN ('prepared', 'dispatch_started') AND terminal_digest IS NOT NULL)
+    )
+  );
+  CREATE INDEX effects_by_chat ON effects(chat_id);
+  CREATE INDEX effects_by_operation ON effects(operation_id);
+  CREATE INDEX effects_unrecorded_by_operation
+    ON effects(operation_id)
+    WHERE state <> 'cancelled_before_dispatch' AND recovery_recorded_at IS NULL;
+  CREATE INDEX effects_active_state
+    ON effects(state)
+    WHERE state IN ('prepared', 'dispatch_started');
+  PRAGMA user_version = 1;
+`;
+
 export interface PiRuntimeEffectStoreOptions {
   root?: () => string;
   filename?: string;
+  legacyFilename?: string;
   now?: () => number;
-  dataStore?: DataStore<DurablePiRuntimeEffectDatabase>;
-  /** Test seam replacing the directory fsync after WAL creation or deletion. */
-  syncDirectory?: (directory: string) => Promise<void>;
-  /** Test seam replacing WAL file removal during compaction. */
-  removeWalFile?: (target: string) => Promise<void>;
-  /** Test seam invoked before appending a WAL record. */
-  beforeWalAppend?: () => Promise<void> | void;
+  /** Test seam invoked during initialize() before opening storage. */
+  beforeInitialize?: () => Promise<void> | void;
+  /** Test seam invoked immediately before committing a SQLite write transaction. */
+  beforeCommit?: () => void;
 }
 
-type PiEffectWalRecord =
-  | {
-      v: 1;
-      op: "upsert_operation";
-      revision: number;
-      operation: DurablePiRuntimeOperation;
-      prunedOperationIds?: string[];
-    }
-  | {
-      v: 1;
-      op: "upsert_effect";
-      revision: number;
-      effect: DurablePiRuntimeEffect;
-      prunedOperationIds?: string[];
-    }
-  | {
-      v: 1;
-      op: "upsert_effects";
-      revision: number;
-      effects: DurablePiRuntimeEffect[];
-      prunedOperationIds?: string[];
-    }
-  | {
-      v: 1;
-      op: "finish_operation";
-      revision: number;
-      operation: DurablePiRuntimeOperation;
-      effects?: DurablePiRuntimeEffect[];
-      prunedOperationIds?: string[];
-    };
-
-function parsePrunedIds(value: unknown): string[] | undefined {
-  if (value === undefined) return undefined;
-  if (
-    !Array.isArray(value) ||
-    value.length > MAX_PI_RUNTIME_OPERATIONS ||
-    !value.every((id): id is string => typeof id === "string" && isSafePiRuntimeIdentity(id))
-  ) {
-    return undefined;
+class QuarantineError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "QuarantineError";
   }
-  return value;
 }
 
-function hasAllowedKeys(row: Record<string, unknown>, allowed: readonly string[]): boolean {
-  const keys = Object.keys(row);
-  return keys.every((key) => allowed.includes(key));
+interface OperationRow {
+  operation_id: string;
+  run_id: string;
+  session_id: string;
+  chat_id: string;
+  lane: "foreground" | "child";
+  contribution_revision: number;
+  state: DurablePiRuntimeOperationState;
+  started_at: number;
+  updated_at: number;
 }
 
-function parseWalRecord(line: string): PiEffectWalRecord | undefined {
-  let raw: unknown;
-  try {
-    raw = JSON.parse(line);
-  } catch {
-    return undefined;
+interface EffectRow {
+  effect_id: string;
+  operation_id: string;
+  run_id: string;
+  session_id: string;
+  chat_id: string;
+  lane: "foreground" | "child";
+  turn_id: string;
+  tool_call_id: string;
+  tool_name: string;
+  replay: PiRuntimeReplayPolicy;
+  state: DurablePiRuntimeEffectState;
+  argument_digest: string;
+  arguments_json: string | null;
+  prepared_at: number;
+  updated_at: number;
+  terminal_digest: string | null;
+  recovery_recorded_at: number | null;
+}
+
+function rowToOperation(row: OperationRow): DurablePiRuntimeOperation {
+  return {
+    version: 1,
+    operationId: row.operation_id,
+    runId: row.run_id,
+    sessionId: row.session_id,
+    chatId: row.chat_id,
+    lane: row.lane,
+    contributionRevision: Number(row.contribution_revision),
+    state: row.state,
+    startedAt: Number(row.started_at),
+    updatedAt: Number(row.updated_at),
+  };
+}
+
+function rowToEffect(row: EffectRow): DurablePiRuntimeEffect {
+  if ((row.replay === "safe") !== (row.arguments_json !== null)) {
+    throw new QuarantineError("Pi runtime effect storage is unreadable and was preserved.");
   }
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
-  const row = raw as Record<string, unknown>;
-  if (row.v !== 1 || !Number.isSafeInteger(row.revision) || (row.revision as number) < 1) {
-    return undefined;
-  }
-  const revision = row.revision as number;
-  if (row.op === "upsert_operation") {
-    if (!hasAllowedKeys(row, ["v", "op", "revision", "operation", "prunedOperationIds"])) {
-      return undefined;
-    }
-    const operation = parseDurablePiRuntimeOperation(row.operation);
-    if (!operation) return undefined;
-    const prunedOperationIds = parsePrunedIds(row.prunedOperationIds);
-    if (row.prunedOperationIds !== undefined && !prunedOperationIds) return undefined;
-    return {
-      v: 1,
-      op: "upsert_operation",
-      revision,
-      operation,
-      ...(prunedOperationIds ? { prunedOperationIds } : {}),
-    };
-  }
-  if (row.op === "upsert_effect") {
-    if (!hasAllowedKeys(row, ["v", "op", "revision", "effect", "prunedOperationIds"])) {
-      return undefined;
-    }
-    const effect = parseDurablePiRuntimeEffect(row.effect);
-    if (!effect) return undefined;
-    const prunedOperationIds = parsePrunedIds(row.prunedOperationIds);
-    if (row.prunedOperationIds !== undefined && !prunedOperationIds) return undefined;
-    return {
-      v: 1,
-      op: "upsert_effect",
-      revision,
-      effect,
-      ...(prunedOperationIds ? { prunedOperationIds } : {}),
-    };
-  }
-  if (row.op === "upsert_effects") {
-    if (!hasAllowedKeys(row, ["v", "op", "revision", "effects", "prunedOperationIds"])) {
-      return undefined;
-    }
-    if (!Array.isArray(row.effects) || row.effects.length > MAX_PI_RUNTIME_EFFECTS) {
-      return undefined;
-    }
-    const effects: DurablePiRuntimeEffect[] = [];
-    for (const candidate of row.effects) {
-      const parsed = parseDurablePiRuntimeEffect(candidate);
-      if (!parsed) return undefined;
-      effects.push(parsed);
-    }
-    const prunedOperationIds = parsePrunedIds(row.prunedOperationIds);
-    if (row.prunedOperationIds !== undefined && !prunedOperationIds) return undefined;
-    return {
-      v: 1,
-      op: "upsert_effects",
-      revision,
-      effects,
-      ...(prunedOperationIds ? { prunedOperationIds } : {}),
-    };
-  }
-  if (row.op === "finish_operation") {
-    if (
-      !hasAllowedKeys(row, ["v", "op", "revision", "operation", "effects", "prunedOperationIds"])
-    ) {
-      return undefined;
-    }
-    const operation = parseDurablePiRuntimeOperation(row.operation);
-    if (!operation) return undefined;
-    let effects: DurablePiRuntimeEffect[] | undefined;
-    if (row.effects !== undefined) {
-      if (!Array.isArray(row.effects) || row.effects.length > MAX_PI_RUNTIME_EFFECTS) {
-        return undefined;
+  let argumentsValue: PiRuntimeJson | undefined;
+  if (row.arguments_json !== null) {
+    try {
+      const snapshot = snapshotPiRuntimeEffectArguments(JSON.parse(row.arguments_json));
+      if (snapshot.digest !== row.argument_digest) {
+        throw new Error("Pi runtime effect argument digest mismatch.");
       }
-      effects = [];
-      for (const candidate of row.effects) {
-        const parsed = parseDurablePiRuntimeEffect(candidate);
-        if (!parsed) return undefined;
-        effects.push(parsed);
-      }
+      argumentsValue = snapshot.value;
+    } catch {
+      throw new QuarantineError("Pi runtime effect storage is unreadable and was preserved.");
     }
-    const prunedOperationIds = parsePrunedIds(row.prunedOperationIds);
-    if (row.prunedOperationIds !== undefined && !prunedOperationIds) return undefined;
-    return {
-      v: 1,
-      op: "finish_operation",
-      revision,
-      operation,
-      ...(effects ? { effects } : {}),
-      ...(prunedOperationIds ? { prunedOperationIds } : {}),
-    };
   }
-  return undefined;
-}
-
-function applyPrunedOperationIds(
-  database: DurablePiRuntimeEffectDatabase,
-  prunedOperationIds: readonly string[] | undefined,
-): void {
-  if (!prunedOperationIds?.length) return;
-  const drop = new Set(prunedOperationIds);
-  database.operations = database.operations.filter(({ operationId }) => !drop.has(operationId));
-  database.effects = database.effects.filter(({ operationId }) => !drop.has(operationId));
-}
-
-function upsertOperationInDatabase(
-  database: DurablePiRuntimeEffectDatabase,
-  operation: DurablePiRuntimeOperation,
-): void {
-  const index = database.operations.findIndex(
-    (candidate) => candidate.operationId === operation.operationId,
-  );
-  if (index >= 0) database.operations[index] = operation;
-  else database.operations.push(operation);
-}
-
-function upsertEffectInDatabase(
-  database: DurablePiRuntimeEffectDatabase,
-  effect: DurablePiRuntimeEffect,
-): void {
-  const index = database.effects.findIndex((candidate) => candidate.effectId === effect.effectId);
-  if (index >= 0) database.effects[index] = effect;
-  else database.effects.push(effect);
-}
-
-function applyWalRecord(
-  database: DurablePiRuntimeEffectDatabase,
-  record: PiEffectWalRecord,
-): boolean {
-  if (record.revision <= database.revision) return false;
-  if (record.op === "upsert_operation") {
-    applyPrunedOperationIds(database, record.prunedOperationIds);
-    upsertOperationInDatabase(database, record.operation);
-  } else if (record.op === "upsert_effect") {
-    applyPrunedOperationIds(database, record.prunedOperationIds);
-    upsertEffectInDatabase(database, record.effect);
-  } else if (record.op === "upsert_effects") {
-    applyPrunedOperationIds(database, record.prunedOperationIds);
-    for (const effect of record.effects) upsertEffectInDatabase(database, effect);
-  } else if (record.op === "finish_operation") {
-    applyPrunedOperationIds(database, record.prunedOperationIds);
-    if (record.effects) {
-      for (const effect of record.effects) upsertEffectInDatabase(database, effect);
-    }
-    upsertOperationInDatabase(database, record.operation);
-  }
-  database.revision = record.revision;
-  return true;
+  return {
+    version: 1,
+    effectId: row.effect_id,
+    operationId: row.operation_id,
+    runId: row.run_id,
+    sessionId: row.session_id,
+    chatId: row.chat_id,
+    lane: row.lane,
+    turnId: row.turn_id,
+    toolCallId: row.tool_call_id,
+    toolName: row.tool_name,
+    replay: row.replay,
+    state: row.state,
+    argumentDigest: row.argument_digest,
+    ...(argumentsValue !== undefined ? { arguments: argumentsValue } : {}),
+    preparedAt: Number(row.prepared_at),
+    updatedAt: Number(row.updated_at),
+    ...(row.terminal_digest !== null ? { terminalDigest: row.terminal_digest } : {}),
+    ...(row.recovery_recorded_at !== null
+      ? { recoveryRecordedAt: Number(row.recovery_recorded_at) }
+      : {}),
+  };
 }
 
 function ownerMatches(effect: DurablePiRuntimeEffect, owner: DurablePiRuntimeEffectOwner): boolean {
@@ -290,137 +256,424 @@ function operationMatches(
   );
 }
 
-function pruneOneTerminalOperation(
-  database: DurablePiRuntimeEffectDatabase,
-  excludeOperationIds?: ReadonlySet<string>,
-): string | undefined {
-  const candidate = database.operations
-    .filter(
-      (operation) =>
-        (!excludeOperationIds || !excludeOperationIds.has(operation.operationId)) &&
-        isPiRuntimeOperationTerminal(operation.state) &&
-        !database.effects.some(
-          (effect) =>
-            effect.operationId === operation.operationId &&
-            effect.state !== "cancelled_before_dispatch" &&
-            effect.recoveryRecordedAt === undefined,
-        ),
-    )
-    .sort(
-      (left, right) =>
-        left.updatedAt - right.updatedAt || left.operationId.localeCompare(right.operationId),
-    )[0];
-  if (!candidate) return undefined;
-  database.operations = database.operations.filter(
-    ({ operationId }) => operationId !== candidate.operationId,
-  );
-  database.effects = database.effects.filter(
-    ({ operationId }) => operationId !== candidate.operationId,
-  );
-  return candidate.operationId;
+function sqlitePrimaryCode(error: unknown): number | undefined {
+  const sqlite = error as { code?: unknown; errcode?: unknown };
+  if (sqlite?.code !== "ERR_SQLITE_ERROR" || typeof sqlite.errcode !== "number") {
+    return undefined;
+  }
+  return sqlite.errcode & 0xff;
 }
 
-function serializedDatabaseBytes(database: DurablePiRuntimeEffectDatabase): number {
-  return Buffer.byteLength(`${JSON.stringify(database)}\n`, "utf8");
+function isDamagedSqliteError(error: unknown): boolean {
+  const code = sqlitePrimaryCode(error);
+  return code !== undefined && DAMAGED_SQLITE_CODES.has(code);
 }
 
-function pruneToWritableSize(database: DurablePiRuntimeEffectDatabase): string[] {
-  const pruned: string[] = [];
-  while (serializedDatabaseBytes(database) > MAX_STORE_BYTES - STORE_WRITE_HEADROOM_BYTES) {
-    const removed = pruneOneTerminalOperation(database);
-    if (!removed) {
-      throw new Error("Pi runtime effect history is at byte capacity.");
+class StorageUnavailableError extends Error {
+  constructor(
+    readonly sqliteCode: number | undefined,
+    readonly sqliteName: string,
+    detail: string,
+  ) {
+    super(
+      sqliteCode === undefined
+        ? `Pi runtime effect storage is unavailable (${sqliteName}): ${detail}`
+        : `Pi runtime effect storage is unavailable (${sqliteName}, SQLite code ${sqliteCode}): ${detail}`,
+    );
+    this.name = "StorageUnavailableError";
+  }
+}
+
+function isOwned(info: Stats): boolean {
+  return !process.getuid || info.uid === process.getuid();
+}
+
+function lstatIfPresent(target: string): Stats | null {
+  try {
+    return lstatSync(target);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw new QuarantineError("Pi runtime effect storage is unreadable and was preserved.");
+  }
+}
+
+function privateFileInfo(target: string): Stats {
+  const info = lstatIfPresent(target);
+  if (!info || info.isSymbolicLink() || !info.isFile() || info.nlink !== 1 || !isOwned(info)) {
+    throw new QuarantineError("Pi runtime effect storage is unreadable and was preserved.");
+  }
+  return info;
+}
+
+function assertPrivateFile(target: string): Stats {
+  const info = privateFileInfo(target);
+  chmodSync(target, 0o600);
+  return info;
+}
+
+function sweepStaleMigrationFiles(root: string, dbPath: string): void {
+  const prefix = `.${path.basename(dbPath)}.migrating-`;
+  let entries: string[];
+  try {
+    entries = readdirSync(root);
+  } catch {
+    return;
+  }
+  const cutoff = Date.now() - MIGRATION_TEMP_STALE_MS;
+  for (const entry of entries) {
+    if (!entry.startsWith(prefix)) continue;
+    const target = path.join(root, entry);
+    try {
+      const info = lstatSync(target);
+      if (!info.isDirectory() && info.mtimeMs <= cutoff) unlinkIfPresent(target);
+    } catch {
+      // A concurrently removed staging file needs no sweep.
     }
-    pruned.push(removed);
   }
-  return pruned;
 }
 
-/**
- * Best-effort prune on terminal/recovery transitions so growing fields
- * (`terminalDigest`, `recoveryRecordedAt`, longer state names) can never push
- * the compacted snapshot past `MAX_STORE_BYTES` and wedge compaction/startup.
- */
-function pruneForTransition(
-  database: DurablePiRuntimeEffectDatabase,
-  excludeOperationIds?: ReadonlySet<string>,
-): string[] {
-  const pruned: string[] = [];
-  while (serializedDatabaseBytes(database) > MAX_STORE_BYTES - STORE_WRITE_HEADROOM_BYTES) {
-    const removed = pruneOneTerminalOperation(database, excludeOperationIds);
-    if (!removed) break;
-    pruned.push(removed);
-  }
-  while (serializedDatabaseBytes(database) > MAX_STORE_BYTES) {
-    const removed = pruneOneTerminalOperation(database);
-    if (!removed) {
-      throw new Error("Pi runtime effect history is at byte capacity.");
-    }
-    pruned.push(removed);
-  }
-  return pruned;
+function removeStaleSqliteSidecars(dbPath: string): void {
+  for (const suffix of ["-wal", "-shm", "-journal"]) unlinkIfPresent(dbPath + suffix);
 }
 
-function makeDataStore(
-  options: PiRuntimeEffectStoreOptions,
-): DataStore<DurablePiRuntimeEffectDatabase> {
-  return new DataStore(
-    options.filename ?? "pi-runtime-effects.json",
-    emptyPiRuntimeEffectDatabase(),
-    options.root,
-    {
-      maxBytes: MAX_STORE_BYTES,
-      compact: true,
-      normalize: (value) =>
-        parseDurablePiRuntimeEffectDatabase(value) ?? emptyPiRuntimeEffectDatabase(),
-      isSafe: (value) => parseDurablePiRuntimeEffectDatabase(value) !== undefined,
-      rejectCorruptWrite: true,
-      rejectUnsafeWrite: true,
-      reloadBeforeWrite: false,
-      fileMode: 0o600,
-    },
+function checkpointAndReclaim(db: DatabaseSync): void {
+  try {
+    db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+  } catch {
+    // Housekeeping cannot fail a committed write or prevent closing a handle.
+  }
+  reclaimSqlitePages(db);
+}
+
+function createStatements(db: DatabaseSync) {
+  return {
+    bumpRevision: db.prepare("UPDATE metadata SET revision = revision + 1 WHERE id = 1"),
+    countOperations: db.prepare("SELECT COUNT(*) AS count FROM operations"),
+    countEffects: db.prepare("SELECT COUNT(*) AS count FROM effects"),
+    liveDatabaseBytes: db.prepare(
+      "SELECT ((SELECT page_count FROM pragma_page_count) - (SELECT freelist_count FROM pragma_freelist_count)) * (SELECT page_size FROM pragma_page_size) AS bytes",
+    ),
+    findPrunableOperation: db.prepare(
+      `SELECT o.operation_id
+       FROM operations o
+       WHERE o.state <> 'running'
+         AND NOT EXISTS (
+           SELECT 1 FROM effects e
+           WHERE e.operation_id = o.operation_id
+             AND e.state <> 'cancelled_before_dispatch'
+             AND e.recovery_recorded_at IS NULL
+         )
+       ORDER BY o.updated_at ASC, o.operation_id ASC
+       LIMIT 1`,
+    ),
+    deleteOperationById: db.prepare("DELETE FROM operations WHERE operation_id = ?"),
+    getOperationById: db.prepare("SELECT * FROM operations WHERE operation_id = ?"),
+    insertOperation: db.prepare(
+      `INSERT INTO operations (
+         operation_id, run_id, session_id, chat_id, lane, contribution_revision, state, started_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ),
+    updateOperationState: db.prepare(
+      "UPDATE operations SET state = ?, updated_at = ? WHERE operation_id = ?",
+    ),
+    listOperationsByChat: db.prepare(
+      "SELECT * FROM operations WHERE chat_id = ? ORDER BY rowid ASC",
+    ),
+    listPendingReceiptOperations: db.prepare(
+      "SELECT * FROM operations WHERE state <> 'running' AND updated_at > ? ORDER BY rowid ASC",
+    ),
+    listRunningOperationsByChat: db.prepare(
+      "SELECT operation_id FROM operations WHERE chat_id = ? AND state = 'running'",
+    ),
+    listDistinctOperationChats: db.prepare("SELECT DISTINCT chat_id FROM operations"),
+    deleteOperationsByChat: db.prepare("DELETE FROM operations WHERE chat_id = ?"),
+    getEffectById: db.prepare("SELECT * FROM effects WHERE effect_id = ?"),
+    hasEffectByToolCall: db.prepare(
+      "SELECT 1 FROM effects WHERE operation_id = ? AND turn_id = ? AND tool_call_id = ? LIMIT 1",
+    ),
+    insertEffect: db.prepare(
+      `INSERT INTO effects (
+         effect_id, operation_id, run_id, session_id, chat_id, lane, turn_id, tool_call_id,
+         tool_name, replay, state, argument_digest, arguments_json, prepared_at, updated_at,
+         terminal_digest, recovery_recorded_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ),
+    transitionEffectState: db.prepare(
+      "UPDATE effects SET state = ?, updated_at = ?, terminal_digest = ? WHERE effect_id = ?",
+    ),
+    updateEffectTerminalForOperation: db.prepare(
+      "UPDATE effects SET state = ?, updated_at = ?, terminal_digest = ? WHERE effect_id = ? AND operation_id = ?",
+    ),
+    markEffectRecoveryRecorded: db.prepare(
+      "UPDATE effects SET state = ?, updated_at = ?, terminal_digest = ?, recovery_recorded_at = ? WHERE effect_id = ?",
+    ),
+    hasUnsettledEffectForOperation: db.prepare(
+      "SELECT 1 FROM effects WHERE operation_id = ? AND state IN ('prepared', 'dispatch_started') LIMIT 1",
+    ),
+    listNonTerminalEffectsByOperation: db.prepare(
+      "SELECT effect_id FROM effects WHERE operation_id = ? AND state IN ('prepared', 'dispatch_started')",
+    ),
+    listNonTerminalEffectsByChat: db.prepare(
+      "SELECT effect_id FROM effects WHERE chat_id = ? AND state IN ('prepared', 'dispatch_started')",
+    ),
+    listEffectsByChat: db.prepare("SELECT * FROM effects WHERE chat_id = ? ORDER BY rowid ASC"),
+    acknowledgeForegroundChatEffects: db.prepare(
+      `UPDATE effects
+       SET recovery_recorded_at = MAX(updated_at, ?)
+       WHERE chat_id = ?
+         AND lane = 'foreground'
+         AND recovery_recorded_at IS NULL
+         AND state IN ('completed', 'remote_error', 'unknown', 'interrupted')`,
+    ),
+    acknowledgeForegroundRunEffects: db.prepare(
+      `UPDATE effects
+       SET recovery_recorded_at = MAX(updated_at, ?)
+       WHERE chat_id = ?
+         AND run_id = ?
+         AND lane = 'foreground'
+         AND recovery_recorded_at IS NULL
+         AND state IN ('completed', 'remote_error', 'unknown', 'interrupted')`,
+    ),
+    deleteEffectsByChat: db.prepare("DELETE FROM effects WHERE chat_id = ?"),
+    recoverPreparedEffects: db.prepare(
+      `UPDATE effects
+       SET state = 'cancelled_before_dispatch',
+           updated_at = MAX(updated_at, ?),
+           terminal_digest = ?,
+           recovery_recorded_at = CASE
+             WHEN recovery_recorded_at IS NULL THEN NULL
+             ELSE MAX(recovery_recorded_at, MAX(updated_at, ?))
+           END
+       WHERE state = 'prepared'`,
+    ),
+    recoverNeverDispatchedEffects: db.prepare(
+      `UPDATE effects
+       SET state = 'unknown',
+           updated_at = MAX(updated_at, ?),
+           terminal_digest = ?,
+           recovery_recorded_at = CASE
+             WHEN recovery_recorded_at IS NULL THEN NULL
+             ELSE MAX(recovery_recorded_at, MAX(updated_at, ?))
+           END
+       WHERE state = 'dispatch_started' AND replay = 'never'`,
+    ),
+    recoverSafeDispatchedEffects: db.prepare(
+      `UPDATE effects
+       SET state = 'interrupted',
+           updated_at = MAX(updated_at, ?),
+           terminal_digest = ?,
+           recovery_recorded_at = CASE
+             WHEN recovery_recorded_at IS NULL THEN NULL
+             ELSE MAX(recovery_recorded_at, MAX(updated_at, ?))
+           END
+       WHERE state = 'dispatch_started' AND replay = 'safe'`,
+    ),
+    recoverRunningOperations: db.prepare(
+      `UPDATE operations
+       SET state = 'interrupted',
+           updated_at = MAX(updated_at, ?)
+       WHERE state = 'running'`,
+    ),
+  };
+}
+
+type Statements = ReturnType<typeof createStatements>;
+
+function unlinkIfPresent(filePath: string): void {
+  try {
+    unlinkSync(filePath);
+  } catch {
+    // Best-effort cleanup of staged migration temp files.
+  }
+}
+
+async function readLegacyDatabase(legacyPath: string): Promise<DurablePiRuntimeEffectDatabase> {
+  let info;
+  try {
+    info = lstatSync(legacyPath);
+  } catch {
+    throw new QuarantineError("Pi runtime effect storage is unreadable and was preserved.");
+  }
+  const owned = !process.getuid || info.uid === process.getuid();
+  if (info.isSymbolicLink() || !info.isFile() || info.nlink !== 1 || !owned) {
+    throw new QuarantineError("Pi runtime effect storage is unreadable and was preserved.");
+  }
+  let parsed: unknown;
+  try {
+    const bytes = await readRegularFile(legacyPath, MAX_STORE_BYTES, {
+      exclusiveIdentity: { device: String(info.dev), inode: String(info.ino) },
+    });
+    parsed = JSON.parse(decodeUtf8(bytes));
+  } catch {
+    throw new QuarantineError("Pi runtime effect storage is unreadable and was preserved.");
+  }
+  const database = parseDurablePiRuntimeEffectDatabase(parsed);
+  if (!database) {
+    throw new QuarantineError(
+      "Pi runtime effect storage has an unsupported shape and was preserved.",
+    );
+  }
+  return database;
+}
+
+/** Returns true when this call published the database, false when another writer won. */
+async function stageLegacyDatabase(
+  root: string,
+  dbPath: string,
+  legacy: DurablePiRuntimeEffectDatabase,
+): Promise<boolean> {
+  const tempPath = path.join(root, `.${path.basename(dbPath)}.migrating-${randomUUID()}`);
+  const fd = openSync(
+    tempPath,
+    constants.O_CREAT | constants.O_EXCL | constants.O_RDWR | constants.O_NOFOLLOW,
+    0o600,
   );
+  closeSync(fd);
+  let tempDb: DatabaseSync | undefined;
+  try {
+    tempDb = new DatabaseSync(tempPath);
+    tempDb.exec("PRAGMA busy_timeout=100;");
+    initializeSqliteReclamation(tempDb);
+    tempDb.exec(
+      "PRAGMA foreign_keys=ON; PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL; PRAGMA secure_delete=ON;",
+    );
+    tempDb.exec("BEGIN IMMEDIATE;");
+    try {
+      tempDb.exec(SCHEMA_SQL);
+      tempDb.prepare("INSERT INTO metadata (id, revision) VALUES (1, ?)").run(legacy.revision);
+      const insertOperation = tempDb.prepare(
+        `INSERT INTO operations (
+           operation_id, run_id, session_id, chat_id, lane, contribution_revision, state, started_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      );
+      for (const op of legacy.operations) {
+        insertOperation.run(
+          op.operationId,
+          op.runId,
+          op.sessionId,
+          op.chatId,
+          op.lane,
+          op.contributionRevision,
+          op.state,
+          op.startedAt,
+          op.updatedAt,
+        );
+      }
+      const insertEffect = tempDb.prepare(
+        `INSERT INTO effects (
+           effect_id, operation_id, run_id, session_id, chat_id, lane, turn_id, tool_call_id,
+           tool_name, replay, state, argument_digest, arguments_json, prepared_at, updated_at,
+           terminal_digest, recovery_recorded_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      );
+      for (const eff of legacy.effects) {
+        insertEffect.run(
+          eff.effectId,
+          eff.operationId,
+          eff.runId,
+          eff.sessionId,
+          eff.chatId,
+          eff.lane,
+          eff.turnId,
+          eff.toolCallId,
+          eff.toolName,
+          eff.replay,
+          eff.state,
+          eff.argumentDigest,
+          eff.arguments !== undefined ? JSON.stringify(eff.arguments) : null,
+          eff.preparedAt,
+          eff.updatedAt,
+          eff.terminalDigest ?? null,
+          eff.recoveryRecordedAt ?? null,
+        );
+      }
+      tempDb.exec("COMMIT;");
+    } catch (error) {
+      try {
+        tempDb.exec("ROLLBACK;");
+      } catch {
+        // SQLite may have already rolled back.
+      }
+      throw error;
+    }
+    tempDb.close();
+    tempDb = undefined;
+    chmodSync(tempPath, 0o600);
+    try {
+      // Exclusive publication: a concurrent initializer's database is never
+      // replaced out from under its open connection.
+      linkSync(tempPath, dbPath);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "EEXIST") {
+        unlinkIfPresent(tempPath);
+        return false;
+      }
+      throw error;
+    }
+    unlinkIfPresent(tempPath);
+    await syncDirectory(root);
+    return true;
+  } catch (error) {
+    if (tempDb) {
+      try {
+        tempDb.close();
+      } catch {
+        // Best-effort close on failed migration.
+      }
+    }
+    unlinkIfPresent(tempPath);
+    unlinkIfPresent(`${tempPath}-journal`);
+    unlinkIfPresent(`${tempPath}-wal`);
+    unlinkIfPresent(`${tempPath}-shm`);
+    throw error;
+  }
 }
 
 /**
  * Process-owned durable effect evidence for both foreground and child Pi runs.
  * It stores replay arguments only for explicitly safe tools and never retries an
  * effect by itself; operation resumption remains a harness policy decision.
- *
- * Incremental tool/operation updates append compact JSONL records to a sibling
- * WAL (`*.wal.jsonl`) and periodically compact into the base snapshot instead
- * of rewriting up to 8 MiB on every tool transition.
  */
 export class PiRuntimeEffectStore {
   readonly verification: PiVerificationStore;
   readonly workflowEvidence: WorkflowEvidenceStore;
+  private readonly rootResolver?: () => string;
+  private readonly filename: string;
+  private readonly legacyFilename: string;
   private readonly now: () => number;
-  private readonly data: DataStore<DurablePiRuntimeEffectDatabase>;
-  private readonly usesExternalDataStore: boolean;
-  private readonly syncDir: (directory: string) => Promise<void>;
-  private readonly removeWalFile: (target: string) => Promise<void>;
-  private readonly beforeWalAppend?: () => Promise<void> | void;
-  private readonly serialQueue = createSerialQueue();
+  private readonly beforeInitialize?: () => Promise<void> | void;
+  private readonly beforeCommit?: () => void;
   private readonly localUnknown = new Map<string, DurablePiRuntimeEffect>();
-  private state: DurablePiRuntimeEffectDatabase | null = null;
-  private baseSnapshotExists = false;
-  private walEntries = 0;
-  private walBytes = 0;
-  private lastAttemptedRevision = 0;
-  private walRequiresCompaction = false;
+  private db?: DatabaseSync;
+  private sql?: Statements;
   private initialized = false;
   private initialization?: Promise<void>;
+  private quarantinedError?: Error;
   private receiptCatchUp: Promise<void> = Promise.resolve();
+  private storageIdentity?: {
+    rootPath: string;
+    canonicalRootPath: string;
+    root: { dev: number; ino: number };
+    canonicalRoot: { dev: number; ino: number };
+    dbPath: string;
+    db: { dev: number; ino: number };
+  };
 
   constructor(options: PiRuntimeEffectStoreOptions) {
+    this.rootResolver = options.root;
+    this.filename = options.filename ?? DEFAULT_SQLITE_FILENAME;
+    this.legacyFilename = options.legacyFilename ?? DEFAULT_LEGACY_FILENAME;
     this.now = options.now ?? Date.now;
+    this.beforeInitialize = options.beforeInitialize;
+    this.beforeCommit = options.beforeCommit;
     this.verification = new PiVerificationStore(options.root, this.now);
     this.workflowEvidence = new WorkflowEvidenceStore(this.verification, options.root, this.now);
-    this.usesExternalDataStore = options.dataStore !== undefined;
-    this.data = options.dataStore ?? makeDataStore(options);
-    this.syncDir = options.syncDirectory ?? syncDirectory;
-    this.removeWalFile = options.removeWalFile ?? ((target) => fs.rm(target, { force: true }));
-    this.beforeWalAppend = options.beforeWalAppend;
+  }
+
+  private async resolveRoot(): Promise<string> {
+    return this.rootResolver
+      ? this.rootResolver()
+      : (await import("../platform.js")).app.getPath("userData");
   }
 
   private currentTime(): number {
@@ -429,206 +682,111 @@ export class PiRuntimeEffectStore {
     return value;
   }
 
-  private requireInitialized(): void {
-    if (!this.initialized) throw new Error("Pi runtime effect storage is not initialized.");
+  private requireReady(): { db: DatabaseSync; sql: Statements } {
+    if (!this.initialized || !this.db || !this.sql) {
+      throw new Error("Pi runtime effect storage is not initialized.");
+    }
+    return { db: this.db, sql: this.sql };
   }
 
-  private async walPath(): Promise<string> {
-    const base = await this.data.path();
-    return `${base.replace(/\.json$/u, "")}.wal.jsonl`;
-  }
-
-  private async readWalRecords(): Promise<{ records: PiEffectWalRecord[]; hadFile: boolean }> {
-    const target = await this.walPath();
-    let raw: Buffer;
+  private assertStorageIdentity(): void {
+    const identity = this.storageIdentity;
+    if (!identity) {
+      throw new QuarantineError("Pi runtime effect storage changed while open and was preserved.");
+    }
     try {
-      raw = await readRegularFile(target, MAX_STORE_BYTES);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-        return { records: [], hadFile: false };
+      const root = lstatSync(identity.rootPath);
+      const canonicalRoot = lstatSync(identity.canonicalRootPath);
+      const db = lstatSync(identity.dbPath);
+      if (
+        root.dev !== identity.root.dev ||
+        root.ino !== identity.root.ino ||
+        canonicalRoot.dev !== identity.canonicalRoot.dev ||
+        canonicalRoot.ino !== identity.canonicalRoot.ino ||
+        !canonicalRoot.isDirectory() ||
+        db.dev !== identity.db.dev ||
+        db.ino !== identity.db.ino ||
+        db.isSymbolicLink() ||
+        !db.isFile() ||
+        db.nlink !== 1 ||
+        !isOwned(db)
+      ) {
+        throw new QuarantineError(
+          "Pi runtime effect storage changed while open and was preserved.",
+        );
       }
-      throw new Error("Pi runtime effect storage is unreadable and was preserved.");
-    }
-    // Slice to the final newline byte BEFORE UTF-8 decoding so a crash that cut
-    // mid-character inside a multi-byte UTF-8 sequence on the trailing partial
-    // line is safely ignored, while complete lines still fail closed.
-    const lastNewline = raw.lastIndexOf(0x0a);
-    if (lastNewline === -1) {
-      return { records: [], hadFile: true };
-    }
-    let text: string;
-    try {
-      text = decodeUtf8(raw.subarray(0, lastNewline + 1));
-    } catch {
-      throw new Error("Pi runtime effect storage is unreadable and was preserved.");
-    }
-    const completeLines = text.split("\n").slice(0, -1);
-    const records: PiEffectWalRecord[] = [];
-    let prevRevision = 0;
-    for (const line of completeLines) {
-      if (!line) continue;
-      const parsed = parseWalRecord(line);
-      if (!parsed || parsed.revision <= prevRevision) {
-        throw new Error("Pi runtime effect storage is unreadable and was preserved.");
-      }
-      prevRevision = parsed.revision;
-      records.push(parsed);
-    }
-    return { records, hadFile: true };
-  }
-
-  private async currentDatabase(): Promise<DurablePiRuntimeEffectDatabase> {
-    if (!this.usesExternalDataStore && this.state) return this.state;
-    return this.data.load();
-  }
-
-  private async compactAndRemoveWal(
-    draft: DurablePiRuntimeEffectDatabase,
-    strictDelete: boolean,
-  ): Promise<void> {
-    const target = await this.walPath();
-    await this.data.save(draft);
-    this.state = draft;
-    this.baseSnapshotExists = true;
-    this.lastAttemptedRevision = Math.max(this.lastAttemptedRevision, draft.revision);
-    try {
-      await this.removeWalFile(target);
-      if (strictDelete) await this.syncDir(path.dirname(target));
-      this.walEntries = 0;
-      this.walBytes = 0;
-      this.walRequiresCompaction = false;
-    } catch (error) {
-      // Snapshot is durable, but the old WAL could not be removed; force
-      // snapshot compaction on subsequent mutations until removal succeeds.
-      this.walRequiresCompaction = true;
-      if (strictDelete) throw error;
-    }
-  }
-
-  /**
-   * Persist one mutation: appends a compact O(1) WAL line for ordinary stores,
-   * or falls back to `DataStore.update` when a custom `dataStore` seam was
-   * injected (e.g. DataStore-level fault-injection tests).
-   */
-  private async runMutation<R>(
-    mutate: (database: DurablePiRuntimeEffectDatabase) => {
-      result: R;
-      wal?: PiEffectWalRecord;
-      compact?: boolean;
-    },
-  ): Promise<R> {
-    if (this.usesExternalDataStore) {
-      return this.data.update((database) => mutate(database).result);
-    }
-    return this.serialQueue.run(async () => {
-      const base = this.state ?? structuredClone(await this.data.load());
-      const draft = structuredClone(base);
-      const outcome = mutate(draft);
-      if (!outcome.wal && !outcome.compact) {
-        return outcome.result;
-      }
-      const nextRevision = Math.max(draft.revision, this.lastAttemptedRevision + 1);
-      draft.revision = nextRevision;
-      if (outcome.wal) outcome.wal.revision = nextRevision;
-      if (serializedDatabaseBytes(draft) > MAX_STORE_BYTES) {
-        throw new Error("Pi runtime effect history is at byte capacity.");
-      }
-
-      const lineBytes = outcome.wal
-        ? Buffer.from(`${JSON.stringify(outcome.wal)}\n`, "utf8")
-        : undefined;
-      const shouldCompactDirectly =
-        outcome.compact === true ||
-        this.walRequiresCompaction ||
-        (lineBytes !== undefined &&
-          (this.walEntries + 1 >= WAL_COMPACT_MAX_ENTRIES ||
-            this.walBytes + lineBytes.length >= WAL_COMPACT_MAX_BYTES));
-
-      if (shouldCompactDirectly) {
-        await this.compactAndRemoveWal(draft, outcome.compact === true);
-        return outcome.result;
-      }
-      if (!this.baseSnapshotExists) {
-        await this.data.save(base);
-        this.baseSnapshotExists = true;
-      }
-      const target = await this.walPath();
-      const firstAppend = this.walEntries === 0;
-      this.lastAttemptedRevision = Math.max(this.lastAttemptedRevision, nextRevision);
-      await this.beforeWalAppend?.();
-      const handle = await fs.open(
-        target,
-        fsConstants.O_WRONLY |
-          fsConstants.O_CREAT |
-          fsConstants.O_APPEND |
-          fsConstants.O_NOFOLLOW |
-          (fsConstants.O_NONBLOCK ?? 0),
-        0o600,
-      );
-      let priorSize = 0;
-      let wrote = false;
-      try {
-        const meta = await handle.stat();
-        if (
-          !meta.isFile() ||
-          (process.platform !== "win32" &&
-            (meta.nlink !== 1 ||
-              (typeof process.getuid === "function" && meta.uid !== process.getuid())))
-        ) {
-          throw new Error("Invalid Pi runtime effect WAL file.");
-        }
-        if (process.platform !== "win32" && (meta.mode & 0o7777) !== 0o600) {
-          await handle.chmod(0o600);
-        }
-        priorSize = meta.size;
-        wrote = true;
-        await handle.writeFile(lineBytes!);
-        await handle.sync();
-      } catch (error) {
-        if (wrote) await handle.truncate(priorSize).catch(() => undefined);
-        this.walRequiresCompaction = true;
-        throw error;
-      } finally {
-        await handle.close();
-      }
-      // The WAL line is already committed and fsynced on disk; advance in-memory
-      // state before directory fsync so a failing syncDirectory cannot cause
-      // in-memory/disk divergence or revision collisions on later mutations.
-      this.state = draft;
-      this.walEntries += 1;
-      this.walBytes += lineBytes!.length;
-      if (firstAppend) {
+      for (const suffix of ["-wal", "-shm"]) {
+        let sidecar: Stats | null;
         try {
-          await this.syncDir(path.dirname(target));
+          sidecar = lstatSync(identity.dbPath + suffix);
         } catch (error) {
-          this.walRequiresCompaction = true;
+          if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
           throw error;
         }
+        if (
+          sidecar.isSymbolicLink() ||
+          !sidecar.isFile() ||
+          sidecar.nlink !== 1 ||
+          !isOwned(sidecar)
+        ) {
+          throw new QuarantineError(
+            "Pi runtime effect storage changed while open and was preserved.",
+          );
+        }
       }
-      return outcome.result;
-    });
+    } catch (error) {
+      if (error instanceof QuarantineError) throw error;
+      throw new QuarantineError("Pi runtime effect storage changed while open and was preserved.");
+    }
   }
 
-  /**
-   * Compact any uncompacted WAL entries into the base snapshot and remove the
-   * WAL file on clean shutdown so downgrading to an older build never leaves
-   * uncompacted WAL state behind.
-   */
-  async close(): Promise<void> {
-    if (!this.initialized || this.usesExternalDataStore) return;
-    await this.serialQueue.run(async () => {
-      if (!this.state || (this.walEntries === 0 && !this.walRequiresCompaction)) return;
-      await this.compactAndRemoveWal(structuredClone(this.state), true);
-    });
+  private transaction<T>(body: (sql: Statements, db: DatabaseSync) => T): T {
+    const { db, sql } = this.requireReady();
+    this.assertStorageIdentity();
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const result = body(sql, db);
+      this.assertStorageIdentity();
+      this.beforeCommit?.();
+      db.exec("COMMIT");
+      return result;
+    } catch (error) {
+      try {
+        db.exec("ROLLBACK");
+      } catch {
+        // SQLite may have already rolled back.
+      }
+      throw error;
+    }
+  }
+
+  private pruneOneTerminalOperation(sql: Statements): boolean {
+    const candidate = sql.findPrunableOperation.get() as { operation_id: string } | undefined;
+    if (!candidate) return false;
+    sql.deleteOperationById.run(candidate.operation_id);
+    return true;
+  }
+
+  private pruneToWritableSize(sql: Statements): void {
+    const ceiling = MAX_STORE_BYTES - STORE_WRITE_HEADROOM_BYTES;
+    while (Number((sql.liveDatabaseBytes.get() as { bytes: number }).bytes) > ceiling) {
+      if (!this.pruneOneTerminalOperation(sql)) {
+        throw new Error("Pi runtime effect history is at byte capacity.");
+      }
+    }
   }
 
   async initialize(): Promise<void> {
     if (this.initialized) return;
+    if (this.quarantinedError) throw this.quarantinedError;
     // Every caller must cross the same startup boundary. A second recovery
     // sweep must never interrupt work admitted by the first caller.
     this.initialization ??= this.initializeOnce().catch((error) => {
+      if (error instanceof QuarantineError) {
+        this.quarantinedError = error;
+      }
       // Transient recovery-write failures may retry. Corrupt/unsafe snapshots
-      // stay quarantined in DataStore's cache; repair requires a fresh store.
+      // stay quarantined on this instance; repair requires a fresh store.
       this.initialization = undefined;
       throw error;
     });
@@ -636,103 +794,239 @@ export class PiRuntimeEffectStore {
   }
 
   private async initializeOnce(): Promise<void> {
-    await this.data.load();
-    if (await this.data.loadedFromCorruptFile()) {
-      throw new Error("Pi runtime effect storage is unreadable and was preserved.");
+    await this.beforeInitialize?.();
+    const root = await this.resolveRoot();
+    try {
+      // The profile root may be an owned symlink (for example from a dotfile
+      // manager); this helper verifies ownership/ancestors and hardens the target.
+      ensurePrivateDirectory(root);
+    } catch {
+      throw new QuarantineError("Pi runtime effect storage is unreadable and was preserved.");
     }
-    if (await this.data.loadedFromUnsafeFile()) {
-      throw new Error("Pi runtime effect storage has an unsupported shape and was preserved.");
+    const canonicalRoot = realpathSync(root);
+    const rootInfo = lstatSync(root);
+    const canonicalRootInfo = lstatSync(canonicalRoot);
+
+    const dbPath = path.join(root, this.filename);
+    const legacyPath = path.join(root, this.legacyFilename);
+
+    sweepStaleMigrationFiles(root, dbPath);
+
+    const dbExists = lstatIfPresent(dbPath) !== null;
+    if (!dbExists) removeStaleSqliteSidecars(dbPath);
+
+    const legacyInfo = lstatIfPresent(legacyPath);
+    const legacyExists = legacyInfo !== null;
+    if (!dbExists) {
+      if (legacyExists) {
+        const legacyDatabase = await readLegacyDatabase(legacyPath);
+        await stageLegacyDatabase(root, dbPath, legacyDatabase);
+      }
+    } else if (legacyExists) {
+      // The migration is one-way. A legacy file beside SQLite (for example one a
+      // downgraded build wrote) has no authority; validate it before removing it.
+      privateFileInfo(legacyPath);
     }
-    this.baseSnapshotExists = (await this.data.loadedDiskContents()) !== null;
-    const { records: walRecords, hadFile: hadWalFile } = await this.readWalRecords();
-    const restartAt = this.currentTime();
-    let committedCompaction = false;
-    await this.data.update((database) => {
-      let changed = false;
-      for (const record of walRecords) {
-        if (applyWalRecord(database, record)) changed = true;
+
+    let fd: number;
+    try {
+      fd = openSync(dbPath, constants.O_CREAT | constants.O_RDWR | constants.O_NOFOLLOW, 0o600);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "ELOOP") {
+        throw new QuarantineError("Pi runtime effect storage is unreadable and was preserved.");
       }
-      if (changed && !parseDurablePiRuntimeEffectDatabase(database)) {
-        throw new Error("Pi runtime effect storage has an unsupported shape and was preserved.");
+      if (code === "EACCES" || code === "EPERM" || code === "EROFS" || code === "ENOSPC") {
+        throw new StorageUnavailableError(
+          undefined,
+          code,
+          error instanceof Error ? error.message : String(error),
+        );
       }
-      let recoveredAny = false;
-      database.effects = database.effects.map((effect) => {
-        if (effect.state !== "prepared" && effect.state !== "dispatch_started") return effect;
-        recoveredAny = true;
-        const updatedAt = Math.max(effect.updatedAt, restartAt);
-        if (effect.state === "prepared") {
-          return {
-            ...effect,
-            state: "cancelled_before_dispatch" as const,
-            updatedAt,
-            terminalDigest: STARTUP_CANCELLED,
-          };
+      throw error;
+    }
+    let openedInfo: Stats;
+    try {
+      openedInfo = fstatSync(fd);
+      if (!openedInfo.isFile() || openedInfo.nlink !== 1 || !isOwned(openedInfo)) {
+        throw new QuarantineError("Pi runtime effect storage is unreadable and was preserved.");
+      }
+    } finally {
+      closeSync(fd);
+    }
+    const dbInfo = assertPrivateFile(dbPath);
+    if (dbInfo.dev !== openedInfo.dev || dbInfo.ino !== openedInfo.ino) {
+      throw new QuarantineError("Pi runtime effect storage is unreadable and was preserved.");
+    }
+    for (const suffix of ["-wal", "-shm"]) {
+      if (existsSync(dbPath + suffix)) assertPrivateFile(dbPath + suffix);
+    }
+
+    const db = new DatabaseSync(dbPath);
+    let sql: Statements;
+    try {
+      db.exec("PRAGMA busy_timeout=100;");
+      initializeSqliteReclamation(db);
+      db.exec("PRAGMA foreign_keys=ON;");
+
+      const version = Number(
+        (db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version,
+      );
+      if (version !== 0 && version !== 1) {
+        throw new QuarantineError(
+          "Pi runtime effect storage has an unsupported shape and was preserved.",
+        );
+      }
+      if (
+        version === 0 &&
+        db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").get()
+      ) {
+        throw new QuarantineError(
+          "Pi runtime effect storage has an unsupported shape and was preserved.",
+        );
+      }
+
+      db.exec(
+        "PRAGMA secure_delete=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA wal_autocheckpoint=256;",
+      );
+      if (version === 0) {
+        db.exec("BEGIN IMMEDIATE;");
+        try {
+          db.exec(SCHEMA_SQL);
+          db.prepare("INSERT INTO metadata (id, revision) VALUES (1, 0)").run();
+          db.exec("COMMIT;");
+        } catch (error) {
+          try {
+            db.exec("ROLLBACK;");
+          } catch {
+            // SQLite may have already rolled back.
+          }
+          throw error;
         }
-        return effect.replay === "never"
-          ? {
-              ...effect,
-              state: "unknown" as const,
-              updatedAt,
-              terminalDigest: STARTUP_UNKNOWN,
-            }
-          : {
-              ...effect,
-              state: "interrupted" as const,
-              updatedAt,
-              terminalDigest: STARTUP_INTERRUPTED,
-            };
-      });
-      database.operations = database.operations.map((operation) => {
-        if (operation.state !== "running") return operation;
-        recoveredAny = true;
-        const recovered: DurablePiRuntimeOperation = {
-          ...operation,
-          state: "interrupted",
-          updatedAt: Math.max(operation.updatedAt, restartAt),
-        };
-        return recovered;
-      });
-      if (recoveredAny) {
-        database.revision += 1;
-        changed = true;
+      } else {
+        const tables = db
+          .prepare(
+            "SELECT COUNT(*) AS count FROM sqlite_master WHERE type = 'table' AND name IN ('metadata', 'operations', 'effects')",
+          )
+          .get() as { count: number };
+        if (Number(tables.count) !== 3) {
+          throw new QuarantineError(
+            "Pi runtime effect storage has an unsupported shape and was preserved.",
+          );
+        }
+        const metadata = db.prepare("SELECT revision FROM metadata WHERE id = 1").get() as
+          | { revision: number }
+          | undefined;
+        if (!metadata || !Number.isSafeInteger(metadata.revision) || metadata.revision < 0) {
+          throw new QuarantineError(
+            "Pi runtime effect storage has an unsupported shape and was preserved.",
+          );
+        }
       }
-      if (changed) {
-        pruneForTransition(database);
+
+      for (const suffix of ["-wal", "-shm"]) {
+        if (existsSync(dbPath + suffix)) assertPrivateFile(dbPath + suffix);
       }
-      committedCompaction = changed;
-    });
-    if (hadWalFile) {
+
+      sql = createStatements(db);
+      const restartAt = this.currentTime();
+      db.exec("BEGIN IMMEDIATE;");
       try {
-        const walTarget = await this.walPath();
-        await this.removeWalFile(walTarget);
-        await this.syncDir(path.dirname(walTarget));
-        this.walEntries = 0;
-        this.walBytes = 0;
-        this.walRequiresCompaction = false;
-      } catch {
-        this.walRequiresCompaction = true;
+        const cancelled = Number(
+          sql.recoverPreparedEffects.run(restartAt, STARTUP_CANCELLED, restartAt).changes,
+        );
+        const unknown = Number(
+          sql.recoverNeverDispatchedEffects.run(restartAt, STARTUP_UNKNOWN, restartAt).changes,
+        );
+        const interruptedEffects = Number(
+          sql.recoverSafeDispatchedEffects.run(restartAt, STARTUP_INTERRUPTED, restartAt).changes,
+        );
+        const interruptedOperations = Number(sql.recoverRunningOperations.run(restartAt).changes);
+        if (cancelled + unknown + interruptedEffects + interruptedOperations > 0) {
+          sql.bumpRevision.run();
+          this.beforeCommit?.();
+        }
+        db.exec("COMMIT;");
+      } catch (error) {
+        try {
+          db.exec("ROLLBACK;");
+        } catch {
+          // SQLite may have already rolled back.
+        }
+        throw error;
       }
-    } else {
-      this.walEntries = 0;
-      this.walBytes = 0;
-      this.walRequiresCompaction = false;
+
+      checkpointAndReclaim(db);
+      for (const suffix of ["-wal", "-shm"]) {
+        if (existsSync(dbPath + suffix)) assertPrivateFile(dbPath + suffix);
+      }
+      if (legacyExists) {
+        // Remove the legacy journal only after the validated SQLite copy is
+        // durable and startup recovery has committed. A corrupt/unsafe legacy
+        // file never reaches this point, so it stays preserved for quarantine.
+        let removed = false;
+        try {
+          unlinkSync(legacyPath);
+          removed = true;
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        }
+        if (removed) await syncDirectory(root);
+      }
+    } catch (error) {
+      try {
+        db.close();
+      } catch {
+        // Best-effort close on failed startup.
+      }
+      if (isDamagedSqliteError(error)) {
+        throw new QuarantineError("Pi runtime effect storage is unreadable and was preserved.");
+      }
+      const sqliteCode = sqlitePrimaryCode(error);
+      if (sqliteCode !== undefined && UNAVAILABLE_SQLITE_CODES[sqliteCode]) {
+        throw new StorageUnavailableError(
+          sqliteCode,
+          UNAVAILABLE_SQLITE_CODES[sqliteCode]!,
+          error instanceof Error ? error.message : String(error),
+        );
+      }
+      throw error;
     }
-    this.baseSnapshotExists =
-      committedCompaction || (await this.data.loadedDiskContents()) !== null;
-    this.state = structuredClone(await this.data.load());
-    this.lastAttemptedRevision = this.state.revision;
+
+    this.db = db;
+    this.sql = sql;
     this.initialized = true;
+    this.storageIdentity = {
+      rootPath: root,
+      canonicalRootPath: canonicalRoot,
+      root: { dev: rootInfo.dev, ino: rootInfo.ino },
+      canonicalRoot: { dev: canonicalRootInfo.dev, ino: canonicalRootInfo.ino },
+      dbPath,
+      db: { dev: dbInfo.dev, ino: dbInfo.ino },
+    };
+
     // Terminal operations are the durable publication outbox. Retry receipts
     // lost after the effect journal committed, off the startup path: receipts
     // are private evidence and must never delay or fail runtime recovery.
     // Operations past receipt retention would only be pruned again.
     const retainedSince = this.currentTime() - VERIFICATION_RETENTION_MS;
-    const pending = this.state.operations.filter(
-      (operation) => operation.state !== "running" && operation.updatedAt > retainedSince,
-    );
+    const pending = (
+      sql.listPendingReceiptOperations.all(retainedSince) as unknown as OperationRow[]
+    ).map(rowToOperation);
     this.receiptCatchUp = (async () => {
       for (const operation of pending) await this.recordOperationVerification(operation);
     })();
+  }
+
+  close(): void {
+    if (!this.db) return;
+    checkpointAndReclaim(this.db);
+    this.db.close();
+    this.db = undefined;
+    this.sql = undefined;
+    this.initialized = false;
+    this.initialization = undefined;
+    this.storageIdentity = undefined;
   }
 
   /** Resolves once startup receipt catch-up has finished; failures are already absorbed. */
@@ -741,27 +1035,25 @@ export class PiRuntimeEffectStore {
   }
 
   async startOperation(value: unknown): Promise<DurablePiRuntimeOperation> {
-    this.requireInitialized();
+    this.requireReady();
     const input = parseStartPiRuntimeOperationInput(value);
     if (!input) throw new Error("Invalid Pi runtime operation preparation.");
     const startedAt = this.currentTime();
-    return this.runMutation((database) => {
-      const existing = database.operations.find(
-        ({ operationId }) => operationId === input.operationId,
-      );
-      if (existing) {
+    return this.transaction((sql) => {
+      const existingRow = sql.getOperationById.get(input.operationId) as OperationRow | undefined;
+      if (existingRow) {
+        const existing = rowToOperation(existingRow);
         if (!operationMatches(existing, input)) {
           throw new Error("Pi runtime operation identity was reused.");
         }
-        return { result: structuredClone(existing) };
+        return existing;
       }
-      const prunedOperationIds: string[] = [];
-      while (database.operations.length >= MAX_PI_RUNTIME_OPERATIONS) {
-        const removed = pruneOneTerminalOperation(database);
-        if (!removed) {
+      while (
+        Number((sql.countOperations.get() as { count: number }).count) >= MAX_PI_RUNTIME_OPERATIONS
+      ) {
+        if (!this.pruneOneTerminalOperation(sql)) {
           throw new Error("Pi runtime operation history is at capacity.");
         }
-        prunedOperationIds.push(removed);
       }
       const operation: DurablePiRuntimeOperation = {
         version: 1,
@@ -770,19 +1062,20 @@ export class PiRuntimeEffectStore {
         startedAt,
         updatedAt: startedAt,
       };
-      database.operations.push(operation);
-      database.revision += 1;
-      prunedOperationIds.push(...pruneToWritableSize(database));
-      return {
-        result: structuredClone(operation),
-        wal: {
-          v: 1,
-          op: "upsert_operation",
-          revision: database.revision,
-          operation,
-          ...(prunedOperationIds.length ? { prunedOperationIds } : {}),
-        },
-      };
+      sql.insertOperation.run(
+        operation.operationId,
+        operation.runId,
+        operation.sessionId,
+        operation.chatId,
+        operation.lane,
+        operation.contributionRevision,
+        operation.state,
+        operation.startedAt,
+        operation.updatedAt,
+      );
+      sql.bumpRevision.run();
+      this.pruneToWritableSize(sql);
+      return operation;
     });
   }
 
@@ -790,7 +1083,7 @@ export class PiRuntimeEffectStore {
     operationId: string,
     state: Exclude<DurablePiRuntimeOperationState, "running">,
   ): Promise<DurablePiRuntimeOperation> {
-    this.requireInitialized();
+    this.requireReady();
     if (
       !isSafePiRuntimeIdentity(operationId) ||
       !["completed", "app_cancelled", "provider_failed", "host_failed", "interrupted"].includes(
@@ -803,69 +1096,37 @@ export class PiRuntimeEffectStore {
     const localTerminalEffects = [...this.localUnknown.values()].filter(
       (effect) => effect.operationId === operationId,
     );
-    const finished = await this.runMutation((database) => {
-      const index = database.operations.findIndex(
-        (operation) => operation.operationId === operationId,
-      );
-      const operation = database.operations[index];
-      if (!operation) throw new Error("Pi runtime operation was not found.");
-      const mergedEffects: DurablePiRuntimeEffect[] = [];
-      database.effects = database.effects.map((effect) => {
-        const local = this.localUnknown.get(effect.effectId);
-        if (local && local.operationId === operationId) {
-          mergedEffects.push(local);
-          return local;
-        }
-        return effect;
-      });
+    const finished = this.transaction((sql) => {
+      const row = sql.getOperationById.get(operationId) as OperationRow | undefined;
+      if (!row) throw new Error("Pi runtime operation was not found.");
+      const operation = rowToOperation(row);
+      for (const local of localTerminalEffects) {
+        sql.updateEffectTerminalForOperation.run(
+          local.state,
+          local.updatedAt,
+          local.terminalDigest ?? TERMINAL_WRITE_UNKNOWN,
+          local.effectId,
+          operationId,
+        );
+      }
       if (operation.state !== "running") {
         if (operation.state === state) {
-          if (mergedEffects.length > 0) {
-            database.revision += 1;
-            const prunedOperationIds = pruneForTransition(database, new Set([operationId]));
-            return {
-              result: structuredClone(operation),
-              wal: {
-                v: 1,
-                op: "finish_operation",
-                revision: database.revision,
-                operation,
-                effects: mergedEffects,
-                ...(prunedOperationIds.length ? { prunedOperationIds } : {}),
-              },
-            };
-          }
-          return { result: structuredClone(operation) };
+          if (localTerminalEffects.length > 0) sql.bumpRevision.run();
+          return operation;
         }
         throw new Error("Pi runtime operation is already terminal.");
       }
-      if (
-        database.effects.some(
-          (effect) =>
-            effect.operationId === operationId && !isPiRuntimeEffectTerminal(effect.state),
-        )
-      ) {
+      if (sql.hasUnsettledEffectForOperation.get(operationId)) {
         throw new Error("Pi runtime operation has an unsettled effect.");
       }
-      const finished: DurablePiRuntimeOperation = {
+      const next: DurablePiRuntimeOperation = {
         ...operation,
         state,
         updatedAt: Math.max(operation.updatedAt, updatedAt),
       };
-      database.operations[index] = finished;
-      database.revision += 1;
-      const prunedOperationIds = pruneForTransition(database, new Set([operationId]));
-      return {
-        result: structuredClone(finished),
-        wal: {
-          v: 1,
-          op: "finish_operation",
-          revision: database.revision,
-          operation: finished,
-          ...(mergedEffects.length ? { effects: mergedEffects } : {}),
-          ...(prunedOperationIds.length ? { prunedOperationIds } : {}),
-        },
-      };
+      sql.updateOperationState.run(next.state, next.updatedAt, operationId);
+      sql.bumpRevision.run();
+      return next;
     });
     for (const effect of localTerminalEffects) this.localUnknown.delete(effect.effectId);
     await this.recordOperationVerification(finished);
@@ -905,7 +1166,7 @@ export class PiRuntimeEffectStore {
   }
 
   async prepareEffect(input: PreparePiRuntimeEffectInput): Promise<DurablePiRuntimeEffect> {
-    this.requireInitialized();
+    this.requireReady();
     const operationInput = parseStartPiRuntimeOperationInput({
       operationId: input.operationId,
       runId: input.runId,
@@ -937,10 +1198,9 @@ export class PiRuntimeEffectStore {
     const argumentDigest =
       argumentsSnapshot?.digest ?? digestPiRuntimeEffectArguments(input.arguments);
     const preparedAt = this.currentTime();
-    return this.runMutation((database) => {
-      const operation = database.operations.find(
-        ({ operationId }) => operationId === input.operationId,
-      );
+    return this.transaction((sql) => {
+      const operationRow = sql.getOperationById.get(input.operationId) as OperationRow | undefined;
+      const operation = operationRow ? rowToOperation(operationRow) : undefined;
       if (
         !operation ||
         !operationMatches(operation, operationInput) ||
@@ -948,8 +1208,9 @@ export class PiRuntimeEffectStore {
       ) {
         throw new Error("Pi runtime effect does not belong to an active operation.");
       }
-      const existing = database.effects.find((effect) => effect.effectId === input.effectId);
-      if (existing) {
+      const existingRow = sql.getEffectById.get(input.effectId) as EffectRow | undefined;
+      if (existingRow) {
+        const existing = rowToEffect(existingRow);
         if (
           ownerMatches(existing, owner) &&
           existing.sessionId === input.sessionId &&
@@ -960,27 +1221,19 @@ export class PiRuntimeEffectStore {
           existing.replay === replay &&
           existing.argumentDigest === argumentDigest
         ) {
-          return { result: structuredClone(existing) };
+          return existing;
         }
         throw new Error("Pi runtime effect identity was reused.");
       }
-      if (
-        database.effects.some(
-          (effect) =>
-            effect.operationId === input.operationId &&
-            effect.turnId === input.turnId &&
-            effect.toolCallId === input.toolCallId,
-        )
-      ) {
+      if (sql.hasEffectByToolCall.get(input.operationId, input.turnId, input.toolCallId)) {
         throw new Error("Pi runtime tool-call identity was reused.");
       }
-      const prunedOperationIds: string[] = [];
-      while (database.effects.length >= MAX_PI_RUNTIME_EFFECTS) {
-        const removed = pruneOneTerminalOperation(database);
-        if (!removed) {
+      while (
+        Number((sql.countEffects.get() as { count: number }).count) >= MAX_PI_RUNTIME_EFFECTS
+      ) {
+        if (!this.pruneOneTerminalOperation(sql)) {
           throw new Error("Pi runtime effect history is at capacity.");
         }
-        prunedOperationIds.push(removed);
       }
       const effect: DurablePiRuntimeEffect = {
         version: 1,
@@ -1000,19 +1253,28 @@ export class PiRuntimeEffectStore {
         preparedAt,
         updatedAt: preparedAt,
       };
-      database.effects.push(effect);
-      database.revision += 1;
-      prunedOperationIds.push(...pruneToWritableSize(database));
-      return {
-        result: structuredClone(effect),
-        wal: {
-          v: 1,
-          op: "upsert_effect",
-          revision: database.revision,
-          effect,
-          ...(prunedOperationIds.length ? { prunedOperationIds } : {}),
-        },
-      };
+      sql.insertEffect.run(
+        effect.effectId,
+        effect.operationId,
+        effect.runId,
+        effect.sessionId,
+        effect.chatId,
+        effect.lane,
+        effect.turnId,
+        effect.toolCallId,
+        effect.toolName,
+        effect.replay,
+        effect.state,
+        effect.argumentDigest,
+        argumentsSnapshot ? argumentsSnapshot.canonical : null,
+        effect.preparedAt,
+        effect.updatedAt,
+        null,
+        null,
+      );
+      sql.bumpRevision.run();
+      this.pruneToWritableSize(sql);
+      return structuredClone(effect);
     });
   }
 
@@ -1021,39 +1283,31 @@ export class PiRuntimeEffectStore {
     from: "prepared" | "dispatch_started",
     to: "dispatch_started" | "cancelled_before_dispatch",
   ): Promise<DurablePiRuntimeEffect> {
-    this.requireInitialized();
+    this.requireReady();
     const owner = parseDurablePiRuntimeEffectOwner(value);
     if (!owner) throw new Error("Invalid Pi runtime effect owner.");
     const updatedAt = this.currentTime();
-    return this.runMutation((database) => {
-      const index = database.effects.findIndex(({ effectId }) => effectId === owner.effectId);
-      const effect = database.effects[index];
+    return this.transaction((sql) => {
+      const row = sql.getEffectById.get(owner.effectId) as EffectRow | undefined;
+      const effect = row ? rowToEffect(row) : undefined;
       if (!effect || !ownerMatches(effect, owner)) {
         throw new Error("Pi runtime effect ownership mismatch.");
       }
       if (effect.state !== from) {
-        if (effect.state === to) return { result: structuredClone(effect) };
+        if (effect.state === to) return effect;
         throw new Error(`Pi runtime effect cannot move from ${effect.state} to ${to}.`);
       }
+      const nextUpdatedAt = Math.max(effect.updatedAt, updatedAt);
+      const terminalDigest = to === "cancelled_before_dispatch" ? EXPLICIT_CANCELLED : undefined;
       const transitioned: DurablePiRuntimeEffect = {
         ...effect,
         state: to,
-        updatedAt: Math.max(effect.updatedAt, updatedAt),
-        ...(to === "cancelled_before_dispatch" ? { terminalDigest: EXPLICIT_CANCELLED } : {}),
+        updatedAt: nextUpdatedAt,
+        ...(terminalDigest !== undefined ? { terminalDigest } : {}),
       };
-      database.effects[index] = transitioned;
-      database.revision += 1;
-      const prunedOperationIds = pruneForTransition(database, new Set([effect.operationId]));
-      return {
-        result: structuredClone(transitioned),
-        wal: {
-          v: 1,
-          op: "upsert_effect",
-          revision: database.revision,
-          effect: transitioned,
-          ...(prunedOperationIds.length ? { prunedOperationIds } : {}),
-        },
-      };
+      sql.transitionEffectState.run(to, nextUpdatedAt, terminalDigest ?? null, owner.effectId);
+      sql.bumpRevision.run();
+      return transitioned;
     });
   }
 
@@ -1066,7 +1320,7 @@ export class PiRuntimeEffectStore {
   }
 
   async finishEffect(input: FinishPiRuntimeEffectInput): Promise<DurablePiRuntimeEffect> {
-    this.requireInitialized();
+    this.requireReady();
     const owner = parseDurablePiRuntimeEffectOwner({
       effectId: input.effectId,
       operationId: input.operationId,
@@ -1083,38 +1337,34 @@ export class PiRuntimeEffectStore {
     const updatedAt = this.currentTime();
     let dispatchedPrior: DurablePiRuntimeEffect | undefined;
     try {
-      const finished = await this.runMutation((database) => {
-        const index = database.effects.findIndex(({ effectId }) => effectId === owner.effectId);
-        const effect = database.effects[index];
+      const finished = this.transaction((sql) => {
+        const row = sql.getEffectById.get(owner.effectId) as EffectRow | undefined;
+        const effect = row ? rowToEffect(row) : undefined;
         if (!effect || !ownerMatches(effect, owner)) {
           throw new Error("Pi runtime effect was not found or ownership changed.");
         }
         if (effect.state !== "dispatch_started") {
           if (effect.state === input.state && effect.terminalDigest === input.terminalDigest) {
-            return { result: structuredClone(effect) };
+            return effect;
           }
           throw new Error("Pi runtime effect was not dispatch-started.");
         }
         dispatchedPrior = structuredClone(effect);
+        const nextUpdatedAt = Math.max(effect.updatedAt, updatedAt);
         const next: DurablePiRuntimeEffect = {
           ...effect,
           state: input.state,
-          updatedAt: Math.max(effect.updatedAt, updatedAt),
+          updatedAt: nextUpdatedAt,
           terminalDigest: input.terminalDigest,
         };
-        database.effects[index] = next;
-        database.revision += 1;
-        const prunedOperationIds = pruneForTransition(database, new Set([effect.operationId]));
-        return {
-          result: structuredClone(next),
-          wal: {
-            v: 1,
-            op: "upsert_effect",
-            revision: database.revision,
-            effect: next,
-            ...(prunedOperationIds.length ? { prunedOperationIds } : {}),
-          },
-        };
+        sql.transitionEffectState.run(
+          input.state,
+          nextUpdatedAt,
+          input.terminalDigest,
+          owner.effectId,
+        );
+        sql.bumpRevision.run();
+        return next;
       });
       this.localUnknown.delete(owner.effectId);
       return finished;
@@ -1135,49 +1385,54 @@ export class PiRuntimeEffectStore {
   }
 
   async getEffect(value: unknown): Promise<DurablePiRuntimeEffect | null> {
-    this.requireInitialized();
+    const { sql } = this.requireReady();
     const owner = parseDurablePiRuntimeEffectOwner(value);
     if (!owner) return null;
     const local = this.localUnknown.get(owner.effectId);
     if (local) return ownerMatches(local, owner) ? structuredClone(local) : null;
-    const database = await this.currentDatabase();
-    const effect = database.effects.find(({ effectId }) => effectId === owner.effectId);
-    return effect && ownerMatches(effect, owner) ? structuredClone(effect) : null;
+    const row = sql.getEffectById.get(owner.effectId) as EffectRow | undefined;
+    if (!row) return null;
+    const effect = rowToEffect(row);
+    return ownerMatches(effect, owner) ? effect : null;
   }
 
   async listOperationsByChat(chatId: string): Promise<DurablePiRuntimeOperation[]> {
-    this.requireInitialized();
+    const { sql } = this.requireReady();
     if (!isSafePiRuntimeIdentity(chatId)) return [];
-    return (await this.currentDatabase()).operations
-      .filter((operation) => operation.chatId === chatId)
-      .map((operation) => structuredClone(operation));
+    const rows = sql.listOperationsByChat.all(chatId) as unknown as OperationRow[];
+    return rows.map(rowToOperation);
   }
 
   async listEffectsByChat(chatId: string): Promise<DurablePiRuntimeEffect[]> {
-    this.requireInitialized();
+    const { sql } = this.requireReady();
     if (!isSafePiRuntimeIdentity(chatId)) return [];
-    return (await this.currentDatabase()).effects
-      .filter((effect) => effect.chatId === chatId)
-      .map((effect) => structuredClone(this.localUnknown.get(effect.effectId) ?? effect));
+    const rows = sql.listEffectsByChat.all(chatId) as unknown as EffectRow[];
+    return rows.map((row) => {
+      const local = this.localUnknown.get(row.effect_id);
+      return local ? structuredClone(local) : rowToEffect(row);
+    });
   }
 
   /** Effects whose result may be absent from the recovered Pi branch. */
   async listEffectsNeedingRecoveryByChat(chatId: string): Promise<DurablePiRuntimeEffect[]> {
-    this.requireInitialized();
+    const { sql } = this.requireReady();
     if (!isSafePiRuntimeIdentity(chatId)) return [];
-    const database = await this.currentDatabase();
-    return database.effects
-      .map((effect) => this.localUnknown.get(effect.effectId) ?? effect)
-      .filter(
-        (effect) =>
-          effect.chatId === chatId &&
-          effect.recoveryRecordedAt === undefined &&
-          (effect.state === "completed" ||
-            effect.state === "remote_error" ||
-            effect.state === "unknown" ||
-            effect.state === "interrupted"),
-      )
-      .map((effect) => structuredClone(effect));
+    const rows = sql.listEffectsByChat.all(chatId) as unknown as EffectRow[];
+    const results: DurablePiRuntimeEffect[] = [];
+    for (const row of rows) {
+      const local = this.localUnknown.get(row.effect_id);
+      const effect = local ? structuredClone(local) : rowToEffect(row);
+      if (
+        effect.recoveryRecordedAt === undefined &&
+        (effect.state === "completed" ||
+          effect.state === "remote_error" ||
+          effect.state === "unknown" ||
+          effect.state === "interrupted")
+      ) {
+        results.push(effect);
+      }
+    }
+    return results;
   }
 
   /** Publish only after the Pi recovery boundary and its idempotency marker commit. */
@@ -1186,9 +1441,13 @@ export class PiRuntimeEffectStore {
     return recovered!;
   }
 
-  /** Batch variant so multi-effect recovery commits in a single durable write. */
+  /**
+   * Publish a batch of recovery-recorded markers inside a single SQLite WAL
+   * transaction so multi-effect recovery avoids per-effect commits and stays
+   * atomic on ownership or state mismatches.
+   */
   async markRecoveryRecordedBatch(values: readonly unknown[]): Promise<DurablePiRuntimeEffect[]> {
-    this.requireInitialized();
+    this.requireReady();
     if (values.length === 0) return [];
     const owners: DurablePiRuntimeEffectOwner[] = [];
     for (const value of values) {
@@ -1197,163 +1456,122 @@ export class PiRuntimeEffectStore {
       owners.push(owner);
     }
     const recordedAt = this.currentTime();
-    const results = await this.runMutation((database) => {
-      const out: DurablePiRuntimeEffect[] = [];
-      const changed: DurablePiRuntimeEffect[] = [];
+    const { recovered, clearedEffectIds } = this.transaction((sql) => {
+      const results: DurablePiRuntimeEffect[] = [];
+      const cleared: string[] = [];
+      let changed = false;
       for (const owner of owners) {
         const local = this.localUnknown.get(owner.effectId);
-        const index = database.effects.findIndex(({ effectId }) => effectId === owner.effectId);
-        const durable = database.effects[index];
+        const row = sql.getEffectById.get(owner.effectId) as EffectRow | undefined;
+        const durable = row ? rowToEffect(row) : undefined;
         if (!durable || !ownerMatches(durable, owner) || (local && !ownerMatches(local, owner))) {
           throw new Error("Pi runtime effect recovery ownership mismatch.");
         }
         const effect = local ?? durable;
         if (effect.recoveryRecordedAt !== undefined) {
-          out.push(structuredClone(effect));
+          results.push(structuredClone(effect));
+          cleared.push(owner.effectId);
           continue;
         }
         if (!isPiRuntimeEffectTerminal(effect.state)) {
           throw new Error("An active Pi runtime effect cannot be recovery-recorded.");
         }
-        const recovered: DurablePiRuntimeEffect = {
+        const next: DurablePiRuntimeEffect = {
           ...effect,
           recoveryRecordedAt: Math.max(effect.updatedAt, recordedAt),
         };
-        database.effects[index] = recovered;
-        changed.push(recovered);
-        out.push(structuredClone(recovered));
+        sql.markEffectRecoveryRecorded.run(
+          next.state,
+          next.updatedAt,
+          next.terminalDigest ?? TERMINAL_WRITE_UNKNOWN,
+          next.recoveryRecordedAt!,
+          owner.effectId,
+        );
+        changed = true;
+        results.push(structuredClone(next));
+        cleared.push(owner.effectId);
       }
-      if (changed.length === 0) return { result: out };
-      database.revision += 1;
-      const prunedOperationIds = pruneForTransition(
-        database,
-        new Set(changed.map((effect) => effect.operationId)),
-      );
-      return {
-        result: out,
-        wal:
-          changed.length === 1
-            ? {
-                v: 1,
-                op: "upsert_effect",
-                revision: database.revision,
-                effect: changed[0]!,
-                ...(prunedOperationIds.length ? { prunedOperationIds } : {}),
-              }
-            : {
-                v: 1,
-                op: "upsert_effects",
-                revision: database.revision,
-                effects: changed,
-                ...(prunedOperationIds.length ? { prunedOperationIds } : {}),
-              },
-      };
+      if (changed) sql.bumpRevision.run();
+      return { recovered: results, clearedEffectIds: cleared };
     });
-    for (const owner of owners) this.localUnknown.delete(owner.effectId);
-    return results;
+    for (const effectId of clearedEffectIds) {
+      this.localUnknown.delete(effectId);
+    }
+    return recovered;
   }
 
   /**
    * A foreground visible-turn commit proves only foreground-lane effects have
-   * a durable Pi result. Child sessions are intentionally in-memory, so their
-   * effects remain pending until an explicit no-repeat recovery boundary is
-   * committed to the foreground journal.
+   * a durable Pi result. Passing `runId` scopes acknowledgement strictly to
+   * that turn so a late ack can never pre-acknowledge a subsequent turn's
+   * effects. Child sessions are intentionally in-memory, so their effects
+   * remain pending until an explicit no-repeat recovery boundary is committed
+   * to the foreground journal.
    */
-  async acknowledgeChatEffectsDurable(chatId: string): Promise<void> {
-    this.requireInitialized();
-    if (!isSafePiRuntimeIdentity(chatId)) {
+  async acknowledgeChatEffectsDurable(chatId: string, runId?: string): Promise<void> {
+    this.requireReady();
+    if (
+      !isSafePiRuntimeIdentity(chatId) ||
+      (runId !== undefined && !isSafePiRuntimeIdentity(runId))
+    ) {
       throw new Error("Invalid Pi runtime effect chat acknowledgement.");
     }
     const recordedAt = this.currentTime();
-    await this.runMutation((database) => {
-      const changed: DurablePiRuntimeEffect[] = [];
-      database.effects = database.effects.map((effect) => {
-        if (
-          effect.chatId !== chatId ||
-          effect.lane !== "foreground" ||
-          effect.recoveryRecordedAt !== undefined ||
-          !isPiRuntimeEffectTerminal(effect.state) ||
-          effect.state === "cancelled_before_dispatch"
-        ) {
-          return effect;
-        }
-        const updated: DurablePiRuntimeEffect = {
-          ...effect,
-          recoveryRecordedAt: Math.max(effect.updatedAt, recordedAt),
-        };
-        changed.push(updated);
-        return updated;
-      });
-      if (changed.length === 0) return { result: undefined };
-      database.revision += 1;
-      const prunedOperationIds = pruneForTransition(
-        database,
-        new Set(changed.map((effect) => effect.operationId)),
+    this.transaction((sql) => {
+      const changes = Number(
+        (runId !== undefined
+          ? sql.acknowledgeForegroundRunEffects.run(recordedAt, chatId, runId)
+          : sql.acknowledgeForegroundChatEffects.run(recordedAt, chatId)
+        ).changes,
       );
-      return {
-        result: undefined,
-        wal: {
-          v: 1,
-          op: "upsert_effects",
-          revision: database.revision,
-          effects: changed,
-          ...(prunedOperationIds.length ? { prunedOperationIds } : {}),
-        },
-      };
+      if (changes > 0) sql.bumpRevision.run();
     });
   }
 
   async deleteChat(chatId: string): Promise<void> {
-    this.requireInitialized();
+    const { db } = this.requireReady();
     if (!isSafePiRuntimeIdentity(chatId)) return;
-    await this.runMutation((database) => {
+    this.transaction((sql) => {
+      const runningOperations = sql.listRunningOperationsByChat.all(chatId) as unknown as {
+        operation_id: string;
+      }[];
+      for (const { operation_id: operationId } of runningOperations) {
+        const localTerminal = [...this.localUnknown.values()].some(
+          (effect) => effect.operationId === operationId,
+        );
+        if (!localTerminal) {
+          throw new Error("Pi runtime chat has active durable effects and cannot be deleted.");
+        }
+        const activeEffects = sql.listNonTerminalEffectsByOperation.all(operationId) as unknown as {
+          effect_id: string;
+        }[];
+        if (
+          activeEffects.some(({ effect_id: effectId }) => {
+            const local = this.localUnknown.get(effectId);
+            return !local || !isPiRuntimeEffectTerminal(local.state);
+          })
+        ) {
+          throw new Error("Pi runtime chat has active durable effects and cannot be deleted.");
+        }
+      }
+      const activeChatEffects = sql.listNonTerminalEffectsByChat.all(chatId) as unknown as {
+        effect_id: string;
+      }[];
       if (
-        database.operations.some((operation) => {
-          if (operation.chatId !== chatId || operation.state !== "running") return false;
-          const localTerminal = [...this.localUnknown.values()].some(
-            (effect) => effect.operationId === operation.operationId,
-          );
-          if (!localTerminal) return true;
-          return database.effects.some((effect) => {
-            if (effect.operationId !== operation.operationId) return false;
-            const effective = this.localUnknown.get(effect.effectId) ?? effect;
-            return !isPiRuntimeEffectTerminal(effective.state);
-          });
-        }) ||
-        database.effects.some((effect) => {
-          const effective = this.localUnknown.get(effect.effectId) ?? effect;
-          return effective.chatId === chatId && !isPiRuntimeEffectTerminal(effective.state);
+        activeChatEffects.some(({ effect_id: effectId }) => {
+          const local = this.localUnknown.get(effectId);
+          return !local || !isPiRuntimeEffectTerminal(local.state);
         })
       ) {
         throw new Error("Pi runtime chat has active durable effects and cannot be deleted.");
       }
-      const operationIds = new Set(
-        database.operations
-          .filter((operation) => operation.chatId === chatId)
-          .map(({ operationId }) => operationId),
-      );
-      const priorOperations = database.operations.length;
-      const priorEffects = database.effects.length;
-      database.operations = database.operations.filter((operation) => operation.chatId !== chatId);
-      database.effects = database.effects.filter(
-        (effect) => effect.chatId !== chatId && !operationIds.has(effect.operationId),
-      );
-      if (
-        database.operations.length === priorOperations &&
-        database.effects.length === priorEffects
-      ) {
-        // Even if the chat's records were already pruned from memory, compact
-        // away any lingering WAL lines that may still reference the chat.
-        if (this.walEntries > 0 || this.walRequiresCompaction) {
-          return { result: undefined, compact: true };
-        }
-        return { result: undefined };
+      const deletedOps = Number(sql.deleteOperationsByChat.run(chatId).changes);
+      const deletedEffects = Number(sql.deleteEffectsByChat.run(chatId).changes);
+      if (deletedOps > 0 || deletedEffects > 0) {
+        sql.bumpRevision.run();
       }
-      database.revision += 1;
-      // Compact immediately on chat deletion so deleted chat metadata is
-      // scrubbed from both the snapshot and WAL.
-      return { result: undefined, compact: true };
     });
+    checkpointAndReclaim(db);
     for (const [effectId, effect] of this.localUnknown) {
       if (effect.chatId === chatId) this.localUnknown.delete(effectId);
     }
@@ -1365,28 +1583,22 @@ export class PiRuntimeEffectStore {
 
   /** Remove private effect evidence whose visible chat no longer exists. */
   async reconcileChats(validChatIds: ReadonlySet<string>): Promise<void> {
-    this.requireInitialized();
+    const { db } = this.requireReady();
     const valid = new Set([...validChatIds].filter((chatId) => isSafePiRuntimeIdentity(chatId)));
     const orphanChats = new Set<string>();
-    await this.runMutation((database) => {
-      const orphans = database.operations.filter((operation) => !valid.has(operation.chatId));
-      for (const { chatId } of orphans) orphanChats.add(chatId);
-      const orphanOperationIds = new Set(orphans.map(({ operationId }) => operationId));
-      if (orphanOperationIds.size === 0) {
-        if (this.walEntries > 0 || this.walRequiresCompaction) {
-          return { result: undefined, compact: true };
-        }
-        return { result: undefined };
+    this.transaction((sql) => {
+      const chats = sql.listDistinctOperationChats.all() as unknown as { chat_id: string }[];
+      for (const { chat_id: chatId } of chats) {
+        if (!valid.has(chatId)) orphanChats.add(chatId);
       }
-      database.operations = database.operations.filter(
-        ({ operationId }) => !orphanOperationIds.has(operationId),
-      );
-      database.effects = database.effects.filter(
-        ({ operationId }) => !orphanOperationIds.has(operationId),
-      );
-      database.revision += 1;
-      return { result: undefined, compact: true };
+      if (orphanChats.size === 0) return;
+      let deleted = 0;
+      for (const chatId of orphanChats) {
+        deleted += Number(sql.deleteOperationsByChat.run(chatId).changes);
+      }
+      if (deleted > 0) sql.bumpRevision.run();
     });
+    checkpointAndReclaim(db);
     for (const [effectId, effect] of this.localUnknown) {
       if (!valid.has(effect.chatId)) this.localUnknown.delete(effectId);
     }

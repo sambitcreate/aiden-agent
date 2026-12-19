@@ -39,6 +39,8 @@ import { withWorkspaceScheduleRestoration } from "./workspace-schedule-restorati
 
 export interface WorkspaceWorktreeApplicationDependencies {
   environment: Pick<WorkspaceEnvironmentApplicationService, "resolve" | "run" | "runRecord">;
+  /** Resolves the root project workspace id for a source workspace that is itself a worktree. */
+  resolveRootSourceWorkspaceId?(workspaceId: string): Promise<string | undefined>;
   ensureWorktreeRoot(): Promise<string>;
   ensureSnapshotRoot(): Promise<string>;
   createWorktree(
@@ -357,6 +359,18 @@ export function createWorkspaceWorktreeApplicationService(
         });
       throw error;
     }
+    const parentManaged = resolved.workspace.managedWorktree;
+    let rootSourceWorkspaceId: string | undefined;
+    if (!parentManaged) {
+      rootSourceWorkspaceId = sourceWorkspaceId;
+    } else if (dependencies.resolveRootSourceWorkspaceId) {
+      // A worktree made from a worktree still belongs to the root project:
+      // never record the intermediate worktree as the source.
+      rootSourceWorkspaceId = await dependencies.resolveRootSourceWorkspaceId(sourceWorkspaceId);
+    } else {
+      const persisted = parentManaged.sourceWorkspaceId?.trim();
+      if (persisted && persisted !== sourceWorkspaceId) rootSourceWorkspaceId = persisted;
+    }
     const now = dependencies.now();
     const workspace: Workspace = {
       id: identity?.workspaceId ?? dependencies.createWorkspaceId(),
@@ -368,6 +382,7 @@ export function createWorkspaceWorktreeApplicationService(
       ...workspaceCapabilityFields(resolved.workspace),
       ...workspaceApprovalFields(resolved.workspace),
       managedWorktree: {
+        ...(rootSourceWorkspaceId ? { sourceWorkspaceId: rootSourceWorkspaceId } : {}),
         repositoryPath: worktree.repositoryPath,
         worktreePath: worktree.path,
         branch,

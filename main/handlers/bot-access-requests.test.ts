@@ -4,23 +4,28 @@ import { createBotAccessRequests } from "../services/bot-runtime/bot-access-requ
 import { accessRequestPrompt } from "../services/bot-runtime/test-support/access-request-fixtures.js";
 import {
   BOT_ANSWER_ACCESS_REQUEST_CHANNEL,
-  registerBotAccessRequestHandlers,
+  createBotAccessRequestHandlers,
 } from "./bot-access-requests.js";
+import { BOT_IPC_GROUP } from "./bot-lazy-groups.js";
+import { bindTrustedIpcHandlersForTest } from "./test-support/trusted-ipc.js";
 
 function setup() {
   const requests = createBotAccessRequests();
   const handlers = new Map<string, (event: unknown, ...args: unknown[]) => unknown>();
   let failure: string | undefined;
-  registerBotAccessRequestHandlers({
-    handle: (channel, handler) => handlers.set(channel, handler),
-    answer: async (botId, waitId, choice) => {
-      const result = await requests.answer(botId, waitId, choice, async () => {
-        if (failure) throw new Error(failure);
-      });
-      if (result === "invalid") throw new Error("That answer doesn’t match the card.");
-      return { answered: result === "answered" };
-    },
-  });
+  bindTrustedIpcHandlersForTest(
+    BOT_IPC_GROUP,
+    (channel, handler) => handlers.set(channel, handler),
+    createBotAccessRequestHandlers({
+      answer: async (botId, waitId, choice) => {
+        const result = await requests.answer(botId, waitId, choice, async () => {
+          if (failure) throw new Error(failure);
+        });
+        if (result === "invalid") throw new Error("That answer doesn’t match the card.");
+        return { answered: result === "answered" };
+      },
+    }),
+  );
   const waiting = requests.request(accessRequestPrompt());
   const card = requests.pending()[0]!;
   const input = { botId: card.botId, waitId: card.waitId, choice: "always" };
@@ -98,14 +103,17 @@ test("an invalid answer throws the card message; a failed grant preserves the ca
     }),
   );
   const handlers = new Map<string, (event: unknown, ...args: unknown[]) => unknown>();
-  registerBotAccessRequestHandlers({
-    handle: (channel, handler) => handlers.set(channel, handler),
-    answer: async (botId, waitId, choice) => {
-      const result = await whole.answer(botId, waitId, choice, async () => {});
-      if (result === "invalid") throw new Error("That answer doesn’t match the card.");
-      return { answered: result === "answered" };
-    },
-  });
+  bindTrustedIpcHandlersForTest(
+    BOT_IPC_GROUP,
+    (channel, handler) => handlers.set(channel, handler),
+    createBotAccessRequestHandlers({
+      answer: async (botId, waitId, choice) => {
+        const result = await whole.answer(botId, waitId, choice, async () => {});
+        if (result === "invalid") throw new Error("That answer doesn’t match the card.");
+        return { answered: result === "answered" };
+      },
+    }),
+  );
   const waitId = whole.pending()[0]!.waitId;
   await assert.rejects(
     Promise.resolve(

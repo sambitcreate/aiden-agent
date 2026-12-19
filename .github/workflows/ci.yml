@@ -88,6 +88,9 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+          filter: blob:none
       - name: Use Node.js 22
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
         with:
@@ -327,10 +330,14 @@ jobs:
       - name: Verify CLI TypeScript
         if: ${{ needs.changes.outputs.cli == 'true' }}
         run: npm --prefix packages/cli run type-check
+      - name: Verify Rust static checks
+        run: npm run check:rust
       - name: Verify lint
         run: npm run lint
       - name: Verify Aiden design rules
         run: npm run check:aiden-rules
+      - name: Verify frozen SQLite migrations
+        run: npm run check:frozen-migrations
 
   verify:
     name: Desktop build and diagnostics
@@ -370,6 +377,8 @@ jobs:
         run: npm run test:foreground-file-tools:electron
       - name: Verify subagent inference worker in pinned Electron
         run: npm run test:subagent-worker-smoke:run
+      - name: Verify workflow script worker sandbox
+        run: npm run test:workflow-script-worker-smoke:run
       - name: Verify production-profile diagnostics support workflow
         run: npm run test:e2e:diagnostics:production:run
 
@@ -426,6 +435,9 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+          filter: blob:none
       - name: Use Node.js 22
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
         with:
@@ -916,6 +928,14 @@ jobs:
           --build-cache
           --stacktrace
 
+      - name: Verify Android release
+        run: >-
+          ./gradlew
+          :app:lintRelease
+          :app:assembleRelease
+          --build-cache
+          --stacktrace
+
       - name: Run Android Compose UI tests
         uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
         with:
@@ -1183,6 +1203,7 @@ jobs:
         run: |
           set -euo pipefail
           if [[ "${{ matrix.arch }}" == "x64" ]]; then
+            AIDEN_DISTRIBUTION_BUILD=1 npm run terminal:vendor
             AIDEN_DISTRIBUTION_BUILD=1 npm run build:electron:production
             npm run package:model-catalog
             ./node_modules/.bin/electron-builder --linux AppImage deb rpm --config.forceCodeSigning=false --config.directories.output=release/linux-distribution --publish never
@@ -1201,7 +1222,8 @@ jobs:
             "/opt/Aiden Agent/Helpers/aiden-lease-flock" \
             "/opt/Aiden Agent/Helpers/aiden-subagent-run-store" \
             "/opt/Aiden Agent/Helpers/aiden-subagent-file-mutator" \
-            "/opt/Aiden Agent/Helpers/aiden-subagent-shell-runner"; do
+            "/opt/Aiden Agent/Helpers/aiden-subagent-shell-runner" \
+            "/opt/Aiden Agent/Helpers/opencode-pty"; do
             ldd_output="$(ldd "$binary")" || {
               printf '%s\n' "$binary" "$ldd_output" >&2
               exit 1
@@ -1557,7 +1579,8 @@ jobs:
             "/opt/Aiden Agent/Helpers/aiden-lease-flock" \
             "/opt/Aiden Agent/Helpers/aiden-subagent-run-store" \
             "/opt/Aiden Agent/Helpers/aiden-subagent-file-mutator" \
-            "/opt/Aiden Agent/Helpers/aiden-subagent-shell-runner"; do
+            "/opt/Aiden Agent/Helpers/aiden-subagent-shell-runner" \
+            "/opt/Aiden Agent/Helpers/opencode-pty"; do
             ldd_output="$(ldd "$binary")" || {
               printf '%s\n' "$binary" "$ldd_output" >&2
               exit 1
@@ -1657,7 +1680,8 @@ jobs:
             "/opt/Aiden Agent/Helpers/aiden-lease-flock" \
             "/opt/Aiden Agent/Helpers/aiden-subagent-run-store" \
             "/opt/Aiden Agent/Helpers/aiden-subagent-file-mutator" \
-            "/opt/Aiden Agent/Helpers/aiden-subagent-shell-runner"; do
+            "/opt/Aiden Agent/Helpers/aiden-subagent-shell-runner" \
+            "/opt/Aiden Agent/Helpers/opencode-pty"; do
             ldd_output="$(ldd "$binary")" || {
               printf '%s\n' "$binary" "$ldd_output" >&2
               exit 1

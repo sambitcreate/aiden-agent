@@ -18,7 +18,7 @@ import {
   type GrabbedElementContextV1,
 } from "../../renderer/shared/browser-element-grab.js";
 import { materializeGrabbedElementDraft } from "../../renderer/lib/browser-element-grab-delivery.js";
-import { parseChatCancelOrigin } from "../services/chat-cancel.js";
+import { parseChatCancelOptions, parseChatCancelOrigin } from "../services/chat-cancel.js";
 import { ChatTurnAdmission } from "../services/chat-turn-admission.js";
 import { subagentsAllowedForGeneration } from "../services/subagents/eligibility.js";
 import type { llmClient } from "../services/llm-client.js";
@@ -194,6 +194,13 @@ test("chat cancellation accepts only explicit lifecycle detach or user Stop orig
   for (const value of [undefined, null, "", "navigation", "renderer_user_stop", 1]) {
     assert.equal(parseChatCancelOrigin(value), null);
   }
+  assert.deepEqual(parseChatCancelOptions(undefined), {});
+  assert.deepEqual(parseChatCancelOptions({}), {});
+  assert.deepEqual(parseChatCancelOptions({ takeBackOnEmpty: false }), {});
+  assert.deepEqual(parseChatCancelOptions({ takeBackOnEmpty: true }), { takeBackOnEmpty: true });
+  for (const invalid of [null, "yes", 1, [], { takeBackOnEmpty: "true" }, { extra: true }]) {
+    assert.equal(parseChatCancelOptions(invalid), null);
+  }
 });
 
 test("chat lifecycle handling detaches the renderer instead of aborting inference", () => {
@@ -226,7 +233,7 @@ test("user Stop acknowledges only a generation owned by the calling document", (
   const handler = readFileSync(new URL("./chat.ts", import.meta.url), "utf8");
   assert.match(
     handler,
-    /const cancelled = llmClient\.cancel\(streamId, "user_stop", owner\.documentId\)/u,
+    /const cancelled = llmClient\.cancel\(streamId, "user_stop", owner\.documentId, parsedOptions\)/u,
   );
   assert.match(handler, /return cancelled;/u);
   const runtime = readFileSync(new URL("../services/llm-client.ts", import.meta.url), "utf8");

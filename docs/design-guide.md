@@ -138,6 +138,39 @@ authorizes the exact host scope; phones receive names only. A phone shows this
 review only when the host sends the revision 39 `schedule` card, and otherwise
 keeps the summary card.
 
+## Composer banner stack
+
+Notices and interactive cards above a composer mount through `ComposerBannerStack`
+and `ComposerBannerSlot` (`renderer/components/composer-banner-stack.tsx`) using
+`ComposerBanner` (`renderer/components/composer-banner.tsx`) for standard notices.
+Slots render in three fixed top-to-bottom priority groups regardless of JSX order:
+
+1. **`environment`** (top, farthest from the composer): workspace/folder missing
+   notices, remote host availability, spending limits, and onboarding strips.
+2. **`status`** (middle): the floating task/subagent row (`ComposerFloatingRow`),
+   goal bar, side questions (`BtwCard`), expiry/recovery notices, and consent prompts.
+3. **`attention`** (bottom, directly above the composer): pending approvals,
+   interactive handoffs, and composer-adjacent callouts.
+
+When `exclusivePrompt` is set (such as an active questionnaire replacing the
+composer), `environment` and `status` slots suppress automatically unless they
+pass `keepDuringExclusivePrompt`, while `attention` slots stay visible unless
+they pass `suppressDuringExclusivePrompt`. Every `ComposerBannerSlot` must be a
+direct child of `ComposerBannerStack` (or inside a `React.Fragment`); nesting a
+slot inside a wrapper element, custom component, or another slot throws instead
+of silently demoting it to `status`.
+
+Because `ComposerBannerStack` shares `ScrollAreaFooterStack`'s bottom-anchored
+`justify-end` flex layout and approval cards hold a `min-h-[min(11rem,35dvh)]`
+floor (with `flex-shrink: 0` on `attention` banners), cramped viewports overflow
+lower-priority `environment` and `status` banners out the top before squeezing
+an active approval. In `layout="attached"`, non-overlay siblings separate by
+`0.5rem` (using `~` so the out-of-flow `[data-composer-banner-overlay]` never
+collapses the gap) while consecutive attached `ComposerBanner`s join edge to
+edge along a `1px` `--border-separator` seam. `ComposerBannerNoticeText` reveals
+truncated copy through a shared `Button` trigger (`PopoverAnchor` with
+`onOpenAutoFocus` prevented) so hovering never steals focus from the composer.
+
 ## Untitled structure
 
 Aiden adopts the structural layer of the Untitled theme (`GUI.md`, `gui/`) while keeping its own radii and preset palettes:
@@ -245,7 +278,13 @@ destructive rows highlight with the danger fill rather than the accent.
 
 Preserve neutral `focus-visible` outlines on non-text controls (including native
 `range`, `color`, `checkbox`, and `radio` inputs), accessible labels
-for icon actions, disabled semantics, and existing hit-target sizes. Because the
+for icon actions, disabled semantics, and existing hit-target sizes. Icon-only
+controls smaller than 24 × 24 px grow their interactive box to at least 24 × 24 px
+to meet WCAG 2.2 AA SC 2.5.8 (Target Size (Minimum)), keeping the glyph centered
+and its visual weight unchanged — for example `InfoHint`'s `size-6` trigger with
+a `size-3.5` icon. The minimum gives pointer and touch users a forgiving target
+for small icon buttons; prefer the next standard size over invisible padding
+hacks, and accept the small layout footprint where a row has room. Because the
 global keyboard focus rule sets `outline-offset: var(--keyboard-focus-offset, 2px) !important`,
 adjust inset or outset rings by setting `--keyboard-focus-offset` (for example
 `[--keyboard-focus-offset:-2px]` on full-width card rows like `FieldRowButton`
@@ -295,6 +334,16 @@ the new screen. Destructive actions that cannot be restored keep a pending label
 (Delete Bot, Remove workspace) until the host confirms; rows that can be
 restored are removed at once and put back on failure. Feature gates on phones
 read the pairing's saved `/server` features until the connection answers.
+
+Settings saves through the shared `useSettingsSave` FIFO queue and inline
+`SettingsSaveBanner` described in
+[`docs/settings-design-system.md`](settings-design-system.md#saving-settings).
+Security and privacy controls (approvals, Computer Use Always allow, app control,
+Aiden Live permissions, voice processing location, Memory, Dictation history)
+opt out of optimistic paint and wait for the host to confirm the persisted value.
+A failure that occurs after main persisted the value keeps the saved value and
+surfaces a partially-applied error instead of rolling back; a stale Retry never
+cancels a newer debounced choice or rewinds its revision.
 
 ## Activity marks
 
@@ -410,8 +459,17 @@ elsewhere stays there. Candidates under `aria-hidden="true"` are skipped too.
   first, then whatever had focus when they opened, then the fallbacks.
 - Tooltips share one provider at the root: 300 ms before the first opens, then
   a 400 ms window in which the next opens at once. Set no per-tooltip delay.
+- `InfoHint` is a clickable popover rather than a `Tooltip`, so it keeps its own
+  timing instead of using `TooltipProvider`: 250 ms of pointer rest to open and a
+  300 ms grace to close, long enough for the pointer to cross its 6 px offset into
+  the hint text. Its pinned open state ignores pointer leave.
 - A tooltip does not open when `returnFocus` puts focus back on its trigger;
   Radix Tooltip would otherwise open on any focus, programmatic or not.
+- Use the shared `Tooltip` instead of a native `title` so keyboard and screen
+  reader users get the hint. A natively `disabled` button cannot open or focus
+  its tooltip, so keep its information in its `aria-label` or a static
+  `aria-describedby`. Control tooltips that carry an explanation or advice need
+  a persistent description in the DOM, not only the portaled tooltip content.
 
 ## Search and highlight
 
@@ -469,9 +527,11 @@ resetKey)` goes back to one page whenever the query, mode or opening
 `http://127.0.0.1:4143/component-sink.html`. It is a plain browser page with no
 preload, so only the shared primitives work there, not anything that calls IPC.
 It shows every shared primitive from `ui.tsx`, `ui-primitives.tsx`,
-`ui-info-hint.tsx` and `settings/settings-page.tsx` in its states: button
+`ui-info-hint.tsx`, `composer-banner.tsx`, `composer-banner-stack.tsx`, and
+`settings/settings-page.tsx` in its states: button
 variants at rest, disabled and loading; inputs empty, filled, disabled and
-invalid; switches, checkboxes, radios and sliders; badges and status fills;
+invalid; switches, checkboxes, radios and sliders; badges, status fills and
+composer banners;
 tooltips, menus, popovers and dialogs behind trigger buttons; and Settings
 groups, rows and folds. The toolbar picks a theme preset and Light or Dark and
 applies them with `applyAppearanceConfig`, as the app does, then puts the
@@ -480,7 +540,7 @@ app's cached appearance back.
 The page exists only in development. `vite.config.ts` does not list it as a
 build input, and nothing in the app links to it, so the packaged renderer
 contains none of it. `renderer/component-sink/component-sink.test.tsx` fails
-when one of those four modules exports a component that no case's `data-sink`
+when one of those six modules exports a component that no case's `data-sink`
 names. Add a case for a new primitive, or a reason in the test's `NOT_IN_SINK`.
 
 ## Reordering
@@ -636,7 +696,12 @@ row's button, `data-roving-row` on the wrapper that holds its other buttons,
 
 `npm run check:aiden-rules` (`scripts/check-aiden-rules.mjs`) encodes the
 scriptable design rules and prints `file:line rule message` for each hit; run it
-for the current list.
+for the current list. That includes `no-local-bounded-body`, which blocks raw
+`.getReader()` calls in production `main/` TypeScript files outside
+`main/shared/bounded-body.ts` so buffered HTTP responses share one
+`readBoundedBody`/`readBoundedText`/`cancelResponseBody` implementation
+(streaming pass-through and disk-download readers stay explicitly allowlisted
+with ratcheting `max` budgets).
 
 Known gaps: the checker does not see focus styles on `focus-within` wrappers,
 CSS `:focus` outlines, a `className` passed in through a variable, or a
@@ -648,15 +713,28 @@ another file, and a default session reached dynamically (unpackaged builds
 replace its setters with throwing stubs after the dispatchers claim them).
 `no-decorative-status-border`, `no-stacked-focus-ring` and `no-raw-color-literal`
 skip design mode (`renderer/design/`), which its owners migrate separately; the
-other rules still check it.
+other rules still check it. For renderer hooks and effects,
+`no-render-ref-write` flags `.current` mutations during render (component/hook
+bodies, `useMemo` callbacks, and React class `render()` methods—use
+`useStableCallback` from `renderer/lib/use-stable-callback.ts` for handlers or
+sync non-callable refs in `useInsertionEffect`/`useLayoutEffect`),
+`no-unreasoned-state-sync` flags synchronous top-level calls inside
+`useEffect`/`useLayoutEffect` to `useState`/`useReducer` setters or `set[A-Z]*`
+setters destructured from custom/context hooks (opaque prop callbacks are out of
+scope), and `no-hookless-use-function` flags `use[A-Z]*` helpers that call no
+React hooks. Pair these with ESLint's `react-hooks/rules-of-hooks` (`"error"`)
+and `react-hooks/exhaustive-deps` (`"warn"`, advisory in `npm run lint`).
 
 An exception needs a reason. For one line, put
 `// check-aiden-rules: allow <rule> <why>` (or `/* … */` in CSS) on that line or
-the line above. For a file, add `{"rule", "file", "reason"}` to
-`scripts/aiden-rules-allowlist.json`, with `"max": N` when the file may keep at
-most N hits. The list only shrinks: an entry that no longer matches, or whose
-`max` is above the real count, fails until you remove it or lower `max`. There
-is no `--update`.
+the line above (for `no-unreasoned-state-sync`, name the external system being
+synchronized on or above the effect or setter line). For a file, add
+`{"rule", "file", "reason"}` to `scripts/aiden-rules-allowlist.json`, with
+`"max": N` when the file may keep at most N hits. Per-file `"max"` budgets are
+upper bounds: exceeding `max` fails CI, while dropping below `max` (including
+via cleanups or inline allowances) passes and prints a tightening notice so
+unrelated PRs do not break `main`; whole-file entries without `max` still fail
+when unused. There is no `--update`.
 
 ## Verification & UI Skills
 
