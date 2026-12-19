@@ -1,12 +1,6 @@
 import { isLocalChatOwnerId } from "../shared/chat-identity";
 import { replaceEqualDeep } from "@tanstack/react-query";
-import type {
-  Chat,
-  ChatMessage,
-  ChatReadResponse,
-  ChatTurnSettlement,
-  ChatWindowReadResponse,
-} from "./types";
+import type { Chat, ChatMessage, ChatReadResponse, ChatTurnSettlement } from "./types";
 import { persistedChatWorkspaceId } from "../shared/chat-workspace";
 import {
   isSafeSubagentIdentifier,
@@ -447,30 +441,37 @@ export function parseChatReadResponse(
   };
 }
 
-/** Validate a windowed chat read response from main (`chats:getWindow`). */
+/** Validate a windowed local chat read response and its reconciliation metadata. */
 export function parseChatWindowReadResponse(
   payload: unknown,
   requestedId: string,
-): ChatWindowReadResponse | null {
+): import("./types").ChatWindowReadResponse | null {
   const base = parseChatReadResponse(payload, requestedId);
   if (!base) return null;
   const candidate = payload as Record<string, unknown>;
   if (
     typeof candidate.hasOlder !== "boolean" ||
-    (candidate.oldestMessageId !== null && typeof candidate.oldestMessageId !== "string") ||
+    typeof candidate.hasNewer !== "boolean" ||
     typeof candidate.totalMessageCount !== "number" ||
     !Number.isSafeInteger(candidate.totalMessageCount) ||
     candidate.totalMessageCount < 0 ||
-    typeof candidate.cursorFound !== "boolean"
+    typeof candidate.windowStartIndex !== "number" ||
+    !Number.isSafeInteger(candidate.windowStartIndex) ||
+    candidate.windowStartIndex < 0 ||
+    typeof candidate.revision !== "string" ||
+    candidate.revision.length === 0 ||
+    (candidate.cursorFound !== undefined && typeof candidate.cursorFound !== "boolean")
   ) {
     return null;
   }
   return {
     ...base,
     hasOlder: candidate.hasOlder,
-    oldestMessageId: candidate.oldestMessageId,
+    hasNewer: candidate.hasNewer,
     totalMessageCount: candidate.totalMessageCount,
-    cursorFound: candidate.cursorFound,
+    windowStartIndex: candidate.windowStartIndex,
+    revision: candidate.revision,
+    cursorFound: candidate.cursorFound ?? true,
   };
 }
 
@@ -968,7 +969,8 @@ export function preferLatestTerminalChat(current: Chat | null | undefined, incom
   if (current.updatedAt > incoming.updatedAt) return current;
   if (
     current.updatedAt === incoming.updatedAt &&
-    current.messages.length > incoming.messages.length
+    (current.totalMessageCount ?? current.messages.length) >
+      (incoming.totalMessageCount ?? incoming.messages.length)
   ) {
     return current;
   }

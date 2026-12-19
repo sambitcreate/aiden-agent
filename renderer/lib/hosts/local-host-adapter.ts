@@ -44,7 +44,7 @@ export interface LocalChatApis {
 }
 
 const defaultApis: LocalChatApis = {
-  getWindow: (chatId, options) => chatsApi.getWindow(chatId, options),
+  getWindow: (chatId, request) => chatsApi.getWindow(chatId, request),
   rename: (chatId, title) => chatsApi.rename(chatId, title),
   remove: (chatId) => chatsApi.remove(chatId),
   markRead: (chatId, throughMessageId) => chatsApi.markRead(chatId, throughMessageId),
@@ -82,8 +82,9 @@ const LOCAL_STATUS: HostChatStatus = { availability: "online", generation: 0 };
 
 /**
  * `HostChatAdapter` for this Mac. A pass-through over the existing local chat
- * APIs: windowed transcript reads go through `chats:getWindow`, while local
- * turns continue to stream through `startGeneration`.
+ * APIs: windowed transcript reads flow through `chats:getWindow` with the same
+ * `RemoteMessagesWindow` contract paired hosts use, while local streaming keeps
+ * its own `startGeneration` path.
  */
 export class LocalHostAdapter implements HostChatAdapter {
   readonly hostId = LOCAL_HOST_ID;
@@ -123,45 +124,28 @@ export class LocalHostAdapter implements HostChatAdapter {
   ): Promise<HostChatResult<RemoteMessagesWindow>> {
     const getWindow = this.apis.getWindow ?? defaultApis.getWindow!;
     try {
-      const response = await getWindow(chatId, {
-        ...(request?.before !== undefined ? { before: request.before } : {}),
+      const chat = await getWindow(chatId, {
+        ...(request?.before ? { before: request.before } : { edge: "newest" as const }),
         ...(request?.limit !== undefined ? { limit: request.limit } : {}),
       });
-      if (!response.chat) {
+      if (!chat) {
         return {
           ok: false,
           error: {
             code: "not_found",
             message: "Chat not found.",
-            status: 404,
-          },
-        };
-      }
-      if (request?.before !== undefined && !response.cursorFound) {
-        return {
-          ok: false,
-          error: {
-            code: "revision_conflict",
-            message: "That message is no longer in this chat. Reload the newest window.",
-            status: 409,
-            remoteCode: "revision_conflict",
           },
         };
       }
       return {
         ok: true,
         value: {
-          chatId: response.chat.id,
-          revision: String(response.chat.updatedAt),
-          messages: response.chat.messages,
-          hasOlder: response.hasOlder,
-          ...(response.chat.providerId && response.chat.model
-            ? {
-                model: {
-                  providerId: response.chat.providerId,
-                  modelId: response.chat.model,
-                },
-              }
+          chatId: chat.id,
+          revision: chat.windowRevision ?? `${chat.updatedAt}:${chat.messages.length}`,
+          messages: chat.messages,
+          hasOlder: Boolean(chat.windowHasOlder),
+          ...(chat.providerId && chat.model
+            ? { model: { providerId: chat.providerId, modelId: chat.model } }
             : {}),
         },
       };
@@ -170,7 +154,8 @@ export class LocalHostAdapter implements HostChatAdapter {
         ok: false,
         error: {
           code: "failed",
-          message: error instanceof Error ? error.message : "Couldn't load chat messages.",
+          message:
+            error instanceof Error ? error.message : "Couldn't read this chat's message window.",
         },
       };
     }

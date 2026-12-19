@@ -34,12 +34,7 @@ function recordingApis(overrides: Partial<LocalChatApis> = {}) {
     },
     admitRunInput: async (...args) => {
       calls.push(["admitRunInput", ...args]);
-      return {
-        admitted: true,
-        queue: "steer" as const,
-        committed: true,
-        messageId: "m9",
-      };
+      return { admitted: true, queue: "steer" as const, committed: true, messageId: "m9" };
     },
     observeRun: async (...args) => {
       calls.push(["observeRun", ...args]);
@@ -81,100 +76,9 @@ test("this Mac is always online and offers its local panels", () => {
     "remove",
     "localPanels",
     "observe",
-    "messagesWindow",
   ] as const) {
     assert.ok(adapter.capabilities().has(capability), capability);
   }
-});
-
-test("getMessagesWindow delegates to chats:getWindow and maps not_found and revision_conflict", async () => {
-  const { apis, calls } = recordingApis({
-    getWindow: async (chatId, options) => {
-      calls.push(["getWindow", chatId, options]);
-      if (chatId === "missing") {
-        return {
-          chat: null,
-          hasOlder: false,
-          oldestMessageId: null,
-          totalMessageCount: 0,
-          cursorFound: true,
-          imageArtifactRecoveryPending: false,
-          imageArtifactRecoveryUnavailable: false,
-          reconciliation: null,
-        };
-      }
-      if (options?.before === "stale-cursor") {
-        return {
-          chat: {
-            id: chatId,
-            workspaceId: "ws-1",
-            title: "Local",
-            messages: [],
-            createdAt: 1,
-            updatedAt: 2,
-            imageArtifactRecoveryPending: false,
-            imageArtifactRecoveryUnavailable: false,
-          },
-          hasOlder: false,
-          oldestMessageId: null,
-          totalMessageCount: 10,
-          cursorFound: false,
-          imageArtifactRecoveryPending: false,
-          imageArtifactRecoveryUnavailable: false,
-          reconciliation: null,
-        };
-      }
-      return {
-        chat: {
-          id: chatId,
-          workspaceId: "ws-1",
-          title: "Local",
-          messages: [
-            { id: "m-2", role: "user", content: "Second", createdAt: 2000 },
-            { id: "m-3", role: "assistant", content: "Third", createdAt: 3000 },
-          ],
-          createdAt: 1000,
-          updatedAt: 3000,
-          imageArtifactRecoveryPending: false,
-          imageArtifactRecoveryUnavailable: false,
-        },
-        hasOlder: true,
-        oldestMessageId: "m-2",
-        totalMessageCount: 10,
-        cursorFound: true,
-        imageArtifactRecoveryPending: false,
-        imageArtifactRecoveryUnavailable: false,
-        reconciliation: null,
-      };
-    },
-  });
-  const adapter = new LocalHostAdapter(apis);
-
-  const page = await adapter.getMessagesWindow("c1", {
-    before: "m-4",
-    limit: 2,
-  });
-  assert.equal(page.ok, true);
-  if (page.ok) {
-    assert.equal(page.value.chatId, "c1");
-    assert.equal(page.value.revision, "3000");
-    assert.equal(page.value.hasOlder, true);
-    assert.equal(page.value.messages.length, 2);
-    assert.equal(page.value.messages[0]?.id, "m-2");
-    assert.equal(page.value.messages[1]?.content, "Third");
-  }
-
-  const missing = await adapter.getMessagesWindow("missing");
-  assert.equal(missing.ok, false);
-  if (!missing.ok) assert.equal(missing.error.code, "not_found");
-
-  const stale = await adapter.getMessagesWindow("c1", {
-    before: "stale-cursor",
-  });
-  assert.equal(stale.ok, false);
-  if (!stale.ok) assert.equal(stale.error.code, "revision_conflict");
-
-  assert.deepEqual(calls[0], ["getWindow", "c1", { before: "m-4", limit: 2 }]);
 });
 
 test("local control goes to this Mac's chat APIs with the pane's arguments", async () => {
@@ -304,10 +208,7 @@ test("phone-owned questions use host settlement and preserve an answer from anot
 test("local turns never go through the host send path", async () => {
   const { apis, calls } = recordingApis();
   await assert.rejects(
-    new LocalHostAdapter(apis).send("c1", {
-      text: "Hi",
-      idempotencyKey: "aiden-0000000000000000",
-    }),
+    new LocalHostAdapter(apis).send("c1", { text: "Hi", idempotencyKey: "aiden-0000000000000000" }),
     {
       code: "unsupported",
     },
@@ -380,12 +281,7 @@ test("frames that beat the subscription are replayed after its buffered events, 
   transport.emit({
     subscriptionId: "sub-1",
     chatId: "c1",
-    frames: [
-      {
-        kind: "event",
-        event: runEvent("run-1", 3, "text_delta", { text: "lo" }),
-      },
-    ],
+    frames: [{ kind: "event", event: runEvent("run-1", 3, "text_delta", { text: "lo" }) }],
   });
   transport.emit({
     subscriptionId: "sub-other",
@@ -504,4 +400,99 @@ test("Stop uses host authority only for a run this window is watching but does n
       ["stop", "run-phone"],
     ],
   );
+});
+
+test("LocalHostAdapter.getMessagesWindow returns RemoteMessagesWindow for newest and before-cursor reads", async () => {
+  const windowCalls: unknown[][] = [];
+  const { apis } = recordingApis({
+    getWindow: async (chatId, request) => {
+      windowCalls.push([chatId, request]);
+      if (chatId === "missing") return null;
+      if (chatId === "boom") throw new Error("disk read failed");
+      if (request?.before === "m-51") {
+        return {
+          id: chatId,
+          title: "Long local chat",
+          providerId: "anthropic",
+          model: "claude-sonnet-4",
+          createdAt: 1,
+          updatedAt: 200,
+          messages: [
+            { id: "m-1", role: "user", content: "Oldest turn", createdAt: 10 },
+            { id: "m-50", role: "assistant", content: "Turn 50", createdAt: 50 },
+          ],
+          windowHasOlder: false,
+          windowHasNewer: true,
+          totalMessageCount: 100,
+          windowRevision: "200:100",
+          imageArtifactRecoveryPending: false,
+          imageArtifactRecoveryUnavailable: false,
+        };
+      }
+      return {
+        id: chatId,
+        title: "Long local chat",
+        providerId: "anthropic",
+        model: "claude-sonnet-4",
+        createdAt: 1,
+        updatedAt: 200,
+        messages: [
+          { id: "m-51", role: "user", content: "Turn 51", createdAt: 51 },
+          { id: "m-100", role: "assistant", content: "Newest turn", createdAt: 100 },
+        ],
+        windowHasOlder: true,
+        windowHasNewer: false,
+        totalMessageCount: 100,
+        windowRevision: "200:100",
+        imageArtifactRecoveryPending: false,
+        imageArtifactRecoveryUnavailable: false,
+      };
+    },
+  });
+  const adapter = new LocalHostAdapter(apis);
+  assert.ok(adapter.capabilities().has("messagesWindow"));
+
+  const newest = await adapter.getMessagesWindow("c-long", { limit: 50 });
+  assert.equal(newest.ok, true);
+  if (newest.ok) {
+    assert.equal(newest.value.chatId, "c-long");
+    assert.equal(newest.value.revision, "200:100");
+    assert.equal(newest.value.hasOlder, true);
+    assert.deepEqual(newest.value.model, {
+      providerId: "anthropic",
+      modelId: "claude-sonnet-4",
+    });
+    assert.deepEqual(
+      newest.value.messages.map((m) => m.id),
+      ["m-51", "m-100"],
+    );
+  }
+
+  const older = await adapter.getMessagesWindow("c-long", { before: "m-51", limit: 50 });
+  assert.equal(older.ok, true);
+  if (older.ok) {
+    assert.equal(older.value.hasOlder, false);
+    assert.deepEqual(
+      older.value.messages.map((m) => m.id),
+      ["m-1", "m-50"],
+    );
+  }
+
+  const missing = await adapter.getMessagesWindow("missing");
+  assert.equal(missing.ok, false);
+  if (!missing.ok) assert.equal(missing.error.code, "not_found");
+
+  const failed = await adapter.getMessagesWindow("boom");
+  assert.equal(failed.ok, false);
+  if (!failed.ok) {
+    assert.equal(failed.error.code, "failed");
+    assert.match(failed.error.message, /disk read failed/u);
+  }
+
+  assert.deepEqual(windowCalls, [
+    ["c-long", { edge: "newest", limit: 50 }],
+    ["c-long", { before: "m-51", limit: 50 }],
+    ["missing", { edge: "newest" }],
+    ["boom", { edge: "newest" }],
+  ]);
 });

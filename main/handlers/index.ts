@@ -134,6 +134,7 @@ const CHAT_HISTORY_CHANNELS = [
   "chats:dismissComputerUseContinue",
   "chats:remove",
   "chats:appendMessage",
+  "chats:takeBackUserMessage",
   "chats:htmlArtifactSrcdoc",
   "chats:rememberHtmlArtifactHeight",
   "chats:updateUiVisualState",

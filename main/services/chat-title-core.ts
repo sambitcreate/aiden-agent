@@ -45,7 +45,12 @@ export interface ChatTitleServiceDependencies {
   chatStore: {
     getWithImageReferences(id: string): Promise<Chat | null>;
     readImage(sha256: string, size: number): Promise<Uint8Array | undefined>;
-    replaceAutoTitle(id: string, expectedSeed: string, title: string): Promise<Chat | null>;
+    replaceAutoTitle(
+      id: string,
+      expectedSeed: string,
+      title: string,
+      expectedFirstUserMessageId?: string,
+    ): Promise<Chat | null>;
     replaceTitleIfUnchanged(id: string, expectedTitle: string, title: string): Promise<Chat | null>;
   };
   configStore: {
@@ -243,6 +248,7 @@ export function createChatTitleService(deps: ChatTitleServiceDependencies) {
         input.chatId,
         titleSeed,
         generatedTitle,
+        firstMessage.id,
       );
       if (!updated) return;
 

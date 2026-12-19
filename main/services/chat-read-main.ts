@@ -1,3 +1,4 @@
+import type { ChatWindowRequest } from "../../renderer/shared/ipc-chat-schedule-contracts.js";
 import { chatStore } from "./chat-store.js";
 import { displayImageArtifactStore } from "./display-image-artifact-store.js";
 import { generativeUiArtifactStore } from "./generative-ui-artifact-store.js";
@@ -7,7 +8,6 @@ import {
   readChatWindowForRenderer,
   searchChatForRenderer,
 } from "./chat-read.js";
-import type { ChatWindowOptions } from "./visible-chat-projection.js";
 
 /** Lists regular desktop chats for sidebar hydration without pulling mutation services. */
 export function listRegularDesktopChats(workspaceId?: string) {
@@ -27,8 +27,8 @@ export function readDesktopChatForRenderer(chatId: string) {
   );
 }
 
-/** Reads a bounded window of a desktop chat for renderer hydration. */
-export function readDesktopChatWindowForRenderer(chatId: string, options?: ChatWindowOptions) {
+/** Reads one windowed page of a desktop chat for renderer hydration. */
+export function readDesktopChatWindowForRenderer(chatId: string, request?: ChatWindowRequest) {
   return readChatWindowForRenderer(
     {
       chatStore,
@@ -37,11 +37,11 @@ export function readDesktopChatWindowForRenderer(chatId: string, options?: ChatW
       generativeUiArtifactStore,
     },
     chatId,
-    options,
+    request,
   );
 }
 
-/** Searches visible messages of a desktop chat without transferring full history. */
+/** Searches a desktop chat's full transcript in main. */
 export function searchDesktopChatForRenderer(chatId: string, query: string, limit?: number) {
   return searchChatForRenderer({ chatStore }, chatId, query, limit);
 }
