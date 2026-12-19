@@ -1134,7 +1134,7 @@ test("Arch installs the baseline-verified DEB through the AUR PKGBUILD instead o
 
   assert.ok(linuxJob, "Linux package job is missing");
   assert.ok(archJob, "Linux Arch job is missing");
-  assert.match(archJob, /^ {4}container: archlinux:latest$/mu);
+  assert.match(archJob, /^ {4}container: archlinux:base-[0-9.]+@sha256:[0-9a-f]{64}$/mu);
   assert.match(
     archJob,
     /pacman -Syu --noconfirm --needed[\s\S]*\bdbus\b[\s\S]*\bbzip2\b/u,
@@ -3768,6 +3768,148 @@ function assertElectronCacheCoverage(workflowDocs) {
   return { installerJobs, packagingJobs };
 }
 
+const DIGEST_PINNED_IMAGE = /@sha256:[0-9a-f]{64}$/u;
+const FLOATING_RUNNER_LABEL = /(?:^|-)latest(?:-|$)/iu;
+
+function findLineNumber(raw, token) {
+  const lines = raw.split(/\r?\n/u);
+  const index = lines.findIndex((line) => line.includes(token));
+  return index >= 0 ? index + 1 : 1;
+}
+
+function collectJobRunnerLabels(job) {
+  const runners = [];
+  const runsOn = job["runs-on"];
+  const inspectValue = (value) => {
+    if (typeof value !== "string") return;
+    if (!value.includes("${{")) {
+      runners.push(value);
+      return;
+    }
+    for (const match of value.matchAll(/['"]([^'"]+)['"]/gu)) {
+      runners.push(match[1]);
+    }
+  };
+  if (Array.isArray(runsOn)) {
+    for (const item of runsOn) inspectValue(String(item));
+  } else if (runsOn !== undefined) {
+    inspectValue(String(runsOn));
+  }
+  const matrix = job.strategy?.matrix;
+  if (Array.isArray(matrix?.runner)) runners.push(...matrix.runner.map(String));
+  if (Array.isArray(matrix?.os)) runners.push(...matrix.os.map(String));
+  for (const entry of matrix?.include ?? []) {
+    if (entry?.runner) runners.push(String(entry.runner));
+    if (entry?.os) runners.push(String(entry.os));
+  }
+  return runners;
+}
+
+function assertWorkflowRunnersPinned(workflowName, raw, doc) {
+  for (const [jobName, job] of Object.entries(doc.jobs ?? {})) {
+    for (const runner of collectJobRunnerLabels(job)) {
+      if (FLOATING_RUNNER_LABEL.test(runner)) {
+        const line = findLineNumber(raw, runner);
+        assert.fail(
+          `.github/workflows/${workflowName}:${line} (${jobName}): floating runner label "${runner}" is not allowed; pin a versioned runner`,
+        );
+      }
+    }
+  }
+}
+
+function assertWorkflowContainersPinned(workflowName, raw, doc) {
+  const checkImage = (jobName, image) => {
+    if (typeof image !== "string" || !image.trim()) return;
+    const trimmed = image.trim();
+    const line = findLineNumber(raw, trimmed);
+    assert.match(
+      trimmed,
+      DIGEST_PINNED_IMAGE,
+      `.github/workflows/${workflowName}:${line} (${jobName}): container image "${trimmed}" must be pinned to a 64-character @sha256: digest`,
+    );
+    assert.doesNotMatch(
+      trimmed,
+      /:latest@sha256:/u,
+      `.github/workflows/${workflowName}:${line} (${jobName}): container image "${trimmed}" must not use a floating :latest tag`,
+    );
+  };
+  for (const [jobName, job] of Object.entries(doc.jobs ?? {})) {
+    if (typeof job.container === "string") {
+      checkImage(jobName, job.container);
+    } else if (job.container && typeof job.container === "object") {
+      checkImage(jobName, job.container.image);
+    }
+    for (const service of Object.values(job.services ?? {})) {
+      if (typeof service === "string") {
+        checkImage(jobName, service);
+      } else if (service && typeof service === "object") {
+        checkImage(jobName, service.image);
+      }
+    }
+  }
+}
+
+function assertDockerfileFromDigests(dockerfilePath, content) {
+  const stages = new Set();
+  const externalImages = [];
+  const lines = content.split(/\r?\n/u);
+  for (const [index, rawLine] of lines.entries()) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#")) continue;
+    const match = line.match(/^FROM\s+(.+)$/iu);
+    if (!match) continue;
+    const tokens = match[1].trim().split(/\s+/u);
+    let cursor = 0;
+    while (cursor < tokens.length && tokens[cursor].startsWith("--")) {
+      cursor += 1;
+    }
+    const image = tokens[cursor] ?? "";
+    const asIndex = tokens.findIndex((token, i) => i > cursor && token.toUpperCase() === "AS");
+    if (asIndex >= 0 && tokens[asIndex + 1]) {
+      stages.add(tokens[asIndex + 1].toLowerCase());
+    }
+    if (image.toLowerCase() === "scratch" || stages.has(image.toLowerCase())) {
+      continue;
+    }
+    const lineNumber = index + 1;
+    assert.match(
+      image,
+      DIGEST_PINNED_IMAGE,
+      `${dockerfilePath}:${lineNumber}: FROM image "${image}" must be pinned to a 64-character @sha256: digest`,
+    );
+    assert.doesNotMatch(
+      image,
+      /:latest@sha256:/u,
+      `${dockerfilePath}:${lineNumber}: FROM image "${image}" must not use a floating :latest tag`,
+    );
+    externalImages.push(image);
+  }
+  assert.ok(externalImages.length > 0, `${dockerfilePath}: expected at least one FROM image`);
+  return externalImages;
+}
+
+function assertNativeHelperDockerImagePinned(scriptPath, content) {
+  const dockerRunMatch = content.match(/spawnSync\(\s*["']docker["']\s*,\s*\[([\s\S]*?)\]/u);
+  assert.ok(dockerRunMatch, `${scriptPath}: expected docker run invocation`);
+  const argsBlock = dockerRunMatch[1];
+  const imageMatch = argsBlock.match(/["']\/repo["']\s*,\s*\n?\s*["']([^"']+)["']/u);
+  assert.ok(imageMatch, `${scriptPath}: expected container image argument after "/repo"`);
+  const image = imageMatch[1];
+  const lineNumber = findLineNumber(content, image);
+  assert.match(
+    image,
+    DIGEST_PINNED_IMAGE,
+    `${scriptPath}:${lineNumber}: Docker image "${image}" must be pinned to a 64-character @sha256: digest`,
+  );
+  assert.doesNotMatch(
+    image,
+    /:latest@sha256:/u,
+    `${scriptPath}:${lineNumber}: Docker image "${image}" must not use a floating :latest tag`,
+  );
+  return image;
+}
+
 test("workflows pin actions to 40-char SHAs, resolve dependencies, and configure toolchain caches", async () => {
   const workflowFiles = (await readdir(WORKFLOWS_DIR))
     .filter((name) => /\.ya?ml$/u.test(name))
@@ -3785,6 +3927,8 @@ test("workflows pin actions to 40-char SHAs, resolve dependencies, and configure
     const doc = parse(raw);
     parsed.set(name, { raw, doc });
     workflowDocs.set(name, doc);
+    assertWorkflowRunnersPinned(name, raw, doc);
+    assertWorkflowContainersPinned(name, raw, doc);
     for (const [jobName, job] of Object.entries(doc.jobs ?? {})) {
       for (const dependency of [job.needs ?? []].flat()) {
         assert.ok(doc.jobs[dependency], `${name}:${jobName} depends on missing job ${dependency}`);
@@ -3895,6 +4039,39 @@ test("workflows pin actions to 40-char SHAs, resolve dependencies, and configure
   );
   assert.match(cliDockerfile, /--mount=type=cache,target=\/var\/cache\/apt,sharing=locked/u);
   assert.match(cliDockerfile, /--mount=type=cache,target=\/root\/\.npm/u);
+  const dockerfileImages = assertDockerfileFromDigests("packages/cli/Dockerfile", cliDockerfile);
+  assert.equal(
+    dockerfileImages.length,
+    3,
+    "packages/cli/Dockerfile must have three digest-pinned FROM stages",
+  );
+  assert.match(
+    dockerfileImages[0],
+    /^mirror\.gcr\.io\/library\/node:22\.23\.4-bookworm@sha256:[0-9a-f]{64}$/u,
+  );
+  assert.equal(
+    dockerfileImages[1],
+    dockerfileImages[0],
+    "packages/cli/Dockerfile runtime-deps stage must share the build stage Node 22.23.4 digest",
+  );
+  assert.match(
+    dockerfileImages[2],
+    /^mirror\.gcr\.io\/library\/node:22\.23\.4-bookworm-slim@sha256:[0-9a-f]{64}$/u,
+  );
+
+  const nativeHelpersScript = await readFile(
+    new URL("./build-native-helpers.mjs", import.meta.url),
+    "utf8",
+  );
+  const nativeHelperDockerImage = assertNativeHelperDockerImagePinned(
+    "scripts/build-native-helpers.mjs",
+    nativeHelpersScript,
+  );
+  assert.equal(
+    nativeHelperDockerImage,
+    dockerfileImages[0],
+    "scripts/build-native-helpers.mjs must use the same digest-pinned Node 22.23.4 bookworm image as packages/cli/Dockerfile",
+  );
 
   // SwiftPM caches in both TestFlight workflows (DerivedData kept uncached) and Android 36 SDK cache.
   for (const name of [
@@ -3913,6 +4090,86 @@ test("workflows pin actions to 40-char SHAs, resolve dependencies, and configure
   assert.match(
     String(androidCache?.with?.path ?? ""),
     /system-images\/android-36\/google_apis\/x86_64/u,
+  );
+});
+
+test("container digest and runner pinning policy rejects unpinned images and floating -latest runners", () => {
+  const floatingWorkflowRaw = ["jobs:", "  lint:", "    runs-on: ubuntu-latest"].join("\n");
+  assert.throws(
+    () =>
+      assertWorkflowRunnersPinned("sample.yml", floatingWorkflowRaw, parse(floatingWorkflowRaw)),
+    /\.github\/workflows\/sample\.yml:3 \(lint\): floating runner label "ubuntu-latest"/u,
+  );
+
+  const floatingMatrixRaw = [
+    "jobs:",
+    "  build:",
+    "    runs-on: ${{ matrix.runner }}",
+    "    strategy:",
+    "      matrix:",
+    "        runner: [ubuntu-24.04, macos-latest]",
+  ].join("\n");
+  assert.throws(
+    () => assertWorkflowRunnersPinned("matrix.yml", floatingMatrixRaw, parse(floatingMatrixRaw)),
+    /\.github\/workflows\/matrix\.yml:6 \(build\): floating runner label "macos-latest"/u,
+  );
+
+  const unpinnedContainerRaw = [
+    "jobs:",
+    "  rpm:",
+    "    runs-on: ubuntu-24.04",
+    "    container: fedora:44",
+  ].join("\n");
+  assert.throws(
+    () =>
+      assertWorkflowContainersPinned(
+        "container.yml",
+        unpinnedContainerRaw,
+        parse(unpinnedContainerRaw),
+      ),
+    /\.github\/workflows\/container\.yml:4 \(rpm\): container image "fedora:44" must be pinned/u,
+  );
+
+  const unpinnedObjectContainerRaw = [
+    "jobs:",
+    "  arch:",
+    "    runs-on: ubuntu-24.04",
+    "    container:",
+    "      image: archlinux:latest",
+  ].join("\n");
+  assert.throws(
+    () =>
+      assertWorkflowContainersPinned(
+        "object-container.yml",
+        unpinnedObjectContainerRaw,
+        parse(unpinnedObjectContainerRaw),
+      ),
+    /\.github\/workflows\/object-container\.yml:5 \(arch\): container image "archlinux:latest" must be pinned/u,
+  );
+
+  const unpinnedDockerfile = [
+    "FROM mirror.gcr.io/library/node:22.23.4-bookworm@sha256:" + "a".repeat(64) + " AS build",
+    "FROM build AS derived",
+    "FROM mirror.gcr.io/library/node:22-bookworm-slim",
+  ].join("\n");
+  assert.throws(
+    () => assertDockerfileFromDigests("packages/cli/Dockerfile", unpinnedDockerfile),
+    /packages\/cli\/Dockerfile:3: FROM image "mirror\.gcr\.io\/library\/node:22-bookworm-slim" must be pinned/u,
+  );
+
+  const unpinnedHelperScript = [
+    'spawnSync("docker", [',
+    '  "run",',
+    '  "-w",',
+    '  "/repo",',
+    '  "node:22-bookworm",',
+    '  "sh",',
+    "]);",
+  ].join("\n");
+  assert.throws(
+    () =>
+      assertNativeHelperDockerImagePinned("scripts/build-native-helpers.mjs", unpinnedHelperScript),
+    /scripts\/build-native-helpers\.mjs:5: Docker image "node:22-bookworm" must be pinned/u,
   );
 });
 

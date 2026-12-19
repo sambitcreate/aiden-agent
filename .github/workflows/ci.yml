@@ -1498,7 +1498,7 @@ jobs:
     needs: [changes, linux]
     if: ${{ needs.changes.outputs.linux == 'true' }}
     runs-on: ubuntu-24.04
-    container: fedora:44
+    container: fedora:44@sha256:15da97ed9aa94dd3d92c3925eb89520f6c80e07ea7ee24cba848d1f8b6912b3e
     timeout-minutes: 60
     steps:
       - name: Install Fedora build prerequisites
@@ -1597,7 +1597,8 @@ jobs:
     needs: [changes, linux]
     if: ${{ needs.changes.outputs.linux == 'true' }}
     runs-on: ubuntu-24.04
-    container: archlinux:latest
+    # Refresh this dated digest periodically when Arch Linux keyrings expire.
+    container: archlinux:base-20261213.0.638843@sha256:41533ff3bb032b592d715e3b9cb77853bb2135778af096eb618cec6e80eac08c
     timeout-minutes: 60
     steps:
       - name: Install Arch Linux build and runtime prerequisites

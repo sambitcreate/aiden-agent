@@ -42,7 +42,7 @@ if (dockerTargets.length > 0) {
         `${repositoryRoot}:/repo`,
         "-w",
         "/repo",
-        "node:22-bookworm",
+        "mirror.gcr.io/library/node:22.23.4-bookworm@sha256:7702d8aa4d5910871692af4480eb3ba86f23047a6417a44d857d06c95d060d3f",
         "sh",
         "-c",
         "apt-get update -qq && apt-get install -y -qq build-essential >/dev/null && node scripts/build-native-helpers.mjs",
