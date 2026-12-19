@@ -1274,13 +1274,33 @@ export function ChatPane({ chatId }: { chatId: string }) {
       .catch(() => undefined);
   }, [localWindowPagingContext, openedDraft]);
 
+  const [revealMessage, setRevealMessage] = React.useState<{
+    chatId: string;
+    messageId: string;
+    request: number;
+  } | null>(null);
+  const revealRequestCounterRef = React.useRef(0);
+  const activeRevealMessage = React.useMemo(
+    () =>
+      revealMessage?.chatId === chatId
+        ? { messageId: revealMessage.messageId, request: revealMessage.request }
+        : null,
+    [chatId, revealMessage],
+  );
+
   const handleJumpToMessage = React.useCallback(
     async (messageId: string) => {
       if (openedDraft) return;
       const mod = await loadChatWindowPaging();
       await mod.jumpToLocalWindowMessage(localWindowPagingContext, messageId);
+      revealRequestCounterRef.current += 1;
+      setRevealMessage({
+        chatId,
+        messageId,
+        request: revealRequestCounterRef.current,
+      });
     },
-    [localWindowPagingContext, openedDraft],
+    [chatId, localWindowPagingContext, openedDraft],
   );
 
   const localChatSearch = React.useMemo<ChatFindLocalSearch | undefined>(
@@ -6148,6 +6168,7 @@ export function ChatPane({ chatId }: { chatId: string }) {
                 onLoadNewer={openedDraft ? undefined : handleLoadNewer}
                 onJumpToOldest={openedDraft ? undefined : handleJumpToOldest}
                 onJumpToNewest={openedDraft ? undefined : handleJumpToNewest}
+                revealMessage={activeRevealMessage}
                 forkSummary={
                   forkSummary
                     ? {

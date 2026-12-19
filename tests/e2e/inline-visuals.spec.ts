@@ -163,7 +163,23 @@ test("a reply draws native and HTML visuals inline, and both get snapshots for p
       .find((window) => window.isVisible())!
       .setSize(1800, 1100),
   );
+  // Scroll up to load the older history window and mount the earlier visual row
+  // in the virtualized transcript.
+  const transcriptViewport = reopened.locator("[data-follow]").first();
+  await expect(transcriptViewport).toBeVisible();
   const frame = reopened.locator('iframe[title="Weekly total"]');
+  await expect
+    .poll(
+      async () => {
+        if ((await frame.count()) > 0) return true;
+        await transcriptViewport.evaluate((element) => {
+          element.scrollTop = 0;
+        });
+        return (await frame.count()) > 0;
+      },
+      { timeout: 15_000 },
+    )
+    .toBe(true);
   await frame.scrollIntoViewIfNeeded();
   await expect(frame).toBeInViewport();
   const outerEdgeVisible = await frame.evaluate((element) => {
