@@ -29,6 +29,7 @@ import {
   type Api,
   type AssistantMessage,
   type AssistantMessageEventStream,
+  type Message,
   type Model,
 } from "@earendil-works/pi-ai";
 import {
@@ -58,7 +59,10 @@ import {
   syncChatMessagesToPiSession,
   projectVisibleHistoryWithoutSkills,
 } from "./pi-compaction-session-store.js";
-import type { ResolvedModelRuntime } from "./model-runtime-core.js";
+import { buildModel, type ResolvedModelRuntime } from "./model-runtime-core.js";
+import { parseModelCatalog, resolveProviderRuntimeLimits } from "./models-catalog-core.js";
+import { createCompactionPrecomputes } from "./compaction-precompute.js";
+import { sideCallModelKey } from "./side-call-prefix.js";
 import type { ChatMessage } from "./types.js";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { UsageLimitGate, usageLimitMaxWaitMs } from "./usage-limit-core.js";
@@ -5101,6 +5105,116 @@ test("modifying a file's ctime, mtime, or size invalidates only that file's cach
     `${path.resolve(ctimeTarget)}.pi084-backup`,
   ]);
   await assert.rejects(() => stat(ctimeTarget), { code: "ENOENT" });
+});
+
+test("PiCompactionCoordinator precomputes and auto-compacts against the 384k Claude working cap", async () => {
+  const catalog = parseModelCatalog({
+    anthropic: {
+      models: {
+        "claude-opus-5-5": {
+          name: "Claude Opus 5.5",
+          family: "claude-opus",
+          limit: { context: 1_000_000, output: 128_000 },
+        },
+      },
+    },
+  });
+  const anthropicProvider = {
+    id: "anthropic",
+    kind: "anthropic" as const,
+    label: "Anthropic",
+    baseUrl: "https://api.anthropic.com",
+    models: ["claude-opus-5-5"],
+    needsKey: true,
+    isPreset: true,
+  };
+  const limits = resolveProviderRuntimeLimits(catalog, anthropicProvider, "claude-opus-5-5");
+  const built = buildModel(anthropicProvider, "claude-opus-5-5", limits);
+  assert.equal(built.contextWindow, 384_000);
+
+  const { faux, models, model: fixtureModel } = compactionFixture();
+  const cappedModel: Model<Api> = {
+    ...fixtureModel,
+    contextWindow: built.contextWindow,
+    maxTokens: built.maxTokens,
+  };
+  let summaryCalls = 0;
+  faux.setResponses([
+    () => {
+      summaryCalls += 1;
+      return fauxAssistantMessage(structuredSummary("precomputed-384k-checkpoint"));
+    },
+    () => {
+      summaryCalls += 1;
+      return fauxAssistantMessage(structuredSummary("threshold-384k-checkpoint"));
+    },
+  ]);
+
+  const session = await memorySession("claude-384k-cap");
+  const registry = createCompactionPrecomputes();
+
+  // Trigger is 384,000 - 16,384 = 367,616; 80% precompute start is 294,092.8.
+  await appendCompressibleHistory(session, cappedModel, "capped-turn");
+  const atPrecompute = assistant(cappedModel, {
+    input: 300_000,
+    text: "still below 367,616 compaction trigger but above 80% precompute threshold",
+    timestamp: Date.now() + 1_000,
+  });
+  const beforePrecompute = (await session.buildContext()).messages;
+  await session.appendMessage(atPrecompute);
+
+  const events: PiCompactionEvent[] = [];
+  const coordinator = new PiCompactionCoordinator({
+    session,
+    models,
+    model: cappedModel,
+    thinkingLevel: "off",
+    onEvent: (event) => events.push(event),
+    settings: {
+      enabled: true,
+      reserveTokens: DEFAULT_COMPACTION_RESERVE_TOKENS,
+      keepRecentTokens: 100,
+    },
+    cachedPrefix: async () => ({
+      conversationId: "claude-384k-cap",
+      modelKey: sideCallModelKey(cappedModel),
+      provider: cappedModel.provider,
+      modelId: cappedModel.id,
+      context: normalizeContext({
+        systemPrompt: "You are a coding agent.",
+        messages: beforePrecompute as Message[],
+      }),
+      options: {},
+      requestStartedAt: Date.now(),
+      expiresAt: Date.now() + 300_000,
+      response: atPrecompute,
+    }),
+    approvedMemoryFacts: async () => [],
+    precompute: {
+      registry,
+      chatKey: "claude-384k-cap",
+      allowed: () => true,
+    },
+  });
+
+  const precomputeCheck = await coordinator.check(atPrecompute);
+  assert.equal(precomputeCheck.compacted, false);
+  assert.equal(registry.has("claude-384k-cap"), true);
+  for (let tick = 0; tick < 50 && registry.running("claude-384k-cap"); tick += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.equal(summaryCalls, 1, "background precompute should run near 80% of 367,616");
+
+  // Crossing 367,616 triggers auto-compaction well before 983k.
+  const atTrigger = assistant(cappedModel, {
+    input: 368_000,
+    text: "crossed 367,616 working trigger",
+    timestamp: Date.now() + 2_000,
+  });
+  await session.appendMessage(atTrigger);
+  const compactCheck = await coordinator.check(atTrigger);
+  assert.equal(compactCheck.compacted, true);
+  assert.ok(events.some((event) => event.type === "end" && event.reason === "threshold"));
 });
 
 test("learned fallback media bounds survive threshold compaction", async () => {

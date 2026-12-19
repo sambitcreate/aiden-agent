@@ -2,7 +2,10 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import {
+  CLAUDE_WORKING_CONTEXT_CAP,
   CONSERVATIVE_RUNTIME_LIMITS,
+  OPENAI_DEFAULT_WORKING_CONTEXT_CAP,
+  OPENAI_SOL_TERRA_WORKING_CONTEXT_CAP,
   createModelCatalogLoader,
   lookupCatalogModelInfo,
   parseModelCatalog,
@@ -1214,4 +1217,331 @@ test("runtime metadata stays offline and only models.dev data is packaged", asyn
     "utf8",
   );
   assert.match(capabilityUpdater, /https:\/\/models\.dev\/api\.json/u);
+});
+
+test("parseModelCatalog validates limit.input and cost.tiers fields", () => {
+  const valid = parseModelCatalog({
+    openai: {
+      models: {
+        "gpt-tiered": {
+          name: "GPT Tiered",
+          limit: { context: 1_050_000, input: 922_000, output: 128_000 },
+          cost: {
+            input: 2,
+            output: 10,
+            cache_read: 0.1,
+            cache_write: 2.5,
+            tiers: [
+              {
+                input: 4,
+                output: 15,
+                cache_read: 0.2,
+                cache_write: 5,
+                tier: { type: "context", size: 272_000 },
+              },
+            ],
+          },
+        },
+      },
+    },
+  });
+  assert.equal(valid.openai?.models?.["gpt-tiered"]?.limit?.input, 922_000);
+
+  assert.throws(
+    () =>
+      parseModelCatalog({
+        openai: { models: { bad: { name: "Bad", limit: { context: 400_000, input: -1 } } } },
+      }),
+    /limit\.input/u,
+  );
+  assert.throws(
+    () =>
+      parseModelCatalog({
+        openai: { models: { bad: { name: "Bad", cost: { input: 1, tiers: "invalid" } } } },
+      }),
+    /cost\.tiers must be an array/u,
+  );
+  assert.throws(
+    () =>
+      parseModelCatalog({
+        openai: {
+          models: {
+            bad: {
+              name: "Bad",
+              cost: { input: 1, tiers: [{ input: 2, tier: { type: "", size: 272_000 } }] },
+            },
+          },
+        },
+      }),
+    /tier must have a non-empty type/u,
+  );
+  assert.throws(
+    () =>
+      parseModelCatalog({
+        openai: {
+          models: {
+            bad: {
+              name: "Bad",
+              cost: { input: 1, tiers: [{ input: -2, tier: { type: "context", size: 272_000 } }] },
+            },
+          },
+        },
+      }),
+    /cost\.tiers\[0\]\.input/u,
+  );
+});
+
+test("resolveRuntimeLimits uses min(limit.input, limit.context) for 400k models with 272k input", async () => {
+  const catalog = parseModelCatalog(
+    JSON.parse(
+      await readFile(new URL("../../resources/model-capabilities.json", import.meta.url), "utf8"),
+    ) as unknown,
+  );
+
+  for (const modelId of ["gpt-5", "gpt-5.2"]) {
+    assert.equal(resolveRuntimeLimits(catalog, "openai", modelId).contextWindow, 272_000);
+    assert.equal(
+      resolveProviderRuntimeLimits(
+        catalog,
+        { id: "openai", kind: "openai", baseUrl: "https://api.openai.com/v1" },
+        modelId,
+        { contextWindow: 400_000, maxTokens: 128_000, reasoning: true, input: ["text", "image"] },
+      ).contextWindow,
+      272_000,
+    );
+  }
+
+  const synthetic = parseModelCatalog({
+    openai: {
+      models: {
+        "input-gt-context": {
+          name: "Input > Context",
+          limit: { context: 128_000, input: 256_000 },
+        },
+        "input-only": { name: "Input Only", limit: { input: 192_000 } },
+      },
+    },
+  });
+  assert.equal(
+    resolveRuntimeLimits(synthetic, "openai", "input-gt-context").contextWindow,
+    128_000,
+  );
+  assert.equal(resolveRuntimeLimits(synthetic, "openai", "input-only").contextWindow, 192_000);
+});
+
+test("resolveProviderRuntimeLimits applies Claude, OpenAI/Codex, and GPT tier working caps", async () => {
+  const catalog = parseModelCatalog(
+    JSON.parse(
+      await readFile(new URL("../../resources/model-capabilities.json", import.meta.url), "utf8"),
+    ) as unknown,
+  );
+  const anthropic = {
+    id: "anthropic",
+    kind: "anthropic" as const,
+    baseUrl: "https://api.anthropic.com",
+  };
+  const openai = {
+    id: "openai",
+    kind: "openai" as const,
+    baseUrl: "https://api.openai.com/v1",
+  };
+  const codex = {
+    id: "openai-codex",
+    kind: "openai" as const,
+    baseUrl: "https://chatgpt.com/backend-api",
+  };
+  const azure = {
+    id: "azure",
+    kind: "openai" as const,
+    baseUrl: "https://example.openai.azure.com",
+  };
+  const openrouter = {
+    id: "openrouter",
+    kind: "openai" as const,
+    baseUrl: "https://openrouter.ai/api/v1",
+  };
+
+  for (const modelId of [
+    "claude-opus-5-5",
+    "claude-sonnet-5-5",
+    "claude-opus-4-6",
+    "claude-sonnet-4-6",
+  ]) {
+    const limits = resolveProviderRuntimeLimits(catalog, anthropic, modelId);
+    assert.equal(
+      limits.contextWindow,
+      CLAUDE_WORKING_CONTEXT_CAP,
+      `${modelId} should resolve to 384,000`,
+    );
+  }
+
+  for (const provider of [codex, openai]) {
+    for (const modelId of ["gpt-6.2-sol", "gpt-6.1-sol"]) {
+      const limits = resolveProviderRuntimeLimits(catalog, provider, modelId);
+      assert.equal(
+        limits.contextWindow,
+        OPENAI_SOL_TERRA_WORKING_CONTEXT_CAP,
+        `${provider.id}/${modelId} should resolve to 500,000`,
+      );
+    }
+  }
+
+  for (const provider of [openai, codex, azure]) {
+    assert.equal(
+      resolveProviderRuntimeLimits(catalog, provider, "gpt-6.2-astra").contextWindow,
+      OPENAI_DEFAULT_WORKING_CONTEXT_CAP,
+      `${provider.id}/gpt-6.2-astra should resolve to 272,000`,
+    );
+  }
+  assert.equal(
+    resolveProviderRuntimeLimits(catalog, azure, "gpt-6.2-sol").contextWindow,
+    OPENAI_DEFAULT_WORKING_CONTEXT_CAP,
+  );
+  assert.equal(
+    resolveProviderRuntimeLimits(catalog, openrouter, "openai/gpt-6.1-sol").contextWindow,
+    OPENAI_DEFAULT_WORKING_CONTEXT_CAP,
+  );
+  assert.equal(
+    resolveProviderRuntimeLimits(catalog, codex, "gpt-5.6-sol").contextWindow,
+    OPENAI_DEFAULT_WORKING_CONTEXT_CAP,
+  );
+  assert.equal(
+    resolveProviderRuntimeLimits(catalog, openai, "gpt-5.3-codex").contextWindow,
+    OPENAI_DEFAULT_WORKING_CONTEXT_CAP,
+  );
+});
+
+test("resolveProviderRuntimeLimits honors overrides, excludes local/custom providers, never increases windows, and clamps maxTokens", () => {
+  const catalog = parseModelCatalog({
+    anthropic: {
+      models: {
+        "claude-opus-5-5": {
+          name: "Claude Opus 5.5",
+          family: "claude-opus",
+          limit: { context: 1_000_000, output: 500_000 },
+        },
+        "claude-3-5-sonnet": {
+          name: "Claude 3.5 Sonnet",
+          family: "claude-sonnet",
+          limit: { context: 200_000, output: 8_192 },
+        },
+      },
+    },
+    openai: {
+      models: {
+        "gpt-6.1-terra": {
+          name: "GPT-6.1 Terra",
+          family: "gpt-terra",
+          limit: { context: 1_050_000, input: 922_000, output: 128_000 },
+        },
+      },
+    },
+    azure: {
+      models: {
+        "gpt-multi-tier": {
+          name: "GPT Multi Tier",
+          family: "gpt",
+          limit: { context: 1_050_000, output: 300_000 },
+          cost: {
+            input: 2,
+            output: 10,
+            cache_read: 0.2,
+            cache_write: 2.5,
+            tiers: [
+              // Same price tier must be ignored.
+              { input: 2, output: 10, tier: { type: "context", size: 100_000 } },
+              // Higher tier at 400k and smaller increasing cache_write tier at 250k.
+              { input: 4, output: 20, tier: { type: "context", size: 400_000 } },
+              { cache_write: 5, tier: { type: "context", size: 250_000 } },
+            ],
+          },
+        },
+      },
+    },
+  });
+
+  // Explicit overrides.contextLength bypasses automatic working caps.
+  const overridden = resolveProviderRuntimeLimits(
+    catalog,
+    {
+      id: "anthropic",
+      kind: "anthropic",
+      baseUrl: "https://api.anthropic.com",
+      modelMetadata: {
+        "claude-opus-5-5": {
+          source: "provider",
+          overrides: { contextLength: 1_000_000 },
+        },
+      },
+    },
+    "claude-opus-5-5",
+  );
+  assert.equal(overridden.contextWindow, 1_000_000);
+  assert.equal(overridden.maxTokens, 500_000);
+
+  // Automatic cap clamps maxTokens so it never exceeds the capped contextWindow.
+  const clamped = resolveProviderRuntimeLimits(
+    catalog,
+    { id: "anthropic", kind: "anthropic", baseUrl: "https://api.anthropic.com" },
+    "claude-opus-5-5",
+  );
+  assert.equal(clamped.contextWindow, CLAUDE_WORKING_CONTEXT_CAP);
+  assert.equal(clamped.maxTokens, CLAUDE_WORKING_CONTEXT_CAP);
+
+  // Smaller raw catalog windows are never increased by automatic caps.
+  const smaller = resolveProviderRuntimeLimits(
+    catalog,
+    { id: "anthropic", kind: "anthropic", baseUrl: "https://api.anthropic.com" },
+    "claude-3-5-sonnet",
+  );
+  assert.equal(smaller.contextWindow, 200_000);
+
+  // Direct OpenAI GPT-6.1+ Terra caps at 500,000.
+  assert.equal(
+    resolveProviderRuntimeLimits(
+      catalog,
+      { id: "openai", kind: "openai", baseUrl: "https://api.openai.com/v1" },
+      "gpt-6.1-terra",
+    ).contextWindow,
+    OPENAI_SOL_TERRA_WORKING_CONTEXT_CAP,
+  );
+
+  // Metered multi-tier GPT picks the smallest context tier with any cost increase and clamps maxTokens.
+  const multiTier = resolveProviderRuntimeLimits(
+    catalog,
+    { id: "azure", kind: "openai", baseUrl: "https://example.openai.azure.com" },
+    "gpt-multi-tier",
+  );
+  assert.equal(multiTier.contextWindow, 250_000);
+  assert.equal(multiTier.maxTokens, 250_000);
+
+  // Local and custom providers never receive automatic provider working caps.
+  const customProvider = resolveProviderRuntimeLimits(
+    catalog,
+    {
+      id: "custom:anthropic-proxy",
+      kind: "anthropic",
+      baseUrl: "https://proxy.example.test",
+      modelMetadata: {
+        "claude-opus-5-5": { source: "provider", contextLength: 1_000_000 },
+      },
+    },
+    "claude-opus-5-5",
+  );
+  assert.equal(customProvider.contextWindow, 1_000_000);
+
+  const localProvider = resolveProviderRuntimeLimits(
+    catalog,
+    {
+      id: "anthropic",
+      kind: "anthropic",
+      baseUrl: "http://127.0.0.1:8080",
+      deployment: "local",
+      modelMetadata: {
+        "claude-opus-5-5": { source: "provider", contextLength: 1_000_000 },
+      },
+    },
+    "claude-opus-5-5",
+  );
+  assert.equal(localProvider.contextWindow, 1_000_000);
 });
