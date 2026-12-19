@@ -1,7 +1,6 @@
 import * as React from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { chatsApi } from "../ipc";
-import { queryKeys } from "../queries";
+import { queryKeys, refreshLocalChatWindow } from "../queries";
 import { isChatCacheDeleted } from "../chat-deletion-cache";
 import { localHostAdapter } from "./local-host-adapter";
 import {
@@ -40,11 +39,7 @@ export function useObservedLocalRun(
           await queryClient.cancelQueries({ queryKey: chatKey, exact: true });
           if (isChatCacheDeleted(target.chatId)) return { kind: "gone" };
           // A competing read cancelling this one rejects; the observer retries.
-          const chat = await queryClient.fetchQuery({
-            queryKey: chatKey,
-            queryFn: () => chatsApi.get(target.chatId),
-            staleTime: 0,
-          });
+          const chat = await refreshLocalChatWindow(queryClient, target.chatId);
           void queryClient.invalidateQueries({ queryKey: queryKeys.chats });
           return chat ? { kind: "read", messages: chat.messages } : { kind: "gone" };
         },

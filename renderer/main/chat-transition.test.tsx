@@ -815,10 +815,10 @@ test("terminal chat snapshots reach cache before visual stream handoff awaits", 
     "const handleSend = React.useCallback(",
   );
   const done = between(generation, "onDone: async", "onError:");
-  const doneCacheIndex = done.indexOf("qc.setQueryData(queryKeys.chat(chatId), settledChat)");
+  const doneCacheIndex = done.indexOf("qc.setQueryData<Chat | null>(queryKeys.chat(chatId),");
   assert.ok(doneCacheIndex >= 0 && doneCacheIndex < done.indexOf("await waitForStreamHandoff"));
   const error = generation.slice(generation.indexOf("onError:"));
-  const errorCacheIndex = error.indexOf("qc.setQueryData(queryKeys.chat(chatId), settledChat)");
+  const errorCacheIndex = error.indexOf("qc.setQueryData<Chat | null>(queryKeys.chat(chatId),");
   assert.ok(errorCacheIndex >= 0 && errorCacheIndex < error.indexOf("await waitForStreamHandoff"));
 });
 
@@ -907,7 +907,7 @@ test("sidebar prefetches a chat before the click so the pane does not blank", ()
   assert.match(sidebar, /const prefetchChat = React\.useCallback\(/u);
   assert.match(
     sidebar,
-    /qc\.prefetchQuery\(\{\s*queryKey: queryKeys\.chat\(id\),\s*queryFn: \(\) => chatsApi\.get\(id\),/u,
+    /qc\.prefetchQuery\(\{\s*queryKey: queryKeys\.chat\(id\),\s*queryFn: \(\) => chatsApi\.getWindow\(id, \{ edge: "newest" \}\),/u,
   );
   assert.match(sidebar, /dispatchRef\.current\.prefetchChat\(chat\.id\)/u);
   assert.match(sidebar, /onPointerEnter=\{onPointerEnterOrFocus\}/u);

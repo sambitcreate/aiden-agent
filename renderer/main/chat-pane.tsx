@@ -1,4 +1,5 @@
 import { hostQueryKeys } from "../lib/hosts/host-query-keys";
+import { useStableCallback } from "../lib/use-stable-callback";
 import { ChatLineageLine } from "./chat-lineage-line";
 import { remoteNewChatDraftKey } from "../lib/hosts/remote-new-chat-draft-key";
 import {
@@ -448,7 +449,19 @@ import {
   isAcpHarnessProvider,
   type AcpHarnessBlockedSurface,
 } from "../shared/acp-harness";
-import { useChatFind } from "../components/chat-find-bar";
+import { useChatFind, type ChatFindLocalSearch } from "../components/use-chat-find";
+import {
+  LOCAL_CHAT_MAX_WINDOW_MESSAGES,
+  LOCAL_CHAT_WINDOW_PAGE_SIZE,
+  mergeRefreshedLocalWindow,
+  mergeSettledLocalChatSnapshot,
+} from "../lib/chat-window";
+
+let chatWindowPagingPromise: Promise<typeof import("../lib/chat-window-paging")> | null = null;
+function loadChatWindowPaging() {
+  chatWindowPagingPromise ??= import("../lib/chat-window-paging");
+  return chatWindowPagingPromise;
+}
 
 const ANTHROPIC_PROVIDER_ID = "anthropic";
 const VISUAL_ARTIFACT_STAGING_UNAVAILABLE_MESSAGE =
@@ -542,7 +555,9 @@ export function ChatPane({ chatId }: { chatId: string }) {
       ? chatId
       : null;
   const effectiveWorkspaceIdRef = React.useRef(effectiveWorkspaceId);
-  effectiveWorkspaceIdRef.current = effectiveWorkspaceId;
+  React.useInsertionEffect(() => {
+    effectiveWorkspaceIdRef.current = effectiveWorkspaceId;
+  }, [effectiveWorkspaceId]);
   // A moved or deleted folder is named above the composer, and a send is
   // refused before it reaches the agent (main refuses it again at start).
   const folderWorkspaceId =
@@ -641,9 +656,11 @@ export function ChatPane({ chatId }: { chatId: string }) {
     [chatId, newChatActions],
   );
   const folderWorkspaceRef = React.useRef<{ id: string; name: string } | undefined>(undefined);
-  folderWorkspaceRef.current = folderWorkspaceId
-    ? { id: folderWorkspaceId, name: effectiveWorkspace!.name }
-    : undefined;
+  React.useInsertionEffect(() => {
+    folderWorkspaceRef.current = folderWorkspaceId
+      ? { id: folderWorkspaceId, name: effectiveWorkspace!.name }
+      : undefined;
+  }, [folderWorkspaceId, effectiveWorkspace]);
   // Agent-backed models need someone answering approvals in an ordinary chat.
   const agentBlockedSurface: AcpHarnessBlockedSurface | undefined = chat.data?.botId
     ? "bot"
@@ -916,15 +933,14 @@ export function ChatPane({ chatId }: { chatId: string }) {
   const [contextCompactedFlash, setContextCompactedFlash] = React.useState(false);
   const contextCompactedTimerRef = React.useRef<number | null>(null);
   type ContextDraft = { draftText?: string; attachments?: Attachment[] };
-  const contextFetchRef = React.useRef<
-    (chatId: string, visibleDraft?: ContextDraft) => Promise<ChatContextPressureV1 | null>
-  >(async () => null);
-  contextFetchRef.current = (targetChatId, visibleDraft) =>
-    chatsApi.contextPressure(targetChatId, { ...visibleDraft, providerId, modelId: model });
+  const fetchContextPressure = useStableCallback(
+    (targetChatId: string, visibleDraft?: ContextDraft) =>
+      chatsApi.contextPressure(targetChatId, { ...visibleDraft, providerId, modelId: model }),
+  );
   const [contextFeed] = React.useState(
     () =>
       new ContextPressureFeed<ContextDraft>({
-        fetch: (targetChatId, visibleDraft) => contextFetchRef.current(targetChatId, visibleDraft),
+        fetch: fetchContextPressure,
         publish: setContextPressure,
         publishHistory: (pressure, owner) => setContextHistory({ chatId: owner, pressure }),
       }),
@@ -932,6 +948,7 @@ export function ChatPane({ chatId }: { chatId: string }) {
   // ChatPane stays mounted across chat navigation (see chat-transition tests),
   // so drop the previous chat's reading, compaction chrome and pending timers
   // before the new chat paints; the feed voids in-flight ambient responses.
+  // check-aiden-rules: allow no-unreasoned-state-sync resets external ContextPressureFeed and compaction timer before paint on chat switch
   React.useLayoutEffect(() => {
     contextFeed.showChat(draft ? null : chatId);
     setContextCompactPending(false);
@@ -1104,8 +1121,7 @@ export function ChatPane({ chatId }: { chatId: string }) {
     environmentPanel.closeAll();
   }, [chat.data, effectiveWorkspace, environmentPanel.closeAll, terminal.open, terminal.toggle]);
 
-  const liveTurnStoreRef = React.useRef<LiveTurnStore | null>(null);
-  const liveTurnStore = (liveTurnStoreRef.current ??= new LiveTurnStore());
+  const [liveTurnStore] = React.useState(() => new LiveTurnStore());
   const {
     hasStreamingText,
     hasUnpersistedResponse,
@@ -1126,7 +1142,9 @@ export function ChatPane({ chatId }: { chatId: string }) {
     skipInitialStatus: true,
   });
   const readAloudRef = React.useRef(readAloudController);
-  readAloudRef.current = readAloudController;
+  React.useInsertionEffect(() => {
+    readAloudRef.current = readAloudController;
+  }, [readAloudController]);
   const [approvals, setApprovals] = React.useState<ApprovalPrompt[]>(NO_APPROVALS);
   // After a Deny, the composer invites the user to say what to do instead,
   // until they send something or leave the chat.
@@ -1160,12 +1178,94 @@ export function ChatPane({ chatId }: { chatId: string }) {
   const goalRoundTokenRef = React.useRef<string | null>(null);
   const mountedRef = React.useRef(true);
   const chatIdRef = React.useRef(chatId);
-  const todoSnapshotReadFenceRef = React.useRef<TodoSnapshotReadFence | null>(null);
-  const todoSnapshotReadFence = (todoSnapshotReadFenceRef.current ??= new TodoSnapshotReadFence());
+  const [todoSnapshotReadFence] = React.useState(() => new TodoSnapshotReadFence());
   const btwViewRef = React.useRef<BtwLiveView | null>(null);
   const composerRef = React.useRef<HTMLTextAreaElement | null>(null);
   useCommandHandler("composer.focus", () => composerRef.current?.focus());
-  const findBar = useChatFind(chatId);
+  const windowLoadInFlightRef = React.useRef<string | null>(null);
+  // Shared monotonic epoch & request sequence across all window paging and jump
+  // operations so late/out-of-order IPC responses can never splice into a
+  // replaced window or overwrite a newer jump.
+  const windowEpochRef = React.useRef(0);
+  const windowRequestSeqRef = React.useRef(0);
+
+  React.useLayoutEffect(() => {
+    windowEpochRef.current += 1;
+    windowRequestSeqRef.current += 1;
+    windowLoadInFlightRef.current = null;
+  }, [chatId]);
+
+  const localWindowPagingContext = React.useMemo(
+    () => ({
+      qc,
+      chatIdRef,
+      windowLoadInFlightRef,
+      windowEpochRef,
+      windowRequestSeqRef,
+    }),
+    [qc],
+  );
+
+  const handleJumpToNewest = React.useCallback(async () => {
+    if (openedDraft) return;
+    const mod = await loadChatWindowPaging();
+    await mod.jumpToNewestLocalWindow(localWindowPagingContext);
+  }, [localWindowPagingContext, openedDraft]);
+
+  const handleLoadOlder = React.useCallback(() => {
+    if (openedDraft || windowLoadInFlightRef.current) return;
+    const pendingToken = "older:pending";
+    windowLoadInFlightRef.current = pendingToken;
+    void loadChatWindowPaging()
+      .then((mod) => mod.loadOlderLocalWindow(localWindowPagingContext, pendingToken))
+      .catch(() => {
+        if (windowLoadInFlightRef.current === pendingToken) {
+          windowLoadInFlightRef.current = null;
+        }
+      });
+  }, [localWindowPagingContext, openedDraft]);
+
+  const handleLoadNewer = React.useCallback(() => {
+    if (openedDraft || windowLoadInFlightRef.current) return;
+    const pendingToken = "newer:pending";
+    windowLoadInFlightRef.current = pendingToken;
+    void loadChatWindowPaging()
+      .then((mod) => mod.loadNewerLocalWindow(localWindowPagingContext, pendingToken))
+      .catch(() => {
+        if (windowLoadInFlightRef.current === pendingToken) {
+          windowLoadInFlightRef.current = null;
+        }
+      });
+  }, [localWindowPagingContext, openedDraft]);
+
+  const handleJumpToOldest = React.useCallback(() => {
+    if (openedDraft) return;
+    void loadChatWindowPaging()
+      .then((mod) => mod.jumpToOldestLocalWindow(localWindowPagingContext))
+      .catch(() => undefined);
+  }, [localWindowPagingContext, openedDraft]);
+
+  const handleJumpToMessage = React.useCallback(
+    async (messageId: string) => {
+      if (openedDraft) return;
+      const mod = await loadChatWindowPaging();
+      await mod.jumpToLocalWindowMessage(localWindowPagingContext, messageId);
+    },
+    [localWindowPagingContext, openedDraft],
+  );
+
+  const localChatSearch = React.useMemo<ChatFindLocalSearch | undefined>(
+    () =>
+      openedDraft
+        ? undefined
+        : {
+            search: (query) => chatsApi.search(chatId, query),
+            onJumpToMessage: handleJumpToMessage,
+          },
+    [chatId, handleJumpToMessage, openedDraft],
+  );
+
+  const findBar = useChatFind(chatId, true, localChatSearch);
   // A new-chat entry point (⌘N, New Agent, the sidebar +, New chat in…) asks
   // the draft's composer for focus; it may mount a few frames after navigation.
   React.useEffect(() => {
@@ -1226,7 +1326,9 @@ export function ChatPane({ chatId }: { chatId: string }) {
   );
   React.useEffect(() => () => liveTurnStore.dispose(), [liveTurnStore]);
 
-  chatIdRef.current = chatId;
+  React.useInsertionEffect(() => {
+    chatIdRef.current = chatId;
+  }, [chatId]);
   React.useEffect(() => {
     btwViewRef.current = btwView;
   }, [btwView]);
@@ -1310,6 +1412,7 @@ export function ChatPane({ chatId }: { chatId: string }) {
   // Reset transient state when switching chats. This runs as a layout effect so
   // the incoming chatId never paints a frame carrying the outgoing chat's
   // stream, timeline, or approvals.
+  // check-aiden-rules: allow no-unreasoned-state-sync resets external LiveTurnStore and TodoSnapshotReadFence before paint on chat switch
   React.useLayoutEffect(() => {
     pendingSettlementResyncRef.current = null;
     todoSnapshotReadFence.reset(chatId);
@@ -1441,7 +1544,9 @@ export function ChatPane({ chatId }: { chatId: string }) {
     subagentPillVisible,
   );
   const transcriptStreamingRef = React.useRef(false);
-  transcriptStreamingRef.current = hasDisplayedStreamingText;
+  React.useInsertionEffect(() => {
+    transcriptStreamingRef.current = hasDisplayedStreamingText;
+  }, [hasDisplayedStreamingText]);
   const showSubagentsInChat = React.useCallback((runIds: readonly string[]) => {
     // While text streams the transcript pins itself each frame, which would cut a smooth scroll short.
     const instant =
@@ -2326,14 +2431,20 @@ export function ChatPane({ chatId }: { chatId: string }) {
             ...(finalTimeline ? { generationTimeline: finalTimeline } : {}),
           });
           let settledChat: Chat | null | undefined = updatedChat;
+          let settlementSource: "full" | "delta" | "window" | null = updatedChat ? "full" : null;
           if (!settledChat && settlement) {
             const cached = qc.getQueryData<Chat | null>(queryKeys.chat(chatId));
             const merged = applyChatTurnSettlement(cached, settlement);
             if (merged.ok) {
               settledChat = merged.chat;
+              settlementSource = "delta";
             } else {
               try {
-                settledChat = await chatsApi.get(chatId);
+                settledChat = await chatsApi.getWindow(chatId, {
+                  edge: "newest",
+                  limit: LOCAL_CHAT_WINDOW_PAGE_SIZE,
+                });
+                if (settledChat) settlementSource = "window";
               } catch {
                 settledChat = undefined;
               }
@@ -2341,11 +2452,29 @@ export function ChatPane({ chatId }: { chatId: string }) {
             }
           }
           if (settledChat) {
+            const nextChat = settledChat;
             await qc.cancelQueries({ queryKey: queryKeys.chat(chatId), exact: true });
-            qc.setQueryData(queryKeys.chat(chatId), settledChat);
+            qc.setQueryData<Chat | null>(queryKeys.chat(chatId), (current) => {
+              if (settlementSource === "full") {
+                return mergeSettledLocalChatSnapshot(current, nextChat, {
+                  preserveHistoryWindow: true,
+                });
+              }
+              if (settlementSource === "window") {
+                return mergeRefreshedLocalWindow(current, nextChat, {
+                  preserveActiveWindow: true,
+                  maxMessages: LOCAL_CHAT_MAX_WINDOW_MESSAGES,
+                });
+              }
+              if (!settlement) return nextChat;
+              const latestMerged = applyChatTurnSettlement(current, settlement);
+              return latestMerged.ok ? latestMerged.chat : nextChat;
+            });
             void qc.invalidateQueries({ queryKey: queryKeys.chats });
           }
-          await waitForStreamHandoff(Boolean(full.trim()));
+          const viewingHistory =
+            qc.getQueryData<Chat | null>(queryKeys.chat(chatId))?.windowHasNewer === true;
+          await waitForStreamHandoff(!viewingHistory && Boolean(full.trim()));
           if (generationIntentRef.current !== generationIntent) return;
           if (mountedRef.current) {
             const resyncPending = Boolean(
@@ -2468,14 +2597,20 @@ export function ChatPane({ chatId }: { chatId: string }) {
             }
             const partial = resolvedPartialContent.trim();
             let settledChat: Chat | null | undefined = updatedChat;
+            let settlementSource: "full" | "delta" | "window" | null = updatedChat ? "full" : null;
             if (!settledChat && settlement) {
               const cached = qc.getQueryData<Chat | null>(queryKeys.chat(chatId));
               const merged = applyChatTurnSettlement(cached, settlement);
               if (merged.ok) {
                 settledChat = merged.chat;
+                settlementSource = "delta";
               } else {
                 try {
-                  settledChat = await chatsApi.get(chatId);
+                  settledChat = await chatsApi.getWindow(chatId, {
+                    edge: "newest",
+                    limit: LOCAL_CHAT_WINDOW_PAGE_SIZE,
+                  });
+                  if (settledChat) settlementSource = "window";
                 } catch {
                   settledChat = undefined;
                 }
@@ -2483,11 +2618,29 @@ export function ChatPane({ chatId }: { chatId: string }) {
               }
             }
             if (settledChat) {
+              const nextChat = settledChat;
               await qc.cancelQueries({ queryKey: queryKeys.chat(chatId), exact: true });
-              qc.setQueryData(queryKeys.chat(chatId), settledChat);
+              qc.setQueryData<Chat | null>(queryKeys.chat(chatId), (current) => {
+                if (settlementSource === "full") {
+                  return mergeSettledLocalChatSnapshot(current, nextChat, {
+                    preserveHistoryWindow: true,
+                  });
+                }
+                if (settlementSource === "window") {
+                  return mergeRefreshedLocalWindow(current, nextChat, {
+                    preserveActiveWindow: true,
+                    maxMessages: LOCAL_CHAT_MAX_WINDOW_MESSAGES,
+                  });
+                }
+                if (!settlement) return nextChat;
+                const latestMerged = applyChatTurnSettlement(current, settlement);
+                return latestMerged.ok ? latestMerged.chat : nextChat;
+              });
               void qc.invalidateQueries({ queryKey: queryKeys.chats });
             }
-            if (partial) {
+            const viewingHistory =
+              qc.getQueryData<Chat | null>(queryKeys.chat(chatId))?.windowHasNewer === true;
+            if (partial && !viewingHistory) {
               liveTurnStore.update({
                 streamingText: resolvedPartialContent,
                 streamComplete: true,
@@ -2947,6 +3100,7 @@ export function ChatPane({ chatId }: { chatId: string }) {
           }
           throw appendError;
         }
+        windowEpochRef.current += 1;
         await installAppendedChatSnapshot(qc, chatId, updated);
         if (firstDraft) {
           // Only suppress the immediate mount `chats:get` when this pane is
@@ -3793,8 +3947,7 @@ export function ChatPane({ chatId }: { chatId: string }) {
   // Claim a cross-window handoff (e.g. expanding from the Floating Mini-Modal)
   // so an in-flight stream, pending approvals/questions, queued messages, and
   // unsent follow-up drafts transfer seamlessly into this ChatPane.
-  const claimPendingHandoffRef = React.useRef<() => void>(() => undefined);
-  claimPendingHandoffRef.current = () => {
+  const claimPendingHandoff = useStableCallback(() => {
     const buffer = createGenerationStreamBuffer();
     void claimChatHandoff({ chatId })
       .then((claimed) => {
@@ -3953,17 +4106,17 @@ export function ChatPane({ chatId }: { chatId: string }) {
       .catch(() => {
         buffer.dispose();
       });
-  };
+  });
 
   React.useEffect(() => {
     const run = () => {
       if (consumePendingChatHandoff(chatId)) {
-        claimPendingHandoffRef.current();
+        claimPendingHandoff();
       }
     };
     run();
     return subscribePendingChatHandoff(chatId, run);
-  }, [chatId]);
+  }, [chatId, claimPendingHandoff]);
   const [attachDialogOpen, setAttachDialogOpen] = React.useState(false);
   const [attachDialogMounted, setAttachDialogMounted] = React.useState(false);
   React.useEffect(() => {
@@ -4274,8 +4427,10 @@ export function ChatPane({ chatId }: { chatId: string }) {
       ? draft.gitMode
       : ("checkout" as const);
   const draftWorktreeBase = draftGitMode === "worktree" ? draft?.worktree?.baseRef : undefined;
-  draftWorktreeModeRef.current = draftGitMode === "worktree";
-  draftGitPendingRef.current = Boolean(draftGitPending);
+  React.useInsertionEffect(() => {
+    draftWorktreeModeRef.current = draftGitMode === "worktree";
+    draftGitPendingRef.current = Boolean(draftGitPending);
+  }, [draftGitMode, draftGitPending]);
 
   /** Move the draft back to the repository checkout when it sits in a worktree. */
   const moveDraftToRepositoryCheckout = React.useCallback(async () => {
@@ -5214,6 +5369,7 @@ export function ChatPane({ chatId }: { chatId: string }) {
         autoScrollResetKey={chatId}
         autoScrollDeps={[
           messages.length,
+          messages[messages.length - 1]?.id,
           hasDisplayedStreamingText,
           worktreeSend?.view.status,
           worktreeSend?.view.progress.phase,
@@ -5221,6 +5377,9 @@ export function ChatPane({ chatId }: { chatId: string }) {
           questionnaire?.promptId,
         ]}
         showScrollToBottomButton
+        onJumpToBottom={
+          !openedDraft && chat.data?.windowHasNewer === true ? handleJumpToNewest : undefined
+        }
         streaming={hasDisplayedStreamingText}
         {...composerFloatingRowOffsets(floatingChromeVisible, floatingRowHeight)}
         footer={
@@ -5804,6 +5963,12 @@ export function ChatPane({ chatId }: { chatId: string }) {
                 onFork={forkFromTranscript}
                 forkDisabledReason={forkDisabledReason}
                 onForkWithSummary={handleForkWithSummary}
+                hasOlder={!openedDraft && chat.data?.windowHasOlder === true}
+                hasNewer={!openedDraft && chat.data?.windowHasNewer === true}
+                onLoadOlder={openedDraft ? undefined : handleLoadOlder}
+                onLoadNewer={openedDraft ? undefined : handleLoadNewer}
+                onJumpToOldest={openedDraft ? undefined : handleJumpToOldest}
+                onJumpToNewest={openedDraft ? undefined : handleJumpToNewest}
                 forkSummary={
                   forkSummary
                     ? {
