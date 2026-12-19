@@ -218,6 +218,28 @@ test("aiden_system_proposals creates digest-pinned cards for spending, shortcuts
   );
   const movedView = await proposals.get(movedOut.proposalId);
   assert.ok(movedView?.warnings?.some((w) => w.includes("saved API key")));
+
+  // Re-keying a provider that already has a custom endpoint (without passing a new endpoint) stays host-only.
+  const rekeyExistingCustomOut = JSON.parse(
+    (
+      (
+        await tool.execute(
+          "sys-rekey-custom",
+          {
+            action: "propose_web_search_config",
+            providerId: "firecrawl",
+            requestApiKey: true,
+          },
+          undefined,
+          undefined,
+        )
+      ).content[0] as { text: string }
+    ).text,
+  );
+  const rekeyExistingCustomView = await proposals.get(rekeyExistingCustomOut.proposalId);
+  assert.equal(rekeyExistingCustomView?.kind, "system.web_search");
+  assert.equal(rekeyExistingCustomView?.remoteSupported, false);
+  assert.equal(rekeyExistingCustomView?.secretFields?.[0]?.key, "apiKey");
   webSearchState.hasCredential = false;
   webSearchState.currentEndpoint = undefined;
 
@@ -238,5 +260,5 @@ test("aiden_system_proposals creates digest-pinned cards for spending, shortcuts
   const updView = await proposals.get(updOut.proposalId);
   assert.equal(updView?.kind, "system.update_restart");
   assert.equal(updView?.remoteSupported, false);
-  assert.equal(presented.length, 6);
+  assert.equal(presented.length, 7);
 });

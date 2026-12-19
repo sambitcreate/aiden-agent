@@ -365,4 +365,45 @@ test("remoteAppProposals derives system.web_search eligibility from payload so a
   assert.equal(desktopApproved.status, "approved");
   assert.equal(commitCalls, 1);
   assert.equal(lastRemoteFlag, false);
+
+  // Even when payload has only { providerId } (no endpoint field), a live custom-endpoint policy check blocks remote approval.
+  const rekeyCard = await reloaded.create({
+    chatId: "chat-ws",
+    workspaceId: "ws-1",
+    kind: "system.web_search",
+    title: "Configure Web Search: Firecrawl",
+    summary: "Save Firecrawl API key.",
+    details: [{ label: "Provider", value: "Firecrawl (firecrawl)" }],
+    secretFields: [{ key: "apiKey", label: "Firecrawl API Key", required: true }],
+    payload: { providerId: "firecrawl" },
+    remoteSupported: true,
+  });
+  let liveCustomEndpointPresent = true;
+  const livePolicyBridge = createRemoteAppProposals({
+    isRemoteControlsEnabled: async () => true,
+    isAppControlPolicyEnabled: async () => true,
+    getChat: async () => ({
+      id: "chat-ws",
+      workspaceId: "ws-1",
+      messages: [{ role: "assistant", appProposals: [rekeyCard.ref] }],
+    }),
+    getProposal: (id) => reloaded.get(id),
+    isProposalRemotelyEligible: async () => !liveCustomEndpointPresent,
+    respondProposal: (input, opts) => reloaded.respond(input, opts),
+  });
+  const liveBlockedView = await livePolicyBridge.get(authority, "chat-ws", rekeyCard.view.id);
+  assert.equal(liveBlockedView.remoteSupported, false);
+  assert.equal(liveBlockedView.secretFields, undefined);
+  await assert.rejects(
+    livePolicyBridge.respond(authority, "chat-ws", rekeyCard.view.id, {
+      decision: "approve",
+      digest: rekeyCard.view.digest,
+      secrets: { apiKey: "fc-secret-1234567890" },
+    }),
+    /Finish this approval on your computer/u,
+  );
+  assert.equal(commitCalls, 1);
+  liveCustomEndpointPresent = false;
+  const liveAllowedView = await livePolicyBridge.get(authority, "chat-ws", rekeyCard.view.id);
+  assert.equal(liveAllowedView.remoteSupported, true);
 });

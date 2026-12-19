@@ -1272,6 +1272,14 @@ appProposalService.registerHandler(
           ...(data.endpoint !== undefined ? { endpoint: data.endpoint } : {}),
         }
       : undefined;
+    if (
+      remote &&
+      (data.endpoint !== undefined ||
+        Boolean(effectiveProviderConfig?.endpoint?.trim()) ||
+        def?.credentialKind === "endpoint-and-api-key")
+    ) {
+      throw new Error("Custom Web Search endpoints must be confirmed on your desktop computer.");
+    }
 
     let credentialRef:
       | import("../web-search-credential-core.js").WebSearchCredentialReference

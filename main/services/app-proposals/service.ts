@@ -113,10 +113,11 @@ export function isProposalRemotelyEligible(kind: AppProposalKind, payload: unkno
   if (!REMOTELY_ELIGIBLE_PROPOSAL_KINDS.has(kind)) return false;
   if (kind === "system.web_search") {
     if (!payload || typeof payload !== "object" || Array.isArray(payload)) return false;
-    if (
-      Object.prototype.hasOwnProperty.call(payload, "endpoint") &&
-      (payload as { endpoint?: unknown }).endpoint !== undefined
-    ) {
+    const data = payload as { endpoint?: unknown; providerId?: unknown };
+    if (Object.prototype.hasOwnProperty.call(payload, "endpoint") && data.endpoint !== undefined) {
+      return false;
+    }
+    if (data.providerId === "searxng") {
       return false;
     }
   }
@@ -340,6 +341,15 @@ export class AppProposalService {
     await this.ensureCache();
     const found = this.cacheById?.get(proposalId);
     return found ? toView(found) : null;
+  }
+
+  /** Internal main-process lookup for deriving live policy eligibility from the persisted payload. */
+  async getPayload(
+    proposalId: string,
+  ): Promise<{ kind: AppProposalKind; payload: unknown } | null> {
+    await this.ensureCache();
+    const found = this.cacheById?.get(proposalId);
+    return found ? { kind: found.kind, payload: found.payload } : null;
   }
 
   async list(filter?: { chatId?: string; status?: AppProposalStatus }): Promise<AppProposalView[]> {

@@ -311,6 +311,7 @@ export function createAidenSystemProposalsTool(options: {
           let providerId: WebSearchProviderId | undefined;
           let providerLabel: string | undefined;
           let normalizedEndpoint: string | undefined;
+          let hasCustomEndpoint = false;
           const secretFields: AppProposalSecretField[] = [];
           const details: AppProposalDetailRow[] = [];
           const warnings: string[] = [];
@@ -382,6 +383,13 @@ export function createAidenSystemProposalsTool(options: {
               throw new Error(
                 `Web Search provider "${providerId}" is not available in this build.`,
               );
+            }
+            if (
+              normalizedEndpoint !== undefined ||
+              Boolean(state.currentEndpoint?.trim()) ||
+              def.credentialKind === "endpoint-and-api-key"
+            ) {
+              hasCustomEndpoint = true;
             }
             if (
               def.credentialKind === "endpoint-and-api-key" &&
@@ -469,8 +477,8 @@ export function createAidenSystemProposalsTool(options: {
               ...(args.setActiveProvider ? { setActiveProvider: true } : {}),
             },
             approveLabel: "Save Web Search",
-            // Keep custom host-local endpoints host-only to prevent remote SSRF approvals.
-            remoteSupported: normalizedEndpoint === undefined,
+            // Keep proposed or existing custom endpoints host-only to prevent remote SSRF or private-endpoint key changes.
+            remoteSupported: !hasCustomEndpoint,
           });
           if (signal?.aborted) throw new Error("System action was cancelled.");
           options.present(ref);

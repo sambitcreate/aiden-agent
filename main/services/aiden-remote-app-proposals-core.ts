@@ -206,6 +206,8 @@ export interface RemoteAppProposalsDeps {
     | undefined
   >;
   getProposal(proposalId: string): Promise<AppProposalView | null>;
+  /** Optional live-settings eligibility check (e.g. rejects existing custom Web Search endpoints remotely). */
+  isProposalRemotelyEligible?(proposalId: string): Promise<boolean>;
   respondProposal(
     input: AppProposalDecisionInput,
     options: {
@@ -289,7 +291,12 @@ export function createRemoteAppProposals(deps: RemoteAppProposalsDeps) {
       proposalId: string,
     ): Promise<AppProposalView> {
       const { view } = await loadTarget(authority, chatId, proposalId);
-      return sanitizeProposalViewForRemote(view);
+      const liveEligible = deps.isProposalRemotelyEligible
+        ? await deps.isProposalRemotelyEligible(proposalId)
+        : true;
+      return sanitizeProposalViewForRemote(
+        liveEligible ? view : { ...view, remoteSupported: false },
+      );
     },
 
     async respond(
@@ -310,9 +317,13 @@ export function createRemoteAppProposals(deps: RemoteAppProposalsDeps) {
       const decision = parseRemoteAppProposalDecision(proposalId, rawBody);
       if (decision.decision === "approve") {
         const requiredCapabilities = REMOTE_APPROVAL_REQUIRED_CAPABILITIES[view.kind];
+        const liveEligible = deps.isProposalRemotelyEligible
+          ? await deps.isProposalRemotelyEligible(proposalId)
+          : true;
         if (
           view.remoteSupported !== true ||
           !requiredCapabilities ||
+          !liveEligible ||
           hasWebSearchEndpointDetail(view)
         ) {
           throw new AidenRemoteServiceError(
