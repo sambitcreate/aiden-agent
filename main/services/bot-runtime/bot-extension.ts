@@ -6,10 +6,21 @@ import {
   commandReadingForCall,
   type CommandReading,
 } from "../../../renderer/shared/command-reading.js";
-import { BOT_MESSAGE_INPUT_KIND, type BotMessageInputMetadata } from "./bot-input-entry.js";
-import { BOT_ROUTINE_INPUT_KIND } from "./bot-input-entry.js";
+import {
+  BOT_MESSAGE_INPUT_KIND,
+  BOT_PERSON_INPUT_KIND,
+  BOT_ROUTINE_INPUT_KIND,
+  type BotMessageInputMetadata,
+} from "./bot-input-entry.js";
 import { ownerRequestOf, type BotRunInputForJudge } from "./bot-owner-request.js";
 import { botExecutionScope } from "./bot-execution.js";
+import { botTurnOf } from "./bot-tool-policy.js";
+import {
+  formatReplyLanguageReminder,
+  sanitizeReplyLanguageSample,
+  selectReplyLanguageSample,
+} from "../bot-memory/compaction.js";
+import { memoryProvenance } from "../bot-memory/review.js";
 // The `aiden-bot` Pi Durable extension: everything a Bot turn needs from
 // Aiden, installed in a Bot harness's registry before anything can run.
 //
@@ -1885,6 +1896,12 @@ export function createBotRegistry(botId: string, deps: BotExtensionDeps): BotReg
   let sessionStart: "pending" | "compact" | "done" = "pending";
   /** SessionStart context, for the requests of the run it opened. */
   let sessionContext: { runKey: string; text: string } | undefined;
+  /** Latest sanitized human-authored user message sample for post-compaction language anchoring. */
+  let latestHumanLanguageSample: string | undefined;
+  /** Whether a compaction occurred since the last post-compaction language reminder. */
+  let postCompactionLanguagePending = false;
+  /** One-turn post-compaction language reminder, scoped to the run that opened after compaction. */
+  let postCompactionLanguageContext: { runKey: string; text: string } | undefined;
   /**
    * `promptTail` text by the input it was rendered for, in this process.
    * Bounded; an input that falls out (or a restart) renders without its old
@@ -2029,6 +2046,71 @@ export function createBotRegistry(botId: string, deps: BotExtensionDeps): BotReg
     return messages;
   }
 
+  function isHumanLanguageInput(input: BotRunInputForJudge): boolean {
+    if (input.kind !== "pi.user" && input.kind !== BOT_PERSON_INPUT_KIND) return false;
+    const turn = botTurnOf(input.requestId);
+    return !(
+      turn.botMessage ||
+      turn.retiredIngress ||
+      turn.peer ||
+      turn.intro ||
+      turn.routine ||
+      input.requestId?.startsWith("wake:")
+    );
+  }
+
+  /** Capture the latest human-authored non-slash-command sample from this run's inputs. */
+  async function captureHumanLanguageSample(
+    api: Pick<DocumentReader, "snapshot"> & { readonly conversationId: ConversationId },
+    context: Context,
+  ): Promise<void> {
+    const entries = await readRunInputEntries(api, context).catch(() => undefined);
+    if (!entries) return;
+    for (let index = entries.length - 1; index >= 0; index -= 1) {
+      const input = entries[index]!.input;
+      if (!isHumanLanguageInput(input)) continue;
+      const sample = sanitizeReplyLanguageSample(input.text);
+      if (sample !== undefined) {
+        latestHumanLanguageSample = sample;
+        return;
+      }
+    }
+  }
+
+  /** One-turn reply-language reminder on the first run after compaction, on its latest user message. */
+  async function withPostCompactionLanguageReminder(
+    messages: readonly Message[],
+    api: Pick<DocumentReader, "snapshot"> & { readonly conversationId: ConversationId },
+    context: Context,
+  ): Promise<readonly Message[]> {
+    const currentRunKey =
+      postCompactionLanguagePending || postCompactionLanguageContext !== undefined
+        ? await runKey(api, context)
+        : undefined;
+    if (postCompactionLanguagePending) {
+      postCompactionLanguagePending = false;
+      postCompactionLanguageContext =
+        latestHumanLanguageSample === undefined
+          ? undefined
+          : {
+              runKey: currentRunKey!,
+              text: formatReplyLanguageReminder(latestHumanLanguageSample),
+            };
+    }
+    if (postCompactionLanguageContext === undefined) return messages;
+    if (currentRunKey !== postCompactionLanguageContext.runKey) {
+      postCompactionLanguageContext = undefined;
+      return messages;
+    }
+    for (let index = messages.length - 1; index >= 0; index -= 1) {
+      if (messages[index]?.role !== "user") continue;
+      const next = [...messages];
+      next[index] = withAppendedText(messages[index]!, postCompactionLanguageContext.text);
+      return next;
+    }
+    return messages;
+  }
+
   /**
    * PreToolUse for a call the Bot's rules already allow. Its answer is kept
    * in the call's memo, so a replay or Resume applies it without running the
@@ -2146,6 +2228,7 @@ export function createBotRegistry(botId: string, deps: BotExtensionDeps): BotReg
           admitted = true;
         }
         await startSession(request, api, context);
+        await captureHumanLanguageSample(api, context);
         // The step that crossed a spending limit has finished: the run stops
         // before its next request.
         if (deps.spending !== undefined) {
@@ -2174,6 +2257,7 @@ export function createBotRegistry(botId: string, deps: BotExtensionDeps): BotReg
         messages = withoutRemovedMemory(messages);
         messages = await withPromptTail(messages);
         messages = await withSessionContext(messages, api, context);
+        messages = await withPostCompactionLanguageReminder(messages, api, context);
         const finalOwner = await runOwner(api, context);
         const finalExpired = expired(finalOwner);
         if (finalExpired || finalOwner.inputs.length === 0) {
@@ -2214,6 +2298,9 @@ export function createBotRegistry(botId: string, deps: BotExtensionDeps): BotReg
     }),
     hook(CompactionTask, {
       beforeCompact: async (compaction, api, context) => {
+        // Track post-compaction language anchoring independent of user-configured hooks.
+        postCompactionLanguagePending = true;
+        postCompactionLanguageContext = undefined;
         // Observe-only: a Pi Durable compaction takes no extra instructions.
         const client = await botHooks();
         if (client !== undefined) {
@@ -2227,11 +2314,24 @@ export function createBotRegistry(botId: string, deps: BotExtensionDeps): BotReg
           );
           if (sessionStart === "done") sessionStart = "compact";
         }
-        if (deps.beforeCompact === undefined) return undefined;
-        const offered = await memoryOffered(api, context).catch(() => false);
         const conversation = await harness
           ?.conversation(api.conversationId, context)
           .catch(() => undefined);
+        if (
+          latestHumanLanguageSample === undefined &&
+          conversation !== undefined &&
+          compaction.entries.length > 0
+        ) {
+          const provenance = await memoryProvenance(conversation, {
+            floor: compaction.entries[0]?.id,
+            ...(context.abortSignal === undefined ? {} : { signal: context.abortSignal }),
+          }).catch(() => undefined);
+          if (provenance !== undefined) {
+            latestHumanLanguageSample = selectReplyLanguageSample(compaction.entries, provenance);
+          }
+        }
+        if (deps.beforeCompact === undefined) return undefined;
+        const offered = await memoryOffered(api, context).catch(() => false);
         return deps.beforeCompact(
           botId,
           compaction,

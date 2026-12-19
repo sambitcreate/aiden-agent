@@ -595,6 +595,8 @@ export interface NextContextUsageProjection {
   usageAnchorIndex: number | null;
   compressibleHistoryMessages: number;
   shouldCompact: boolean;
+  /** Whether the active projected history includes a compaction summary. */
+  compacted: boolean;
 }
 
 function extraLastUserTextTokensDelta(
@@ -669,6 +671,7 @@ export function projectNextContextUsage(
   );
   const currentUser = lastUserIndex(projected);
   const compressibleHistoryMessages = currentUser < 0 ? projected.length : Math.max(0, currentUser);
+  const compacted = projected.some((message) => message.role === "compactionSummary");
   const limits = contextLimits(options);
   return {
     contextTokens,
@@ -682,6 +685,7 @@ export function projectNextContextUsage(
       ...DEFAULT_COMPACTION_SETTINGS,
       reserveTokens: limits.reserveTokens,
     }),
+    compacted,
   };
 }
 
@@ -727,6 +731,7 @@ export function chatContextPressureFromProjection(
           ? 100
           : 0,
     shouldCompact: projection.shouldCompact,
+    ...(projection.compacted ? { compacted: true } : {}),
     messageTokens: projection.messageTokens,
     staticTokens: projection.staticTokens,
     compressibleHistoryMessages: projection.compressibleHistoryMessages,

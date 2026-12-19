@@ -506,3 +506,68 @@ test("PromptCacheTimer pauses its 1s interval when inactive or hidden and refres
     else delete (document as { visibilityState?: unknown }).visibilityState;
   }
 });
+
+test("ContextBreakdown shows a new-chat hint when compacted while preserving higher-priority warnings", () => {
+  render(<ContextBreakdown pressure={pressure({ compacted: true })} />);
+  const compactedNote = screen.getByRole("note").textContent ?? "";
+  assert.match(compactedNote, /^Context compacted\./u);
+  assert.match(compactedNote, /start a new chat/u);
+  cleanup();
+
+  // Approaching keeps its warning and still hints to start a new chat.
+  render(<ContextBreakdown pressure={pressure({ compacted: true, percentOfUsableInput: 85 })} />);
+  const approachingNote = screen.getByRole("note").textContent ?? "";
+  assert.match(approachingNote, /^Approaching the limit\./u);
+  assert.match(approachingNote, /start a new chat/u);
+  cleanup();
+
+  // shouldCompact, contextWindowTooSmall, and compacting remain ahead of the compacted hint.
+  render(
+    <ContextBreakdown
+      pressure={pressure({ compacted: true, shouldCompact: true, percentOfUsableInput: 101 })}
+    />,
+  );
+  assert.match(
+    screen.getByRole("note").textContent ?? "",
+    /^Aiden will compact context before the next request\./u,
+  );
+  cleanup();
+
+  render(
+    <ContextBreakdown
+      pressure={pressure({ compacted: true, staticTokens: 999_000, inputBudgetTokens: 967_000 })}
+    />,
+  );
+  assert.match(screen.getByRole("note").textContent ?? "", /context window is too small/iu);
+  cleanup();
+
+  render(<ContextBreakdown pressure={pressure({ compacted: true })} compacting />);
+  assert.match(screen.getByRole("note").textContent ?? "", /^Compacting context…/u);
+});
+
+test("ContextMeter popover shows the compacted new-chat hint after both automatic and manual compaction", () => {
+  // Persistent compacted state (automatic compaction or window reload).
+  render(<ContextMeter pressure={pressure({ compacted: true })} />);
+  fireEvent.click(screen.getByRole("button", { name: /Context usage/u }));
+  assert.match(
+    screen.getByRole("dialog", { name: "Context usage" }).textContent ?? "",
+    /Context compacted\. For a new task, start a new chat/u,
+  );
+  cleanup();
+
+  // Manual compaction flash without compacted flag yet.
+  render(<ContextMeter pressure={pressure()} recentlyCompacted />);
+  fireEvent.click(screen.getByRole("button", { name: /Context usage/u }));
+  assert.match(
+    screen.getByRole("dialog", { name: "Context usage" }).textContent ?? "",
+    /Context compacted\. For a new task, start a new chat/u,
+  );
+  cleanup();
+
+  // Approaching on a compacted chat keeps the warning and includes the new-chat hint.
+  render(<ContextMeter pressure={pressure({ compacted: true, percentOfUsableInput: 85 })} />);
+  fireEvent.click(screen.getByRole("button", { name: /Context usage/u }));
+  const approachingDialog = screen.getByRole("dialog", { name: "Context usage" }).textContent ?? "";
+  assert.match(approachingDialog, /Approaching the limit\./u);
+  assert.match(approachingDialog, /start a new chat/u);
+});

@@ -1637,3 +1637,21 @@ test("extraLastUserTextChars matches full string expansion token estimates bit f
     assert.deepEqual(virtualPressure, expandedPressure);
   }
 });
+
+test("projectChatContextPressure sets compacted when projected history includes a compactionSummary", () => {
+  const uncompacted = projectChatContextPressure([user("hello"), assistant("hi")], options, 1_000);
+  assert.equal(uncompacted.compacted, undefined);
+  assert.equal("compacted" in uncompacted, false);
+
+  const summary = {
+    role: "compactionSummary" as const,
+    summary: "## Goal\nContinue work.",
+    tokensBefore: 50_000,
+    timestamp: 500,
+  };
+  const projection = projectNextContextUsage([summary, user("next")], options);
+  assert.equal(projection.compacted, true);
+
+  const compacted = projectChatContextPressure([summary, user("next")], options, 1_000);
+  assert.equal(compacted.compacted, true);
+});

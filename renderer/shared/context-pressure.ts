@@ -21,6 +21,8 @@ export interface ChatContextPressureV1 {
   percentOfUsableInput: number;
   /** The exact runtime rule: compaction triggers before the next request. */
   shouldCompact: boolean;
+  /** Whether the active projected history already includes a compaction summary. */
+  compacted?: boolean;
   /** Estimated tokens for projected messages only. */
   messageTokens: number;
   /** Estimated tokens for system prompt + tool schemas. */
@@ -201,6 +203,7 @@ export function parseChatContextPressure(value: unknown): ChatContextPressureV1 
     !safeNonNegative(candidate.percentOfWindow) ||
     !safeNonNegative(candidate.percentOfUsableInput) ||
     typeof candidate.shouldCompact !== "boolean" ||
+    (candidate.compacted !== undefined && typeof candidate.compacted !== "boolean") ||
     !safeNonNegative(candidate.messageTokens) ||
     !safeNonNegative(candidate.staticTokens) ||
     !safeNonNegative(candidate.compressibleHistoryMessages) ||
@@ -228,6 +231,7 @@ export function parseChatContextPressure(value: unknown): ChatContextPressureV1 
     percentOfWindow: candidate.percentOfWindow,
     percentOfUsableInput: candidate.percentOfUsableInput,
     shouldCompact: candidate.shouldCompact,
+    ...(candidate.compacted === undefined ? {} : { compacted: candidate.compacted }),
     messageTokens: candidate.messageTokens,
     staticTokens: candidate.staticTokens,
     compressibleHistoryMessages: candidate.compressibleHistoryMessages,
@@ -350,7 +354,7 @@ export type ContextMeterPressure = Pick<
   | "source"
   | "computedAt"
 > &
-  Partial<Pick<ChatContextPressureV1, "addedAfterUsageAnchorTokens" | "breakdown">>;
+  Partial<Pick<ChatContextPressureV1, "addedAfterUsageAnchorTokens" | "breakdown" | "compacted">>;
 
 export function contextPressurePercent(
   pressure: Pick<ChatContextPressureV1, "percentOfUsableInput">,
