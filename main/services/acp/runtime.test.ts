@@ -12,6 +12,7 @@ import {
 import { Type } from "typebox";
 
 import { createAgentsInstructionRefresher } from "../agents-instructions.js";
+import { replaceSecretGroup } from "../../shared/redaction.js";
 import { captureRootIdentity } from "./client-files.js";
 import { createAcpGenerationHost } from "./generation-host.js";
 import { AcpHostRegistry } from "./host.js";
@@ -1080,6 +1081,64 @@ test("a crashed agent fails the turn, and the next turn starts a new process", a
   assert.equal(text(next), "again");
   assert.equal(h.launcher.launches.filter((launch) => launch.purpose === "chat").length, 2);
   await h.runtime.close();
+});
+
+test("a crashed agent surfaces prioritized redacted stderr cause and recovers on the next turn", async (t) => {
+  const group = "test:acp-runtime-crash-stderr";
+  const opaque = "runtime-crash-opaque-secret-6612";
+  t.after(() => replaceSecretGroup(group, []));
+  replaceSecretGroup(group, [opaque]);
+
+  const h = harness();
+  t.after(() => h.runtime.close());
+  const host = new RecordingHost("chat-1", h.dir);
+  h.hosts.register(host);
+
+  const panicStderr = [
+    `\x1b[31mpanic: upstream failed at https://u:p@internal.example/v1 Bearer secret_tok_4422 ${opaque}\x1b[0m`,
+    "goroutine 1 [running]:",
+    "main.runTurn()",
+    "\t/app/turn.go:42 +0x1a",
+  ].join("\n");
+  const crashedPanic = await turn(h, [userMessage(`crash:${panicStderr}`)]);
+  assert.equal(crashedPanic.stopReason, "error");
+  assert.match(
+    crashedPanic.errorMessage ?? "",
+    /^The agent stopped unexpectedly \(code 3\)\. panic: upstream failed/u,
+  );
+  assert.equal((crashedPanic.errorMessage ?? "").includes("\x1b["), false);
+  assert.doesNotMatch(
+    crashedPanic.errorMessage ?? "",
+    /goroutine 1|internal\.example|secret_tok_4422|runtime-crash-opaque-secret-6612/u,
+  );
+
+  const oomStderr = [
+    "fatal error: runtime: out of memory",
+    "runtime stack:",
+    "runtime.throw()",
+  ].join("\n");
+  const crashedOom = await turn(h, [userMessage(`crash:${oomStderr}`)]);
+  assert.equal(crashedOom.stopReason, "error");
+  assert.equal(
+    crashedOom.errorMessage,
+    "The agent stopped unexpectedly (code 3). fatal error: runtime: out of memory",
+  );
+
+  const recovered = await turn(h, [userMessage("echo:back-online")]);
+  assert.equal(text(recovered), "back-online");
+  assert.equal(h.launcher.launches.filter((launch) => launch.purpose === "chat").length, 3);
+});
+
+test("a crashed agent with empty stderr keeps the concise exit-code message", async (t) => {
+  const dir = tempDir();
+  const env = { ...fakeAgentEnv(dir), extra: { FAKE_AGENT_QUIET_STDERR: "1" } };
+  const h = harness(dir, env);
+  t.after(() => h.runtime.close());
+  h.hosts.register(new RecordingHost("chat-1", h.dir));
+
+  const crashed = await turn(h, [userMessage("crash")]);
+  assert.equal(crashed.stopReason, "error");
+  assert.equal(crashed.errorMessage, "The agent stopped unexpectedly (code 3).");
 });
 
 test("after a restart the chat resumes its saved agent session instead of rebuilding", async () => {

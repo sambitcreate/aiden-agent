@@ -257,3 +257,25 @@ test("renderer presentation is fixed and content-free", () => {
   assert.match(presentation.description, /after retrying/iu);
   assert.doesNotMatch(JSON.stringify(presentation), new RegExp(PRIVATE_CANARY, "u"));
 });
+
+test("ACP process_exit messages with stderr crash causes classify beyond unknown", () => {
+  const cases: Array<[string, string]> = [
+    [
+      "The agent stopped unexpectedly (code 1). Error: connect ECONNREFUSED 127.0.0.1:8080",
+      "network",
+    ],
+    [
+      'The agent stopped unexpectedly (code 1). Post "[redacted]": proxyconnect tcp: dial tcp 127.0.0.1:3128: connect: connection refused',
+      "network",
+    ],
+    ["The agent stopped unexpectedly (code 1). Error: request timed out (ETIMEDOUT)", "timeout"],
+    [
+      "The agent stopped unexpectedly (code 1). Error: 401 Unauthorized: authentication failed",
+      "authentication",
+    ],
+    ["The agent stopped unexpectedly (code 2). fatal error: runtime: out of memory", "unknown"],
+  ];
+  for (const [errorMessage, expected] of cases) {
+    assert.equal(classify("request-failed", errorMessage).category, expected, errorMessage);
+  }
+});

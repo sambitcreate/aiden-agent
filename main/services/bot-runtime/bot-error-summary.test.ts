@@ -150,3 +150,28 @@ test("composeBotBlockedMessage preserves baseMessage alone and includes formatte
   assert.ok(combined.includes(base));
   assert.ok([...combined].length <= 280);
 });
+
+test("classifyBotProviderError categorizes enriched ACP process_exit crash messages", () => {
+  assert.equal(
+    classifyBotProviderError(
+      errorMessage(
+        "The agent stopped unexpectedly (code 1). Error: connect ECONNREFUSED 127.0.0.1:3128",
+      ),
+    ).category,
+    "network",
+  );
+  assert.equal(
+    classifyBotProviderError(
+      errorMessage(
+        "The agent stopped unexpectedly (code 1). Error: 401 Unauthorized: token expired",
+      ),
+    ).category,
+    "authentication",
+  );
+  assert.equal(
+    classifyBotProviderError(
+      errorMessage("The agent stopped unexpectedly (code 1). Error: request timed out"),
+    ).category,
+    "timeout",
+  );
+});
