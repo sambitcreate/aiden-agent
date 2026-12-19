@@ -193,6 +193,8 @@ export function BotRoutineEditor({
     setError(null);
     try {
       const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+      const hadApprovedReads = (routine?.approvedReadActions?.length ?? 0) > 0;
+      const nextApprovedReads = approvedReadActions ?? [];
       const saved = routine
         ? await botsApi.routines.update({
             botId: bot.id,
@@ -202,7 +204,9 @@ export function BotRoutineEditor({
             schedule: scheduled.schedule,
             prompt: prompt.trim(),
             timezone,
-            approvedReadActions: approvedReadActions ?? [],
+            ...(hadApprovedReads || nextApprovedReads.length > 0
+              ? { approvedReadActions: nextApprovedReads }
+              : {}),
           })
         : await botsApi.routines.create({
             botId: bot.id,
@@ -210,9 +214,7 @@ export function BotRoutineEditor({
             schedule: scheduled.schedule,
             prompt: prompt.trim(),
             timezone,
-            ...(approvedReadActions && approvedReadActions.length > 0
-              ? { approvedReadActions }
-              : {}),
+            ...(nextApprovedReads.length > 0 ? { approvedReadActions: nextApprovedReads } : {}),
           });
       onSaved(saved);
       onOpenChange(false);

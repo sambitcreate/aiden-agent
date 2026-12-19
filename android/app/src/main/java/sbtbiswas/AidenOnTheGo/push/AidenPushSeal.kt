@@ -4,6 +4,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.security.MessageDigest
 import java.util.Base64
+import java.util.Locale
 import javax.crypto.Cipher
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
@@ -29,7 +30,7 @@ object AidenPushSeal {
     fun pairingTag(key: ByteArray): String {
         require(key.size == KEY_BYTES) { "Push preview key must be $KEY_BYTES bytes." }
         val digest = MessageDigest.getInstance("SHA-256").digest(key)
-        return digest.take(8).joinToString("") { "%02x".format(it) }
+        return digest.take(8).joinToString("") { String.format(Locale.US, "%02x", it) }
     }
 
     fun open(key: ByteArray, kind: String, sealed: String): AidenPushPreview? {
