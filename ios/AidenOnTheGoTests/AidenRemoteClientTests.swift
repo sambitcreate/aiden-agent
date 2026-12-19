@@ -9455,4 +9455,180 @@ extension AidenRemoteClientTests {
         XCTAssertNil(capturedBodies[1]["acceptsDisplayName"])
         XCTAssertNil(capturedBodies[1]["acceptsBotCapabilities"])
     }
+
+    // MARK: Contract revision 75 (workspace files by-path)
+
+    func testWorkspaceLinkedFileUsesSingleByPathRequestOnRevision75Host() async throws {
+        let client = makeClient()
+        let fileId = "file_" + String(repeating: "a", count: 43)
+        let version = String(repeating: "b", count: 64)
+        var requests: [URLRequest] = []
+
+        AidenRemoteMockURLProtocol.handler = { request in
+            requests.append(request)
+            return Self.response(
+                for: request,
+                status: 200,
+                json: """
+                {
+                  "id": "\(fileId)",
+                  "displayPath": "src/deep/nested/File.swift",
+                  "content": "let answer = 42\\n",
+                  "version": "\(version)",
+                  "truncated": false
+                }
+                """
+            )
+        }
+        defer { AidenRemoteMockURLProtocol.handler = nil }
+
+        let doc = try await client.workspaceLinkedFile(
+            workspaceId: "ws-1",
+            reference: "./src/deep/nested/File.swift"
+        )
+
+        XCTAssertEqual(requests.count, 1, "workspaceLinkedFile must issue exactly 1 request against a by-path host")
+        XCTAssertEqual(requests[0].httpMethod, "GET")
+        let components = try XCTUnwrap(URLComponents(url: XCTUnwrap(requests[0].url), resolvingAgainstBaseURL: false))
+        XCTAssertEqual(components.path, "/api/aiden/v1/workspaces/ws-1/files/by-path")
+        XCTAssertEqual(components.queryItems, [URLQueryItem(name: "path", value: "src/deep/nested/File.swift")])
+        XCTAssertEqual(doc.id, fileId)
+        XCTAssertEqual(doc.displayPath, "src/deep/nested/File.swift")
+        XCTAssertEqual(doc.content, "let answer = 42\n")
+        XCTAssertEqual(doc.version, version)
+        XCTAssertFalse(doc.truncated)
+    }
+
+    func testWorkspaceLinkedFileFallsBackToLegacyWalkOn404NotFoundAndCachesUnsupportedHost() async throws {
+        let client = makeClient()
+        let dirId = "file_" + String(repeating: "d", count: 43)
+        let fileId = "file_" + String(repeating: "f", count: 43)
+        let version = String(repeating: "c", count: 64)
+        var requestedPaths: [String] = []
+
+        AidenRemoteMockURLProtocol.handler = { request in
+            let url = try XCTUnwrap(request.url)
+            let pathWithQuery = url.path + (url.query.map { "?\($0)" } ?? "")
+            requestedPaths.append(pathWithQuery)
+            if url.path.hasSuffix("/files/by-path") {
+                return Self.response(
+                    for: request,
+                    status: 404,
+                    json: #"{"error":{"code":"not_found","message":"Not found","requestId":"req-404","retryable":false}}"#
+                )
+            }
+            if url.path.hasSuffix("/files"), url.query == "tree=1" {
+                return Self.response(
+                    for: request,
+                    status: 200,
+                    json: """
+                    {
+                      "snapshotId": "files_snap_root",
+                      "entries": [{"id":"\(dirId)","displayPath":"src","name":"src","kind":"directory"}],
+                      "truncated": false,
+                      "maxEntries": 4000,
+                      "maxDepth": 20,
+                      "directoryPath": ""
+                    }
+                    """
+                )
+            }
+            if url.path.hasSuffix("/files"), url.query == "tree=1&directory=\(dirId)" {
+                return Self.response(
+                    for: request,
+                    status: 200,
+                    json: """
+                    {
+                      "snapshotId": "files_snap_src",
+                      "entries": [{"id":"\(fileId)","displayPath":"src/App.swift","name":"App.swift","kind":"file"}],
+                      "truncated": false,
+                      "maxEntries": 4000,
+                      "maxDepth": 20,
+                      "directoryPath": "src"
+                    }
+                    """
+                )
+            }
+            if url.path.hasSuffix("/files/\(fileId)") {
+                return Self.response(
+                    for: request,
+                    status: 200,
+                    json: """
+                    {
+                      "id": "\(fileId)",
+                      "displayPath": "src/App.swift",
+                      "content": "struct App {}",
+                      "version": "\(version)",
+                      "truncated": false
+                    }
+                    """
+                )
+            }
+            XCTFail("Unexpected request: \(pathWithQuery)")
+            return Self.response(for: request, status: 500, json: "{}")
+        }
+        defer { AidenRemoteMockURLProtocol.handler = nil }
+
+        let first = try await client.workspaceLinkedFile(workspaceId: "ws-1", reference: "./src/App.swift")
+        XCTAssertEqual(first.id, fileId)
+        XCTAssertEqual(first.displayPath, "src/App.swift")
+        XCTAssertEqual(requestedPaths.filter { $0.contains("/files/by-path") }.count, 1)
+
+        // Second call in the same session skips /files/by-path and goes directly to the legacy walk.
+        let second = try await client.workspaceLinkedFile(workspaceId: "ws-1", reference: "./src/App.swift")
+        XCTAssertEqual(second.id, fileId)
+        XCTAssertEqual(requestedPaths.filter { $0.contains("/files/by-path") }.count, 1)
+    }
+
+    func testWorkspaceLinkedFileDoesNotFallbackOn409WorkspaceUnavailableOrInvalidDocument() async throws {
+        let client = makeClient()
+        var requestCount = 0
+
+        AidenRemoteMockURLProtocol.handler = { request in
+            requestCount += 1
+            return Self.response(
+                for: request,
+                status: 409,
+                json: #"{"error":{"code":"workspace_unavailable","message":"File missing","requestId":"req-409","retryable":false}}"#
+            )
+        }
+        defer { AidenRemoteMockURLProtocol.handler = nil }
+
+        do {
+            _ = try await client.workspaceLinkedFile(workspaceId: "ws-1", reference: "./src/Missing.swift")
+            XCTFail("Expected HTTP 409 workspace_unavailable error")
+        } catch let AidenRemoteClientError.server(statusCode: status, body: body) {
+            XCTAssertEqual(status, 409)
+            XCTAssertEqual(body.code.rawValue, "workspace_unavailable")
+        }
+        XCTAssertEqual(requestCount, 1, "HTTP 409 workspace_unavailable must not trigger legacy directory walk")
+
+        // Mismatched displayPath in 200 response fails validation without fallback.
+        requestCount = 0
+        let fileId = "file_" + String(repeating: "a", count: 43)
+        let version = String(repeating: "b", count: 64)
+        AidenRemoteMockURLProtocol.handler = { request in
+            requestCount += 1
+            return Self.response(
+                for: request,
+                status: 200,
+                json: """
+                {
+                  "id": "\(fileId)",
+                  "displayPath": "src/Other.swift",
+                  "content": "wrong",
+                  "version": "\(version)",
+                  "truncated": false
+                }
+                """
+            )
+        }
+        do {
+            _ = try await client.workspaceLinkedFile(workspaceId: "ws-1", reference: "./src/Expected.swift")
+            XCTFail("Expected invalidResponse for mismatched displayPath")
+        } catch AidenRemoteClientError.invalidResponse {
+            // Expected
+        }
+        XCTAssertEqual(requestCount, 1)
+    }
 }

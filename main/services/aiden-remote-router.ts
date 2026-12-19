@@ -587,7 +587,7 @@ export interface AidenRemoteRouterDependencies {
       >
     >;
   files?: Pick<AidenRemoteFileService, "list" | "read" | "write"> &
-    Partial<Pick<AidenRemoteFileService, "children">>;
+    Partial<Pick<AidenRemoteFileService, "children" | "readByPath">>;
   botFiles?: Pick<AidenRemoteBotFileService, "list" | "read" | "write">;
   botRoutineModels?: Pick<
     ReturnType<typeof createBotRoutineModelService>,
@@ -933,6 +933,7 @@ export type AidenRemoteRouteLabel =
   | "workspaceBrowserChildren"
   | "workspaceBrowserSelection"
   | "workspaceFiles"
+  | "workspaceFileByPath"
   | "workspaceFile"
   | "workspaceGit"
   | "scheduledTasks"
@@ -1095,6 +1096,7 @@ export const AIDEN_REMOTE_ROUTE_TEMPLATES: Readonly<
   workspaceBrowserChildren: ["/workspace-browser/children"],
   workspaceBrowserSelection: ["/workspace-browser/selections"],
   workspaceFiles: ["/workspaces/:id/files"],
+  workspaceFileByPath: ["/workspaces/:id/files/by-path"],
   workspaceFile: ["/workspaces/:id/files/:fileId"],
   workspaceGit: ["/workspaces/:id/git/managed-worktree", "/workspaces/:id/git/:action"],
   scheduledTasks: [
@@ -6535,6 +6537,40 @@ export function createAidenRemoteRequestHandler(
                 params.get("cursor") ?? undefined,
               )
             : await dependencies.files.list(device.id, workspaceFilesMatch[1]!),
+        );
+        return;
+      }
+      const workspaceFileByPathMatch =
+        /^\/workspaces\/([A-Za-z0-9_-]{1,128})\/files\/by-path$/u.exec(path);
+      if (workspaceFileByPathMatch && request.method === "GET") {
+        route = "workspaceFileByPath";
+        const params = new URLSearchParams(query);
+        const keys = [...params.keys()];
+        const relativePath = params.get("path");
+        if (
+          !query ||
+          keys.length !== 1 ||
+          keys[0] !== "path" ||
+          params.getAll("path").length !== 1 ||
+          !relativePath
+        ) {
+          throw new AidenRemoteServiceError(
+            "invalid_request",
+            "The file path request is invalid.",
+            400,
+          );
+        }
+        const device = await authenticate(request, dependencies.devices, "files:read");
+        if (!dependencies.files?.readByPath)
+          throw new AidenRemoteServiceError("not_found", "This endpoint is unavailable.", 404);
+        writeJson(
+          response,
+          200,
+          await dependencies.files.readByPath(
+            device.id,
+            workspaceFileByPathMatch[1]!,
+            relativePath,
+          ),
         );
         return;
       }

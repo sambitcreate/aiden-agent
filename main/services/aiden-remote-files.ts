@@ -40,6 +40,8 @@ import {
   listWorkspaceFiles,
   listWorkspaceDirectory,
   decodeWorkspaceFileText,
+  MAX_INDEX_DEPTH,
+  SKIP_DIRECTORIES,
   type WorkspaceFileEntry,
 } from "./workspace-files.js";
 
@@ -90,9 +92,11 @@ export class AidenRemoteFileService {
     if (!workspace.folderPath) throw new AidenOpaqueHandleError("root_policy_changed");
     // macOS system aliases are fixed; all workspace-controlled ancestors must
     // already be canonical. The native helper separately walks without links.
-    const configuredPath = path
-      .resolve(workspace.folderPath)
-      .replace(/^\/(tmp|var|etc)(?=\/|$)/u, "/private/$1");
+    const resolvedConfigured = path.resolve(workspace.folderPath);
+    const configuredPath =
+      process.platform === "darwin"
+        ? resolvedConfigured.replace(/^\/(tmp|var|etc)(?=\/|$)/u, "/private/$1")
+        : resolvedConfigured;
     if (configuredPath !== folderPath)
       throw new AidenOpaqueHandleError("filesystem_identity_changed");
     const configured = await lstat(configuredPath, { bigint: true });
@@ -534,6 +538,165 @@ export class AidenRemoteFileService {
         mapSnapshotReadError();
       }
     });
+  }
+
+  async readByPath(
+    deviceId: string,
+    workspaceId: string,
+    relativePath: string,
+  ): Promise<AidenRemoteFileDocument> {
+    const displayPath = safeDisplayPath(relativePath, "workspace");
+    if (displayPath.includes("\\")) {
+      throw new AidenRemoteServiceError(
+        "workspace_unavailable",
+        "This workspace file path is not available.",
+        409,
+      );
+    }
+    const segments = displayPath.split("/");
+    if (
+      segments.length === 0 ||
+      segments.length > MAX_INDEX_DEPTH ||
+      segments.some(
+        (segment) =>
+          segment.length === 0 ||
+          segment === "." ||
+          segment === ".." ||
+          segment.toLowerCase() === ".git" ||
+          SKIP_DIRECTORIES.has(segment),
+      )
+    ) {
+      throw new AidenRemoteServiceError(
+        "workspace_unavailable",
+        "This workspace file path is not available.",
+        409,
+      );
+    }
+
+    try {
+      return await this.options.application.run(
+        this.options.owners.owner(deviceId),
+        workspaceId,
+        async ({ folderPath, workspace }, signal) => {
+          const rootIdentity = await this.assertRoot(workspace, folderPath);
+          const revision = projectAidenRemoteWorkspace(workspace).revision;
+          const snapshotId = `files_${randomBytes(24).toString("base64url")}`;
+          const identity = await inspectAidenFilesystemIdentity(
+            folderPath,
+            path.join(folderPath, displayPath),
+          );
+          if (identity.kind !== "file") {
+            mapSnapshotReadError();
+          }
+          const targetStats = await stat(identity.canonicalPath);
+          if (!targetStats.isFile()) {
+            mapSnapshotReadError();
+          }
+          const canonicalRelative = path.relative(
+            identity.canonicalRootPath,
+            identity.canonicalPath,
+          );
+          const canonicalSegments = canonicalRelative.split(path.sep);
+          if (
+            !canonicalRelative ||
+            canonicalSegments.length > MAX_INDEX_DEPTH ||
+            canonicalSegments.some(
+              (segment) =>
+                segment.length === 0 ||
+                segment === "." ||
+                segment === ".." ||
+                segment.toLowerCase() === ".git" ||
+                SKIP_DIRECTORIES.has(segment),
+            )
+          ) {
+            throw new AidenRemoteServiceError(
+              "workspace_unavailable",
+              "This workspace file path is not available.",
+              409,
+            );
+          }
+
+          const baseClaims: AidenOpaqueHandleClaims = {
+            instanceId: this.options.instanceId,
+            deviceId,
+            workspaceId,
+            rootId: workspaceId,
+            policyRevision: revision,
+            ...identity,
+            kind: "file",
+            displayPath,
+            snapshotId,
+            expiresAt: this.now() + FILE_HANDLE_TTL_MS,
+          };
+
+          if (process.platform === "darwin") {
+            const confinement: ConfinedWorkspaceFileIdentity = {
+              root: rootIdentity,
+              file: {
+                device: identity.filesystemDevice,
+                inode: identity.filesystemInode,
+              },
+            };
+            let content: string;
+            let version: string;
+            try {
+              const buffer = await readConfinedWorkspaceFile(confinement, displayPath, signal);
+              content = decodeWorkspaceFileText(buffer, displayPath);
+              version = createHash("sha256").update(buffer).digest("hex");
+            } catch {
+              mapSnapshotReadError();
+            }
+            const after = await this.assertRoot(workspace, folderPath);
+            if (after.device !== rootIdentity.device || after.inode !== rootIdentity.inode) {
+              throw new AidenOpaqueHandleError("filesystem_identity_changed");
+            }
+            const fileId = this.handles.issue(
+              "file",
+              {
+                ...baseClaims,
+                confinedRootDevice: rootIdentity.device,
+                confinedRootInode: rootIdentity.inode,
+              },
+              { protectedDocument: true },
+            );
+            return {
+              id: fileId,
+              displayPath,
+              content,
+              version,
+              truncated: false,
+            };
+          }
+
+          const document = await readSnapshotFile({
+            fileId: "pending",
+            folderPath,
+            displayPath,
+            signal,
+            identity: {
+              device: identity.filesystemDevice,
+              inode: identity.filesystemInode,
+            },
+          });
+          const fileId = this.handles.issue("file", baseClaims, { protectedDocument: true });
+          return {
+            ...document,
+            id: fileId,
+          };
+        },
+      );
+    } catch (error) {
+      if (error instanceof AidenRemoteServiceError) throw error;
+      if (error instanceof AidenOpaqueHandleError) {
+        if (error.code === "handle_capacity") mapAidenOpaqueHandleError(error, "file");
+        throw new AidenRemoteServiceError(
+          "workspace_unavailable",
+          "This file cannot currently be read as bounded UTF-8 text.",
+          409,
+        );
+      }
+      mapSnapshotReadError();
+    }
   }
 
   write(

@@ -12090,7 +12090,7 @@ test("revision 75: agents:acceptance-v1 advertises on /server and negotiates via
     const hostHealth = await (
       await fetch(`${withAcceptance.base}/health?detail=host`, { headers })
     ).json();
-    assert.equal(hostHealth.contractRevision, 74);
+    assert.equal(hostHealth.contractRevision, 75);
   } finally {
     await withAcceptance.close();
   }
@@ -12112,7 +12112,7 @@ test("revision 76: agents:custom-v1 advertises on /server and negotiates via /de
     const hostHealth = await (
       await fetch(`${withCustom.base}/health?detail=host`, { headers })
     ).json();
-    assert.equal(hostHealth.contractRevision, 74);
+    assert.equal(hostHealth.contractRevision, 75);
   } finally {
     await withCustom.close();
   }
@@ -12134,7 +12134,7 @@ test("revision 77: agents:usage-v1 advertises on /server and negotiates via /dev
     const hostHealth = await (
       await fetch(`${withUsage.base}/health?detail=host`, { headers })
     ).json();
-    assert.equal(hostHealth.contractRevision, 74);
+    assert.equal(hostHealth.contractRevision, 75);
   } finally {
     await withUsage.close();
   }
@@ -12156,7 +12156,7 @@ test("revision 78: agents:watchdog-v1 advertises on /server and negotiates via /
     const hostHealth = await (
       await fetch(`${withWatchdog.base}/health?detail=host`, { headers })
     ).json();
-    assert.equal(hostHealth.contractRevision, 74);
+    assert.equal(hostHealth.contractRevision, 75);
   } finally {
     await withWatchdog.close();
   }
@@ -12178,7 +12178,7 @@ test("revision 79: agents:workflows-v1 advertises on /server and negotiates via 
     const hostHealth = await (
       await fetch(`${withWorkflows.base}/health?detail=host`, { headers })
     ).json();
-    assert.equal(hostHealth.contractRevision, 74);
+    assert.equal(hostHealth.contractRevision, 75);
   } finally {
     await withWorkflows.close();
   }
@@ -12225,7 +12225,7 @@ test("revision 80: agents:workflow-resume-v1 advertises on /server and gates POS
     const hostHealth = await (
       await fetch(`${withResume.base}/health?detail=host`, { headers })
     ).json();
-    assert.equal(hostHealth.contractRevision, 74);
+    assert.equal(hostHealth.contractRevision, 75);
 
     const ok = await fetch(`${withResume.base}/chats/chat-1/workflows/wf-pub-1/resume`, {
       method: "POST",
@@ -12391,5 +12391,181 @@ test("multi-check speech and Bot routes verify credentials once per request whil
     assert.equal(recheckCalls, 1);
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test("revision 75: GET /workspaces/:id/files/by-path enforces files:read, strict query validation, confinement, and PUT compatibility", async () => {
+  const headers = {
+    authorization: `Bearer ${"a".repeat(43)}`,
+    "aiden-protocol-version": "1",
+    "content-type": "application/json",
+  };
+
+  // 1. Without files:read capability -> 403 capability_denied.
+  const withoutGrant = await fixture({
+    capabilities: ["server:read", "chat:read"],
+  });
+  try {
+    const denied = await fetch(`${withoutGrant.base}/workspaces/ws-1/files/by-path?path=src/a.ts`, {
+      headers,
+    });
+    assert.equal(denied.status, 403);
+    assert.equal((await denied.json()).error?.code, "capability_denied");
+  } finally {
+    await withoutGrant.close();
+  }
+
+  // 2. Query validation errors -> 400 invalid_request; unwired readByPath -> 404 not_found.
+  const unwired = await fixture({
+    capabilities: ["files:read"],
+  });
+  try {
+    for (const badQuery of [
+      "",
+      "?path=",
+      "?other=src/a.ts",
+      "?path=src/a.ts&extra=1",
+      "?path=src/a.ts&path=src/b.ts",
+    ]) {
+      const bad = await fetch(`${unwired.base}/workspaces/ws-1/files/by-path${badQuery}`, {
+        headers,
+      });
+      assert.equal(bad.status, 400, `Expected 400 for query '${badQuery}'`);
+      assert.equal((await bad.json()).error?.code, "invalid_request");
+    }
+    const missingImpl = await fetch(`${unwired.base}/workspaces/ws-1/files/by-path?path=src/a.ts`, {
+      headers,
+    });
+    assert.equal(missingImpl.status, 404);
+    assert.equal((await missingImpl.json()).error?.code, "not_found");
+  } finally {
+    await unwired.close();
+  }
+
+  // 3. End-to-end with real AidenRemoteFileService: 1-request read + PUT save with returned handle + 409 on missing/excluded.
+  const fs = await import("node:fs/promises");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const temporary = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-remote-router-by-path-"));
+  const root = path.join(temporary, "workspace");
+  await fs.mkdir(path.join(root, "src", "nested"), { recursive: true });
+  await fs.mkdir(path.join(root, ".git"), { recursive: true });
+  await fs.writeFile(path.join(root, "src", "nested", "file.ts"), "export const x = 1;\n", "utf8");
+  await fs.writeFile(path.join(root, ".git", "config"), "[core]\n", "utf8");
+
+  const { AidenRemoteFileService } = await import("./aiden-remote-files.js");
+  const { AidenOpaqueHandleStore } = await import("./aiden-remote-opaque-handles.js");
+  const { AidenRemoteWorkspaceOwnerRegistry } = await import("./aiden-remote-workspace-owners.js");
+  const { createWorkspaceEnvironmentApplicationService } =
+    await import("./workspace-environment-application-service.js");
+  const { WorkspaceMutationGate } = await import("./workspace-mutation-gate.js");
+  const { WorkspaceOperationRegistry } = await import("./workspace-operation-registry.js");
+
+  const workspace = {
+    id: "ws-real",
+    name: "Real",
+    folderPath: root,
+    permission: "ask" as const,
+    createdAt: 1,
+    updatedAt: 2,
+  };
+  const filesService = new AidenRemoteFileService({
+    instanceId: "instance-by-path",
+    application: createWorkspaceEnvironmentApplicationService({
+      configStore: { getWorkspace: async (id) => (id === workspace.id ? workspace : undefined) },
+      workspaceMutationGate: new WorkspaceMutationGate(),
+      workspaceOperationRegistry: new WorkspaceOperationRegistry(),
+      assertManagedWorktreeAdmission: async () => undefined,
+      realpath: fs.realpath,
+      stat: fs.stat,
+    }),
+    owners: new AidenRemoteWorkspaceOwnerRegistry(),
+    handles: new AidenOpaqueHandleStore(),
+  });
+  let requestCount = 0;
+  const server = createServer((req, res) => {
+    requestCount += 1;
+    void handler(req, res);
+  });
+  const handler = createAidenRemoteRequestHandler({
+    instanceId: "instance-by-path",
+    displayName: () => "Test Mac",
+    appVersion: "0.73.0",
+    connectionMode: () => "lan",
+    pairing: {} as never,
+    devices: {
+      acquireDeviceAuthorization: () => () => undefined,
+      authenticate: async () => ({
+        id: "device-1",
+        name: "Phone",
+        type: "iphone",
+        revoked: false,
+        acceptsBotCapabilities: true,
+        acceptsProgressCapabilities: true,
+        capabilities: new Set(["files:read", "files:write"]),
+      }),
+      getAuthenticatedDevice: async () => ({
+        id: "device-1",
+        name: "Phone",
+        type: "iphone",
+        revoked: false,
+        acceptsBotCapabilities: true,
+        acceptsProgressCapabilities: true,
+        capabilities: new Set(["files:read", "files:write"]),
+      }),
+    } as never,
+    files: filesService,
+    now: () => Date.now(),
+    log: () => undefined,
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  try {
+    const address = server.address() as { port: number };
+    const base = `http://127.0.0.1:${address.port}/api/aiden/v1`;
+    requestCount = 0;
+    const response = await fetch(
+      `${base}/workspaces/ws-real/files/by-path?path=${encodeURIComponent("src/nested/file.ts")}`,
+      { headers },
+    );
+    assert.equal(response.status, 200);
+    assert.equal(requestCount, 1);
+    const doc = (await response.json()) as {
+      id: string;
+      displayPath: string;
+      content: string;
+      version: string;
+      truncated: boolean;
+    };
+    assert.match(doc.id, /^file_[A-Za-z0-9_-]{43}$/u);
+    assert.equal(doc.displayPath, "src/nested/file.ts");
+    assert.equal(doc.content, "export const x = 1;\n");
+    assert.equal(doc.truncated, false);
+
+    // Save using the handle returned by by-path.
+    const save = await fetch(`${base}/workspaces/ws-real/files/${doc.id}`, {
+      method: "PUT",
+      headers,
+      body: JSON.stringify({
+        content: "export const x = 2;\n",
+        expectedVersion: doc.version,
+      }),
+    });
+    assert.equal(save.status, 200);
+    const savedDoc = (await save.json()) as { content: string };
+    assert.equal(savedDoc.content, "export const x = 2;\n");
+
+    // Missing and excluded paths fail closed with 409 workspace_unavailable (not 404).
+    for (const badPath of ["src/nested/missing.ts", ".git/config", "../outside.txt"]) {
+      const rejected = await fetch(
+        `${base}/workspaces/ws-real/files/by-path?path=${encodeURIComponent(badPath)}`,
+        { headers },
+      );
+      assert.equal(rejected.status, 409, `Expected 409 for ${badPath}`);
+      assert.equal((await rejected.json()).error?.code, "workspace_unavailable");
+    }
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await fs.rm(temporary, { recursive: true, force: true });
   }
 });

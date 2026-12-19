@@ -602,6 +602,18 @@ export const AIDEN_REMOTE_AGENT_WORKFLOW_RESUME_CONTRACT_REVISION = 73 as const;
  */
 export const AIDEN_REMOTE_SEAMLESS_SYNC_CONTRACT_REVISION = 74 as const;
 /**
+ * Contract revision 75: direct workspace file read by relative path
+ * (`GET /workspaces/{workspaceId}/files/by-path?path={relativePath}`) under
+ * `files:read`. Returns an `AidenRemoteFileDocument` with a live opaque `file_`
+ * handle ready for editing, eliminating multi-page directory walks when opening
+ * linked files from mobile chat. No `/server.features` token is added because
+ * the 32-token server feature list is full; older hosts answer HTTP 404
+ * (`not_found`) and clients fall back to the legacy directory walk, while
+ * missing, excluded, non-regular, binary, or oversized paths answer HTTP 409
+ * (`workspace_unavailable`).
+ */
+export const AIDEN_REMOTE_WORKSPACE_FILE_BY_PATH_CONTRACT_REVISION = 75 as const;
+/**
  * The current wire contract revision and single source of truth for this
  * build. Per-revision constants are exported only while production code,
  * fixtures, or clients read them; revisions whose named constants were removed
@@ -611,7 +623,7 @@ export const AIDEN_REMOTE_SEAMLESS_SYNC_CONTRACT_REVISION = 74 as const;
  * (image placement), 48 (workspace clone), 51 (no-workspace chats), 52 (inbox
  * signals), and 69 (plain-words command approvals).
  */
-export const AIDEN_REMOTE_CONTRACT_REVISION = AIDEN_REMOTE_SEAMLESS_SYNC_CONTRACT_REVISION;
+export const AIDEN_REMOTE_CONTRACT_REVISION = AIDEN_REMOTE_WORKSPACE_FILE_BY_PATH_CONTRACT_REVISION;
 export const AIDEN_REMOTE_BASE_PATH = "/api/aiden/v1" as const;
 export const AIDEN_REMOTE_MAX_SSE_FRAME_BYTES = 1_048_576;
 export const AIDEN_REMOTE_MAX_JSON_RESPONSE_BYTES = 1_048_576;
