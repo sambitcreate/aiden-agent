@@ -10,7 +10,9 @@ import type {
 } from "../../renderer/shared/bot-memory.js";
 import { createBotMemoryService } from "../services/bot-memory/service.js";
 import { createBotMemoryStore } from "../services/bot-memory/store.js";
-import { botExistsIn, registerBotMemoryHandlers } from "./bot-memory.js";
+import { BOT_IPC_GROUP } from "./bot-lazy-groups.js";
+import { botExistsIn, createBotMemoryHandlers } from "./bot-memory.js";
+import { bindTrustedIpcHandlersForTest } from "./test-support/trusted-ipc.js";
 
 const BOT = "bot:chief";
 const roots: string[] = [];
@@ -28,11 +30,14 @@ async function setup(
   const changes: BotMemoryChangedEvent[] = [];
   memory.onChanged((event) => changes.push(event));
   const handlers = new Map<string, (event: unknown, ...args: unknown[]) => unknown>();
-  registerBotMemoryHandlers({
-    handle: (channel, handler) => handlers.set(channel, handler),
-    memory,
-    botExists,
-  });
+  bindTrustedIpcHandlersForTest(
+    BOT_IPC_GROUP,
+    (channel, handler) => handlers.set(channel, handler),
+    createBotMemoryHandlers({
+      memory,
+      botExists,
+    }),
+  );
   const get = (botId: unknown) =>
     Promise.resolve(handlers.get("bots:memory:get")!({}, botId)) as Promise<BotMemoryView>;
   const edit = (input: unknown) =>
