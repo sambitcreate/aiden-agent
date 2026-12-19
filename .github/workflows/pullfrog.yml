@@ -17,6 +17,7 @@ permissions:
 jobs:
   pullfrog:
     runs-on: ubuntu-latest
+    timeout-minutes: 130
     permissions:
       id-token: write
       contents: read
