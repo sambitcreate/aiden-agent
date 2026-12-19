@@ -1310,6 +1310,11 @@ appProposalService.registerHandler(
       (providerId && data.setActiveProvider)
     ) {
       await configStore.updateWebSearchSettings((current) => {
+        if (remote && webSearchProposalUsesCustomEndpoint(data, current)) {
+          throw new Error(
+            "Custom Web Search endpoints must be confirmed on your desktop computer.",
+          );
+        }
         const nextProviderConfig: Record<string, unknown> = { ...current.providerConfig };
         if (providerId && data.endpoint !== undefined) {
           const existing =

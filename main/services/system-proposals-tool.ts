@@ -57,6 +57,7 @@ export interface SystemStatusSnapshot {
     enabled: boolean;
     mode: string;
     selectedProvider?: string;
+    activeRouteProviders?: string[];
     configuredProviders: string[];
   };
   appUpdate: {
@@ -456,9 +457,9 @@ export function createAidenSystemProposalsTool(options: {
           ) {
             const status = await options.port.getStatus();
             if (signal?.aborted) throw new Error("System action was cancelled.");
-            const activeProviders = status.webSearch.selectedProvider
-              ? [status.webSearch.selectedProvider]
-              : status.webSearch.configuredProviders;
+            const activeProviders =
+              status.webSearch.activeRouteProviders ??
+              (status.webSearch.selectedProvider ? [status.webSearch.selectedProvider] : []);
             for (const candidate of activeProviders) {
               if (!isWebSearchProviderId(candidate)) continue;
               const candidateDef = getWebSearchProviderDefinition(candidate);

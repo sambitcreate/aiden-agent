@@ -5629,6 +5629,10 @@ async function prepareGeneration(
                 ...(ws?.selection.mode === "fixed"
                   ? { selectedProvider: ws.selection.providerId }
                   : {}),
+                activeRouteProviders:
+                  ws?.selection.mode === "fixed"
+                    ? [ws.selection.providerId]
+                    : (ws?.selection.route.map((entry) => entry.providerId) ?? []),
                 configuredProviders: Object.keys(ws?.providerConfig ?? {}),
               },
               appUpdate: {

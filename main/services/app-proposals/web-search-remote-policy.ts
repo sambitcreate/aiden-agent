@@ -24,19 +24,16 @@ function providerHasCustomEndpoint(settings: WebSearchSettingsLike, providerId: 
 }
 
 /**
- * Returns true when the current Web Search selection or automatic provider pool
+ * Returns true when the current Web Search selection or automatic route
  * can route searches to a custom endpoint or endpoint-only provider.
+ * Inactive entries retained in `providerConfig` outside the active route are ignored.
  */
 export function activeWebSearchRouteUsesCustomEndpoint(settings: WebSearchSettingsLike): boolean {
   if (settings.selection.mode === "fixed") {
     return providerHasCustomEndpoint(settings, settings.selection.providerId);
   }
-  for (const [id, config] of Object.entries(settings.providerConfig)) {
-    if (config?.endpoint?.trim()) return true;
-    if (isWebSearchProviderId(id)) {
-      const def = getWebSearchProviderDefinition(id);
-      if (def?.credentialKind === "endpoint-and-api-key") return true;
-    }
+  for (const entry of settings.selection.route) {
+    if (providerHasCustomEndpoint(settings, entry.providerId)) return true;
   }
   return false;
 }

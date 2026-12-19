@@ -427,7 +427,8 @@ test("remoteAppProposals derives system.web_search eligibility from payload so a
   assert.equal(retriedReceipt.outcomeMessage, firstApproved.outcomeMessage);
   assert.equal(commitCalls, 2);
 
-  // Provider-less enablement-only Web Search proposal fails closed remotely when current settings route to a custom endpoint.
+  // Provider-less enablement-only Web Search proposal fails closed remotely when current active route uses a custom endpoint,
+  // but ignores inactive custom endpoint configs left in providerConfig outside selection.route.
   const fixedCustomSettings = {
     selection: { mode: "fixed" as const, providerId: "firecrawl" as const },
     providerConfig: { firecrawl: { endpoint: "http://127.0.0.1:3002" } },
@@ -437,11 +438,29 @@ test("remoteAppProposals derives system.web_search eligibility from payload so a
     webSearchProposalUsesCustomEndpoint(
       { enabled: true },
       {
-        selection: { mode: "automatic" as const, route: [], fallbackOn: [] },
+        selection: {
+          mode: "automatic" as const,
+          route: [{ providerId: "searxng" as const, credentialMode: "api-key" as const }],
+          fallbackOn: [],
+        },
         providerConfig: { searxng: { endpoint: "http://127.0.0.1:8888" } },
       },
     ),
     true,
+  );
+  assert.equal(
+    webSearchProposalUsesCustomEndpoint(
+      { enabled: true },
+      {
+        selection: {
+          mode: "automatic" as const,
+          route: [{ providerId: "brave" as const, credentialMode: "api-key" as const }],
+          fallbackOn: [],
+        },
+        providerConfig: { searxng: { endpoint: "http://127.0.0.1:8888" } },
+      },
+    ),
+    false,
   );
   assert.equal(
     webSearchProposalUsesCustomEndpoint(
@@ -453,6 +472,48 @@ test("remoteAppProposals derives system.web_search eligibility from payload so a
     ),
     false,
   );
+
+  // Concurrent settlement while isProposalRemotelyEligible awaits still returns the settled receipt instead of 403.
+  const raceCard = await reloaded.create({
+    chatId: "chat-ws",
+    workspaceId: "ws-1",
+    kind: "system.web_search",
+    title: "Configure Web Search: Brave",
+    summary: "Enable Brave.",
+    details: [{ label: "Provider", value: "Brave (brave)" }],
+    payload: { providerId: "brave", enabled: true },
+    remoteSupported: true,
+  });
+  const raceBridge = createRemoteAppProposals({
+    isRemoteControlsEnabled: async () => true,
+    isAppControlPolicyEnabled: async () => true,
+    getChat: async () => ({
+      id: "chat-ws",
+      workspaceId: "ws-1",
+      messages: [{ role: "assistant", appProposals: [raceCard.ref] }],
+    }),
+    getProposal: (id) => reloaded.get(id),
+    isProposalRemotelyEligible: async () => {
+      // Simulate another approver settling the proposal concurrently right before policy flips to custom.
+      await reloaded.respond(
+        { proposalId: raceCard.view.id, decision: "approve", digest: raceCard.view.digest },
+        {
+          remote: false,
+          isCurrent: () => true,
+          expectedChatId: "chat-ws",
+          expectedWorkspaceId: "ws-1",
+        },
+      );
+      return false;
+    },
+    respondProposal: (input, opts) => reloaded.respond(input, opts),
+  });
+  const raceReceipt = await raceBridge.respond(authority, "chat-ws", raceCard.view.id, {
+    decision: "approve",
+    digest: raceCard.view.digest,
+  });
+  assert.equal(raceReceipt.status, "approved");
+  assert.equal(commitCalls, 3);
   const enableOnlyCard = await reloaded.create({
     chatId: "chat-ws",
     workspaceId: "ws-1",
@@ -485,5 +546,5 @@ test("remoteAppProposals derives system.web_search eligibility from payload so a
     }),
     /Finish this approval on your computer/u,
   );
-  assert.equal(commitCalls, 2);
+  assert.equal(commitCalls, 3);
 });

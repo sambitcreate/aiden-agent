@@ -337,10 +337,22 @@ export function createRemoteAppProposals(deps: RemoteAppProposalsDeps) {
         // Only enforce live pending-approval eligibility while pending so duplicate
         // retries after settlement still return the durable receipt idempotently.
         if (view.status === "pending") {
+          if (view.remoteSupported !== true || hasWebSearchEndpointDetail(view)) {
+            throw new AidenRemoteServiceError(
+              "capability_denied",
+              "Finish this approval on your computer.",
+              403,
+            );
+          }
           const liveEligible = deps.isProposalRemotelyEligible
             ? await deps.isProposalRemotelyEligible(proposalId)
             : true;
-          if (view.remoteSupported !== true || !liveEligible || hasWebSearchEndpointDetail(view)) {
+          if (!liveEligible) {
+            // Re-read status in case another approver settled the card concurrently.
+            const latest = await deps.getProposal(proposalId);
+            if (latest && latest.status !== "pending") {
+              return sanitizeProposalViewForRemote(latest);
+            }
             throw new AidenRemoteServiceError(
               "capability_denied",
               "Finish this approval on your computer.",
