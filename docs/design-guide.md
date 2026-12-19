@@ -713,15 +713,28 @@ another file, and a default session reached dynamically (unpackaged builds
 replace its setters with throwing stubs after the dispatchers claim them).
 `no-decorative-status-border`, `no-stacked-focus-ring` and `no-raw-color-literal`
 skip design mode (`renderer/design/`), which its owners migrate separately; the
-other rules still check it.
+other rules still check it. For renderer hooks and effects,
+`no-render-ref-write` flags `.current` mutations during render (component/hook
+bodies, `useMemo` callbacks, and React class `render()` methods—use
+`useStableCallback` from `renderer/lib/use-stable-callback.ts` for handlers or
+sync non-callable refs in `useInsertionEffect`/`useLayoutEffect`),
+`no-unreasoned-state-sync` flags synchronous top-level calls inside
+`useEffect`/`useLayoutEffect` to `useState`/`useReducer` setters or `set[A-Z]*`
+setters destructured from custom/context hooks (opaque prop callbacks are out of
+scope), and `no-hookless-use-function` flags `use[A-Z]*` helpers that call no
+React hooks. Pair these with ESLint's `react-hooks/rules-of-hooks` (`"error"`)
+and `react-hooks/exhaustive-deps` (`"warn"`, advisory in `npm run lint`).
 
 An exception needs a reason. For one line, put
 `// check-aiden-rules: allow <rule> <why>` (or `/* … */` in CSS) on that line or
-the line above. For a file, add `{"rule", "file", "reason"}` to
-`scripts/aiden-rules-allowlist.json`, with `"max": N` when the file may keep at
-most N hits. The list only shrinks: an entry that no longer matches, or whose
-`max` is above the real count, fails until you remove it or lower `max`. There
-is no `--update`.
+the line above (for `no-unreasoned-state-sync`, name the external system being
+synchronized on or above the effect or setter line). For a file, add
+`{"rule", "file", "reason"}` to `scripts/aiden-rules-allowlist.json`, with
+`"max": N` when the file may keep at most N hits. Per-file `"max"` budgets are
+upper bounds: exceeding `max` fails CI, while dropping below `max` (including
+via cleanups or inline allowances) passes and prints a tightening notice so
+unrelated PRs do not break `main`; whole-file entries without `max` still fail
+when unused. There is no `--update`.
 
 ## Verification & UI Skills
 
