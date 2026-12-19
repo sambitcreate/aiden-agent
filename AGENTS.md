@@ -18,7 +18,7 @@ models.dev, image catalogs, agent harness runtimes, Bot computers, and Bot compu
 
 ## CLI
 
-`packages/cli` is a self-contained, serve-only npm package with its own lockfile: no interactive TUI, print mode, or RPC mode. Keep `dist/app/cli.js` and the generated `dist/app/package.json` (`piConfig`) as the nearest package.json, pin pi packages exactly to the desktop line, and bundle shared `main`/`renderer` sources rather than vendoring them. Its lint script runs the repository root ESLint install and `eslint.config.js`, so lint needs the root install too.
+`packages/cli` is a self-contained npm package with its own lockfile: the `aiden serve` server, its admin commands, and `aiden run`, which does one task and exits through the same turn code as serve. It has no interactive TUI, Pi print mode, or RPC mode. Keep `dist/app/cli.js` and the generated `dist/app/package.json` (`piConfig`) as the nearest package.json, pin pi packages exactly to the desktop line, and bundle shared `main`/`renderer` sources rather than vendoring them. Its lint script runs the repository root ESLint install and `eslint.config.js`, so lint needs the root install too.
 
 ## Pull requests
 
