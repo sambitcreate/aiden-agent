@@ -506,22 +506,24 @@ export function ScrollArea({
     // only their presence decides which elements are observed.
   }, [alignFooterToScrollContent, hasToolbar, hasFooter, scheduleFollowBottom]);
 
-  const prevAutoScrollDepsRef = React.useRef<readonly unknown[]>(autoScrollDeps);
-  const autoScrollDepsVersionRef = React.useRef(0);
-  if (
-    prevAutoScrollDepsRef.current.length !== autoScrollDeps.length ||
-    autoScrollDeps.some((dep, index) => !Object.is(dep, prevAutoScrollDepsRef.current[index]))
-  ) {
-    prevAutoScrollDepsRef.current = autoScrollDeps;
-    autoScrollDepsVersionRef.current += 1;
-  }
-  const autoScrollDepsVersion = autoScrollDepsVersionRef.current;
+  const prevAutoScrollRef = React.useRef<{
+    autoScrollToBottom: boolean | undefined;
+    autoScrollDeps: readonly unknown[];
+    scheduleFollowBottom: () => void;
+  } | null>(null);
 
   React.useLayoutEffect(() => {
-    void autoScrollDepsVersion;
-    void autoScrollToBottom;
+    const prev = prevAutoScrollRef.current;
+    const changed =
+      !prev ||
+      prev.autoScrollToBottom !== autoScrollToBottom ||
+      prev.scheduleFollowBottom !== scheduleFollowBottom ||
+      prev.autoScrollDeps.length !== autoScrollDeps.length ||
+      autoScrollDeps.some((dep, index) => !Object.is(dep, prev.autoScrollDeps[index]));
+    if (!changed) return;
+    prevAutoScrollRef.current = { autoScrollToBottom, autoScrollDeps, scheduleFollowBottom };
     scheduleFollowBottom();
-  }, [autoScrollToBottom, autoScrollDepsVersion, scheduleFollowBottom]);
+  }, [autoScrollToBottom, autoScrollDeps, scheduleFollowBottom]);
 
   React.useLayoutEffect(() => {
     if (autoScrollResetKey === undefined) return;

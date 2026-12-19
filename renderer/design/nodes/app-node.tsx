@@ -645,7 +645,9 @@ function useErrorSource(
   const at = error?.origin === "page" ? error.at : undefined;
   const key = at ? `${at.path}\n${at.line ?? ""}` : null;
   const atRef = React.useRef(at);
-  atRef.current = at;
+  React.useInsertionEffect(() => {
+    atRef.current = at;
+  }, [at]);
   const [found, setFound] = React.useState<{ key: string; source: ErrorCardSource } | null>(null);
   React.useEffect(() => {
     const currentAt = atRef.current;
@@ -1293,7 +1295,9 @@ export function AppFrame({
   const logsKey = serverCard && app ? `${app.appRoot}\n${app.since}\n${app.revision}` : null;
   const attached = app?.source === "attached";
   const appRef = React.useRef(app);
-  appRef.current = app;
+  React.useInsertionEffect(() => {
+    appRef.current = app;
+  }, [app]);
   React.useEffect(() => {
     const currentApp = appRef.current;
     if (logsKey === null || attached || !currentApp) return;

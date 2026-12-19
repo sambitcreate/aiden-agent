@@ -199,9 +199,11 @@ export function useFrameTokenSet(input: {
   const available = enabled && live && frameId !== null && appRoot !== null;
   const startScheme: TokenScheme = frame?.colorScheme === "dark" ? "dark" : "light";
   const frameRef = React.useRef(frame);
-  frameRef.current = frame;
   const startSchemeRef = React.useRef(startScheme);
-  startSchemeRef.current = startScheme;
+  React.useInsertionEffect(() => {
+    frameRef.current = frame;
+    startSchemeRef.current = startScheme;
+  }, [frame, startScheme]);
   const schemeRef = React.useRef(startScheme);
   const [state, setState] = React.useState<FrameTokenState>(available ? LOADING : UNAVAILABLE);
   /** Set by the reading effect while it runs: asks DESIGN.md again and re-reads. */

@@ -148,7 +148,9 @@ export function useStylesWatch(
   const sent = React.useRef<{ chatId: string; any: boolean } | null>(null);
 
   const rootsRef = React.useRef(roots);
-  rootsRef.current = roots;
+  React.useInsertionEffect(() => {
+    rootsRef.current = roots;
+  }, [roots]);
 
   React.useLayoutEffect(() => {
     const currentRoots = rootsRef.current;

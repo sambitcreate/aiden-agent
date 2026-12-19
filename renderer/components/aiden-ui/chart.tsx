@@ -146,7 +146,9 @@ export function AidenUiChart({
     stacked,
     xKey,
   });
-  chartInputsRef.current = { format, kind, labels, radial, rows, seriesList, stacked, xKey };
+  React.useInsertionEffect(() => {
+    chartInputsRef.current = { format, kind, labels, radial, rows, seriesList, stacked, xKey };
+  }, [format, kind, labels, radial, rows, seriesList, stacked, xKey]);
 
   React.useEffect(() => {
     const canvas = canvasRef.current;

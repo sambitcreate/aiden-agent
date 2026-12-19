@@ -54,7 +54,9 @@ export function ImageScanPlaceholder({ slot, onRevealed }: ImageScanPlaceholderP
   const revealedRef = React.useRef(onRevealed);
   revealedRef.current = onRevealed;
   const reduceMotionRef = React.useRef(reduceMotion);
-  reduceMotionRef.current = reduceMotion;
+  React.useInsertionEffect(() => {
+    reduceMotionRef.current = reduceMotion;
+  }, [reduceMotion]);
   React.useEffect(() => {
     if (!arriving) return;
     const duration = reduceMotionRef.current

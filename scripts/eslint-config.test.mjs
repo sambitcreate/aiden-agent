@@ -234,6 +234,74 @@ test("renderer ESLint bans PostHog SDK, feature-flag, and replay imports", async
   }
 });
 
+test("renderer ESLint enforces react-hooks/rules-of-hooks and react-hooks/exhaustive-deps", async () => {
+  const conditionalHook = await lintRenderer(
+    [
+      'import { useState } from "react";',
+      "export function BadComponent({ flag }: { flag: boolean }) {",
+      "  if (flag) {",
+      "    const [count] = useState(0);",
+      "    return <div>{count}</div>;",
+      "  }",
+      "  return null;",
+      "}",
+    ].join("\n"),
+  );
+  assert.ok(
+    conditionalHook.some(
+      (message) => message.ruleId === "react-hooks/rules-of-hooks" && message.severity === 2,
+    ),
+    `expected react-hooks/rules-of-hooks error, got ${JSON.stringify(conditionalHook)}`,
+  );
+
+  const missingDep = await lintRenderer(
+    [
+      'import { useEffect } from "react";',
+      "export function MissingDepComponent({ value, onSync }: { value: string; onSync: (v: string) => void }) {",
+      "  useEffect(() => {",
+      "    onSync(value);",
+      "  }, []);",
+      "  return null;",
+      "}",
+    ].join("\n"),
+  );
+  assert.ok(
+    missingDep.some(
+      (message) => message.ruleId === "react-hooks/exhaustive-deps" && message.severity === 2,
+    ),
+    `expected react-hooks/exhaustive-deps error (severity 2), got ${JSON.stringify(missingDep)}`,
+  );
+
+  const mainNonReactHook = await lintRenderer(
+    [
+      "export function maybeUse(flag: boolean, useState: (n: number) => number) {",
+      "  if (flag) return useState(0);",
+      "  return 1;",
+      "}",
+    ].join("\n"),
+    "main/services/fixture.ts",
+  );
+  assert.equal(
+    mainNonReactHook.some((message) => message.ruleId?.startsWith("react-hooks/")),
+    false,
+    `react-hooks rules must stay scoped to renderer/, got ${JSON.stringify(mainNonReactHook)}`,
+  );
+
+  const validHooks = await lintRenderer(
+    [
+      'import { useEffect, useState } from "react";',
+      "export function GoodComponent({ value }: { value: string }) {",
+      "  const [label, setLabel] = useState(value);",
+      "  useEffect(() => {",
+      "    document.title = value;",
+      "  }, [value]);",
+      "  return <button onClick={() => setLabel(value)}>{label}</button>;",
+      "}",
+    ].join("\n"),
+  );
+  assert.deepEqual(validHooks, []);
+});
+
 test("TypeScript ESLint enforces flat/recommended rules while allowing underscore-prefixed unused bindings", async () => {
   const cases = [
     {

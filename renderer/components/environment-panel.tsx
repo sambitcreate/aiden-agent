@@ -2498,9 +2498,25 @@ function useDesignWorkbenchSuspension(
     commitPreferredWidth,
     currentChatId,
   });
-  workbenchRef.current = {
+  React.useInsertionEffect(() => {
+    workbenchRef.current = {
+      tab,
+      activeChatWorkspaceId: activeChat.workspaceId,
+      navigationOwner,
+      toolsOpen,
+      quickViewOpen,
+      openTools,
+      showTools,
+      closeTools,
+      showQuickView,
+      closeQuickView,
+      preferredWidth,
+      commitPreferredWidth,
+      currentChatId,
+    };
+  }, [
     tab,
-    activeChatWorkspaceId: activeChat.workspaceId,
+    activeChat.workspaceId,
     navigationOwner,
     toolsOpen,
     quickViewOpen,
@@ -2512,7 +2528,7 @@ function useDesignWorkbenchSuspension(
     preferredWidth,
     commitPreferredWidth,
     currentChatId,
-  };
+  ]);
   React.useLayoutEffect(() => {
     if (design === "pending") return;
     const wb = workbenchRef.current;

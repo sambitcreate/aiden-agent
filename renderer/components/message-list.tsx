@@ -2514,7 +2514,9 @@ function AgentActivityTransition({
 }) {
   const [current, setCurrent] = React.useState(activity);
   const activityRef = React.useRef(activity);
-  activityRef.current = activity;
+  React.useInsertionEffect(() => {
+    activityRef.current = activity;
+  }, [activity]);
   React.useEffect(() => {
     const nextActivity = activityRef.current;
     if (

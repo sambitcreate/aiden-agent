@@ -57,7 +57,9 @@ export function useImageRun(
   const grantedUrls = React.useRef(assetUrls);
   grantedUrls.current = assetUrls;
   const snapshotRef = React.useRef(snapshot);
-  snapshotRef.current = snapshot;
+  React.useInsertionEffect(() => {
+    snapshotRef.current = snapshot;
+  }, [snapshot]);
   React.useEffect(() => {
     const currentSnapshot = snapshotRef.current;
     if (!currentSnapshot) return;

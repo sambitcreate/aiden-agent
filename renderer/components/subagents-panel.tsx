@@ -408,7 +408,9 @@ function OwnedSubagentsPanel({
   }, [active, detailFocusFrame]);
 
   const detailAnnouncementStateRef = React.useRef(detailAnnouncementState);
-  detailAnnouncementStateRef.current = detailAnnouncementState;
+  React.useInsertionEffect(() => {
+    detailAnnouncementStateRef.current = detailAnnouncementState;
+  }, [detailAnnouncementState]);
 
   React.useEffect(() => {
     if (!active) return;

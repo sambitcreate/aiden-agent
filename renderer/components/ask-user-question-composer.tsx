@@ -39,7 +39,9 @@ export function AskUserQuestionComposer({
   const customDraft = customDrafts.get(activeIndex) ?? "";
 
   const questionsRef = React.useRef(prompt.questions);
-  questionsRef.current = prompt.questions;
+  React.useInsertionEffect(() => {
+    questionsRef.current = prompt.questions;
+  }, [prompt.questions]);
 
   React.useEffect(() => {
     setActiveIndex(0);

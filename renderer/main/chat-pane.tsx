@@ -1,4 +1,5 @@
 import { hostQueryKeys } from "../lib/hosts/host-query-keys";
+import { useStableCallback } from "../lib/use-stable-callback";
 import { ChatLineageLine } from "./chat-lineage-line";
 import { remoteNewChatDraftKey } from "../lib/hosts/remote-new-chat-draft-key";
 import {
@@ -542,7 +543,9 @@ export function ChatPane({ chatId }: { chatId: string }) {
       ? chatId
       : null;
   const effectiveWorkspaceIdRef = React.useRef(effectiveWorkspaceId);
-  effectiveWorkspaceIdRef.current = effectiveWorkspaceId;
+  React.useInsertionEffect(() => {
+    effectiveWorkspaceIdRef.current = effectiveWorkspaceId;
+  }, [effectiveWorkspaceId]);
   // A moved or deleted folder is named above the composer, and a send is
   // refused before it reaches the agent (main refuses it again at start).
   const folderWorkspaceId =
@@ -641,9 +644,11 @@ export function ChatPane({ chatId }: { chatId: string }) {
     [chatId, newChatActions],
   );
   const folderWorkspaceRef = React.useRef<{ id: string; name: string } | undefined>(undefined);
-  folderWorkspaceRef.current = folderWorkspaceId
-    ? { id: folderWorkspaceId, name: effectiveWorkspace!.name }
-    : undefined;
+  React.useInsertionEffect(() => {
+    folderWorkspaceRef.current = folderWorkspaceId
+      ? { id: folderWorkspaceId, name: effectiveWorkspace!.name }
+      : undefined;
+  }, [folderWorkspaceId, effectiveWorkspace]);
   // Agent-backed models need someone answering approvals in an ordinary chat.
   const agentBlockedSurface: AcpHarnessBlockedSurface | undefined = chat.data?.botId
     ? "bot"
@@ -922,15 +927,14 @@ export function ChatPane({ chatId }: { chatId: string }) {
   const [contextCompactedFlash, setContextCompactedFlash] = React.useState(false);
   const contextCompactedTimerRef = React.useRef<number | null>(null);
   type ContextDraft = { draftText?: string; attachments?: Attachment[] };
-  const contextFetchRef = React.useRef<
-    (chatId: string, visibleDraft?: ContextDraft) => Promise<ChatContextPressureV1 | null>
-  >(async () => null);
-  contextFetchRef.current = (targetChatId, visibleDraft) =>
-    chatsApi.contextPressure(targetChatId, { ...visibleDraft, providerId, modelId: model });
+  const fetchContextPressure = useStableCallback(
+    (targetChatId: string, visibleDraft?: ContextDraft) =>
+      chatsApi.contextPressure(targetChatId, { ...visibleDraft, providerId, modelId: model }),
+  );
   const [contextFeed] = React.useState(
     () =>
       new ContextPressureFeed<ContextDraft>({
-        fetch: (targetChatId, visibleDraft) => contextFetchRef.current(targetChatId, visibleDraft),
+        fetch: fetchContextPressure,
         publish: setContextPressure,
         publishHistory: (pressure, owner) => setContextHistory({ chatId: owner, pressure }),
       }),
@@ -938,6 +942,7 @@ export function ChatPane({ chatId }: { chatId: string }) {
   // ChatPane stays mounted across chat navigation (see chat-transition tests),
   // so drop the previous chat's reading, compaction chrome and pending timers
   // before the new chat paints; the feed voids in-flight ambient responses.
+  // check-aiden-rules: allow no-unreasoned-state-sync resets external ContextPressureFeed and compaction timer before paint on chat switch
   React.useLayoutEffect(() => {
     contextFeed.showChat(draft ? null : chatId);
     setContextCompactPending(false);
@@ -1133,7 +1138,9 @@ export function ChatPane({ chatId }: { chatId: string }) {
     skipInitialStatus: true,
   });
   const readAloudRef = React.useRef(readAloudController);
-  readAloudRef.current = readAloudController;
+  React.useInsertionEffect(() => {
+    readAloudRef.current = readAloudController;
+  }, [readAloudController]);
   const [approvals, setApprovals] = React.useState<ApprovalPrompt[]>(NO_APPROVALS);
   // After a Deny, the composer invites the user to say what to do instead,
   // until they send something or leave the chat.
@@ -1232,7 +1239,9 @@ export function ChatPane({ chatId }: { chatId: string }) {
   );
   React.useEffect(() => () => liveTurnStore.dispose(), [liveTurnStore]);
 
-  chatIdRef.current = chatId;
+  React.useInsertionEffect(() => {
+    chatIdRef.current = chatId;
+  }, [chatId]);
   React.useEffect(() => {
     btwViewRef.current = btwView;
   }, [btwView]);
@@ -1317,6 +1326,7 @@ export function ChatPane({ chatId }: { chatId: string }) {
   // Reset transient state when switching chats. This runs as a layout effect so
   // the incoming chatId never paints a frame carrying the outgoing chat's
   // stream, timeline, or approvals.
+  // check-aiden-rules: allow no-unreasoned-state-sync resets external LiveTurnStore and TodoSnapshotReadFence before paint on chat switch
   React.useLayoutEffect(() => {
     pendingSettlementResyncRef.current = null;
     todoSnapshotReadFence.reset(chatId);
@@ -1448,7 +1458,9 @@ export function ChatPane({ chatId }: { chatId: string }) {
     subagentPillVisible,
   );
   const transcriptStreamingRef = React.useRef(false);
-  transcriptStreamingRef.current = hasDisplayedStreamingText;
+  React.useInsertionEffect(() => {
+    transcriptStreamingRef.current = hasDisplayedStreamingText;
+  }, [hasDisplayedStreamingText]);
   const showSubagentsInChat = React.useCallback((runIds: readonly string[]) => {
     // While text streams the transcript pins itself each frame, which would cut a smooth scroll short.
     const instant =
@@ -3818,8 +3830,7 @@ export function ChatPane({ chatId }: { chatId: string }) {
   // Claim a cross-window handoff (e.g. expanding from the Floating Mini-Modal)
   // so an in-flight stream, pending approvals/questions, queued messages, and
   // unsent follow-up drafts transfer seamlessly into this ChatPane.
-  const claimPendingHandoffRef = React.useRef<() => void>(() => undefined);
-  claimPendingHandoffRef.current = () => {
+  const claimPendingHandoff = useStableCallback(() => {
     const buffer = createGenerationStreamBuffer();
     void claimChatHandoff({ chatId })
       .then((claimed) => {
@@ -3978,17 +3989,17 @@ export function ChatPane({ chatId }: { chatId: string }) {
       .catch(() => {
         buffer.dispose();
       });
-  };
+  });
 
   React.useEffect(() => {
     const run = () => {
       if (consumePendingChatHandoff(chatId)) {
-        claimPendingHandoffRef.current();
+        claimPendingHandoff();
       }
     };
     run();
     return subscribePendingChatHandoff(chatId, run);
-  }, [chatId]);
+  }, [chatId, claimPendingHandoff]);
   const [attachDialogOpen, setAttachDialogOpen] = React.useState(false);
   const [attachDialogMounted, setAttachDialogMounted] = React.useState(false);
   React.useEffect(() => {
@@ -4300,8 +4311,10 @@ export function ChatPane({ chatId }: { chatId: string }) {
       ? draft.gitMode
       : ("checkout" as const);
   const draftWorktreeBase = draftGitMode === "worktree" ? draft?.worktree?.baseRef : undefined;
-  draftWorktreeModeRef.current = draftGitMode === "worktree";
-  draftGitPendingRef.current = Boolean(draftGitPending);
+  React.useInsertionEffect(() => {
+    draftWorktreeModeRef.current = draftGitMode === "worktree";
+    draftGitPendingRef.current = Boolean(draftGitPending);
+  }, [draftGitMode, draftGitPending]);
 
   /** Move the draft back to the repository checkout when it sits in a worktree. */
   const moveDraftToRepositoryCheckout = React.useCallback(async () => {

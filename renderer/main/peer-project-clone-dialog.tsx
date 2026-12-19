@@ -60,7 +60,9 @@ export function PeerProjectCloneDialog({
   const [adapter, setAdapter] = React.useState<RemoteHostAdapter | null>(null);
   const hostId = host?.id;
   const hostRef = React.useRef(host);
-  hostRef.current = host;
+  React.useInsertionEffect(() => {
+    hostRef.current = host;
+  }, [host]);
   React.useEffect(() => {
     setPlace(null);
     const selectedHost = hostRef.current;

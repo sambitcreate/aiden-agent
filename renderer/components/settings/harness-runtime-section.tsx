@@ -145,7 +145,9 @@ export function HarnessRuntimeSection({
   // focus scope reacts (Radix moves focus from a removed control to the dialog
   // container in a MutationObserver callback, which would otherwise win).
   const statusRef = React.useRef(status);
-  statusRef.current = status;
+  React.useInsertionEffect(() => {
+    statusRef.current = status;
+  }, [status]);
   React.useLayoutEffect(() => {
     const section = sectionRef.current;
     const currentStatus = statusRef.current;
