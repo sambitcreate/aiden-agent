@@ -171,24 +171,32 @@ export async function runCommand(agentDir: string, cwd: string, args: string[]):
       throw error;
     },
   );
-  // A signal that lands once the turn is over still ends the run as that signal.
-  const status = stopCode === undefined && result ? result.status : "cancelled";
-  const exitCode = stopCode ?? (status === "completed" ? 0 : 1);
-  if (result?.error && status === "failed") note(result.error);
-  let output = "";
-  if (flags.json)
-    output = jsonLine({
-      type: "aiden_result",
-      status,
-      exitCode,
-      text: result?.text ?? "",
-      ...(result?.error && status === "failed" ? { error: result.error } : {}),
-      ...(result ? { usage: result.usage } : {}),
+  if (result?.error && result.status === "failed" && stopCode === undefined) note(result.error);
+  // A signal that lands once the turn is over still ends the run as that signal. One that lands
+  // while a slow reader takes the result is reported after it, so the last line matches the exit.
+  let reported: number | undefined;
+  let exitCode: number;
+  let taken: boolean;
+  do {
+    reported = stopCode;
+    const status = reported === undefined && result ? result.status : "cancelled";
+    exitCode = reported ?? (status === "completed" ? 0 : 1);
+    let output = "";
+    if (flags.json)
+      output = jsonLine({
+        type: "aiden_result",
+        status,
+        exitCode,
+        text: result?.text ?? "",
+        ...(result?.error && status === "failed" ? { error: result.error } : {}),
+        ...(result ? { usage: result.usage } : {}),
+      });
+    else if (status === "completed") output = `${result!.text}\n`;
+    // The result only counts once it was taken: a reader that left early makes the run a failure.
+    taken = await new Promise<boolean>((resolve) => {
+      // The extra turn lets a signal that arrived during the write be heard.
+      process.stdout.write(output, (error) => setImmediate(() => resolve(!error)));
     });
-  else if (status === "completed") output = `${result!.text}\n`;
-  // The result only counts once it was taken: a reader that left early makes the run a failure.
-  const taken = await new Promise<boolean>((resolve) => {
-    process.stdout.write(output, (error) => resolve(!error));
-  });
+  } while (taken && stopCode !== reported);
   process.exitCode = taken ? exitCode : exitCode || 1;
 }
