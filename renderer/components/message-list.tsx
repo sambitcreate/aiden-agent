@@ -11,13 +11,16 @@ import { latestWorkDetailsStart } from "../lib/work-details";
 import type { WorkDetailsMode } from "../shared/appearance";
 import { EventPresence } from "./event-presence";
 import { SafeMessageBubble } from "./message-bubble";
-import { SelectionQuoteToolbar } from "./selection-quote-toolbar";
+const LazySelectionQuoteToolbar = React.lazy(() =>
+  import("./selection-quote-toolbar").then((m) => ({ default: m.SelectionQuoteToolbar })),
+);
 import {
   TEXT_QUOTE_UNAVAILABLE,
   textQuoteDelivery,
   type TextQuoteInput,
   type TextQuoteSource,
-} from "../lib/text-quote";
+} from "../lib/text-quote-delivery";
+import { subscribeDocumentSelectionChange } from "../lib/selection-change-hub";
 import { toast } from "./ui-toast";
 import { DraftWorktreeSendStatus } from "./draft-worktree-send-view";
 import type { ActiveWorktreeSend } from "../lib/draft-worktree-send";
@@ -2230,6 +2233,16 @@ export const MessageList = React.memo(function MessageList({
     return () => window.clearTimeout(timer);
   }, [chatId, effectiveStartIndex, isBrowser]);
 
+  const [quoteToolbarActive, setQuoteToolbarActive] = React.useState(false);
+  React.useEffect(() => {
+    if (quoteToolbarActive) return;
+    return subscribeDocumentSelectionChange(() => {
+      if (typeof window !== "undefined" && !window.getSelection()?.isCollapsed) {
+        setQuoteToolbarActive(true);
+      }
+    });
+  }, [quoteToolbarActive]);
+
   const handleQuoteSelection = React.useCallback(
     (quote: TextQuoteInput) => {
       const recipient = textQuoteDelivery.captureByChat(chatId);
@@ -2360,11 +2373,15 @@ export const MessageList = React.memo(function MessageList({
                 onRetryUsageLimit={onRetryUsageLimit}
               />
             </div>
-            <SelectionQuoteToolbar
-              containerRef={transcriptRef}
-              resolveSource={resolveTranscriptQuoteSource}
-              onQuote={handleQuoteSelection}
-            />
+            {quoteToolbarActive ? (
+              <React.Suspense fallback={null}>
+                <LazySelectionQuoteToolbar
+                  containerRef={transcriptRef}
+                  resolveSource={resolveTranscriptQuoteSource}
+                  onQuote={handleQuoteSelection}
+                />
+              </React.Suspense>
+            ) : null}
             <DelegatedForkContextMenu
               enabled={forkEnabled}
               transcriptRef={transcriptRef}

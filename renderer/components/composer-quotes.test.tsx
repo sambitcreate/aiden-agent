@@ -124,16 +124,20 @@ test("delivering quotes attaches removable cards without altering typed draft, p
       assert.equal(delivered, true);
     });
 
+    await waitFor(() => {
+      assert.equal(document.querySelectorAll("[data-quote-chip]").length, 1);
+    });
     assert.equal(textarea.value, "Can we make the jitter cap configurable?");
     assert.equal(document.activeElement, textarea, "focus returns to composer textarea");
-    assert.equal(document.querySelectorAll("[data-quote-chip]").length, 1);
     assert.equal(loadComposerDraftQuotes(chatA).length, 1);
 
     // Switch to another chat and back: quote cards persist per chat.
     rerenderChat(chatB);
     assert.equal(document.querySelectorAll("[data-quote-chip]").length, 0);
     rerenderChat(chatA);
-    assert.equal(document.querySelectorAll("[data-quote-chip]").length, 1);
+    await waitFor(() => {
+      assert.equal(document.querySelectorAll("[data-quote-chip]").length, 1);
+    });
 
     // Send serializes quotes into prompt payload and clears draft quotes.
     const sendButton = screen.getByRole("button", { name: /send/i });
@@ -153,7 +157,9 @@ test("delivering quotes attaches removable cards without altering typed draft, p
     // Sent payload renders compact read-only quote chips above the user bubble.
     cleanup();
     render(<MessageBubble role="user" content={sentPayloads[0]!.text} />);
-    assert.equal(document.querySelectorAll("[data-quote-chip]").length, 1);
+    await waitFor(() => {
+      assert.equal(document.querySelectorAll("[data-quote-chip]").length, 1);
+    });
     assert.equal(document.querySelectorAll("[data-quote-chip-remove]").length, 0);
     assert.ok(screen.getByText("Can we make the jitter cap configurable?"));
   } finally {
@@ -173,14 +179,18 @@ test("failed send restores staged quote cards and removing a card restores focus
         text: "Webhook delivery workers persist dead-letter events.",
       });
     });
-    assert.equal(document.querySelectorAll("[data-quote-chip]").length, 1);
+    await waitFor(() => {
+      assert.equal(document.querySelectorAll("[data-quote-chip]").length, 1);
+    });
 
     rejectSend = new Error("Network unavailable");
     const sendButton = screen.getByRole("button", { name: /send/i });
     await act(async () => {
       fireEvent.click(sendButton);
     });
-    assert.equal(document.querySelectorAll("[data-quote-chip]").length, 1);
+    await waitFor(() => {
+      assert.equal(document.querySelectorAll("[data-quote-chip]").length, 1);
+    });
 
     const removeBtn = document.querySelector<HTMLButtonElement>("[data-quote-chip-remove]");
     assert.ok(removeBtn);

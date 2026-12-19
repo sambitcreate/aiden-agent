@@ -226,17 +226,15 @@ import {
   takeComposerSkillSeed,
 } from "../lib/composer-draft-store";
 import type { ChatInputSourceV1 } from "../shared/chat-input-source";
-import {
-  formatTextQuotesForPrompt,
-  materializeTextQuoteDraft,
-  MAX_QUOTES_PER_MESSAGE,
-  mergeFailedSendQuotes,
-  quoteSourceLabel,
-  textQuoteDelivery,
-  type TextQuote,
-  type TextQuoteInput,
-} from "../lib/text-quote";
-import { QuoteChips } from "./quote-chip";
+import { textQuoteDelivery, type TextQuote, type TextQuoteInput } from "../lib/text-quote-delivery";
+let textQuoteModulePromise: Promise<typeof import("../lib/text-quote")> | null = null;
+function loadTextQuoteModule() {
+  textQuoteModulePromise ??= import("../lib/text-quote");
+  return textQuoteModulePromise;
+}
+const LazyQuoteChips = React.lazy(() =>
+  import("./quote-chip").then((m) => ({ default: m.QuoteChips })),
+);
 import {
   COMPOSER_SLASH_PALETTE_ID,
   COMPOSER_SLASH_RETRY_ID,
@@ -930,31 +928,44 @@ export const Composer = React.memo(function Composer({
       );
     };
     const receiveTextQuote = (input: TextQuoteInput) => {
-      if (firstSendPendingRef.current || sendPendingRef.current || !available()) return false;
-      const result = materializeTextQuoteDraft(input, quotesRef.current, crypto.randomUUID());
-      if (!result.accepted) {
-        if (result.reason === "empty") return false;
-        const message =
-          result.reason === "limit"
-            ? `Up to ${MAX_QUOTES_PER_MESSAGE} quotes per message.`
-            : "This message has reached the quoted text size limit.";
-        setAttachmentStatus(message);
-        toast.info(message);
-        return true;
+      if (
+        firstSendPendingRef.current ||
+        sendPendingRef.current ||
+        !available() ||
+        !input.text.trim()
+      ) {
+        return false;
       }
-      if (!result.duplicate) {
-        quotesRevisionRef.current += 1;
-        updateQuotes(result.quotes);
-      }
-      const sourceLabel = quoteSourceLabel(result.quote.source);
-      setAttachmentStatus(
-        result.duplicate
-          ? `Quote from ${sourceLabel} is already attached.`
-          : result.quote.truncated
-            ? `Added truncated quote from ${sourceLabel} to this message.`
-            : `Added quote from ${sourceLabel} to this message.`,
+      const sourceChatEpoch = chatEpochRef.current;
+      void loadTextQuoteModule().then(
+        ({ materializeTextQuoteDraft, MAX_QUOTES_PER_MESSAGE, quoteSourceLabel }) => {
+          if (chatEpochRef.current !== sourceChatEpoch) return;
+          const result = materializeTextQuoteDraft(input, quotesRef.current, crypto.randomUUID());
+          if (!result.accepted) {
+            if (result.reason === "empty") return;
+            const message =
+              result.reason === "limit"
+                ? `Up to ${MAX_QUOTES_PER_MESSAGE} quotes per message.`
+                : "This message has reached the quoted text size limit.";
+            setAttachmentStatus(message);
+            toast.info(message);
+            return;
+          }
+          if (!result.duplicate) {
+            quotesRevisionRef.current += 1;
+            updateQuotes(result.quotes);
+          }
+          const sourceLabel = quoteSourceLabel(result.quote.source);
+          setAttachmentStatus(
+            result.duplicate
+              ? `Quote from ${sourceLabel} is already attached.`
+              : result.quote.truncated
+                ? `Added truncated quote from ${sourceLabel} to this message.`
+                : `Added quote from ${sourceLabel} to this message.`,
+          );
+          inputRef?.current?.focus({ preventScroll: true });
+        },
       );
-      inputRef?.current?.focus({ preventScroll: true });
       return true;
     };
     return textQuoteDelivery.register({
@@ -2339,6 +2350,7 @@ export const Composer = React.memo(function Composer({
           }
         }
         if (submittedQuotes.length > 0) {
+          const { mergeFailedSendQuotes } = await loadTextQuoteModule();
           const currentQuotes = quotesRef.current;
           const restoredQuotes = mergeFailedSendQuotes(submittedQuotes, currentQuotes);
           if (
@@ -3111,7 +3123,7 @@ export const Composer = React.memo(function Composer({
     if (!removed) return;
     quotesRevisionRef.current += 1;
     updateQuotes(quotesRef.current.filter((quote) => quote.id !== id));
-    setAttachmentStatus(`Removed quote from ${quoteSourceLabel(removed.source)}.`);
+    setAttachmentStatus("Removed quote.");
   };
 
   const sendBlockedReason =
@@ -3158,7 +3170,10 @@ export const Composer = React.memo(function Composer({
       return;
     }
     const trimmed = messageWithMentions(mentions, text.trim());
-    const quotedSendText = formatTextQuotesForPrompt(quotes, trimmed);
+    const quotedSendText =
+      quotes.length > 0
+        ? (await loadTextQuoteModule()).formatTextQuotesForPrompt(quotes, trimmed)
+        : trimmed;
     if (new TextEncoder().encode(quotedSendText).byteLength > MAX_CHAT_MESSAGE_CONTENT_BYTES) {
       blockSend("Message text exceeds the 1 MB limit.");
       return;
@@ -3976,15 +3991,19 @@ export const Composer = React.memo(function Composer({
             <span className="sr-only" role="status" aria-live="polite">
               {mentionAnnouncement}
             </span>
-            <QuoteChips
-              quotes={quotes}
-              mode="composer"
-              disabled={composerInputLocked}
-              onRemove={(id) => {
-                removeQuote(id);
-                requestAnimationFrame(() => inputRef?.current?.focus({ preventScroll: true }));
-              }}
-            />
+            {quotes.length > 0 ? (
+              <React.Suspense fallback={null}>
+                <LazyQuoteChips
+                  quotes={quotes}
+                  mode="composer"
+                  disabled={composerInputLocked}
+                  onRemove={(id) => {
+                    removeQuote(id);
+                    requestAnimationFrame(() => inputRef?.current?.focus({ preventScroll: true }));
+                  }}
+                />
+              </React.Suspense>
+            ) : null}
             <GrabbedElementChips
               elements={grabbedElements}
               attachments={attachments}

@@ -16,9 +16,12 @@ import type { GrabbedElementContextV1 } from "../shared/browser-element-grab";
 import type { SkillProvenanceV1 } from "../shared/slash-commands";
 import { CHAT_VOICE_INPUT_LABEL, type ChatInputSourceV1 } from "../shared/chat-input-source";
 import { GrabbedElementChips } from "./grabbed-element-chip";
-import { QuoteChips } from "./quote-chip";
-import { extractLeadingTextQuotes } from "../lib/text-quote";
-import { subscribeDocumentSelectionChange } from "../lib/selection-quote";
+import { extractLeadingTextQuotes } from "../lib/text-quote-parse";
+import { subscribeDocumentSelectionChange } from "../lib/selection-change-hub";
+
+const LazyQuoteChips = React.lazy(() =>
+  import("./quote-chip").then((m) => ({ default: m.QuoteChips })),
+);
 import { MessageAttachments } from "./message-attachments";
 import { describeRichLink, MAX_RICH_LINKS_PER_MESSAGE, tokenizeWebLinks } from "../lib/rich-link";
 import { RichLink, RichLinkBudget } from "./rich-link";
@@ -111,7 +114,11 @@ export const MessageBubble = React.memo(function MessageBubble({
                 <span className="text-mini capitalize text-tertiary">{skill.source}</span>
               </div>
             ) : null}
-            {quotes.length > 0 ? <QuoteChips quotes={quotes} mode="transcript" /> : null}
+            {quotes.length > 0 ? (
+              <React.Suspense fallback={null}>
+                <LazyQuoteChips quotes={quotes} mode="transcript" />
+              </React.Suspense>
+            ) : null}
             {grabbedElements && grabbedElements.length > 0 ? (
               <GrabbedElementChips
                 elements={grabbedElements}
