@@ -111,6 +111,7 @@ import {
 import {
   fallbackDetachedLifecycleStream,
   parseChatReadResponse,
+  parseChatWindowReadResponse,
   rememberChatReadReconciliation,
   rememberDetachedLifecycleStream,
   rememberOwnGenerationStream,
@@ -709,6 +710,27 @@ async function invokeChatMutation<T>(channel: string, ...args: unknown[]): Promi
   }
 }
 
+export function unwrapChatWindowReadResponse(raw: unknown, id: string): Chat | null {
+  const response = parseChatWindowReadResponse(raw, id);
+  if (!response) throw new Error("The chat window response was invalid.");
+  if (response.reconciliation) {
+    rememberChatReadReconciliation(response.reconciliation, id);
+  }
+  return response.chat
+    ? {
+        ...response.chat,
+        imageArtifactRecoveryPending: response.imageArtifactRecoveryPending,
+        imageArtifactRecoveryUnavailable: response.imageArtifactRecoveryUnavailable,
+        windowHasOlder: response.hasOlder,
+        windowHasNewer: response.hasNewer,
+        totalMessageCount: response.totalMessageCount,
+        windowStartIndex: response.windowStartIndex,
+        windowRevision: response.revision,
+        windowCursorFound: response.cursorFound ?? true,
+      }
+    : null;
+}
+
 export function unwrapChatReadResponse(raw: unknown, id: string) {
   const response = parseChatReadResponse(raw as ChatReadResponse, id);
   if (!response) throw new Error("The chat read response was invalid.");
@@ -735,6 +757,13 @@ export const chatsApi = {
   list: (workspaceId?: string) => invoke<ChatMeta[]>("chats:list", workspaceId),
   get: async (id: string) =>
     unwrapChatReadResponse(await invoke<ChatReadResponse>("chats:get", id), id),
+  getWindow: async (id: string, request?: import("./types").ChatWindowRequest) =>
+    unwrapChatWindowReadResponse(
+      await invoke<import("./types").ChatWindowReadResponse>("chats:getWindow", id, request),
+      id,
+    ),
+  search: (id: string, query: string, options?: { limit?: number }) =>
+    invoke<import("./types").ChatSearchResponse>("chats:search", id, query, options),
   waitUntilIdle: (id: string) => invoke<boolean>("chats:waitUntilIdle", id),
   compact: (id: string, engine?: CompactionEngine) =>
     invoke<

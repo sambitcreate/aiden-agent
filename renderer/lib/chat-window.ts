@@ -1,0 +1,187 @@
+// Sliding window state and opposite-end eviction helpers for local desktop chats.
+
+import type { Chat } from "./types";
+import { DEFAULT_WINDOW_LIMIT } from "./hosts/remote-host-adapter";
+
+/** Default page size for local windowed transcript IPC reads (matches remote window limit). */
+export const LOCAL_CHAT_WINDOW_PAGE_SIZE = DEFAULT_WINDOW_LIMIT;
+
+/** Maximum number of messages retained in an active local chat sliding window (3 pages). */
+export const LOCAL_CHAT_MAX_WINDOW_MESSAGES = LOCAL_CHAT_WINDOW_PAGE_SIZE * 3;
+
+/** Short GC time for inactive local chat query cache entries (60 seconds). */
+export const LOCAL_CHAT_INACTIVE_GC_TIME_MS = 60_000;
+
+/**
+ * Reconciles a newest-edge window refresh (from `chats:settled`, detached
+ * settlement, or observed-run catch-up) with an active paged window so
+ * background refreshes never collapse the user's scrolled history back to 50
+ * messages or yank their viewport out of older history.
+ */
+export function mergeRefreshedLocalWindow(
+  current: Chat | null | undefined,
+  incoming: Chat | null,
+  options?: { preserveActiveWindow?: boolean; maxMessages?: number },
+): Chat | null {
+  if (!incoming) return null;
+  if (!current || current.id !== incoming.id || !options?.preserveActiveWindow) {
+    return incoming;
+  }
+  const incomingTotal = incoming.totalMessageCount ?? incoming.messages.length;
+  const incomingRevision = incoming.windowRevision ?? `${incoming.updatedAt}:${incomingTotal}`;
+
+  // User is scrolled back in history (newest messages were evicted): keep their
+  // loaded window untouched and update metadata/totals/revision only.
+  if (current.windowHasNewer) {
+    return {
+      ...current,
+      ...incoming,
+      messages: current.messages,
+      windowHasOlder: current.windowHasOlder,
+      windowHasNewer: true,
+      ...(current.windowStartIndex !== undefined
+        ? { windowStartIndex: current.windowStartIndex }
+        : {}),
+      totalMessageCount: incomingTotal,
+      windowRevision: incomingRevision,
+    };
+  }
+
+  // User paged upward while still connected to the newest tail (> 1 page loaded).
+  if (current.messages.length > incoming.messages.length && incoming.messages.length > 0) {
+    const firstIncomingId = incoming.messages[0]!.id;
+    const overlapIdx = current.messages.findIndex((message) => message.id === firstIncomingId);
+    if (overlapIdx >= 0) {
+      const cap = Math.max(1, options.maxMessages ?? LOCAL_CHAT_MAX_WINDOW_MESSAGES);
+      const combined = [...current.messages.slice(0, overlapIdx), ...incoming.messages];
+      const evictedOlderCount = Math.max(0, combined.length - cap);
+      const messages = evictedOlderCount > 0 ? combined.slice(evictedOlderCount) : combined;
+      const incomingStart =
+        incoming.windowStartIndex ?? Math.max(0, incomingTotal - incoming.messages.length);
+      const nextStartIndex = Math.max(0, incomingStart - (overlapIdx - evictedOlderCount));
+      return {
+        ...current,
+        ...incoming,
+        messages,
+        windowHasOlder: evictedOlderCount > 0 || nextStartIndex > 0,
+        windowHasNewer: Boolean(incoming.windowHasNewer),
+        totalMessageCount: incomingTotal,
+        windowStartIndex: nextStartIndex,
+        windowRevision: incomingRevision,
+      };
+    }
+    const currentTotal = current.totalMessageCount ?? current.messages.length;
+    if (incomingTotal > currentTotal) {
+      // More than one page of new messages arrived while scrolled up; keep the
+      // user's current view and mark newer pages available below.
+      return {
+        ...current,
+        ...incoming,
+        messages: current.messages,
+        windowHasOlder: current.windowHasOlder,
+        windowHasNewer: true,
+        ...(current.windowStartIndex !== undefined
+          ? { windowStartIndex: current.windowStartIndex }
+          : {}),
+        totalMessageCount: incomingTotal,
+        windowRevision: incomingRevision,
+      };
+    }
+  }
+
+  return incoming;
+}
+
+/**
+ * Installs a full mutated chat snapshot (from `appendMessage`, `createWithFirstMessage`,
+ * or generation `onDone`/`onError`) into the windowed query cache without
+ * jumping a 1-page window straight to the 150-message eviction cap or clobbering
+ * an open history view (`windowHasNewer`).
+ */
+export function mergeSettledLocalChatSnapshot(
+  current: Chat | null | undefined,
+  updated: Chat,
+  options?: {
+    preserveHistoryWindow?: boolean;
+    maxMessages?: number;
+    pageSize?: number;
+  },
+): Chat {
+  const total = updated.messages.length;
+  const revision = `${updated.updatedAt}:${total}`;
+  const pageSize = Math.max(1, options?.pageSize ?? LOCAL_CHAT_WINDOW_PAGE_SIZE);
+  const maxMessages = Math.max(pageSize, options?.maxMessages ?? LOCAL_CHAT_MAX_WINDOW_MESSAGES);
+
+  if (
+    options?.preserveHistoryWindow &&
+    current &&
+    current.id === updated.id &&
+    current.windowHasNewer
+  ) {
+    return {
+      ...current,
+      ...updated,
+      messages: current.messages,
+      windowHasOlder: current.windowHasOlder,
+      windowHasNewer: true,
+      ...(current.windowStartIndex !== undefined
+        ? { windowStartIndex: current.windowStartIndex }
+        : {}),
+      totalMessageCount: total,
+      windowRevision: revision,
+    };
+  }
+
+  // Keep the user's current top message anchored (clamped to `maxMessages`)
+  // rather than expanding a 50-message window straight to the 150-message cap.
+  let startIndex = Math.max(0, total - pageSize);
+  if (
+    current &&
+    current.id === updated.id &&
+    !current.windowHasNewer &&
+    current.messages.length > 0
+  ) {
+    const firstId = current.messages[0]!.id;
+    const existingStart = updated.messages.findIndex((message) => message.id === firstId);
+    if (existingStart >= 0) {
+      startIndex = Math.max(existingStart, total - maxMessages);
+    } else {
+      const desiredLimit = Math.min(maxMessages, Math.max(pageSize, current.messages.length + 1));
+      startIndex = Math.max(0, total - desiredLimit);
+    }
+  }
+  const messages = startIndex > 0 ? updated.messages.slice(startIndex) : updated.messages;
+  return {
+    ...updated,
+    messages,
+    windowHasOlder: startIndex > 0,
+    windowHasNewer: false,
+    totalMessageCount: total,
+    windowStartIndex: startIndex,
+    windowRevision: revision,
+  };
+}
+
+/**
+ * Trims an inactive (or freshly updated full) local chat snapshot to at most
+ * the newest `tailLimit` messages so background chats stay bounded in memory.
+ */
+export function trimChatToTailWindow(
+  chat: Chat | null | undefined,
+  tailLimit = LOCAL_CHAT_WINDOW_PAGE_SIZE,
+): Chat | null | undefined {
+  if (!chat) return chat;
+  const cap = Math.max(1, tailLimit);
+  if (chat.messages.length <= cap) return chat;
+  const total = Math.max(chat.totalMessageCount ?? 0, chat.messages.length);
+  const trimmedCount = chat.messages.length - cap;
+  return {
+    ...chat,
+    messages: chat.messages.slice(trimmedCount),
+    windowHasOlder: true,
+    totalMessageCount: total,
+    ...(chat.windowStartIndex !== undefined
+      ? { windowStartIndex: chat.windowStartIndex + trimmedCount }
+      : { windowStartIndex: Math.max(0, total - cap) }),
+  };
+}
