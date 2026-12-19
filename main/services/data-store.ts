@@ -109,6 +109,8 @@ export interface DataStoreOptions<T> {
   afterProtectedPublish?: () => Promise<void>;
   /** Test seam for holding a disk read before it becomes the active snapshot. */
   beforeLoadCommit?: () => Promise<void>;
+  /** Test seam for racing an external pathname replacement after reading the elision descriptor. */
+  beforeElisionRecheck?: () => Promise<void>;
   /** Test seam replacing the directory fsync that follows every publication. */
   syncDirectory?: (directory: string) => Promise<void>;
   /**
@@ -706,7 +708,12 @@ export class DataStore<T> {
         total += bytesRead;
       }
       if (total !== limit) return false;
-      return Buffer.concat(chunks, total).equals(expectedBytes);
+      if (!Buffer.concat(chunks, total).equals(expectedBytes)) return false;
+      await this.options.beforeElisionRecheck?.();
+      const post = await fs.lstat(destination);
+      if (post.isSymbolicLink() || !post.isFile()) return false;
+      if (post.dev !== info.dev || post.ino !== info.ino) return false;
+      return true;
     } catch {
       return false;
     } finally {

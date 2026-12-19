@@ -299,3 +299,59 @@ test("DataStore.update does not elide when mode is permissive, disk was altered,
   assert.equal((await fs.stat(file)).ino, healthyIno);
   assert.equal(dirSyncs, 6);
 });
+
+test("DataStore.update does not elide when destination pathname is replaced while elision descriptor is open", async (t) => {
+  const root = await temporaryDirectory(t, "aiden-data-store-elide-race-");
+  const file = path.join(root, "state.json");
+  let replaceOnNextElision = false;
+  let dirSyncs = 0;
+  const store = new DataStore<{ count: number }>("state.json", { count: 0 }, () => root, {
+    compact: true,
+    fileMode: 0o600,
+    syncDirectory: async () => {
+      dirSyncs += 1;
+    },
+    beforeElisionRecheck: async () => {
+      if (!replaceOnNextElision) return;
+      replaceOnNextElision = false;
+      const replacement = path.join(root, "external-replacement.tmp");
+      await fs.writeFile(replacement, '{"count":999}\n', { mode: 0o600 });
+      await fs.rename(replacement, file);
+    },
+  });
+
+  await store.update((draft) => {
+    draft.count = 1;
+  });
+  assert.equal(dirSyncs, 1);
+
+  replaceOnNextElision = true;
+  await store.update(() => undefined);
+  assert.equal(dirSyncs, 2, "must not elide after external atomic replacement");
+  assert.deepEqual(JSON.parse(await fs.readFile(file, "utf8")), { count: 1 });
+});
+
+test("DataStore.update with lastGoodBackup does not elide when .last-good backup is missing", async (t) => {
+  const root = await temporaryDirectory(t, "aiden-data-store-lastgood-elide-");
+  const file = path.join(root, "state.json");
+  const backup = `${file}.last-good`;
+  let dirSyncs = 0;
+  const store = new DataStore<{ count: number }>("state.json", { count: 0 }, () => root, {
+    compact: true,
+    fileMode: 0o600,
+    lastGoodBackup: true,
+    syncDirectory: async () => {
+      dirSyncs += 1;
+    },
+  });
+
+  await store.update((draft) => {
+    draft.count = 7;
+  });
+  const syncsAfterFirstWrite = dirSyncs;
+  await fs.rm(backup);
+
+  await store.update(() => undefined);
+  assert.ok(dirSyncs > syncsAfterFirstWrite, "missing .last-good must prevent elision");
+  assert.deepEqual(JSON.parse(await fs.readFile(backup, "utf8")), { count: 7 });
+});

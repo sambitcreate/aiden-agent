@@ -1,8 +1,12 @@
+import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { GenerativeUiArtifactStore } from "./generative-ui-artifact-store.js";
+import {
+  GenerativeUiArtifactStore,
+  remappedHtmlArtifactMediaId,
+} from "./generative-ui-artifact-store.js";
 import type { ChatHtmlArtifactV1 } from "../../renderer/shared/chat-artifacts.js";
 import { createTempDirRegistry } from "../shared/temp-dir-test-support.js";
 
@@ -513,4 +517,169 @@ test("concurrent deleteChat and stage with identical HTML content never deletes 
     store.recover([{ id: "chat-b", messages: [] }], async () => undefined),
     /missing or unreadable/u,
   );
+});
+
+test("reconcilePersisted and recover refuse to commit a pending record whose external blob is missing or tampered", async () => {
+  const root = await storageRoot();
+  const store = new GenerativeUiArtifactStore({ root: () => root });
+  await store.initialize();
+
+  const staged = artifact("media-persisted-missing-blob");
+  await store.stage({
+    chatId: "chat-reconcile",
+    generationId: "gen-reconcile",
+    artifact: staged,
+    html: HTML,
+  });
+
+  const blobsDir = path.join(root, "generative-ui-artifacts-blobs");
+  const [blobName] = await fs.readdir(blobsDir);
+  assert.ok(blobName);
+  await fs.rm(path.join(blobsDir, blobName), { force: true });
+
+  const persistedChat = {
+    id: "chat-reconcile",
+    messages: [{ role: "assistant", htmlArtifacts: [staged] }],
+  };
+
+  await assert.rejects(store.reconcilePersisted(persistedChat), /missing or unreadable/u);
+  assert.equal(await store.hasPending("chat-reconcile"), true);
+
+  await assert.rejects(
+    store.recover([persistedChat], async () => undefined),
+    /missing or unreadable/u,
+  );
+  assert.equal(
+    await store.hasPending("chat-reconcile"),
+    true,
+    "failed reconciliation must leave the broken record pending instead of committed",
+  );
+});
+
+test("initialize migrates intermediate mixed v1 HTML index rows into v2 idempotently", async () => {
+  const root = await storageRoot();
+  const blobsDir = path.join(root, "generative-ui-artifacts-blobs");
+  await fs.mkdir(blobsDir, { recursive: true, mode: 0o700 });
+  const externalHtml = "<main>migrated external visual</main>";
+  const externalHash = createHash("sha256").update(externalHtml, "utf8").digest("hex");
+  await fs.writeFile(path.join(blobsDir, `${externalHash}.html`), externalHtml, { mode: 0o600 });
+
+  const inlineArt = artifact("media-inline-v1");
+  const externalArt = { ...artifact("media-external-v1"), size: Buffer.byteLength(externalHtml) };
+  await fs.writeFile(
+    path.join(root, "generative-ui-artifacts.json"),
+    JSON.stringify({
+      version: 1,
+      revision: 4,
+      records: [
+        {
+          version: 1,
+          chatId: "chat-inline",
+          generationId: "gen-inline",
+          artifact: inlineArt,
+          html: HTML,
+          committed: true,
+          stagedAt: 100,
+        },
+        {
+          version: 1,
+          chatId: "chat-external",
+          generationId: "gen-external",
+          artifact: externalArt,
+          htmlHash: externalHash,
+          committed: true,
+          stagedAt: 200,
+        },
+      ],
+    }),
+    { mode: 0o600 },
+  );
+
+  const store = new GenerativeUiArtifactStore({ root: () => root });
+  await store.initialize();
+  assert.deepEqual(store.availability(), { available: true });
+  assert.equal(await store.htmlFor("chat-inline", inlineArt.mediaId), HTML);
+  assert.equal(await store.htmlFor("chat-external", externalArt.mediaId), externalHtml);
+
+  // Legacy index now holds only inline v1 records; v2 holds the migrated external record.
+  const legacyAfter = JSON.parse(
+    await fs.readFile(path.join(root, "generative-ui-artifacts.json"), "utf8"),
+  ) as { version: number; records: Array<{ artifact: { mediaId: string }; html?: string }> };
+  assert.equal(legacyAfter.version, 1);
+  assert.deepEqual(
+    legacyAfter.records.map((record) => record.artifact.mediaId),
+    [inlineArt.mediaId],
+  );
+  assert.equal(legacyAfter.records[0]?.html, HTML);
+
+  const v2After = JSON.parse(
+    await fs.readFile(path.join(root, "generative-ui-artifacts-v2.json"), "utf8"),
+  ) as { version: number; records: Array<{ artifact: { mediaId: string }; htmlHash: string }> };
+  assert.equal(v2After.version, 2);
+  assert.deepEqual(
+    v2After.records.map((record) => record.artifact.mediaId),
+    [externalArt.mediaId],
+  );
+  assert.equal(v2After.records[0]?.htmlHash, externalHash);
+
+  // Reopen confirms clean availability and readable visuals across restart.
+  const reopened = new GenerativeUiArtifactStore({ root: () => root });
+  await reopened.initialize();
+  assert.deepEqual(reopened.availability(), { available: true });
+  assert.equal(await reopened.htmlFor("chat-inline", inlineArt.mediaId), HTML);
+  assert.equal(await reopened.htmlFor("chat-external", externalArt.mediaId), externalHtml);
+});
+
+test("duplicateSelected and prepareSelectedCopy reject missing or tampered v2 source blobs atomically", async () => {
+  const root = await storageRoot();
+  const store = new GenerativeUiArtifactStore({ root: () => root });
+  await store.initialize();
+
+  const healthyHtml = "<section>healthy visual</section>";
+  const brokenHtml = "<section>broken visual</section>";
+  const healthyArt = { ...artifact("media-healthy"), size: Buffer.byteLength(healthyHtml) };
+  const brokenArt = { ...artifact("media-broken"), size: Buffer.byteLength(brokenHtml) };
+
+  await store.stage({
+    chatId: "chat-src",
+    generationId: "gen-1",
+    artifact: healthyArt,
+    html: healthyHtml,
+  });
+  await store.stage({
+    chatId: "chat-src",
+    generationId: "gen-1",
+    artifact: brokenArt,
+    html: brokenHtml,
+  });
+  await store.commit("chat-src", [healthyArt.mediaId, brokenArt.mediaId]);
+
+  // Tamper with brokenArt's blob so its SHA-256 no longer matches.
+  const brokenHash = createHash("sha256").update(brokenHtml, "utf8").digest("hex");
+  const brokenBlobPath = path.join(root, "generative-ui-artifacts-blobs", `${brokenHash}.html`);
+  await fs.writeFile(brokenBlobPath, "<section>tamper visual</section>", { mode: 0o600 });
+
+  await assert.rejects(
+    store.duplicateSelected("chat-src", "chat-dup-target", [healthyArt.mediaId, brokenArt.mediaId]),
+    /could not be copied/u,
+  );
+  assert.equal(
+    await store.artifactFor(
+      "chat-dup-target",
+      remappedHtmlArtifactMediaId("chat-dup-target", healthyArt.mediaId),
+    ),
+    undefined,
+    "failed duplicateSelected must not publish partial target records",
+  );
+
+  // Also test missing blob via prepareSelectedCopy.
+  await fs.rm(brokenBlobPath, { force: true });
+  await assert.rejects(
+    store.prepareSelectedCopy("chat-src", "chat-prep-target", [
+      healthyArt.mediaId,
+      brokenArt.mediaId,
+    ]),
+    /could not be copied/u,
+  );
+  assert.equal(await store.hasPending("chat-prep-target"), false);
 });

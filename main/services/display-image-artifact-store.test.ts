@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import * as fs from "node:fs/promises";
@@ -524,4 +525,67 @@ test("concurrent remove and same-hash stage, 512-char names, and already-persist
   );
   assert.equal(appended, 0);
   assert.equal(await store.hasPending("chat-2"), false);
+});
+
+test("initialize migrates intermediate mixed v1 image index rows into v2 without quarantining", async () => {
+  const root = await storageRoot();
+  const blobsDir = path.join(root, "display-image-artifacts-blobs");
+  await fs.mkdir(blobsDir, { recursive: true, mode: 0o700 });
+  const hash = createHash("sha256").update(ONE_PIXEL_PNG).digest("hex");
+  await fs.writeFile(path.join(blobsDir, `${hash}.bin`), ONE_PIXEL_PNG, { mode: 0o600 });
+
+  const inlineArt = artifact("image-inline-v1");
+  const externalArt = artifact("image-external-v1");
+  await fs.writeFile(
+    path.join(root, "display-image-artifacts.json"),
+    JSON.stringify({
+      version: 1,
+      revision: 2,
+      records: [
+        {
+          version: 1,
+          chatId: "chat-inline",
+          generationId: "gen-inline",
+          artifact: inlineArt,
+          pixels: 1,
+          stagedAt: 10,
+        },
+        {
+          version: 1,
+          chatId: "chat-external",
+          generationId: "gen-external",
+          artifact: {
+            version: 1,
+            kind: "image",
+            attachment: {
+              id: externalArt.attachment.id,
+              name: externalArt.attachment.name,
+              mimeType: externalArt.attachment.mimeType,
+              kind: "image",
+              size: ONE_PIXEL_PNG.length,
+            },
+          },
+          dataHash: hash,
+          pixels: 1,
+          stagedAt: 20,
+        },
+      ],
+    }),
+    { mode: 0o600 },
+  );
+
+  const store = new DisplayImageArtifactStore({ root: () => root });
+  await store.initialize();
+  assert.deepEqual(store.availability(), { available: true });
+  assert.equal(store.quarantinedPath(), null);
+  const pending = await store.pending();
+  assert.deepEqual(pending.map((item) => item.artifact.attachment.id).sort(), [
+    "image-external-v1",
+    "image-inline-v1",
+  ]);
+  assert.equal(
+    pending.find((item) => item.artifact.attachment.id === "image-external-v1")?.artifact.attachment
+      .data,
+    ONE_PIXEL_PNG.toString("base64"),
+  );
 });

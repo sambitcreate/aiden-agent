@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdtemp, rm, stat, readFile, writeFile, symlink } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, stat, readFile, writeFile, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type AssistantMessage } from "@earendil-works/pi-ai";
@@ -670,6 +670,137 @@ test("concurrent put() and deleteByChat()/pruneExpired() never sweep live commit
       const content = await store.read("chat-live", scope, new Set(["run_command"]), handle, 0, 64);
       assert.match(content, new RegExp(`live-\\d`, "u"), `live handle ${index} must stay readable`);
     }
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("ToolOutputStore retains the blob when index publication throws during post-rename directory fsync", async () => {
+  const root = await mkdtemp(join(tmpdir(), "aiden-spill-post-rename-sync-"));
+  try {
+    let failNextSync = true;
+    const store = new ToolOutputStore(
+      () => root,
+      () => 100_000,
+      "tool-output-spills.json",
+      {
+        syncDirectory: async () => {
+          if (failNextSync) {
+            failNextSync = false;
+            throw new Error("synthetic post-rename syncDirectory failure");
+          }
+        },
+      },
+    );
+    const scope = toolOutputScope("sync-failure");
+    await assert.rejects(
+      store.put("chat-sync", scope, "run_command", "retained-after-sync-error", () => true),
+      /synthetic post-rename syncDirectory failure/u,
+    );
+
+    const rows = JSON.parse(
+      await readFile(join(root, "tool-output-spills-v2.json"), "utf8"),
+    ) as Array<{ handle: string }>;
+    assert.equal(rows.length, 1);
+    const publishedHandle = rows[0]!.handle;
+
+    // Both the in-process store and a fresh restarted store must still read the retained blob.
+    assert.match(
+      await store.read("chat-sync", scope, new Set(["run_command"]), publishedHandle, 0, 64),
+      /retained-after-sync-error/u,
+    );
+    const restarted = new ToolOutputStore(
+      () => root,
+      () => 100_050,
+    );
+    assert.match(
+      await restarted.read("chat-sync", scope, new Set(["run_command"]), publishedHandle, 0, 64),
+      /retained-after-sync-error/u,
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("ToolOutputStore migrates intermediate mixed v1 externalized rows into the v2 index idempotently", async () => {
+  const root = await mkdtemp(join(tmpdir(), "aiden-spill-mixed-v1-"));
+  try {
+    const scope = toolOutputScope("mixed-v1");
+    const inlineHandle = "33333333-3333-4333-8333-333333333333";
+    const externalHandle = "44444444-4444-4444-8444-444444444444";
+    const externalBody = "intermediate externalized tool output payload";
+    const now = 200_000;
+
+    await mkdir(join(root, "tool-output-spills-blobs"), { recursive: true, mode: 0o700 });
+    await writeFile(join(root, "tool-output-spills-blobs", `${externalHandle}.txt`), externalBody, {
+      mode: 0o600,
+    });
+    await writeFile(
+      join(root, "tool-output-spills.json"),
+      JSON.stringify([
+        {
+          handle: inlineHandle,
+          chat: toolOutputScope("chat-mixed"),
+          scope,
+          tool: "run_command",
+          text: "legacy inline payload",
+          createdAt: now - 50,
+        },
+        {
+          handle: externalHandle,
+          chat: toolOutputScope("chat-mixed"),
+          scope,
+          tool: "run_command",
+          length: externalBody.length,
+          createdAt: now,
+        },
+      ]),
+      { mode: 0o600 },
+    );
+
+    const store = new ToolOutputStore(
+      () => root,
+      () => now + 100,
+    );
+    assert.match(
+      await store.read("chat-mixed", scope, new Set(["run_command"]), externalHandle, 0, 100),
+      /intermediate externalized tool output payload/u,
+    );
+    assert.match(
+      await store.read("chat-mixed", scope, new Set(["run_command"]), inlineHandle, 0, 100),
+      /legacy inline payload/u,
+    );
+
+    // Verify legacy file now contains only inline rows and v2 contains the migrated row.
+    const legacyAfter = JSON.parse(
+      await readFile(join(root, "tool-output-spills.json"), "utf8"),
+    ) as Array<{ handle: string; text?: string; length?: number }>;
+    assert.deepEqual(
+      legacyAfter.map((row) => row.handle),
+      [inlineHandle],
+    );
+    const v2After = JSON.parse(
+      await readFile(join(root, "tool-output-spills-v2.json"), "utf8"),
+    ) as Array<{ handle: string; length: number }>;
+    assert.deepEqual(
+      v2After.map((row) => row.handle),
+      [externalHandle],
+    );
+
+    // Restart and prune must keep both migrated externalized output and inline output readable.
+    const restarted = new ToolOutputStore(
+      () => root,
+      () => now + 200,
+    );
+    await restarted.pruneExpired();
+    assert.match(
+      await restarted.read("chat-mixed", scope, new Set(["run_command"]), externalHandle, 0, 100),
+      /intermediate externalized tool output payload/u,
+    );
+    assert.match(
+      await restarted.read("chat-mixed", scope, new Set(["run_command"]), inlineHandle, 0, 100),
+      /legacy inline payload/u,
+    );
   } finally {
     await rm(root, { recursive: true, force: true });
   }

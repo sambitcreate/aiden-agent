@@ -3,9 +3,9 @@ import * as path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { hasExactKeys, isRecord } from "../shared/guards.js";
 import { createSerialQueue } from "../shared/serial-queue.js";
-import { DataStore } from "./data-store.js";
+import { DataStore, type DataStorePublicationReceipt } from "./data-store.js";
 import { writeFileAtomic } from "./durable-fs.js";
-import { readRegularFile } from "./regular-file-read.js";
+import { decodeUtf8, readRegularFile } from "./regular-file-read.js";
 import type { Attachment } from "./types.js";
 import {
   MAX_CHAT_ARTIFACT_NAME_CHARS,
@@ -254,11 +254,22 @@ function parseLegacyRecord(value: unknown): LegacyStoredDisplayImageRecord | und
 }
 
 function parseV2Record(value: unknown): V2StoredDisplayImageRecord | undefined {
+  return parseBlobBackedDisplayImageRecord(value, STORE_VERSION_V2);
+}
+
+function parseIntermediateV1BlobRecord(value: unknown): V2StoredDisplayImageRecord | undefined {
+  return parseBlobBackedDisplayImageRecord(value, STORE_VERSION);
+}
+
+function parseBlobBackedDisplayImageRecord(
+  value: unknown,
+  expectedVersion: typeof STORE_VERSION | typeof STORE_VERSION_V2,
+): V2StoredDisplayImageRecord | undefined {
   if (!isRecord(value)) return undefined;
   const record = value;
   if (
     !hasExactKeys(record, V2_REQUIRED_RECORD_KEYS, OPTIONAL_RECORD_KEYS) ||
-    record.version !== STORE_VERSION_V2 ||
+    record.version !== expectedVersion ||
     !boundedIdentity(record.chatId) ||
     !boundedIdentity(record.generationId) ||
     (record.model !== undefined &&
@@ -285,6 +296,58 @@ function parseV2Record(value: unknown): V2StoredDisplayImageRecord | undefined {
     dataHash: record.dataHash,
     pixels: record.pixels as number,
     stagedAt: record.stagedAt,
+  };
+}
+
+function parseMixedLegacyDisplayImageDatabase(value: unknown):
+  | {
+      revision: number;
+      inlineRecords: LegacyStoredDisplayImageRecord[];
+      migratedV2Records: V2StoredDisplayImageRecord[];
+    }
+  | undefined {
+  if (!isRecord(value)) return undefined;
+  const database = value;
+  if (
+    !hasExactKeys(database, DATABASE_KEYS) ||
+    database.version !== STORE_VERSION ||
+    !Number.isSafeInteger(database.revision) ||
+    (database.revision as number) < 0 ||
+    !Array.isArray(database.records) ||
+    database.records.length > MAX_STAGED_ARTIFACTS
+  ) {
+    return undefined;
+  }
+  const inlineRecords: LegacyStoredDisplayImageRecord[] = [];
+  const migratedV2Records: V2StoredDisplayImageRecord[] = [];
+  const ids = new Set<string>();
+  let bytes = 0;
+  let pixels = 0;
+  for (const rawRecord of database.records) {
+    const inline = parseLegacyRecord(rawRecord);
+    if (inline) {
+      if (ids.has(inline.artifact.attachment.id)) return undefined;
+      ids.add(inline.artifact.attachment.id);
+      bytes += inline.artifact.attachment.size;
+      pixels += inline.pixels;
+      inlineRecords.push(inline);
+      continue;
+    }
+    const migrated = parseIntermediateV1BlobRecord(rawRecord);
+    if (!migrated) return undefined;
+    if (ids.has(migrated.artifact.attachment.id)) return undefined;
+    ids.add(migrated.artifact.attachment.id);
+    bytes += migrated.artifact.attachment.size;
+    pixels += migrated.pixels;
+    migratedV2Records.push(migrated);
+  }
+  if (bytes > MAX_DISPLAY_IMAGE_BYTES_PER_CHAT || pixels > MAX_DISPLAY_IMAGE_PIXELS_PER_CHAT) {
+    return undefined;
+  }
+  return {
+    revision: database.revision as number,
+    inlineRecords,
+    migratedV2Records,
   };
 }
 
@@ -429,6 +492,8 @@ export class DisplayImageArtifactStore {
   private readonly now: () => number;
   /** Serializes content-addressed blob writes and orphan sweeps so concurrent stage/remove/delete never race. */
   private readonly blobQueue = createSerialQueue();
+  /** Hashes whose v2 index rename ended in an uncertain state during this process. */
+  private readonly uncertainHashes = new Set<string>();
   private initialized = false;
   private unavailableReason: string | null = null;
   private quarantinedStorePath: string | null = null;
@@ -550,7 +615,7 @@ export class DisplayImageArtifactStore {
         if (!name.endsWith(".bin")) return Promise.resolve();
         const hash = name.slice(0, -4);
         if (!DATA_HASH.test(hash)) return Promise.resolve();
-        if (live.has(hash)) return Promise.resolve();
+        if (live.has(hash) || this.uncertainHashes.has(hash)) return Promise.resolve();
         return fs.rm(path.join(dir, name), { force: true }).catch(() => undefined);
       }),
     );
@@ -587,8 +652,75 @@ export class DisplayImageArtifactStore {
     }
   }
 
+  private async migrateMixedLegacyIndexIfNeeded(): Promise<void> {
+    const legacyPath = await this.legacyData.path();
+    let parsedRaw: unknown;
+    try {
+      parsedRaw = JSON.parse(decodeUtf8(await readRegularFile(legacyPath, MAX_STORE_BYTES)));
+    } catch {
+      return;
+    }
+    const mixed = parseMixedLegacyDisplayImageDatabase(parsedRaw);
+    if (!mixed || mixed.migratedV2Records.length === 0) return;
+
+    await this.data.load();
+    if ((await this.data.loadedFromCorruptFile()) || (await this.data.loadedFromUnsafeFile())) {
+      return;
+    }
+
+    const canRewriteLegacy = await this.data.update((database) => {
+      const byId = new Map(
+        database.records.map((record) => [record.artifact.attachment.id, record]),
+      );
+      const nextRecords = [...database.records];
+      let changed = false;
+      for (const candidate of mixed.migratedV2Records) {
+        const existing = byId.get(candidate.artifact.attachment.id);
+        if (existing) {
+          if (
+            existing.chatId !== candidate.chatId ||
+            existing.dataHash !== candidate.dataHash ||
+            existing.artifact.attachment.size !== candidate.artifact.attachment.size
+          ) {
+            return false;
+          }
+          continue;
+        }
+        nextRecords.push(candidate);
+        byId.set(candidate.artifact.attachment.id, candidate);
+        changed = true;
+      }
+      if (nextRecords.length > MAX_STAGED_ARTIFACTS) return false;
+      const usage = stagedUsage(nextRecords);
+      if (
+        usage.bytes > MAX_DISPLAY_IMAGE_BYTES_PER_CHAT ||
+        usage.pixels > MAX_DISPLAY_IMAGE_PIXELS_PER_CHAT
+      ) {
+        return false;
+      }
+      if (changed) {
+        database.records = nextRecords;
+        database.revision += 1;
+      }
+      return true;
+    });
+
+    if (!canRewriteLegacy) return;
+
+    const cleanedLegacy: LegacyDisplayImageArtifactDatabase = {
+      version: STORE_VERSION,
+      revision: mixed.revision + 1,
+      records: mixed.inlineRecords,
+    };
+    await writeFileAtomic(legacyPath, `${JSON.stringify(cleanedLegacy)}\n`, {
+      mode: 0o600,
+      mkdirMode: 0o700,
+    });
+  }
+
   async initialize(): Promise<void> {
     if (this.initialized) return;
+    await this.migrateMixedLegacyIndexIfNeeded().catch(() => undefined);
     await Promise.all([this.legacyData.load(), this.data.load()]);
     let legacyReason: string | null = null;
     if (await this.legacyData.loadedFromCorruptFile()) {
@@ -694,6 +826,7 @@ export class DisplayImageArtifactStore {
     return this.blobQueue.run(async () => {
       let needsSweep = false;
       let outcome: "inserted" | "existing";
+      const receipt: DataStorePublicationReceipt = { state: "not-published" };
       try {
         await this.writeImageBlob(dataHash, rawBytes);
         const legacyRecords = (await this.legacyData.load()).records;
@@ -716,47 +849,58 @@ export class DisplayImageArtifactStore {
             throw new Error("Display-image artifact identity was reused.");
           }
         } else {
-          outcome = await this.data.update((database) => {
-            const id = parsed.artifact.attachment.id;
-            const existing = database.records.find(
-              (record) => record.artifact.attachment.id === id,
-            );
-            if (existing) {
-              if (
-                existing.chatId === parsed.chatId &&
-                existing.generationId === parsed.generationId &&
-                existing.model === parsed.model &&
-                existing.pixels === parsed.pixels &&
-                existing.dataHash === dataHash &&
-                JSON.stringify(artifactMetadataOf(existing.artifact)) ===
-                  JSON.stringify(artifactMetadataOf(parsed.artifact))
-              ) {
-                return "existing" as const;
+          outcome = await this.data.update(
+            (database) => {
+              const id = parsed.artifact.attachment.id;
+              const existing = database.records.find(
+                (record) => record.artifact.attachment.id === id,
+              );
+              if (existing) {
+                if (
+                  existing.chatId === parsed.chatId &&
+                  existing.generationId === parsed.generationId &&
+                  existing.model === parsed.model &&
+                  existing.pixels === parsed.pixels &&
+                  existing.dataHash === dataHash &&
+                  JSON.stringify(artifactMetadataOf(existing.artifact)) ===
+                    JSON.stringify(artifactMetadataOf(parsed.artifact))
+                ) {
+                  return "existing" as const;
+                }
+                throw new Error("Display-image artifact identity was reused.");
               }
-              throw new Error("Display-image artifact identity was reused.");
-            }
-            const combined: StoredDisplayImageRecord[] = [...legacyRecords, ...database.records];
-            if (combined.length >= MAX_STAGED_ARTIFACTS) {
-              throw new Error("Display-image artifact staging is at capacity.");
-            }
-            const bytes = combined.reduce(
-              (total, record) => total + record.artifact.attachment.size,
-              parsed.artifact.attachment.size,
-            );
-            const pixels = combined.reduce((total, record) => total + record.pixels, parsed.pixels);
-            if (
-              bytes > MAX_DISPLAY_IMAGE_BYTES_PER_CHAT ||
-              pixels > MAX_DISPLAY_IMAGE_PIXELS_PER_CHAT
-            ) {
-              throw new Error("Display-image artifact staging reached its process-wide limit.");
-            }
-            database.records.push(parsed);
-            database.revision += 1;
-            return "inserted" as const;
-          });
+              const combined: StoredDisplayImageRecord[] = [...legacyRecords, ...database.records];
+              if (combined.length >= MAX_STAGED_ARTIFACTS) {
+                throw new Error("Display-image artifact staging is at capacity.");
+              }
+              const bytes = combined.reduce(
+                (total, record) => total + record.artifact.attachment.size,
+                parsed.artifact.attachment.size,
+              );
+              const pixels = combined.reduce(
+                (total, record) => total + record.pixels,
+                parsed.pixels,
+              );
+              if (
+                bytes > MAX_DISPLAY_IMAGE_BYTES_PER_CHAT ||
+                pixels > MAX_DISPLAY_IMAGE_PIXELS_PER_CHAT
+              ) {
+                throw new Error("Display-image artifact staging reached its process-wide limit.");
+              }
+              database.records.push(parsed);
+              database.revision += 1;
+              return "inserted" as const;
+            },
+            undefined,
+            receipt,
+          );
         }
       } catch (error) {
-        await this.sweepOrphanBlobsLocked().catch(() => undefined);
+        if (receipt.state === "uncertain") {
+          this.uncertainHashes.add(dataHash);
+        } else if (receipt.state === "not-published") {
+          await this.sweepOrphanBlobsLocked().catch(() => undefined);
+        }
         throw error;
       }
       if (needsSweep) await this.sweepOrphanBlobsLocked().catch(() => undefined);
