@@ -1,4 +1,5 @@
 import type { AidenRemoteNewWorktreeOptions } from "./aiden-remote-new-worktree.js";
+import { mapWithConcurrency } from "../shared/concurrency.js";
 import { hasExactKeys, isRecord } from "../shared/guards.js";
 import { parseChatInputSource } from "../../renderer/shared/chat-input-source.js";
 import type { WorkspaceChatAssignment } from "./workspace-application-service.js";
@@ -1195,26 +1196,6 @@ function summaryProjectionsEqual(
     left.inboxSortAt === right.inboxSortAt &&
     forkLineagesEqual(left.forkedFrom, right.forkedFrom)
   );
-}
-
-async function mapWithBoundedConcurrency<T, R>(
-  items: readonly T[],
-  concurrency: number,
-  mapper: (item: T, index: number) => Promise<R>,
-): Promise<R[]> {
-  if (items.length === 0) return [];
-  const results = new Array<R>(items.length);
-  let nextIndex = 0;
-  const workerCount = Math.min(concurrency, items.length);
-  const runWorker = async () => {
-    while (nextIndex < items.length) {
-      const index = nextIndex;
-      nextIndex += 1;
-      results[index] = await mapper(items[index]!, index);
-    }
-  };
-  await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
-  return results;
 }
 
 function visibleChatMessages(chat: Chat): (ChatMessage & { role: "user" | "assistant" })[] {
@@ -2571,7 +2552,7 @@ export class AidenRemoteChatService {
   async list(workspaceId?: string): Promise<{ chats: AidenRemoteChatProjection[] }> {
     if (workspaceId) safeId(workspaceId, "workspace");
     const metadata = await this.options.application.listRegular(workspaceId);
-    const chats = await mapWithBoundedConcurrency(metadata, LEGACY_LIST_CHAT_CONCURRENCY, (entry) =>
+    const chats = await mapWithConcurrency(metadata, LEGACY_LIST_CHAT_CONCURRENCY, (entry) =>
       this.chat(entry.id),
     );
     return { chats: chats.map((chat) => this.project(chat)) };

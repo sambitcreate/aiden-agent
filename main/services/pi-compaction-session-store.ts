@@ -7,6 +7,7 @@ import { type AgentMessage } from "@earendil-works/pi-agent-core";
 import { cleanupSessionResources, type Api, type Model } from "@earendil-works/pi-ai";
 import { ensureUserDataDir } from "./data-store.js";
 import { writeFileAtomic } from "./durable-fs.js";
+import { mapWithConcurrency } from "../shared/concurrency.js";
 import { isDevelopmentRuntime } from "../runtime-mode-core.js";
 import { chatMessageToPiMessage } from "./generation-messages.js";
 import { isHookBlockedPrompt, withoutHookBlockedPrompts } from "./hook-blocked-prompt.js";
@@ -510,27 +511,6 @@ async function isDisposablePi084Backup(
     return false;
   }
   return converted === decodeUtf8(await readRegularFile(promotedPath, JOURNAL_HEADER_SCAN_BYTES));
-}
-
-async function mapWithConcurrency<T, R>(
-  items: readonly T[],
-  limit: number,
-  mapper: (item: T) => Promise<R>,
-): Promise<R[]> {
-  if (items.length === 0) return [];
-  const results = new Array<R>(items.length);
-  const workerCount = Math.min(limit, items.length);
-  let nextIndex = 0;
-  await Promise.all(
-    Array.from({ length: workerCount }, async () => {
-      for (;;) {
-        const index = nextIndex++;
-        if (index >= items.length) return;
-        results[index] = await mapper(items[index]!);
-      }
-    }),
-  );
-  return results;
 }
 
 type JournalFileKind =

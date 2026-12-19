@@ -7,6 +7,7 @@
 import * as fs from "node:fs/promises";
 import type { Stats } from "node:fs";
 import * as path from "node:path";
+import { clampConcurrency, mapWithConcurrency } from "../shared/concurrency.js";
 import {
   storageInactiveCutoff,
   STORAGE_CATEGORY_IDS,
@@ -141,41 +142,8 @@ const DEFAULT_DIRECTORY_CONCURRENCY = 16;
 const DEFAULT_FILE_CONCURRENCY = 32;
 const ZERO_MEASUREMENT: MeasuredPath = { bytes: 0, files: 0, truncated: false };
 
-function clampConcurrency(value: number | undefined, fallback: number): number {
-  if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
-  return Math.max(1, Math.floor(value));
-}
-
 function compareEntryNames(a: { name: string }, b: { name: string }): number {
   return a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
-}
-
-/**
- * Run an async mapper over `items` with at most `concurrency` operations in
- * flight, preserving input index order. When `shouldStop` returns true, workers
- * stop picking up new items and leave unstarted slots `undefined`.
- */
-export async function mapWithConcurrency<T, R>(
-  items: readonly T[],
-  concurrency: number,
-  worker: (item: T, index: number) => Promise<R>,
-  shouldStop?: () => boolean,
-): Promise<Array<R | undefined>> {
-  const results = new Array<R | undefined>(items.length);
-  if (items.length === 0) return results;
-  const limit = Math.min(clampConcurrency(concurrency, 1), items.length);
-  let nextIndex = 0;
-  async function runWorker(): Promise<void> {
-    while (true) {
-      if (shouldStop?.()) return;
-      const index = nextIndex;
-      if (index >= items.length) return;
-      nextIndex = index + 1;
-      results[index] = await worker(items[index]!, index);
-    }
-  }
-  await Promise.all(Array.from({ length: limit }, () => runWorker()));
-  return results;
 }
 
 type FileStatOutcome = { ok: true; stats: Stats } | { ok: false };
