@@ -113,7 +113,7 @@ import {
 } from "../shared/provider-failure";
 import type { SkillInvocationV1 } from "../shared/slash-commands";
 import { isToolStep } from "../shared/generation-timeline";
-import { useChatFind } from "../components/chat-find-bar";
+import { useChatFind } from "../components/use-chat-find";
 import { useRemoteChatImages } from "../lib/hosts/remote-images";
 import { settingsPathLabel } from "../lib/settings-section";
 

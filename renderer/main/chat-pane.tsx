@@ -56,6 +56,7 @@ import { workspaceChangeBusyReason } from "../lib/workspace-busy";
 import {
   discardComposerDraft,
   getActiveWorktreeGrabbedElements,
+  getComposerDraftRevision,
   loadComposerDraft,
   restoreUnsentMessage,
   saveComposerDraftText,
@@ -449,8 +450,20 @@ import {
   isAcpHarnessProvider,
   type AcpHarnessBlockedSurface,
 } from "../shared/acp-harness";
-import { useChatFind } from "../components/chat-find-bar";
+import { useChatFind, type ChatFindLocalSearch } from "../components/use-chat-find";
+import {
+  LOCAL_CHAT_MAX_WINDOW_MESSAGES,
+  LOCAL_CHAT_WINDOW_PAGE_SIZE,
+  mergeRefreshedLocalWindow,
+  mergeSettledLocalChatSnapshot,
+} from "../lib/chat-window";
 import { settingsPathLabel } from "../lib/settings-section";
+
+let chatWindowPagingPromise: Promise<typeof import("../lib/chat-window-paging")> | null = null;
+function loadChatWindowPaging() {
+  chatWindowPagingPromise ??= import("../lib/chat-window-paging");
+  return chatWindowPagingPromise;
+}
 
 const ANTHROPIC_PROVIDER_ID = "anthropic";
 const VISUAL_ARTIFACT_STAGING_UNAVAILABLE_MESSAGE = `Visual artifact staging is unavailable. Open ${settingsPathLabel("about", "Diagnostics")} and choose Reveal to locate the staging file that needs repair.`;
@@ -966,17 +979,45 @@ export function ChatPane({ chatId }: { chatId: string }) {
     text: string;
     attachments: Attachment[];
     grabbedElements: GrabbedElementContextV1[];
-  }>({ text: "", attachments: [], grabbedElements: [] });
+    hasExtraDraft: boolean;
+  }>({ text: "", attachments: [], grabbedElements: [], hasExtraDraft: false });
+  const activeSubmittedPromptRef = React.useRef<{
+    chatId: string;
+    streamId: string;
+    messageId: string;
+    workspaceId?: string;
+    skillInvocation?: SkillInvocationV1;
+    inputSource?: ChatInputSourceV1;
+  } | null>(null);
+  const pendingTakeBackRef = React.useRef<{
+    chatId: string;
+    streamId: string;
+    messageId: string;
+    workspaceId?: string;
+    skillInvocation?: SkillInvocationV1;
+    inputSource?: ChatInputSourceV1;
+    draftRevision: number;
+  } | null>(null);
+  React.useEffect(() => {
+    activeSubmittedPromptRef.current = null;
+    pendingTakeBackRef.current = null;
+    return () => {
+      activeSubmittedPromptRef.current = null;
+      pendingTakeBackRef.current = null;
+    };
+  }, [chatId]);
   const onDraftContextChange = React.useCallback(
     (
       value: string,
       draftAttachments: Attachment[],
       draftGrabbedElements: GrabbedElementContextV1[] = [],
+      hasExtraDraft = false,
     ) => {
       cloneDraftRef.current = {
         text: value,
         attachments: draftAttachments,
         grabbedElements: draftGrabbedElements,
+        hasExtraDraft,
       };
       const draftText = value.trim() ? value : undefined;
       const attachments = draftAttachments.length ? draftAttachments : undefined;
@@ -984,7 +1025,7 @@ export function ChatPane({ chatId }: { chatId: string }) {
       // New-chat entry points reuse only a draft whose composer is empty.
       setChatDraftHasContent(
         chatId,
-        Boolean(draftText || attachments || draftGrabbedElements.length),
+        Boolean(draftText || attachments || draftGrabbedElements.length || hasExtraDraft),
       );
     },
     [chatId, contextFeed],
@@ -1170,7 +1211,90 @@ export function ChatPane({ chatId }: { chatId: string }) {
   const btwViewRef = React.useRef<BtwLiveView | null>(null);
   const composerRef = React.useRef<HTMLTextAreaElement | null>(null);
   useCommandHandler("composer.focus", () => composerRef.current?.focus());
-  const findBar = useChatFind(chatId);
+  const windowLoadInFlightRef = React.useRef<string | null>(null);
+  // Shared monotonic epoch & request sequence across all window paging and jump
+  // operations so late/out-of-order IPC responses can never splice into a
+  // replaced window or overwrite a newer jump.
+  const windowEpochRef = React.useRef(0);
+  const windowRequestSeqRef = React.useRef(0);
+
+  React.useLayoutEffect(() => {
+    windowEpochRef.current += 1;
+    windowRequestSeqRef.current += 1;
+    windowLoadInFlightRef.current = null;
+  }, [chatId]);
+
+  const localWindowPagingContext = React.useMemo(
+    () => ({
+      qc,
+      chatIdRef,
+      windowLoadInFlightRef,
+      windowEpochRef,
+      windowRequestSeqRef,
+    }),
+    [qc],
+  );
+
+  const handleJumpToNewest = React.useCallback(async () => {
+    if (openedDraft) return;
+    const mod = await loadChatWindowPaging();
+    await mod.jumpToNewestLocalWindow(localWindowPagingContext);
+  }, [localWindowPagingContext, openedDraft]);
+
+  const handleLoadOlder = React.useCallback(() => {
+    if (openedDraft || windowLoadInFlightRef.current) return;
+    const pendingToken = "older:pending";
+    windowLoadInFlightRef.current = pendingToken;
+    void loadChatWindowPaging()
+      .then((mod) => mod.loadOlderLocalWindow(localWindowPagingContext, pendingToken))
+      .catch(() => {
+        if (windowLoadInFlightRef.current === pendingToken) {
+          windowLoadInFlightRef.current = null;
+        }
+      });
+  }, [localWindowPagingContext, openedDraft]);
+
+  const handleLoadNewer = React.useCallback(() => {
+    if (openedDraft || windowLoadInFlightRef.current) return;
+    const pendingToken = "newer:pending";
+    windowLoadInFlightRef.current = pendingToken;
+    void loadChatWindowPaging()
+      .then((mod) => mod.loadNewerLocalWindow(localWindowPagingContext, pendingToken))
+      .catch(() => {
+        if (windowLoadInFlightRef.current === pendingToken) {
+          windowLoadInFlightRef.current = null;
+        }
+      });
+  }, [localWindowPagingContext, openedDraft]);
+
+  const handleJumpToOldest = React.useCallback(() => {
+    if (openedDraft) return;
+    void loadChatWindowPaging()
+      .then((mod) => mod.jumpToOldestLocalWindow(localWindowPagingContext))
+      .catch(() => undefined);
+  }, [localWindowPagingContext, openedDraft]);
+
+  const handleJumpToMessage = React.useCallback(
+    async (messageId: string) => {
+      if (openedDraft) return;
+      const mod = await loadChatWindowPaging();
+      await mod.jumpToLocalWindowMessage(localWindowPagingContext, messageId);
+    },
+    [localWindowPagingContext, openedDraft],
+  );
+
+  const localChatSearch = React.useMemo<ChatFindLocalSearch | undefined>(
+    () =>
+      openedDraft
+        ? undefined
+        : {
+            search: (query) => chatsApi.search(chatId, query),
+            onJumpToMessage: handleJumpToMessage,
+          },
+    [chatId, handleJumpToMessage, openedDraft],
+  );
+
+  const findBar = useChatFind(chatId, true, localChatSearch);
   // A new-chat entry point (⌘N, New Agent, the sidebar +, New chat in…) asks
   // the draft's composer for focus; it may mount a few frames after navigation.
   React.useEffect(() => {
@@ -2308,7 +2432,11 @@ export function ChatPane({ chatId }: { chatId: string }) {
             setTodoSnapshot(snapshot);
           }
         },
-        onDone: async (full, finalTimeline, updatedChat, finalReasoning, settlement) => {
+        onDone: async (full, finalTimeline, updatedChat, finalReasoning, settlement, doneMeta) => {
+          const completedStreamId = generationRef.current?.streamId;
+          const pendingTakeBack = pendingTakeBackRef.current;
+          activeSubmittedPromptRef.current = null;
+          pendingTakeBackRef.current = null;
           if (generationIntentRef.current !== generationIntent) return;
           generationRef.current = null;
           generationChatIdRef.current = null;
@@ -2336,14 +2464,20 @@ export function ChatPane({ chatId }: { chatId: string }) {
             ...(finalTimeline ? { generationTimeline: finalTimeline } : {}),
           });
           let settledChat: Chat | null | undefined = updatedChat;
+          let settlementSource: "full" | "delta" | "window" | null = updatedChat ? "full" : null;
           if (!settledChat && settlement) {
             const cached = qc.getQueryData<Chat | null>(queryKeys.chat(chatId));
             const merged = applyChatTurnSettlement(cached, settlement);
             if (merged.ok) {
               settledChat = merged.chat;
+              settlementSource = "delta";
             } else {
               try {
-                settledChat = await chatsApi.get(chatId);
+                settledChat = await chatsApi.getWindow(chatId, {
+                  edge: "newest",
+                  limit: LOCAL_CHAT_WINDOW_PAGE_SIZE,
+                });
+                if (settledChat) settlementSource = "window";
               } catch {
                 settledChat = undefined;
               }
@@ -2351,11 +2485,99 @@ export function ChatPane({ chatId }: { chatId: string }) {
             }
           }
           if (settledChat) {
+            const nextChat = settledChat;
             await qc.cancelQueries({ queryKey: queryKeys.chat(chatId), exact: true });
-            qc.setQueryData(queryKeys.chat(chatId), settledChat);
+            qc.setQueryData<Chat | null>(queryKeys.chat(chatId), (current) => {
+              if (settlementSource === "full") {
+                return mergeSettledLocalChatSnapshot(current, nextChat, {
+                  preserveHistoryWindow: true,
+                });
+              }
+              if (settlementSource === "window") {
+                return mergeRefreshedLocalWindow(current, nextChat, {
+                  preserveActiveWindow: true,
+                  maxMessages: LOCAL_CHAT_MAX_WINDOW_MESSAGES,
+                });
+              }
+              if (!settlement) return nextChat;
+              const latestMerged = applyChatTurnSettlement(current, settlement);
+              return latestMerged.ok ? latestMerged.chat : nextChat;
+            });
             void qc.invalidateQueries({ queryKey: queryKeys.chats });
+          } else if (
+            pendingTakeBack &&
+            pendingTakeBack.chatId === chatId &&
+            pendingTakeBack.streamId === completedStreamId &&
+            doneMeta?.emptyOutput === true &&
+            doneMeta?.cancellationOrigin === "user_stop" &&
+            getComposerDraftRevision(chatId) === pendingTakeBack.draftRevision
+          ) {
+            try {
+              const latestChat = qc.getQueryData<Chat>(queryKeys.chat(chatId)) ?? chat.data;
+              const trailingMessage = latestChat?.messages[latestChat.messages.length - 1];
+              if (
+                trailingMessage &&
+                trailingMessage.role === "user" &&
+                trailingMessage.id === pendingTakeBack.messageId
+              ) {
+                const hydratedAttachments = await attachmentsWithBytes(
+                  chatId,
+                  trailingMessage.attachments ?? [],
+                  chatsApi.imageData,
+                );
+                if (
+                  generationIntentRef.current === generationIntent &&
+                  getComposerDraftRevision(chatId) === pendingTakeBack.draftRevision
+                ) {
+                  const rolledBackChat = await chatsApi.takeBackUserMessage(
+                    chatId,
+                    pendingTakeBack.messageId,
+                  );
+                  if (rolledBackChat) {
+                    await qc.cancelQueries({ queryKey: queryKeys.chat(chatId), exact: true });
+                    qc.setQueryData(queryKeys.chat(chatId), rolledBackChat);
+                    void qc.invalidateQueries({ queryKey: queryKeys.chats });
+                    const draftUnchanged =
+                      getComposerDraftRevision(chatId) === pendingTakeBack.draftRevision;
+                    const restoredSkillWorkspaceId =
+                      pendingTakeBack.workspaceId ?? effectiveWorkspaceIdRef.current;
+                    const restoredSkill =
+                      pendingTakeBack.skillInvocation && restoredSkillWorkspaceId
+                        ? {
+                            workspaceId: restoredSkillWorkspaceId,
+                            invocation: pendingTakeBack.skillInvocation,
+                          }
+                        : undefined;
+                    const restoredInputSource = draftUnchanged
+                      ? (pendingTakeBack.inputSource ?? trailingMessage.inputSource)
+                      : undefined;
+                    restoreUnsentMessage(
+                      chatId,
+                      trailingMessage.content,
+                      hydratedAttachments,
+                      trailingMessage.grabbedElements ?? [],
+                      restoredSkill || restoredInputSource
+                        ? {
+                            ...(restoredSkill ? { selectedSkill: restoredSkill } : {}),
+                            ...(restoredInputSource ? { inputSource: restoredInputSource } : {}),
+                          }
+                        : undefined,
+                    );
+                    if (mountedRef.current && chatIdRef.current === chatId) {
+                      requestAnimationFrame(() =>
+                        composerRef.current?.focus({ preventScroll: true }),
+                      );
+                    }
+                  }
+                }
+              }
+            } catch {
+              // Keep the committed user message if take-back fails.
+            }
           }
-          await waitForStreamHandoff(Boolean(full.trim()));
+          const viewingHistory =
+            qc.getQueryData<Chat | null>(queryKeys.chat(chatId))?.windowHasNewer === true;
+          await waitForStreamHandoff(!viewingHistory && Boolean(full.trim()));
           if (generationIntentRef.current !== generationIntent) return;
           if (mountedRef.current) {
             const resyncPending = Boolean(
@@ -2436,6 +2658,8 @@ export function ChatPane({ chatId }: { chatId: string }) {
           finalReasoning,
           settlement,
         ) => {
+          activeSubmittedPromptRef.current = null;
+          pendingTakeBackRef.current = null;
           chatMessageQueue(chatId).pause();
           void (async () => {
             if (generationIntentRef.current !== generationIntent) return;
@@ -2478,14 +2702,20 @@ export function ChatPane({ chatId }: { chatId: string }) {
             }
             const partial = resolvedPartialContent.trim();
             let settledChat: Chat | null | undefined = updatedChat;
+            let settlementSource: "full" | "delta" | "window" | null = updatedChat ? "full" : null;
             if (!settledChat && settlement) {
               const cached = qc.getQueryData<Chat | null>(queryKeys.chat(chatId));
               const merged = applyChatTurnSettlement(cached, settlement);
               if (merged.ok) {
                 settledChat = merged.chat;
+                settlementSource = "delta";
               } else {
                 try {
-                  settledChat = await chatsApi.get(chatId);
+                  settledChat = await chatsApi.getWindow(chatId, {
+                    edge: "newest",
+                    limit: LOCAL_CHAT_WINDOW_PAGE_SIZE,
+                  });
+                  if (settledChat) settlementSource = "window";
                 } catch {
                   settledChat = undefined;
                 }
@@ -2493,11 +2723,29 @@ export function ChatPane({ chatId }: { chatId: string }) {
               }
             }
             if (settledChat) {
+              const nextChat = settledChat;
               await qc.cancelQueries({ queryKey: queryKeys.chat(chatId), exact: true });
-              qc.setQueryData(queryKeys.chat(chatId), settledChat);
+              qc.setQueryData<Chat | null>(queryKeys.chat(chatId), (current) => {
+                if (settlementSource === "full") {
+                  return mergeSettledLocalChatSnapshot(current, nextChat, {
+                    preserveHistoryWindow: true,
+                  });
+                }
+                if (settlementSource === "window") {
+                  return mergeRefreshedLocalWindow(current, nextChat, {
+                    preserveActiveWindow: true,
+                    maxMessages: LOCAL_CHAT_MAX_WINDOW_MESSAGES,
+                  });
+                }
+                if (!settlement) return nextChat;
+                const latestMerged = applyChatTurnSettlement(current, settlement);
+                return latestMerged.ok ? latestMerged.chat : nextChat;
+              });
               void qc.invalidateQueries({ queryKey: queryKeys.chats });
             }
-            if (partial) {
+            const viewingHistory =
+              qc.getQueryData<Chat | null>(queryKeys.chat(chatId))?.windowHasNewer === true;
+            if (partial && !viewingHistory) {
               liveTurnStore.update({
                 streamingText: resolvedPartialContent,
                 streamComplete: true,
@@ -2594,7 +2842,15 @@ export function ChatPane({ chatId }: { chatId: string }) {
   );
 
   const runGeneration = React.useCallback(
-    (messageTurnId: string) => {
+    (
+      messageTurnId: string,
+      submittedPrompt?: {
+        messageId: string;
+        workspaceId?: string;
+        skillInvocation?: SkillInvocationV1;
+        inputSource?: ChatInputSourceV1;
+      },
+    ) => {
       const generationIntent = generationIntentRef.current;
       pendingSettlementResyncRef.current = null;
       liveTurnStore.clearTextStreamingTimer();
@@ -2644,6 +2900,20 @@ export function ChatPane({ chatId }: { chatId: string }) {
       );
       generationRef.current = handle;
       generationChatIdRef.current = chatId;
+      activeSubmittedPromptRef.current =
+        submittedPrompt && !goalRoundToken
+          ? {
+              chatId,
+              streamId: handle.streamId,
+              messageId: submittedPrompt.messageId,
+              workspaceId: submittedPrompt.workspaceId ?? effectiveWorkspaceIdRef.current,
+              ...(submittedPrompt.skillInvocation
+                ? { skillInvocation: submittedPrompt.skillInvocation }
+                : {}),
+              ...(submittedPrompt.inputSource ? { inputSource: submittedPrompt.inputSource } : {}),
+            }
+          : null;
+      pendingTakeBackRef.current = null;
       return handle.started;
     },
     [
@@ -2696,6 +2966,7 @@ export function ChatPane({ chatId }: { chatId: string }) {
         goalSource?: "slash" | "proposal";
         inputSource?: ChatInputSourceV1;
         grabbedElements?: GrabbedElementContextV1[];
+        hasDesignContext?: boolean;
       },
     ) => {
       // Only Aiden Live's chat tools set this; the message shows "By voice".
@@ -2957,6 +3228,7 @@ export function ChatPane({ chatId }: { chatId: string }) {
           }
           throw appendError;
         }
+        windowEpochRef.current += 1;
         await installAppendedChatSnapshot(qc, chatId, updated);
         if (firstDraft) {
           // Only suppress the immediate mount `chats:get` when this pane is
@@ -3019,7 +3291,17 @@ export function ChatPane({ chatId }: { chatId: string }) {
               toast.error(error instanceof Error ? error.message : "The goal could not be set.");
             });
         }
-        void runGeneration(messageTurnId).then((started) => {
+        const submittedMessage = updated.messages[updated.messages.length - 1];
+        const submittedPrompt =
+          submittedMessage?.role === "user" && !options?.hasDesignContext && !options?.goal
+            ? {
+                messageId: submittedMessage.id,
+                workspaceId: updated.workspaceId ?? effectiveWorkspaceIdRef.current,
+                ...(skillInvocation ? { skillInvocation } : {}),
+                ...(inputSource ? { inputSource } : {}),
+              }
+            : undefined;
+        void runGeneration(messageTurnId, submittedPrompt).then((started) => {
           if (!started.ok && mountedRef.current && chatIdRef.current === chatId) {
             liveTurnStore.update({ error: started.error.message });
           }
@@ -3117,15 +3399,48 @@ export function ChatPane({ chatId }: { chatId: string }) {
       return true;
     }
     if (!generationRef.current || !canStopGeneration) return false;
+    const composerDraftEmpty =
+      !(composerRef.current?.value ?? "").trim() &&
+      !cloneDraftRef.current.text.trim() &&
+      cloneDraftRef.current.attachments.length === 0 &&
+      cloneDraftRef.current.grabbedElements.length === 0 &&
+      !cloneDraftRef.current.hasExtraDraft;
+    const submittedPrompt = activeSubmittedPromptRef.current;
+    const latestChat = qc.getQueryData<Chat>(queryKeys.chat(chatId)) ?? chat.data;
+    const trailingMessage = latestChat?.messages[latestChat.messages.length - 1];
+    pendingTakeBackRef.current =
+      composerDraftEmpty &&
+      submittedPrompt &&
+      submittedPrompt.chatId === chatId &&
+      submittedPrompt.streamId === generationRef.current.streamId &&
+      trailingMessage?.role === "user" &&
+      trailingMessage.id === submittedPrompt.messageId
+        ? {
+            chatId,
+            streamId: generationRef.current.streamId,
+            messageId: submittedPrompt.messageId,
+            workspaceId: submittedPrompt.workspaceId,
+            ...(submittedPrompt.skillInvocation
+              ? { skillInvocation: submittedPrompt.skillInvocation }
+              : {}),
+            ...(submittedPrompt.inputSource ? { inputSource: submittedPrompt.inputSource } : {}),
+            draftRevision: getComposerDraftRevision(chatId),
+          }
+        : null;
     liveTurnStore.update({ isStoppingGeneration: true, canStopGeneration: false });
-    generationRef.current.cancel("user_stop");
+    generationRef.current.cancel(
+      "user_stop",
+      pendingTakeBackRef.current ? { takeBackOnEmpty: true } : undefined,
+    );
     return true;
   }, [
     canStopGeneration,
+    chat.data,
     chatControl,
     chatId,
     isStoppingGeneration,
     liveTurnStore,
+    qc,
     visibleDetachedProjection,
   ]);
 
@@ -3275,6 +3590,12 @@ export function ChatPane({ chatId }: { chatId: string }) {
         live: () => generationRef.current?.streamId === streamId && !stopRequestedRef.current,
       });
       if (receipt.committed && receipt.messageId) {
+        if (activeSubmittedPromptRef.current?.streamId === streamId) {
+          activeSubmittedPromptRef.current = null;
+        }
+        if (pendingTakeBackRef.current?.streamId === streamId) {
+          pendingTakeBackRef.current = null;
+        }
         const committed = {
           messageId: receipt.messageId,
           text,
@@ -3939,6 +4260,8 @@ export function ChatPane({ chatId }: { chatId: string }) {
             (handle) => {
               // Install handle BEFORE replaying buffered notifications so a
               // buffered terminal `chat:done`/`chat:error` clears it cleanly.
+              activeSubmittedPromptRef.current = null;
+              pendingTakeBackRef.current = null;
               generationRef.current = handle;
               generationChatIdRef.current = chatId;
             },
@@ -5225,6 +5548,7 @@ export function ChatPane({ chatId }: { chatId: string }) {
         autoScrollResetKey={chatId}
         autoScrollDeps={[
           messages.length,
+          messages[messages.length - 1]?.id,
           hasDisplayedStreamingText,
           worktreeSend?.view.status,
           worktreeSend?.view.progress.phase,
@@ -5232,6 +5556,9 @@ export function ChatPane({ chatId }: { chatId: string }) {
           questionnaire?.promptId,
         ]}
         showScrollToBottomButton
+        onJumpToBottom={
+          !openedDraft && chat.data?.windowHasNewer === true ? handleJumpToNewest : undefined
+        }
         streaming={hasDisplayedStreamingText}
         {...composerFloatingRowOffsets(floatingChromeVisible, floatingRowHeight)}
         footer={
@@ -5815,6 +6142,12 @@ export function ChatPane({ chatId }: { chatId: string }) {
                 onFork={forkFromTranscript}
                 forkDisabledReason={forkDisabledReason}
                 onForkWithSummary={handleForkWithSummary}
+                hasOlder={!openedDraft && chat.data?.windowHasOlder === true}
+                hasNewer={!openedDraft && chat.data?.windowHasNewer === true}
+                onLoadOlder={openedDraft ? undefined : handleLoadOlder}
+                onLoadNewer={openedDraft ? undefined : handleLoadNewer}
+                onJumpToOldest={openedDraft ? undefined : handleJumpToOldest}
+                onJumpToNewest={openedDraft ? undefined : handleJumpToNewest}
                 forkSummary={
                   forkSummary
                     ? {
