@@ -137,13 +137,13 @@ function snapshot(dir) {
   return files;
 }
 
+/** Whether the process still runs. A zombie nobody has reaped yet does not. */
 const alive = (pid) => {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
+  const { error, stdout } = spawnSync("ps", ["-o", "stat=", "-p", String(pid)], {
+    encoding: "utf8",
+  });
+  if (error) throw error;
+  return stdout.trim() !== "" && !stdout.trim().startsWith("Z");
 };
 
 test("a run prints only the answer, exits 0 and leaves nothing behind", async (t) => {
@@ -412,6 +412,32 @@ test("--state-dir keeps a readable journal however the run was ended", posix, as
     assert.ok(roles.includes("toolResult"), `${signal} kept ${roles.join(", ")}`);
   }
 });
+
+test(
+  "a signal while the result is still being read ends the run as that signal",
+  posix,
+  async (t) => {
+    for (const json of [false, true]) {
+      const box = await sandbox(t);
+      // More than the pipe holds, so the result waits for its reader.
+      const answer = "word ".repeat(400_000);
+      box.steps.push(reply(answer));
+      const { child, finished } = start(t, box, json ? [...MODEL, "--json"] : MODEL);
+      child.stdout.pause();
+      await box.provider.requestCount(1);
+      // The state goes once the turn is over, right before the result is written.
+      await until(() => readdirSync(box.temp).length === 0, "the turn to end");
+      child.kill("SIGTERM");
+      await new Promise((resolveWait) => setTimeout(resolveWait, 100));
+      child.stdout.resume();
+      const result = await finished;
+      assert.deepEqual([result.code, result.signal], [143, null], `${json ? "json" : "plain"}`);
+      if (!json) continue;
+      const last = jsonLines(result.stdout).at(-1);
+      assert.deepEqual([last.type, last.status, last.exitCode], ["aiden_result", "cancelled", 143]);
+    }
+  },
+);
 
 test("a reader that closes early makes the run fail, not pass", posix, async (t) => {
   const box = await sandbox(t);
