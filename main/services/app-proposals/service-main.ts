@@ -1265,19 +1265,17 @@ appProposalService.registerHandler(
     }
 
     // Read current settings once to compute effective provider config & credential reference up front.
-    const currentWs = await configStore.getWebSearchSettings();
+    const [currentWs, { webSearchProposalUsesCustomEndpoint }] = await Promise.all([
+      configStore.getWebSearchSettings(),
+      import("./web-search-remote-policy.js"),
+    ]);
     const effectiveProviderConfig = providerId
       ? {
           ...currentWs.providerConfig[providerId],
           ...(data.endpoint !== undefined ? { endpoint: data.endpoint } : {}),
         }
       : undefined;
-    if (
-      remote &&
-      (data.endpoint !== undefined ||
-        Boolean(effectiveProviderConfig?.endpoint?.trim()) ||
-        def?.credentialKind === "endpoint-and-api-key")
-    ) {
+    if (remote && webSearchProposalUsesCustomEndpoint(data, currentWs)) {
       throw new Error("Custom Web Search endpoints must be confirmed on your desktop computer.");
     }
 

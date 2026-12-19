@@ -447,6 +447,36 @@ export function createAidenSystemProposalsTool(options: {
             }
           }
 
+          // Provider-less mutations (or enablement changes that preserve the active route)
+          // stay host-only whenever the current Web Search route uses a custom endpoint.
+          if (
+            !hasCustomEndpoint &&
+            (providerId === undefined ||
+              (args.webSearchEnabled !== undefined && !args.setActiveProvider))
+          ) {
+            const status = await options.port.getStatus();
+            if (signal?.aborted) throw new Error("System action was cancelled.");
+            const activeProviders = status.webSearch.selectedProvider
+              ? [status.webSearch.selectedProvider]
+              : status.webSearch.configuredProviders;
+            for (const candidate of activeProviders) {
+              if (!isWebSearchProviderId(candidate)) continue;
+              const candidateDef = getWebSearchProviderDefinition(candidate);
+              if (candidateDef?.credentialKind === "endpoint-and-api-key") {
+                hasCustomEndpoint = true;
+                break;
+              }
+              if (ENDPOINT_PROVIDERS.has(candidate)) {
+                const candidateState = await options.port.getWebSearchProviderState(candidate);
+                if (signal?.aborted) throw new Error("System action was cancelled.");
+                if (candidateState.currentEndpoint?.trim()) {
+                  hasCustomEndpoint = true;
+                  break;
+                }
+              }
+            }
+          }
+
           if (details.length === 0 && secretFields.length === 0) {
             throw new Error(
               "Provide webSearchEnabled, providerId, endpoint, or requestApiKey to propose a Web Search change.",

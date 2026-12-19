@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { AppProposalService, type StoredAppProposal } from "./app-proposals/service.js";
+import { webSearchProposalUsesCustomEndpoint } from "./app-proposals/web-search-remote-policy.js";
 import {
   createRemoteAppProposals,
   type RemoteAppProposalAuthority,
@@ -406,4 +407,83 @@ test("remoteAppProposals derives system.web_search eligibility from payload so a
   liveCustomEndpointPresent = false;
   const liveAllowedView = await livePolicyBridge.get(authority, "chat-ws", rekeyCard.view.id);
   assert.equal(liveAllowedView.remoteSupported, true);
+
+  // Approve once while no custom endpoint is configured, then add a custom endpoint afterward:
+  // retrying the same approval must still return the original settled receipt idempotently (no 403).
+  const firstApproved = await livePolicyBridge.respond(authority, "chat-ws", rekeyCard.view.id, {
+    decision: "approve",
+    digest: rekeyCard.view.digest,
+    secrets: { apiKey: "fc-secret-1234567890" },
+  });
+  assert.equal(firstApproved.status, "approved");
+  assert.equal(commitCalls, 2);
+  liveCustomEndpointPresent = true;
+  const retriedReceipt = await livePolicyBridge.respond(authority, "chat-ws", rekeyCard.view.id, {
+    decision: "approve",
+    digest: rekeyCard.view.digest,
+    secrets: { apiKey: "fc-secret-1234567890" },
+  });
+  assert.equal(retriedReceipt.status, "approved");
+  assert.equal(retriedReceipt.outcomeMessage, firstApproved.outcomeMessage);
+  assert.equal(commitCalls, 2);
+
+  // Provider-less enablement-only Web Search proposal fails closed remotely when current settings route to a custom endpoint.
+  const fixedCustomSettings = {
+    selection: { mode: "fixed" as const, providerId: "firecrawl" as const },
+    providerConfig: { firecrawl: { endpoint: "http://127.0.0.1:3002" } },
+  };
+  assert.equal(webSearchProposalUsesCustomEndpoint({ enabled: true }, fixedCustomSettings), true);
+  assert.equal(
+    webSearchProposalUsesCustomEndpoint(
+      { enabled: true },
+      {
+        selection: { mode: "automatic" as const, route: [], fallbackOn: [] },
+        providerConfig: { searxng: { endpoint: "http://127.0.0.1:8888" } },
+      },
+    ),
+    true,
+  );
+  assert.equal(
+    webSearchProposalUsesCustomEndpoint(
+      { enabled: true },
+      {
+        selection: { mode: "fixed" as const, providerId: "brave" as const },
+        providerConfig: {},
+      },
+    ),
+    false,
+  );
+  const enableOnlyCard = await reloaded.create({
+    chatId: "chat-ws",
+    workspaceId: "ws-1",
+    kind: "system.web_search",
+    title: "Update Web Search Settings",
+    summary: "Enable Web Search.",
+    details: [{ label: "Web Search", value: "Enabled" }],
+    payload: { enabled: true },
+    remoteSupported: true,
+  });
+  const enableOnlyBridge = createRemoteAppProposals({
+    isRemoteControlsEnabled: async () => true,
+    isAppControlPolicyEnabled: async () => true,
+    getChat: async () => ({
+      id: "chat-ws",
+      workspaceId: "ws-1",
+      messages: [{ role: "assistant", appProposals: [enableOnlyCard.ref] }],
+    }),
+    getProposal: (id) => reloaded.get(id),
+    isProposalRemotelyEligible: async (id) => {
+      const rec = await reloaded.getPayload(id);
+      return Boolean(rec && !webSearchProposalUsesCustomEndpoint(rec.payload, fixedCustomSettings));
+    },
+    respondProposal: (input, opts) => reloaded.respond(input, opts),
+  });
+  await assert.rejects(
+    enableOnlyBridge.respond(authority, "chat-ws", enableOnlyCard.view.id, {
+      decision: "approve",
+      digest: enableOnlyCard.view.digest,
+    }),
+    /Finish this approval on your computer/u,
+  );
+  assert.equal(commitCalls, 2);
 });

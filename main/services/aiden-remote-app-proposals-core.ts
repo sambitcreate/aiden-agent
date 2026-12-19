@@ -291,9 +291,10 @@ export function createRemoteAppProposals(deps: RemoteAppProposalsDeps) {
       proposalId: string,
     ): Promise<AppProposalView> {
       const { view } = await loadTarget(authority, chatId, proposalId);
-      const liveEligible = deps.isProposalRemotelyEligible
-        ? await deps.isProposalRemotelyEligible(proposalId)
-        : true;
+      const liveEligible =
+        view.status === "pending" && deps.isProposalRemotelyEligible
+          ? await deps.isProposalRemotelyEligible(proposalId)
+          : true;
       return sanitizeProposalViewForRemote(
         liveEligible ? view : { ...view, remoteSupported: false },
       );
@@ -317,15 +318,7 @@ export function createRemoteAppProposals(deps: RemoteAppProposalsDeps) {
       const decision = parseRemoteAppProposalDecision(proposalId, rawBody);
       if (decision.decision === "approve") {
         const requiredCapabilities = REMOTE_APPROVAL_REQUIRED_CAPABILITIES[view.kind];
-        const liveEligible = deps.isProposalRemotelyEligible
-          ? await deps.isProposalRemotelyEligible(proposalId)
-          : true;
-        if (
-          view.remoteSupported !== true ||
-          !requiredCapabilities ||
-          !liveEligible ||
-          hasWebSearchEndpointDetail(view)
-        ) {
+        if (!requiredCapabilities) {
           throw new AidenRemoteServiceError(
             "capability_denied",
             "Finish this approval on your computer.",
@@ -341,8 +334,22 @@ export function createRemoteAppProposals(deps: RemoteAppProposalsDeps) {
             );
           }
         }
-        // Pre-mutation re-authorization with write access immediately before commit.
-        await authority.authorize("write");
+        // Only enforce live pending-approval eligibility while pending so duplicate
+        // retries after settlement still return the durable receipt idempotently.
+        if (view.status === "pending") {
+          const liveEligible = deps.isProposalRemotelyEligible
+            ? await deps.isProposalRemotelyEligible(proposalId)
+            : true;
+          if (view.remoteSupported !== true || !liveEligible || hasWebSearchEndpointDetail(view)) {
+            throw new AidenRemoteServiceError(
+              "capability_denied",
+              "Finish this approval on your computer.",
+              403,
+            );
+          }
+          // Pre-mutation re-authorization with write access immediately before commit.
+          await authority.authorize("write");
+        }
       }
       // Re-check paired controls and app control policy right before entering commit to close TOCTOU window.
       await assertRemotePoliciesEnabled(authority);

@@ -21,6 +21,12 @@ test("aiden_system_proposals creates digest-pinned cards for spending, shortcuts
     hasCredential: boolean;
     currentEndpoint?: string;
   } = { visible: true, adapterAvailable: true, hasCredential: false };
+  const webSearchStatus: {
+    enabled: boolean;
+    mode: string;
+    selectedProvider?: string;
+    configuredProviders: string[];
+  } = { enabled: true, mode: "automatic", configuredProviders: ["exa"] };
   const tool = createAidenSystemProposalsTool({
     chatId: "chat-1",
     workspaceId: "ws-1",
@@ -38,7 +44,7 @@ test("aiden_system_proposals creates digest-pinned cards for spending, shortcuts
             state: "active",
           },
         ],
-        webSearch: { enabled: true, mode: "automatic", configuredProviders: ["exa"] },
+        webSearch: { ...webSearchStatus },
         appUpdate: {
           supported: true,
           status: "ready",
@@ -240,6 +246,30 @@ test("aiden_system_proposals creates digest-pinned cards for spending, shortcuts
   assert.equal(rekeyExistingCustomView?.kind, "system.web_search");
   assert.equal(rekeyExistingCustomView?.remoteSupported, false);
   assert.equal(rekeyExistingCustomView?.secretFields?.[0]?.key, "apiKey");
+
+  // Provider-less enablement-only proposal also stays host-only when the active route points at a custom endpoint.
+  webSearchStatus.mode = "fixed";
+  webSearchStatus.selectedProvider = "firecrawl";
+  const enableOnlyCustomOut = JSON.parse(
+    (
+      (
+        await tool.execute(
+          "sys-enable-only-custom",
+          {
+            action: "propose_web_search_config",
+            webSearchEnabled: true,
+          },
+          undefined,
+          undefined,
+        )
+      ).content[0] as { text: string }
+    ).text,
+  );
+  const enableOnlyCustomView = await proposals.get(enableOnlyCustomOut.proposalId);
+  assert.equal(enableOnlyCustomView?.kind, "system.web_search");
+  assert.equal(enableOnlyCustomView?.remoteSupported, false);
+  webSearchStatus.mode = "automatic";
+  webSearchStatus.selectedProvider = undefined;
   webSearchState.hasCredential = false;
   webSearchState.currentEndpoint = undefined;
 
@@ -260,5 +290,5 @@ test("aiden_system_proposals creates digest-pinned cards for spending, shortcuts
   const updView = await proposals.get(updOut.proposalId);
   assert.equal(updView?.kind, "system.update_restart");
   assert.equal(updView?.remoteSupported, false);
-  assert.equal(presented.length, 7);
+  assert.equal(presented.length, 8);
 });
