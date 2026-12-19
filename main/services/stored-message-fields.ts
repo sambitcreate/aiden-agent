@@ -33,7 +33,7 @@ import {
 import {
   parseSubagentMessageReferenceV1,
   type SubagentMessageReferenceV1,
-} from "../../renderer/shared/subagent-runs.js";
+} from "../../renderer/shared/subagent-reference.js";
 import {
   parseVisualSnapshots,
   type VisualSnapshotRefV1,

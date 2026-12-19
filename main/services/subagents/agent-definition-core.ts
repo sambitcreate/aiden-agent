@@ -19,6 +19,11 @@ import {
   type SubagentRole,
 } from "./capability-profile.js";
 import type { SubagentRequestedCapabilities } from "./contracts.js";
+import {
+  CUSTOM_AGENT_NAME_PATTERN,
+  isValidCustomAgentName,
+  MAX_CUSTOM_AGENT_NAME_CHARS,
+} from "./custom-agent-name.js";
 import type { SubagentContextMode } from "./forked-context.js";
 import { normalizeSubagentModelText } from "./model-text.js";
 import { isSubagentModelKey } from "./subagent-model-selection.js";
@@ -27,11 +32,10 @@ export const MAX_CUSTOM_AGENT_FILE_BYTES = 32 * 1024;
 export const MAX_CUSTOM_AGENT_BODY_BYTES = 16 * 1024;
 export const MAX_CUSTOM_AGENT_FILES_PER_ROOT = 64;
 export const MAX_CUSTOM_AGENT_DISCOVERY_DEPTH = 2;
-export const MAX_CUSTOM_AGENT_NAME_CHARS = 64;
 export const MAX_CUSTOM_AGENT_DESCRIPTION_CHARS = 240;
 export const MAX_CUSTOM_AGENT_TURNS = 128;
 
-export const CUSTOM_AGENT_NAME_PATTERN = /^[a-z0-9][a-z0-9_-]{0,63}$/u;
+export { CUSTOM_AGENT_NAME_PATTERN, isValidCustomAgentName, MAX_CUSTOM_AGENT_NAME_CHARS };
 
 export const CUSTOM_AGENT_ALLOWED_FRONTMATTER_KEYS = [
   "name",
@@ -113,15 +117,6 @@ export interface ParsedCustomSubagentDefinition {
 export type ParseCustomSubagentResult =
   | { readonly ok: true; readonly definition: ParsedCustomSubagentDefinition }
   | { readonly ok: false; readonly error: string };
-
-export function isValidCustomAgentName(value: unknown): value is string {
-  return (
-    typeof value === "string" &&
-    value.length >= 1 &&
-    value.length <= MAX_CUSTOM_AGENT_NAME_CHARS &&
-    CUSTOM_AGENT_NAME_PATTERN.test(value)
-  );
-}
 
 function stripInlineYamlComment(raw: string): string {
   let inSingle = false;

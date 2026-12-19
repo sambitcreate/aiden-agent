@@ -1,11 +1,33 @@
 import { sanitizeSubagentSnapshotText } from "./subagent-safe-text.js";
+import {
+  isSafeSubagentIdentifier,
+  MAX_SUBAGENT_LABEL_CHARS,
+  MAX_SUBAGENT_RUNS_PER_GENERATION,
+  parseSubagentMessageReferenceV1,
+  SUBAGENT_RUN_SNAPSHOT_VERSION,
+  SUBAGENT_TERMINAL_STATES,
+  type SubagentMessageReferenceItemV1,
+  type SubagentMessageReferenceV1,
+  type SubagentRunState,
+  type SubagentSnapshotRole,
+} from "./subagent-reference.js";
 import { boundedUnicodePrefix } from "./unicode-prefix.js";
 import { isGenerationThinkingLevel, type GenerationThinkingLevel } from "./generation-thinking.js";
 import { hasExactKeys, isRecord, snapshotPlainDataRecord } from "../../main/shared/guards.js";
 
-export const SUBAGENT_RUN_SNAPSHOT_VERSION = 1 as const;
-export const MAX_SUBAGENT_RUNS_PER_GENERATION = 8;
-export const MAX_SUBAGENT_LABEL_CHARS = 120;
+export {
+  isSafeSubagentIdentifier,
+  MAX_SUBAGENT_LABEL_CHARS,
+  MAX_SUBAGENT_RUNS_PER_GENERATION,
+  parseSubagentMessageReferenceV1,
+  SUBAGENT_RUN_SNAPSHOT_VERSION,
+  SUBAGENT_TERMINAL_STATES,
+  type SubagentMessageReferenceItemV1,
+  type SubagentMessageReferenceV1,
+  type SubagentRunState,
+  type SubagentSnapshotRole,
+};
+
 export const MAX_SUBAGENT_TASK_PREVIEW_CHARS = 240;
 export const MAX_SUBAGENT_ACTIVITY_CHARS = 160;
 export const MAX_SUBAGENT_LATEST_TEXT_CHARS = 2_000;
@@ -14,8 +36,6 @@ export const MAX_SUBAGENT_ERROR_CHARS = 240;
 export const MAX_SUBAGENT_WARNINGS = 5;
 export const MAX_SUBAGENT_WARNING_CHARS = 240;
 export const MAX_SUBAGENT_MILESTONES = 12;
-
-export type SubagentSnapshotRole = "scout" | "planner" | "reviewer" | "implementer";
 
 /**
  * Renderer-safe activity facts. These values are deliberately closed and
@@ -196,25 +216,10 @@ export const SUBAGENT_MODEL_SELECTION_SOURCES = [
 export type SubagentModelSelectionSource = (typeof SUBAGENT_MODEL_SELECTION_SOURCES)[number];
 const MODEL_SELECTION_SOURCES = new Set<string>(SUBAGENT_MODEL_SELECTION_SOURCES);
 
-export type SubagentRunState =
-  | "queued"
-  | "starting"
-  | "running"
-  | "completed"
-  | "failed"
-  | "timed_out"
-  | "interrupted";
-
 export const SUBAGENT_ACTIVE_STATES: ReadonlySet<SubagentRunState> = new Set([
   "queued",
   "starting",
   "running",
-]);
-export const SUBAGENT_TERMINAL_STATES: ReadonlySet<SubagentRunState> = new Set([
-  "completed",
-  "failed",
-  "timed_out",
-  "interrupted",
 ]);
 
 /**
@@ -257,31 +262,6 @@ export interface SubagentRunSnapshotV1 {
   warnings: string[];
 }
 
-/** Bounded reference copied onto a terminal assistant message. */
-export interface SubagentMessageReferenceV1 {
-  version: typeof SUBAGENT_RUN_SNAPSHOT_VERSION;
-  generationId: string;
-  runIds: string[];
-  /**
-   * New V1 writers include renderer-ready terminal metadata. This remains
-   * optional so persisted references written before the metadata was added can
-   * still be replayed without a migration.
-   */
-  items?: SubagentMessageReferenceItemV1[];
-  total: number;
-  completed: number;
-  failed: number;
-  timedOut: number;
-  interrupted: number;
-}
-
-export interface SubagentMessageReferenceItemV1 {
-  runId: string;
-  label: string;
-  role: SubagentSnapshotRole;
-  state: Exclude<SubagentRunState, "queued" | "starting" | "running">;
-}
-
 const RUN_STATES = new Set<SubagentRunState>([
   ...SUBAGENT_ACTIVE_STATES,
   ...SUBAGENT_TERMINAL_STATES,
@@ -292,10 +272,6 @@ const MILESTONE_KINDS = new Set<SubagentMilestoneKind>(SUBAGENT_MILESTONE_KINDS)
 const PROJECTION_NOTICE_KINDS = new Set<SubagentProjectionNoticeKind>(
   SUBAGENT_PROJECTION_NOTICE_KINDS,
 );
-const SAFE_ID = /^[A-Za-z0-9._:-]+$/u;
-const IDENTIFIER_ENCODING_SEPARATOR = /[._:-]/u;
-const IDENTIFIER_ENCODING_SEPARATORS = /[._:-]/gu;
-const MAX_IDENTIFIER_ENCODING_SLICES = 512;
 const REQUIRED_SNAPSHOT_KEYS = new Set([
   "version",
   "runId",
@@ -336,57 +312,6 @@ function finiteTimestamp(value: unknown): value is number {
 
 function nonNegativeInteger(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
-}
-
-function identifierEncodingSlicesAreSafe(value: string): boolean {
-  const starts = [0];
-  const ends = [value.length];
-  for (let index = 0; index < value.length; index += 1) {
-    if (!IDENTIFIER_ENCODING_SEPARATOR.test(value[index]!)) continue;
-    if (index > 0) ends.push(index);
-    if (index + 1 < value.length) starts.push(index + 1);
-  }
-
-  const seen = new Set<string>([value]);
-  let checked = 0;
-  for (const start of starts) {
-    for (const end of ends) {
-      if (end <= start || (start === 0 && end === value.length) || end - start < 8) continue;
-      checked += 1;
-      if (checked > MAX_IDENTIFIER_ENCODING_SLICES) return false;
-      const slice = value.slice(start, end);
-      if (!seen.has(slice)) {
-        if (sanitizeSubagentSnapshotText(slice) !== slice) return false;
-        seen.add(slice);
-      }
-      const compact = slice.replace(IDENTIFIER_ENCODING_SEPARATORS, "");
-      if (compact.length >= 8 && !seen.has(compact)) {
-        if (sanitizeSubagentSnapshotText(compact) !== compact) return false;
-        seen.add(compact);
-      }
-    }
-  }
-  const compact = value.replace(IDENTIFIER_ENCODING_SEPARATORS, "");
-  if (compact.length >= 8 && !seen.has(compact)) {
-    if (sanitizeSubagentSnapshotText(compact) !== compact) return false;
-  }
-  return true;
-}
-
-/**
- * Shared privacy and syntax boundary for every identifier that can be
- * persisted in child history or reflected to a renderer.
- */
-export function isSafeSubagentIdentifier(value: unknown): value is string {
-  return (
-    typeof value === "string" &&
-    value.length > 0 &&
-    value.length <= 160 &&
-    value.normalize("NFKC") === value &&
-    SAFE_ID.test(value) &&
-    sanitizeSubagentSnapshotText(value) === value &&
-    identifierEncodingSlicesAreSafe(value)
-  );
 }
 
 function hasControl(value: string, allowNewlines: boolean): boolean {
@@ -584,105 +509,6 @@ export function subagentMessageReference(
     failed: runs.filter(({ state }) => state === "failed").length,
     timedOut: runs.filter(({ state }) => state === "timed_out").length,
     interrupted: runs.filter(({ state }) => state === "interrupted").length,
-  };
-}
-
-export function parseSubagentMessageReferenceV1(
-  value: unknown,
-): SubagentMessageReferenceV1 | undefined {
-  if (!isRecord(value)) return undefined;
-  const keys = Object.keys(value);
-  const legacyKeys = [
-    "version",
-    "generationId",
-    "runIds",
-    "total",
-    "completed",
-    "failed",
-    "timedOut",
-    "interrupted",
-  ];
-  const enriched = keys.length === legacyKeys.length + 1 && "items" in value;
-  if (
-    (keys.length !== legacyKeys.length && !enriched) ||
-    !legacyKeys.every((key) => key in value) ||
-    keys.some((key) => !legacyKeys.includes(key) && key !== "items") ||
-    value.version !== SUBAGENT_RUN_SNAPSHOT_VERSION ||
-    !isSafeSubagentIdentifier(value.generationId) ||
-    !Array.isArray(value.runIds) ||
-    value.runIds.length < 1 ||
-    value.runIds.length > MAX_SUBAGENT_RUNS_PER_GENERATION ||
-    value.runIds.some((runId) => !isSafeSubagentIdentifier(runId)) ||
-    new Set(value.runIds).size !== value.runIds.length ||
-    !nonNegativeInteger(value.total) ||
-    !nonNegativeInteger(value.completed) ||
-    !nonNegativeInteger(value.failed) ||
-    !nonNegativeInteger(value.timedOut) ||
-    !nonNegativeInteger(value.interrupted)
-  ) {
-    return undefined;
-  }
-  const total =
-    (value.completed as number) +
-    (value.failed as number) +
-    (value.timedOut as number) +
-    (value.interrupted as number);
-  if (value.total !== value.runIds.length || total !== value.total) return undefined;
-
-  let items: SubagentMessageReferenceItemV1[] | undefined;
-  if (enriched) {
-    if (!Array.isArray(value.items) || value.items.length !== value.runIds.length) return undefined;
-    const parsedItems: SubagentMessageReferenceItemV1[] = [];
-    for (let index = 0; index < value.items.length; index += 1) {
-      const item = value.items[index];
-      if (
-        !isRecord(item) ||
-        Object.keys(item).length !== 4 ||
-        !["runId", "label", "role", "state"].every((key) => key in item) ||
-        !isSafeSubagentIdentifier(item.runId) ||
-        item.runId !== value.runIds[index] ||
-        !safeText(item.label, MAX_SUBAGENT_LABEL_CHARS) ||
-        typeof item.role !== "string" ||
-        !ROLES.has(item.role as SubagentSnapshotRole) ||
-        typeof item.state !== "string" ||
-        !SUBAGENT_TERMINAL_STATES.has(item.state as SubagentRunState)
-      ) {
-        return undefined;
-      }
-      parsedItems.push({
-        runId: item.runId,
-        label: item.label,
-        role: item.role as SubagentSnapshotRole,
-        state: item.state as SubagentMessageReferenceItemV1["state"],
-      });
-    }
-    const itemCounts = {
-      completed: parsedItems.filter(({ state }) => state === "completed").length,
-      failed: parsedItems.filter(({ state }) => state === "failed").length,
-      timedOut: parsedItems.filter(({ state }) => state === "timed_out").length,
-      interrupted: parsedItems.filter(({ state }) => state === "interrupted").length,
-    };
-    if (
-      itemCounts.completed !== value.completed ||
-      itemCounts.failed !== value.failed ||
-      itemCounts.timedOut !== value.timedOut ||
-      itemCounts.interrupted !== value.interrupted
-    ) {
-      return undefined;
-    }
-    items = parsedItems;
-  }
-
-  return {
-    version: SUBAGENT_RUN_SNAPSHOT_VERSION,
-    generationId: value.generationId,
-    runIds: [...(value.runIds as string[])],
-    ...(items ? { items } : {}),
-    total: value.total,
-    completed: value.completed,
-    failed: value.failed,
-    timedOut: value.timedOut,
-    interrupted: value.interrupted,
   };
 }
 
