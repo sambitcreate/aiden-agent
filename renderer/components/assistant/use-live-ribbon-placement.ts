@@ -3,6 +3,7 @@
 // it back. The offset is a per-window convenience in localStorage.
 
 import * as React from "react";
+import { observeResize } from "../../lib/observe-resize";
 
 export interface LiveRibbonOffset {
   x: number;
@@ -203,15 +204,22 @@ export function useLiveRibbonPlacement(sectionRef: React.RefObject<HTMLElement |
     document.addEventListener("transitionend", schedule, true);
     document.addEventListener("visibilitychange", onVisibility);
     // Cards appear and disappear above the pill as Live talks and asks.
-    const observer = typeof ResizeObserver === "function" ? new ResizeObserver(schedule) : null;
-    if (sectionRef.current) observer?.observe(sectionRef.current);
+    const onResize = () => {
+      if (document.visibilityState === "hidden") return;
+      if (frame) {
+        window.cancelAnimationFrame(frame);
+        frame = 0;
+      }
+      measure();
+    };
+    const stopObserving = sectionRef.current ? observeResize(sectionRef.current, onResize) : null;
     // Chats open and close and the composer grows while the session runs.
     const interval = window.setInterval(schedule, 500);
     measure();
     return () => {
       window.cancelAnimationFrame(frame);
       window.clearInterval(interval);
-      observer?.disconnect();
+      stopObserving?.();
       window.removeEventListener("resize", schedule);
       document.removeEventListener("transitionend", schedule, true);
       document.removeEventListener("visibilitychange", onVisibility);

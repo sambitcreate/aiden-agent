@@ -529,7 +529,8 @@ test("SubagentHelperChat resets to bottom on runId change, honors OS reduced mot
 
     scrollHeight = 1_100;
     act(() => {
-      for (const callback of resizeCallbacks) callback([]);
+      const entry = { target: scrollRegion } as unknown as ResizeObserverEntry;
+      for (const callback of resizeCallbacks) callback([entry]);
     });
     assert.equal(
       scrollRegion.scrollTop,

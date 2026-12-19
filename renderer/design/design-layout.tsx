@@ -17,6 +17,7 @@ import {
   resolveDesignEntryAction,
 } from "../lib/environment-panel-layout";
 import { appApi } from "../lib/ipc";
+import { observeResize } from "../lib/observe-resize";
 import { DesignCanvasRegion } from "./design-canvas-region";
 import { DesignChatDivider } from "./design-chat-divider";
 import { DesignExpandContext, type DesignExpandState } from "./design-expand";
@@ -160,9 +161,7 @@ function useDesignLayoutController(
     if (!element) return;
     const measure = () => setContainerWidth(element.getBoundingClientRect().width);
     measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(element);
-    return () => observer.disconnect();
+    return observeResize(element, measure);
   }, [containerRef]);
 
   const canvasSibling =

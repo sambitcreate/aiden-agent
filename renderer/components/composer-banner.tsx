@@ -1,6 +1,7 @@
 import * as React from "react";
 import { Info, X } from "lucide-react";
 import { isRestoringFocus, returnFocus } from "../lib/focus-return";
+import { observeResize } from "../lib/observe-resize";
 import { cn } from "../lib/ui-utils";
 import { Button } from "./ui-core";
 import { Popover, PopoverAnchor, PopoverContent } from "./ui-overlays";
@@ -199,10 +200,8 @@ export function ComposerBannerNoticeText({
   React.useLayoutEffect(() => {
     measure();
     const el = textRef.current;
-    if (!el || !singleLine || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(measure);
-    observer.observe(el);
-    return () => observer.disconnect();
+    if (!el || !singleLine) return;
+    return observeResize(el, measure);
   }, [measure, singleLine, children]);
 
   const showDetailsTrigger = Boolean(details) || overflowing;

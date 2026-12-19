@@ -511,7 +511,8 @@ function McpAppFrameImpl({
     let lastWidth = box?.clientWidth ?? 0;
     const resize =
       box && typeof ResizeObserver === "function"
-        ? new ResizeObserver(() => {
+        ? // eslint-disable-next-line no-restricted-syntax -- Imperative iframe postMessage host-context update; avoids unnecessary flushSync.
+          new ResizeObserver(() => {
             const width = box.clientWidth;
             if (Math.abs(width - lastWidth) < 8) return;
             lastWidth = width;
