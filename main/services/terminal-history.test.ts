@@ -475,3 +475,36 @@ test("TerminalHistoryStore append fallback does not duplicate chunks arriving du
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("TerminalHistoryStore falls back to full rewrite when the log file is truncated or replaced externally", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "pty-history-external-replace-"));
+  const file = path.join(dir, `${safeId("ws-1")}.log`);
+  try {
+    const store = new TerminalHistoryStore({
+      logsDir: dir,
+      debounceMs: 0,
+      maxLines: 100,
+      maxChars: 200,
+    });
+    store.append("ws-1", "alpha-");
+    await store.flush("ws-1");
+    assert.equal(await readFile(file, "utf8"), "alpha-");
+
+    // 1. External truncation before the next append must rewrite the full scrollback.
+    const { writeFile, rename } = await import("node:fs/promises");
+    await writeFile(file, "", "utf8");
+    store.append("ws-1", "beta-");
+    await store.flush("ws-1");
+    assert.equal(await readFile(file, "utf8"), "alpha-beta-");
+
+    // 2. External atomic replacement (different inode, same byte length) must also rewrite full scrollback.
+    const replacement = path.join(dir, "external.tmp");
+    await writeFile(replacement, "X".repeat("alpha-beta-".length), "utf8");
+    await rename(replacement, file);
+    store.append("ws-1", "gamma");
+    await store.flush("ws-1");
+    assert.equal(await readFile(file, "utf8"), "alpha-beta-gamma");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

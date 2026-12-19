@@ -805,3 +805,103 @@ test("ToolOutputStore migrates intermediate mixed v1 externalized rows into the 
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("ToolOutputStore preserves skipped mixed-v1 external rows when v2 is at byte capacity", async () => {
+  const root = await mkdtemp(join(tmpdir(), "aiden-spill-mixed-v1-full-"));
+  try {
+    const scope = toolOutputScope("mixed-v1-full");
+    const now = 300_000;
+    const blobsDir = join(root, "tool-output-spills-blobs");
+    await mkdir(blobsDir, { recursive: true, mode: 0o700 });
+
+    const existingA = "55555555-5555-4555-8555-555555555555";
+    const existingB = "66666666-6666-4666-8666-666666666666";
+    const skippedHandle = "77777777-7777-4777-8777-777777777777";
+    const skippedPayload = "preserved-external-row-when-v2-full";
+
+    await writeFile(join(blobsDir, `${existingA}.txt`), "a".repeat(2_000_000), { mode: 0o600 });
+    await writeFile(join(blobsDir, `${existingB}.txt`), "b".repeat(2_000_000), { mode: 0o600 });
+    await writeFile(join(blobsDir, `${skippedHandle}.txt`), skippedPayload, { mode: 0o600 });
+
+    // v2 is already at MAX_TOTAL_CHARS (4_000_000).
+    await writeFile(
+      join(root, "tool-output-spills-v2.json"),
+      JSON.stringify([
+        {
+          handle: existingA,
+          chat: toolOutputScope("chat-full"),
+          scope,
+          tool: "run_command",
+          length: 2_000_000,
+          createdAt: now - 20,
+        },
+        {
+          handle: existingB,
+          chat: toolOutputScope("chat-full"),
+          scope,
+          tool: "run_command",
+          length: 2_000_000,
+          createdAt: now - 10,
+        },
+      ]),
+      { mode: 0o600 },
+    );
+    // Legacy file holds an intermediate externalized row that cannot fit into v2 yet.
+    await writeFile(
+      join(root, "tool-output-spills.json"),
+      JSON.stringify([
+        {
+          handle: skippedHandle,
+          chat: toolOutputScope("chat-skipped"),
+          scope,
+          tool: "run_command",
+          length: skippedPayload.length,
+          createdAt: now,
+        },
+      ]),
+      { mode: 0o600 },
+    );
+
+    const store = new ToolOutputStore(
+      () => root,
+      () => now + 50,
+    );
+    // The skipped handle stays readable, its blob is not swept, and the legacy file is kept intact.
+    assert.match(
+      await store.read("chat-skipped", scope, new Set(["run_command"]), skippedHandle, 0, 100),
+      /preserved-external-row-when-v2-full/u,
+    );
+    await store.pruneExpired();
+    assert.match(
+      await store.read("chat-skipped", scope, new Set(["run_command"]), skippedHandle, 0, 100),
+      /preserved-external-row-when-v2-full/u,
+    );
+    const legacyStillPresent = JSON.parse(
+      await readFile(join(root, "tool-output-spills.json"), "utf8"),
+    ) as Array<{ handle: string }>;
+    assert.deepEqual(
+      legacyStillPresent.map((row) => row.handle),
+      [skippedHandle],
+    );
+
+    // Once space frees up in v2, the skipped row migrates cleanly and survives restart.
+    await store.deleteByChat("chat-full");
+    const restarted = new ToolOutputStore(
+      () => root,
+      () => now + 100,
+    );
+    assert.match(
+      await restarted.read("chat-skipped", scope, new Set(["run_command"]), skippedHandle, 0, 100),
+      /preserved-external-row-when-v2-full/u,
+    );
+    const v2After = JSON.parse(
+      await readFile(join(root, "tool-output-spills-v2.json"), "utf8"),
+    ) as Array<{ handle: string }>;
+    assert.deepEqual(
+      v2After.map((row) => row.handle),
+      [skippedHandle],
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

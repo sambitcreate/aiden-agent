@@ -355,3 +355,79 @@ test("DataStore.update with lastGoodBackup does not elide when .last-good backup
   assert.ok(dirSyncs > syncsAfterFirstWrite, "missing .last-good must prevent elision");
   assert.deepEqual(JSON.parse(await fs.readFile(backup, "utf8")), { count: 7 });
 });
+
+test("DataStore rechecks future schema version on warm-cache writes instead of clobbering a newer primary", async (t) => {
+  const root = await temporaryDirectory(t, "aiden-data-store-warm-schema-");
+  const file = path.join(root, "schedules.json");
+  let isolatedEvents = 0;
+  const store = new DataStore<{ version: number; count: number }>(
+    "schedules.json",
+    { version: 1, count: 0 },
+    () => root,
+    {
+      compact: true,
+      fileMode: 0o600,
+      schemaVersion: 1,
+      getSchemaVersion: (value) =>
+        value &&
+        typeof value === "object" &&
+        typeof (value as { version?: unknown }).version === "number"
+          ? ((value as { version: number }).version as number)
+          : null,
+      onFallbackIsolated: () => {
+        isolatedEvents += 1;
+      },
+    },
+  );
+
+  // Warm the cache on v1.
+  await store.update((draft) => {
+    draft.count = 1;
+  });
+  assert.equal(await store.isFallbackIsolated(), false);
+
+  // A newer process upgrades the primary file to version 2 while this process stays warm.
+  const v2Payload = `${JSON.stringify({ version: 2, count: 99, futureField: true })}\n`;
+  await fs.writeFile(file, v2Payload, { mode: 0o600 });
+
+  await store.update((draft) => {
+    draft.count = 2;
+  });
+
+  assert.equal(isolatedEvents, 1);
+  assert.equal(await store.isFallbackIsolated(), true);
+  assert.equal(
+    await fs.readFile(file, "utf8"),
+    v2Payload,
+    "newer v2 primary must remain untouched",
+  );
+  assert.deepEqual(JSON.parse(await fs.readFile(`${file}.v1`, "utf8")), { version: 1, count: 2 });
+});
+
+test("DataStore removes stale .last-good backup when backup publication fails so corruption cannot roll back", async (t) => {
+  const root = await temporaryDirectory(t, "aiden-data-store-stale-backup-");
+  const file = path.join(root, "state.json");
+  const backup = `${file}.last-good`;
+  const store = new DataStore<{ count: number }>("state.json", { count: 0 }, () => root, {
+    compact: true,
+    fileMode: 0o600,
+    lastGoodBackup: true,
+  });
+
+  await store.update((draft) => {
+    draft.count = 1;
+  });
+  assert.deepEqual(JSON.parse(await fs.readFile(backup, "utf8")), { count: 1 });
+
+  // Replace `.last-good` with a directory so renaming a file over it fails (EISDIR),
+  // then verify the primary write surfaces the error rather than silently leaving a stale backup.
+  await fs.rm(backup, { force: true });
+  await fs.mkdir(backup);
+
+  await assert.rejects(
+    store.update((draft) => {
+      draft.count = 2;
+    }),
+  );
+  assert.deepEqual(JSON.parse(await fs.readFile(file, "utf8")), { count: 2 });
+});

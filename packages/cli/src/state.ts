@@ -711,13 +711,20 @@ export class JsonStore<T> {
           this.pendingDirectorySync = false;
           if (this.hasHardening()) {
             if (this.options.lastGoodBackup) {
+              const backupPath = `${writeTarget}.last-good`;
               try {
-                await writeFileAtomic(`${writeTarget}.last-good`, serializedBytes, {
+                await writeFileAtomic(backupPath, serializedBytes, {
                   mkdirMode: 0o700,
                   mode: 0o600,
                 });
-              } catch {
-                // Backup failure does not undo a committed primary write.
+              } catch (backupError) {
+                // Never leave a stale `.last-good` snapshot behind after
+                // publishing a newer primary; remove it or surface the error.
+                try {
+                  await rm(backupPath, { force: true });
+                } catch {
+                  throw backupError;
+                }
               }
             }
             this.lastCorrupt = false;

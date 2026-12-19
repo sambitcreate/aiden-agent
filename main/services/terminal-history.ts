@@ -334,6 +334,8 @@ interface PendingWorkspaceState {
   diskChars: number;
   /** True once the on-disk file has been read or written by this instance. */
   fileInitialized: boolean;
+  /** Observed file identity/byte size for the default filesystem append path. */
+  diskFileIdentity?: { dev: number; ino: number; size: number };
   /** True when the on-disk file must be compacted/rewritten rather than appended. */
   needsFullRewrite: boolean;
   /** Carried half-sequence across chunk boundaries. */
@@ -359,6 +361,7 @@ export class TerminalHistoryStore implements TerminalHistoryStoreLike {
   private readonly schedule: (fn: () => void, ms: number) => () => void;
   private readonly writeFile: (filePath: string, history: string) => Promise<void>;
   private readonly appendFile?: (filePath: string, chunk: string) => Promise<void>;
+  private readonly usesDefaultFs: boolean;
   private readonly pending = new Map<string, PendingWorkspaceState>();
 
   constructor(private readonly options: TerminalHistoryStoreOptions) {
@@ -371,6 +374,7 @@ export class TerminalHistoryStore implements TerminalHistoryStoreLike {
         const handle = setTimeout(fn, ms);
         return () => clearTimeout(handle);
       });
+    this.usesDefaultFs = options.writeFile === undefined && options.appendFile === undefined;
     this.writeFile =
       options.writeFile ?? ((filePath, history) => fs.writeFile(filePath, history, "utf8"));
     // Keep custom writeFile-only test seams exercising full writes unless appendFile is also provided.
@@ -391,11 +395,24 @@ export class TerminalHistoryStore implements TerminalHistoryStoreLike {
     let history = "";
     let diskChars = 0;
     let fileInitialized = false;
+    let diskFileIdentity: { dev: number; ino: number; size: number } | undefined;
     try {
       const file = path.join(this.options.logsDir, `${safeWorkspaceId(workspaceId)}.log`);
       const raw = await fs.readFile(file, "utf8");
       diskChars = raw.length;
-      fileInitialized = true;
+      if (this.usesDefaultFs) {
+        const info = await fs.lstat(file);
+        if (
+          !info.isSymbolicLink() &&
+          info.isFile() &&
+          info.size === Buffer.byteLength(raw, "utf8")
+        ) {
+          diskFileIdentity = { dev: info.dev, ino: info.ino, size: info.size };
+          fileInitialized = true;
+        }
+      } else {
+        fileInitialized = true;
+      }
       history = capHistory(raw, this.maxLines, this.maxChars);
     } catch {
       // Missing or unreadable history is a safe empty starting point.
@@ -407,6 +424,7 @@ export class TerminalHistoryStore implements TerminalHistoryStoreLike {
       pendingAppend: "",
       diskChars,
       fileInitialized,
+      diskFileIdentity,
       needsFullRewrite: false,
       pendingControlSequence: "",
       cancel: () => {},
@@ -562,12 +580,38 @@ export class TerminalHistoryStore implements TerminalHistoryStoreLike {
       .then(async () => {
         if (canAppend && this.appendFile) {
           try {
+            if (this.usesDefaultFs) {
+              if (!state.diskFileIdentity) {
+                throw new Error("Terminal history target identity is unknown.");
+              }
+              const current = await fs.lstat(file);
+              if (
+                current.isSymbolicLink() ||
+                !current.isFile() ||
+                current.dev !== state.diskFileIdentity.dev ||
+                current.ino !== state.diskFileIdentity.ino ||
+                current.size !== state.diskFileIdentity.size
+              ) {
+                throw new Error("Terminal history target changed externally.");
+              }
+            }
             await this.appendFile(file, delta);
             state.diskChars += delta.length;
+            if (this.usesDefaultFs) {
+              const post = await fs.lstat(file);
+              if (!post.isSymbolicLink() && post.isFile()) {
+                state.diskFileIdentity = { dev: post.dev, ino: post.ino, size: post.size };
+              } else {
+                state.diskFileIdentity = undefined;
+                state.fileInitialized = false;
+              }
+            }
             return;
           } catch {
-            // File/directory may have been cleared externally; fall back to full rewrite.
+            // File/directory may have been cleared, truncated, or replaced externally;
+            // fall back to a full rewrite of the in-memory history.
             state.fileInitialized = false;
+            state.diskFileIdentity = undefined;
           }
         }
         let snapshot: string;
@@ -584,7 +628,23 @@ export class TerminalHistoryStore implements TerminalHistoryStoreLike {
         }
         await this.writeFile(file, snapshot);
         state.diskChars = snapshot.length;
-        state.fileInitialized = true;
+        if (this.usesDefaultFs) {
+          try {
+            const post = await fs.lstat(file);
+            if (!post.isSymbolicLink() && post.isFile()) {
+              state.diskFileIdentity = { dev: post.dev, ino: post.ino, size: post.size };
+              state.fileInitialized = true;
+            } else {
+              state.diskFileIdentity = undefined;
+              state.fileInitialized = false;
+            }
+          } catch {
+            state.diskFileIdentity = undefined;
+            state.fileInitialized = false;
+          }
+        } else {
+          state.fileInitialized = true;
+        }
       })
       .catch(() => {
         // A terminal must never fail or block on history-disk trouble.

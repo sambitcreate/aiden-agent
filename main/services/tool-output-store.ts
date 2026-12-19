@@ -169,6 +169,8 @@ export class ToolOutputStore {
   private readonly stagingHandles = new Set<string>();
   /** Handles whose v2 index rename ended in an uncertain state during this process. */
   private readonly uncertainHandles = new Set<string>();
+  /** Intermediate mixed-v1 external rows that did not fit in v2 during migration. */
+  private unmigratedExternalRows: V2StoredOutput[] = [];
   private migrated = false;
   private migrationInFlight: Promise<void> | null = null;
 
@@ -258,24 +260,40 @@ export class ToolOutputStore {
         this.migrated = true;
         return;
       }
+      let allTransferred = true;
+      let v2HandlesAfter = new Set<string>();
       await this.data.update((rows) => {
         const existingHandles = new Set(rows.map((row) => row.handle));
         const merged = [...rows];
         let v2Chars = merged.reduce((sum, row) => sum + row.length, 0);
+        let skipped = false;
         for (const candidate of intermediateV2) {
           if (existingHandles.has(candidate.handle)) continue;
           if (merged.length >= MAX_RECORDS || v2Chars + candidate.length > MAX_TOTAL_CHARS) {
+            skipped = true;
             continue;
           }
           existingHandles.add(candidate.handle);
           v2Chars += candidate.length;
           merged.push(candidate);
         }
+        allTransferred = !skipped;
         merged.sort((left, right) => left.createdAt - right.createdAt);
         rows.splice(0, rows.length, ...merged);
+        v2HandlesAfter = new Set(merged.map((row) => row.handle));
       });
-      // Only rewrite the legacy file to inline-only rows after the v2 sidecar
-      // has durably committed the migrated metadata.
+      if (!allTransferred) {
+        // Leave the mixed legacy file untouched when any external row did not
+        // fit into v2 so skipped handles and their blobs are never lost or
+        // orphaned. Keep skipped rows readable in memory until space frees up.
+        this.unmigratedExternalRows = intermediateV2.filter(
+          (row) => !v2HandlesAfter.has(row.handle),
+        );
+        return;
+      }
+      this.unmigratedExternalRows = [];
+      // Only rewrite the legacy file to inline-only rows after every migrated
+      // external row has durably committed to the v2 sidecar.
       await this.legacyData.update((rows) => {
         rows.splice(0, rows.length, ...inlineRows);
       });
@@ -334,13 +352,19 @@ export class ToolOutputStore {
     // to be protected.
     const staged = new Set(this.stagingHandles);
     const uncertain = new Set(this.uncertainHandles);
+    const unmigrated = new Set(this.unmigratedExternalRows.map((row) => row.handle));
     const live = new Set((await this.data.load()).map((row) => row.handle));
     await Promise.all(
       entries.map((name) => {
         if (!name.endsWith(".txt")) return Promise.resolve();
         const handle = name.slice(0, -4);
         if (!HANDLE.test(handle)) return Promise.resolve();
-        if (live.has(handle) || staged.has(handle) || uncertain.has(handle)) {
+        if (
+          live.has(handle) ||
+          staged.has(handle) ||
+          uncertain.has(handle) ||
+          unmigrated.has(handle)
+        ) {
           return Promise.resolve();
         }
         return fs.rm(join(dir, name), { force: true }).catch(() => undefined);
@@ -434,7 +458,7 @@ export class ToolOutputStore {
           receipt,
         );
 
-        if (legacyChanged) {
+        if (legacyChanged && this.migrated) {
           await this.legacyData.update((rows) => {
             const keep = new Set(retainedLegacy.map((row) => row.handle));
             rows.splice(0, rows.length, ...rows.filter((row) => keep.has(row.handle)));
@@ -491,7 +515,8 @@ export class ToolOutputStore {
       item.createdAt > now - RETENTION_MS &&
       item.createdAt <= now;
 
-    const v2Row = (await this.data.load()).find(matches);
+    const v2Row =
+      (await this.data.load()).find(matches) ?? this.unmigratedExternalRows.find(matches);
     let text: string;
     if (v2Row) {
       try {
@@ -532,12 +557,14 @@ export class ToolOutputStore {
         rows.splice(0, rows.length, ...kept);
         removed = dropped;
       });
-      const legacyRows = await this.legacyData.load();
-      if (legacyRows.some((row) => !keepRow(row, cutoff, now))) {
-        await this.legacyData.update((rows) => {
-          const kept = rows.filter((row) => keepRow(row, cutoff, now));
-          rows.splice(0, rows.length, ...kept);
-        });
+      if (this.migrated) {
+        const legacyRows = await this.legacyData.load();
+        if (legacyRows.some((row) => !keepRow(row, cutoff, now))) {
+          await this.legacyData.update((rows) => {
+            const kept = rows.filter((row) => keepRow(row, cutoff, now));
+            rows.splice(0, rows.length, ...kept);
+          });
+        }
       }
     });
     await this.removeBlobs(removed);

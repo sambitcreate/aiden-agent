@@ -285,6 +285,32 @@ export class DataStore<T> {
     }
   }
 
+  /**
+   * Re-check the primary file for a newer schema version even when `this.cache`
+   * is warm, so a warm older-version process never overwrites a primary file
+   * upgraded by a newer process in the meantime.
+   */
+  private async checkPrimaryFutureSchema(primaryPath: string): Promise<void> {
+    if (this.options.schemaVersion === undefined || this.fallbackIsolated) return;
+    try {
+      const bytes = await readRegularFile(primaryPath, this.options.maxBytes);
+      const parsed = JSON.parse(decodeUtf8(bytes)) as unknown;
+      const futureVersion = this.detectFutureVersion(parsed);
+      if (futureVersion !== null) {
+        this.fallbackIsolated = true;
+        this.diskSnapshot = undefined;
+        this.options.onFallbackIsolated?.({
+          primaryPath,
+          isolatedPath: this.activePath(primaryPath),
+          detectedVersion: futureVersion,
+          supportedVersion: this.options.schemaVersion,
+        });
+      }
+    } catch {
+      // Missing or unreadable primary is handled by normal load/write guards.
+    }
+  }
+
   /** Whether writes are currently routed to a `.v{N}` fallback file because a newer version exists on disk. */
   async isFallbackIsolated(): Promise<boolean> {
     await this.load();
@@ -758,6 +784,7 @@ export class DataStore<T> {
       throw new DataStoreUnsafeWriteError();
     }
     const primaryDestination = await this.getFilePath();
+    await this.checkPrimaryFutureSchema(primaryDestination);
     const destination = this.activePath(primaryDestination);
     // Skip staging, fsync, and rename when the on-disk file is already an
     // unshared regular file with the required mode and identical bytes, and no
@@ -837,7 +864,19 @@ export class DataStore<T> {
           this.pendingDirectorySync = false;
         }
       }
-      await this.writeLastGoodBackup(destination, serialized).catch(() => undefined);
+      if (this.options.lastGoodBackup) {
+        try {
+          await this.writeLastGoodBackup(destination, serialized);
+        } catch (backupError) {
+          // Never leave a stale `.last-good` snapshot behind after publishing a
+          // newer primary; remove it so recovery cannot silently roll back.
+          try {
+            await fs.rm(this.lastGoodPath(destination), { force: true });
+          } catch {
+            throw backupError;
+          }
+        }
+      }
       this.options.afterWritePublish?.(previous, data);
     } finally {
       await fs.rm(staged, { force: true }).catch(() => undefined);
