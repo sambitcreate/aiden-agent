@@ -4407,7 +4407,7 @@ async function prepareGeneration(
         list: () => {
           const svc = loadedSubsystems.peekLoadedSubsystem("terminalService");
           if (!svc) return [];
-          return svc.listForWorkspace(wsId, termOwner());
+          return svc.listOwnedForWorkspace(wsId, termOwner());
         },
         open: async () => {
           const currentWs = await configStore.getWorkspace(wsId);
@@ -9686,7 +9686,7 @@ export const llmClient = {
             if (typeof termArgs.sessionId === "string" && termArgs.sessionId.trim()) {
               const svc = loadedSubsystems.peekLoadedSubsystem("terminalService");
               if (svc && owner.kind !== "remote" && owner.id > 0 && !owner.isDestroyed()) {
-                const sessions = svc.listForWorkspace(
+                const sessions = svc.listOwnedForWorkspace(
                   workspaceId,
                   owner as import("./renderer-document-owner.js").RendererDocumentOwner,
                 );

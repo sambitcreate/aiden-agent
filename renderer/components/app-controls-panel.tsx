@@ -23,6 +23,7 @@ import type {
 } from "../shared/app-controls";
 
 import { useAppCapabilities } from "../lib/app-capabilities";
+import { useStableCallback } from "../lib/use-stable-callback";
 import { localComputerNoun } from "../shared/computer-noun";
 const catalog = defineCatalog(schema, {
   components: {
@@ -52,35 +53,33 @@ function ColorControl({
   disabled: boolean;
   onCommit: (value: string) => void;
 }) {
-  const [draft, setDraft] = React.useState(String(row.value));
+  const rowValue = String(row.value);
+  const [draft, setDraft] = React.useState<{ base: string; value: string } | null>(null);
+  const currentValue = draft && draft.base === rowValue ? draft.value : rowValue;
   const inputRef = React.useRef<HTMLInputElement>(null);
-  const commitRef = React.useRef(onCommit);
-  commitRef.current = onCommit;
-  React.useEffect(() => {
-    setDraft(String(row.value));
-  }, [row.value]);
+  const stableCommit = useStableCallback(onCommit);
   // Commit on the native DOM `change` event (when the user finishes picking) rather than
   // every `input` tick mid-drag, avoiding IPC/ledger floods and mid-drag picker disruption.
   React.useEffect(() => {
     const el = inputRef.current;
     if (!el) return;
     const handleCommit = () => {
-      commitRef.current(el.value);
+      stableCommit(el.value);
     };
     el.addEventListener("change", handleCommit);
     return () => el.removeEventListener("change", handleCommit);
-  }, []);
+  }, [stableCommit]);
   return (
     <div className="flex shrink-0 items-center gap-2">
-      <span className="font-mono text-mini text-secondary">{draft}</span>
+      <span className="font-mono text-mini text-secondary">{currentValue}</span>
       <input
         ref={inputRef}
         id={id}
         type="color"
-        value={draft}
+        value={currentValue}
         disabled={disabled}
         aria-label={`${row.label} — ${row.scope}`}
-        onChange={(event) => setDraft(event.target.value)}
+        onChange={(event) => setDraft({ base: rowValue, value: event.target.value })}
         className="h-7 w-9 cursor-pointer rounded border border-separator bg-transparent p-0.5 disabled:cursor-not-allowed disabled:opacity-50"
       />
     </div>
@@ -189,7 +188,7 @@ export function appControlsSpec(snapshot: AppControlSnapshot): Spec {
 export function AppControlsPanel({ panel, chatId }: { panel: AppControlPanel; chatId: string }) {
   const { platform } = useAppCapabilities();
   const ref = React.useRef<HTMLElement>(null);
-  const [visible, setVisible] = React.useState(false);
+  const [visible, setVisible] = React.useState(() => typeof IntersectionObserver === "undefined");
   const [snapshot, setSnapshot] = React.useState<AppControlSnapshot>();
   const [pending, setPending] = React.useState<string>();
   const [message, setMessage] = React.useState("");
@@ -212,7 +211,6 @@ export function AppControlsPanel({ panel, chatId }: { panel: AppControlPanel; ch
   React.useEffect(() => {
     const element = ref.current;
     if (!element || typeof IntersectionObserver === "undefined") {
-      setVisible(true);
       return;
     }
     const observer = new IntersectionObserver(([entry]) => setVisible(entry.isIntersecting), {

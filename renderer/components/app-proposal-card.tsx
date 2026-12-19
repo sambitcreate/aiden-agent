@@ -19,6 +19,22 @@ export function AppProposalCard({
   proposalRef: AppProposalRef;
   chatId: string;
 }) {
+  return (
+    <AppProposalCardContent
+      key={`${chatId}:${proposalRef.id}`}
+      proposalRef={proposalRef}
+      chatId={chatId}
+    />
+  );
+}
+
+function AppProposalCardContent({
+  proposalRef,
+  chatId,
+}: {
+  proposalRef: AppProposalRef;
+  chatId: string;
+}) {
   const [view, setView] = React.useState<AppProposalView | null>(null);
   const [loadState, setLoadState] = React.useState<"idle" | "loading" | "ready" | "not_found">(
     "idle",
@@ -28,26 +44,16 @@ export function AppProposalCard({
   const [error, setError] = React.useState<string>("");
   const [oauthBusy, setOauthBusy] = React.useState(false);
   const [oauthDone, setOauthDone] = React.useState(false);
-  const [visible, setVisible] = React.useState(false);
+  const [visible, setVisible] = React.useState(() => typeof IntersectionObserver === "undefined");
   const rootRef = React.useRef<HTMLElement | null>(null);
   const passwordRefs = React.useRef<Map<string, HTMLInputElement>>(new Map());
   const loadEpochRef = React.useRef(0);
-
-  // Reset local card state if the proposalRef identity changes.
-  React.useEffect(() => {
-    setView(null);
-    setLoadState("idle");
-    setScopeId(undefined);
-    setError("");
-    setOauthDone(false);
-  }, [proposalRef.id, chatId]);
 
   // Gate initial IPC fetch until card approaches the viewport.
   React.useEffect(() => {
     if (visible) return;
     const node = rootRef.current;
     if (!node || typeof IntersectionObserver === "undefined") {
-      setVisible(true);
       return;
     }
     const observer = new IntersectionObserver(

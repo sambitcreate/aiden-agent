@@ -1262,7 +1262,7 @@ export class TerminalService {
   }
 
   /** List open terminal sessions owned by `owner` for one workspace. */
-  listForWorkspace(
+  listOwnedForWorkspace(
     workspaceId: string,
     owner: RendererDocumentOwner,
   ): Array<{

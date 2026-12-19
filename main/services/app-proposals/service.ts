@@ -76,6 +76,7 @@ export interface AppProposalCommitContext {
   scopeId?: string;
   secrets: Record<string, string>;
   isCurrent: () => boolean;
+  remote: boolean;
 }
 
 export interface AppProposalCommitResult {
@@ -96,11 +97,41 @@ export interface AppProposalServiceDependencies {
   now?: () => number;
 }
 
+const REMOTELY_ELIGIBLE_PROPOSAL_KINDS = new Set<AppProposalKind>([
+  "provider.settings",
+  "system.spending",
+  "system.web_search",
+]);
+
+/**
+ * Authoritative payload-derived check for whether a proposal may ever be approved
+ * from a paired remote device. Never trusts the mutable persisted `remoteSupported`
+ * bit alone: custom Web Search endpoints are always host-only so a tampered pending
+ * card cannot approve loopback/private endpoints remotely.
+ */
+export function isProposalRemotelyEligible(kind: AppProposalKind, payload: unknown): boolean {
+  if (!REMOTELY_ELIGIBLE_PROPOSAL_KINDS.has(kind)) return false;
+  if (kind === "system.web_search") {
+    if (!payload || typeof payload !== "object" || Array.isArray(payload)) return false;
+    if (
+      Object.prototype.hasOwnProperty.call(payload, "endpoint") &&
+      (payload as { endpoint?: unknown }).endpoint !== undefined
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export function computeProposalDigest(kind: AppProposalKind, payload: unknown): string {
   return createHash("sha256").update(canonicalProposalJson({ kind, payload })).digest("hex");
 }
 
 function toView(item: StoredAppProposal): AppProposalView {
+  const effectiveRemoteSupported =
+    item.remoteSupported === undefined
+      ? undefined
+      : item.remoteSupported === true && isProposalRemotelyEligible(item.kind, item.payload);
   return {
     version: 1,
     id: item.id,
@@ -130,7 +161,9 @@ function toView(item: StoredAppProposal): AppProposalView {
     createdAt: item.createdAt,
     ...(item.settledAt !== undefined ? { settledAt: item.settledAt } : {}),
     ...(item.outcomeMessage ? { outcomeMessage: item.outcomeMessage } : {}),
-    ...(item.remoteSupported !== undefined ? { remoteSupported: item.remoteSupported } : {}),
+    ...(effectiveRemoteSupported !== undefined
+      ? { remoteSupported: effectiveRemoteSupported }
+      : {}),
   };
 }
 
@@ -266,6 +299,7 @@ export class AppProposalService {
         ? defaultScope.digest
         : computeProposalDigest(input.kind, input.payload);
 
+      const targetPayload = defaultScope ? defaultScope.payload : input.payload;
       const stored: StoredAppProposal = {
         version: 1,
         id: `prop_${randomUUID().replace(/-/g, "").slice(0, 20)}`,
@@ -283,9 +317,10 @@ export class AppProposalService {
         ...(input.secretFields?.length ? { secretFields: input.secretFields } : {}),
         ...(input.oauthServerId ? { oauthServerId: input.oauthServerId } : {}),
         ...(input.approveLabel ? { approveLabel: input.approveLabel } : {}),
-        payload: defaultScope ? defaultScope.payload : input.payload,
+        payload: targetPayload,
         createdAt: this.now(),
-        remoteSupported: input.remoteSupported ?? false,
+        remoteSupported:
+          input.remoteSupported === true && isProposalRemotelyEligible(input.kind, targetPayload),
       };
       if (Buffer.byteLength(JSON.stringify(stored), "utf8") > MAX_PROPOSAL_PAYLOAD_BYTES) {
         throw new Error("Proposal payload exceeds the maximum allowed size.");
@@ -380,10 +415,6 @@ export class AppProposalService {
         return { settled: toView(updated) } as const;
       }
 
-      if (options.remote && proposal.remoteSupported !== true) {
-        throw new Error("This proposal must be confirmed on your desktop computer.");
-      }
-
       // Resolve scope option and strictly recompute + verify SHA-256 digest before executing commit.
       let targetPayload = proposal.payload;
       let expectedDigest = proposal.digest;
@@ -397,6 +428,13 @@ export class AppProposalService {
         targetPayload = matchedScope.payload;
         expectedDigest = matchedScope.digest;
         selectedScopeId = matchedScope.id;
+      }
+      if (
+        options.remote &&
+        (proposal.remoteSupported !== true ||
+          !isProposalRemotelyEligible(proposal.kind, targetPayload))
+      ) {
+        throw new Error("This proposal must be confirmed on your desktop computer.");
       }
       const recomputedDigest = computeProposalDigest(proposal.kind, targetPayload);
       if (recomputedDigest !== expectedDigest || input.digest !== recomputedDigest) {
@@ -437,6 +475,7 @@ export class AppProposalService {
         scopeId: prepared.selectedScopeId,
         secrets,
         isCurrent: options.isCurrent,
+        remote: options.remote === true,
       });
 
       // Phase 3 (serialized): persist settled receipt.

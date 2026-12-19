@@ -79,6 +79,13 @@ function sanitizeDetailValueForRemote(value: string): string {
   return out;
 }
 
+function hasWebSearchEndpointDetail(view: Pick<AppProposalView, "kind" | "details">): boolean {
+  return (
+    view.kind === "system.web_search" &&
+    view.details.some((row) => row.label.trim().toLowerCase() === "endpoint")
+  );
+}
+
 /**
  * Strips raw host filesystem paths, commands, file contents, and unmasked secrets from
  * proposal views before returning them over the Remote API. Host-only proposals
@@ -87,7 +94,8 @@ function sanitizeDetailValueForRemote(value: string): string {
 export function sanitizeProposalViewForRemote(view: AppProposalView): AppProposalView {
   const remotelyApprovable =
     view.remoteSupported === true &&
-    Object.prototype.hasOwnProperty.call(REMOTE_APPROVAL_REQUIRED_CAPABILITIES, view.kind);
+    Object.prototype.hasOwnProperty.call(REMOTE_APPROVAL_REQUIRED_CAPABILITIES, view.kind) &&
+    !hasWebSearchEndpointDetail(view);
 
   const sanitizedDetails: AppProposalDetailRow[] = [];
   for (const row of view.details) {
@@ -302,7 +310,11 @@ export function createRemoteAppProposals(deps: RemoteAppProposalsDeps) {
       const decision = parseRemoteAppProposalDecision(proposalId, rawBody);
       if (decision.decision === "approve") {
         const requiredCapabilities = REMOTE_APPROVAL_REQUIRED_CAPABILITIES[view.kind];
-        if (view.remoteSupported !== true || !requiredCapabilities) {
+        if (
+          view.remoteSupported !== true ||
+          !requiredCapabilities ||
+          hasWebSearchEndpointDetail(view)
+        ) {
           throw new AidenRemoteServiceError(
             "capability_denied",
             "Finish this approval on your computer.",

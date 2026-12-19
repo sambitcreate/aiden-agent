@@ -249,3 +249,120 @@ test("remoteAppProposals enforces auth, IDOR, workspace, host-only gate, secret 
   enabled = false;
   await assert.rejects(bridge.get(authority, "chat-1", remoteCard.view.id), /Allow paired-device/u);
 });
+
+test("remoteAppProposals derives system.web_search eligibility from payload so a tampered remoteSupported bit cannot approve a custom endpoint remotely", async () => {
+  let stored: StoredAppProposal[] = [];
+  const proposals = new AppProposalService({
+    load: async () => structuredClone(stored),
+    save: async (items) => {
+      stored = structuredClone(items);
+    },
+    onChanged: () => undefined,
+  });
+
+  let commitCalls = 0;
+  let lastRemoteFlag: boolean | undefined;
+  proposals.registerHandler("system.web_search", async ({ remote }) => {
+    commitCalls += 1;
+    lastRemoteFlag = remote;
+    return { outcomeMessage: "Saved custom endpoint on desktop." };
+  });
+
+  const created = await proposals.create({
+    chatId: "chat-ws",
+    workspaceId: "ws-1",
+    kind: "system.web_search",
+    title: "Configure Web Search: SearXNG",
+    summary: "Save custom endpoint.",
+    // Intentionally omit any "Endpoint" detail row to prove policy derives from the digest-pinned payload, not display rows.
+    details: [{ label: "Provider", value: "SearXNG (searxng)" }],
+    secretFields: [{ key: "apiKey", label: "SearXNG API Key", required: false }],
+    payload: { providerId: "searxng", endpoint: "http://127.0.0.1:8888", setActiveProvider: true },
+    remoteSupported: true,
+  });
+  assert.equal(created.view.remoteSupported, false);
+
+  // Tamper the persisted record on disk and reload a fresh AppProposalService instance.
+  stored[0] = { ...stored[0]!, remoteSupported: true };
+  const reloaded = new AppProposalService({
+    load: async () => structuredClone(stored),
+    save: async (items) => {
+      stored = structuredClone(items);
+    },
+    onChanged: () => undefined,
+  });
+  reloaded.registerHandler("system.web_search", async ({ remote }) => {
+    commitCalls += 1;
+    lastRemoteFlag = remote;
+    return { outcomeMessage: "Saved custom endpoint on desktop." };
+  });
+
+  const bridge = createRemoteAppProposals({
+    isRemoteControlsEnabled: async () => true,
+    isAppControlPolicyEnabled: async () => true,
+    getChat: async () => ({
+      id: "chat-ws",
+      workspaceId: "ws-1",
+      messages: [{ role: "assistant", appProposals: [created.ref] }],
+    }),
+    getProposal: (id) => reloaded.get(id),
+    respondProposal: (input, opts) => reloaded.respond(input, opts),
+  });
+  const authority: RemoteAppProposalAuthority = {
+    deviceId: "iphone-1",
+    current: () => true,
+    capabilities: new Set([
+      "chat:read",
+      "chat:write",
+      "workspace:manage",
+      "app-controls:read",
+      "app-proposals:read",
+      "app-controls:respond",
+    ]),
+    authorize: async () => undefined,
+  };
+
+  // Even after tampering remoteSupported: true in storage, GET derives remoteSupported: false and strips secretFields.
+  const remoteView = await bridge.get(authority, "chat-ws", created.view.id);
+  assert.equal(remoteView.remoteSupported, false);
+  assert.equal(remoteView.secretFields, undefined);
+
+  // Remote approval through the bridge fails closed with 403 and never invokes the commit handler.
+  await assert.rejects(
+    bridge.respond(authority, "chat-ws", created.view.id, {
+      decision: "approve",
+      digest: created.view.digest,
+    }),
+    /Finish this approval on your computer/u,
+  );
+  assert.equal(commitCalls, 0);
+
+  // Direct service remote approval also fails closed from payload eligibility.
+  await assert.rejects(
+    reloaded.respond(
+      { proposalId: created.view.id, decision: "approve", digest: created.view.digest },
+      {
+        remote: true,
+        isCurrent: () => true,
+        expectedChatId: "chat-ws",
+        expectedWorkspaceId: "ws-1",
+      },
+    ),
+    /must be confirmed on your desktop/u,
+  );
+  assert.equal(commitCalls, 0);
+
+  // Local desktop approval still succeeds and signals remote: false to the handler.
+  const desktopApproved = await reloaded.respond(
+    { proposalId: created.view.id, decision: "approve", digest: created.view.digest },
+    {
+      remote: false,
+      isCurrent: () => true,
+      expectedChatId: "chat-ws",
+      expectedWorkspaceId: "ws-1",
+    },
+  );
+  assert.equal(desktopApproved.status, "approved");
+  assert.equal(commitCalls, 1);
+  assert.equal(lastRemoteFlag, false);
+});

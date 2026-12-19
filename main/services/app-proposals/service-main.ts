@@ -1215,7 +1215,7 @@ appProposalService.registerHandler("system.shortcut", async ({ payload, isCurren
 
 appProposalService.registerHandler(
   "system.web_search",
-  async ({ payload, secrets: submitted, isCurrent }) => {
+  async ({ payload, secrets: submitted, isCurrent, remote }) => {
     const [
       { configStore },
       { webSearchCredentials, webSearchKeyPoolTracker },
@@ -1236,6 +1236,9 @@ appProposalService.registerHandler(
       endpoint?: string;
       setActiveProvider?: boolean;
     };
+    if (remote && data.endpoint !== undefined) {
+      throw new Error("Custom Web Search endpoints must be confirmed on your desktop computer.");
+    }
 
     if (data.providerId !== undefined && !isWebSearchProviderId(data.providerId)) {
       throw new Error(`Unknown Web Search provider "${data.providerId}".`);

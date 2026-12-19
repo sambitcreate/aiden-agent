@@ -57,9 +57,10 @@ function safeIdentity(value: string, limit: number): string | undefined {
 export function assistantMcpServerInventory(
   configured: readonly McpServer[],
 ): AssistantMcpServerInventory {
-  // Servers switched off for the model are not offered to automations either.
+  // Servers switched off for the model or restricted to a specific workspace are not offered to global automations.
   const enabledServers = configured.filter(
-    (server) => server.enabled && mcpServerOffersTools(server),
+    (server) =>
+      server.enabled && mcpServerOffersTools(server) && !server.allowedWorkspaceIds?.length,
   );
   const safeEnabledServers = enabledServers.flatMap((server) => {
     const id = safeIdentity(server.id, ASSISTANT_AUTOMATION_MCP_SERVER_ID_LIMIT);
