@@ -6,17 +6,7 @@ import kotlinx.coroutines.test.*
 import sbtbiswas.AidenOnTheGo.features.bots.*
 import sbtbiswas.AidenOnTheGo.protocol.*
 import sbtbiswas.AidenOnTheGo.networking.AidenRemoteClient
-import sbtbiswas.AidenOnTheGo.features.remote.aidenRequestAgentsBackgroundV1
-import sbtbiswas.AidenOnTheGo.features.remote.aidenRequestAgentsControlV1
-import sbtbiswas.AidenOnTheGo.features.remote.aidenRequestAgentsQuestionsV1
-import sbtbiswas.AidenOnTheGo.features.remote.aidenRequestAgentsAcceptanceV1
-import sbtbiswas.AidenOnTheGo.features.remote.aidenRequestAgentsCustomV1
-import sbtbiswas.AidenOnTheGo.features.remote.aidenRequestAgentsUsageV1
-import sbtbiswas.AidenOnTheGo.features.remote.aidenRequestAgentsWatchdogV1
-import sbtbiswas.AidenOnTheGo.features.remote.aidenRequestAgentsWorkflowsV1
 import sbtbiswas.AidenOnTheGo.features.remote.aidenProgressCapabilitiesToRequest
-import sbtbiswas.AidenOnTheGo.features.remote.aidenRequestAgentsWorktrees
-import sbtbiswas.AidenOnTheGo.features.remote.aidenRequestBotAllowed
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.*
 import java.time.Instant
@@ -157,143 +147,143 @@ class AidenBotAllowedTest {
             val base = listOf(AidenRemoteCapability.BOT_READ,AidenRemoteCapability.BOT_WRITE)
             fun mac(offered: List<AidenRemoteCapability>) = AidenServer(protocolVersion=1,instanceId="fixture-mac",name="Mac",capabilities=base,serverCapabilities=offered,features=emptyList(),connectionMode=AidenConnectionMode.LAN,serverTime=Instant.parse("2026-11-04T12:00:00Z"))
             val installation=AidenInstallation(instanceId="fixture-mac",endpoint="http://localhost:4141/api/aiden/v1",name="Mac",deviceId="fixture-phone",serverSpkiSha256="sha256/test",createdAt=Instant.parse("2026-11-04T12:00:00Z"),deviceCapabilities=base,serverCapabilities=base)
-            assertNull(aidenRequestBotAllowed(client,mac(base),installation)); assertEquals(3,server.requestCount)
+            assertNull(aidenNegotiateForTest(client,mac(base),installation)); assertEquals(3,server.requestCount)
             for (status in listOf(400,404)) {
                 server.enqueue(MockResponse().setResponseCode(status).setBody("{\"error\":{\"code\":\"invalid_request\",\"message\":\"Unknown capability\",\"requestId\":\"test\",\"retryable\":false}}"))
-                assertNull(aidenRequestBotAllowed(client,mac(base+AidenRemoteCapability.BOT_ALLOWED),installation))
+                assertNull(aidenNegotiateForTest(client,mac(base+AidenRemoteCapability.BOT_ALLOWED),installation))
                 assertEquals("{\"accepts\":[\"bot:allowed\"]}",server.takeRequest().body.readUtf8())
             }
             val granted=base+AidenRemoteCapability.BOT_ALLOWED
             server.enqueue(MockResponse().setBody("{\"capabilities\":[\"bot:read\",\"bot:write\",\"bot:allowed\"]}"))
             server.enqueue(MockResponse().setBody(AidenBotWireJson.json.encodeToString(AidenServer.serializer(),mac(granted).copy(capabilities=granted))))
-            val result=aidenRequestBotAllowed(client,mac(granted),installation)
+            val result=aidenNegotiateForTest(client,mac(granted),installation)
             assertTrue(requireNotNull(result).granted!!.contains(AidenRemoteCapability.BOT_ALLOWED))
             assertEquals("{\"accepts\":[\"bot:allowed\"]}",server.takeRequest().body.readUtf8())
             assertEquals("/api/aiden/v1/server",server.takeRequest().path)
             assertTrue(aidenBotAllowedSupported(installation.copy(deviceCapabilities=granted,serverCapabilities=granted)))
             assertFalse(aidenBotAllowedSupported(installation.copy(serverCapabilities=granted)))
             assertThrows(AidenRemoteContractException.InvalidJson::class.java) { installation.copy(deviceCapabilities=granted,serverCapabilities=base) }
-            assertNull(aidenRequestBotAllowed(client,mac(granted),installation,stillCurrent={false}))
+            assertNull(aidenNegotiateForTest(client,mac(granted),installation,stillCurrent={false}))
             // Revision 71: agents:worktrees negotiates alone only when offered in serverCapabilities.
             val agentBase = listOf(AidenRemoteCapability.SERVER_READ, AidenRemoteCapability.AGENTS_READ)
             fun agentMac(offered: List<AidenRemoteCapability>) = AidenServer(protocolVersion=1,instanceId="fixture-mac",name="Mac",capabilities=agentBase,serverCapabilities=offered,features=emptyList(),connectionMode=AidenConnectionMode.LAN,serverTime=Instant.parse("2026-11-04T12:00:00Z"))
             val agentInstall = installation.copy(deviceCapabilities=agentBase, serverCapabilities=agentBase)
             val beforeWorktreeRequests = server.requestCount
-            assertNull(aidenRequestAgentsWorktrees(client, agentMac(agentBase), agentInstall))
+            assertNull(aidenNegotiateForTest(client, agentMac(agentBase), agentInstall))
             assertEquals(beforeWorktreeRequests, server.requestCount)
             val agentGranted = agentBase + AidenRemoteCapability.AGENTS_WORKTREES
             server.enqueue(MockResponse().setBody("{\"capabilities\":[\"server:read\",\"agents:read\",\"agents:worktrees\"]}"))
             server.enqueue(MockResponse().setBody(AidenBotWireJson.json.encodeToString(AidenServer.serializer(), agentMac(agentGranted).copy(capabilities=agentGranted))))
-            val wtResult = aidenRequestAgentsWorktrees(client, agentMac(agentGranted), agentInstall)
+            val wtResult = aidenNegotiateForTest(client, agentMac(agentGranted), agentInstall)
             assertTrue(requireNotNull(wtResult).granted!!.contains(AidenRemoteCapability.AGENTS_WORKTREES))
             assertEquals("{\"accepts\":[\"agents:worktrees\"]}", server.takeRequest().body.readUtf8())
             assertEquals("/api/aiden/v1/server", server.takeRequest().path)
-            assertNull(aidenRequestAgentsWorktrees(client, agentMac(agentGranted), agentInstall.copy(deviceCapabilities=agentGranted, serverCapabilities=agentGranted)))
-            assertNull(aidenRequestAgentsWorktrees(client, agentMac(agentGranted), agentInstall, stillCurrent={false}))
+            assertNull(aidenNegotiateForTest(client, agentMac(agentGranted), agentInstall.copy(deviceCapabilities=agentGranted, serverCapabilities=agentGranted)))
+            assertNull(aidenNegotiateForTest(client, agentMac(agentGranted), agentInstall, stillCurrent={false}))
             // Revision 72: agents:background-v1 negotiates alone only when offered in serverCapabilities.
             val beforeBgRequests = server.requestCount
-            assertNull(aidenRequestAgentsBackgroundV1(client, agentMac(agentBase), agentInstall))
+            assertNull(aidenNegotiateForTest(client, agentMac(agentBase), agentInstall))
             assertEquals(beforeBgRequests, server.requestCount)
             val bgGranted = agentBase + AidenRemoteCapability.AGENTS_BACKGROUND_V1
             server.enqueue(MockResponse().setBody("{\"capabilities\":[\"server:read\",\"agents:read\",\"agents:background-v1\"]}"))
             server.enqueue(MockResponse().setBody(AidenBotWireJson.json.encodeToString(AidenServer.serializer(), agentMac(bgGranted).copy(capabilities=bgGranted))))
-            val bgResult = aidenRequestAgentsBackgroundV1(client, agentMac(bgGranted), agentInstall)
+            val bgResult = aidenNegotiateForTest(client, agentMac(bgGranted), agentInstall)
             assertTrue(requireNotNull(bgResult).granted!!.contains(AidenRemoteCapability.AGENTS_BACKGROUND_V1))
             assertEquals("{\"accepts\":[\"agents:background-v1\"]}", server.takeRequest().body.readUtf8())
             assertEquals("/api/aiden/v1/server", server.takeRequest().path)
-            assertNull(aidenRequestAgentsBackgroundV1(client, agentMac(bgGranted), agentInstall.copy(deviceCapabilities=bgGranted, serverCapabilities=bgGranted)))
-            assertNull(aidenRequestAgentsBackgroundV1(client, agentMac(bgGranted), agentInstall, stillCurrent={false}))
+            assertNull(aidenNegotiateForTest(client, agentMac(bgGranted), agentInstall.copy(deviceCapabilities=bgGranted, serverCapabilities=bgGranted)))
+            assertNull(aidenNegotiateForTest(client, agentMac(bgGranted), agentInstall, stillCurrent={false}))
             // Revision 73: agents:control-v1 negotiates alone only when offered in serverCapabilities.
             val beforeCtrlRequests = server.requestCount
-            assertNull(aidenRequestAgentsControlV1(client, agentMac(agentBase), agentInstall))
+            assertNull(aidenNegotiateForTest(client, agentMac(agentBase), agentInstall))
             assertEquals(beforeCtrlRequests, server.requestCount)
             val ctrlGranted = agentBase + AidenRemoteCapability.AGENTS_CONTROL_V1
             server.enqueue(MockResponse().setBody("{\"capabilities\":[\"server:read\",\"agents:read\",\"agents:control-v1\"]}"))
             server.enqueue(MockResponse().setBody(AidenBotWireJson.json.encodeToString(AidenServer.serializer(), agentMac(ctrlGranted).copy(capabilities=ctrlGranted))))
-            val ctrlResult = aidenRequestAgentsControlV1(client, agentMac(ctrlGranted), agentInstall)
+            val ctrlResult = aidenNegotiateForTest(client, agentMac(ctrlGranted), agentInstall)
             assertTrue(requireNotNull(ctrlResult).granted!!.contains(AidenRemoteCapability.AGENTS_CONTROL_V1))
             assertEquals("{\"accepts\":[\"agents:control-v1\"]}", server.takeRequest().body.readUtf8())
             assertEquals("/api/aiden/v1/server", server.takeRequest().path)
-            assertNull(aidenRequestAgentsControlV1(client, agentMac(ctrlGranted), agentInstall.copy(deviceCapabilities=ctrlGranted, serverCapabilities=ctrlGranted)))
-            assertNull(aidenRequestAgentsControlV1(client, agentMac(ctrlGranted), agentInstall, stillCurrent={false}))
+            assertNull(aidenNegotiateForTest(client, agentMac(ctrlGranted), agentInstall.copy(deviceCapabilities=ctrlGranted, serverCapabilities=ctrlGranted)))
+            assertNull(aidenNegotiateForTest(client, agentMac(ctrlGranted), agentInstall, stillCurrent={false}))
             // Revision 74: agents:questions-v1 negotiates alone only when offered in serverCapabilities.
             val beforeQRequests = server.requestCount
-            assertNull(aidenRequestAgentsQuestionsV1(client, agentMac(agentBase), agentInstall))
+            assertNull(aidenNegotiateForTest(client, agentMac(agentBase), agentInstall))
             assertEquals(beforeQRequests, server.requestCount)
             val qGranted = agentBase + AidenRemoteCapability.AGENTS_QUESTIONS_V1
             server.enqueue(MockResponse().setBody("{\"capabilities\":[\"server:read\",\"agents:read\",\"agents:questions-v1\"]}"))
             server.enqueue(MockResponse().setBody(AidenBotWireJson.json.encodeToString(AidenServer.serializer(), agentMac(qGranted).copy(capabilities=qGranted))))
-            val qResult = aidenRequestAgentsQuestionsV1(client, agentMac(qGranted), agentInstall)
+            val qResult = aidenNegotiateForTest(client, agentMac(qGranted), agentInstall)
             assertTrue(requireNotNull(qResult).granted!!.contains(AidenRemoteCapability.AGENTS_QUESTIONS_V1))
             assertEquals("{\"accepts\":[\"agents:questions-v1\"]}", server.takeRequest().body.readUtf8())
             assertEquals("/api/aiden/v1/server", server.takeRequest().path)
-            assertNull(aidenRequestAgentsQuestionsV1(client, agentMac(qGranted), agentInstall.copy(deviceCapabilities=qGranted, serverCapabilities=qGranted)))
-            assertNull(aidenRequestAgentsQuestionsV1(client, agentMac(qGranted), agentInstall, stillCurrent={false}))
+            assertNull(aidenNegotiateForTest(client, agentMac(qGranted), agentInstall.copy(deviceCapabilities=qGranted, serverCapabilities=qGranted)))
+            assertNull(aidenNegotiateForTest(client, agentMac(qGranted), agentInstall, stillCurrent={false}))
             // Revision 75: agents:acceptance-v1 negotiates alone only when offered in serverCapabilities.
             val beforeAccRequests = server.requestCount
-            assertNull(aidenRequestAgentsAcceptanceV1(client, agentMac(agentBase), agentInstall))
+            assertNull(aidenNegotiateForTest(client, agentMac(agentBase), agentInstall))
             assertEquals(beforeAccRequests, server.requestCount)
             val accGranted = agentBase + AidenRemoteCapability.AGENTS_ACCEPTANCE_V1
             server.enqueue(MockResponse().setBody("{\"capabilities\":[\"server:read\",\"agents:read\",\"agents:acceptance-v1\"]}"))
             server.enqueue(MockResponse().setBody(AidenBotWireJson.json.encodeToString(AidenServer.serializer(), agentMac(accGranted).copy(capabilities=accGranted))))
-            val accResult = aidenRequestAgentsAcceptanceV1(client, agentMac(accGranted), agentInstall)
+            val accResult = aidenNegotiateForTest(client, agentMac(accGranted), agentInstall)
             assertTrue(requireNotNull(accResult).granted!!.contains(AidenRemoteCapability.AGENTS_ACCEPTANCE_V1))
             assertEquals("{\"accepts\":[\"agents:acceptance-v1\"]}", server.takeRequest().body.readUtf8())
             assertEquals("/api/aiden/v1/server", server.takeRequest().path)
-            assertNull(aidenRequestAgentsAcceptanceV1(client, agentMac(accGranted), agentInstall.copy(deviceCapabilities=accGranted, serverCapabilities=accGranted)))
-            assertNull(aidenRequestAgentsAcceptanceV1(client, agentMac(accGranted), agentInstall, stillCurrent={false}))
+            assertNull(aidenNegotiateForTest(client, agentMac(accGranted), agentInstall.copy(deviceCapabilities=accGranted, serverCapabilities=accGranted)))
+            assertNull(aidenNegotiateForTest(client, agentMac(accGranted), agentInstall, stillCurrent={false}))
             // Revision 76: agents:custom-v1 negotiates alone only when offered in serverCapabilities.
             val beforeCustomRequests = server.requestCount
-            assertNull(aidenRequestAgentsCustomV1(client, agentMac(agentBase), agentInstall))
+            assertNull(aidenNegotiateForTest(client, agentMac(agentBase), agentInstall))
             assertEquals(beforeCustomRequests, server.requestCount)
             val customGranted = agentBase + AidenRemoteCapability.AGENTS_CUSTOM_V1
             server.enqueue(MockResponse().setBody("{\"capabilities\":[\"server:read\",\"agents:read\",\"agents:custom-v1\"]}"))
             server.enqueue(MockResponse().setBody(AidenBotWireJson.json.encodeToString(AidenServer.serializer(), agentMac(customGranted).copy(capabilities=customGranted))))
-            val customResult = aidenRequestAgentsCustomV1(client, agentMac(customGranted), agentInstall)
+            val customResult = aidenNegotiateForTest(client, agentMac(customGranted), agentInstall)
             assertTrue(requireNotNull(customResult).granted!!.contains(AidenRemoteCapability.AGENTS_CUSTOM_V1))
             assertEquals("{\"accepts\":[\"agents:custom-v1\"]}", server.takeRequest().body.readUtf8())
             assertEquals("/api/aiden/v1/server", server.takeRequest().path)
-            assertNull(aidenRequestAgentsCustomV1(client, agentMac(customGranted), agentInstall.copy(deviceCapabilities=customGranted, serverCapabilities=customGranted)))
-            assertNull(aidenRequestAgentsCustomV1(client, agentMac(customGranted), agentInstall, stillCurrent={false}))
+            assertNull(aidenNegotiateForTest(client, agentMac(customGranted), agentInstall.copy(deviceCapabilities=customGranted, serverCapabilities=customGranted)))
+            assertNull(aidenNegotiateForTest(client, agentMac(customGranted), agentInstall, stillCurrent={false}))
             // Revision 77: agents:usage-v1 negotiates alone only when offered in serverCapabilities.
             val beforeUsageRequests = server.requestCount
-            assertNull(aidenRequestAgentsUsageV1(client, agentMac(agentBase), agentInstall))
+            assertNull(aidenNegotiateForTest(client, agentMac(agentBase), agentInstall))
             assertEquals(beforeUsageRequests, server.requestCount)
             val usageGranted = agentBase + AidenRemoteCapability.AGENTS_USAGE_V1
             server.enqueue(MockResponse().setBody("{\"capabilities\":[\"server:read\",\"agents:read\",\"agents:usage-v1\"]}"))
             server.enqueue(MockResponse().setBody(AidenBotWireJson.json.encodeToString(AidenServer.serializer(), agentMac(usageGranted).copy(capabilities=usageGranted))))
-            val usageResult = aidenRequestAgentsUsageV1(client, agentMac(usageGranted), agentInstall)
+            val usageResult = aidenNegotiateForTest(client, agentMac(usageGranted), agentInstall)
             assertTrue(requireNotNull(usageResult).granted!!.contains(AidenRemoteCapability.AGENTS_USAGE_V1))
             assertEquals("{\"accepts\":[\"agents:usage-v1\"]}", server.takeRequest().body.readUtf8())
             assertEquals("/api/aiden/v1/server", server.takeRequest().path)
-            assertNull(aidenRequestAgentsUsageV1(client, agentMac(usageGranted), agentInstall.copy(deviceCapabilities=usageGranted, serverCapabilities=usageGranted)))
-            assertNull(aidenRequestAgentsUsageV1(client, agentMac(usageGranted), agentInstall, stillCurrent={false}))
+            assertNull(aidenNegotiateForTest(client, agentMac(usageGranted), agentInstall.copy(deviceCapabilities=usageGranted, serverCapabilities=usageGranted)))
+            assertNull(aidenNegotiateForTest(client, agentMac(usageGranted), agentInstall, stillCurrent={false}))
             // Revision 78: agents:watchdog-v1 negotiates alone only when offered in serverCapabilities.
             val beforeWatchdogRequests = server.requestCount
-            assertNull(aidenRequestAgentsWatchdogV1(client, agentMac(agentBase), agentInstall))
+            assertNull(aidenNegotiateForTest(client, agentMac(agentBase), agentInstall))
             assertEquals(beforeWatchdogRequests, server.requestCount)
             val watchdogGranted = agentBase + AidenRemoteCapability.AGENTS_WATCHDOG_V1
             server.enqueue(MockResponse().setBody("{\"capabilities\":[\"server:read\",\"agents:read\",\"agents:watchdog-v1\"]}"))
             server.enqueue(MockResponse().setBody(AidenBotWireJson.json.encodeToString(AidenServer.serializer(), agentMac(watchdogGranted).copy(capabilities=watchdogGranted))))
-            val watchdogResult = aidenRequestAgentsWatchdogV1(client, agentMac(watchdogGranted), agentInstall)
+            val watchdogResult = aidenNegotiateForTest(client, agentMac(watchdogGranted), agentInstall)
             assertTrue(requireNotNull(watchdogResult).granted!!.contains(AidenRemoteCapability.AGENTS_WATCHDOG_V1))
             assertEquals("{\"accepts\":[\"agents:watchdog-v1\"]}", server.takeRequest().body.readUtf8())
             assertEquals("/api/aiden/v1/server", server.takeRequest().path)
-            assertNull(aidenRequestAgentsWatchdogV1(client, agentMac(watchdogGranted), agentInstall.copy(deviceCapabilities=watchdogGranted, serverCapabilities=watchdogGranted)))
-            assertNull(aidenRequestAgentsWatchdogV1(client, agentMac(watchdogGranted), agentInstall, stillCurrent={false}))
+            assertNull(aidenNegotiateForTest(client, agentMac(watchdogGranted), agentInstall.copy(deviceCapabilities=watchdogGranted, serverCapabilities=watchdogGranted)))
+            assertNull(aidenNegotiateForTest(client, agentMac(watchdogGranted), agentInstall, stillCurrent={false}))
             // Revision 79: agents:workflows-v1 negotiates alone only when offered in serverCapabilities.
             val beforeWorkflowsRequests = server.requestCount
-            assertNull(aidenRequestAgentsWorkflowsV1(client, agentMac(agentBase), agentInstall))
+            assertNull(aidenNegotiateForTest(client, agentMac(agentBase), agentInstall))
             assertEquals(beforeWorkflowsRequests, server.requestCount)
             val workflowsGranted = agentBase + AidenRemoteCapability.AGENTS_WORKFLOWS_V1
             server.enqueue(MockResponse().setBody("{\"capabilities\":[\"server:read\",\"agents:read\",\"agents:workflows-v1\"]}"))
             server.enqueue(MockResponse().setBody(AidenBotWireJson.json.encodeToString(AidenServer.serializer(), agentMac(workflowsGranted).copy(capabilities=workflowsGranted))))
-            val workflowsResult = aidenRequestAgentsWorkflowsV1(client, agentMac(workflowsGranted), agentInstall)
+            val workflowsResult = aidenNegotiateForTest(client, agentMac(workflowsGranted), agentInstall)
             assertTrue(requireNotNull(workflowsResult).granted!!.contains(AidenRemoteCapability.AGENTS_WORKFLOWS_V1))
             assertEquals("{\"accepts\":[\"agents:workflows-v1\"]}", server.takeRequest().body.readUtf8())
             assertEquals("/api/aiden/v1/server", server.takeRequest().path)
-            assertNull(aidenRequestAgentsWorkflowsV1(client, agentMac(workflowsGranted), agentInstall.copy(deviceCapabilities=workflowsGranted, serverCapabilities=workflowsGranted)))
-            assertNull(aidenRequestAgentsWorkflowsV1(client, agentMac(workflowsGranted), agentInstall, stillCurrent={false}))
+            assertNull(aidenNegotiateForTest(client, agentMac(workflowsGranted), agentInstall.copy(deviceCapabilities=workflowsGranted, serverCapabilities=workflowsGranted)))
+            assertNull(aidenNegotiateForTest(client, agentMac(workflowsGranted), agentInstall, stillCurrent={false}))
             // agents:workflow-resume-v1 is never asked for, even when offered: the app has no Resume action.
             val workflowResumeOffered = workflowsGranted + AidenRemoteCapability.AGENTS_WORKFLOW_RESUME_V1
             val beforeWorkflowResumeRequests = server.requestCount

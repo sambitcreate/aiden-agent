@@ -786,7 +786,7 @@ function PermissionsSection({ bot }: { bot: BotDefinition }) {
         description={
           messagingAllowed
             ? `${bot.name} and other Bots can ask each other for help.`
-            : "Bot messaging is off for every Bot in Settings → Approvals → Advanced."
+            : "Bot messaging is off for every Bot in Settings → Bots."
         }
       >
         <Switch

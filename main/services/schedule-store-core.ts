@@ -43,14 +43,21 @@ import {
   type ScheduledTaskCodemodePrecheck,
   type ScheduledTaskTrigger,
 } from "../../renderer/shared/scheduled-task-trigger.js";
+import type { ScheduleRunLedger } from "./schedule-run-ledger.js";
 
-const RUNS_PER_TASK = 50;
+export const RUNS_PER_TASK = 50;
 const STORED_OUTPUT_LIMIT = 64 * 1024;
 const STORED_ERROR_LIMIT = 4 * 1024;
 
 interface Persistence<T> {
   load(): Promise<T>;
   update<R>(mutation: (draft: T) => R | Promise<R>, isCurrent?: () => boolean): Promise<R>;
+}
+
+function isScheduleRunLedger(
+  runs: Persistence<unknown[]> | ScheduleRunLedger,
+): runs is ScheduleRunLedger {
+  return typeof (runs as ScheduleRunLedger).recordRun === "function";
 }
 
 function finiteTimestamp(value: unknown): number | undefined {
@@ -1025,7 +1032,7 @@ function normalizeStoredTask(value: unknown): ScheduledTask | null {
   };
 }
 
-function normalizeStoredRun(value: unknown): ScheduledRun | null {
+export function normalizeStoredRun(value: unknown): ScheduledRun | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const run = value as Record<string, unknown>;
   if (
@@ -1077,14 +1084,41 @@ function parseRunClaimCheck(value: unknown): ScheduledRun["claimCheck"] {
 
 export function createScheduleStore(
   tasks: Persistence<unknown[]>,
-  runs: Persistence<unknown[]>,
+  runs: Persistence<unknown[]> | ScheduleRunLedger,
   now: () => number = Date.now,
   resolveProviderId: (providerId: string | undefined) => Promise<string | undefined> = async (
     providerId,
   ) => migrateLegacyPiProviderId(providerId),
+  onLedgerError?: (message: string, error: unknown) => void,
 ) {
   const chatClaims = new Map<string, Promise<string>>();
   const pendingRoutineListeners = new Set<() => void>();
+  const pendingOrphanRunDeletes = new Set<string>();
+
+  async function drainPendingOrphanRunDeletes(): Promise<void> {
+    if (pendingOrphanRunDeletes.size === 0) return;
+    for (const orphanTaskId of [...pendingOrphanRunDeletes]) {
+      try {
+        if (isScheduleRunLedger(runs)) {
+          await runs.removeRuns(orphanTaskId);
+        } else {
+          await runs.update((draft) => {
+            const kept = draft.filter(
+              (value) => normalizeStoredRun(value)?.taskId !== orphanTaskId,
+            );
+            draft.splice(0, draft.length, ...kept);
+          });
+        }
+        pendingOrphanRunDeletes.delete(orphanTaskId);
+      } catch (error) {
+        onLedgerError?.(
+          `Deferred cleanup of orphaned runs for task ${orphanTaskId} failed.`,
+          error,
+        );
+        break;
+      }
+    }
+  }
 
   function notifyPendingRoutineListeners(): void {
     for (const listener of [...pendingRoutineListeners]) listener();
@@ -1451,6 +1485,11 @@ export function createScheduleStore(
     },
 
     async runById(taskId: string, runId: string): Promise<ScheduledRun | undefined> {
+      if (isScheduleRunLedger(runs)) {
+        if (runs.getRun) return await runs.getRun(taskId, runId);
+        const list = await runs.listRuns(taskId, RUNS_PER_TASK);
+        return list.find((run) => run.taskId === taskId && run.id === runId);
+      }
       return (
         (await runs.load())
           .map(normalizeStoredRun)
@@ -1577,10 +1616,43 @@ export function createScheduleStore(
 
     /** Drop every run recorded under `taskId` (an event routine that is gone). */
     async removeRuns(taskId: string): Promise<void> {
+      if (isScheduleRunLedger(runs)) {
+        await runs.removeRuns(taskId);
+        return;
+      }
       await runs.update((draft) => {
         const kept = draft.filter((value) => normalizeStoredRun(value)?.taskId !== taskId);
         draft.splice(0, draft.length, ...kept);
       });
+    },
+
+    /** Sweep runs belonging to task IDs no longer present in `schedules.json` (or `extraKnownTaskIds`). */
+    async pruneOrphanRuns(extraKnownTaskIds?: ReadonlySet<string>): Promise<number> {
+      const known = new Set<string>((await list()).map((task) => task.id));
+      if (extraKnownTaskIds) {
+        for (const id of extraKnownTaskIds) known.add(id);
+      }
+      if (isScheduleRunLedger(runs)) {
+        if (!runs.pruneOrphanRuns) return 0;
+        const deleted = await runs.pruneOrphanRuns(known);
+        for (const id of [...pendingOrphanRunDeletes]) {
+          if (!known.has(id)) pendingOrphanRunDeletes.delete(id);
+        }
+        return deleted;
+      }
+      let deleted = 0;
+      await runs.update((draft) => {
+        const kept = draft.filter((value) => {
+          const normalized = normalizeStoredRun(value);
+          if (!normalized || !known.has(normalized.taskId)) {
+            deleted += 1;
+            return false;
+          }
+          return true;
+        });
+        draft.splice(0, draft.length, ...kept);
+      });
+      return deleted;
     },
 
     async remove(id: string): Promise<void> {
@@ -1589,19 +1661,41 @@ export function createScheduleStore(
         if (index < 0) throw new Error(`Scheduled task ${id} not found.`);
         draft.splice(index, 1);
       });
-      await runs.update((draft) => {
-        const kept = draft.filter((value) => normalizeStoredRun(value)?.taskId !== id);
-        draft.splice(0, draft.length, ...kept);
-      });
+      try {
+        if (isScheduleRunLedger(runs)) {
+          await runs.removeRuns(id);
+        } else {
+          await runs.update((draft) => {
+            const kept = draft.filter((value) => normalizeStoredRun(value)?.taskId !== id);
+            draft.splice(0, draft.length, ...kept);
+          });
+        }
+        pendingOrphanRunDeletes.delete(id);
+        await drainPendingOrphanRunDeletes();
+      } catch (error) {
+        // The task is already durably removed from schedules.json; do not fail removal
+        // or strand retries on "not found" if the run ledger is temporarily unavailable.
+        pendingOrphanRunDeletes.add(id);
+        onLedgerError?.(`Could not remove runs for deleted task ${id}.`, error);
+      }
     },
 
     async recordRun(
       run: Omit<ScheduledRun, "id"> & { id?: string },
       isCurrent: () => boolean = () => true,
     ): Promise<ScheduledRun> {
+      const allTasks = await list();
+      const targetTask = allTasks.find((task) => task.id === run.taskId);
       const pendingIds = new Set(
-        (await get(run.taskId))?.pendingRoutineFires?.map((fire) => fire.requestId) ?? [],
+        targetTask?.pendingRoutineFires?.map((fire) => fire.requestId) ?? [],
       );
+      const globalProtectedIds = new Set<string>();
+      for (const task of allTasks) {
+        if (!task.pendingRoutineFires) continue;
+        for (const fire of task.pendingRoutineFires) {
+          globalProtectedIds.add(fire.requestId);
+        }
+      }
       // Bounded and fail-closed here too: a run handed in by a caller is not
       // trusted to respect the failure contract's limits. The untrusted value is
       // dropped from the copy, so an invalid one cannot ride along in the spread.
@@ -1623,24 +1717,30 @@ export function createScheduleStore(
         ...(claimCheck ? { claimCheck } : {}),
         ...(routineTiming ? { routineTiming } : {}),
       };
-      await runs.update((draft) => {
-        const normalized = draft
-          .map(normalizeStoredRun)
-          .filter((value): value is ScheduledRun => value !== null);
-        const previous = normalized.findIndex(
-          (value) => value.taskId === stored.taskId && value.id === stored.id,
-        );
-        if (previous >= 0) normalized.splice(previous, 1);
-        normalized.push(stored);
-        const sorted = normalized
-          .filter((value) => value.taskId === stored.taskId)
-          .sort((a, b) => b.startedAt - a.startedAt);
-        const retained = sorted.filter(
-          (value, index) => index < RUNS_PER_TASK || pendingIds.has(value.id),
-        );
-        const other = normalized.filter((value) => value.taskId !== stored.taskId);
-        draft.splice(0, draft.length, ...other, ...retained);
-      }, isCurrent);
+      if (isScheduleRunLedger(runs)) {
+        if (!isCurrent()) throw new Error("The renderer document is no longer active.");
+        await runs.recordRun(stored, pendingIds, globalProtectedIds);
+        await drainPendingOrphanRunDeletes();
+      } else {
+        await runs.update((draft) => {
+          const normalized = draft
+            .map(normalizeStoredRun)
+            .filter((value): value is ScheduledRun => value !== null);
+          const previous = normalized.findIndex(
+            (value) => value.taskId === stored.taskId && value.id === stored.id,
+          );
+          if (previous >= 0) normalized.splice(previous, 1);
+          normalized.push(stored);
+          const sorted = normalized
+            .filter((value) => value.taskId === stored.taskId)
+            .sort((a, b) => b.startedAt - a.startedAt);
+          const retained = sorted.filter(
+            (value, index) => index < RUNS_PER_TASK || pendingIds.has(value.id),
+          );
+          const other = normalized.filter((value) => value.taskId !== stored.taskId);
+          draft.splice(0, draft.length, ...other, ...retained);
+        }, isCurrent);
+      }
       await updateRuntime(
         stored.taskId,
         {
@@ -1654,6 +1754,9 @@ export function createScheduleStore(
     },
 
     async runs(taskId: string): Promise<ScheduledRun[]> {
+      if (isScheduleRunLedger(runs)) {
+        return runs.listRuns(taskId, RUNS_PER_TASK);
+      }
       return (await runs.load())
         .map(normalizeStoredRun)
         .filter((run): run is ScheduledRun => run?.taskId === taskId)

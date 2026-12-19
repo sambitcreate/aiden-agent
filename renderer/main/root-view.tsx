@@ -28,6 +28,7 @@ import {
 } from "../lib/ipc";
 import { parseSettingsSection, settingsLocation } from "../lib/settings-section";
 import { isSafeSubagentIdentifier } from "../shared/subagent-runs";
+import { DEEP_LINK_CHAT_NOT_FOUND_PATH } from "../shared/deep-link";
 import { consumePendingChatHandoff, notifyPendingChatHandoff } from "../lib/chat-handoff-bridge";
 import { seedComposerAttachments } from "../lib/composer-draft-store";
 import type { Attachment } from "../lib/types";
@@ -59,7 +60,14 @@ import {
 } from "../lib/bot-routes";
 import { LIVE_LAUNCH_IDLE, liveLauncher } from "../lib/live-launcher";
 import { liveSessionBus } from "../lib/live-session-bus";
-import { queryKeys, upsertCreatedWorkspaceInCache, useSettings } from "../lib/queries";
+import {
+  isLocalChatActive,
+  queryKeys,
+  refreshLocalChatWindow,
+  upsertCreatedWorkspaceInCache,
+  useSettings,
+} from "../lib/queries";
+import { LOCAL_CHAT_MAX_WINDOW_MESSAGES, LOCAL_CHAT_WINDOW_PAGE_SIZE } from "../lib/chat-window";
 import { subscribeGitQuerySync } from "../lib/git-query-sync";
 import { subscribeWorkspaceFilesSync } from "../lib/workspace-files-sync";
 import {
@@ -105,6 +113,7 @@ import {
   subscribeDetachedTerminalChats,
 } from "../lib/chat-terminal-sync";
 import { parseChatActivitySnapshot } from "../shared/chat-activity";
+import { applyChatTurnSettlement } from "../lib/chat-settlement";
 import { isChatCacheDeleted } from "../lib/chat-deletion-cache";
 import type { Chat } from "../lib/types";
 import { useAppendReconciliationRequired } from "../lib/append-reconciliation";
@@ -179,12 +188,9 @@ function RootContent() {
           if (isChatCacheDeleted(chatId)) return;
           // Force the exact transcript read even if navigation made its query
           // inactive while the old renderer was draining. A later revisit must
-          // never observe the provisional cache entry.
-          await queryClient.fetchQuery({
-            queryKey: chatKey,
-            queryFn: () => chatsApi.get(chatId),
-            staleTime: 0,
-          });
+          // never observe the provisional cache entry, while an active paged
+          // window preserves its loaded history instead of collapsing to 50.
+          await refreshLocalChatWindow(queryClient, chatId);
         },
         refreshChatList: async () => {
           await queryClient.invalidateQueries({
@@ -657,6 +663,28 @@ function RootContent() {
           })();
         },
         (owner) => reconcileChatCacheAfterIdle(owner.chatId),
+        (settlement) => {
+          if (isChatCacheDeleted(settlement.chatId)) return true;
+          return (async () => {
+            if (isChatCacheDeleted(settlement.chatId)) return true;
+            const chatKey = queryKeys.chat(settlement.chatId);
+            await queryClient.cancelQueries({ queryKey: chatKey, exact: true });
+            if (isChatCacheDeleted(settlement.chatId)) return true;
+            const current = queryClient.getQueryData<Chat | null>(chatKey);
+            const maxMessages = isLocalChatActive(settlement.chatId)
+              ? LOCAL_CHAT_MAX_WINDOW_MESSAGES
+              : LOCAL_CHAT_WINDOW_PAGE_SIZE;
+            const merged = applyChatTurnSettlement(current, settlement, { maxMessages });
+            if (!merged.ok) return false;
+            queryClient.setQueryData<Chat | null>(chatKey, (latest) =>
+              isChatCacheDeleted(settlement.chatId)
+                ? latest
+                : preferLatestTerminalChat(latest, merged.chat),
+            );
+            await queryClient.invalidateQueries({ queryKey: queryKeys.chats });
+            return true;
+          })();
+        },
       ),
     [queryClient, reconcileChatCacheAfterIdle],
   );
@@ -682,11 +710,7 @@ function RootContent() {
             if (isChatCacheDeleted(chatId)) return;
             await queryClient.cancelQueries({ queryKey: chatKey, exact: true });
             if (isChatCacheDeleted(chatId)) return;
-            await queryClient.fetchQuery({
-              queryKey: chatKey,
-              queryFn: () => chatsApi.get(chatId),
-              staleTime: 0,
-            });
+            await refreshLocalChatWindow(queryClient, chatId);
             await queryClient.invalidateQueries({ queryKey: queryKeys.chats });
           },
         }).catch(() => {
@@ -806,6 +830,13 @@ function RootContent() {
             acknowledge("blocked");
             return;
           }
+        }
+        if (payload.path === DEEP_LINK_CHAT_NOT_FOUND_PATH) {
+          toast.error(
+            "Chat not found. It may have been deleted or isn't available in the main window.",
+          );
+          acknowledge("opened");
+          return;
         }
         const current = latestNavRef.current;
         if (current.navigationBlockedReason) {

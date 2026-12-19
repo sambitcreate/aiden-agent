@@ -10,7 +10,6 @@ import {
   killAfterRoutineReceipt,
 } from "./bot-routine-model-claim-test-support.js";
 import { captureAnalyticsEvents } from "./analytics/test-support.js";
-import { scheduledJobs, type Cron } from "croner";
 import { BotSessionError } from "./bot-runtime/bot-session-service.js";
 import type {
   BotRoutinePorts,
@@ -189,12 +188,6 @@ function harness(
       }));
     },
   };
-}
-
-function jobFor(taskId: string) {
-  const job = scheduledJobs.find((entry) => entry.name === `scheduled:${taskId}`);
-  assert.ok(job, "the routine should be scheduled");
-  return job;
 }
 
 async function waitForRoutineRun(h: ReturnType<typeof harness>, taskId: string, runId: string) {
@@ -833,13 +826,25 @@ test("a failed delivery handoff leaves the saved result for restart", async (t) 
 });
 
 /**
- * Cron fires a routine only once its next fire time arrives, and an automatic
- * run never claims a future fire: move the mocked clock to that time, then fire.
+ * The wall-clock scheduler fires a routine only once its next fire time arrives,
+ * and an automatic run never claims a future fire: move the mocked clock to that
+ * time, reconcile via `resume()`, and wait for the run to settle.
  */
-function fireWhenDue(t: TestContext, job: Cron): Promise<void> {
-  const due = job.nextRun()?.getTime();
-  if (due !== undefined && due > Date.now()) t.mock.timers.enable({ apis: ["Date"], now: due });
-  return job.trigger();
+async function fireWhenDue(
+  t: TestContext,
+  h: ReturnType<typeof harness>,
+  taskId: string,
+): Promise<void> {
+  const before = (await h.store.get(taskId))?.nextRunAt;
+  assert.ok(before !== undefined, "the routine should be scheduled");
+  if (before > Date.now()) t.mock.timers.enable({ apis: ["Date"], now: before });
+  h.scheduler.resume();
+  for (let attempt = 0; attempt < 200; attempt += 1) {
+    const current = await h.store.get(taskId);
+    if (!h.scheduler.isRunning(taskId) && current?.nextRunAt !== before) return;
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  assert.fail("the scheduled routine did not finish firing");
 }
 
 test("a firing routine submits to its Bot with a stable routine request id", async (t) => {
@@ -855,7 +860,7 @@ test("a firing routine submits to its Bot with a stable routine request id", asy
   const due = (await h.store.get(routine.id))!.nextRunAt!;
   h.session.replies.push({ kind: "completed", text: "Monday: lentil soup." });
 
-  await fireWhenDue(t, jobFor(routine.id));
+  await fireWhenDue(t, h, routine.id);
 
   assert.deepEqual(h.session.sends, [
     {
@@ -1182,7 +1187,7 @@ test("a routine that fires while its Bot is paused is skipped without touching t
   h.session.states.set("bot-chef", { kind: "interrupted", submissionId: "sub-paused" });
   await h.scheduler.start();
 
-  await fireWhenDue(t, jobFor(routine.id));
+  await fireWhenDue(t, h, routine.id);
 
   const [run] = await h.store.runs(routine.id);
   assert.equal(run?.result, "skipped");
@@ -1216,7 +1221,7 @@ test("a routine that fires while the person paused its Bot is skipped quietly an
   h.session.states.set("bot-chef", { ...PERSON_PAUSED, interrupted: "sub-under-pause" });
   await h.scheduler.start();
 
-  await fireWhenDue(t, jobFor(routine.id));
+  await fireWhenDue(t, h, routine.id);
 
   const [run] = await h.store.runs(routine.id);
   assert.equal(run?.result, "skipped");
@@ -1426,18 +1431,18 @@ test("a one-off routine runs once and then switches itself off", async (t) => {
   });
   assert.equal(routine.nextRunAt, Date.UTC(nextYear, 2, 14, 17, 0));
   await h.scheduler.start();
-  const job = jobFor(routine.id);
 
-  await fireWhenDue(t, job);
+  await fireWhenDue(t, h, routine.id);
 
   const latest = await h.store.get(routine.id);
   assert.equal(latest?.enabled, false);
   assert.equal(latest?.nextRunAt, undefined);
   assert.equal(h.session.sends.length, 1);
-  assert.equal(
-    scheduledJobs.some((entry) => entry.name === `scheduled:${routine.id}` && entry.isRunning()),
-    false,
-  );
+  // A subsequent wake a year later must not repeat the spent one-off routine.
+  t.mock.timers.setTime(Date.UTC(nextYear + 1, 2, 14, 17, 0));
+  h.scheduler.resume();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(h.session.sends.length, 1);
 });
 
 test("a one-off fire skipped by a paused Bot catches up once after Resume", async (t) => {
@@ -1452,7 +1457,7 @@ test("a one-off fire skipped by a paused Bot catches up once after Resume", asyn
   });
   h.session.states.set("bot-chef", { kind: "interrupted", submissionId: "paused" });
   await h.scheduler.start();
-  await fireWhenDue(t, jobFor(routine.id));
+  await fireWhenDue(t, h, routine.id);
 
   const [missed] = await h.store.runs(routine.id);
   assert.equal(missed?.reason, "bot_paused");
@@ -1947,7 +1952,7 @@ test("a wake-up fires once into its Bot's chat as the Bot's own note, then leave
   await h.scheduler.start();
   h.session.replies.push({ kind: "completed", text: "Your dough should be ready to shape." });
 
-  await fireWhenDue(t, jobFor(wakeUp.id));
+  await fireWhenDue(t, h, wakeUp.id);
 
   assert.deepEqual(
     h.session.sends.map(({ botId, text, label }) => ({ botId, text, label })),
@@ -1979,7 +1984,7 @@ test("a wake-up skipped while its Bot was paused catches up once after Resume", 
   });
   h.session.states.set("bot-chef", { kind: "interrupted", submissionId: "paused" });
   await h.scheduler.start();
-  await fireWhenDue(t, jobFor(wakeUp.id));
+  await fireWhenDue(t, h, wakeUp.id);
   const [missed] = await h.store.runs(wakeUp.id);
   assert.equal(missed?.reason, "bot_paused");
   assert.equal(h.session.sends.length, 0);
@@ -2120,7 +2125,7 @@ test("a surviving self-wake task cannot submit after its durable permission is r
   });
   h.session.wakeUpAllowed = async () => false;
   await h.scheduler.start();
-  await fireWhenDue(t, jobFor(wake.id));
+  await fireWhenDue(t, h, wake.id);
   assert.deepEqual(h.session.sends, []);
   assert.equal((await h.store.runs(wake.id))[0]?.result, "blocked");
 });
@@ -2339,4 +2344,46 @@ test("model-authored prompt rewrite clears approvedReadActions, marks modelAutho
     prompt: "Person-reviewed morning summary.",
   });
   assert.equal((await h.store.get(created.id))?.modelAuthoredPrompt, undefined);
+});
+
+test("Bot routine executor decouples recordRun failures from delivery, settleRoutineFire, and broadcast", async () => {
+  const h = harness();
+  const routine = await h.routines.create({
+    botId: "bot-scout",
+    name: "Ledger resilient brief",
+    schedule: { kind: "daily", time: "07:30" },
+    prompt: "Summarize updates.",
+  });
+  const task = (await h.store.get(routine.id))!;
+  const recordErrors: Array<{ taskId: string; error: unknown }> = [];
+  const broadcasts: Array<Record<string, unknown>> = [];
+  const failingExecutor = createBotRoutineExecutor({
+    store: {
+      recordRun: async () => {
+        throw new Error("Simulated SQLite ledger write error");
+      },
+      runById: h.store.runById.bind(h.store),
+      get: h.store.get.bind(h.store),
+      settleRoutineFire: h.store.settleRoutineFire.bind(h.store),
+    },
+    ports: () => h.session,
+    deliver: async (input) => {
+      h.session.deliveries.push(input);
+      return { delivered: true, suppressed: false } as never;
+    },
+    broadcast: (payload) => broadcasts.push(payload),
+    onRecordRunError: (taskId, error) => recordErrors.push({ taskId, error }),
+  });
+
+  const run = await failingExecutor.run(task, {
+    trigger: { kind: "manual", key: "ledger-fail-1" },
+    runId: "run-ledger-fail-1",
+    signal: new AbortController().signal,
+  });
+
+  assert.equal(run.result, "success");
+  assert.equal(recordErrors.length, 1);
+  assert.equal(recordErrors[0]?.taskId, routine.id);
+  assert.equal(h.session.deliveries.length, 1, "routine delivery must still fire");
+  assert.equal(broadcasts.length, 1, "bots:changed broadcast must still fire");
 });

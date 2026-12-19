@@ -4,11 +4,13 @@
 // budget, or lets a protected worktree through fails here.
 
 import assert from "node:assert/strict";
-import * as fs from "node:fs/promises";
+import fsPromises, * as fs from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import * as os from "node:os";
 import * as path from "node:path";
 import test from "node:test";
 
+import { STORAGE_PROFILE_LAYOUT, storageCategoryForEntry } from "./storage-profile-inventory.js";
 import {
   createStorageScanBudget,
   diskBytes,
@@ -27,6 +29,7 @@ import {
   DEFAULT_STORAGE_INACTIVE_DAYS,
   emptyStorageReport,
   formatStorageBytes,
+  STORAGE_PROTECTION_COPY,
   threadProtectionReason,
   worktreeProtectionReason,
   parseStorageCleanupRequest,
@@ -242,9 +245,116 @@ test("the scan budget also expires on elapsed time", () => {
     now: () => clock,
   });
   assert.equal(budget.exhausted(), false);
+  assert.equal(budget.remainingMs?.(), 5);
   clock = 10;
   assert.equal(budget.exhausted(), true);
+  assert.equal(budget.remainingMs?.(), 0);
   assert.equal(budget.truncated, true);
+});
+
+test("measurePathBytes produces identical byte totals, hard-link attribution, and onFile order at concurrency 1 and bounded concurrency", async () => {
+  // The level-by-level walk is breadth-first, so this pins determinism that is
+  // stable under concurrency, not byte-for-byte parity with the old depth-first order.
+  const root = await tempRoot();
+  try {
+    for (let dirIndex = 0; dirIndex < 20; dirIndex += 1) {
+      const dirName = `dir-${String(dirIndex).padStart(2, "0")}`;
+      for (let fileIndex = 0; fileIndex < 4; fileIndex += 1) {
+        await writeFileWithBytes(
+          path.join(root, dirName, `file-${fileIndex}.bin`),
+          1_024 + dirIndex * 64 + fileIndex * 16,
+        );
+      }
+    }
+    // Hard-linked files across directories: the lexicographically earlier directory must win.
+    const sharedSource = path.join(root, "dir-02", "shared.bin");
+    await writeFileWithBytes(sharedSource, 16_384);
+    await fs.link(sharedSource, path.join(root, "dir-15", "shared-copy.bin"));
+    await fs.link(sharedSource, path.join(root, "dir-00", "aaa-earliest-link.bin"));
+    // Symlink must never be counted in either mode.
+    await fs.symlink(sharedSource, path.join(root, "dir-01", "symlink.bin"));
+
+    const serialFiles: Array<[string, number]> = [];
+    const serialBudget = createStorageScanBudget();
+    const serial = await measurePathBytes(root, serialBudget, {
+      directoryConcurrency: 1,
+      fileConcurrency: 1,
+      onFile: (filePath, bytes) => serialFiles.push([path.relative(root, filePath), bytes]),
+    });
+
+    const boundedFiles: Array<[string, number]> = [];
+    const boundedBudget = createStorageScanBudget();
+    const bounded = await measurePathBytes(root, boundedBudget, {
+      directoryConcurrency: 16,
+      fileConcurrency: 32,
+      onFile: (filePath, bytes) => boundedFiles.push([path.relative(root, filePath), bytes]),
+    });
+
+    assert.deepEqual(bounded, serial);
+    assert.deepEqual(boundedFiles, serialFiles);
+    assert.equal(boundedBudget.entries, serialBudget.entries);
+    // Earliest link in dir-00 gets credited; later hard links in dir-02 and dir-15 do not.
+    assert.ok(boundedFiles.some(([rel]) => rel === path.join("dir-00", "aaa-earliest-link.bin")));
+    assert.ok(!boundedFiles.some(([rel]) => rel === path.join("dir-02", "shared.bin")));
+    assert.ok(!boundedFiles.some(([rel]) => rel === path.join("dir-15", "shared-copy.bin")));
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test("measurePathBytes defaults bound concurrent directory reads and file stats", async (t) => {
+  const root = await tempRoot();
+  try {
+    for (let dirIndex = 0; dirIndex < 24; dirIndex += 1) {
+      const dir = path.join(root, `dir-${String(dirIndex).padStart(2, "0")}`);
+      await fs.mkdir(dir, { recursive: true });
+      for (let fileIndex = 0; fileIndex < 8; fileIndex += 1) {
+        await fs.writeFile(path.join(dir, `file-${fileIndex}.bin`), "x");
+      }
+    }
+    const originalReaddir = fsPromises.readdir;
+    const originalLstat = fsPromises.lstat;
+    let activeReaddir = 0;
+    let peakReaddir = 0;
+    let activeLstat = 0;
+    let peakLstat = 0;
+    const wait = () => new Promise<void>((resolve) => setTimeout(resolve, 5));
+    t.mock.method(fsPromises, "readdir", (async (...args: unknown[]) => {
+      activeReaddir += 1;
+      peakReaddir = Math.max(peakReaddir, activeReaddir);
+      try {
+        await wait();
+        return await Reflect.apply(originalReaddir, fsPromises, args);
+      } finally {
+        activeReaddir -= 1;
+      }
+    }) as unknown as typeof fsPromises.readdir);
+    t.mock.method(fsPromises, "lstat", (async (...args: unknown[]) => {
+      activeLstat += 1;
+      peakLstat = Math.max(peakLstat, activeLstat);
+      try {
+        await wait();
+        return await Reflect.apply(originalLstat, fsPromises, args);
+      } finally {
+        activeLstat -= 1;
+      }
+    }) as unknown as typeof fsPromises.lstat);
+    syncBuiltinESMExports();
+    try {
+      const measured = await measurePathBytes(root, createStorageScanBudget());
+      assert.equal(measured.truncated, false);
+      assert.equal(measured.files, 24 * 8);
+      assert.ok(peakReaddir > 1, `expected concurrent directory reads, saw peak ${peakReaddir}`);
+      assert.ok(peakReaddir <= 16, `expected default directory bound <= 16, saw ${peakReaddir}`);
+      assert.ok(peakLstat > 1, `expected concurrent file stats, saw peak ${peakLstat}`);
+      assert.ok(peakLstat <= 32, `expected default file bound <= 32, saw ${peakLstat}`);
+    } finally {
+      t.mock.restoreAll();
+      syncBuiltinESMExports();
+    }
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
 });
 
 test("category totals list every category once, adding up entries of the same category", () => {
@@ -361,6 +471,20 @@ test("a worktree whose Git state could not be read is never treated as safe", ()
   assert.equal(
     worktreeProtectionReason(worktreeFacts({ gitStateKnown: false })),
     "unknown-git-state",
+  );
+});
+
+test("a worktree whose Git check was skipped by the budget gets its own kept reason", () => {
+  const view = classifyWorktree(
+    worktreeFacts({ gitStateKnown: false, gitStateSkipped: true }),
+    NOW,
+  );
+  assert.equal(view.protected, true);
+  assert.equal(view.protectionReason, "unchecked-git-state");
+  assert.match(
+    STORAGE_PROTECTION_COPY["unchecked-git-state"],
+    /didn’t check its Git state/u,
+    "a skipped probe must not claim Aiden tried to read and failed",
   );
 });
 
@@ -668,4 +792,30 @@ test("cleanup requests parse strictly and default their window", () => {
       JSON.stringify(bad),
     );
   }
+});
+
+test("STORAGE_PROFILE_LAYOUT explicitly classifies mcp-tool-catalog-cache.json under other app data", () => {
+  assert.equal(STORAGE_PROFILE_LAYOUT["mcp-tool-catalog-cache.json"], "other");
+  assert.equal(storageCategoryForEntry("mcp-tool-catalog-cache.json"), "other");
+});
+
+test("STORAGE_PROFILE_LAYOUT and storageCategoryForEntry classify schedule-runs SQLite, .last-good, .v{N}, and migrated/corrupt companions", () => {
+  assert.equal(STORAGE_PROFILE_LAYOUT["schedules.json"], "other");
+  assert.equal(STORAGE_PROFILE_LAYOUT["schedules.json.last-good"], "other");
+  assert.equal(STORAGE_PROFILE_LAYOUT["schedule-runs-v1.sqlite"], "other");
+  assert.equal(STORAGE_PROFILE_LAYOUT["schedule-runs-v1.sqlite-wal"], "other");
+  assert.equal(STORAGE_PROFILE_LAYOUT["schedule-runs-v1.sqlite-shm"], "other");
+
+  assert.equal(storageCategoryForEntry("schedules.json.v1"), "other");
+  assert.equal(storageCategoryForEntry("schedules.json.v1.last-good"), "other");
+  assert.equal(storageCategoryForEntry("schedule-runs.json.migrated-v1-1700000000"), "other");
+  assert.equal(storageCategoryForEntry("schedule-runs.json.corrupt-1700000000-abcd1234"), "other");
+  assert.equal(
+    storageCategoryForEntry("schedule-runs-v1.sqlite.corrupt-1700000000-abcd1234"),
+    "other",
+  );
+  // Versioned backup/shadow companions of threads stores stay in threads.
+  assert.equal(storageCategoryForEntry("pi-runtime-effects.json.last-good"), "threads");
+  assert.equal(storageCategoryForEntry("pi-runtime-effects.json.v1"), "threads");
+  assert.equal(storageCategoryForEntry("pi-runtime-effects.json.v1.last-good"), "threads");
 });

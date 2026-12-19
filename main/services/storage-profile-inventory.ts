@@ -19,6 +19,9 @@ export const STORAGE_PROFILE_LAYOUT: Readonly<Record<string, StorageCategoryId>>
   chats: "threads",
   "pi-compaction-sessions": "threads",
   "pi-runtime-effects.json": "threads",
+  "pi-runtime-effects-v1.sqlite": "threads",
+  "pi-runtime-effects-v1.sqlite-wal": "threads",
+  "pi-runtime-effects-v1.sqlite-shm": "threads",
   "subagent-runs": "threads",
   "subagent-runs-v2": "threads",
   "tool-output-spills.json": "threads",
@@ -32,6 +35,7 @@ export const STORAGE_PROFILE_LAYOUT: Readonly<Record<string, StorageCategoryId>>
   "interrupted-waits.json": "threads",
   "chat-triage.json": "threads",
   "chat-read-markers.json": "threads",
+  "media-limits.json": "threads",
   "first-message-worktrees.json": "threads",
   bots: "threads",
   memory: "threads",
@@ -60,11 +64,44 @@ export const STORAGE_PROFILE_LAYOUT: Readonly<Record<string, StorageCategoryId>>
   "parakeet-models": "models",
   "form-fill-model": "models",
   "bot-computers": "bot-computers",
+
+  // Regenerable app caches kept under "Other app data".
+  "mcp-tool-catalog-cache.json": "other",
+
+  // Scheduled tasks, versioned envelope backup, and SQLite run ledger.
+  "schedules.json": "other",
+  "schedules.json.last-good": "other",
+  "schedule-runs.json": "other",
+  "schedule-runs-v1.sqlite": "other",
+  "schedule-runs-v1.sqlite-wal": "other",
+  "schedule-runs-v1.sqlite-shm": "other",
 };
 
+/**
+ * Strip versioned-store shadow/backup suffixes (`.last-good`, `.v<N>`, `.v<N>.last-good`)
+ * and migrated/quarantined schedule-runs companions so sibling artifacts stay classified
+ * alongside their primary store.
+ */
+function baseInventoryName(name: string): string {
+  if (
+    name.startsWith("schedule-runs.json.migrated-v1-") ||
+    name.startsWith("schedule-runs.json.corrupt-")
+  ) {
+    return "schedule-runs.json";
+  }
+  if (name.startsWith("schedule-runs-v1.sqlite.corrupt-")) {
+    return "schedule-runs-v1.sqlite";
+  }
+  return name.replace(/(?:\.v\d+)?(?:\.last-good)?$/u, "");
+}
+
 export function storageCategoryForEntry(name: string): StorageCategoryId {
-  return Object.prototype.hasOwnProperty.call(STORAGE_PROFILE_LAYOUT, name)
-    ? STORAGE_PROFILE_LAYOUT[name]!
+  if (Object.prototype.hasOwnProperty.call(STORAGE_PROFILE_LAYOUT, name)) {
+    return STORAGE_PROFILE_LAYOUT[name]!;
+  }
+  const base = baseInventoryName(name);
+  return Object.prototype.hasOwnProperty.call(STORAGE_PROFILE_LAYOUT, base)
+    ? STORAGE_PROFILE_LAYOUT[base]!
     : "other";
 }
 

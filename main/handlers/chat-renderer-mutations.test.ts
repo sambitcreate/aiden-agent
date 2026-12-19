@@ -125,6 +125,7 @@ async function fixture(
       beginChatWorkspaceChange: () => () => undefined,
       beginChatDeletion: () => () => undefined,
       cancelChat: async () => undefined,
+      drainPostTurnSettlement: async () => undefined,
     },
     displayImageArtifactStore: {
       availability: () => ({ available: true }),
@@ -191,6 +192,7 @@ async function fixture(
     ["chats:setDesignMode", rendererChats.setDesignMode as Handler],
     ["chats:remove", rendererChats.remove as Handler],
     ["chats:appendMessage", rendererChats.appendMessage as Handler],
+    ["chats:takeBackUserMessage", rendererChats.takeBackUserMessage as Handler],
     ["chats:dismissComputerUseContinue", rendererChats.dismissComputerUseContinue as Handler],
   ]);
   const invoke = async (channel: string, ...args: unknown[]) =>
@@ -223,6 +225,7 @@ test("renderer chat channels refuse a Design project's hidden chat and leave it 
     ["chats:renameWithFoundationModels", ["design-chat"]],
     ["chats:setModel", ["design-chat", "openrouter", "model-b"]],
     ["chats:appendMessage", append("design-chat", "turn-1")],
+    ["chats:takeBackUserMessage", ["design-chat", "msg-1"]],
     ["chats:remove", ["design-chat"]],
   ];
   for (const [channel, args] of attempts) {
@@ -807,4 +810,22 @@ test("renderer sends, model changes, renames, opens, read markers and deletes re
     assert.equal(attachment.url, expectedUrl);
     assert.deepEqual([attachment.width, attachment.height], [1, 1]);
   }
+});
+
+test("chats:takeBackUserMessage rolls back a trailing user message and ignores non-trailing ones", async (t) => {
+  const f = await fixture(t);
+  const appended = (await f.invoke(
+    "chats:appendMessage",
+    ...append("regular-chat", "turn-takeback-1"),
+  )) as { messages: Array<{ id: string; role: string }> };
+  const trailingId = appended.messages[appended.messages.length - 1]!.id;
+
+  const rolledBack = (await f.invoke("chats:takeBackUserMessage", "regular-chat", trailingId)) as {
+    messages: Array<{ id: string }>;
+  } | null;
+  assert.ok(rolledBack);
+  assert.equal(rolledBack.messages.length, 0);
+
+  // Calling again returns null because the message is already gone.
+  assert.equal(await f.invoke("chats:takeBackUserMessage", "regular-chat", trailingId), null);
 });

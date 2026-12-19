@@ -1,5 +1,3 @@
-/* global console, process */
-
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
@@ -248,6 +246,7 @@ export const MAC_DISTRIBUTION_NPM_STEPS = Object.freeze([
   "release:update-model-capabilities",
   "computer-use:vendor",
   "bot-computers:vendor",
+  "terminal:vendor",
   "generative-ui:vendor",
   "build:native",
   "build",

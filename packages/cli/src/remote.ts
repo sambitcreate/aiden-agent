@@ -43,7 +43,7 @@ import {
   createUsageStore,
   createEmptyUsageDatabase,
 } from "../../../main/services/usage-store-core.js";
-import { JsonStore, readJson, atomicJson } from "./state.ts";
+import { JsonStore, readJsonAsync, atomicJsonAsync } from "./state.ts";
 import { createCliWorkspaceApplication } from "./workspace-application.ts";
 import type { createDaemonChats } from "./daemon-chats.ts";
 import type { createCliScheduler } from "./schedules.ts";
@@ -369,6 +369,7 @@ export async function createCliRemote(
   const operations = new JsonStore<AidenIdempotencySnapshot>(
     join(agentDir, "remote-operations.json"),
     new AidenIdempotencyLedger().snapshot(),
+    { compact: true },
   );
   const idempotency = new AidenIdempotencyLedger(await operations.load());
   const persistIdempotency = (snapshot: AidenIdempotencySnapshot) => operations.save(snapshot);
@@ -533,9 +534,9 @@ export async function createCliRemote(
         }),
       });
       hostFeed = feed;
-      let seedInboxHintBaseline: (() => void) | undefined;
+      const seedInboxHintBaselineRef: { current?: () => void } = {};
       const hints = new AidenRemoteInboxHintService({
-        onSubscribe: () => seedInboxHintBaseline?.(),
+        onSubscribe: () => seedInboxHintBaselineRef.current?.(),
       });
       inboxHints = hints;
       pushAbort?.abort();
@@ -575,10 +576,10 @@ export async function createCliRemote(
           .catch(() => undefined);
       });
       const hintTracker = createAidenRemoteInboxHintTracker(hints, api.chats);
-      seedInboxHintBaseline = () => {
+      seedInboxHintBaselineRef.current = () => {
         void hintTracker.seedBaseline();
       };
-      let activeProgress: AidenRemoteChatProgressService | undefined;
+      const activeProgressRef: { current?: AidenRemoteChatProgressService } = {};
       const progressEvents = new ChatProgressEvents();
       const chatProgressService = new AidenRemoteChatProgressService({
         instanceId,
@@ -586,8 +587,7 @@ export async function createCliRemote(
         authorize: createChatProgressAuthorizer({
           acquireDeviceAuthorization: (deviceId) =>
             state.acquireDeviceAuthorization(deviceId, false),
-          device: async (deviceId) =>
-            (await state.snapshot()).devices.find((entry) => entry.id === deviceId),
+          device: async (deviceId) => (await state.getDevice(deviceId)) ?? undefined,
           chatMetadata: () => chats.chatStore.listSummaryMetadata(),
           readChat: async (chatId) =>
             (await chats.chatStore.getWithImageReferences(chatId)) ?? undefined,
@@ -646,7 +646,7 @@ export async function createCliRemote(
         // declare no subagent tool, so no turn here could run it. Without the
         // port this host never offers `agents:workflow-resume-v1`.
       });
-      activeProgress = chatProgressService;
+      activeProgressRef.current = chatProgressService;
       chatProgress = chatProgressService;
       const detachers = [
         chats.onActivityChange(() => {
@@ -694,7 +694,7 @@ export async function createCliRemote(
         () => bots.setPushDeliverySink(undefined),
         chats.backgroundSubagents.onSnapshot((snapshot) => progressEvents.changed(snapshot.chatId)),
         chats.backgroundSubagents.onEscalationChanged((chatId) => progressEvents.changed(chatId)),
-        () => activeProgress?.close(),
+        () => activeProgressRef.current?.close(),
         // A turn started or ended (a new reply), a pause, or an approval opened or settled.
         ...(signals
           ? [
@@ -768,8 +768,8 @@ export async function createCliRemote(
             }),
         }),
         usage: createUsageStore({
-          load: async () => readJson(join(agentDir, "usage.json"), createEmptyUsageDatabase()),
-          save: async (value) => atomicJson(join(agentDir, "usage.json"), value),
+          load: () => readJsonAsync(join(agentDir, "usage.json"), createEmptyUsageDatabase()),
+          save: (value) => atomicJsonAsync(join(agentDir, "usage.json"), value, { compact: true }),
         }),
         speech: speech.service,
         settle: () => {
@@ -823,7 +823,7 @@ export async function createCliRemote(
     defaultPort: options.mcpPort,
     services: async () => {
       const api = await loadChatApi();
-      const { instanceId } = await state.snapshot();
+      const { instanceId } = await state.hostIdentity();
       if (mcpWorkspaces?.instanceId !== instanceId) {
         const browser = new AidenRemoteWorkspaceBrowserService({
           instanceId,

@@ -1,7 +1,8 @@
 import { botMessagingEnabled } from "../../../renderer/shared/bot-messages.js";
 import { botFullComputerLabel } from "../../../renderer/shared/bot-capabilities.js";
 import { publicBotApprovalPrompt } from "../../../main/services/bot-runtime/bot-approvals.js";
-import type { AppSettings } from "../../../main/services/types.js";
+import type { AgentTool } from "@earendil-works/pi-agent-core";
+import type { AppSettings, McpServer } from "../../../main/services/types.js";
 import { parseBotSend } from "../../../main/handlers/bot-params.js";
 import {
   createBotOpenWorkRoutineOrigin,
@@ -146,6 +147,72 @@ export const CLI_BOT_OWNER_AUDIENCE_ID = "cli:local";
 /** The notice refusal on `aiden serve`, where the notice is acknowledged with these commands. */
 export const CLI_BOT_NOTICE_REQUIRED_MESSAGE =
   "This Bot can't act until the Bot access notice is accepted on this server. Run `aiden bots notice`, then `aiden bots acknowledge`, or give the Bot Custom access.";
+
+const MAX_CONCURRENT_BOT_MCP_LOADS = 4;
+
+/**
+ * Load granted MCP servers with a bounded pool, aborting in-flight siblings on
+ * the first failure and reporting failures deterministically in server order.
+ */
+async function loadBotMcpTools(
+  servers: readonly McpServer[],
+  signal: AbortSignal,
+  load: (server: McpServer, signal: AbortSignal) => Promise<AgentTool[]>,
+): Promise<AgentTool[]> {
+  const abortReason = () => signal.reason ?? new Error("Bot MCP loading cancelled.");
+  if (signal.aborted) throw abortReason();
+  if (servers.length === 0) return [];
+  const controller = new AbortController();
+  const relay = () => controller.abort(abortReason());
+  signal.addEventListener("abort", relay, { once: true });
+  type LoadOutcome = { ok: true; tools: AgentTool[] } | { ok: false; error: unknown } | undefined;
+  const outcomes = new Array<LoadOutcome>(servers.length);
+  let cursor = 0;
+  let hasError = false;
+  const worker = async () => {
+    while (!controller.signal.aborted) {
+      const index = cursor;
+      cursor += 1;
+      if (index >= servers.length) return;
+      try {
+        outcomes[index] = { ok: true, tools: await load(servers[index]!, controller.signal) };
+      } catch (error) {
+        outcomes[index] = { ok: false, error };
+        if (!hasError) {
+          hasError = true;
+          controller.abort(error);
+        }
+        return;
+      }
+    }
+  };
+  try {
+    await Promise.all(
+      Array.from({ length: Math.min(MAX_CONCURRENT_BOT_MCP_LOADS, servers.length) }, () =>
+        worker(),
+      ),
+    );
+  } finally {
+    signal.removeEventListener("abort", relay);
+  }
+  if (signal.aborted) throw abortReason();
+  const waveReason = controller.signal.aborted ? controller.signal.reason : undefined;
+  let abortFallback: { ok: false; error: unknown } | undefined;
+  for (const outcome of outcomes) {
+    if (!outcome || outcome.ok) continue;
+    if (waveReason !== undefined && outcome.error === waveReason) {
+      abortFallback ??= outcome;
+      continue;
+    }
+    throw outcome.error;
+  }
+  if (abortFallback) throw abortFallback.error;
+  if (waveReason !== undefined) throw waveReason;
+  return outcomes.flatMap((outcome) => {
+    if (!outcome || !outcome.ok) throw new Error("Bot MCP load did not settle.");
+    return outcome.tools;
+  });
+}
 
 export async function createCliBots(
   agentDir: string,
@@ -443,12 +510,11 @@ export async function createCliBots(
       ],
     });
     const servers = await mcp.listServers();
-    const built: Awaited<ReturnType<typeof mcp.agentTools>> = [];
-    for (const server of servers.filter((item) =>
-      authority.connections.some((grant) => grant.sourceId === item.id),
-    )) {
-      built.push(...(await mcp.agentTools(server, admission.signal)));
-    }
+    const built = await loadBotMcpTools(
+      servers.filter((item) => authority.connections.some((grant) => grant.sourceId === item.id)),
+      admission.signal,
+      (server, signal) => mcp.agentTools(server, signal),
+    );
     // Joined by MCP identity, so the built tools' real names are what is granted.
     const names = exactBotMcpToolNames(authority, snapshot.resources.connections, built);
     // A same-identity tool is not enough: the live tool must carry the grant's exact schema and effect.

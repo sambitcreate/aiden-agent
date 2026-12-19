@@ -3,10 +3,13 @@ import { createDecipheriv, hkdfSync } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
+import type contractJsonSchema from "../../protocol/aiden-remote/v1/fixtures/contract.json";
+import type openApiSchema from "../../protocol/aiden-remote/v1/openapi.json";
 import {
   parseAidenRemoteChatContextPressure,
   projectAidenRemoteContextPressure,
 } from "./aiden-remote-protocol.js";
+import { BASE_PRIVATE_WIRE_KEYS } from "../shared/private-wire-keys.js";
 import {
   BOT_AVATAR_COLORS,
   BOT_AVATAR_COLOR_HEX,
@@ -57,6 +60,7 @@ import {
   AIDEN_REMOTE_BOT_ISSUE_MAX,
   AIDEN_REMOTE_HOST_CAPABILITIES,
   AIDEN_REMOTE_NEGOTIABLE_CAPABILITIES,
+  AIDEN_REMOTE_PHONE_NEGOTIABLE_CAPABILITIES,
   AIDEN_REMOTE_HOST_FEED_EVENT_TYPES,
   AIDEN_REMOTE_RUN_EVENT_TYPES,
   AIDEN_REMOTE_RUN_STATES,
@@ -67,15 +71,13 @@ import {
   AIDEN_REMOTE_MAX_JSON_RESPONSE_BYTES,
   AIDEN_REMOTE_MAX_SERVER_FEATURE_LENGTH,
   AIDEN_REMOTE_MAX_SERVER_FEATURES,
-  AIDEN_REMOTE_MAX_SSE_FRAME_BYTES,
   AIDEN_REMOTE_PROTOCOL_VERSION,
   type AidenRemoteCapability,
   parseAidenRemoteChatAgentRoster,
   parseAidenRemoteChatTaskProgress,
   parseAidenRemoteChatProjection,
+  parseAidenRemoteJson,
   parseAidenRemoteStreamEvent,
-  parseAidenSseFrames,
-  reconcileAidenSseFrames,
   parseAidenRemoteContractFixture,
   parseAidenRemoteStreamInputRequest,
   parseAidenRemoteStreamInputResult,
@@ -84,6 +86,8 @@ import {
 } from "./aiden-remote-protocol.js";
 
 const protocolRoot = path.resolve(process.cwd(), "protocol/aiden-remote/v1");
+
+type RawContractFixture = typeof contractJsonSchema & Record<string, unknown>;
 
 async function json(relativePath: string): Promise<unknown> {
   return JSON.parse(await readFile(path.join(protocolRoot, relativePath), "utf8"));
@@ -159,6 +163,24 @@ const PAIRING_CAPABILITIES = AIDEN_REMOTE_CAPABILITIES.filter(
 const MOBILE_CAPABILITIES = PAIRING_CAPABILITIES.filter(
   (capability) => !(AIDEN_REMOTE_HOST_CAPABILITIES as readonly string[]).includes(capability),
 );
+
+test("shared fixture phone negotiable capability membership matches the canonical desktop list", async () => {
+  const raw = (await json("fixtures/contract.json")) as Record<string, unknown>;
+  const listed = raw.phoneNegotiableCapabilities;
+  if (!Array.isArray(listed)) {
+    throw new Error("fixture must list phoneNegotiableCapabilities");
+  }
+  assert.equal(
+    new Set(listed).size,
+    listed.length,
+    "fixture phone vocabulary must not repeat names",
+  );
+  assert.deepEqual(
+    [...listed].sort(),
+    [...AIDEN_REMOTE_PHONE_NEGOTIABLE_CAPABILITIES].sort(),
+    "fixture phone vocabulary must match the desktop phone negotiable list by membership",
+  );
+});
 
 test("shared Aiden Remote v1 fixture is complete, ordered, and contains no unsafe wire keys", async () => {
   const fixture = parseAidenRemoteContractFixture(await json("fixtures/contract.json"));
@@ -1288,6 +1310,7 @@ test("Bot OpenAPI freezes bounded DTOs, conjunctive grants, and privacy-safe rou
     "stdout",
     "stderr",
   ]);
+  assert.deepEqual([...BASE_PRIVATE_WIRE_KEYS], privateResponseFields.forbiddenNormalizedNames);
 
   const conjunctiveCapabilities = new Map<string, readonly AidenRemoteCapability[]>([
     ["get /bots", ["bot:read"]],
@@ -2578,10 +2601,7 @@ test("JSON entry points reject non-finite values, invalid UTF-16, and unsupporte
     );
   }
   for (const token of ["Infinity", "NaN", "1e400"]) {
-    assert.throws(
-      () => parseAidenSseFrames(`id: 1\ndata: ${token}\n\n`),
-      /Malformed Aiden SSE JSON data/,
-    );
+    assert.throws(() => parseAidenRemoteJson(token), /Malformed Aiden JSON data/);
   }
 
   let deepMetadata: Record<string, unknown> = {};
@@ -2609,16 +2629,13 @@ test("JSON entry points reject non-finite values, invalid UTF-16, and unsupporte
   );
 
   for (const escape of ["\\ud800", "\\udc00"]) {
-    assert.throws(
-      () => parseAidenSseFrames(`id: 1\ndata: {"value":"${escape}"}\n\n`),
-      /Malformed Aiden SSE JSON data/,
-    );
+    assert.throws(() => parseAidenRemoteJson(`{"value":"${escape}"}`), /Malformed Aiden JSON data/);
   }
-  const validPair = parseAidenSseFrames('id: 1\ndata: {"value":"\\ud83d\\ude00"}\n\n');
-  assert.deepEqual(validPair[0]?.data, { value: "😀" });
+  const validPair = parseAidenRemoteJson('{"value":"\\ud83d\\ude00"}');
+  assert.deepEqual(validPair, { value: "😀" });
   assert.throws(
-    () => parseAidenSseFrames('id: 1\ndata: {"😀":1,"\\ud83d\\ude00":2}\n\n'),
-    /Malformed Aiden SSE JSON data/,
+    () => parseAidenRemoteJson('{"😀":1,"\\ud83d\\ude00":2}'),
+    /Malformed Aiden JSON data/,
   );
 });
 
@@ -2713,103 +2730,11 @@ test("chat parser limits reasoning to regular assistants and 100,000 UTF-16 unit
   );
 });
 
-test("SSE framing resumes by id, ignores duplicates and unknown nonterminal events, and reconciles gaps", async () => {
-  const fixture = parseAidenRemoteContractFixture(await json("fixtures/contract.json"));
-  const [first, second] = fixture.events;
-  const wire = `id: ${first.sequence}\ndata: ${JSON.stringify(first)}\n\nid: ${second.sequence}\ndata: ${JSON.stringify(second)}\n\n`;
-  const frames = parseAidenSseFrames(wire);
+test("parseAidenRemoteJson rejects duplicate object keys including escaped spellings", () => {
+  assert.throws(() => parseAidenRemoteJson('{"a":1,"a":2}'), /Malformed Aiden JSON data/);
   assert.throws(
-    () => parseAidenSseFrames('id: 1\ndata: {"a":1,"a":2}\n\n'),
-    /Malformed Aiden SSE JSON data/,
-  );
-  assert.throws(
-    () => parseAidenSseFrames('id: 1\ndata: {"outer":{"a":1,"\\u0061":2}}\n\n'),
-    /Malformed Aiden SSE JSON data/,
-  );
-  assert.throws(
-    () => parseAidenSseFrames(`id: 1\ndata: ${"x".repeat(AIDEN_REMOTE_MAX_SSE_FRAME_BYTES)}\n\n`),
-    /exceeds the byte limit/,
-  );
-  assert.deepEqual(reconcileAidenSseFrames(frames, 0, first.streamId), {
-    events: [first, second],
-    reconcileRequired: false,
-  });
-  assert.deepEqual(reconcileAidenSseFrames(frames, 1, first.streamId), {
-    events: [second],
-    reconcileRequired: false,
-  });
-  assert.equal(
-    reconcileAidenSseFrames([{ ...frames[1], id: "3" }], 1, first.streamId).reconcileRequired,
-    true,
-  );
-  assert.equal(
-    reconcileAidenSseFrames(
-      [{ ...frames[1], data: { ...record(frames[1].data, "data"), sequence: 3 } }],
-      1,
-      first.streamId,
-    ).reconcileRequired,
-    true,
-  );
-  const future = {
-    ...record(frames[0].data, "data"),
-    type: "future_progress",
-    terminal: false,
-    payload: {},
-  };
-  assert.deepEqual(reconcileAidenSseFrames([{ id: "1", data: future }], 0, first.streamId), {
-    events: [],
-    reconcileRequired: false,
-  });
-  const futureBetween = { ...future, sequence: 2 };
-  const third = { ...second, sequence: 3 };
-  assert.deepEqual(
-    reconcileAidenSseFrames(
-      [
-        { id: "1", data: first },
-        { id: "2", data: futureBetween },
-        { id: "3", data: third },
-      ],
-      0,
-      first.streamId,
-    ),
-    { events: [first, third], reconcileRequired: false },
-  );
-  const terminal = {
-    ...first,
-    sequence: 1,
-    type: "done",
-    terminal: true,
-    payload: { messageId: "message-terminal" },
-  };
-  const afterTerminal = { ...second, sequence: 2, type: "heartbeat", terminal: false, payload: {} };
-  const terminalResult = reconcileAidenSseFrames(
-    [
-      { id: "1", data: terminal },
-      { id: "2", data: afterTerminal },
-    ],
-    0,
-    first.streamId,
-  );
-  assert.equal(terminalResult.reconcileRequired, true);
-  assert.deepEqual(
-    terminalResult.events.map((event) => event.type),
-    ["done"],
-  );
-  assert.equal(
-    reconcileAidenSseFrames(
-      [{ id: "1", data: { ...first, streamId: "stream_other" } }],
-      0,
-      first.streamId,
-    ).reconcileRequired,
-    true,
-  );
-  assert.equal(
-    reconcileAidenSseFrames(
-      [{ id: "1", data: { ...future, streamId: "stream_other" } }],
-      0,
-      first.streamId,
-    ).reconcileRequired,
-    true,
+    () => parseAidenRemoteJson('{"outer":{"a":1,"\\u0061":2}}'),
+    /Malformed Aiden JSON data/,
   );
 });
 
@@ -3739,7 +3664,7 @@ test("the shared Bot avatar palette fixture is exactly the desktop colour table"
 });
 
 test("Bot attachment references arrive in revision 33 and only where the host announces them", async () => {
-  const raw = (await json("fixtures/contract.json")) as Record<string, any>;
+  const raw = (await json("fixtures/contract.json")) as RawContractFixture;
   const section = parseAidenRemoteContractFixture(raw).botAttachments!;
   assert.deepEqual(
     section.send.request.attachmentIds,
@@ -3759,28 +3684,28 @@ test("Bot attachment references arrive in revision 33 and only where the host an
     );
   }
   const older = structuredClone(raw);
-  delete older.botAccessRequests;
-  delete older.botPlans;
-  delete older.botAllowed;
-  delete older.voiceInput;
-  delete older.stoppedSteps;
-  delete older.backgroundJobsChatSettled;
-  delete older.continueInNewChat;
-  delete older.streamRecovery;
-  delete older.agentSlider;
-  delete older.phoneDirection;
-  delete older.liveVoice;
-  delete older.agentWorktrees;
-  delete older.agentBackground;
-  delete older.agentControl;
-  delete older.agentQuestions;
-  delete older.agentAcceptance;
-  delete older.agentCustom;
-  delete older.agentUsage;
-  delete older.agentWatchdog;
-  delete older.agentWorkflows;
-  delete older.agentWorkflowResume;
-  delete older.seamlessSync;
+  Reflect.deleteProperty(older, "botAccessRequests");
+  Reflect.deleteProperty(older, "botPlans");
+  Reflect.deleteProperty(older, "botAllowed");
+  Reflect.deleteProperty(older, "voiceInput");
+  Reflect.deleteProperty(older, "stoppedSteps");
+  Reflect.deleteProperty(older, "backgroundJobsChatSettled");
+  Reflect.deleteProperty(older, "continueInNewChat");
+  Reflect.deleteProperty(older, "streamRecovery");
+  Reflect.deleteProperty(older, "agentSlider");
+  Reflect.deleteProperty(older, "phoneDirection");
+  Reflect.deleteProperty(older, "liveVoice");
+  Reflect.deleteProperty(older, "agentWorktrees");
+  Reflect.deleteProperty(older, "agentBackground");
+  Reflect.deleteProperty(older, "agentControl");
+  Reflect.deleteProperty(older, "agentQuestions");
+  Reflect.deleteProperty(older, "agentAcceptance");
+  Reflect.deleteProperty(older, "agentCustom");
+  Reflect.deleteProperty(older, "agentUsage");
+  Reflect.deleteProperty(older, "agentWatchdog");
+  Reflect.deleteProperty(older, "agentWorkflows");
+  Reflect.deleteProperty(older, "agentWorkflowResume");
+  Reflect.deleteProperty(older, "seamlessSync");
   older.contractRevision = 32;
   record(older.hostHealth, "hostHealth").contractRevision = 32;
   assert.throws(() => parseAidenRemoteContractFixture(older), /require contract revision 33/u);
@@ -3791,7 +3716,7 @@ test("Bot attachment references arrive in revision 33 and only where the host an
 // ---------------------------------------------------------------------------
 
 test("Bot activity frames carry only the §11 allow-list, and every privacy sample is refused", async () => {
-  const raw = (await json("fixtures/contract.json")) as Record<string, any>;
+  const raw = (await json("fixtures/contract.json")) as RawContractFixture;
   const fixture = parseAidenRemoteContractFixture(raw);
   const section = fixture.botActivity!;
   assert.deepEqual(section.session, raw.botActivity.session, "the activity session round-trips");
@@ -3895,7 +3820,7 @@ test("Bot activity frames carry only the §11 allow-list, and every privacy samp
 });
 
 test("an optional Bot activity key sent as the literal null is refused, never read as absent", async () => {
-  const raw = (await json("fixtures/contract.json")) as Record<string, any>;
+  const raw = (await json("fixtures/contract.json")) as RawContractFixture;
   const { activities, sessions, events, entries } = raw.botActivityPrivacy.rejectedNullLiterals;
   assert.deepEqual(
     activities.map((sample: Record<string, unknown>) => sample.app),
@@ -3906,7 +3831,7 @@ test("an optional Bot activity key sent as the literal null is refused, never re
     [null],
   );
   assert.deepEqual(
-    events.map((sample: Record<string, any>) => sample.payload.queued),
+    events.map((sample: { payload: Record<string, unknown> }) => sample.payload.queued),
     [null],
   );
   assert.deepEqual(
@@ -3957,7 +3882,7 @@ test("an optional Bot activity key sent as the literal null is refused, never re
 });
 
 test("the person's own message carries its submissionId for bot:activity devices only, and every misuse is refused", async () => {
-  const raw = (await json("fixtures/contract.json")) as Record<string, any>;
+  const raw = (await json("fixtures/contract.json")) as RawContractFixture;
   const fixture = parseAidenRemoteContractFixture(raw);
   const section = fixture.botActivity!;
   const sent = section.session.entries[0]!;
@@ -4015,7 +3940,7 @@ test("the person's own message carries its submissionId for bot:activity devices
 });
 
 test("whenBusy and chatActivity are refused unless the host wires bot-activity-v1", async () => {
-  const raw = (await json("fixtures/contract.json")) as Record<string, any>;
+  const raw = (await json("fixtures/contract.json")) as RawContractFixture;
   const send = raw.botActivity.send.request;
   assert.throws(() => parseAidenRemoteBotMessageRequest(send), /unsupported field whenBusy/u);
   assert.deepEqual(parseAidenRemoteBotMessageRequest(send, { allowWhenBusy: true }), send);
@@ -4040,7 +3965,7 @@ test("whenBusy and chatActivity are refused unless the host wires bot-activity-v
 });
 
 test("the shared phase table is the one the Mac draws, and an unknown phase reads as Working", async () => {
-  const raw = (await json("fixtures/contract.json")) as Record<string, any>;
+  const raw = (await json("fixtures/contract.json")) as RawContractFixture;
   const { phases, thinkingKeeps, app, elapsed } = raw.botActivity as {
     phases: Array<{ id: string; word: string; mark: string }>;
     thinkingKeeps: string[];
@@ -4076,7 +4001,7 @@ test("the shared phase table is the one the Mac draws, and an unknown phase read
 // ---------------------------------------------------------------------------
 
 test("hand-off frames and pause round-trip for holders, and a legacy device never sees a revision-37 word", async () => {
-  const raw = (await json("fixtures/contract.json")) as Record<string, any>;
+  const raw = (await json("fixtures/contract.json")) as RawContractFixture;
   const section = parseAidenRemoteContractFixture(raw).botHandoffs!;
   assert.equal(section.capability, "bot:handoffs");
   assert.deepEqual(section.session, raw.botHandoffs.session, "the waiting session round-trips");
@@ -4106,10 +4031,10 @@ test("hand-off frames and pause round-trip for holders, and a legacy device neve
   assert.deepEqual(seqs(section.legacy.events), seqs(section.events));
   assert.deepEqual(seqs(section.events), [41, 42, 43, 44]);
   // The answer is the person's own message, the same entry for both views.
-  const answerEntry = (events: typeof section.events) =>
+  const answerEntry = (events: Array<{ type: string; payload: { entry?: { id: string } } }>) =>
     events.find(
       (event) =>
-        event.type === "entry" && event.payload.entry.id === "entry_handoff:call_fixture_36",
+        event.type === "entry" && event.payload.entry?.id === "entry_handoff:call_fixture_36",
     );
   assert.deepEqual(answerEntry(section.legacy.events), answerEntry(section.events));
 
@@ -4125,7 +4050,7 @@ test("hand-off frames and pause round-trip for holders, and a legacy device neve
 });
 
 test("hand-off, answer and paused-flag parsers refuse what a closed decoder would refuse", async () => {
-  const raw = (await json("fixtures/contract.json")) as Record<string, any>;
+  const raw = (await json("fixtures/contract.json")) as RawContractFixture;
   const card = raw.botHandoffs.session.handoff as Record<string, unknown>;
   assert.deepEqual(parseAidenRemoteBotHandoff(card), card);
   const { why: _why, open: _open, ...bare } = card;
@@ -4195,7 +4120,7 @@ test("hand-off, answer and paused-flag parsers refuse what a closed decoder woul
   assert.throws(() =>
     parseAidenRemoteBotSession({ ...raw.botHandoffs.session, handoff: { ...card, extra: 1 } }),
   );
-  const [opened] = raw.botHandoffs.events as Array<Record<string, any>>;
+  const [opened] = raw.botHandoffs.events as Array<Record<string, unknown>>;
   assert.throws(() => parseAidenRemoteBotSessionEvent({ ...opened, payload: card }));
   assert.throws(() =>
     parseAidenRemoteBotSessionEvent({ ...opened, payload: { handoff: card, approval: null } }),
@@ -4203,48 +4128,48 @@ test("hand-off, answer and paused-flag parsers refuse what a closed decoder woul
 });
 
 test("Bot hand-off fixtures require their own revision, and an older fixture parses without them", async () => {
-  const raw = (await json("fixtures/contract.json")) as Record<string, any>;
+  const raw = (await json("fixtures/contract.json")) as RawContractFixture;
   const older = structuredClone(raw);
-  delete older.botAccessRequests;
-  delete older.botPlans;
-  delete older.botAllowed;
-  delete older.voiceInput;
-  delete older.stoppedSteps;
-  delete older.backgroundJobsChatSettled;
-  delete older.continueInNewChat;
-  delete older.streamRecovery;
-  delete older.agentSlider;
-  delete older.phoneDirection;
-  delete older.liveVoice;
-  delete older.agentWorktrees;
-  delete older.agentBackground;
-  delete older.agentControl;
-  delete older.agentQuestions;
-  delete older.agentAcceptance;
-  delete older.agentCustom;
-  delete older.agentUsage;
-  delete older.agentWatchdog;
-  delete older.agentWorkflows;
-  delete older.agentWorkflowResume;
-  delete older.seamlessSync;
+  Reflect.deleteProperty(older, "botAccessRequests");
+  Reflect.deleteProperty(older, "botPlans");
+  Reflect.deleteProperty(older, "botAllowed");
+  Reflect.deleteProperty(older, "voiceInput");
+  Reflect.deleteProperty(older, "stoppedSteps");
+  Reflect.deleteProperty(older, "backgroundJobsChatSettled");
+  Reflect.deleteProperty(older, "continueInNewChat");
+  Reflect.deleteProperty(older, "streamRecovery");
+  Reflect.deleteProperty(older, "agentSlider");
+  Reflect.deleteProperty(older, "phoneDirection");
+  Reflect.deleteProperty(older, "liveVoice");
+  Reflect.deleteProperty(older, "agentWorktrees");
+  Reflect.deleteProperty(older, "agentBackground");
+  Reflect.deleteProperty(older, "agentControl");
+  Reflect.deleteProperty(older, "agentQuestions");
+  Reflect.deleteProperty(older, "agentAcceptance");
+  Reflect.deleteProperty(older, "agentCustom");
+  Reflect.deleteProperty(older, "agentUsage");
+  Reflect.deleteProperty(older, "agentWatchdog");
+  Reflect.deleteProperty(older, "agentWorkflows");
+  Reflect.deleteProperty(older, "agentWorkflowResume");
+  Reflect.deleteProperty(older, "seamlessSync");
   older.contractRevision = AIDEN_REMOTE_BOT_HANDOFFS_CONTRACT_REVISION - 1;
   record(older.hostHealth, "hostHealth").contractRevision =
     AIDEN_REMOTE_BOT_HANDOFFS_CONTRACT_REVISION - 1;
-  delete older.scheduleCards;
-  delete older.botImages;
-  delete older.browserRecordings;
+  Reflect.deleteProperty(older, "scheduleCards");
+  Reflect.deleteProperty(older, "botImages");
+  Reflect.deleteProperty(older, "browserRecordings");
   // Bot issues are revision 42, newer than the hand-off fixture's revision.
-  delete older.botIssues;
+  Reflect.deleteProperty(older, "botIssues");
   // The number is re-claimed at merge, so the test names it only through the constant.
   assert.throws(
     () => parseAidenRemoteContractFixture(older),
     new RegExp(`require contract revision ${AIDEN_REMOTE_BOT_HANDOFFS_CONTRACT_REVISION}\\b`, "u"),
   );
-  delete older.botHandoffs;
-  delete older.spending;
-  delete older.backgroundJobs;
-  delete older.rawUploads;
-  delete older.chatNewWorktree;
+  Reflect.deleteProperty(older, "botHandoffs");
+  Reflect.deleteProperty(older, "spending");
+  Reflect.deleteProperty(older, "backgroundJobs");
+  Reflect.deleteProperty(older, "rawUploads");
+  Reflect.deleteProperty(older, "chatNewWorktree");
   assert.equal(parseAidenRemoteContractFixture(older).botHandoffs, undefined);
 
   // The fixture guards its own invariants: a legacy view may not leak a holder word.
@@ -4254,8 +4179,8 @@ test("Bot hand-off fixtures require their own revision, and an older fixture par
   const leakySnapshot = structuredClone(raw);
   const settled = leakySnapshot.botHandoffs.legacy.events.find(
     (event: { type: string }) => event.type === "snapshot",
-  );
-  settled.payload.session.handoff = null;
+  )!;
+  Object.assign(settled.payload.session!, { handoff: null });
   assert.throws(
     () => parseAidenRemoteContractFixture(leakySnapshot),
     /must not carry hand-off or paused/u,
@@ -4266,7 +4191,7 @@ test("Bot hand-off fixtures require their own revision, and an older fixture par
 });
 
 test("new worktree fixtures need their own revision, and a moved chat has no messages yet", async () => {
-  const raw = (await json("fixtures/contract.json")) as Record<string, any>;
+  const raw = (await json("fixtures/contract.json")) as RawContractFixture;
   const fixture = parseAidenRemoteContractFixture(raw).chatNewWorktree!;
   assert.equal(fixture.response.branch, "aiden/fix-the-login-bug");
   assert.notEqual(
@@ -4276,28 +4201,28 @@ test("new worktree fixtures need their own revision, and a moved chat has no mes
   );
 
   const older = structuredClone(raw);
-  delete older.botAccessRequests;
-  delete older.botPlans;
-  delete older.botAllowed;
-  delete older.voiceInput;
-  delete older.stoppedSteps;
-  delete older.backgroundJobsChatSettled;
-  delete older.continueInNewChat;
-  delete older.streamRecovery;
-  delete older.agentSlider;
-  delete older.phoneDirection;
-  delete older.liveVoice;
-  delete older.agentWorktrees;
-  delete older.agentBackground;
-  delete older.agentControl;
-  delete older.agentQuestions;
-  delete older.agentAcceptance;
-  delete older.agentCustom;
-  delete older.agentUsage;
-  delete older.agentWatchdog;
-  delete older.agentWorkflows;
-  delete older.agentWorkflowResume;
-  delete older.seamlessSync;
+  Reflect.deleteProperty(older, "botAccessRequests");
+  Reflect.deleteProperty(older, "botPlans");
+  Reflect.deleteProperty(older, "botAllowed");
+  Reflect.deleteProperty(older, "voiceInput");
+  Reflect.deleteProperty(older, "stoppedSteps");
+  Reflect.deleteProperty(older, "backgroundJobsChatSettled");
+  Reflect.deleteProperty(older, "continueInNewChat");
+  Reflect.deleteProperty(older, "streamRecovery");
+  Reflect.deleteProperty(older, "agentSlider");
+  Reflect.deleteProperty(older, "phoneDirection");
+  Reflect.deleteProperty(older, "liveVoice");
+  Reflect.deleteProperty(older, "agentWorktrees");
+  Reflect.deleteProperty(older, "agentBackground");
+  Reflect.deleteProperty(older, "agentControl");
+  Reflect.deleteProperty(older, "agentQuestions");
+  Reflect.deleteProperty(older, "agentAcceptance");
+  Reflect.deleteProperty(older, "agentCustom");
+  Reflect.deleteProperty(older, "agentUsage");
+  Reflect.deleteProperty(older, "agentWatchdog");
+  Reflect.deleteProperty(older, "agentWorkflows");
+  Reflect.deleteProperty(older, "agentWorkflowResume");
+  Reflect.deleteProperty(older, "seamlessSync");
   older.contractRevision = AIDEN_REMOTE_NEW_WORKTREE_CONTRACT_REVISION - 1;
   record(older.hostHealth, "hostHealth").contractRevision =
     AIDEN_REMOTE_NEW_WORKTREE_CONTRACT_REVISION - 1;
@@ -4305,7 +4230,7 @@ test("new worktree fixtures need their own revision, and a moved chat has no mes
     () => parseAidenRemoteContractFixture(older),
     new RegExp(`require contract revision ${AIDEN_REMOTE_NEW_WORKTREE_CONTRACT_REVISION}\\b`, "u"),
   );
-  delete older.chatNewWorktree;
+  Reflect.deleteProperty(older, "chatNewWorktree");
   assert.equal(parseAidenRemoteContractFixture(older).chatNewWorktree, undefined);
 
   assert.deepEqual(parseAidenRemoteChatNewWorktreeRequest({ text: "Fix it" }), { text: "Fix it" });
@@ -4340,35 +4265,35 @@ test("new worktree fixtures need their own revision, and a moved chat has no mes
 });
 
 test("spending fixtures need their own revision, parse strictly, and refuse with a code older phones know", async () => {
-  const raw = (await json("fixtures/contract.json")) as Record<string, any>;
+  const raw = (await json("fixtures/contract.json")) as RawContractFixture;
   const fixture = parseAidenRemoteContractFixture(raw).spending!;
   assert.equal(fixture.chat.spending?.state, "nearing");
   assert.equal(fixture.chatAllowMore.response.spending?.allowedUsd, 10);
   assert.equal(fixture.none.spending, null);
 
   const older = structuredClone(raw);
-  delete older.botAccessRequests;
-  delete older.botPlans;
-  delete older.botAllowed;
-  delete older.voiceInput;
-  delete older.stoppedSteps;
-  delete older.backgroundJobsChatSettled;
-  delete older.continueInNewChat;
-  delete older.streamRecovery;
-  delete older.agentSlider;
-  delete older.phoneDirection;
-  delete older.liveVoice;
-  delete older.agentWorktrees;
-  delete older.agentBackground;
-  delete older.agentControl;
-  delete older.agentQuestions;
-  delete older.agentAcceptance;
-  delete older.agentCustom;
-  delete older.agentUsage;
-  delete older.agentWatchdog;
-  delete older.agentWorkflows;
-  delete older.agentWorkflowResume;
-  delete older.seamlessSync;
+  Reflect.deleteProperty(older, "botAccessRequests");
+  Reflect.deleteProperty(older, "botPlans");
+  Reflect.deleteProperty(older, "botAllowed");
+  Reflect.deleteProperty(older, "voiceInput");
+  Reflect.deleteProperty(older, "stoppedSteps");
+  Reflect.deleteProperty(older, "backgroundJobsChatSettled");
+  Reflect.deleteProperty(older, "continueInNewChat");
+  Reflect.deleteProperty(older, "streamRecovery");
+  Reflect.deleteProperty(older, "agentSlider");
+  Reflect.deleteProperty(older, "phoneDirection");
+  Reflect.deleteProperty(older, "liveVoice");
+  Reflect.deleteProperty(older, "agentWorktrees");
+  Reflect.deleteProperty(older, "agentBackground");
+  Reflect.deleteProperty(older, "agentControl");
+  Reflect.deleteProperty(older, "agentQuestions");
+  Reflect.deleteProperty(older, "agentAcceptance");
+  Reflect.deleteProperty(older, "agentCustom");
+  Reflect.deleteProperty(older, "agentUsage");
+  Reflect.deleteProperty(older, "agentWatchdog");
+  Reflect.deleteProperty(older, "agentWorkflows");
+  Reflect.deleteProperty(older, "agentWorkflowResume");
+  Reflect.deleteProperty(older, "seamlessSync");
   older.contractRevision = AIDEN_REMOTE_SPENDING_LIMITS_CONTRACT_REVISION - 1;
   record(older.hostHealth, "hostHealth").contractRevision =
     AIDEN_REMOTE_SPENDING_LIMITS_CONTRACT_REVISION - 1;
@@ -4379,14 +4304,14 @@ test("spending fixtures need their own revision, parse strictly, and refuse with
       "u",
     ),
   );
-  delete older.spending;
-  delete older.backgroundJobs;
-  delete older.rawUploads;
-  delete older.chatNewWorktree;
+  Reflect.deleteProperty(older, "spending");
+  Reflect.deleteProperty(older, "backgroundJobs");
+  Reflect.deleteProperty(older, "rawUploads");
+  Reflect.deleteProperty(older, "chatNewWorktree");
   assert.equal(parseAidenRemoteContractFixture(older).spending, undefined);
 
   const status = raw.spending.bot;
-  const bad = (change: (copy: any) => void) => {
+  const bad = (change: (copy: RawContractFixture["spending"]["bot"]) => void) => {
     const copy = structuredClone(status);
     change(copy);
     return () => parseAidenRemoteSpendingStatus(copy);
@@ -4394,7 +4319,7 @@ test("spending fixtures need their own revision, parse strictly, and refuse with
   assert.deepEqual(parseAidenRemoteSpendingStatus(status), status);
   assert.throws(
     bad((copy) => {
-      copy.spending.costUsd = 1;
+      Object.assign(copy.spending, { costUsd: 1 });
     }),
     /unsupported field/u,
   );
@@ -4422,7 +4347,7 @@ test("spending fixtures need their own revision, parse strictly, and refuse with
   );
   assert.throws(
     bad((copy) => {
-      delete copy.spending.periodEnd;
+      Reflect.deleteProperty(copy.spending, "periodEnd");
     }),
     /month/u,
   );
@@ -4439,7 +4364,7 @@ test("spending fixtures need their own revision, parse strictly, and refuse with
 });
 
 test("raw upload fixtures need their own revision, and every client spells a picture's name the same way", async () => {
-  const raw = (await json("fixtures/contract.json")) as Record<string, any>;
+  const raw = (await json("fixtures/contract.json")) as RawContractFixture;
   const fixture = parseAidenRemoteContractFixture(raw).rawUploads!;
   assert.equal(fixture.request.encodedName, "Caf%C3%A9%20photo.png");
   assert.equal(fixture.response.size, Buffer.from(fixture.request.bodyBase64, "base64").length);
@@ -4452,30 +4377,30 @@ test("raw upload fixtures need their own revision, and every client spells a pic
   assert.equal(decodeURIComponent(encodeAidenRemoteAttachmentName("写真 📷.jpeg")), "写真 📷.jpeg");
 
   const older = structuredClone(raw);
-  delete older.botAccessRequests;
-  delete older.botPlans;
-  delete older.botAllowed;
-  delete older.voiceInput;
-  delete older.stoppedSteps;
-  delete older.backgroundJobsChatSettled;
-  delete older.continueInNewChat;
-  delete older.streamRecovery;
-  delete older.agentSlider;
-  delete older.phoneDirection;
-  delete older.liveVoice;
-  delete older.agentWorktrees;
-  delete older.agentBackground;
-  delete older.agentControl;
-  delete older.agentQuestions;
-  delete older.agentAcceptance;
-  delete older.agentCustom;
-  delete older.agentUsage;
-  delete older.agentWatchdog;
-  delete older.agentWorkflows;
-  delete older.agentWorkflowResume;
-  delete older.seamlessSync;
+  Reflect.deleteProperty(older, "botAccessRequests");
+  Reflect.deleteProperty(older, "botPlans");
+  Reflect.deleteProperty(older, "botAllowed");
+  Reflect.deleteProperty(older, "voiceInput");
+  Reflect.deleteProperty(older, "stoppedSteps");
+  Reflect.deleteProperty(older, "backgroundJobsChatSettled");
+  Reflect.deleteProperty(older, "continueInNewChat");
+  Reflect.deleteProperty(older, "streamRecovery");
+  Reflect.deleteProperty(older, "agentSlider");
+  Reflect.deleteProperty(older, "phoneDirection");
+  Reflect.deleteProperty(older, "liveVoice");
+  Reflect.deleteProperty(older, "agentWorktrees");
+  Reflect.deleteProperty(older, "agentBackground");
+  Reflect.deleteProperty(older, "agentControl");
+  Reflect.deleteProperty(older, "agentQuestions");
+  Reflect.deleteProperty(older, "agentAcceptance");
+  Reflect.deleteProperty(older, "agentCustom");
+  Reflect.deleteProperty(older, "agentUsage");
+  Reflect.deleteProperty(older, "agentWatchdog");
+  Reflect.deleteProperty(older, "agentWorkflows");
+  Reflect.deleteProperty(older, "agentWorkflowResume");
+  Reflect.deleteProperty(older, "seamlessSync");
   // Sections from later revisions leave with the downgrade, so only this one is refused.
-  delete older.chatNewWorktree;
+  Reflect.deleteProperty(older, "chatNewWorktree");
   older.contractRevision = AIDEN_REMOTE_RAW_UPLOADS_CONTRACT_REVISION - 1;
   record(older.hostHealth, "hostHealth").contractRevision =
     AIDEN_REMOTE_RAW_UPLOADS_CONTRACT_REVISION - 1;
@@ -4483,10 +4408,10 @@ test("raw upload fixtures need their own revision, and every client spells a pic
     () => parseAidenRemoteContractFixture(older),
     new RegExp(`require contract revision ${AIDEN_REMOTE_RAW_UPLOADS_CONTRACT_REVISION}\\b`, "u"),
   );
-  delete older.rawUploads;
+  Reflect.deleteProperty(older, "rawUploads");
   assert.equal(parseAidenRemoteContractFixture(older).rawUploads, undefined);
 
-  const bad = (change: (copy: any) => void) => {
+  const bad = (change: (copy: RawContractFixture["rawUploads"]) => void) => {
     const copy = structuredClone(raw);
     change(copy.rawUploads);
     return () => parseAidenRemoteContractFixture(copy);
@@ -4525,7 +4450,7 @@ test("raw upload fixtures need their own revision, and every client spells a pic
 test("background job fixtures need their own revision, and the parser and schema refuse what a phone cannot show", async () => {
   const { default: Ajv2020 } = await import("ajv/dist/2020.js");
   const spec = (await json("openapi.json")) as { components: { schemas: Record<string, object> } };
-  const raw = (await json("fixtures/contract.json")) as Record<string, any>;
+  const raw = (await json("fixtures/contract.json")) as RawContractFixture;
   const fixture = parseAidenRemoteContractFixture(raw).backgroundJobs!;
   assert.equal(fixture.list.jobs.filter((job) => job.state === "running").length, 2);
   assert.equal(
@@ -4535,30 +4460,30 @@ test("background job fixtures need their own revision, and the parser and schema
   assert.equal(fixture.notFound.error.code, "not_found");
 
   const older = structuredClone(raw);
-  delete older.botAccessRequests;
-  delete older.botPlans;
-  delete older.botAllowed;
-  delete older.voiceInput;
-  delete older.stoppedSteps;
-  delete older.backgroundJobsChatSettled;
-  delete older.continueInNewChat;
-  delete older.streamRecovery;
-  delete older.agentSlider;
-  delete older.phoneDirection;
-  delete older.liveVoice;
-  delete older.agentWorktrees;
-  delete older.agentBackground;
-  delete older.agentControl;
-  delete older.agentQuestions;
-  delete older.agentAcceptance;
-  delete older.agentCustom;
-  delete older.agentUsage;
-  delete older.agentWatchdog;
-  delete older.agentWorkflows;
-  delete older.agentWorkflowResume;
-  delete older.seamlessSync;
+  Reflect.deleteProperty(older, "botAccessRequests");
+  Reflect.deleteProperty(older, "botPlans");
+  Reflect.deleteProperty(older, "botAllowed");
+  Reflect.deleteProperty(older, "voiceInput");
+  Reflect.deleteProperty(older, "stoppedSteps");
+  Reflect.deleteProperty(older, "backgroundJobsChatSettled");
+  Reflect.deleteProperty(older, "continueInNewChat");
+  Reflect.deleteProperty(older, "streamRecovery");
+  Reflect.deleteProperty(older, "agentSlider");
+  Reflect.deleteProperty(older, "phoneDirection");
+  Reflect.deleteProperty(older, "liveVoice");
+  Reflect.deleteProperty(older, "agentWorktrees");
+  Reflect.deleteProperty(older, "agentBackground");
+  Reflect.deleteProperty(older, "agentControl");
+  Reflect.deleteProperty(older, "agentQuestions");
+  Reflect.deleteProperty(older, "agentAcceptance");
+  Reflect.deleteProperty(older, "agentCustom");
+  Reflect.deleteProperty(older, "agentUsage");
+  Reflect.deleteProperty(older, "agentWatchdog");
+  Reflect.deleteProperty(older, "agentWorkflows");
+  Reflect.deleteProperty(older, "agentWorkflowResume");
+  Reflect.deleteProperty(older, "seamlessSync");
   // Sections from later revisions leave with the downgrade, so only this one is refused.
-  delete older.chatNewWorktree;
+  Reflect.deleteProperty(older, "chatNewWorktree");
   older.contractRevision = AIDEN_REMOTE_BACKGROUND_JOBS_CONTRACT_REVISION - 1;
   record(older.hostHealth, "hostHealth").contractRevision =
     AIDEN_REMOTE_BACKGROUND_JOBS_CONTRACT_REVISION - 1;
@@ -4569,8 +4494,8 @@ test("background job fixtures need their own revision, and the parser and schema
       "u",
     ),
   );
-  delete older.backgroundJobs;
-  delete older.rawUploads;
+  Reflect.deleteProperty(older, "backgroundJobs");
+  Reflect.deleteProperty(older, "rawUploads");
   assert.equal(parseAidenRemoteContractFixture(older).backgroundJobs, undefined);
 
   const ajv = new Ajv2020({ strict: false });
@@ -4608,7 +4533,7 @@ test("background job fixtures need their own revision, and the parser and schema
 test("Bot hand-off OpenAPI schemas accept the shared fixture and refuse what the parsers refuse", async () => {
   const { default: Ajv2020 } = await import("ajv/dist/2020.js");
   const spec = (await json("openapi.json")) as { components: { schemas: Record<string, object> } };
-  const raw = (await json("fixtures/contract.json")) as Record<string, any>;
+  const raw = (await json("fixtures/contract.json")) as RawContractFixture;
   const section = raw.botHandoffs;
   const ajv = new Ajv2020({ strict: false });
   const schema = (name: string) =>
@@ -4654,46 +4579,46 @@ test("Bot hand-off OpenAPI schemas accept the shared fixture and refuse what the
 test("Bot shared images need their own revision, and the schema and parser accept the fixture and refuse inline bytes", async () => {
   const { default: Ajv2020 } = await import("ajv/dist/2020.js");
   const spec = (await json("openapi.json")) as { components: { schemas: Record<string, object> } };
-  const raw = (await json("fixtures/contract.json")) as Record<string, any>;
+  const raw = (await json("fixtures/contract.json")) as RawContractFixture;
   const fixture = parseAidenRemoteContractFixture(raw).botImages!;
   assert.equal(fixture.capability, "bot:images");
 
   const older = structuredClone(raw);
-  delete older.botAccessRequests;
-  delete older.botPlans;
-  delete older.botAllowed;
-  delete older.voiceInput;
-  delete older.stoppedSteps;
-  delete older.backgroundJobsChatSettled;
-  delete older.continueInNewChat;
-  delete older.streamRecovery;
-  delete older.agentSlider;
-  delete older.phoneDirection;
-  delete older.liveVoice;
-  delete older.agentWorktrees;
-  delete older.agentBackground;
-  delete older.agentControl;
-  delete older.agentQuestions;
-  delete older.agentAcceptance;
-  delete older.agentCustom;
-  delete older.agentUsage;
-  delete older.agentWatchdog;
-  delete older.agentWorkflows;
-  delete older.agentWorkflowResume;
-  delete older.seamlessSync;
+  Reflect.deleteProperty(older, "botAccessRequests");
+  Reflect.deleteProperty(older, "botPlans");
+  Reflect.deleteProperty(older, "botAllowed");
+  Reflect.deleteProperty(older, "voiceInput");
+  Reflect.deleteProperty(older, "stoppedSteps");
+  Reflect.deleteProperty(older, "backgroundJobsChatSettled");
+  Reflect.deleteProperty(older, "continueInNewChat");
+  Reflect.deleteProperty(older, "streamRecovery");
+  Reflect.deleteProperty(older, "agentSlider");
+  Reflect.deleteProperty(older, "phoneDirection");
+  Reflect.deleteProperty(older, "liveVoice");
+  Reflect.deleteProperty(older, "agentWorktrees");
+  Reflect.deleteProperty(older, "agentBackground");
+  Reflect.deleteProperty(older, "agentControl");
+  Reflect.deleteProperty(older, "agentQuestions");
+  Reflect.deleteProperty(older, "agentAcceptance");
+  Reflect.deleteProperty(older, "agentCustom");
+  Reflect.deleteProperty(older, "agentUsage");
+  Reflect.deleteProperty(older, "agentWatchdog");
+  Reflect.deleteProperty(older, "agentWorkflows");
+  Reflect.deleteProperty(older, "agentWorkflowResume");
+  Reflect.deleteProperty(older, "seamlessSync");
   older.contractRevision = AIDEN_REMOTE_BOT_IMAGES_CONTRACT_REVISION - 1;
   record(older.hostHealth, "hostHealth").contractRevision =
     AIDEN_REMOTE_BOT_IMAGES_CONTRACT_REVISION - 1;
-  delete older.browserRecordings;
+  Reflect.deleteProperty(older, "browserRecordings");
   assert.throws(
     () => parseAidenRemoteContractFixture(older),
     new RegExp(`require contract revision ${AIDEN_REMOTE_BOT_IMAGES_CONTRACT_REVISION}\\b`, "u"),
   );
-  delete older.botImages;
-  delete older.spending;
-  delete older.backgroundJobs;
-  delete older.rawUploads;
-  delete older.chatNewWorktree;
+  Reflect.deleteProperty(older, "botImages");
+  Reflect.deleteProperty(older, "spending");
+  Reflect.deleteProperty(older, "backgroundJobs");
+  Reflect.deleteProperty(older, "rawUploads");
+  Reflect.deleteProperty(older, "chatNewWorktree");
   assert.equal(parseAidenRemoteContractFixture(older).botImages, undefined);
 
   const ajv = new Ajv2020({ strict: false });
@@ -4719,33 +4644,33 @@ test("Bot shared images need their own revision, and the schema and parser accep
 test("browser recordings need their own revision, and a recording step carries only a playable recap", async () => {
   const { default: Ajv2020 } = await import("ajv/dist/2020.js");
   const spec = (await json("openapi.json")) as { components: { schemas: Record<string, object> } };
-  const raw = (await json("fixtures/contract.json")) as Record<string, any>;
+  const raw = (await json("fixtures/contract.json")) as RawContractFixture;
   const fixture = parseAidenRemoteContractFixture(raw).browserRecordings!;
   assert.ok(fixture.recordingPath.endsWith(raw.browserRecordings.step.recording.id));
 
   const older = structuredClone(raw);
-  delete older.botAccessRequests;
-  delete older.botPlans;
-  delete older.botAllowed;
-  delete older.voiceInput;
-  delete older.stoppedSteps;
-  delete older.backgroundJobsChatSettled;
-  delete older.continueInNewChat;
-  delete older.streamRecovery;
-  delete older.agentSlider;
-  delete older.phoneDirection;
-  delete older.liveVoice;
-  delete older.agentWorktrees;
-  delete older.agentBackground;
-  delete older.agentControl;
-  delete older.agentQuestions;
-  delete older.agentAcceptance;
-  delete older.agentCustom;
-  delete older.agentUsage;
-  delete older.agentWatchdog;
-  delete older.agentWorkflows;
-  delete older.agentWorkflowResume;
-  delete older.seamlessSync;
+  Reflect.deleteProperty(older, "botAccessRequests");
+  Reflect.deleteProperty(older, "botPlans");
+  Reflect.deleteProperty(older, "botAllowed");
+  Reflect.deleteProperty(older, "voiceInput");
+  Reflect.deleteProperty(older, "stoppedSteps");
+  Reflect.deleteProperty(older, "backgroundJobsChatSettled");
+  Reflect.deleteProperty(older, "continueInNewChat");
+  Reflect.deleteProperty(older, "streamRecovery");
+  Reflect.deleteProperty(older, "agentSlider");
+  Reflect.deleteProperty(older, "phoneDirection");
+  Reflect.deleteProperty(older, "liveVoice");
+  Reflect.deleteProperty(older, "agentWorktrees");
+  Reflect.deleteProperty(older, "agentBackground");
+  Reflect.deleteProperty(older, "agentControl");
+  Reflect.deleteProperty(older, "agentQuestions");
+  Reflect.deleteProperty(older, "agentAcceptance");
+  Reflect.deleteProperty(older, "agentCustom");
+  Reflect.deleteProperty(older, "agentUsage");
+  Reflect.deleteProperty(older, "agentWatchdog");
+  Reflect.deleteProperty(older, "agentWorkflows");
+  Reflect.deleteProperty(older, "agentWorkflowResume");
+  Reflect.deleteProperty(older, "seamlessSync");
   older.contractRevision = AIDEN_REMOTE_BROWSER_RECORDINGS_CONTRACT_REVISION - 1;
   record(older.hostHealth, "hostHealth").contractRevision =
     AIDEN_REMOTE_BROWSER_RECORDINGS_CONTRACT_REVISION - 1;
@@ -4756,11 +4681,11 @@ test("browser recordings need their own revision, and a recording step carries o
       "u",
     ),
   );
-  delete older.browserRecordings;
-  delete older.spending;
-  delete older.backgroundJobs;
-  delete older.rawUploads;
-  delete older.chatNewWorktree;
+  Reflect.deleteProperty(older, "browserRecordings");
+  Reflect.deleteProperty(older, "spending");
+  Reflect.deleteProperty(older, "backgroundJobs");
+  Reflect.deleteProperty(older, "rawUploads");
+  Reflect.deleteProperty(older, "chatNewWorktree");
   assert.equal(parseAidenRemoteContractFixture(older).browserRecordings, undefined);
 
   const ajv = new Ajv2020({ strict: false });
@@ -4798,7 +4723,7 @@ test("browser recordings need their own revision, and a recording step carries o
 });
 
 test("Bot issue fixtures round-trip, and every misuse is refused", async () => {
-  const raw = (await json("fixtures/contract.json")) as Record<string, any>;
+  const raw = (await json("fixtures/contract.json")) as RawContractFixture;
   const fixture = parseAidenRemoteContractFixture(raw);
   const section = fixture.botIssues!;
   assert.equal(section.capability, "bot:issues");
@@ -4885,7 +4810,7 @@ test("Bot issue fixtures round-trip, and every misuse is refused", async () => {
 test("Bot issue OpenAPI schemas accept the shared fixture and refuse what the parsers refuse", async () => {
   const { default: Ajv2020 } = await import("ajv/dist/2020.js");
   const spec = (await json("openapi.json")) as { components: { schemas: Record<string, object> } };
-  const raw = (await json("fixtures/contract.json")) as Record<string, any>;
+  const raw = (await json("fixtures/contract.json")) as RawContractFixture;
   const section = raw.botIssues;
   const ajv = new Ajv2020({ strict: false });
   const schema = (name: string) =>
@@ -5047,7 +4972,7 @@ test("the host's full context projection is reduced to the documented counts", (
 });
 
 test("revision 52 fixtures carry Inbox signals, and a stray or malformed signal fails closed", async () => {
-  const raw = (await json("fixtures/contract.json")) as Record<string, unknown>;
+  const raw = (await json("fixtures/contract.json")) as RawContractFixture;
   const fixture = parseAidenRemoteContractFixture(raw);
   const byId = new Map(fixture.chatSummaries.summaries.map((summary) => [summary.id, summary]));
   const waiting = byId.get("chat_fixture_summary_02");
@@ -5093,7 +5018,7 @@ test("revision 52 fixtures carry Inbox signals, and a stray or malformed signal 
     );
   }
 
-  const mutate = (change: (copy: Record<string, unknown>) => void) => {
+  const mutate = (change: (copy: RawContractFixture) => void) => {
     const copy = structuredClone(raw);
     change(copy);
     return () => parseAidenRemoteContractFixture(copy);
@@ -5236,7 +5161,7 @@ test("revision 55 access fixtures and strict public DTOs reject private fields a
     parseAidenRemoteBotAccessAnswerRequest: answer,
     parseAidenRemoteBotAccessAnswerReceipt: receipt,
   } = await import("./aiden-remote-protocol.js");
-  const raw = (await json("fixtures/contract.json")) as Record<string, any>;
+  const raw = (await json("fixtures/contract.json")) as RawContractFixture;
   const section = parseAidenRemoteContractFixture(raw).botAccessRequests!;
   assert.deepEqual(section, raw.botAccessRequests);
   assert.equal(section.folder.place, "~/Documents/Reports");
@@ -5283,51 +5208,51 @@ test("revision 55 access fixtures and strict public DTOs reject private fields a
   assert.throws(() => card({ ...section.wholeMac, choices: ["not_now", "always", "once"] }));
   assert.throws(() => card({ ...section.wholeMac, place: "~/Reports" }));
   const older = structuredClone(raw);
-  delete older.botPlans;
-  delete older.botAllowed;
-  delete older.voiceInput;
-  delete older.stoppedSteps;
-  delete older.backgroundJobsChatSettled;
-  delete older.continueInNewChat;
-  delete older.streamRecovery;
-  delete older.agentSlider;
-  delete older.phoneDirection;
-  delete older.liveVoice;
-  delete older.agentWorktrees;
-  delete older.agentBackground;
-  delete older.agentControl;
-  delete older.agentQuestions;
-  delete older.agentAcceptance;
-  delete older.agentCustom;
-  delete older.agentUsage;
-  delete older.agentWatchdog;
-  delete older.agentWorkflows;
-  delete older.agentWorkflowResume;
-  delete older.seamlessSync;
+  Reflect.deleteProperty(older, "botPlans");
+  Reflect.deleteProperty(older, "botAllowed");
+  Reflect.deleteProperty(older, "voiceInput");
+  Reflect.deleteProperty(older, "stoppedSteps");
+  Reflect.deleteProperty(older, "backgroundJobsChatSettled");
+  Reflect.deleteProperty(older, "continueInNewChat");
+  Reflect.deleteProperty(older, "streamRecovery");
+  Reflect.deleteProperty(older, "agentSlider");
+  Reflect.deleteProperty(older, "phoneDirection");
+  Reflect.deleteProperty(older, "liveVoice");
+  Reflect.deleteProperty(older, "agentWorktrees");
+  Reflect.deleteProperty(older, "agentBackground");
+  Reflect.deleteProperty(older, "agentControl");
+  Reflect.deleteProperty(older, "agentQuestions");
+  Reflect.deleteProperty(older, "agentAcceptance");
+  Reflect.deleteProperty(older, "agentCustom");
+  Reflect.deleteProperty(older, "agentUsage");
+  Reflect.deleteProperty(older, "agentWatchdog");
+  Reflect.deleteProperty(older, "agentWorkflows");
+  Reflect.deleteProperty(older, "agentWorkflowResume");
+  Reflect.deleteProperty(older, "seamlessSync");
   older.contractRevision = 54;
   older.hostHealth.contractRevision = 54;
   assert.throws(() => parseAidenRemoteContractFixture(older), /require revision 55/u);
-  delete older.botAccessRequests;
-  delete older.botPlans;
-  delete older.botAllowed;
-  delete older.voiceInput;
-  delete older.stoppedSteps;
-  delete older.backgroundJobsChatSettled;
-  delete older.continueInNewChat;
-  delete older.streamRecovery;
-  delete older.agentSlider;
-  delete older.phoneDirection;
-  delete older.liveVoice;
-  delete older.agentWorktrees;
-  delete older.agentBackground;
-  delete older.agentControl;
-  delete older.agentQuestions;
-  delete older.agentAcceptance;
-  delete older.agentCustom;
-  delete older.agentUsage;
-  delete older.agentWatchdog;
-  delete older.agentWorkflows;
-  delete older.agentWorkflowResume;
+  Reflect.deleteProperty(older, "botAccessRequests");
+  Reflect.deleteProperty(older, "botPlans");
+  Reflect.deleteProperty(older, "botAllowed");
+  Reflect.deleteProperty(older, "voiceInput");
+  Reflect.deleteProperty(older, "stoppedSteps");
+  Reflect.deleteProperty(older, "backgroundJobsChatSettled");
+  Reflect.deleteProperty(older, "continueInNewChat");
+  Reflect.deleteProperty(older, "streamRecovery");
+  Reflect.deleteProperty(older, "agentSlider");
+  Reflect.deleteProperty(older, "phoneDirection");
+  Reflect.deleteProperty(older, "liveVoice");
+  Reflect.deleteProperty(older, "agentWorktrees");
+  Reflect.deleteProperty(older, "agentBackground");
+  Reflect.deleteProperty(older, "agentControl");
+  Reflect.deleteProperty(older, "agentQuestions");
+  Reflect.deleteProperty(older, "agentAcceptance");
+  Reflect.deleteProperty(older, "agentCustom");
+  Reflect.deleteProperty(older, "agentUsage");
+  Reflect.deleteProperty(older, "agentWatchdog");
+  Reflect.deleteProperty(older, "agentWorkflows");
+  Reflect.deleteProperty(older, "agentWorkflowResume");
   assert.equal(parseAidenRemoteContractFixture(older).botAccessRequests, undefined);
   const { default: Ajv2020 } = await import("ajv/dist/2020.js");
   const spec = (await json("openapi.json")) as { components: { schemas: Record<string, object> } };
@@ -5349,18 +5274,18 @@ test("revision 55 access fixtures and strict public DTOs reject private fields a
 });
 
 test("the access fixture refuses a holder field in a legacy snapshot or event", async () => {
-  const raw = (await json("fixtures/contract.json")) as Record<string, any>;
+  const raw = (await json("fixtures/contract.json")) as RawContractFixture;
   const leaked = structuredClone(raw);
-  leaked.botAccessRequests.legacy.session.accessRequest = null;
+  Object.assign(leaked.botAccessRequests.legacy.session, { accessRequest: null });
   assert.throws(() => parseAidenRemoteContractFixture(leaked), /must not carry holder fields/u);
   const eventLeak = structuredClone(raw);
-  eventLeak.botAccessRequests.legacy.events = raw.botAccessRequests.events;
+  Object.assign(eventLeak.botAccessRequests.legacy, { events: raw.botAccessRequests.events });
   assert.throws(() => parseAidenRemoteContractFixture(eventLeak), /must not carry access_request/u);
 });
 
 test("revision 56 plans decode strictly, preserve absent versus null, and exclude private identities", async () => {
   const protocol = await import("./aiden-remote-protocol.js");
-  const raw = (await json("fixtures/contract.json")) as Record<string, any>;
+  const raw = (await json("fixtures/contract.json")) as RawContractFixture;
   const section = protocol.parseAidenRemoteContractFixture(raw).botPlans!;
   assert.deepEqual(section, raw.botPlans);
   assert.equal(protocol.AIDEN_REMOTE_BOT_PLANS_CONTRACT_REVISION, 56);
@@ -5401,58 +5326,58 @@ test("revision 56 plans decode strictly, preserve absent versus null, and exclud
     protocol.parseAidenRemoteBotSessionEvent({ ...section.events[1], payload: {} }),
   );
   const leaked = structuredClone(raw);
-  leaked.botPlans.legacy.session.plan = null;
+  Object.assign(leaked.botPlans.legacy.session, { plan: null });
   assert.throws(() => protocol.parseAidenRemoteContractFixture(leaked));
   const older = structuredClone(raw);
-  delete older.botAllowed;
-  delete older.voiceInput;
-  delete older.stoppedSteps;
-  delete older.backgroundJobsChatSettled;
-  delete older.continueInNewChat;
-  delete older.streamRecovery;
-  delete older.agentSlider;
-  delete older.phoneDirection;
-  delete older.liveVoice;
-  delete older.agentWorktrees;
-  delete older.agentBackground;
-  delete older.agentControl;
-  delete older.agentQuestions;
-  delete older.agentAcceptance;
-  delete older.agentCustom;
-  delete older.agentUsage;
-  delete older.agentWatchdog;
-  delete older.agentWorkflows;
-  delete older.agentWorkflowResume;
-  delete older.seamlessSync;
+  Reflect.deleteProperty(older, "botAllowed");
+  Reflect.deleteProperty(older, "voiceInput");
+  Reflect.deleteProperty(older, "stoppedSteps");
+  Reflect.deleteProperty(older, "backgroundJobsChatSettled");
+  Reflect.deleteProperty(older, "continueInNewChat");
+  Reflect.deleteProperty(older, "streamRecovery");
+  Reflect.deleteProperty(older, "agentSlider");
+  Reflect.deleteProperty(older, "phoneDirection");
+  Reflect.deleteProperty(older, "liveVoice");
+  Reflect.deleteProperty(older, "agentWorktrees");
+  Reflect.deleteProperty(older, "agentBackground");
+  Reflect.deleteProperty(older, "agentControl");
+  Reflect.deleteProperty(older, "agentQuestions");
+  Reflect.deleteProperty(older, "agentAcceptance");
+  Reflect.deleteProperty(older, "agentCustom");
+  Reflect.deleteProperty(older, "agentUsage");
+  Reflect.deleteProperty(older, "agentWatchdog");
+  Reflect.deleteProperty(older, "agentWorkflows");
+  Reflect.deleteProperty(older, "agentWorkflowResume");
+  Reflect.deleteProperty(older, "seamlessSync");
   older.contractRevision = 55;
   older.hostHealth.contractRevision = 55;
   assert.throws(() => protocol.parseAidenRemoteContractFixture(older), /revision 56/u);
-  delete older.botPlans;
-  delete older.botAllowed;
-  delete older.voiceInput;
-  delete older.stoppedSteps;
-  delete older.backgroundJobsChatSettled;
-  delete older.continueInNewChat;
-  delete older.streamRecovery;
-  delete older.agentSlider;
-  delete older.phoneDirection;
-  delete older.liveVoice;
-  delete older.agentWorktrees;
-  delete older.agentBackground;
-  delete older.agentControl;
-  delete older.agentQuestions;
-  delete older.agentAcceptance;
-  delete older.agentCustom;
-  delete older.agentUsage;
-  delete older.agentWatchdog;
-  delete older.agentWorkflows;
-  delete older.agentWorkflowResume;
+  Reflect.deleteProperty(older, "botPlans");
+  Reflect.deleteProperty(older, "botAllowed");
+  Reflect.deleteProperty(older, "voiceInput");
+  Reflect.deleteProperty(older, "stoppedSteps");
+  Reflect.deleteProperty(older, "backgroundJobsChatSettled");
+  Reflect.deleteProperty(older, "continueInNewChat");
+  Reflect.deleteProperty(older, "streamRecovery");
+  Reflect.deleteProperty(older, "agentSlider");
+  Reflect.deleteProperty(older, "phoneDirection");
+  Reflect.deleteProperty(older, "liveVoice");
+  Reflect.deleteProperty(older, "agentWorktrees");
+  Reflect.deleteProperty(older, "agentBackground");
+  Reflect.deleteProperty(older, "agentControl");
+  Reflect.deleteProperty(older, "agentQuestions");
+  Reflect.deleteProperty(older, "agentAcceptance");
+  Reflect.deleteProperty(older, "agentCustom");
+  Reflect.deleteProperty(older, "agentUsage");
+  Reflect.deleteProperty(older, "agentWatchdog");
+  Reflect.deleteProperty(older, "agentWorkflows");
+  Reflect.deleteProperty(older, "agentWorkflowResume");
   assert.equal(protocol.parseAidenRemoteContractFixture(older).botPlans, undefined);
 });
 
 test("Bot plan OpenAPI validates canonical payloads and rejects unknown or missing members", async () => {
   const { default: Ajv2020 } = await import("ajv/dist/2020.js");
-  const raw = (await json("fixtures/contract.json")) as Record<string, any>;
+  const raw = (await json("fixtures/contract.json")) as RawContractFixture;
   const spec = (await json("openapi.json")) as { components: { schemas: Record<string, object> } };
   const schema = (name: string) =>
     new Ajv2020({ strict: false, validateFormats: false }).compile({
@@ -5493,7 +5418,7 @@ test("Bot plan OpenAPI validates canonical payloads and rejects unknown or missi
 
 test("plan collection and string bounds reject oversize payloads without weakening legacy sessions", async () => {
   const { parseAidenRemoteBotPlan: parse } = await import("./aiden-remote-protocol.js");
-  const raw = (await json("fixtures/contract.json")) as Record<string, any>;
+  const raw = (await json("fixtures/contract.json")) as RawContractFixture;
   const plan = raw.botPlans.pending;
   for (const change of [
     { planId: "p".repeat(65) },
@@ -5525,7 +5450,7 @@ test("plan collection and string bounds reject oversize payloads without weakeni
 
 test("canonical phone plan fixtures identify enforced folders, modes and temporary grant lifetime", async () => {
   const protocol = await import("./aiden-remote-protocol.js");
-  const raw = (await json("fixtures/contract.json")) as Record<string, any>;
+  const raw = (await json("fixtures/contract.json")) as RawContractFixture;
   const plans = protocol.parseAidenRemoteContractFixture(raw).botPlans!;
   const files = [
     {
@@ -5565,7 +5490,7 @@ test("canonical phone plan fixtures identify enforced folders, modes and tempora
 
 test("revision 57 allowed fixture is strict and exposes only bounded public list and count vocabulary", async () => {
   const protocol = await import("./aiden-remote-protocol.js");
-  const raw = (await json("fixtures/contract.json")) as Record<string, any>;
+  const raw = (await json("fixtures/contract.json")) as RawContractFixture;
   const section = protocol.parseAidenRemoteContractFixture(raw).botAllowed!;
   assert.deepEqual(section, raw.botAllowed);
   assert.equal(protocol.AIDEN_REMOTE_BOT_ALLOWED_CONTRACT_REVISION, 57);
@@ -5612,35 +5537,35 @@ test("revision 57 allowed fixture is strict and exposes only bounded public list
     protocol.parseAidenRemoteBotApproval({ ...section.approval, canAllow: false }),
   );
   const older = structuredClone(raw);
-  delete older.voiceInput;
-  delete older.stoppedSteps;
-  delete older.backgroundJobsChatSettled;
-  delete older.continueInNewChat;
-  delete older.streamRecovery;
-  delete older.agentSlider;
-  delete older.phoneDirection;
-  delete older.liveVoice;
-  delete older.agentWorktrees;
-  delete older.agentBackground;
-  delete older.agentControl;
-  delete older.agentQuestions;
-  delete older.agentAcceptance;
-  delete older.agentCustom;
-  delete older.agentUsage;
-  delete older.agentWatchdog;
-  delete older.agentWorkflows;
-  delete older.agentWorkflowResume;
-  delete older.seamlessSync;
+  Reflect.deleteProperty(older, "voiceInput");
+  Reflect.deleteProperty(older, "stoppedSteps");
+  Reflect.deleteProperty(older, "backgroundJobsChatSettled");
+  Reflect.deleteProperty(older, "continueInNewChat");
+  Reflect.deleteProperty(older, "streamRecovery");
+  Reflect.deleteProperty(older, "agentSlider");
+  Reflect.deleteProperty(older, "phoneDirection");
+  Reflect.deleteProperty(older, "liveVoice");
+  Reflect.deleteProperty(older, "agentWorktrees");
+  Reflect.deleteProperty(older, "agentBackground");
+  Reflect.deleteProperty(older, "agentControl");
+  Reflect.deleteProperty(older, "agentQuestions");
+  Reflect.deleteProperty(older, "agentAcceptance");
+  Reflect.deleteProperty(older, "agentCustom");
+  Reflect.deleteProperty(older, "agentUsage");
+  Reflect.deleteProperty(older, "agentWatchdog");
+  Reflect.deleteProperty(older, "agentWorkflows");
+  Reflect.deleteProperty(older, "agentWorkflowResume");
+  Reflect.deleteProperty(older, "seamlessSync");
   older.contractRevision = 56;
   older.hostHealth.contractRevision = 56;
   assert.throws(() => protocol.parseAidenRemoteContractFixture(older), /revision 57/u);
-  delete older.botAllowed;
+  Reflect.deleteProperty(older, "botAllowed");
   assert.equal(protocol.parseAidenRemoteContractFixture(older).botAllowed, undefined);
 });
 
 test("D allowed OpenAPI accepts public fixtures, counts and pages and refuses private or unsupported fields", async () => {
   const { default: Ajv2020 } = await import("ajv/dist/2020.js");
-  const raw = (await json("fixtures/contract.json")) as Record<string, any>,
+  const raw = (await json("fixtures/contract.json")) as RawContractFixture,
     spec = (await json("openapi.json")) as { components: object };
   const schema = (name: string) =>
     new Ajv2020({ strict: false, validateFormats: false }).compile({
@@ -5674,7 +5599,7 @@ test("D allowed OpenAPI accepts public fixtures, counts and pages and refuses pr
 
 test("revision 63 lets a stopped job say it stopped after the chat went quiet, and earlier fixtures may not", async () => {
   const protocol = await import("./aiden-remote-protocol.js");
-  const raw = (await json("fixtures/contract.json")) as Record<string, any>;
+  const raw = (await json("fixtures/contract.json")) as RawContractFixture;
   const fixture = protocol.parseAidenRemoteContractFixture(raw).backgroundJobsChatSettled;
   assert.ok(fixture);
   const reasons = new Map(fixture.list.jobs.map((job) => [job.id, job.endReason]));
@@ -5682,22 +5607,22 @@ test("revision 63 lets a stopped job say it stopped after the chat went quiet, a
   assert.equal(reasons.get("job_6a7b8c9d"), "person");
 
   const older = structuredClone(raw);
-  delete older.continueInNewChat;
-  delete older.streamRecovery;
-  delete older.agentSlider;
-  delete older.phoneDirection;
-  delete older.liveVoice;
-  delete older.agentWorktrees;
-  delete older.agentBackground;
-  delete older.agentControl;
-  delete older.agentQuestions;
-  delete older.agentAcceptance;
-  delete older.agentCustom;
-  delete older.agentUsage;
-  delete older.agentWatchdog;
-  delete older.agentWorkflows;
-  delete older.agentWorkflowResume;
-  delete older.seamlessSync;
+  Reflect.deleteProperty(older, "continueInNewChat");
+  Reflect.deleteProperty(older, "streamRecovery");
+  Reflect.deleteProperty(older, "agentSlider");
+  Reflect.deleteProperty(older, "phoneDirection");
+  Reflect.deleteProperty(older, "liveVoice");
+  Reflect.deleteProperty(older, "agentWorktrees");
+  Reflect.deleteProperty(older, "agentBackground");
+  Reflect.deleteProperty(older, "agentControl");
+  Reflect.deleteProperty(older, "agentQuestions");
+  Reflect.deleteProperty(older, "agentAcceptance");
+  Reflect.deleteProperty(older, "agentCustom");
+  Reflect.deleteProperty(older, "agentUsage");
+  Reflect.deleteProperty(older, "agentWatchdog");
+  Reflect.deleteProperty(older, "agentWorkflows");
+  Reflect.deleteProperty(older, "agentWorkflowResume");
+  Reflect.deleteProperty(older, "seamlessSync");
   older.contractRevision = protocol.AIDEN_REMOTE_BACKGROUND_JOBS_CHAT_SETTLED_CONTRACT_REVISION - 1;
   older.hostHealth.contractRevision = older.contractRevision;
   assert.throws(
@@ -5707,7 +5632,7 @@ test("revision 63 lets a stopped job say it stopped after the chat went quiet, a
       "u",
     ),
   );
-  delete older.backgroundJobsChatSettled;
+  Reflect.deleteProperty(older, "backgroundJobsChatSettled");
   assert.equal(
     protocol.parseAidenRemoteContractFixture(older).backgroundJobsChatSettled,
     undefined,
@@ -5751,7 +5676,7 @@ test("revision 63 lets a stopped job say it stopped after the chat went quiet, a
 
 test("revision 60 marks only user messages Aiden Live sent by voice, and clients drop values they do not know", async () => {
   const protocol = await import("./aiden-remote-protocol.js");
-  const raw = (await json("fixtures/contract.json")) as Record<string, any>;
+  const raw = (await json("fixtures/contract.json")) as RawContractFixture;
   assert.equal(protocol.AIDEN_REMOTE_VOICE_INPUT_CONTRACT_REVISION, 60);
   const fixture = protocol.parseAidenRemoteContractFixture(raw).voiceInput;
   assert.ok(fixture);
@@ -5776,22 +5701,22 @@ test("revision 60 marks only user messages Aiden Live sent by voice, and clients
   ];
   assert.throws(() => protocol.parseAidenRemoteContractFixture(wrong), /marks different messages/u);
   const older = structuredClone(raw);
-  delete older.continueInNewChat;
-  delete older.streamRecovery;
-  delete older.agentSlider;
-  delete older.phoneDirection;
-  delete older.liveVoice;
-  delete older.agentWorktrees;
-  delete older.agentBackground;
-  delete older.agentControl;
-  delete older.agentQuestions;
-  delete older.agentAcceptance;
-  delete older.agentCustom;
-  delete older.agentUsage;
-  delete older.agentWatchdog;
-  delete older.agentWorkflows;
-  delete older.agentWorkflowResume;
-  delete older.seamlessSync;
+  Reflect.deleteProperty(older, "continueInNewChat");
+  Reflect.deleteProperty(older, "streamRecovery");
+  Reflect.deleteProperty(older, "agentSlider");
+  Reflect.deleteProperty(older, "phoneDirection");
+  Reflect.deleteProperty(older, "liveVoice");
+  Reflect.deleteProperty(older, "agentWorktrees");
+  Reflect.deleteProperty(older, "agentBackground");
+  Reflect.deleteProperty(older, "agentControl");
+  Reflect.deleteProperty(older, "agentQuestions");
+  Reflect.deleteProperty(older, "agentAcceptance");
+  Reflect.deleteProperty(older, "agentCustom");
+  Reflect.deleteProperty(older, "agentUsage");
+  Reflect.deleteProperty(older, "agentWatchdog");
+  Reflect.deleteProperty(older, "agentWorkflows");
+  Reflect.deleteProperty(older, "agentWorkflowResume");
+  Reflect.deleteProperty(older, "seamlessSync");
   older.contractRevision = 59;
   older.hostHealth.contractRevision = 59;
   assert.throws(() => protocol.parseAidenRemoteContractFixture(older), /revision 60/u);
@@ -5815,7 +5740,7 @@ test("revision 60 marks only user messages Aiden Live sent by voice, and clients
 
 test("revision 62 reads only the steps Stop cancelled as stopped, and every other cancelled step stays an issue", async () => {
   const protocol = await import("./aiden-remote-protocol.js");
-  const raw = (await json("fixtures/contract.json")) as Record<string, any>;
+  const raw = (await json("fixtures/contract.json")) as RawContractFixture;
   assert.equal(protocol.AIDEN_REMOTE_STOPPED_BY_USER_CONTRACT_REVISION, 62);
   assert.equal(protocol.AIDEN_REMOTE_CONTRACT_REVISION, 75);
   const fixture = protocol.parseAidenRemoteContractFixture(raw).stoppedSteps;
@@ -5847,25 +5772,25 @@ test("revision 62 reads only the steps Stop cancelled as stopped, and every othe
   const older = structuredClone(raw);
   older.contractRevision = 61;
   older.hostHealth.contractRevision = 61;
-  delete older.backgroundJobsChatSettled;
-  delete older.continueInNewChat;
-  delete older.streamRecovery;
-  delete older.agentSlider;
-  delete older.phoneDirection;
-  delete older.liveVoice;
-  delete older.agentWorktrees;
-  delete older.agentBackground;
-  delete older.agentControl;
-  delete older.agentQuestions;
-  delete older.agentAcceptance;
-  delete older.agentCustom;
-  delete older.agentUsage;
-  delete older.agentWatchdog;
-  delete older.agentWorkflows;
-  delete older.agentWorkflowResume;
-  delete older.seamlessSync;
+  Reflect.deleteProperty(older, "backgroundJobsChatSettled");
+  Reflect.deleteProperty(older, "continueInNewChat");
+  Reflect.deleteProperty(older, "streamRecovery");
+  Reflect.deleteProperty(older, "agentSlider");
+  Reflect.deleteProperty(older, "phoneDirection");
+  Reflect.deleteProperty(older, "liveVoice");
+  Reflect.deleteProperty(older, "agentWorktrees");
+  Reflect.deleteProperty(older, "agentBackground");
+  Reflect.deleteProperty(older, "agentControl");
+  Reflect.deleteProperty(older, "agentQuestions");
+  Reflect.deleteProperty(older, "agentAcceptance");
+  Reflect.deleteProperty(older, "agentCustom");
+  Reflect.deleteProperty(older, "agentUsage");
+  Reflect.deleteProperty(older, "agentWatchdog");
+  Reflect.deleteProperty(older, "agentWorkflows");
+  Reflect.deleteProperty(older, "agentWorkflowResume");
+  Reflect.deleteProperty(older, "seamlessSync");
   assert.throws(() => protocol.parseAidenRemoteContractFixture(older), /revision 62/u);
-  delete older.stoppedSteps;
+  Reflect.deleteProperty(older, "stoppedSteps");
   assert.equal(protocol.parseAidenRemoteContractFixture(older).stoppedSteps, undefined);
 
   const { default: Ajv2020 } = await import("ajv/dist/2020.js");
@@ -5936,7 +5861,7 @@ test("revision 62 reads only the steps Stop cancelled as stopped, and every othe
 
 test("revision 64 tells a capable phone why a chat's folder is gone and lets it continue the whole chat elsewhere", async () => {
   const protocol = await import("./aiden-remote-protocol.js");
-  const raw = (await json("fixtures/contract.json")) as Record<string, any>;
+  const raw = (await json("fixtures/contract.json")) as RawContractFixture;
   assert.equal(protocol.AIDEN_REMOTE_CONTINUE_IN_NEW_CHAT_CONTRACT_REVISION, 64);
   const section = protocol.parseAidenRemoteContractFixture(raw).continueInNewChat;
   assert.ok(section);
@@ -5958,7 +5883,10 @@ test("revision 64 tells a capable phone why a chat's folder is gone and lets it 
     "a phone can negotiate it",
   );
 
-  const refused = (change: (copy: Record<string, any>) => void, pattern: RegExp) => {
+  const refused = (
+    change: (copy: RawContractFixture["continueInNewChat"]) => void,
+    pattern: RegExp,
+  ) => {
     const copy = structuredClone(raw);
     change(copy.continueInNewChat);
     assert.throws(() => protocol.parseAidenRemoteContractFixture(copy), pattern);
@@ -5967,19 +5895,19 @@ test("revision 64 tells a capable phone why a chat's folder is gone and lets it 
     c.refused.error.message = "The folder /Users/me/project is missing.";
   }, /must not name a path/u);
   refused((c) => {
-    c.plainRefusal.error.details = { reason: "folder_missing" };
+    Object.assign(c.plainRefusal.error, { details: { reason: "folder_missing" } });
   }, /plainRefusal must carry no details/u);
   refused((c) => {
     c.refused.error.details.reason = "folder_renamed";
   }, /reason/u);
   refused((c) => {
-    c.refused.error.details.canContinueInNewChat = "yes";
+    Object.assign(c.refused.error.details, { canContinueInNewChat: "yes" });
   }, /canContinueInNewChat/u);
   refused((c) => {
     c.refused.error.code = "operation_in_progress";
   }, /workspace_unavailable/u);
   refused((c) => {
-    delete c.refused.error.details.canContinueInNewChat;
+    Reflect.deleteProperty(c.refused.error.details, "canContinueInNewChat");
   }, /reason and canContinueInNewChat/u);
   refused((c) => {
     c.response.chat.workspaceId = "workspace_fixture_03";
@@ -5991,7 +5919,7 @@ test("revision 64 tells a capable phone why a chat's folder is gone and lets it 
     c.request.continueIn.workspaceId = "../workspace";
   }, /workspaceId is invalid/u);
   refused((c) => {
-    c.request.continueIn.path = "/Users/me";
+    Object.assign(c.request.continueIn, { path: "/Users/me" });
   }, /continueIn/u);
   // The new detail keys mean nothing on another error.
   const otherCode = structuredClone(raw);
@@ -6002,22 +5930,22 @@ test("revision 64 tells a capable phone why a chat's folder is gone and lets it 
   older.contractRevision = 63;
   older.hostHealth.contractRevision = 63;
   assert.throws(() => protocol.parseAidenRemoteContractFixture(older), /revision 64/u);
-  delete older.continueInNewChat;
-  delete older.streamRecovery;
-  delete older.agentSlider;
-  delete older.phoneDirection;
-  delete older.liveVoice;
-  delete older.agentWorktrees;
-  delete older.agentBackground;
-  delete older.agentControl;
-  delete older.agentQuestions;
-  delete older.agentAcceptance;
-  delete older.agentCustom;
-  delete older.agentUsage;
-  delete older.agentWatchdog;
-  delete older.agentWorkflows;
-  delete older.agentWorkflowResume;
-  delete older.seamlessSync;
+  Reflect.deleteProperty(older, "continueInNewChat");
+  Reflect.deleteProperty(older, "streamRecovery");
+  Reflect.deleteProperty(older, "agentSlider");
+  Reflect.deleteProperty(older, "phoneDirection");
+  Reflect.deleteProperty(older, "liveVoice");
+  Reflect.deleteProperty(older, "agentWorktrees");
+  Reflect.deleteProperty(older, "agentBackground");
+  Reflect.deleteProperty(older, "agentControl");
+  Reflect.deleteProperty(older, "agentQuestions");
+  Reflect.deleteProperty(older, "agentAcceptance");
+  Reflect.deleteProperty(older, "agentCustom");
+  Reflect.deleteProperty(older, "agentUsage");
+  Reflect.deleteProperty(older, "agentWatchdog");
+  Reflect.deleteProperty(older, "agentWorkflows");
+  Reflect.deleteProperty(older, "agentWorkflowResume");
+  Reflect.deleteProperty(older, "seamlessSync");
   assert.equal(protocol.parseAidenRemoteContractFixture(older).continueInNewChat, undefined);
 
   const { default: Ajv2020 } = await import("ajv/dist/2020.js");
@@ -6060,7 +5988,7 @@ test("revision 64 tells a capable phone why a chat's folder is gone and lets it 
 
 test("revision 65 distinguishes gap recovery snapshots from provider resets and gates stream:snapshot-reasons", async () => {
   const protocol = await import("./aiden-remote-protocol.js");
-  const raw = (await json("fixtures/contract.json")) as Record<string, any>;
+  const raw = (await json("fixtures/contract.json")) as RawContractFixture;
   assert.equal(protocol.AIDEN_REMOTE_STREAM_SNAPSHOT_REASONS_CONTRACT_REVISION, 65);
   assert.equal(protocol.AIDEN_REMOTE_CONTRACT_REVISION, 75);
   const parsedFixture = protocol.parseAidenRemoteContractFixture(raw);
@@ -6131,21 +6059,21 @@ test("revision 65 distinguishes gap recovery snapshots from provider resets and 
   older.contractRevision = 64;
   older.hostHealth.contractRevision = 64;
   assert.throws(() => protocol.parseAidenRemoteContractFixture(older), /revision 65/u);
-  delete older.streamRecovery;
-  delete older.agentSlider;
-  delete older.phoneDirection;
-  delete older.liveVoice;
-  delete older.agentWorktrees;
-  delete older.agentBackground;
-  delete older.agentControl;
-  delete older.agentQuestions;
-  delete older.agentAcceptance;
-  delete older.agentCustom;
-  delete older.agentUsage;
-  delete older.agentWatchdog;
-  delete older.agentWorkflows;
-  delete older.agentWorkflowResume;
-  delete older.seamlessSync;
+  Reflect.deleteProperty(older, "streamRecovery");
+  Reflect.deleteProperty(older, "agentSlider");
+  Reflect.deleteProperty(older, "phoneDirection");
+  Reflect.deleteProperty(older, "liveVoice");
+  Reflect.deleteProperty(older, "agentWorktrees");
+  Reflect.deleteProperty(older, "agentBackground");
+  Reflect.deleteProperty(older, "agentControl");
+  Reflect.deleteProperty(older, "agentQuestions");
+  Reflect.deleteProperty(older, "agentAcceptance");
+  Reflect.deleteProperty(older, "agentCustom");
+  Reflect.deleteProperty(older, "agentUsage");
+  Reflect.deleteProperty(older, "agentWatchdog");
+  Reflect.deleteProperty(older, "agentWorkflows");
+  Reflect.deleteProperty(older, "agentWorkflowResume");
+  Reflect.deleteProperty(older, "seamlessSync");
   assert.equal(protocol.parseAidenRemoteContractFixture(older).streamRecovery, undefined);
 
   const { default: Ajv2020 } = await import("ajv/dist/2020.js");
@@ -6168,7 +6096,7 @@ test("revision 65 distinguishes gap recovery snapshots from provider resets and 
 
 test("revision 66 host feed Bot rows carry a one-line preview and refuse anything else", async () => {
   const protocol = await import("./aiden-remote-protocol.js");
-  const raw = (await json("fixtures/contract.json")) as Record<string, any>;
+  const raw = (await json("fixtures/contract.json")) as RawContractFixture;
   assert.equal(protocol.AIDEN_REMOTE_BOT_FEED_PREVIEW_CONTRACT_REVISION, 66);
   const fixture = protocol.parseAidenRemoteContractFixture(raw);
   const upsert = fixture.hostFeedEvents?.find((event) => event.type === "bot.upsert");
@@ -6218,7 +6146,7 @@ test("revision 67 session pages and queued withdraw receipts decode strictly and
   const protocol = await import("./aiden-remote-protocol.js");
   assert.equal(protocol.AIDEN_REMOTE_BOT_SESSION_PAGES_CONTRACT_REVISION, 67);
   assert.equal(protocol.AIDEN_REMOTE_CONTRACT_REVISION, 75);
-  const raw = (await json("fixtures/contract.json")) as Record<string, any>;
+  const raw = (await json("fixtures/contract.json")) as RawContractFixture;
   const entries = (raw.botSession.entries as unknown[]).slice(0, 2);
   const page = {
     botId: raw.botSession.botId,
@@ -6253,7 +6181,7 @@ test("revision 67 session pages and queued withdraw receipts decode strictly and
 
   const { default: Ajv2020 } = await import("ajv/dist/2020.js");
   const { default: addFormats } = await import("ajv-formats");
-  const spec = (await json("openapi.json")) as { components: object; paths: Record<string, any> };
+  const spec = (await json("openapi.json")) as typeof openApiSchema;
   const ajv = new Ajv2020({ strict: false });
   addFormats(ajv);
   const pageSchema = ajv.compile({
@@ -6277,7 +6205,7 @@ test("revision 67 session pages and queued withdraw receipts decode strictly and
 
 test("revision 70 carries the Agent Slider on /models and the chat's own level, and gates chat:agent-slider", async () => {
   const protocol = await import("./aiden-remote-protocol.js");
-  const raw = (await json("fixtures/contract.json")) as Record<string, any>;
+  const raw = (await json("fixtures/contract.json")) as RawContractFixture;
   assert.equal(protocol.AIDEN_REMOTE_AGENT_SLIDER_CONTRACT_REVISION, 70);
   assert.equal(protocol.AIDEN_REMOTE_CONTRACT_REVISION, 75);
   const section = protocol.parseAidenRemoteContractFixture(raw).agentSlider;
@@ -6443,24 +6371,24 @@ test("revision 70 carries the Agent Slider on /models and the chat's own level, 
   older.contractRevision = 69;
   older.hostHealth.contractRevision = 69;
   assert.throws(() => protocol.parseAidenRemoteContractFixture(older), /revision 70/u);
-  delete older.agentSlider;
-  delete older.phoneDirection;
-  delete older.liveVoice;
-  delete older.agentWorktrees;
-  delete older.agentBackground;
-  delete older.agentControl;
-  delete older.agentQuestions;
-  delete older.agentAcceptance;
-  delete older.agentCustom;
-  delete older.agentUsage;
-  delete older.agentWatchdog;
-  delete older.agentWorkflows;
-  delete older.agentWorkflowResume;
-  delete older.seamlessSync;
+  Reflect.deleteProperty(older, "agentSlider");
+  Reflect.deleteProperty(older, "phoneDirection");
+  Reflect.deleteProperty(older, "liveVoice");
+  Reflect.deleteProperty(older, "agentWorktrees");
+  Reflect.deleteProperty(older, "agentBackground");
+  Reflect.deleteProperty(older, "agentControl");
+  Reflect.deleteProperty(older, "agentQuestions");
+  Reflect.deleteProperty(older, "agentAcceptance");
+  Reflect.deleteProperty(older, "agentCustom");
+  Reflect.deleteProperty(older, "agentUsage");
+  Reflect.deleteProperty(older, "agentWatchdog");
+  Reflect.deleteProperty(older, "agentWorkflows");
+  Reflect.deleteProperty(older, "agentWorkflowResume");
+  Reflect.deleteProperty(older, "seamlessSync");
   assert.equal(protocol.parseAidenRemoteContractFixture(older).agentSlider, undefined);
 
   const { default: Ajv2020 } = await import("ajv/dist/2020.js");
-  const spec = (await json("openapi.json")) as { components: object; paths: Record<string, any> };
+  const spec = (await json("openapi.json")) as typeof openApiSchema;
   const ajv = new Ajv2020({ strict: false, validateFormats: false });
   const models = ajv.compile({
     ...spec.paths["/models"].get.responses["200"].content["application/json"].schema,
@@ -6556,7 +6484,7 @@ test("revision 70 carries the Agent Slider on /models and the chat's own level, 
 
 test("revision 71 adds host, Bot recency and memory text, keep-awake, spend by Bot and workspace artifacts, strictly", async () => {
   const protocol = await import("./aiden-remote-protocol.js");
-  const raw = (await json("fixtures/contract.json")) as Record<string, any>;
+  const raw = (await json("fixtures/contract.json")) as RawContractFixture;
   const revision = protocol.AIDEN_REMOTE_PHONE_DIRECTION_CONTRACT_REVISION;
   assert.equal(revision, 71);
   assert.ok(
@@ -6709,7 +6637,7 @@ test("revision 71 adds host, Bot recency and memory text, keep-awake, spend by B
 
   // A host from this revision on names itself; older fixtures carry none of it.
   const hostless = structuredClone(raw);
-  delete hostless.server.host;
+  Reflect.deleteProperty(hostless.server, "host");
   assert.throws(() => protocol.parseAidenRemoteContractFixture(hostless), /name its host/u);
   const older = structuredClone(raw);
   older.contractRevision = revision - 1;
@@ -6718,28 +6646,25 @@ test("revision 71 adds host, Bot recency and memory text, keep-awake, spend by B
     () => protocol.parseAidenRemoteContractFixture(older),
     new RegExp(`require contract revision ${revision}\\b`, "u"),
   );
-  delete older.phoneDirection;
-  delete older.liveVoice;
-  delete older.agentWorktrees;
-  delete older.agentBackground;
-  delete older.agentControl;
-  delete older.agentQuestions;
-  delete older.agentAcceptance;
-  delete older.agentCustom;
-  delete older.agentUsage;
-  delete older.agentWatchdog;
-  delete older.agentWorkflows;
-  delete older.agentWorkflowResume;
-  delete older.seamlessSync;
-  delete older.server.host;
+  Reflect.deleteProperty(older, "phoneDirection");
+  Reflect.deleteProperty(older, "liveVoice");
+  Reflect.deleteProperty(older, "agentWorktrees");
+  Reflect.deleteProperty(older, "agentBackground");
+  Reflect.deleteProperty(older, "agentControl");
+  Reflect.deleteProperty(older, "agentQuestions");
+  Reflect.deleteProperty(older, "agentAcceptance");
+  Reflect.deleteProperty(older, "agentCustom");
+  Reflect.deleteProperty(older, "agentUsage");
+  Reflect.deleteProperty(older, "agentWatchdog");
+  Reflect.deleteProperty(older, "agentWorkflows");
+  Reflect.deleteProperty(older, "agentWorkflowResume");
+  Reflect.deleteProperty(older, "seamlessSync");
+  Reflect.deleteProperty(older.server, "host");
   assert.equal(protocol.parseAidenRemoteContractFixture(older).phoneDirection, undefined);
 
   const { default: Ajv2020 } = await import("ajv/dist/2020.js");
   const { default: addFormats } = await import("ajv-formats");
-  const spec = (await json("openapi.json")) as {
-    components: Record<string, any>;
-    paths: Record<string, any>;
-  };
+  const spec = (await json("openapi.json")) as typeof openApiSchema;
   const ajv = new Ajv2020({ strict: false });
   addFormats(ajv);
   const schema = (name: string) =>
@@ -6771,7 +6696,7 @@ test("revision 71 adds host, Bot recency and memory text, keep-awake, spend by B
 
 test("revision 72 carries Live voice for phones behind the negotiable live:voice opt-in", async () => {
   const protocol = await import("./aiden-remote-protocol.js");
-  const raw = (await json("fixtures/contract.json")) as Record<string, any>;
+  const raw = (await json("fixtures/contract.json")) as RawContractFixture;
   assert.equal(protocol.AIDEN_REMOTE_LIVE_VOICE_CONTRACT_REVISION, 72);
   assert.equal(protocol.AIDEN_REMOTE_CONTRACT_REVISION, 75);
   assert.ok(
@@ -6787,7 +6712,7 @@ test("revision 72 carries Live voice for phones behind the negotiable live:voice
   assert.equal(section.statusUnavailable.available, false);
   assert.equal(section.start.input.maxBytesPerPost % 1_280, 0);
 
-  const broken = (patch: (copy: Record<string, any>) => void) => {
+  const broken = (patch: (copy: RawContractFixture["liveVoice"]) => void) => {
     const copy = structuredClone(raw);
     patch(copy.liveVoice);
     return () => protocol.parseAidenRemoteContractFixture(copy);
@@ -6800,25 +6725,25 @@ test("revision 72 carries Live voice for phones behind the negotiable live:voice
   );
   assert.throws(
     broken((live) => {
-      live.start.model = "chosen-by-phone";
+      Object.assign(live.start, { model: "chosen-by-phone" });
     }),
     /unknown field/u,
   );
   assert.throws(
     broken((live) => {
-      live.events[3].data = "not base64!";
+      Object.assign(live.events[3]!, { data: "not base64!" });
     }),
     /base64/u,
   );
   assert.throws(
     broken((live) => {
-      live.events[1].role = "system";
+      Object.assign(live.events[1]!, { role: "system" });
     }),
     /role/u,
   );
   assert.throws(
     broken((live) => {
-      live.events.at(-1).reason = "crashed";
+      Object.assign(live.events[live.events.length - 1]!, { reason: "crashed" });
     }),
     /reason/u,
   );
@@ -6829,7 +6754,7 @@ test("revision 72 carries Live voice for phones behind the negotiable live:voice
     /reason/u,
   );
   const older = structuredClone(raw);
-  delete older.seamlessSync;
+  Reflect.deleteProperty(older, "seamlessSync");
   older.contractRevision = 71;
   older.hostHealth.contractRevision = 71;
   assert.throws(() => protocol.parseAidenRemoteContractFixture(older), /revision 72/u);
@@ -6870,7 +6795,7 @@ test("revision 68 Bot summaries carry needsYou only as true, and the opt-in is n
   assert.ok(
     (protocol.AIDEN_REMOTE_NEGOTIABLE_CAPABILITIES as readonly string[]).includes("bot:needs-you"),
   );
-  const raw = (await json("fixtures/contract.json")) as Record<string, any>;
+  const raw = (await json("fixtures/contract.json")) as RawContractFixture;
   const bot = raw.botList.bots[0] as Record<string, unknown>;
   assert.equal(
     protocol.parseAidenRemoteBotSummary(bot).needsYou,
@@ -6889,7 +6814,7 @@ test("revision 68 Bot summaries carry needsYou only as true, and the opt-in is n
 
   const { default: Ajv2020 } = await import("ajv/dist/2020.js");
   const { default: addFormats } = await import("ajv-formats");
-  const spec = (await json("openapi.json")) as { components: Record<string, any> };
+  const spec = (await json("openapi.json")) as { components: Record<string, unknown> };
   const ajv = new Ajv2020({ strict: false });
   addFormats(ajv);
   const summary = ajv.compile({
@@ -6918,7 +6843,7 @@ test("revision 73 agents:worktrees decodes shared fixture, validates OpenAPI, an
     ),
   );
 
-  const raw = (await json("fixtures/contract.json")) as Record<string, any>;
+  const raw = (await json("fixtures/contract.json")) as RawContractFixture;
   const fixture = protocol.parseAidenRemoteContractFixture(raw);
   assert.equal(fixture.agentWorktrees?.capability, "agents:worktrees");
   const roster = fixture.agentWorktrees!.agentRoster;
@@ -6976,7 +6901,7 @@ test("revision 73 agents:worktrees decodes shared fixture, validates OpenAPI, an
 
   const { default: Ajv2020 } = await import("ajv/dist/2020.js");
   const { default: addFormats } = await import("ajv-formats");
-  const spec = (await json("openapi.json")) as { components: Record<string, any> };
+  const spec = (await json("openapi.json")) as { components: Record<string, unknown> };
   const ajv = new Ajv2020({ strict: false });
   addFormats(ajv);
   const rosterSchema = ajv.compile({
@@ -7011,7 +6936,7 @@ test("revision 73 agents:background-v1 decodes shared fixture, validates OpenAPI
     ),
   );
 
-  const raw = (await json("fixtures/contract.json")) as Record<string, any>;
+  const raw = (await json("fixtures/contract.json")) as RawContractFixture;
   const fixture = protocol.parseAidenRemoteContractFixture(raw);
   assert.equal(fixture.agentBackground?.capability, "agents:background-v1");
   const roster = fixture.agentBackground!.agentRoster;
@@ -7025,7 +6950,7 @@ test("revision 73 agents:background-v1 decodes shared fixture, validates OpenAPI
 
   const { default: Ajv2020 } = await import("ajv/dist/2020.js");
   const { default: addFormats } = await import("ajv-formats");
-  const spec = (await json("openapi.json")) as { components: Record<string, any> };
+  const spec = (await json("openapi.json")) as { components: Record<string, unknown> };
   const ajv = new Ajv2020({ strict: false });
   addFormats(ajv);
   const rosterSchema = ajv.compile({
@@ -7057,7 +6982,7 @@ test("revision 73 agents:control-v1 decodes shared fixture, validates OpenAPI, a
     ),
   );
 
-  const raw = (await json("fixtures/contract.json")) as Record<string, any>;
+  const raw = (await json("fixtures/contract.json")) as RawContractFixture;
   const fixture = protocol.parseAidenRemoteContractFixture(raw);
   assert.equal(fixture.agentControl?.capability, "agents:control-v1");
   assert.equal(
@@ -7090,8 +7015,8 @@ test("revision 73 agents:control-v1 decodes shared fixture, validates OpenAPI, a
   const { default: Ajv2020 } = await import("ajv/dist/2020.js");
   const { default: addFormats } = await import("ajv-formats");
   const spec = (await json("openapi.json")) as {
-    components: Record<string, any>;
-    paths: Record<string, any>;
+    components: Record<string, unknown>;
+    paths: Record<string, unknown>;
   };
   const ajv = new Ajv2020({ strict: false });
   addFormats(ajv);
@@ -7121,7 +7046,7 @@ test("revision 73 agents:questions-v1 decodes shared fixture, validates OpenAPI,
     ),
   );
 
-  const raw = (await json("fixtures/contract.json")) as Record<string, any>;
+  const raw = (await json("fixtures/contract.json")) as RawContractFixture;
   const fixture = protocol.parseAidenRemoteContractFixture(raw);
   assert.equal(fixture.agentQuestions?.capability, "agents:questions-v1");
   assert.equal(fixture.agentQuestions?.answerRequest.reply, "Use the staging migration path.");
@@ -7148,20 +7073,20 @@ test("revision 73 agents:questions-v1 decodes shared fixture, validates OpenAPI,
   // Terminal agent cannot carry pendingQuestion.
   const badRoster = structuredClone(raw.agentQuestions.agentRoster);
   badRoster.agents[0].state = "completed";
-  badRoster.agents[0].finishedAt = "2026-11-30T12:04:00.000Z";
+  Object.assign(badRoster.agents[0], { finishedAt: "2026-11-30T12:04:00.000Z" });
   assert.throws(() => protocol.parseAidenRemoteChatAgentRoster(badRoster), /pendingQuestion/u);
 
   // Revision-<=72 fixture rejects agentQuestions section.
   const rev72 = structuredClone(raw);
-  delete rev72.agentWorktrees;
-  delete rev72.agentBackground;
-  delete rev72.agentControl;
-  delete rev72.agentAcceptance;
-  delete rev72.agentCustom;
-  delete rev72.agentUsage;
-  delete rev72.agentWatchdog;
-  delete rev72.agentWorkflows;
-  delete rev72.agentWorkflowResume;
+  Reflect.deleteProperty(rev72, "agentWorktrees");
+  Reflect.deleteProperty(rev72, "agentBackground");
+  Reflect.deleteProperty(rev72, "agentControl");
+  Reflect.deleteProperty(rev72, "agentAcceptance");
+  Reflect.deleteProperty(rev72, "agentCustom");
+  Reflect.deleteProperty(rev72, "agentUsage");
+  Reflect.deleteProperty(rev72, "agentWatchdog");
+  Reflect.deleteProperty(rev72, "agentWorkflows");
+  Reflect.deleteProperty(rev72, "agentWorkflowResume");
   rev72.contractRevision = 72;
   rev72.hostHealth.contractRevision = 72;
   assert.throws(
@@ -7172,8 +7097,8 @@ test("revision 73 agents:questions-v1 decodes shared fixture, validates OpenAPI,
   const { default: Ajv2020 } = await import("ajv/dist/2020.js");
   const { default: addFormats } = await import("ajv-formats");
   const spec = (await json("openapi.json")) as {
-    components: Record<string, any>;
-    paths: Record<string, any>;
+    components: Record<string, unknown>;
+    paths: Record<string, unknown>;
   };
   const ajv = new Ajv2020({ strict: false });
   addFormats(ajv);
@@ -7209,7 +7134,7 @@ test("revision 73 agents:acceptance-v1 decodes shared fixture, validates OpenAPI
     ),
   );
 
-  const raw = (await json("fixtures/contract.json")) as Record<string, any>;
+  const raw = (await json("fixtures/contract.json")) as RawContractFixture;
   const fixture = protocol.parseAidenRemoteContractFixture(raw);
   assert.equal(fixture.agentAcceptance?.capability, "agents:acceptance-v1");
   assert.equal(fixture.agentAcceptance?.agentRoster.agents[0]?.acceptanceStatus, "accepted");
@@ -7225,15 +7150,15 @@ test("revision 73 agents:acceptance-v1 decodes shared fixture, validates OpenAPI
 
   // Revision-<=72 fixture rejects agentAcceptance section.
   const rev72 = structuredClone(raw);
-  delete rev72.agentWorktrees;
-  delete rev72.agentBackground;
-  delete rev72.agentControl;
-  delete rev72.agentQuestions;
-  delete rev72.agentCustom;
-  delete rev72.agentUsage;
-  delete rev72.agentWatchdog;
-  delete rev72.agentWorkflows;
-  delete rev72.agentWorkflowResume;
+  Reflect.deleteProperty(rev72, "agentWorktrees");
+  Reflect.deleteProperty(rev72, "agentBackground");
+  Reflect.deleteProperty(rev72, "agentControl");
+  Reflect.deleteProperty(rev72, "agentQuestions");
+  Reflect.deleteProperty(rev72, "agentCustom");
+  Reflect.deleteProperty(rev72, "agentUsage");
+  Reflect.deleteProperty(rev72, "agentWatchdog");
+  Reflect.deleteProperty(rev72, "agentWorkflows");
+  Reflect.deleteProperty(rev72, "agentWorkflowResume");
   rev72.contractRevision = 72;
   rev72.hostHealth.contractRevision = 72;
   assert.throws(
@@ -7243,7 +7168,7 @@ test("revision 73 agents:acceptance-v1 decodes shared fixture, validates OpenAPI
 
   const { default: Ajv2020 } = await import("ajv/dist/2020.js");
   const { default: addFormats } = await import("ajv-formats");
-  const spec = (await json("openapi.json")) as { components: Record<string, any> };
+  const spec = (await json("openapi.json")) as { components: Record<string, unknown> };
   const ajv = new Ajv2020({ strict: false });
   addFormats(ajv);
   const rosterSchema = ajv.compile({
@@ -7274,7 +7199,7 @@ test("revision 73 agents:custom-v1 decodes shared fixture, validates OpenAPI, an
     ),
   );
 
-  const raw = (await json("fixtures/contract.json")) as Record<string, any>;
+  const raw = (await json("fixtures/contract.json")) as RawContractFixture;
   const fixture = protocol.parseAidenRemoteContractFixture(raw);
   assert.equal(fixture.agentCustom?.capability, "agents:custom-v1");
   assert.equal(fixture.agentCustom?.agentRoster.agents[0]?.agentName, "security-auditor");
@@ -7286,15 +7211,15 @@ test("revision 73 agents:custom-v1 decodes shared fixture, validates OpenAPI, an
 
   // Revision-<=72 fixture rejects agentCustom section.
   const rev72 = structuredClone(raw);
-  delete rev72.agentWorktrees;
-  delete rev72.agentBackground;
-  delete rev72.agentControl;
-  delete rev72.agentQuestions;
-  delete rev72.agentAcceptance;
-  delete rev72.agentUsage;
-  delete rev72.agentWatchdog;
-  delete rev72.agentWorkflows;
-  delete rev72.agentWorkflowResume;
+  Reflect.deleteProperty(rev72, "agentWorktrees");
+  Reflect.deleteProperty(rev72, "agentBackground");
+  Reflect.deleteProperty(rev72, "agentControl");
+  Reflect.deleteProperty(rev72, "agentQuestions");
+  Reflect.deleteProperty(rev72, "agentAcceptance");
+  Reflect.deleteProperty(rev72, "agentUsage");
+  Reflect.deleteProperty(rev72, "agentWatchdog");
+  Reflect.deleteProperty(rev72, "agentWorkflows");
+  Reflect.deleteProperty(rev72, "agentWorkflowResume");
   rev72.contractRevision = 72;
   rev72.hostHealth.contractRevision = 72;
   assert.throws(
@@ -7304,7 +7229,7 @@ test("revision 73 agents:custom-v1 decodes shared fixture, validates OpenAPI, an
 
   const { default: Ajv2020 } = await import("ajv/dist/2020.js");
   const { default: addFormats } = await import("ajv-formats");
-  const spec = (await json("openapi.json")) as { components: Record<string, any> };
+  const spec = (await json("openapi.json")) as { components: Record<string, unknown> };
   const ajv = new Ajv2020({ strict: false });
   addFormats(ajv);
   const rosterSchema = ajv.compile({
@@ -7338,7 +7263,7 @@ test("revision 73 agents:usage-v1 decodes shared fixture, validates OpenAPI, and
   assert.ok(protocol.AIDEN_REMOTE_FORBIDDEN_WIRE_KEYS.has("modelResponseAliases"));
   assert.ok(protocol.AIDEN_REMOTE_FORBIDDEN_WIRE_KEYS.has("modelScope"));
 
-  const raw = (await json("fixtures/contract.json")) as Record<string, any>;
+  const raw = (await json("fixtures/contract.json")) as RawContractFixture;
   const fixture = protocol.parseAidenRemoteContractFixture(raw);
   assert.equal(fixture.agentUsage?.capability, "agents:usage-v1");
   const agent = fixture.agentUsage?.agentRoster.agents[0];
@@ -7359,7 +7284,7 @@ test("revision 73 agents:usage-v1 decodes shared fixture, validates OpenAPI, and
   assert.throws(() => protocol.parseAidenRemoteChatAgentRoster(badCostRoster), /usage/u);
 
   const extraKeyRoster = structuredClone(raw.agentUsage.agentRoster);
-  extraKeyRoster.agents[0].usage.extra = 1;
+  Object.assign(extraKeyRoster.agents[0].usage, { extra: 1 });
   assert.throws(() => protocol.parseAidenRemoteChatAgentRoster(extraKeyRoster), /usage/u);
 
   const badLabelRoster = structuredClone(raw.agentUsage.agentRoster);
@@ -7368,15 +7293,15 @@ test("revision 73 agents:usage-v1 decodes shared fixture, validates OpenAPI, and
 
   // Revision-<=72 fixture rejects agentUsage section.
   const rev72 = structuredClone(raw);
-  delete rev72.agentWorktrees;
-  delete rev72.agentBackground;
-  delete rev72.agentControl;
-  delete rev72.agentQuestions;
-  delete rev72.agentAcceptance;
-  delete rev72.agentCustom;
-  delete rev72.agentWatchdog;
-  delete rev72.agentWorkflows;
-  delete rev72.agentWorkflowResume;
+  Reflect.deleteProperty(rev72, "agentWorktrees");
+  Reflect.deleteProperty(rev72, "agentBackground");
+  Reflect.deleteProperty(rev72, "agentControl");
+  Reflect.deleteProperty(rev72, "agentQuestions");
+  Reflect.deleteProperty(rev72, "agentAcceptance");
+  Reflect.deleteProperty(rev72, "agentCustom");
+  Reflect.deleteProperty(rev72, "agentWatchdog");
+  Reflect.deleteProperty(rev72, "agentWorkflows");
+  Reflect.deleteProperty(rev72, "agentWorkflowResume");
   rev72.contractRevision = 72;
   rev72.hostHealth.contractRevision = 72;
   assert.throws(
@@ -7386,7 +7311,7 @@ test("revision 73 agents:usage-v1 decodes shared fixture, validates OpenAPI, and
 
   const { default: Ajv2020 } = await import("ajv/dist/2020.js");
   const { default: addFormats } = await import("ajv-formats");
-  const spec = (await json("openapi.json")) as { components: Record<string, any> };
+  const spec = (await json("openapi.json")) as { components: Record<string, unknown> };
   const ajv = new Ajv2020({ strict: false });
   addFormats(ajv);
   const rosterSchema = ajv.compile({
@@ -7403,7 +7328,7 @@ test("revision 73 agents:usage-v1 decodes shared fixture, validates OpenAPI, and
 
 test("revision 73 agents:watchdog-v1 decodes shared fixture, validates OpenAPI, and enforces closed watchdogStatus & forbidden wire keys", async () => {
   const protocol = await import("./aiden-remote-protocol.js");
-  const raw = (await json("fixtures/contract.json")) as any;
+  const raw = (await json("fixtures/contract.json")) as RawContractFixture;
   assert.equal(protocol.AIDEN_REMOTE_AGENT_WATCHDOG_CONTRACT_REVISION, 73);
   assert.equal(protocol.AIDEN_REMOTE_CONTRACT_REVISION, 75);
   assert.ok(
@@ -7435,20 +7360,20 @@ test("revision 73 agents:watchdog-v1 decodes shared fixture, validates OpenAPI, 
   assert.throws(() => protocol.parseAidenRemoteChatAgentRoster(badStatusRoster));
 
   const leakRoster = structuredClone(raw.agentWatchdog.agentRoster);
-  leakRoster.agents[0].watchdogGuidance = "# secret rules";
+  Object.assign(leakRoster.agents[0], { watchdogGuidance: "# secret rules" });
   assert.throws(() => protocol.parseAidenRemoteChatAgentRoster(leakRoster));
 
   // Revision-<=72 fixture rejects agentWatchdog section.
   const rev72 = structuredClone(raw);
-  delete rev72.agentWorktrees;
-  delete rev72.agentBackground;
-  delete rev72.agentControl;
-  delete rev72.agentQuestions;
-  delete rev72.agentAcceptance;
-  delete rev72.agentCustom;
-  delete rev72.agentUsage;
-  delete rev72.agentWorkflows;
-  delete rev72.agentWorkflowResume;
+  Reflect.deleteProperty(rev72, "agentWorktrees");
+  Reflect.deleteProperty(rev72, "agentBackground");
+  Reflect.deleteProperty(rev72, "agentControl");
+  Reflect.deleteProperty(rev72, "agentQuestions");
+  Reflect.deleteProperty(rev72, "agentAcceptance");
+  Reflect.deleteProperty(rev72, "agentCustom");
+  Reflect.deleteProperty(rev72, "agentUsage");
+  Reflect.deleteProperty(rev72, "agentWorkflows");
+  Reflect.deleteProperty(rev72, "agentWorkflowResume");
   rev72.contractRevision = 72;
   rev72.hostHealth.contractRevision = 72;
   assert.throws(
@@ -7458,7 +7383,7 @@ test("revision 73 agents:watchdog-v1 decodes shared fixture, validates OpenAPI, 
 
   const { default: Ajv2020 } = await import("ajv/dist/2020.js");
   const { default: addFormats } = await import("ajv-formats");
-  const spec = (await json("openapi.json")) as { components: Record<string, any> };
+  const spec = (await json("openapi.json")) as { components: Record<string, unknown> };
   const ajv = new Ajv2020({ strict: false });
   addFormats(ajv);
   const rosterSchema = ajv.compile({
@@ -7479,7 +7404,7 @@ test("revision 73 agents:watchdog-v1 decodes shared fixture, validates OpenAPI, 
 
 test("revision 73 agents:workflows-v1 decodes shared fixture, validates OpenAPI, and enforces closed workflow & forbidden wire keys", async () => {
   const protocol = await import("./aiden-remote-protocol.js");
-  const raw = (await json("fixtures/contract.json")) as any;
+  const raw = (await json("fixtures/contract.json")) as RawContractFixture;
   assert.equal(raw.contractRevision, 75);
   assert.equal(protocol.AIDEN_REMOTE_AGENT_WORKFLOWS_CONTRACT_REVISION, 73);
   assert.equal(protocol.AIDEN_REMOTE_CONTRACT_REVISION, 75);
@@ -7517,20 +7442,20 @@ test("revision 73 agents:workflows-v1 decodes shared fixture, validates OpenAPI,
   assert.throws(() => protocol.parseAidenRemoteChatAgentRoster(badStatusRoster));
 
   const leakRoster = structuredClone(raw.agentWorkflows.agentRoster);
-  leakRoster.agents[1].workflow.skipReason = "leaked free text";
+  Object.assign(leakRoster.agents[1].workflow, { skipReason: "leaked free text" });
   assert.throws(() => protocol.parseAidenRemoteChatAgentRoster(leakRoster));
 
   // Revision-<=72 fixture rejects agentWorkflows section.
   const rev72 = structuredClone(raw);
-  delete rev72.agentWorktrees;
-  delete rev72.agentBackground;
-  delete rev72.agentControl;
-  delete rev72.agentQuestions;
-  delete rev72.agentAcceptance;
-  delete rev72.agentCustom;
-  delete rev72.agentUsage;
-  delete rev72.agentWatchdog;
-  delete rev72.agentWorkflowResume;
+  Reflect.deleteProperty(rev72, "agentWorktrees");
+  Reflect.deleteProperty(rev72, "agentBackground");
+  Reflect.deleteProperty(rev72, "agentControl");
+  Reflect.deleteProperty(rev72, "agentQuestions");
+  Reflect.deleteProperty(rev72, "agentAcceptance");
+  Reflect.deleteProperty(rev72, "agentCustom");
+  Reflect.deleteProperty(rev72, "agentUsage");
+  Reflect.deleteProperty(rev72, "agentWatchdog");
+  Reflect.deleteProperty(rev72, "agentWorkflowResume");
   rev72.contractRevision = 72;
   rev72.hostHealth.contractRevision = 72;
   assert.throws(
@@ -7540,7 +7465,7 @@ test("revision 73 agents:workflows-v1 decodes shared fixture, validates OpenAPI,
 
   const { default: Ajv2020 } = await import("ajv/dist/2020.js");
   const { default: addFormats } = await import("ajv-formats");
-  const spec = (await json("openapi.json")) as { components: Record<string, any> };
+  const spec = (await json("openapi.json")) as { components: Record<string, unknown> };
   const ajv = new Ajv2020({ strict: false });
   addFormats(ajv);
   const rosterSchema = ajv.compile({
@@ -7561,7 +7486,7 @@ test("revision 73 agents:workflows-v1 decodes shared fixture, validates OpenAPI,
 
 test("revision 73 agents:workflow-resume-v1 decodes shared fixture, enforces forbidden wire keys, and validates OpenAPI", async () => {
   const protocol = await import("./aiden-remote-protocol.js");
-  const raw = (await json("fixtures/contract.json")) as Record<string, any>;
+  const raw = (await json("fixtures/contract.json")) as RawContractFixture;
   assert.equal(raw.contractRevision, 75);
   assert.equal(protocol.AIDEN_REMOTE_CONTRACT_REVISION, 75);
   assert.ok(
@@ -7595,15 +7520,15 @@ test("revision 73 agents:workflow-resume-v1 decodes shared fixture, enforces for
 
   // Revision-<=72 fixture rejects agentWorkflowResume section.
   const rev72 = structuredClone(raw);
-  delete rev72.agentWorktrees;
-  delete rev72.agentBackground;
-  delete rev72.agentControl;
-  delete rev72.agentQuestions;
-  delete rev72.agentAcceptance;
-  delete rev72.agentCustom;
-  delete rev72.agentUsage;
-  delete rev72.agentWatchdog;
-  delete rev72.agentWorkflows;
+  Reflect.deleteProperty(rev72, "agentWorktrees");
+  Reflect.deleteProperty(rev72, "agentBackground");
+  Reflect.deleteProperty(rev72, "agentControl");
+  Reflect.deleteProperty(rev72, "agentQuestions");
+  Reflect.deleteProperty(rev72, "agentAcceptance");
+  Reflect.deleteProperty(rev72, "agentCustom");
+  Reflect.deleteProperty(rev72, "agentUsage");
+  Reflect.deleteProperty(rev72, "agentWatchdog");
+  Reflect.deleteProperty(rev72, "agentWorkflows");
   rev72.contractRevision = 72;
   rev72.hostHealth.contractRevision = 72;
   assert.throws(
@@ -7614,7 +7539,7 @@ test("revision 73 agents:workflow-resume-v1 decodes shared fixture, enforces for
   const { default: Ajv2020 } = await import("ajv/dist/2020.js");
   const { default: addFormats } = await import("ajv-formats");
   const spec = (await json("openapi.json")) as {
-    components: Record<string, any>;
+    components: Record<string, unknown>;
     paths: Record<string, unknown>;
   };
   assert.ok("/chats/{chatId}/workflows/{workflowId}/resume" in spec.paths);
@@ -7642,7 +7567,7 @@ test("revision 73 agents:workflow-resume-v1 decodes shared fixture, enforces for
 
 test("revision 74 adds inbox:events and runs:prompt-snapshot opt-ins, strict parsers, fixture, and OpenAPI schemas", async () => {
   const protocol = await import("./aiden-remote-protocol.js");
-  const raw = (await json("fixtures/contract.json")) as Record<string, any>;
+  const raw = (await json("fixtures/contract.json")) as RawContractFixture;
   assert.equal(protocol.AIDEN_REMOTE_SEAMLESS_SYNC_CONTRACT_REVISION, 74);
   assert.equal(protocol.AIDEN_REMOTE_CONTRACT_REVISION, 75);
   for (const capability of ["inbox:events", "runs:prompt-snapshot"] as const) {
@@ -7738,12 +7663,12 @@ test("revision 74 adds inbox:events and runs:prompt-snapshot opt-ins, strict par
   older.contractRevision = 73;
   older.hostHealth.contractRevision = 73;
   assert.throws(() => protocol.parseAidenRemoteContractFixture(older), /revision 74/u);
-  delete older.seamlessSync;
+  Reflect.deleteProperty(older, "seamlessSync");
   assert.equal(protocol.parseAidenRemoteContractFixture(older).seamlessSync, undefined);
 
   // OpenAPI schema validation.
   const { default: Ajv2020 } = await import("ajv/dist/2020.js");
-  const spec = (await json("openapi.json")) as { components: object; paths: Record<string, any> };
+  const spec = (await json("openapi.json")) as typeof openApiSchema;
   const ajv = new Ajv2020({ strict: false, validateFormats: false });
   const schema = (name: string) =>
     ajv.compile({ $ref: `#/components/schemas/${name}`, components: spec.components });

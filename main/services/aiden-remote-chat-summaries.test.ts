@@ -1117,6 +1117,7 @@ test("a Remote delete drops the chat's read marker and triage through the shared
       beginChatWorkspaceChange: () => () => undefined,
       beginChatDeletion: () => () => undefined,
       cancelChat: async () => undefined,
+      drainPostTurnSettlement: async () => undefined,
     },
     displayImageArtifactStore: {
       availability: () => ({ available: true }),

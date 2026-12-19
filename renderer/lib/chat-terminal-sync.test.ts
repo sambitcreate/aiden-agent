@@ -1228,3 +1228,113 @@ test("settlement waits keep waiting while main reports busy but give up when the
     "deleted",
   );
 });
+
+test("subscribeDetachedTerminalChats applies constant-size delta settlements without falling back to full refresh", async () => {
+  const channels = fakeStreamChannels();
+  const applied: string[] = [];
+  const fallbacks: string[] = [];
+  let acceptSettlement = true;
+
+  const unsubscribe = subscribeDetachedTerminalChats(
+    channels.subscribe,
+    () => {
+      assert.fail("full chat callback should not run for delta settlement");
+    },
+    (owner) => {
+      fallbacks.push(owner.streamId);
+    },
+    async (settlement) => {
+      applied.push(settlement.chatId);
+      return acceptSettlement;
+    },
+  );
+
+  try {
+    const owner = detached("detached-delta-ok", "chat-delta-ok", "workspace-1");
+    rememberDetachedLifecycleStream(owner, {
+      content: "Streaming reply",
+      reasoning: "",
+      timeline: null,
+      artifacts: [],
+      subagents: [],
+    });
+
+    channels.emit("chat:done", {
+      streamId: owner.streamId,
+      content: "Streaming reply",
+      settlement: {
+        chatId: owner.chatId,
+        message: {
+          id: "a-delta-1",
+          role: "assistant",
+          content: "Streaming reply",
+          createdAt: 20,
+        },
+        meta: {
+          id: owner.chatId,
+          title: "Delta chat",
+          workspaceId: owner.workspaceId,
+          providerId: "openai",
+          model: "gpt-4.1",
+          createdAt: 10,
+          updatedAt: 20,
+        },
+        summaryRevision: "rev-2",
+        previousSummaryRevision: "rev-1",
+        messageCount: 2,
+      },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    assert.deepEqual(applied, ["chat-delta-ok"]);
+    assert.deepEqual(fallbacks, []);
+    assert.equal(isDetachedLifecycleChatDraining(owner.chatId, owner.workspaceId), false);
+    assert.equal(detachedLifecycleChatProjection(owner.chatId, owner.workspaceId), null);
+
+    // When onSettlement rejects/returns false (diverged cache), fall back to authoritative refresh.
+    acceptSettlement = false;
+    const divergedOwner = detached("detached-delta-fallback", "chat-delta-fb", "workspace-1");
+    rememberDetachedLifecycleStream(divergedOwner, {
+      content: "Diverged reply",
+      reasoning: "",
+      timeline: null,
+      artifacts: [],
+      subagents: [],
+    });
+
+    channels.emit("chat:done", {
+      streamId: divergedOwner.streamId,
+      content: "Diverged reply",
+      settlement: {
+        chatId: divergedOwner.chatId,
+        message: {
+          id: "a-delta-2",
+          role: "assistant",
+          content: "Diverged reply",
+          createdAt: 30,
+        },
+        meta: {
+          id: divergedOwner.chatId,
+          title: "Delta chat",
+          workspaceId: divergedOwner.workspaceId,
+          providerId: "openai",
+          model: "gpt-4.1",
+          createdAt: 10,
+          updatedAt: 30,
+        },
+        summaryRevision: "rev-9",
+        previousSummaryRevision: "rev-8",
+        messageCount: 2,
+      },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    assert.deepEqual(fallbacks, ["detached-delta-fallback"]);
+    assert.equal(
+      isDetachedLifecycleChatDraining(divergedOwner.chatId, divergedOwner.workspaceId),
+      false,
+    );
+  } finally {
+    unsubscribe();
+  }
+});

@@ -135,6 +135,20 @@ export interface GenerationTimeline {
 export interface ChatTimelineNotification {
   streamId: string;
   timeline: GenerationTimeline;
+  /** Monotonic revision emitted by GenerationTimelineProjector. */
+  revision?: number;
+}
+
+export interface GenerationTimelineStepDelta {
+  generationId: string;
+  revision: number;
+  step: AgentStep;
+}
+
+export interface ChatTimelineStepNotification {
+  streamId: string;
+  revision: number;
+  step: AgentStep;
 }
 
 const STEP_STATUSES = new Set<AgentStepStatus>([
@@ -317,6 +331,72 @@ function parseThinkingStep(
       ? {}
       : { reasoningEndOffset: step.reasoningEndOffset as number }),
     ...(step.durationMs === undefined ? {} : { durationMs: step.durationMs as number }),
+  };
+}
+
+/** Validate one renderer-safe step for incremental `chat:timeline-step` deltas. */
+export function parseGenerationTimelineStep(value: unknown): AgentStep | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const step = value as Record<string, unknown>;
+  if (
+    !Number.isSafeInteger(step.order) ||
+    (step.order as number) < 0 ||
+    (step.order as number) >= MAX_GENERATION_TIMELINE_STEPS ||
+    !finiteTimestamp(step.startedAt) ||
+    !finiteTimestamp(step.updatedAt) ||
+    (step.finishedAt !== undefined && !finiteTimestamp(step.finishedAt))
+  ) {
+    return undefined;
+  }
+  const contentOffset =
+    step.contentOffset === undefined
+      ? undefined
+      : Number.isSafeInteger(step.contentOffset) && (step.contentOffset as number) >= 0
+        ? (step.contentOffset as number)
+        : null;
+  if (contentOffset === null) return undefined;
+  if (step.kind === "tool") {
+    return parseToolStep(step, step.order as number, contentOffset, true);
+  }
+  if (step.kind === "thinking") {
+    if (
+      (step.reasoningStartOffset !== undefined &&
+        (!Number.isSafeInteger(step.reasoningStartOffset) ||
+          (step.reasoningStartOffset as number) < 0)) ||
+      (step.reasoningEndOffset !== undefined &&
+        (!Number.isSafeInteger(step.reasoningEndOffset) || (step.reasoningEndOffset as number) < 0))
+    ) {
+      return undefined;
+    }
+    return parseThinkingStep(step, step.order as number, contentOffset);
+  }
+  return undefined;
+}
+
+/**
+ * Apply a single-step patch onto an existing timeline without cloning
+ * unchanged steps. Returns null if the step is not present in `timeline`.
+ */
+export function applyGenerationTimelineStep(
+  timeline: GenerationTimeline,
+  step: AgentStep,
+): GenerationTimeline | null {
+  let index = -1;
+  if (
+    step.order >= 0 &&
+    step.order < timeline.steps.length &&
+    timeline.steps[step.order]?.id === step.id
+  ) {
+    index = step.order;
+  } else {
+    index = timeline.steps.findIndex((candidate) => candidate.id === step.id);
+  }
+  if (index < 0) return null;
+  const nextSteps = timeline.steps.slice();
+  nextSteps[index] = step.order === index ? step : { ...step, order: index };
+  return {
+    ...timeline,
+    steps: nextSteps,
   };
 }
 

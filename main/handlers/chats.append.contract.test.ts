@@ -122,6 +122,7 @@ async function fixture(
       beginChatWorkspaceChange: () => () => undefined,
       beginChatDeletion: () => () => undefined,
       cancelChat: async () => undefined,
+      drainPostTurnSettlement: async () => undefined,
     },
     displayImageArtifactStore: {
       availability: () => ({ available: true }),

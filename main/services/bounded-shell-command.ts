@@ -1,5 +1,6 @@
 import { spawn, type ChildProcessByStdio } from "node:child_process";
 import type { Readable, Writable } from "node:stream";
+import { StringDecoder } from "node:string_decoder";
 import {
   createProcessGroupTerminator,
   decodeCappedUtf8,
@@ -7,6 +8,11 @@ import {
   waitForChildExit,
   type ProcessGroupProbe,
 } from "../shared/process-group.js";
+
+export interface BoundedShellCommandChunk {
+  stream: "stdout" | "stderr";
+  text: string;
+}
 
 export interface BoundedShellCommandOptions {
   command: string;
@@ -18,6 +24,11 @@ export interface BoundedShellCommandOptions {
   signal?: AbortSignal;
   /** Written to the command's stdin, which is then closed. Without it stdin is ignored. */
   input?: string;
+  /**
+   * Optional streaming callback invoked with UTF-8 decoded stdout/stderr chunks
+   * as data arrives, before process exit.
+   */
+  onChunk?: (chunk: BoundedShellCommandChunk) => void;
   /**
    * When the shell has exited but processes it started still hold its output
    * open (`npm run dev &`), return this long after the exit with
@@ -128,23 +139,58 @@ export async function runBoundedShellCommand(
   });
   const stdout: Buffer[] = [];
   const stderr: Buffer[] = [];
+  const onChunk = options.onChunk;
+  const stdoutDecoder = onChunk ? new StringDecoder("utf8") : null;
+  const stderrDecoder = onChunk ? new StringDecoder("utf8") : null;
+  let decodersFlushed = false;
   let bytes = 0;
   let timedOut = false;
   let outputLimitExceeded = false;
   let aborted = false;
 
-  const capture = (target: Buffer[]) => (chunk: Buffer | string) => {
-    const value = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-    const remaining = Math.max(0, options.maxOutputBytes - bytes);
-    if (remaining > 0) target.push(value.subarray(0, remaining));
-    bytes += value.length;
-    if (bytes > options.maxOutputBytes && !outputLimitExceeded) {
-      outputLimitExceeded = true;
-      terminator.terminate();
+  const emitChunk = (stream: "stdout" | "stderr", text: string) => {
+    if (!onChunk || !text) return;
+    try {
+      onChunk({ stream, text });
+    } catch {
+      // Streaming observer failures must never break command execution or cleanup.
     }
   };
-  const captureStdout = capture(stdout);
-  const captureStderr = capture(stderr);
+
+  const flushDecoders = () => {
+    if (decodersFlushed) return;
+    decodersFlushed = true;
+    if (stdoutDecoder) {
+      const trailing = stdoutDecoder.end();
+      if (trailing) emitChunk("stdout", trailing);
+    }
+    if (stderrDecoder) {
+      const trailing = stderrDecoder.end();
+      if (trailing) emitChunk("stderr", trailing);
+    }
+  };
+
+  const capture =
+    (target: Buffer[], stream: "stdout" | "stderr", decoder: StringDecoder | null) =>
+    (chunk: Buffer | string) => {
+      const value = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      const remaining = Math.max(0, options.maxOutputBytes - bytes);
+      if (remaining > 0) {
+        const kept = value.subarray(0, remaining);
+        target.push(kept);
+        if (decoder) {
+          const decoded = decoder.write(kept);
+          if (decoded) emitChunk(stream, decoded);
+        }
+      }
+      bytes += value.length;
+      if (bytes > options.maxOutputBytes && !outputLimitExceeded) {
+        outputLimitExceeded = true;
+        terminator.terminate();
+      }
+    };
+  const captureStdout = capture(stdout, "stdout", stdoutDecoder);
+  const captureStderr = capture(stderr, "stderr", stderrDecoder);
   child.stdout.on("data", captureStdout);
   child.stderr.on("data", captureStderr);
   const abort = () => {
@@ -165,16 +211,21 @@ export async function runBoundedShellCommand(
   const result = (
     exitCode: number | null,
     extra: Partial<BoundedShellCommandResult>,
-  ): BoundedShellCommandResult => ({
-    stdout: decodeCappedUtf8(Buffer.concat(stdout), outputLimitExceeded),
-    stderr: decodeCappedUtf8(Buffer.concat(stderr), outputLimitExceeded),
-    exitCode,
-    timedOut,
-    outputLimitExceeded,
-    aborted,
-    backgroundStopped: false,
-    ...extra,
-  });
+  ): BoundedShellCommandResult => {
+    if (!extra.leftoverOutput) {
+      flushDecoders();
+    }
+    return {
+      stdout: decodeCappedUtf8(Buffer.concat(stdout), outputLimitExceeded),
+      stderr: decodeCappedUtf8(Buffer.concat(stderr), outputLimitExceeded),
+      exitCode,
+      timedOut,
+      outputLimitExceeded,
+      aborted,
+      backgroundStopped: false,
+      ...extra,
+    };
+  };
 
   let releaseRecord: (() => Promise<void>) | undefined;
   let admissionError: unknown;

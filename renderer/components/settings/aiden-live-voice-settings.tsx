@@ -11,12 +11,12 @@ import {
 } from "../assistant/use-aiden-live-preferences";
 import {
   Field,
-  FieldSet,
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
+  SettingsDisclosure,
 } from "../ui";
 
 const RIBBON_COLORS: ReadonlyArray<{ id: AidenLiveRibbonColors; label: string }> = [
@@ -34,8 +34,12 @@ export function AidenLiveVoiceAndLookFields({
   disabled?: boolean;
   onChange(patch: AidenLivePreferencesPatch): void;
 }): React.ReactElement {
+  const ribbonLabel =
+    RIBBON_COLORS.find((colors) => colors.id === preferences.ribbonColors)?.label ?? "Spectrum";
+  const summary = `${preferences.voice} · ${preferences.speed}× · ${ribbonLabel}`;
+
   return (
-    <FieldSet title="Voice and look">
+    <SettingsDisclosure title="Voice and look" summary={summary}>
       <Field
         label="Voice"
         description="How Live sounds. A new voice starts the next time you start Live."
@@ -98,7 +102,7 @@ export function AidenLiveVoiceAndLookFields({
           </SelectContent>
         </Select>
       </Field>
-    </FieldSet>
+    </SettingsDisclosure>
   );
 }
 

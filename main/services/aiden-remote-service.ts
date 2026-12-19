@@ -1499,7 +1499,7 @@ export class AidenRemoteService {
     }
     if (!this.pairing || !this.tlsIdentity) {
       throw new Error(
-        "Aiden Remote is enabled, but its local service is not running. Check Connection settings before pairing.",
+        "Aiden Remote is enabled, but its local service is not running. Check Technical details before pairing.",
       );
     }
     const { endpoint, serverSpkiSha256 } = await this.transportEndpoint(
@@ -1709,7 +1709,7 @@ export class AidenRemoteService {
           (current.devices.some(isAidenRemoteLivePairedDevice) || current.tailscaleOwnership)
         ) {
           throw new Error(
-            "This computer already has a saved connection. Use its current method, or review Connection settings before changing it.",
+            "This computer already has a saved connection. Use its current method, or review Technical details before changing it.",
           );
         }
         if (["finishing", "awaiting_scan"].includes(this.pairingStatus()?.state ?? "")) {
@@ -1731,7 +1731,7 @@ export class AidenRemoteService {
           if (connection.httpsAvailable !== true) throw new Error("tailscale_https_unavailable");
           if (inspection && !["available", "owned"].includes(inspection.assessment.state)) {
             throw new Error(
-              "This phone connection is already in use or needs review. Open Connection settings to resolve it; nothing was replaced.",
+              "This phone connection is already in use or needs review. Open Technical details to resolve it; nothing was replaced.",
             );
           }
         }
@@ -1788,14 +1788,14 @@ export class AidenRemoteService {
             }
             if (localCleanupFailed) {
               throw new Error(
-                "Phone setup did not finish and cleanup could not be confirmed. Check Connection settings before trying again.",
+                "Phone setup did not finish and cleanup could not be confirmed. Check Technical details before trying again.",
               );
             }
             if (routeCleanupFailed) {
               throw new Error(
                 current.enabled
-                  ? "Phone setup did not finish, and the new Tailscale route could not be removed. Existing local access stayed on; check Connection settings before trying again."
-                  : "Phone setup did not finish. Local access was turned off, but the new Tailscale route could not be removed. Check Connection settings before trying again.",
+                  ? "Phone setup did not finish, and the new Tailscale route could not be removed. Existing local access stayed on; check Technical details before trying again."
+                  : "Phone setup did not finish. Local access was turned off, but the new Tailscale route could not be removed. Check Technical details before trying again.",
               );
             }
           }
