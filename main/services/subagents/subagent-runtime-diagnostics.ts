@@ -49,8 +49,8 @@ export {
 
 const MAX_FIELD_CHARS = 240;
 const MAX_DETAIL_CHARS = 1_024;
-const ANSI_ESCAPE_PATTERN = /\u001b\[[0-?]*[ -/]*[@-~]/gu; // eslint-disable-line no-control-regex
-const CONTROL_CHARACTER_PATTERN = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/gu; // eslint-disable-line no-control-regex
+const ANSI_ESCAPE_PATTERN = /\u001b\[[0-?]*[ -/]*[@-~]/gu; // eslint-disable-line no-control-regex -- strip ANSI escapes from diagnostic output
+const CONTROL_CHARACTER_PATTERN = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/gu; // eslint-disable-line no-control-regex -- strip control characters from diagnostic output
 
 export function createSubagentDiagnosticId(): string {
   return `SA-${randomUUID()}`;

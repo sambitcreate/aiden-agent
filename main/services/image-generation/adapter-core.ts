@@ -211,7 +211,7 @@ export function providerDetail(value: unknown): string | undefined {
     }
   }
   if (!text) return undefined;
-  /* eslint-disable no-control-regex */
+  /* eslint-disable no-control-regex -- strip control characters from provider error and status text */
   const clean = text
     .replace(/[\u0000-\u001f\u007f]+/gu, " ")
     .replace(/\s+/gu, " ")

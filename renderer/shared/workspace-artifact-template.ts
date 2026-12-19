@@ -1111,7 +1111,7 @@ function refProblem(text: string, remote: boolean): string | undefined {
   if (/^[-+]/u.test(text))
     return "no leading - or + (git reads them as an option or a forced push)";
   if (text.includes(":")) return "no : (git reads it as a mapping that renames or deletes a ref)";
-  // eslint-disable-next-line no-control-regex
+  // eslint-disable-next-line no-control-regex -- reject control characters in git ref and path arguments
   if (/[\u0000-\u0020\u007f*?[\\^~]/u.test(text))
     return "no spaces, control characters or * ? [ \\ ^ ~ (globs and revision syntax)";
   if (text.includes("..") || text.includes("@{") || text === "@")
@@ -1141,7 +1141,7 @@ function revProblem(text: string): string | undefined {
   if (/^[-+]/u.test(text)) return "no leading - or + (git reads them as an option)";
   if (text.includes(":"))
     return "no : (git reads REV:path as a file from the repository root; write the file as its own value, as in git show HEAD:{{file}})";
-  // eslint-disable-next-line no-control-regex
+  // eslint-disable-next-line no-control-regex -- reject control characters in git ref and path arguments
   if (/[\u0000-\u0020\u007f*?[\\]/u.test(text))
     return "no spaces, control characters or * ? [ \\ (globs)";
   if (/^[./]/u.test(text)) return "no leading . or / (git reads it as a path)";

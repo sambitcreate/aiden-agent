@@ -35,6 +35,7 @@ function needsFor(decisions = allTrue, overrides = {}) {
     static: { result: "success" },
     unit: { result: "success" },
     verify: { result: "success" },
+    "wire-budget": { result: "success" },
   };
   return { decisions, needs: { ...needs, ...overrides } };
 }
@@ -62,6 +63,7 @@ test("a conditional job may be skipped only for its explicitly false area", () =
     e2e: { result: "skipped" },
     unit: { result: "skipped" },
     verify: { result: "skipped" },
+    "wire-budget": { result: "skipped" },
   });
   assert.equal(evaluateRequiredGate(needs, decisions).ok, true);
 
@@ -95,6 +97,7 @@ test("a job selected by several areas may skip only when all of them are false",
     static: { result: "skipped" },
     unit: { result: "skipped" },
     verify: { result: "skipped" },
+    "wire-budget": { result: "skipped" },
   });
   assert.deepEqual(evaluateRequiredGate(cliNeeds, cliOnly).failures, [
     { job: "static", reason: "unexpected-skip" },

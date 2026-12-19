@@ -1114,6 +1114,27 @@ function noRawColorLiteral(file, text) {
   return hits;
 }
 
+// remote-protocol-barrel-only — keep main/services/aiden-remote-protocol.ts as a thin re-export barrel.
+function remoteProtocolBarrelOnly(file, text) {
+  if (file !== "main/services/aiden-remote-protocol.ts") return [];
+  const sourceFile = parse(file, text);
+  const hits = [];
+  for (const statement of sourceFile.statements) {
+    const isReExport =
+      ts.isExportDeclaration(statement) &&
+      statement.moduleSpecifier !== undefined &&
+      ts.isStringLiteral(statement.moduleSpecifier);
+    if (!isReExport) {
+      hits.push({
+        line: lineOf(sourceFile, statement),
+        message:
+          "main/services/aiden-remote-protocol.ts is a thin re-export barrel; add new declarations under main/services/remote-protocol/",
+      });
+    }
+  }
+  return hits;
+}
+
 // no-render-ref-write — mutating a React ref's `.current` during render makes renders impure,
 // retains stale closures, and breaks concurrent rendering. Use `useStableCallback` for handlers
 // or synchronize non-callable refs in a commit-phase effect (`useInsertionEffect`/`useLayoutEffect`).
@@ -1501,6 +1522,7 @@ export const RULES = {
   "no-decorative-status-border": noDecorativeStatusBorder,
   "no-stacked-focus-ring": noStackedFocusRing,
   "no-raw-color-literal": noRawColorLiteral,
+  "remote-protocol-barrel-only": remoteProtocolBarrelOnly,
   "no-render-ref-write": noRenderRefWrite,
   "no-unreasoned-state-sync": noUnreasonedStateSync,
   "no-hookless-use-function": noHooklessUseFunction,

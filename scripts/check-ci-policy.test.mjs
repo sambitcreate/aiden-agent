@@ -3279,6 +3279,7 @@ test("verify:static, type-check heap limits, and contributor docs stay in parity
     "lint",
     "check:aiden-rules",
     "check:frozen-migrations",
+    "check:knip",
   ]);
 
   const { STATIC_VERIFICATION_GATES } = await import("./run-verify-static.mjs");
@@ -3810,6 +3811,8 @@ test("workflows pin actions to 40-char SHAs, resolve dependencies, and configure
   // that runs electron/install.js without a preceding platform cache fails here.
   const { installerJobs, packagingJobs } = assertElectronCacheCoverage(workflowDocs);
   assert.deepEqual(installerJobs.toSorted(), [
+    "benchmarks.yml:macos-transcript-benchmark",
+    "benchmarks.yml:ubuntu-benchmarks",
     "ci.yml:build",
     "ci.yml:catalog",
     "ci.yml:e2e",
@@ -3823,6 +3826,7 @@ test("workflows pin actions to 40-char SHAs, resolve dependencies, and configure
     "ci.yml:static",
     "ci.yml:unit",
     "ci.yml:verify",
+    "ci.yml:wire-budget",
     "linux-installers.yml:build",
     "release.yml:linux-release",
     "release.yml:macos-build",
@@ -4722,6 +4726,41 @@ test("workflow failure receipts require explicit details argument and gate relea
       name,
     );
   }
+});
+
+test("wire-budget-report.yml stays isolated to trusted default-branch .github/scripts and benchmarks.yml splits Ubuntu and macOS runs", async () => {
+  const wireReportWorkflow = parse(
+    await readFile(new URL("../.github/workflows/wire-budget-report.yml", import.meta.url), "utf8"),
+  );
+  assert.deepEqual(wireReportWorkflow.permissions, { contents: "read" });
+  assert.deepEqual(wireReportWorkflow.on?.workflow_run?.workflows, ["CI"]);
+  assert.deepEqual(wireReportWorkflow.on?.workflow_run?.types, ["completed"]);
+
+  const reportJobNames = Object.keys(wireReportWorkflow.jobs ?? {});
+  assert.deepEqual(reportJobNames, ["comment"]);
+  const commentJob = wireReportWorkflow.jobs.comment;
+  assert.equal(commentJob["runs-on"], "ubuntu-24.04");
+  assert.deepEqual(commentJob.permissions, {
+    contents: "read",
+    actions: "read",
+    "pull-requests": "write",
+  });
+  const checkoutStep = commentJob.steps.find((step) =>
+    String(step.uses ?? "").startsWith("actions/checkout@"),
+  );
+  assert.ok(checkoutStep, "wire-budget-report.yml must check out trusted scripts");
+  assert.equal(checkoutStep.with?.ref, "${{ github.event.repository.default_branch }}");
+  assert.equal(checkoutStep.with?.["sparse-checkout"], ".github/scripts");
+  assert.equal(checkoutStep.with?.["sparse-checkout-cone-mode"], false);
+  assert.equal(checkoutStep.with?.["persist-credentials"], false);
+
+  const benchmarksWorkflow = parse(
+    await readFile(new URL("../.github/workflows/benchmarks.yml", import.meta.url), "utf8"),
+  );
+  assert.deepEqual(benchmarksWorkflow.permissions, { contents: "read" });
+  assert.ok(Array.isArray(benchmarksWorkflow.on?.schedule));
+  assert.equal(benchmarksWorkflow.jobs["ubuntu-benchmarks"]?.["runs-on"], "ubuntu-24.04");
+  assert.equal(benchmarksWorkflow.jobs["macos-transcript-benchmark"]?.["runs-on"], "macos-26");
 });
 
 test("opencode-pty manifest matches build script pins and every CI/release packaging path runs terminal:vendor", async () => {

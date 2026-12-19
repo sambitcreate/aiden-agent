@@ -610,7 +610,7 @@ export function _compileTimeContracts(registrar: TrustedIpcRegistrar<FakeEvent>)
   });
 
   // 1. Missing handler in exhaustive group binding is a compile error.
-  // @ts-expect-error Missing "ct:one" handler
+  // @ts-expect-error -- Missing "ct:one" handler
   bindTrustedIpcGroup(sampleGroup, registrar, {
     "ct:zero": { handle: () => 1 },
   });
@@ -618,7 +618,7 @@ export function _compileTimeContracts(registrar: TrustedIpcRegistrar<FakeEvent>)
   // 2. Omitting decode when endpoint has payload arguments is a compile error.
   bindTrustedIpcGroup(sampleGroup, registrar, {
     "ct:zero": { handle: () => 1 },
-    // @ts-expect-error Missing decode for non-empty args tuple
+    // @ts-expect-error -- Missing decode for non-empty args tuple
     "ct:one": { handle: (_event, botId: string) => botId.length > 0 },
   });
 
@@ -626,7 +626,7 @@ export function _compileTimeContracts(registrar: TrustedIpcRegistrar<FakeEvent>)
   bindTrustedIpcGroup(sampleGroup, registrar, {
     "ct:zero": { handle: () => 1 },
     "ct:one": {
-      // @ts-expect-error Decoder returns number instead of string
+      // @ts-expect-error -- Decoder returns number instead of string
       decode: singleArg(() => 42),
       handle: (_event, botId) => botId.length > 0,
     },
@@ -635,7 +635,7 @@ export function _compileTimeContracts(registrar: TrustedIpcRegistrar<FakeEvent>)
   // 4. Mismatched return type is a compile error.
   bindTrustedIpcGroup(sampleGroup, registrar, {
     "ct:zero": {
-      // @ts-expect-error Handler returns string instead of number
+      // @ts-expect-error -- Handler returns string instead of number
       handle: () => "wrong",
     },
     "ct:one": {

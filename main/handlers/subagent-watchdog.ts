@@ -18,7 +18,7 @@ import {
 
 const DIGEST_PATTERN = /^[0-9a-f]{64}$/u;
 const MAX_WORKSPACE_ID_CHARS = 128;
-// eslint-disable-next-line no-control-regex
+// eslint-disable-next-line no-control-regex -- reject control characters in watchdog IPC payloads
 const CONTROL_CHAR = /[\u0000-\u001f\u007f]/u;
 
 function invalidRequest(): never {

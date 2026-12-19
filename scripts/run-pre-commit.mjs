@@ -109,6 +109,7 @@ export function shouldRunCiPolicy({ present, deleted }) {
       file === "tsconfig.renderer.json" ||
       file.endsWith("/tsconfig.json") ||
       file === "main/services/aiden-remote-protocol.ts" ||
+      file.startsWith("main/services/remote-protocol/") ||
       file === ".git-blame-ignore-revs" ||
       ESLINT_CONFIG_FILE_PATTERN.test(file) ||
       file.startsWith(".oxfmtrc") ||

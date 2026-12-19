@@ -180,7 +180,7 @@ test("image actions name images by asset id only, with exact keys per op", () =>
     op: "save-all",
     assetIds: many,
   });
-  // eslint-disable-next-line no-sparse-arrays
+  // eslint-disable-next-line no-sparse-arrays -- intentionally testing sparse array input handling
   const sparse = [ASSET, , ASSET];
   refuses(parseImageActionRequest, [
     { op: "reveal-folder", assetId: ASSET },
