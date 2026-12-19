@@ -134,6 +134,8 @@ export interface ChatApplicationDependencies {
   piCompactionSessionStore: Pick<typeof piCompactionSessionStore, "deleteChat"> &
     Partial<Pick<typeof piCompactionSessionStore, "recordWorkspaceAttached">>;
   chatPullRequestStore?: Pick<ChatPullRequestStore, "deleteChat">;
+  /** Best-effort cleanup of per-turn Git checkpoint refs when a chat is deleted. */
+  deleteChatTurnCheckpoints?: (chatId: string, folderPath: string | undefined) => Promise<void>;
   /**
    * A deleted chat's comments and view leave its workspace's canvas; the
    * canvas itself is the workspace's and stays.
@@ -1032,6 +1034,13 @@ export function createChatApplicationService(deps: ChatApplicationDependencies) 
           } catch (error) {
             deps.logError("git", "Could not delete the chat's pull request links.", error);
             throw new Error("Aiden could not delete this chat's pull request links.");
+          }
+          if (deps.deleteChatTurnCheckpoints) {
+            const checkpointWorkspaceId = persistedChatWorkspaceId(current.workspaceId);
+            const checkpointWorkspace = checkpointWorkspaceId
+              ? await deps.configStore.getWorkspace(checkpointWorkspaceId).catch(() => undefined)
+              : undefined;
+            await deps.deleteChatTurnCheckpoints(chatId, checkpointWorkspace?.folderPath);
           }
           deps.designGrants?.revokeChat(chatId);
           deps.designStylesWatch?.clearChat(chatId);

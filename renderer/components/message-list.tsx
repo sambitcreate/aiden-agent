@@ -34,6 +34,7 @@ import {
 import { ReasoningBlock } from "./reasoning-block";
 import { SubagentChips } from "./subagent-chips";
 import { TurnFooter } from "./turn-footer";
+import type { GitTurnRollbackResult } from "../lib/types";
 import { turnFooterItems } from "../shared/assistant-turn-stats";
 import {
   activityTimelineFragment,
@@ -229,6 +230,14 @@ interface MessageListProps {
   onLoadOlder?: () => void;
   /** Load the next page of newer messages when scrolling near the bottom while viewing history. */
   onLoadNewer?: () => void;
+  /** Open the per-turn diff in ReviewPanel for a settled assistant turn. */
+  onOpenTurnDiff?: (turnId: string) => void;
+  /** Trigger guarded rollback for a settled assistant turn. */
+  onRollbackTurn?: (
+    turnId: string,
+  ) => Promise<import("../shared/turn-checkpoints").GitTurnRollbackResult | void>;
+  /** Copy the reverse patch (`post -> pre`) for a settled assistant turn. */
+  onCopyReversePatch?: (turnId: string) => Promise<boolean>;
   /** Jump directly to the oldest page when pressing `Home`. */
   onJumpToOldest?: () => void;
   /** Jump directly to the newest page when pressing `End` while viewing history. */
@@ -954,9 +963,31 @@ function proselessActions(
   return <MessageActions copyText="" footer={footer} fork={fork} />;
 }
 
-function settledTurnFooter(message: ChatMessage): React.ReactNode {
+function settledTurnFooter(
+  message: ChatMessage,
+  callbacks?: {
+    onOpenTurnDiff?: (turnId: string) => void;
+    onRollbackTurn?: (
+      turnId: string,
+    ) => Promise<import("../shared/turn-checkpoints").GitTurnRollbackResult | void>;
+    onCopyReversePatch?: (turnId: string) => Promise<boolean>;
+  },
+): React.ReactNode {
   const items = turnFooterItems(message);
-  return items.length > 0 ? <TurnFooter items={items} /> : undefined;
+  const checkpoint = message.turnCheckpoint;
+  const hasCheckpointActions = Boolean(
+    checkpoint && checkpoint.hasChanges && callbacks?.onOpenTurnDiff,
+  );
+  if (items.length === 0 && !hasCheckpointActions) return undefined;
+  return (
+    <TurnFooter
+      items={items}
+      checkpoint={checkpoint}
+      onOpenTurnDiff={callbacks?.onOpenTurnDiff}
+      onRollbackTurn={callbacks?.onRollbackTurn}
+      onCopyReversePatch={callbacks?.onCopyReversePatch}
+    />
+  );
 }
 
 interface SettledMessageRowProps {
@@ -1003,6 +1034,11 @@ interface SettledMessageRowProps {
   renderSettledUiVisual?: (visual: ChatUiVisualV1, message: ChatMessage) => React.ReactNode;
   /** False for a chat stored on a paired host: Save and Copy read this Mac's chats. */
   storedImageActions?: boolean;
+  onOpenTurnDiff?: (turnId: string) => void;
+  onRollbackTurn?: (
+    turnId: string,
+  ) => Promise<import("../shared/turn-checkpoints").GitTurnRollbackResult | void>;
+  onCopyReversePatch?: (turnId: string) => Promise<boolean>;
 }
 
 /**
@@ -1038,6 +1074,9 @@ const SettledMessageRow = React.memo(function SettledMessageRow({
   uiVisuals,
   renderSettledUiVisual,
   storedImageActions = true,
+  onOpenTurnDiff,
+  onRollbackTurn,
+  onCopyReversePatch,
 }: SettledMessageRowProps) {
   const placements = message?.htmlArtifactPlacements;
   const { visualPlacements, wideVisuals } = React.useMemo(() => {
@@ -1145,7 +1184,11 @@ const SettledMessageRow = React.memo(function SettledMessageRow({
           // Snapshots exist for phones; Aiden Agent draws the visual itself.
           attachments={attachmentsShownWithVisuals(message)}
           readAloud={readAloud}
-          footer={settledTurnFooter(message)}
+          footer={settledTurnFooter(message, {
+            onOpenTurnDiff,
+            onRollbackTurn,
+            onCopyReversePatch,
+          })}
           fork={fork}
           imageActions={imageActions}
           imagePlacements={imagePlacements}
@@ -1553,6 +1596,9 @@ export const MessageList = React.memo(function MessageList({
   storedImageActions = true,
   draftWorktreeSend,
   draftWorktreeGrabbedElements,
+  onOpenTurnDiff,
+  onRollbackTurn,
+  onCopyReversePatch,
   compact = false,
 }: MessageListProps) {
   const workDetails = useAppearancePreference("workDetails");
@@ -2282,6 +2328,9 @@ export const MessageList = React.memo(function MessageList({
                 showDraftWorktreeSend={showDraftWorktreeSend}
                 draftWorktreeSend={draftWorktreeSend}
                 draftWorktreeGrabbedElements={draftWorktreeGrabbedElements}
+                onOpenTurnDiff={onOpenTurnDiff}
+                onRollbackTurn={onRollbackTurn}
+                onCopyReversePatch={onCopyReversePatch}
                 onOpenSubagent={onOpenSubagent}
                 subagentsEnabled={subagentsEnabled}
                 backgroundSubagents={backgroundSubagents}
@@ -2369,6 +2418,9 @@ interface SettledTranscriptProps {
   streamingRowVisible: boolean;
   settlingIndex: number;
   liveSubagentRunIds: readonly string[];
+  onOpenTurnDiff?: (turnId: string) => void;
+  onRollbackTurn?: (turnId: string) => Promise<GitTurnRollbackResult | void>;
+  onCopyReversePatch?: (turnId: string) => Promise<boolean>;
 }
 
 const SettledTranscript = React.memo(function SettledTranscript({
@@ -2406,6 +2458,9 @@ const SettledTranscript = React.memo(function SettledTranscript({
   streamingRowVisible,
   settlingIndex,
   liveSubagentRunIds,
+  onOpenTurnDiff,
+  onRollbackTurn,
+  onCopyReversePatch,
 }: SettledTranscriptProps) {
   const transcriptRows: React.ReactNode[] = [];
 
@@ -2469,6 +2524,9 @@ const SettledTranscript = React.memo(function SettledTranscript({
         uiVisuals={uiByMessage.get(message.id)}
         renderSettledUiVisual={renderSettledUiVisual}
         storedImageActions={storedImageActions}
+        onOpenTurnDiff={onOpenTurnDiff}
+        onRollbackTurn={onRollbackTurn}
+        onCopyReversePatch={onCopyReversePatch}
       />,
     );
     if (forkSummary?.afterMessageId === message.id) {

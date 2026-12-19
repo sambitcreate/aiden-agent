@@ -5297,6 +5297,40 @@ export function ChatPane({ chatId }: { chatId: string }) {
       readAloudState.latestSource,
     ],
   );
+  const handleRollbackTurn = React.useCallback(
+    async (turnId: string) => {
+      if (!effectiveWorkspaceId) return undefined;
+      const result = await gitApi.rollbackTurn(effectiveWorkspaceId, { chatId, turnId });
+      if (result.ok) {
+        await Promise.all([
+          qc.invalidateQueries({ queryKey: queryKeys.gitReview(effectiveWorkspaceId) }),
+          qc.invalidateQueries({
+            queryKey: queryKeys.gitTurnCheckpoints(effectiveWorkspaceId, chatId),
+          }),
+          qc.invalidateQueries({ queryKey: queryKeys.chat(chatId) }),
+        ]);
+      }
+      return result;
+    },
+    [chatId, effectiveWorkspaceId, qc],
+  );
+  const handleCopyReversePatch = React.useCallback(
+    async (turnId: string) => {
+      if (!effectiveWorkspaceId) return false;
+      try {
+        const reverse = await gitApi.turnDiff(effectiveWorkspaceId, {
+          chatId,
+          turnId,
+          reverse: true,
+        });
+        await navigator.clipboard.writeText(reverse.patch);
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    [chatId, effectiveWorkspaceId],
+  );
   const liveTurnContext = React.useMemo<LiveTurnMessageListContext>(
     () => ({
       workspaceId: effectiveWorkspaceId,
@@ -6142,6 +6176,9 @@ export function ChatPane({ chatId }: { chatId: string }) {
                 onFork={forkFromTranscript}
                 forkDisabledReason={forkDisabledReason}
                 onForkWithSummary={handleForkWithSummary}
+                onOpenTurnDiff={effectiveWorkspaceId ? environmentPanel.openTurnDiff : undefined}
+                onRollbackTurn={effectiveWorkspaceId ? handleRollbackTurn : undefined}
+                onCopyReversePatch={effectiveWorkspaceId ? handleCopyReversePatch : undefined}
                 hasOlder={!openedDraft && chat.data?.windowHasOlder === true}
                 hasNewer={!openedDraft && chat.data?.windowHasNewer === true}
                 onLoadOlder={openedDraft ? undefined : handleLoadOlder}

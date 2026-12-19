@@ -133,7 +133,7 @@ export const EnvironmentPanelLazyViewsContext = React.createContext<EnvironmentP
 });
 
 export type { EnvironmentPanelTab } from "../lib/environment-panel-state";
-export type EnvironmentReviewMode = "changes" | "compare";
+export type EnvironmentReviewMode = "changes" | "compare" | "turn";
 
 interface EnvironmentSubagentContext {
   chatId: string | null;
@@ -185,6 +185,7 @@ export interface EnvironmentPanelContextValue {
   selectedArtifactId: string | null;
   selectArtifact: (artifactId: string | null) => void;
   reviewMode: EnvironmentReviewMode;
+  selectedReviewTurnId: string | null;
   fileRequest: EnvironmentFileRequest | null;
   closeAll: () => void;
   openTools: () => void;
@@ -210,6 +211,8 @@ export interface EnvironmentPanelContextValue {
   toggleQuickView: () => void;
   openFile: (path: string) => void;
   openReview: (mode: EnvironmentReviewMode) => void;
+  openTurnDiff: (turnId: string) => void;
+  selectReviewTurn: (turnId: string | null) => void;
   subagents: EnvironmentSubagentContext;
   subagentViews: SubagentRunView[];
   selectedSubagentRunId: string | null;
@@ -303,6 +306,8 @@ export type EnvironmentActionsContextValue = Pick<
   | "toggleQuickView"
   | "openFile"
   | "openReview"
+  | "openTurnDiff"
+  | "selectReviewTurn"
   | "announceSubagentDetail"
   | "syncSubagents"
   | "releaseSubagents"
@@ -351,6 +356,7 @@ export type EnvironmentSurfaceContextValue = Pick<
   | "subagentsEnabled"
   | "devicesEnabled"
   | "reviewMode"
+  | "selectedReviewTurnId"
   | "fileRequest"
 >;
 
@@ -630,6 +636,7 @@ export function EnvironmentPanelProvider({ children }: React.PropsWithChildren) 
     fallbackToolsTab,
   );
   const [reviewMode, setReviewMode] = React.useState<EnvironmentReviewMode>("changes");
+  const [selectedReviewTurnId, setSelectedReviewTurnId] = React.useState<string | null>(null);
   const [fileRequest, setFileRequest] = React.useState<EnvironmentFileRequest | null>(null);
   const [editorState, setEditorState] = React.useState<FilesEditorState>(EMPTY_EDITOR_STATE);
   const [agentBusy, setAgentBusy] = React.useState(false);
@@ -1018,11 +1025,26 @@ export function EnvironmentPanelProvider({ children }: React.PropsWithChildren) 
     (mode: EnvironmentReviewMode) => {
       setReviewMode(mode);
       const owner = navigationOwnerRef.current;
-      if (owner) localStorage.setItem(`${REVIEW_MODE_STORAGE_KEY}.${owner}`, mode);
+      if (owner && (mode === "changes" || mode === "compare")) {
+        localStorage.setItem(`${REVIEW_MODE_STORAGE_KEY}.${owner}`, mode);
+      }
       showTools("review");
     },
     [showTools],
   );
+
+  const openTurnDiff = React.useCallback(
+    (turnId: string) => {
+      setSelectedReviewTurnId(turnId);
+      setReviewMode("turn");
+      showTools("review");
+    },
+    [showTools],
+  );
+
+  const selectReviewTurn = React.useCallback((turnId: string | null) => {
+    setSelectedReviewTurnId(turnId);
+  }, []);
 
   const syncSubagents = React.useCallback(
     (
@@ -2045,6 +2067,8 @@ export function EnvironmentPanelProvider({ children }: React.PropsWithChildren) 
       toggleQuickView,
       openFile,
       openReview,
+      openTurnDiff,
+      selectReviewTurn,
       announceSubagentDetail,
       syncSubagents,
       releaseSubagents,
@@ -2083,6 +2107,7 @@ export function EnvironmentPanelProvider({ children }: React.PropsWithChildren) 
       openSubagent,
       openSubagentForChat,
       openTools,
+      openTurnDiff,
       readSubagentWorktreeDiff,
       refetchSubagentTranscript,
       releaseSubagents,
@@ -2092,6 +2117,7 @@ export function EnvironmentPanelProvider({ children }: React.PropsWithChildren) 
       retrySubagent,
       retrySubagentDetail,
       retrySubagentTranscript,
+      selectReviewTurn,
       selectSubagent,
       setActiveChat,
       setAgentBusy,
@@ -2145,6 +2171,7 @@ export function EnvironmentPanelProvider({ children }: React.PropsWithChildren) 
       subagentsEnabled,
       devicesEnabled,
       reviewMode,
+      selectedReviewTurnId,
       fileRequest,
     }),
     [
@@ -2153,6 +2180,7 @@ export function EnvironmentPanelProvider({ children }: React.PropsWithChildren) 
       fileRequest,
       openTabs,
       reviewMode,
+      selectedReviewTurnId,
       subagentsEnabled,
       surfaceMode,
       surfaceState.frontSurface,

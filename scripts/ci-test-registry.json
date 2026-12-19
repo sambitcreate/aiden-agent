@@ -176,6 +176,8 @@
         "main/services/generation-runtime.test.ts",
         "main/services/git-executable.test.ts",
         "main/services/git-repo-watcher.test.ts",
+        "main/services/checkpoint-restore-safety.test.ts",
+        "main/services/git-turn-checkpoints.test.ts",
         "main/services/github-pull-request.test.ts",
         "main/services/github/github-credentials.test.ts",
         "main/services/github/github-api.test.ts",

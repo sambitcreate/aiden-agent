@@ -3282,6 +3282,32 @@ export function createChatStore(
       }
       return updated;
     },
+
+    /** Record when a turn's Git checkpoint was rolled back in place. */
+    async markTurnCheckpointRolledBack(
+      id: string,
+      turnId: string,
+      rolledBackAt: number,
+    ): Promise<Chat | null> {
+      return shared([id], true, async () => {
+        const chat = await readChat(id, "owner");
+        if (!chat) return null;
+        let matched = false;
+        for (const message of chat.messages) {
+          if (message.role === "assistant" && message.turnCheckpoint?.turnId === turnId) {
+            message.turnCheckpoint = {
+              ...message.turnCheckpoint,
+              rolledBackAt,
+            };
+            matched = true;
+          }
+        }
+        if (!matched) return chat;
+        chat.updatedAt = Date.now();
+        await writeChatAndMeta(chat);
+        return chat;
+      });
+    },
   };
 }
 

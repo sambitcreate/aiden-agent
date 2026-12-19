@@ -153,6 +153,10 @@ import {
   type BotFileToolLocation,
 } from "./bot-file-tool-router.js";
 import { generationGitContext } from "./generation-git-context.js";
+import {
+  capturePostTurnCheckpointAndPrune,
+  capturePreTurnCheckpoint,
+} from "./git-turn-checkpoints.js";
 import { configStore } from "./config-store.js";
 import { chatStore } from "./chat-store.js";
 import { createChatMcpAppsExtension, mcpAppsTurnNoteForChat } from "./mcp-apps-main.js";
@@ -5345,6 +5349,14 @@ export const llmClient = {
       leadRunTaint,
       startedChatTrust,
     } = setup;
+    const checkpointTurnId = options.turnId ?? streamId;
+    const preTurnCheckpoint = await capturePreTurnCheckpoint(
+      folderPath,
+      params.chatId,
+      checkpointTurnId,
+      initialization.controller.signal,
+      (message, error) => logger.warn("git", message, error),
+    );
     // Claim checks tell connector failures by the tools' real MCP identity.
     const claimCheckOptions = {
       isConnectorTool: (name: string) =>
@@ -5757,6 +5769,15 @@ export const llmClient = {
         // flushing (250ms wait) and artifact side effects run asynchronously
         // in PostTurnSettlementQueue after chat:done / chat:error is sent.
         await subagentSupervisor?.flush({ skipTranscripts: true });
+        const turnCheckpoint = await capturePostTurnCheckpointAndPrune(
+          folderPath,
+          params.chatId,
+          checkpointTurnId,
+          preTurnCheckpoint,
+          {
+            onWarn: (message, error) => logger.warn("git", message, error),
+          },
+        );
         const previousSummaryRevision = (await chatStore.getMeta(params.chatId))?.summaryRevision;
         const chat = await chatStore.appendMessage(
           params.chatId,
@@ -5780,6 +5801,7 @@ export const llmClient = {
               finishedAt: Math.max(finalTimeline.startedAt, finalTimeline.finishedAt ?? Date.now()),
               ...(turnUsage ? { usage: turnUsage } : {}),
             },
+            ...(turnCheckpoint ? { turnCheckpoint } : {}),
             subagents,
             attachments: assistantAttachments.length > 0 ? assistantAttachments : undefined,
             appPanels: appPanels.length ? appPanels : undefined,

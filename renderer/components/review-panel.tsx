@@ -1,13 +1,15 @@
 import * as React from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertCircle,
   Binary,
   Check,
+  Copy,
   FileCode2,
   GitBranch,
   GitCompareArrows,
   RefreshCw,
+  RotateCcw,
 } from "lucide-react";
 import {
   Button,
@@ -21,9 +23,22 @@ import {
 } from "./ui";
 import { gitApi } from "../lib/ipc";
 import { errorMessage } from "../lib/ipc-error";
-import { useGitBranches, useGitComparison, useGitReview } from "../lib/queries";
+import {
+  useGitBranches,
+  useGitComparison,
+  useGitReview,
+  useGitTurnCheckpoints,
+  useGitTurnDiff,
+} from "../lib/queries";
+import { queryKeys } from "../lib/query-keys";
 import { cn } from "../lib/ui-utils";
-import type { GitComparison, GitFileDiff, GitReviewFile, Workspace } from "../lib/types";
+import type {
+  CheckpointRestoreSafetyResult,
+  GitComparison,
+  GitFileDiff,
+  GitReviewFile,
+  Workspace,
+} from "../lib/types";
 import type { EnvironmentReviewMode } from "./environment-panel";
 import { ChatPullRequestReviewFooter } from "./chat-pull-requests";
 
@@ -780,22 +795,420 @@ function CompareBranchPanel({
   );
 }
 
+function TurnDiffPanel({
+  workspace,
+  chatId,
+  active,
+  selectedTurnId,
+  onSelectTurnId,
+  onOpenFile,
+}: {
+  workspace: Workspace | undefined;
+  chatId?: string;
+  active: boolean;
+  selectedTurnId?: string | null;
+  onSelectTurnId?: (turnId: string | null) => void;
+  onOpenFile: (path: string) => void;
+}) {
+  const queryClient = useQueryClient();
+  const checkpointsQuery = useGitTurnCheckpoints(workspace?.id, chatId, active);
+  const checkpoints = React.useMemo(
+    () => checkpointsQuery.data?.checkpoints ?? [],
+    [checkpointsQuery.data?.checkpoints],
+  );
+  const effectiveTurnId = React.useMemo(() => {
+    if (selectedTurnId && checkpoints.some((item) => item.checkpoint.turnId === selectedTurnId)) {
+      return selectedTurnId;
+    }
+    return checkpoints.length > 0 ? checkpoints[checkpoints.length - 1]!.checkpoint.turnId : null;
+  }, [checkpoints, selectedTurnId]);
+
+  const activeItem = React.useMemo(
+    () => checkpoints.find((item) => item.checkpoint.turnId === effectiveTurnId) ?? null,
+    [checkpoints, effectiveTurnId],
+  );
+
+  const summaryDiffQuery = useGitTurnDiff(
+    workspace?.id,
+    chatId,
+    effectiveTurnId ?? undefined,
+    undefined,
+    active && Boolean(effectiveTurnId),
+  );
+
+  const files = React.useMemo(
+    () => summaryDiffQuery.data?.files ?? [],
+    [summaryDiffQuery.data?.files],
+  );
+  const [selectedPath, setSelectedPath] = React.useState<string | null>(null);
+  const effectivePath =
+    selectedPath && files.some((file) => file.path === selectedPath)
+      ? selectedPath
+      : (files[0]?.path ?? null);
+
+  const fileDiffQuery = useGitTurnDiff(
+    workspace?.id,
+    chatId,
+    effectiveTurnId ?? undefined,
+    effectivePath ?? undefined,
+    active && Boolean(effectiveTurnId) && Boolean(effectivePath),
+  );
+
+  const [confirmRollback, setConfirmRollback] = React.useState(false);
+  const [rollingBack, setRollingBack] = React.useState(false);
+  const [blocked, setBlocked] = React.useState<CheckpointRestoreSafetyResult | null>(null);
+  const [rollbackError, setRollbackError] = React.useState<string | null>(null);
+  const [copiedPatch, setCopiedPatch] = React.useState(false);
+
+  const handleCopyReversePatch = async () => {
+    if (!workspace?.id || !chatId || !effectiveTurnId) return;
+    try {
+      const reverse = await gitApi.turnDiff(workspace.id, {
+        chatId,
+        turnId: effectiveTurnId,
+        reverse: true,
+      });
+      await navigator.clipboard.writeText(reverse.patch);
+      setCopiedPatch(true);
+      setTimeout(() => setCopiedPatch(false), 2_000);
+    } catch (error) {
+      setRollbackError(errorMessage(error, "Aiden could not copy the reverse patch."));
+    }
+  };
+
+  const handleRollback = async () => {
+    if (!workspace?.id || !chatId || !effectiveTurnId || rollingBack) return;
+    setRollingBack(true);
+    setBlocked(null);
+    setRollbackError(null);
+    try {
+      const result = await gitApi.rollbackTurn(workspace.id, {
+        chatId,
+        turnId: effectiveTurnId,
+      });
+      if (result.ok) {
+        setConfirmRollback(false);
+        await Promise.all([
+          queryClient.invalidateQueries({ queryKey: queryKeys.gitReview(workspace.id) }),
+          queryClient.invalidateQueries({
+            queryKey: queryKeys.gitTurnCheckpoints(workspace.id, chatId),
+          }),
+          queryClient.invalidateQueries({ queryKey: queryKeys.chat(chatId) }),
+        ]);
+      } else if (result.blocked) {
+        setBlocked(result.blocked);
+        setConfirmRollback(false);
+      } else {
+        setRollbackError(result.error ?? "Aiden could not roll back this turn.");
+        setConfirmRollback(false);
+      }
+    } catch (error) {
+      setRollbackError(errorMessage(error, "Aiden could not roll back this turn."));
+      setConfirmRollback(false);
+    } finally {
+      setRollingBack(false);
+    }
+  };
+
+  if (!workspace?.folderPath) {
+    return (
+      <EmptyState
+        className="h-full"
+        title="No workspace folder"
+        description="Attach a Git folder to inspect per-turn checkpoints."
+      />
+    );
+  }
+
+  if (!chatId) {
+    return (
+      <EmptyState
+        className="h-full"
+        title="No active chat"
+        description="Open a chat to inspect per-turn Git checkpoints."
+      />
+    );
+  }
+
+  if (checkpointsQuery.isPending) {
+    return <ReviewSkeleton />;
+  }
+
+  if (checkpointsQuery.error) {
+    return (
+      <EmptyState
+        className="h-full"
+        title="Could not load turn checkpoints"
+        description={errorMessage(checkpointsQuery.error, "Aiden could not read turn checkpoints.")}
+      />
+    );
+  }
+
+  if (checkpointsQuery.data && !checkpointsQuery.data.isRepo) {
+    return (
+      <EmptyState
+        className="h-full"
+        title="Not a Git repository"
+        description="Per-turn checkpoints are recorded automatically for Git workspaces."
+      />
+    );
+  }
+
+  if (checkpoints.length === 0) {
+    return (
+      <EmptyState
+        className="h-full"
+        title="No turn checkpoints yet"
+        description="Settled coding turns in this Git workspace will record per-turn checkpoints here."
+      />
+    );
+  }
+
+  const activeFileDiff: GitFileDiff | null = fileDiffQuery.data
+    ? {
+        path: effectivePath ?? "",
+        patch: fileDiffQuery.data.patch,
+        binary: fileDiffQuery.data.binary,
+        truncated: fileDiffQuery.data.truncated,
+      }
+    : null;
+
+  return (
+    <div className="flex h-full min-h-0 flex-col" data-review-turn-panel="true">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-separator px-3 py-2">
+        <div className="flex min-w-0 items-center gap-2">
+          <Select
+            value={effectiveTurnId ?? ""}
+            onValueChange={(nextTurnId) => {
+              setSelectedPath(null);
+              setBlocked(null);
+              setRollbackError(null);
+              setConfirmRollback(false);
+              onSelectTurnId?.(nextTurnId);
+            }}
+          >
+            <SelectTrigger className="h-7 w-[220px] text-small" aria-label="Select turn checkpoint">
+              <SelectValue placeholder="Select a turn" />
+            </SelectTrigger>
+            <SelectContent>
+              {checkpoints.map((item, index) => (
+                <SelectItem key={item.checkpoint.turnId} value={item.checkpoint.turnId}>
+                  {`Turn ${index + 1} · ${item.checkpoint.fileCount} ${
+                    item.checkpoint.fileCount === 1 ? "file" : "files"
+                  }${item.checkpoint.rolledBackAt ? " (rolled back)" : ""}`}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          {summaryDiffQuery.data ? (
+            <span className="text-mini text-tertiary tabular-nums">
+              <span className="text-status-green">+{summaryDiffQuery.data.summary.additions}</span>{" "}
+              <span className="text-status-red">−{summaryDiffQuery.data.summary.deletions}</span>
+            </span>
+          ) : null}
+        </div>
+
+        <div className="flex items-center gap-1.5">
+          <Button
+            variant="transparent"
+            size="small"
+            onClick={() => void handleCopyReversePatch()}
+            disabled={!effectiveTurnId || files.length === 0}
+          >
+            {copiedPatch ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
+            <span>{copiedPatch ? "Copied" : "Copy reverse patch"}</span>
+          </Button>
+          {activeItem?.checkpoint.rolledBackAt ? (
+            <span className="inline-flex items-center gap-1 rounded-control bg-well px-2 py-1 text-mini text-secondary">
+              <Check className="size-3" />
+              Rolled back
+            </span>
+          ) : confirmRollback ? (
+            <div className="flex items-center gap-1">
+              <Button
+                variant="destructive"
+                size="small"
+                disabled={rollingBack}
+                onClick={() => void handleRollback()}
+              >
+                {rollingBack ? "Rolling back…" : "Confirm rollback"}
+              </Button>
+              <Button
+                variant="transparent"
+                size="small"
+                disabled={rollingBack}
+                onClick={() => setConfirmRollback(false)}
+              >
+                Cancel
+              </Button>
+            </div>
+          ) : (
+            <Button
+              variant="filled"
+              size="small"
+              disabled={!effectiveTurnId || files.length === 0}
+              onClick={() => {
+                setBlocked(null);
+                setRollbackError(null);
+                setConfirmRollback(true);
+              }}
+            >
+              <RotateCcw className="size-3.5" />
+              <span>Rollback turn</span>
+            </Button>
+          )}
+        </div>
+      </div>
+
+      {blocked ? (
+        <div
+          role="status"
+          data-review-turn-rollback-blocked="true"
+          className="flex flex-wrap items-center justify-between gap-2 border-b border-separator bg-status-warning-surface px-3 py-2 text-small text-status-warning"
+        >
+          <span className="min-w-0 flex-1">{blocked.message}</span>
+          <Button variant="filled" size="small" onClick={() => void handleCopyReversePatch()}>
+            <Copy className="size-3.5" />
+            <span>{copiedPatch ? "Copied" : "Copy reverse patch"}</span>
+          </Button>
+        </div>
+      ) : null}
+
+      {rollbackError ? (
+        <div
+          role="alert"
+          className="border-b border-separator bg-status-red-surface px-3 py-2 text-small text-status-red"
+        >
+          {rollbackError}
+        </div>
+      ) : null}
+
+      {summaryDiffQuery.data && summaryDiffQuery.data.excludedImportFileCount > 0 ? (
+        <div className="border-b border-separator bg-well px-3 py-1.5 text-mini text-secondary">
+          {`Excluded ${summaryDiffQuery.data.excludedImportFileCount} unrelated ${
+            summaryDiffQuery.data.excludedImportFileCount === 1 ? "file" : "files"
+          } from a Git HEAD change during this turn.`}
+        </div>
+      ) : null}
+
+      {summaryDiffQuery.isPending ? (
+        <ReviewSkeleton />
+      ) : summaryDiffQuery.error ? (
+        <EmptyState
+          className="h-full"
+          title="Could not load turn diff"
+          description={errorMessage(
+            summaryDiffQuery.error,
+            "Aiden could not compute this turn diff.",
+          )}
+        />
+      ) : files.length === 0 ? (
+        <EmptyState
+          className="h-full"
+          title="No file changes in this turn"
+          description="The working tree matched the pre-turn baseline checkpoint."
+        />
+      ) : (
+        <div className="grid min-h-0 flex-1 grid-cols-[minmax(160px,220px)_minmax(0,1fr)]">
+          <div className="min-h-0 overflow-y-auto border-r border-separator p-1.5">
+            {files.map((file) => {
+              const selected = file.path === effectivePath;
+              return (
+                <button
+                  key={file.path}
+                  type="button"
+                  data-turn-diff-file={file.path}
+                  onClick={() => setSelectedPath(file.path)}
+                  className={cn(
+                    "flex w-full items-center gap-2 rounded-control px-2 py-1.5 text-left text-small transition-colors",
+                    selected
+                      ? "bg-list-selection text-primary"
+                      : "text-secondary hover:bg-well hover:text-primary",
+                  )}
+                >
+                  <span className="w-4 shrink-0 text-center font-mono text-mini text-tertiary">
+                    {STATUS_LABEL[file.status]}
+                  </span>
+                  <span className="min-w-0 flex-1 truncate" title={file.path}>
+                    <span className="block truncate text-primary">{fileName(file.path)}</span>
+                    {parentPath(file.path) ? (
+                      <span className="block truncate text-mini text-tertiary">
+                        {parentPath(file.path)}
+                      </span>
+                    ) : null}
+                  </span>
+                  {file.additions !== undefined && file.deletions !== undefined ? (
+                    <span className="shrink-0 font-mono text-mini tabular-nums">
+                      <span className="text-status-green">+{file.additions}</span>{" "}
+                      <span className="text-status-red">−{file.deletions}</span>
+                    </span>
+                  ) : null}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex min-h-0 min-w-0 flex-col">
+            {effectivePath ? (
+              <div className="flex h-9 shrink-0 items-center justify-between gap-2 border-b border-separator px-3">
+                <span className="min-w-0 truncate font-mono text-small text-primary">
+                  {effectivePath}
+                </span>
+                <Button
+                  variant="transparent"
+                  size="small"
+                  onClick={() => onOpenFile(effectivePath)}
+                >
+                  <FileCode2 className="size-3.5" />
+                  <span>Open</span>
+                </Button>
+              </div>
+            ) : null}
+            <div className="min-h-0 flex-1">
+              {fileDiffQuery.isPending ? (
+                <ReviewSkeleton />
+              ) : fileDiffQuery.error ? (
+                <EmptyState
+                  className="h-full"
+                  title="Could not load file diff"
+                  description={errorMessage(fileDiffQuery.error, "Aiden could not load this diff.")}
+                />
+              ) : activeFileDiff ? (
+                <DiffViewer diff={activeFileDiff} />
+              ) : null}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function ReviewPanel({
   workspace,
   chatId,
   active,
   mode,
+  selectedTurnId,
+  onSelectTurnId,
   onModeChange,
   onOpenFile,
 }: {
   workspace: Workspace | undefined;
-  /** Chat presented for this workspace; enables the remote PR footer link. */
+  /** Chat presented for this workspace; enables the remote PR footer link and turn diffs. */
   chatId?: string;
   active: boolean;
   mode: EnvironmentReviewMode;
+  selectedTurnId?: string | null;
+  onSelectTurnId?: (turnId: string | null) => void;
   onModeChange: (mode: EnvironmentReviewMode) => void;
   onOpenFile: (path: string) => void;
 }) {
+  const availableModes: readonly EnvironmentReviewMode[] =
+    chatId || mode === "turn"
+      ? (["changes", "compare", "turn"] as const)
+      : (["changes", "compare"] as const);
+
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className="flex h-10 shrink-0 items-center border-b border-separator px-3">
@@ -804,7 +1217,7 @@ export function ReviewPanel({
           role="tablist"
           aria-label="Review source"
         >
-          {(["changes", "compare"] as const).map((nextMode, index, modes) => (
+          {availableModes.map((nextMode, index, modes) => (
             <button
               key={nextMode}
               id={`environment-review-${nextMode}-tab`}
@@ -838,7 +1251,7 @@ export function ReviewPanel({
                   : "text-secondary hover:text-primary focus-visible:bg-list-selection",
               )}
             >
-              {nextMode === "changes" ? "Changes" : "Compare"}
+              {nextMode === "changes" ? "Changes" : nextMode === "compare" ? "Compare" : "Turn"}
             </button>
           ))}
         </div>
@@ -851,8 +1264,17 @@ export function ReviewPanel({
       >
         {mode === "changes" ? (
           <WorkingChangesPanel workspace={workspace} active={active} onOpenFile={onOpenFile} />
-        ) : (
+        ) : mode === "compare" ? (
           <CompareBranchPanel workspace={workspace} active={active} onOpenFile={onOpenFile} />
+        ) : (
+          <TurnDiffPanel
+            workspace={workspace}
+            chatId={chatId}
+            active={active}
+            selectedTurnId={selectedTurnId}
+            onSelectTurnId={onSelectTurnId}
+            onOpenFile={onOpenFile}
+          />
         )}
       </div>
       {chatId ? <ChatPullRequestReviewFooter chatId={chatId} /> : null}
