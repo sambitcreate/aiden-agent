@@ -269,3 +269,160 @@ test("⌘F in TurnDeck mode waits for the target card to mount before revealing 
     assert.equal(deck.dataset.activeTurnIndex, "1");
   });
 });
+
+test("ChatFindBar with localSearch queries main, jumps to unloaded older turns, and does not dispatch flush event", async () => {
+  installBotTestIpc({
+    "settings:get": () => null,
+    "app:renderer-ready": () => null,
+    "shortcut:get": () => null,
+  });
+  const queryClient = createTestQueryClient();
+  let flushEvents = 0;
+  const jumpedIds: string[] = [];
+
+  const olderTurn = { id: "msg-5", text: "Ancient needle from turn 5" };
+  const newerTurn = { id: "msg-995", text: "Recent needle from turn 995" };
+
+  function WindowedFindHost() {
+    const [visible, setVisible] = React.useState([newerTurn]);
+    const localSearch = React.useMemo(
+      () => ({
+        search: async (q: string) => {
+          if (q.toLowerCase() !== "needle") {
+            return { totalMatches: 0, truncated: false, matches: [] };
+          }
+          return {
+            totalMatches: 2,
+            truncated: false,
+            matches: [
+              { messageId: "msg-5", messageIndex: 5, matchIndexInMessage: 0 },
+              { messageId: "msg-995", messageIndex: 995, matchIndexInMessage: 0 },
+            ],
+          };
+        },
+        onJumpToMessage: async (messageId: string) => {
+          jumpedIds.push(messageId);
+          if (messageId === "msg-5") setVisible([olderTurn]);
+          else if (messageId === "msg-995") setVisible([newerTurn]);
+        },
+      }),
+      [],
+    );
+    return (
+      <ScrollArea
+        overlay={<ChatFindBar request={1} onClose={() => undefined} localSearch={localSearch} />}
+      >
+        <div
+          ref={(node) => {
+            if (!node) return;
+            const scrollerContent = node.closest("[data-scroll-content]");
+            if (scrollerContent) {
+              scrollerContent.addEventListener("aiden:transcript-flush", () => {
+                flushEvents += 1;
+              });
+            }
+          }}
+        >
+          {visible.map((item) => (
+            <div key={item.id} data-message-id={item.id}>
+              <p>{item.text}</p>
+            </div>
+          ))}
+        </div>
+      </ScrollArea>
+    );
+  }
+
+  try {
+    render(
+      <QueryClientProvider client={queryClient}>
+        <CommandSystemProvider>
+          <WindowedFindHost />
+        </CommandSystemProvider>
+      </QueryClientProvider>,
+    );
+    const searchbox = await screen.findByRole("searchbox", { name: "Find in chat" });
+    assert.equal(flushEvents, 0, "localSearch does not dispatch CHAT_TRANSCRIPT_FLUSH_EVENT");
+
+    fireEvent.change(searchbox, { target: { value: "needle" } });
+    await waitFor(() => {
+      assert.equal(screen.getByRole("status").textContent, "1 of 2");
+      assert.ok(screen.getByText("Ancient needle from turn 5"));
+    });
+    assert.deepEqual(jumpedIds, ["msg-5"]);
+
+    fireEvent.keyDown(searchbox, { key: "Enter" });
+    await waitFor(() => {
+      assert.equal(screen.getByRole("status").textContent, "2 of 2");
+      assert.ok(screen.getByText("Recent needle from turn 995"));
+    });
+    assert.deepEqual(jumpedIds, ["msg-5", "msg-995"]);
+  } finally {
+    cleanup();
+    queryClient.clear();
+  }
+});
+
+test("ChatFindBar debounces rapid keystrokes in localSearch and reconciles mounted DOM match counts", async () => {
+  installBotTestIpc({
+    "settings:get": () => null,
+    "app:renderer-ready": () => null,
+    "shortcut:get": () => null,
+  });
+  const queryClient = createTestQueryClient();
+  const searchQueries: string[] = [];
+
+  const localSearch = {
+    search: async (q: string) => {
+      searchQueries.push(q);
+      // Deliberately return 3 matches for mounted msg-1 even though DOM only renders 1 visible match.
+      return {
+        totalMatches: 3,
+        truncated: false,
+        matches: [
+          { messageId: "msg-1", messageIndex: 0, matchIndexInMessage: 0 },
+          { messageId: "msg-1", messageIndex: 0, matchIndexInMessage: 1 },
+          { messageId: "msg-1", messageIndex: 0, matchIndexInMessage: 2 },
+        ],
+      };
+    },
+    onJumpToMessage: async () => undefined,
+  };
+
+  try {
+    render(
+      <QueryClientProvider client={queryClient}>
+        <CommandSystemProvider>
+          <ScrollArea
+            overlay={
+              <ChatFindBar request={1} onClose={() => undefined} localSearch={localSearch} />
+            }
+          >
+            <div data-message-id="msg-1">
+              <p>Only one needle is visible in the DOM.</p>
+            </div>
+          </ScrollArea>
+        </CommandSystemProvider>
+      </QueryClientProvider>,
+    );
+
+    const searchbox = await screen.findByRole("searchbox", { name: "Find in chat" });
+    fireEvent.change(searchbox, { target: { value: "n" } });
+    fireEvent.change(searchbox, { target: { value: "ne" } });
+    fireEvent.change(searchbox, { target: { value: "nee" } });
+    fireEvent.change(searchbox, { target: { value: "need" } });
+    fireEvent.change(searchbox, { target: { value: "needle" } });
+
+    await waitFor(() => {
+      assert.equal(screen.getByRole("status").textContent, "1 of 1");
+    });
+    assert.deepEqual(
+      searchQueries,
+      ["needle"],
+      "rapid typing debounces to a single main-process search IPC",
+    );
+  } finally {
+    cleanup();
+    queryClient.clear();
+  }
+});

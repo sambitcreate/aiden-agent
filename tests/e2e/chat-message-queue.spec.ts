@@ -96,7 +96,7 @@ test("workspace bar auto-hides after sending and its appearance setting survives
     await page.getByRole("button", { name: "Settings", exact: true }).click();
     await page
       .getByRole("navigation", { name: "Settings" })
-      .getByRole("button", { name: "Appearance", exact: true })
+      .getByRole("button", { name: "Preferences", exact: true })
       .click();
   };
   const openSentChat = async () => {

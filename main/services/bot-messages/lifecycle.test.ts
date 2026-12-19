@@ -121,7 +121,7 @@ test("corrupt messaging storage is reported without rejecting Bot startup or alt
 
 test("disposing before start fences post and forgetBot without instantiating the courier until start()", async () => {
   let factories = 0;
-  let forgotten: string[] = [];
+  const forgotten: string[] = [];
   const service = createBotMessageLifecycle({
     report: () => assert.fail("unexpected startup failure"),
     create: (): BotMessageCourier => {

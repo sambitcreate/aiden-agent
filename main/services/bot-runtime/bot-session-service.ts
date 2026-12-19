@@ -102,7 +102,9 @@ import {
   createBotHarnessHost,
   isBotHarnessHostUnavailable,
   type BotHarnessHost,
+  type BotHarnessHostOptions,
 } from "./harness-host.js";
+import type { SqlitePreflightOptions } from "./sqlite-preflight-client.js";
 
 import {
   inspectLinkedBotWork,
@@ -263,6 +265,22 @@ function defaultMessage(reason: BotSessionErrorReason): string {
 /** Remove's outcome: withdrawn before it ran, already started, or no longer waiting. */
 export type BotWithdrawResult = "withdrawn" | "started" | "gone";
 
+export type BotStopOptions =
+  | { expectedSubmissionId?: string; preserveQueued?: false }
+  | { expectedSubmissionId: string; preserveQueued: true };
+
+export type BotStopOutcome =
+  | "stopped"
+  | "not_running"
+  | "submission_mismatch"
+  | "mixed_inputs"
+  | "uncertain";
+
+export interface BotStopResult {
+  state: BotSessionState;
+  outcome: BotStopOutcome;
+}
+
 export interface BotSessionService {
   canRetryRoutineRequest(botId: string, requestId: string): Promise<boolean>;
   submissionForRequest(botId: string, requestId: string): Promise<string | undefined>;
@@ -277,11 +295,23 @@ export interface BotSessionService {
   dismiss(botId: string, requestId: string): Promise<BotSessionState>;
   /**
    * Stop the reply that is running now (the composer's Stop). What was already
-   * written stays in the transcript and queued follow-ups are withdrawn. A
-   * paused (interrupted) turn is left for Resume or Dismiss. When
+   * written stays in the transcript and queued follow-ups are withdrawn unless
+   * `preserveQueued` is set (used by the stall watchdog to abort only a
+   * single-input stalled turn while letting queued messages run). A paused
+   * (interrupted) turn is left for Resume or Dismiss. When
    * `expectedSubmissionId` is set, a different running submission is spared.
+   * `preserveQueued` requires `expectedSubmissionId` so it can only target the
+   * exact single-input turn it was fenced to, never whichever run is current.
    */
-  stop(botId: string, options?: { expectedSubmissionId?: string }): Promise<BotSessionState>;
+  stop(botId: string, options?: BotStopOptions): Promise<BotSessionState>;
+  /**
+   * Same as `stop`, with whether this serialized call actually stopped the
+   * target turn. A no-op because the person's Stop won the queue, the expected
+   * submission changed, or a preserved turn had several inputs is distinct
+   * from a committed stop that may immediately leave a preserved follow-up
+   * running under a new submission id.
+   */
+  stopWithOutcome(botId: string, options?: BotStopOptions): Promise<BotStopResult>;
   inspectLinkedWork(botId: string, submissionId: string): Promise<BotLinkedWorkInspection>;
   readLinkedWorkEvidence(
     botId: string,
@@ -382,6 +412,13 @@ export interface BotSessionServiceDeps {
     claim: BotExecutionClaim,
     message: string,
     kind: "spending_unknown" | "unavailable",
+    details?: { settingsSection?: "providers" | "model" },
+  ): Promise<void>;
+  /** Surface a settled provider error (e.g. 401/403/429) to the person. */
+  executionProviderError?(
+    botId: string,
+    claim: BotExecutionClaim,
+    message: AssistantMessage,
   ): Promise<void>;
   leaseHelperPath?: string;
   profileDir: string;
@@ -413,6 +450,8 @@ export interface BotSessionServiceDeps {
   onSessionOpen?(botId: string): void;
   settings?: HarnessSettings;
   idleCloseMs?: number;
+  /** Opt-in idle `session.sqlite` compaction policy forwarded to `BotHarnessHost`. */
+  idleCompaction?: BotHarnessHostOptions["idleCompaction"];
   now?: () => number;
   onStateChange?(botId: string, state: BotSessionState): void;
   /** `resume` restarted an interrupted turn (not called for replays, blocked or no-op resumes). */
@@ -439,6 +478,8 @@ export interface BotSessionServiceDeps {
   suspendTimeoutMs?: number;
   /** Why a new message may not start: the Bot's month is over its spending limit. */
   spendingRefusal?(botId: string): Promise<string | undefined>;
+  /** Off-thread SQLite startup preflight worker configuration. */
+  sqlitePreflight?: SqlitePreflightOptions;
 }
 
 const ctx = BACKGROUND_CONTEXT;
@@ -529,6 +570,12 @@ export async function createBotSessionService(
       if (!deps.execution) return registry;
       const execution = createBotExecutionRegistry(botId, registry, deps.execution, {
         onBlocked: executionBlocked,
+        ...(deps.executionProviderError
+          ? {
+              onProviderError: (claim, message) =>
+                deps.executionProviderError!(botId, claim, message),
+            }
+          : {}),
         prepareRegistry: async () => {
           const owned = registry.fork();
           await owned.refresh();
@@ -545,6 +592,8 @@ export async function createBotSessionService(
     },
     ...(deps.settings === undefined ? {} : { settings: deps.settings }),
     ...(deps.idleCloseMs === undefined ? {} : { idleCloseMs: deps.idleCloseMs }),
+    ...(deps.sqlitePreflight === undefined ? {} : { sqlitePreflight: deps.sqlitePreflight }),
+    ...(deps.idleCompaction === undefined ? {} : { idleCompaction: deps.idleCompaction }),
     ...(deps.now === undefined ? {} : { now: deps.now }),
     ...(deps.onReport === undefined ? {} : { onReport: deps.onReport }),
   });
@@ -564,9 +613,10 @@ export async function createBotSessionService(
     claim: BotExecutionClaim,
     message: string,
     kind: "spending_unknown" | "unavailable",
+    details?: { settingsSection?: "providers" | "model" },
   ): Promise<void> {
     const botId = claim.botId;
-    await deps.executionBlocked?.(botId, claim, message, kind);
+    await deps.executionBlocked?.(botId, claim, message, kind, details);
     if (executionSuspends.has(botId)) return;
     executionSuspends.add(botId);
     // Do not join close from the invocation close must join. Let this phase
@@ -962,6 +1012,102 @@ export async function createBotSessionService(
     return conversation.commit((tx) => tx.submissionByRequest(conversation.id, requestId), ctx);
   }
 
+  async function stopWithOutcome(botId: string, options?: BotStopOptions): Promise<BotStopResult> {
+    if (options?.preserveQueued && options.expectedSubmissionId === undefined) {
+      return Promise.reject(new TypeError("preserveQueued requires expectedSubmissionId."));
+    }
+    return serialize(botId, async () => {
+      const before = await currentState(botId);
+      if (before.kind !== "running") return { state: before, outcome: "not_running" };
+      if (
+        options?.expectedSubmissionId !== undefined &&
+        before.submissionId !== options.expectedSubmissionId
+      ) {
+        return { state: before, outcome: "submission_mismatch" };
+      }
+      const { conversation } = await openBot(botId),
+        host = await requireHost().open(botId),
+        live = await host.harness.snapshot(LiveDoc, conversation.id, ctx);
+      if (options?.preserveQueued) {
+        if (!live?.run) return { state: await currentState(botId), outcome: "not_running" };
+        if (live.run.inputs.length !== 1)
+          return { state: await currentState(botId), outcome: "mixed_inputs" };
+        if (String(live.run.inputs[0]) !== options.expectedSubmissionId)
+          return { state: await currentState(botId), outcome: "submission_mismatch" };
+      }
+      const sources = await Promise.all(
+        (live?.run?.inputs ?? []).map(
+          async (id) => (await (await host.harness.submission(id, ctx))?.status(ctx))?.requestId,
+        ),
+      );
+      const requestIds = sources.filter((id): id is string => id !== undefined);
+      if (
+        live?.run &&
+        live.run.inputs.length !== 1 &&
+        (await deps.hasPeerSource?.(botId, requestIds))
+      )
+        throw new BotSessionError(
+          "access_changed",
+          "This peer task shares inputs. Use its linked exchange Stop to preserve the other work.",
+        );
+      const mayContinue = async () =>
+        !shuttingDown &&
+        !(await pauses.get(botId)) &&
+        !deleted.has(botId) &&
+        !suspending.has(botId);
+      const peer = await deps.onSourceStop?.(botId, requestIds);
+      if (peer) {
+        if (live?.run?.inputs.length !== 1)
+          throw new BotSessionError(
+            "access_changed",
+            "This peer task shares inputs. Use its linked exchange Stop to preserve the other work.",
+          );
+        const outcome = await stopLinkedBotWork(
+          host.harness,
+          conversation.id,
+          String(live.run.inputs[0]),
+          {
+            intentId: `peer-source-stop:${live.run.taskId}`,
+            mayContinue,
+          },
+        );
+        if (options?.preserveQueued && outcome !== "stopped")
+          return {
+            state: await currentState(botId),
+            outcome:
+              outcome === "mixed_inputs"
+                ? "mixed_inputs"
+                : outcome === "uncertain"
+                  ? "uncertain"
+                  : "not_running",
+          };
+      } else if (options?.preserveQueued) {
+        const run = live!.run!;
+        const outcome = await stopLinkedBotWork(
+          host.harness,
+          conversation.id,
+          String(run.inputs[0]),
+          {
+            intentId: `stall-stop:${run.taskId}`,
+            mayContinue,
+          },
+        );
+        if (outcome !== "stopped")
+          return {
+            state: await currentState(botId),
+            outcome:
+              outcome === "mixed_inputs"
+                ? "mixed_inputs"
+                : outcome === "uncertain"
+                  ? "uncertain"
+                  : "not_running",
+          };
+      } else await conversation.abort(ctx);
+      deps.onStopped?.(botId);
+      return { state: publish(botId, await currentState(botId)), outcome: "stopped" };
+    });
+  }
+
   const service: BotSessionRuntime = {
     async initialize() {
       if (host === null) return { removedOrphans: [], interrupted: [] };
@@ -971,10 +1117,16 @@ export async function createBotSessionService(
       }
       const removedOrphans = await host.sweepOrphans(await deps.knownBotIds());
       const interrupted = await host.interruptedBots();
+      const publishedInterrupted: string[] = [];
       for (const { botId } of interrupted) {
-        publish(botId, await currentState(botId));
+        try {
+          publish(botId, await currentState(botId));
+          publishedInterrupted.push(botId);
+        } catch (error) {
+          deps.onReport?.(botId, error);
+        }
       }
-      return { removedOrphans, interrupted: interrupted.map(({ botId }) => botId) };
+      return { removedOrphans, interrupted: publishedInterrupted };
     },
 
     async peerReceipt(botId, requestId, publication) {
@@ -1737,55 +1889,9 @@ export async function createBotSessionService(
       });
     },
 
-    stop(botId, options) {
-      return serialize(botId, async () => {
-        const before = await currentState(botId);
-        if (before.kind !== "running") return before;
-        if (
-          options?.expectedSubmissionId !== undefined &&
-          before.submissionId !== options.expectedSubmissionId
-        ) {
-          return before;
-        }
-        const { conversation } = await openBot(botId),
-          host = await requireHost().open(botId),
-          live = await host.harness.snapshot(LiveDoc, conversation.id, ctx),
-          sources = await Promise.all(
-            (live?.run?.inputs ?? []).map(
-              async (id) =>
-                (await (await host.harness.submission(id, ctx))?.status(ctx))?.requestId,
-            ),
-          );
-        const requestIds = sources.filter((id): id is string => id !== undefined);
-        if (
-          live?.run &&
-          live.run.inputs.length !== 1 &&
-          (await deps.hasPeerSource?.(botId, requestIds))
-        )
-          throw new BotSessionError(
-            "access_changed",
-            "This peer task shares inputs. Use its linked exchange Stop to preserve the other work.",
-          );
-        const peer = await deps.onSourceStop?.(botId, requestIds);
-        if (peer) {
-          if (live?.run?.inputs.length !== 1)
-            throw new BotSessionError(
-              "access_changed",
-              "This peer task shares inputs. Use its linked exchange Stop to preserve the other work.",
-            );
-          await stopLinkedBotWork(host.harness, conversation.id, String(live.run.inputs[0]), {
-            intentId: `peer-source-stop:${live.run.taskId}`,
-            mayContinue: async () =>
-              !shuttingDown &&
-              !(await pauses.get(botId)) &&
-              !deleted.has(botId) &&
-              !suspending.has(botId),
-          });
-        } else await conversation.abort(ctx);
-        deps.onStopped?.(botId);
-        return publish(botId, await currentState(botId));
-      });
-    },
+    stop: (botId, options) => stopWithOutcome(botId, options).then((result) => result.state),
+
+    stopWithOutcome,
 
     async inspectLinkedWork(botId, submissionId) {
       const opened = await openBot(botId);

@@ -34,7 +34,9 @@ import {
   type BotComputerViewerGrant,
 } from "../../../renderer/shared/bot-computers.js";
 import { defaultBotRules } from "../../../renderer/shared/bot-rules.js";
-import { registerBotComputerHandlers } from "../../handlers/bot-computers.js";
+import { createBotComputerHandlers } from "../../handlers/bot-computers.js";
+import { BOT_COMPUTER_IPC_GROUP } from "../../handlers/bot-lazy-groups.js";
+import { bindTrustedIpcHandlersForTest } from "../../handlers/test-support/trusted-ipc.js";
 import { createBotPauseStore } from "../bot-pause-store.js";
 import { botComputerAction } from "../bot-runtime/bot-computer-approval.js";
 import {
@@ -298,15 +300,18 @@ async function world(model: { steps: Parameters<typeof createFauxModels>[0] }) {
   // The renderer's side: the IPC handlers Settings, the Bot profile and the Computer tab call.
   const bots = new Set([BOT]);
   const handlers = new Map<string, (event: unknown, ...args: unknown[]) => unknown>();
-  registerBotComputerHandlers({
-    handle: (channel, handler) => void handlers.set(channel, handler),
-    host,
-    viewer,
-    control,
-    sessions,
-    broadcast: () => undefined,
-    botExists: async (botId) => bots.has(botId),
-  });
+  bindTrustedIpcHandlersForTest(
+    BOT_COMPUTER_IPC_GROUP,
+    (channel, handler) => void handlers.set(channel, handler),
+    createBotComputerHandlers({
+      host,
+      viewer,
+      control,
+      sessions,
+      broadcast: () => undefined,
+      botExists: async (botId) => bots.has(botId),
+    }),
+  );
   const invoke = async <T>(channel: string, ...args: unknown[]): Promise<T> => {
     const handler = handlers.get(channel);
     if (!handler) throw new Error(`No handler for ${channel}.`);
@@ -507,7 +512,7 @@ test(
       ],
     });
     try {
-      // Settings → Computers & VMs → Bot computers → Set up, then the Bot profile's Give Ada a computer.
+      // Settings → Bots → Computers → Set up, then the Bot profile's Give Ada a computer.
       await context.host.setUp();
       assert.equal((await context.host.status()).setup.kind, "ready");
       await context.host.updateSettings({ defaultComputerMode: "dedicated" });

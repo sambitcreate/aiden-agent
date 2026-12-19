@@ -1,4 +1,5 @@
 import { hostQueryKeys } from "../lib/hosts/host-query-keys";
+import { useStableCallback } from "../lib/use-stable-callback";
 import { ChatLineageLine } from "./chat-lineage-line";
 import { remoteNewChatDraftKey } from "../lib/hosts/remote-new-chat-draft-key";
 import {
@@ -55,6 +56,7 @@ import { workspaceChangeBusyReason } from "../lib/workspace-busy";
 import {
   discardComposerDraft,
   getActiveWorktreeGrabbedElements,
+  getComposerDraftRevision,
   loadComposerDraft,
   restoreUnsentMessage,
   saveComposerDraftText,
@@ -86,6 +88,7 @@ import {
   withCommittedRunInput,
 } from "../lib/chat-message-queue";
 import { MAX_RUN_INPUT_TEXT } from "../shared/chat-run-input";
+import { formatCopyableChatDeepLink } from "../shared/deep-link";
 import { useChatMessageQueue } from "../lib/use-chat-message-queue";
 // The active chat: transcript (ScrollArea) + composer. Generation runs inline
 // against a concrete chatId in the active workspace, streams tokens via
@@ -177,6 +180,7 @@ import {
   AskUserQuestionCountdown,
   AskUserQuestionExpiryNotice,
 } from "../components/ask-user-question-expiry-notice";
+import { ComposerBannerSlot, ComposerBannerStack } from "../components/composer-banner-stack";
 import {
   ComposerFloatingRow,
   composerFloatingRowOffsets,
@@ -304,6 +308,11 @@ import {
   type StreamCallbacks,
 } from "../lib/ipc";
 import { aidenRemoteApi } from "../lib/ipc-remote";
+import {
+  applyChatTurnSettlement,
+  chatIncludesSettlementTarget,
+  type PendingSettlementResyncTarget,
+} from "../lib/chat-settlement";
 import { consumePendingChatHandoff, subscribePendingChatHandoff } from "../lib/chat-handoff-bridge";
 import { isNoWorkspace, NO_WORKSPACE_LABEL, noWorkspaceHome } from "../lib/no-workspace";
 import { continueInWorkspaceChoices } from "../lib/new-chat-workspaces";
@@ -420,6 +429,7 @@ import {
   detachedLifecycleChatProjection,
   detachedProjectionStreamComplete,
   isDetachedLifecycleChatDraining,
+  rememberChatReadReconciliation,
   subscribeDetachedLifecycleStreams,
   visibleDetachedLifecycleProjection,
 } from "../lib/chat-terminal-sync";
@@ -446,7 +456,19 @@ import {
   isAcpHarnessProvider,
   type AcpHarnessBlockedSurface,
 } from "../shared/acp-harness";
-import { useChatFind } from "../components/chat-find-bar";
+import { useChatFind, type ChatFindLocalSearch } from "../components/use-chat-find";
+import {
+  LOCAL_CHAT_MAX_WINDOW_MESSAGES,
+  LOCAL_CHAT_WINDOW_PAGE_SIZE,
+  mergeRefreshedLocalWindow,
+  mergeSettledLocalChatSnapshot,
+} from "../lib/chat-window";
+
+let chatWindowPagingPromise: Promise<typeof import("../lib/chat-window-paging")> | null = null;
+function loadChatWindowPaging() {
+  chatWindowPagingPromise ??= import("../lib/chat-window-paging");
+  return chatWindowPagingPromise;
+}
 
 const ANTHROPIC_PROVIDER_ID = "anthropic";
 const VISUAL_ARTIFACT_STAGING_UNAVAILABLE_MESSAGE =
@@ -518,7 +540,12 @@ export function ChatPane({ chatId }: { chatId: string }) {
   const settings = useSettings();
   const computerUseGloballyEnabled =
     capabilities.computerUse && settings.data?.computerUseEnabled === true;
-  const { activeId, workspaces, select: selectWorkspace } = useActiveWorkspace();
+  const {
+    activeId,
+    workspaces,
+    select: selectWorkspace,
+    isReady: workspacesReady,
+  } = useActiveWorkspace();
   const [appendReconciliationRequiredChats, setAppendReconciliationRequiredChats] = React.useState<
     ReadonlySet<string>
   >(() => new Set());
@@ -535,7 +562,9 @@ export function ChatPane({ chatId }: { chatId: string }) {
       ? chatId
       : null;
   const effectiveWorkspaceIdRef = React.useRef(effectiveWorkspaceId);
-  effectiveWorkspaceIdRef.current = effectiveWorkspaceId;
+  React.useInsertionEffect(() => {
+    effectiveWorkspaceIdRef.current = effectiveWorkspaceId;
+  }, [effectiveWorkspaceId]);
   // A moved or deleted folder is named above the composer, and a send is
   // refused before it reaches the agent (main refuses it again at start).
   const folderWorkspaceId =
@@ -634,9 +663,11 @@ export function ChatPane({ chatId }: { chatId: string }) {
     [chatId, newChatActions],
   );
   const folderWorkspaceRef = React.useRef<{ id: string; name: string } | undefined>(undefined);
-  folderWorkspaceRef.current = folderWorkspaceId
-    ? { id: folderWorkspaceId, name: effectiveWorkspace!.name }
-    : undefined;
+  React.useInsertionEffect(() => {
+    folderWorkspaceRef.current = folderWorkspaceId
+      ? { id: folderWorkspaceId, name: effectiveWorkspace!.name }
+      : undefined;
+  }, [folderWorkspaceId, effectiveWorkspace]);
   // Agent-backed models need someone answering approvals in an ordinary chat.
   const agentBlockedSurface: AcpHarnessBlockedSurface | undefined = chat.data?.botId
     ? "bot"
@@ -909,15 +940,14 @@ export function ChatPane({ chatId }: { chatId: string }) {
   const [contextCompactedFlash, setContextCompactedFlash] = React.useState(false);
   const contextCompactedTimerRef = React.useRef<number | null>(null);
   type ContextDraft = { draftText?: string; attachments?: Attachment[] };
-  const contextFetchRef = React.useRef<
-    (chatId: string, visibleDraft?: ContextDraft) => Promise<ChatContextPressureV1 | null>
-  >(async () => null);
-  contextFetchRef.current = (targetChatId, visibleDraft) =>
-    chatsApi.contextPressure(targetChatId, { ...visibleDraft, providerId, modelId: model });
+  const fetchContextPressure = useStableCallback(
+    (targetChatId: string, visibleDraft?: ContextDraft) =>
+      chatsApi.contextPressure(targetChatId, { ...visibleDraft, providerId, modelId: model }),
+  );
   const [contextFeed] = React.useState(
     () =>
       new ContextPressureFeed<ContextDraft>({
-        fetch: (targetChatId, visibleDraft) => contextFetchRef.current(targetChatId, visibleDraft),
+        fetch: fetchContextPressure,
         publish: setContextPressure,
         publishHistory: (pressure, owner) => setContextHistory({ chatId: owner, pressure }),
       }),
@@ -925,6 +955,7 @@ export function ChatPane({ chatId }: { chatId: string }) {
   // ChatPane stays mounted across chat navigation (see chat-transition tests),
   // so drop the previous chat's reading, compaction chrome and pending timers
   // before the new chat paints; the feed voids in-flight ambient responses.
+  // check-aiden-rules: allow no-unreasoned-state-sync resets external ContextPressureFeed and compaction timer before paint on chat switch
   React.useLayoutEffect(() => {
     contextFeed.showChat(draft ? null : chatId);
     setContextCompactPending(false);
@@ -954,17 +985,45 @@ export function ChatPane({ chatId }: { chatId: string }) {
     text: string;
     attachments: Attachment[];
     grabbedElements: GrabbedElementContextV1[];
-  }>({ text: "", attachments: [], grabbedElements: [] });
+    hasExtraDraft: boolean;
+  }>({ text: "", attachments: [], grabbedElements: [], hasExtraDraft: false });
+  const activeSubmittedPromptRef = React.useRef<{
+    chatId: string;
+    streamId: string;
+    messageId: string;
+    workspaceId?: string;
+    skillInvocation?: SkillInvocationV1;
+    inputSource?: ChatInputSourceV1;
+  } | null>(null);
+  const pendingTakeBackRef = React.useRef<{
+    chatId: string;
+    streamId: string;
+    messageId: string;
+    workspaceId?: string;
+    skillInvocation?: SkillInvocationV1;
+    inputSource?: ChatInputSourceV1;
+    draftRevision: number;
+  } | null>(null);
+  React.useEffect(() => {
+    activeSubmittedPromptRef.current = null;
+    pendingTakeBackRef.current = null;
+    return () => {
+      activeSubmittedPromptRef.current = null;
+      pendingTakeBackRef.current = null;
+    };
+  }, [chatId]);
   const onDraftContextChange = React.useCallback(
     (
       value: string,
       draftAttachments: Attachment[],
       draftGrabbedElements: GrabbedElementContextV1[] = [],
+      hasExtraDraft = false,
     ) => {
       cloneDraftRef.current = {
         text: value,
         attachments: draftAttachments,
         grabbedElements: draftGrabbedElements,
+        hasExtraDraft,
       };
       const draftText = value.trim() ? value : undefined;
       const attachments = draftAttachments.length ? draftAttachments : undefined;
@@ -972,7 +1031,7 @@ export function ChatPane({ chatId }: { chatId: string }) {
       // New-chat entry points reuse only a draft whose composer is empty.
       setChatDraftHasContent(
         chatId,
-        Boolean(draftText || attachments || draftGrabbedElements.length),
+        Boolean(draftText || attachments || draftGrabbedElements.length || hasExtraDraft),
       );
     },
     [chatId, contextFeed],
@@ -1056,12 +1115,40 @@ export function ChatPane({ chatId }: { chatId: string }) {
   const showLocalModelReasoning = settings.data?.showLocalModelReasoning !== false;
 
   React.useEffect(() => {
-    if (chat.data && effectiveWorkspaceId && effectiveWorkspaceId !== activeId) {
-      React.startTransition(() => {
-        selectWorkspace(effectiveWorkspaceId);
-      });
-    }
-  }, [activeId, chat.data, effectiveWorkspaceId, selectWorkspace]);
+    if (!chat.data || !effectiveWorkspaceId || effectiveWorkspaceId === activeId) return;
+    // Never select a workspace that is not in the live list (a removed
+    // workspace or the reserved Assistant id): WorkspaceProvider would fall
+    // back to the first workspace and persist that unintended switch.
+    if (!effectiveWorkspace) return;
+    if (environmentGuards.agentBusy) environmentGuards.cancelAgent?.();
+    React.startTransition(() => {
+      selectWorkspace(effectiveWorkspaceId);
+    });
+  }, [
+    activeId,
+    chat.data,
+    effectiveWorkspace,
+    effectiveWorkspaceId,
+    environmentGuards.agentBusy,
+    environmentGuards.cancelAgent,
+    selectWorkspace,
+  ]);
+
+  const missingChatWorkspace =
+    !draft &&
+    Boolean(chat.data) &&
+    workspacesReady &&
+    Boolean(effectiveWorkspaceId) &&
+    effectiveWorkspaceId !== ASSISTANT_WORKSPACE_ID &&
+    !effectiveWorkspace &&
+    chat.data?.botId === undefined &&
+    chat.data?.owner === undefined;
+  const reportedMissingWorkspaceRef = React.useRef<string | null>(null);
+  React.useEffect(() => {
+    if (!missingChatWorkspace || reportedMissingWorkspaceRef.current === chatId) return;
+    reportedMissingWorkspaceRef.current = chatId;
+    toast.error("This chat's workspace is no longer available.");
+  }, [chatId, missingChatWorkspace]);
 
   React.useEffect(() => {
     if (!chat.data || effectiveWorkspace) return;
@@ -1069,16 +1156,17 @@ export function ChatPane({ chatId }: { chatId: string }) {
     environmentPanel.closeAll();
   }, [chat.data, effectiveWorkspace, environmentPanel.closeAll, terminal.open, terminal.toggle]);
 
-  const liveTurnStoreRef = React.useRef<LiveTurnStore | null>(null);
-  const liveTurnStore = (liveTurnStoreRef.current ??= new LiveTurnStore());
+  const [liveTurnStore] = React.useState(() => new LiveTurnStore());
   const {
     hasStreamingText,
     hasUnpersistedResponse,
+    settlementResyncPending,
     isStartingGeneration,
     isStoppingGeneration,
     canStopGeneration,
     timelineCompacting: liveTimelineCompacting,
   } = useLiveTurnPhase(liveTurnStore);
+  const pendingSettlementResyncRef = React.useRef<PendingSettlementResyncTarget | null>(null);
   // Closes busy admission in the same tick as Stop, before React re-renders.
   const stopRequestedRef = React.useRef(false);
   React.useLayoutEffect(() => {
@@ -1089,7 +1177,9 @@ export function ChatPane({ chatId }: { chatId: string }) {
     skipInitialStatus: true,
   });
   const readAloudRef = React.useRef(readAloudController);
-  readAloudRef.current = readAloudController;
+  React.useInsertionEffect(() => {
+    readAloudRef.current = readAloudController;
+  }, [readAloudController]);
   const [approvals, setApprovals] = React.useState<ApprovalPrompt[]>(NO_APPROVALS);
   // After a Deny, the composer invites the user to say what to do instead,
   // until they send something or leave the chat.
@@ -1123,8 +1213,7 @@ export function ChatPane({ chatId }: { chatId: string }) {
   const goalRoundTokenRef = React.useRef<string | null>(null);
   const mountedRef = React.useRef(true);
   const chatIdRef = React.useRef(chatId);
-  const todoSnapshotReadFenceRef = React.useRef<TodoSnapshotReadFence | null>(null);
-  const todoSnapshotReadFence = (todoSnapshotReadFenceRef.current ??= new TodoSnapshotReadFence());
+  const [todoSnapshotReadFence] = React.useState(() => new TodoSnapshotReadFence());
   const btwViewRef = React.useRef<BtwLiveView | null>(null);
   const composerRef = React.useRef<HTMLTextAreaElement | null>(null);
   useCommandHandler("composer.focus", () => composerRef.current?.focus());
@@ -1133,6 +1222,88 @@ export function ChatPane({ chatId }: { chatId: string }) {
     index: number;
     nonce: number;
   } | null>(null);
+  const windowLoadInFlightRef = React.useRef<string | null>(null);
+  // Shared monotonic epoch & request sequence across all window paging and jump
+  // operations so late/out-of-order IPC responses can never splice into a
+  // replaced window or overwrite a newer jump.
+  const windowEpochRef = React.useRef(0);
+  const windowRequestSeqRef = React.useRef(0);
+
+  React.useLayoutEffect(() => {
+    windowEpochRef.current += 1;
+    windowRequestSeqRef.current += 1;
+    windowLoadInFlightRef.current = null;
+  }, [chatId]);
+
+  const localWindowPagingContext = React.useMemo(
+    () => ({
+      qc,
+      chatIdRef,
+      windowLoadInFlightRef,
+      windowEpochRef,
+      windowRequestSeqRef,
+    }),
+    [qc],
+  );
+
+  const handleJumpToNewest = React.useCallback(async () => {
+    if (openedDraft) return;
+    const mod = await loadChatWindowPaging();
+    await mod.jumpToNewestLocalWindow(localWindowPagingContext);
+  }, [localWindowPagingContext, openedDraft]);
+
+  const handleLoadOlder = React.useCallback(() => {
+    if (openedDraft || windowLoadInFlightRef.current) return;
+    const pendingToken = "older:pending";
+    windowLoadInFlightRef.current = pendingToken;
+    void loadChatWindowPaging()
+      .then((mod) => mod.loadOlderLocalWindow(localWindowPagingContext, pendingToken))
+      .catch(() => {
+        if (windowLoadInFlightRef.current === pendingToken) {
+          windowLoadInFlightRef.current = null;
+        }
+      });
+  }, [localWindowPagingContext, openedDraft]);
+
+  const handleLoadNewer = React.useCallback(() => {
+    if (openedDraft || windowLoadInFlightRef.current) return;
+    const pendingToken = "newer:pending";
+    windowLoadInFlightRef.current = pendingToken;
+    void loadChatWindowPaging()
+      .then((mod) => mod.loadNewerLocalWindow(localWindowPagingContext, pendingToken))
+      .catch(() => {
+        if (windowLoadInFlightRef.current === pendingToken) {
+          windowLoadInFlightRef.current = null;
+        }
+      });
+  }, [localWindowPagingContext, openedDraft]);
+
+  const handleJumpToOldest = React.useCallback(() => {
+    if (openedDraft) return;
+    void loadChatWindowPaging()
+      .then((mod) => mod.jumpToOldestLocalWindow(localWindowPagingContext))
+      .catch(() => undefined);
+  }, [localWindowPagingContext, openedDraft]);
+
+  const handleJumpToMessage = React.useCallback(
+    async (messageId: string) => {
+      if (openedDraft) return;
+      const mod = await loadChatWindowPaging();
+      await mod.jumpToLocalWindowMessage(localWindowPagingContext, messageId);
+    },
+    [localWindowPagingContext, openedDraft],
+  );
+
+  const localChatSearch = React.useMemo<ChatFindLocalSearch | undefined>(
+    () =>
+      openedDraft
+        ? undefined
+        : {
+            search: (query) => chatsApi.search(chatId, query),
+            onJumpToMessage: handleJumpToMessage,
+          },
+    [chatId, handleJumpToMessage, openedDraft],
+  );
   // A new-chat entry point (⌘N, New Agent, the sidebar +, New chat in…) asks
   // the draft's composer for focus; it may mount a few frames after navigation.
   React.useEffect(() => {
@@ -1193,7 +1364,9 @@ export function ChatPane({ chatId }: { chatId: string }) {
   );
   React.useEffect(() => () => liveTurnStore.dispose(), [liveTurnStore]);
 
-  chatIdRef.current = chatId;
+  React.useInsertionEffect(() => {
+    chatIdRef.current = chatId;
+  }, [chatId]);
   React.useEffect(() => {
     btwViewRef.current = btwView;
   }, [btwView]);
@@ -1277,7 +1450,9 @@ export function ChatPane({ chatId }: { chatId: string }) {
   // Reset transient state when switching chats. This runs as a layout effect so
   // the incoming chatId never paints a frame carrying the outgoing chat's
   // stream, timeline, or approvals.
+  // check-aiden-rules: allow no-unreasoned-state-sync resets external LiveTurnStore and TodoSnapshotReadFence before paint on chat switch
   React.useLayoutEffect(() => {
+    pendingSettlementResyncRef.current = null;
     todoSnapshotReadFence.reset(chatId);
     liveTurnStore.resetForChat();
     streamingArtifactsRef.current = [];
@@ -1408,7 +1583,9 @@ export function ChatPane({ chatId }: { chatId: string }) {
     subagentPillVisible,
   );
   const transcriptStreamingRef = React.useRef(false);
-  transcriptStreamingRef.current = hasDisplayedStreamingText;
+  React.useInsertionEffect(() => {
+    transcriptStreamingRef.current = hasDisplayedStreamingText;
+  }, [hasDisplayedStreamingText]);
   const showSubagentsInChat = React.useCallback((runIds: readonly string[]) => {
     // While text streams the transcript pins itself each frame, which would cut a smooth scroll short.
     const instant =
@@ -1418,7 +1595,7 @@ export function ChatPane({ chatId }: { chatId: string }) {
   const imageArtifactRecoveryPending =
     hasUnpersistedResponse || chat.data?.imageArtifactRecoveryPending === true;
   const imageArtifactRecoveryUnavailable = chat.data?.imageArtifactRecoveryUnavailable === true;
-  const isGenerating = hasStreamingText && !hasUnpersistedResponse;
+  const isGenerating = hasStreamingText && !hasUnpersistedResponse && !settlementResyncPending;
   const contextLiveGeneration = isGenerating || isStartingGeneration;
   // Aiden Live reads which chat is on screen (title, workspace, busy, stream).
   const liveOpenChatOwner = React.useMemo(() => Symbol("chat-pane"), []);
@@ -1441,6 +1618,31 @@ export function ChatPane({ chatId }: { chatId: string }) {
     liveOpenChatTitle,
   ]);
   React.useEffect(() => () => liveOpenChat.clear(liveOpenChatOwner), [liveOpenChatOwner]);
+  // Once a background resync read catches up with a turn whose optimistic delta
+  // merge and immediate fallback read both failed, clear the retained live reply.
+  React.useEffect(() => {
+    if (!settlementResyncPending) return;
+    if (!chatIncludesSettlementTarget(chat.data, pendingSettlementResyncRef.current)) return;
+    pendingSettlementResyncRef.current = null;
+    streamingArtifactsRef.current = [];
+    streamedTextRef.current = "";
+    streamedReasoningRef.current = "";
+    generationTimelineRef.current = null;
+    liveTurnStore.update({
+      liveSubagents: NO_LIVE_SUBAGENTS,
+      liveSubagentTranscripts: NO_LIVE_SUBAGENT_TRANSCRIPTS,
+      streamingText: null,
+      streamingReasoning: null,
+      streamingArtifacts: NO_STREAMING_ARTIFACTS,
+      visualDrafts: NO_VISUAL_DRAFTS,
+      streamingUiVisuals: NO_UI_VISUALS,
+      uiDrafts: NO_UI_DRAFTS,
+      streamComplete: false,
+      persistedHandoffMessageId: null,
+      settlementResyncPending: false,
+      generationTimeline: null,
+    });
+  }, [chat.data, liveTurnStore, settlementResyncPending]);
   // A run this pane did not start (a paired phone's turn) streams in live
   // once main reports the chat busy, and stays until its saved reply lands.
   // A draft or this pane's own turn stops it; an idle chat holds nothing.
@@ -2240,7 +2442,11 @@ export function ChatPane({ chatId }: { chatId: string }) {
             setTodoSnapshot(snapshot);
           }
         },
-        onDone: async (full, finalTimeline, updatedChat, finalReasoning) => {
+        onDone: async (full, finalTimeline, updatedChat, finalReasoning, settlement, doneMeta) => {
+          const completedStreamId = generationRef.current?.streamId;
+          const pendingTakeBack = pendingTakeBackRef.current;
+          activeSubmittedPromptRef.current = null;
+          pendingTakeBackRef.current = null;
           if (generationIntentRef.current !== generationIntent) return;
           generationRef.current = null;
           generationChatIdRef.current = null;
@@ -2250,7 +2456,8 @@ export function ChatPane({ chatId }: { chatId: string }) {
           pendingReasoningDeltaRef.current = "";
           streamedTextRef.current = full;
           streamedReasoningRef.current = finalReasoning ?? "";
-          const persistedAssistant = updatedChat?.messages[updatedChat.messages.length - 1];
+          const persistedAssistant =
+            settlement?.message ?? updatedChat?.messages[updatedChat.messages.length - 1];
           const handoffId =
             persistedAssistant?.role === "assistant" && persistedAssistant.content === full
               ? persistedAssistant.id
@@ -2266,41 +2473,203 @@ export function ChatPane({ chatId }: { chatId: string }) {
             streamComplete: true,
             ...(finalTimeline ? { generationTimeline: finalTimeline } : {}),
           });
-          if (updatedChat) {
-            await qc.cancelQueries({ queryKey: queryKeys.chat(chatId), exact: true });
-            qc.setQueryData(queryKeys.chat(chatId), updatedChat);
-            void qc.invalidateQueries({ queryKey: queryKeys.chats });
+          let settledChat: Chat | null | undefined = updatedChat;
+          let settlementSource: "full" | "delta" | "window" | null = updatedChat ? "full" : null;
+          if (!settledChat && settlement) {
+            const cached = qc.getQueryData<Chat | null>(queryKeys.chat(chatId));
+            const merged = applyChatTurnSettlement(cached, settlement);
+            if (merged.ok) {
+              settledChat = merged.chat;
+              settlementSource = "delta";
+            } else {
+              try {
+                settledChat = await chatsApi.getWindow(chatId, {
+                  edge: "newest",
+                  limit: LOCAL_CHAT_WINDOW_PAGE_SIZE,
+                });
+                if (settledChat) settlementSource = "window";
+              } catch {
+                settledChat = undefined;
+              }
+              if (generationIntentRef.current !== generationIntent) return;
+            }
           }
-          await waitForStreamHandoff(Boolean(full.trim()));
+          if (settledChat) {
+            const nextChat = settledChat;
+            await qc.cancelQueries({ queryKey: queryKeys.chat(chatId), exact: true });
+            qc.setQueryData<Chat | null>(queryKeys.chat(chatId), (current) => {
+              if (settlementSource === "full") {
+                return mergeSettledLocalChatSnapshot(current, nextChat, {
+                  preserveHistoryWindow: true,
+                });
+              }
+              if (settlementSource === "window") {
+                return mergeRefreshedLocalWindow(current, nextChat, {
+                  preserveActiveWindow: true,
+                  maxMessages: LOCAL_CHAT_MAX_WINDOW_MESSAGES,
+                });
+              }
+              if (!settlement) return nextChat;
+              const latestMerged = applyChatTurnSettlement(current, settlement);
+              return latestMerged.ok ? latestMerged.chat : nextChat;
+            });
+            void qc.invalidateQueries({ queryKey: queryKeys.chats });
+          } else if (
+            pendingTakeBack &&
+            pendingTakeBack.chatId === chatId &&
+            pendingTakeBack.streamId === completedStreamId &&
+            doneMeta?.emptyOutput === true &&
+            doneMeta?.cancellationOrigin === "user_stop" &&
+            getComposerDraftRevision(chatId) === pendingTakeBack.draftRevision
+          ) {
+            try {
+              const latestChat = qc.getQueryData<Chat>(queryKeys.chat(chatId)) ?? chat.data;
+              const trailingMessage = latestChat?.messages[latestChat.messages.length - 1];
+              if (
+                trailingMessage &&
+                trailingMessage.role === "user" &&
+                trailingMessage.id === pendingTakeBack.messageId
+              ) {
+                const hydratedAttachments = await attachmentsWithBytes(
+                  chatId,
+                  trailingMessage.attachments ?? [],
+                  chatsApi.imageData,
+                );
+                if (
+                  generationIntentRef.current === generationIntent &&
+                  getComposerDraftRevision(chatId) === pendingTakeBack.draftRevision
+                ) {
+                  const rolledBackChat = await chatsApi.takeBackUserMessage(
+                    chatId,
+                    pendingTakeBack.messageId,
+                  );
+                  if (rolledBackChat) {
+                    await qc.cancelQueries({ queryKey: queryKeys.chat(chatId), exact: true });
+                    qc.setQueryData(queryKeys.chat(chatId), rolledBackChat);
+                    void qc.invalidateQueries({ queryKey: queryKeys.chats });
+                    const draftUnchanged =
+                      getComposerDraftRevision(chatId) === pendingTakeBack.draftRevision;
+                    const restoredSkillWorkspaceId =
+                      pendingTakeBack.workspaceId ?? effectiveWorkspaceIdRef.current;
+                    const restoredSkill =
+                      pendingTakeBack.skillInvocation && restoredSkillWorkspaceId
+                        ? {
+                            workspaceId: restoredSkillWorkspaceId,
+                            invocation: pendingTakeBack.skillInvocation,
+                          }
+                        : undefined;
+                    const restoredInputSource = draftUnchanged
+                      ? (pendingTakeBack.inputSource ?? trailingMessage.inputSource)
+                      : undefined;
+                    restoreUnsentMessage(
+                      chatId,
+                      trailingMessage.content,
+                      hydratedAttachments,
+                      trailingMessage.grabbedElements ?? [],
+                      restoredSkill || restoredInputSource
+                        ? {
+                            ...(restoredSkill ? { selectedSkill: restoredSkill } : {}),
+                            ...(restoredInputSource ? { inputSource: restoredInputSource } : {}),
+                          }
+                        : undefined,
+                    );
+                    if (mountedRef.current && chatIdRef.current === chatId) {
+                      requestAnimationFrame(() =>
+                        composerRef.current?.focus({ preventScroll: true }),
+                      );
+                    }
+                  }
+                }
+              }
+            } catch {
+              // Keep the committed user message if take-back fails.
+            }
+          }
+          const viewingHistory =
+            qc.getQueryData<Chat | null>(queryKeys.chat(chatId))?.windowHasNewer === true;
+          await waitForStreamHandoff(!viewingHistory && Boolean(full.trim()));
           if (generationIntentRef.current !== generationIntent) return;
           if (mountedRef.current) {
-            streamingArtifactsRef.current = [];
-            streamedTextRef.current = "";
-            streamedReasoningRef.current = "";
-            generationTimelineRef.current = null;
-            liveTurnStore.update({
-              liveSubagents: NO_LIVE_SUBAGENTS,
-              liveSubagentTranscripts: NO_LIVE_SUBAGENT_TRANSCRIPTS,
-              streamingText: null,
-              streamingReasoning: null,
-              streamingArtifacts: NO_STREAMING_ARTIFACTS,
-              visualDrafts: NO_VISUAL_DRAFTS,
-              streamingUiVisuals: NO_UI_VISUALS,
-              uiDrafts: NO_UI_DRAFTS,
-              streamComplete: false,
-              persistedHandoffMessageId: null,
-              isStoppingGeneration: false,
-              isModelLoading: false,
-              modelCallRetry: null,
-              generationTimeline: null,
-            });
+            const resyncPending = Boolean(
+              !settledChat &&
+              settlement &&
+              (settlement.message ||
+                full.trim() ||
+                (finalReasoning ?? "").trim() ||
+                streamingArtifactsRef.current.length > 0),
+            );
+            if (resyncPending && settlement) {
+              // Delta merge rejected and immediate chatsApi.get failed: keep the
+              // completed reply visible and schedule authoritative resync instead
+              // of wiping it before the cache catches up.
+              pendingSettlementResyncRef.current = {
+                chatId,
+                messageId: settlement.message?.id,
+                summaryRevision: settlement.summaryRevision,
+                messageCount: settlement.messageCount,
+              };
+              liveTurnStore.update({
+                liveSubagents: NO_LIVE_SUBAGENTS,
+                liveSubagentTranscripts: NO_LIVE_SUBAGENT_TRANSCRIPTS,
+                streamingText: full,
+                streamingReasoning: finalReasoning?.trim() ? finalReasoning : null,
+                streamComplete: true,
+                persistedHandoffMessageId: null,
+                settlementResyncPending: true,
+                isStoppingGeneration: false,
+                isModelLoading: false,
+                modelCallRetry: null,
+                ...(finalTimeline ? { generationTimeline: finalTimeline } : {}),
+              });
+              rememberChatReadReconciliation(
+                {
+                  chatId,
+                  workspaceId: persistedChatWorkspaceId(settlement.meta.workspaceId),
+                },
+                chatId,
+              );
+              void qc.invalidateQueries({ queryKey: queryKeys.chat(chatId), exact: true });
+              void qc.invalidateQueries({ queryKey: queryKeys.chats });
+            } else {
+              pendingSettlementResyncRef.current = null;
+              streamingArtifactsRef.current = [];
+              streamedTextRef.current = "";
+              streamedReasoningRef.current = "";
+              generationTimelineRef.current = null;
+              liveTurnStore.update({
+                liveSubagents: NO_LIVE_SUBAGENTS,
+                liveSubagentTranscripts: NO_LIVE_SUBAGENT_TRANSCRIPTS,
+                streamingText: null,
+                streamingReasoning: null,
+                streamingArtifacts: NO_STREAMING_ARTIFACTS,
+                visualDrafts: NO_VISUAL_DRAFTS,
+                streamingUiVisuals: NO_UI_VISUALS,
+                uiDrafts: NO_UI_DRAFTS,
+                streamComplete: false,
+                persistedHandoffMessageId: null,
+                settlementResyncPending: false,
+                isStoppingGeneration: false,
+                isModelLoading: false,
+                modelCallRetry: null,
+                generationTimeline: null,
+              });
+            }
             setApprovals(NO_APPROVALS);
             // Timed-out prompts remain answerable after the agent continues with its default.
             setQuestionnaire((current) => retainExpiredAskUserQuestionForLateAnswer(current));
             setQuestionnaireSubmitting(false);
           }
         },
-        onError: (message, partialContent, finalTimeline, updatedChat, finalReasoning) => {
+        onError: (
+          message,
+          partialContent,
+          finalTimeline,
+          updatedChat,
+          finalReasoning,
+          settlement,
+        ) => {
+          activeSubmittedPromptRef.current = null;
+          pendingTakeBackRef.current = null;
           chatMessageQueue(chatId).pause();
           void (async () => {
             if (generationIntentRef.current !== generationIntent) return;
@@ -2319,7 +2688,8 @@ export function ChatPane({ chatId }: { chatId: string }) {
             const resolvedReasoning = finalReasoning ?? bufferedReasoning;
             streamedTextRef.current = resolvedPartialContent;
             streamedReasoningRef.current = resolvedReasoning;
-            const persistedAssistant = updatedChat?.messages[updatedChat.messages.length - 1];
+            const persistedAssistant =
+              settlement?.message ?? updatedChat?.messages[updatedChat.messages.length - 1];
             const handoffId =
               persistedAssistant?.role === "assistant" &&
               persistedAssistant.content === resolvedPartialContent
@@ -2335,17 +2705,57 @@ export function ChatPane({ chatId }: { chatId: string }) {
               streamComplete: true,
               ...(finalTimeline ? { generationTimeline: finalTimeline } : {}),
             });
-            const resolvedProviderId = options.providerId ?? updatedChat?.providerId;
+            const resolvedProviderId =
+              options.providerId ?? updatedChat?.providerId ?? settlement?.meta.providerId;
             if (resolvedProviderId === OPENAI_CODEX_PROVIDER_ID) {
               void refreshCodexProviderState(qc);
             }
             const partial = resolvedPartialContent.trim();
-            if (updatedChat) {
+            let settledChat: Chat | null | undefined = updatedChat;
+            let settlementSource: "full" | "delta" | "window" | null = updatedChat ? "full" : null;
+            if (!settledChat && settlement) {
+              const cached = qc.getQueryData<Chat | null>(queryKeys.chat(chatId));
+              const merged = applyChatTurnSettlement(cached, settlement);
+              if (merged.ok) {
+                settledChat = merged.chat;
+                settlementSource = "delta";
+              } else {
+                try {
+                  settledChat = await chatsApi.getWindow(chatId, {
+                    edge: "newest",
+                    limit: LOCAL_CHAT_WINDOW_PAGE_SIZE,
+                  });
+                  if (settledChat) settlementSource = "window";
+                } catch {
+                  settledChat = undefined;
+                }
+                if (generationIntentRef.current !== generationIntent) return;
+              }
+            }
+            if (settledChat) {
+              const nextChat = settledChat;
               await qc.cancelQueries({ queryKey: queryKeys.chat(chatId), exact: true });
-              qc.setQueryData(queryKeys.chat(chatId), updatedChat);
+              qc.setQueryData<Chat | null>(queryKeys.chat(chatId), (current) => {
+                if (settlementSource === "full") {
+                  return mergeSettledLocalChatSnapshot(current, nextChat, {
+                    preserveHistoryWindow: true,
+                  });
+                }
+                if (settlementSource === "window") {
+                  return mergeRefreshedLocalWindow(current, nextChat, {
+                    preserveActiveWindow: true,
+                    maxMessages: LOCAL_CHAT_MAX_WINDOW_MESSAGES,
+                  });
+                }
+                if (!settlement) return nextChat;
+                const latestMerged = applyChatTurnSettlement(current, settlement);
+                return latestMerged.ok ? latestMerged.chat : nextChat;
+              });
               void qc.invalidateQueries({ queryKey: queryKeys.chats });
             }
-            if (partial) {
+            const viewingHistory =
+              qc.getQueryData<Chat | null>(queryKeys.chat(chatId))?.windowHasNewer === true;
+            if (partial && !viewingHistory) {
               liveTurnStore.update({
                 streamingText: resolvedPartialContent,
                 streamComplete: true,
@@ -2354,21 +2764,47 @@ export function ChatPane({ chatId }: { chatId: string }) {
               if (generationIntentRef.current !== generationIntent) return;
             }
             if (mountedRef.current) {
-              const clearStreaming = !partial || Boolean(updatedChat);
+              const settledInCache = Boolean(settledChat);
+              const resyncPending = Boolean(
+                !settledInCache &&
+                settlement &&
+                (settlement.message || partial || streamingArtifactsRef.current.length > 0),
+              );
+              const hasPersistedChat = Boolean(settledInCache || settlement?.message);
+              const clearStreaming = (!partial && !resyncPending) || settledInCache;
               if (clearStreaming) {
+                pendingSettlementResyncRef.current = null;
                 streamedTextRef.current = "";
                 streamedReasoningRef.current = "";
                 generationTimelineRef.current = null;
               }
-              if (updatedChat) {
+              if (settledInCache) {
                 streamingArtifactsRef.current = [];
               }
+              if (resyncPending && settlement) {
+                pendingSettlementResyncRef.current = {
+                  chatId,
+                  messageId: settlement.message?.id,
+                  summaryRevision: settlement.summaryRevision,
+                  messageCount: settlement.messageCount,
+                };
+                rememberChatReadReconciliation(
+                  {
+                    chatId,
+                    workspaceId: persistedChatWorkspaceId(settlement.meta.workspaceId),
+                  },
+                  chatId,
+                );
+                void qc.invalidateQueries({ queryKey: queryKeys.chat(chatId), exact: true });
+                void qc.invalidateQueries({ queryKey: queryKeys.chats });
+              }
               const hasUnpersistedArtifact = streamingArtifactsRef.current.length > 0;
+              const settledAssistant =
+                settlement?.message ?? settledChat?.messages[settledChat.messages.length - 1];
               const persistedFailure =
-                updatedChat?.messages[updatedChat.messages.length - 1]?.role === "assistant" &&
-                updatedChat.messages[updatedChat.messages.length - 1]?.providerFailure;
+                settledAssistant?.role === "assistant" && settledAssistant.providerFailure;
               liveTurnStore.update({
-                ...(updatedChat || !partial
+                ...(hasPersistedChat || !partial
                   ? {
                       liveSubagents: NO_LIVE_SUBAGENTS,
                       liveSubagentTranscripts: NO_LIVE_SUBAGENT_TRANSCRIPTS,
@@ -2383,10 +2819,11 @@ export function ChatPane({ chatId }: { chatId: string }) {
                       generationTimeline: null,
                     }
                   : {}),
+                settlementResyncPending: resyncPending,
                 hasUnpersistedResponse: Boolean(
-                  (partial || hasUnpersistedArtifact) && !updatedChat,
+                  (partial || hasUnpersistedArtifact) && !hasPersistedChat,
                 ),
-                ...(updatedChat
+                ...(settledInCache
                   ? {
                       streamingArtifacts: NO_STREAMING_ARTIFACTS,
                       visualDrafts: NO_VISUAL_DRAFTS,
@@ -2415,13 +2852,23 @@ export function ChatPane({ chatId }: { chatId: string }) {
   );
 
   const runGeneration = React.useCallback(
-    (messageTurnId: string) => {
+    (
+      messageTurnId: string,
+      submittedPrompt?: {
+        messageId: string;
+        workspaceId?: string;
+        skillInvocation?: SkillInvocationV1;
+        inputSource?: ChatInputSourceV1;
+      },
+    ) => {
       const generationIntent = generationIntentRef.current;
+      pendingSettlementResyncRef.current = null;
       liveTurnStore.clearTextStreamingTimer();
       liveTurnStore.update({
         error: null,
         canStopGeneration: true,
         hasUnpersistedResponse: false,
+        settlementResyncPending: false,
         textStreaming: false,
         persistedHandoffMessageId: null,
       });
@@ -2463,6 +2910,20 @@ export function ChatPane({ chatId }: { chatId: string }) {
       );
       generationRef.current = handle;
       generationChatIdRef.current = chatId;
+      activeSubmittedPromptRef.current =
+        submittedPrompt && !goalRoundToken
+          ? {
+              chatId,
+              streamId: handle.streamId,
+              messageId: submittedPrompt.messageId,
+              workspaceId: submittedPrompt.workspaceId ?? effectiveWorkspaceIdRef.current,
+              ...(submittedPrompt.skillInvocation
+                ? { skillInvocation: submittedPrompt.skillInvocation }
+                : {}),
+              ...(submittedPrompt.inputSource ? { inputSource: submittedPrompt.inputSource } : {}),
+            }
+          : null;
+      pendingTakeBackRef.current = null;
       return handle.started;
     },
     [
@@ -2515,6 +2976,7 @@ export function ChatPane({ chatId }: { chatId: string }) {
         goalSource?: "slash" | "proposal";
         inputSource?: ChatInputSourceV1;
         grabbedElements?: GrabbedElementContextV1[];
+        hasDesignContext?: boolean;
       },
     ) => {
       // Only Aiden Live's chat tools set this; the message shows "By voice".
@@ -2776,6 +3238,7 @@ export function ChatPane({ chatId }: { chatId: string }) {
           }
           throw appendError;
         }
+        windowEpochRef.current += 1;
         await installAppendedChatSnapshot(qc, chatId, updated);
         if (firstDraft) {
           // Only suppress the immediate mount `chats:get` when this pane is
@@ -2838,7 +3301,17 @@ export function ChatPane({ chatId }: { chatId: string }) {
               toast.error(error instanceof Error ? error.message : "The goal could not be set.");
             });
         }
-        void runGeneration(messageTurnId).then((started) => {
+        const submittedMessage = updated.messages[updated.messages.length - 1];
+        const submittedPrompt =
+          submittedMessage?.role === "user" && !options?.hasDesignContext && !options?.goal
+            ? {
+                messageId: submittedMessage.id,
+                workspaceId: updated.workspaceId ?? effectiveWorkspaceIdRef.current,
+                ...(skillInvocation ? { skillInvocation } : {}),
+                ...(inputSource ? { inputSource } : {}),
+              }
+            : undefined;
+        void runGeneration(messageTurnId, submittedPrompt).then((started) => {
           if (!started.ok && mountedRef.current && chatIdRef.current === chatId) {
             liveTurnStore.update({ error: started.error.message });
           }
@@ -2936,15 +3409,48 @@ export function ChatPane({ chatId }: { chatId: string }) {
       return true;
     }
     if (!generationRef.current || !canStopGeneration) return false;
+    const composerDraftEmpty =
+      !(composerRef.current?.value ?? "").trim() &&
+      !cloneDraftRef.current.text.trim() &&
+      cloneDraftRef.current.attachments.length === 0 &&
+      cloneDraftRef.current.grabbedElements.length === 0 &&
+      !cloneDraftRef.current.hasExtraDraft;
+    const submittedPrompt = activeSubmittedPromptRef.current;
+    const latestChat = qc.getQueryData<Chat>(queryKeys.chat(chatId)) ?? chat.data;
+    const trailingMessage = latestChat?.messages[latestChat.messages.length - 1];
+    pendingTakeBackRef.current =
+      composerDraftEmpty &&
+      submittedPrompt &&
+      submittedPrompt.chatId === chatId &&
+      submittedPrompt.streamId === generationRef.current.streamId &&
+      trailingMessage?.role === "user" &&
+      trailingMessage.id === submittedPrompt.messageId
+        ? {
+            chatId,
+            streamId: generationRef.current.streamId,
+            messageId: submittedPrompt.messageId,
+            workspaceId: submittedPrompt.workspaceId,
+            ...(submittedPrompt.skillInvocation
+              ? { skillInvocation: submittedPrompt.skillInvocation }
+              : {}),
+            ...(submittedPrompt.inputSource ? { inputSource: submittedPrompt.inputSource } : {}),
+            draftRevision: getComposerDraftRevision(chatId),
+          }
+        : null;
     liveTurnStore.update({ isStoppingGeneration: true, canStopGeneration: false });
-    generationRef.current.cancel("user_stop");
+    generationRef.current.cancel(
+      "user_stop",
+      pendingTakeBackRef.current ? { takeBackOnEmpty: true } : undefined,
+    );
     return true;
   }, [
     canStopGeneration,
+    chat.data,
     chatControl,
     chatId,
     isStoppingGeneration,
     liveTurnStore,
+    qc,
     visibleDetachedProjection,
   ]);
 
@@ -3094,6 +3600,12 @@ export function ChatPane({ chatId }: { chatId: string }) {
         live: () => generationRef.current?.streamId === streamId && !stopRequestedRef.current,
       });
       if (receipt.committed && receipt.messageId) {
+        if (activeSubmittedPromptRef.current?.streamId === streamId) {
+          activeSubmittedPromptRef.current = null;
+        }
+        if (pendingTakeBackRef.current?.streamId === streamId) {
+          pendingTakeBackRef.current = null;
+        }
         const committed = {
           messageId: receipt.messageId,
           text,
@@ -3622,8 +4134,7 @@ export function ChatPane({ chatId }: { chatId: string }) {
   // Claim a cross-window handoff (e.g. expanding from the Floating Mini-Modal)
   // so an in-flight stream, pending approvals/questions, queued messages, and
   // unsent follow-up drafts transfer seamlessly into this ChatPane.
-  const claimPendingHandoffRef = React.useRef<() => void>(() => undefined);
-  claimPendingHandoffRef.current = () => {
+  const claimPendingHandoff = useStableCallback(() => {
     const buffer = createGenerationStreamBuffer();
     void claimChatHandoff({ chatId })
       .then((claimed) => {
@@ -3698,9 +4209,11 @@ export function ChatPane({ chatId }: { chatId: string }) {
           streamHandoffRef.current?.();
           streamHandoffRef.current = null;
 
+          pendingSettlementResyncRef.current = null;
           liveTurnStore.update({
             error: null,
             hasUnpersistedResponse: false,
+            settlementResyncPending: false,
             isStoppingGeneration: false,
             isModelLoading: false,
             modelCallRetry: null,
@@ -3757,6 +4270,8 @@ export function ChatPane({ chatId }: { chatId: string }) {
             (handle) => {
               // Install handle BEFORE replaying buffered notifications so a
               // buffered terminal `chat:done`/`chat:error` clears it cleanly.
+              activeSubmittedPromptRef.current = null;
+              pendingTakeBackRef.current = null;
               generationRef.current = handle;
               generationChatIdRef.current = chatId;
             },
@@ -3780,17 +4295,17 @@ export function ChatPane({ chatId }: { chatId: string }) {
       .catch(() => {
         buffer.dispose();
       });
-  };
+  });
 
   React.useEffect(() => {
     const run = () => {
       if (consumePendingChatHandoff(chatId)) {
-        claimPendingHandoffRef.current();
+        claimPendingHandoff();
       }
     };
     run();
     return subscribePendingChatHandoff(chatId, run);
-  }, [chatId]);
+  }, [chatId, claimPendingHandoff]);
   const [attachDialogOpen, setAttachDialogOpen] = React.useState(false);
   const [attachDialogMounted, setAttachDialogMounted] = React.useState(false);
   React.useEffect(() => {
@@ -3837,6 +4352,21 @@ export function ChatPane({ chatId }: { chatId: string }) {
     "chat.moveToWorkspace",
     () => setAttachDialogOpen(true),
     canAttachChatToWorkspace && !attachWorkspaceBlockedReason,
+  );
+  const activeChatDeepLink =
+    !isNewChat && chat.data
+      ? formatCopyableChatDeepLink(chat.data, effectiveWorkspace !== undefined)
+      : null;
+  useCommandHandler(
+    "chat.copyLink",
+    () => {
+      if (!activeChatDeepLink) return;
+      void navigator.clipboard.writeText(activeChatDeepLink).then(
+        () => toast.success("Chat link copied"),
+        () => toast.error("Could not copy the chat link."),
+      );
+    },
+    activeChatDeepLink !== null,
   );
   const promoteEphemeralChat = React.useCallback(async () => {
     if (promotingEphemeral) return;
@@ -4086,8 +4616,10 @@ export function ChatPane({ chatId }: { chatId: string }) {
       ? draft.gitMode
       : ("checkout" as const);
   const draftWorktreeBase = draftGitMode === "worktree" ? draft?.worktree?.baseRef : undefined;
-  draftWorktreeModeRef.current = draftGitMode === "worktree";
-  draftGitPendingRef.current = Boolean(draftGitPending);
+  React.useInsertionEffect(() => {
+    draftWorktreeModeRef.current = draftGitMode === "worktree";
+    draftGitPendingRef.current = Boolean(draftGitPending);
+  }, [draftGitMode, draftGitPending]);
 
   /** Move the draft back to the repository checkout when it sits in a worktree. */
   const moveDraftToRepositoryCheckout = React.useCallback(async () => {
@@ -4893,7 +5425,12 @@ export function ChatPane({ chatId }: { chatId: string }) {
         : undefined,
     [forkSummary, forkSummaryBusy, runForkSummaryAction],
   );
-  const findBar = useChatFind(chatId, true, turnDeckFindAdapter);
+  const findBar = useChatFind(
+    chatId,
+    true,
+    isCardDeck ? undefined : localChatSearch,
+    turnDeckFindAdapter,
+  );
 
   // A Bot chat redirects to its Bot route above; render nothing while it leaves.
   if (botChatId) return null;
@@ -5111,6 +5648,7 @@ export function ChatPane({ chatId }: { chatId: string }) {
         autoScrollResetKey={chatId}
         autoScrollDeps={[
           messages.length,
+          messages[messages.length - 1]?.id,
           hasDisplayedStreamingText,
           worktreeSend?.view.status,
           worktreeSend?.view.progress.phase,
@@ -5118,196 +5656,262 @@ export function ChatPane({ chatId }: { chatId: string }) {
           questionnaire?.promptId,
         ]}
         showScrollToBottomButton={!isCardDeck}
+        onJumpToBottom={
+          !isCardDeck && !openedDraft && chat.data?.windowHasNewer === true
+            ? handleJumpToNewest
+            : undefined
+        }
         streaming={hasDisplayedStreamingText}
         {...composerFloatingRowOffsets(floatingChromeVisible, floatingRowHeight)}
         footer={
           <ScrollAreaFooterStack>
-            <EventPresence
-              present={Boolean(pending) || approvalStatus.status !== null}
-              className="aiden-dock-inset chat-content-column flex min-h-0 flex-col pb-2"
-            >
-              {pending ? (
-                <React.Suspense fallback={null}>
-                  <LazyChatApprovalCard
-                    pending={pending}
-                    deciding={decidingApprovalId === pending.approvalId}
-                    onDecide={(decision, options) =>
-                      void decideApproval(pending, decision, options)
+            <ComposerBannerStack exclusivePrompt={Boolean(questionnaire)}>
+              {missingWorkspaceFolder ? (
+                <ComposerBannerSlot key="missing-workspace-folder" group="environment">
+                  <WorkspaceFolderMissingNotice
+                    workspaceName={missingWorkspaceFolder.name}
+                    folder={missingWorkspaceFolder.folder}
+                    {...(missingWorkspaceFolder.worktree
+                      ? { worktree: missingWorkspaceFolder.worktree }
+                      : {})}
+                    checking={folderPresenceQuery.isFetching}
+                    restoring={restoringWorktree}
+                    continuing={continuingInNewChat}
+                    continueChoices={continueChoices}
+                    onContinueIn={(workspaceId) => void continueInNewChat(workspaceId)}
+                    changingFolder={changingMissingFolder}
+                    onChangeFolder={() => void changeMissingFolder(missingWorkspaceFolder.id)}
+                    onMoveChat={
+                      canAttachChatToWorkspace && !attachWorkspaceBlockedReason
+                        ? () => setAttachDialogOpen(true)
+                        : undefined
                     }
-                    cardRef={approvalCardRef}
-                    denyRef={setApprovalDenyRef}
-                    pendingCount={approvals.length}
-                    keyboardShortcuts={!helperChatExpanded}
-                    liveVoice={pendingLiveVoice}
-                    {...repeatNudge}
+                    onCheckAgain={() => void folderPresenceQuery.refetch()}
+                    onRestore={() => void restoreDeletedWorktree(missingWorkspaceFolder.id)}
+                    onNewChatInMain={
+                      newChatActions
+                        ? () => {
+                            const mainWorkspaceId =
+                              missingWorkspaceFolder.worktree?.mainWorkspaceId;
+                            if (mainWorkspaceId) newChatInMainCheckout(mainWorkspaceId);
+                          }
+                        : undefined
+                    }
                   />
-                </React.Suspense>
-              ) : approvalStatus.status ? (
-                <ApprovalStatusLine status={approvalStatus.status} />
+                </ComposerBannerSlot>
               ) : null}
-            </EventPresence>
-            <EventPresence
-              present={showComputerUseContinue}
-              className="aiden-dock-inset chat-content-column pb-2"
-            >
-              {showComputerUseContinue ? (
-                <ComputerUseContinueCallout
-                  onContinue={continueComputerUse}
-                  onDismiss={dismissComputerUseContinue}
-                  continueDisabledReason={
-                    ready ? undefined : (readinessMessage ?? "This chat can’t send right now.")
-                  }
-                />
+              {spending.status ? (
+                <ComposerBannerSlot
+                  key="spending-limit"
+                  group="environment"
+                  keepDuringExclusivePrompt
+                >
+                  <SpendingLimitNotice
+                    status={spending.status}
+                    allowing={spending.allowing}
+                    onAllowMore={() => void spending.allowMore()}
+                  />
+                </ComposerBannerSlot>
               ) : null}
-            </EventPresence>
-            <ComposerFloatingRow
-              onHeightChange={setFloatingRowHeight}
-              onCoveredBottomChange={setSubagentGroupBottomInset}
-            >
-              <TodoPanel snapshot={todoSnapshot} floating={false} active={chatRunLive} />
-              {subagentPill.model && subagentPillShown ? (
-                <SubagentComposerPill
-                  className="agent-event-in"
-                  model={subagentPill.model}
-                  open={subagentTrayOpen}
-                  onOpenChange={setSubagentTrayOpen}
-                  stopPendingRunIds={environmentSubagents.subagentStopPendingRunIds}
-                  stopErrors={environmentSubagents.subagentStopErrorsByRunId}
-                  onOpenRun={environmentPanel.openSubagent}
-                  onOpenPanel={(returnTarget) =>
-                    environmentPanel.showTools("subagents", returnTarget)
-                  }
-                  onStop={environmentPanel.stopSubagent}
-                  onShowInChat={showSubagentsInChat}
-                  shortcut={subagentTrayShortcut}
-                  parentIdle={!isGenerating && !isStartingGeneration}
-                  onDismiss={() => {
-                    setSubagentTrayOpen(false);
-                    subagentPill.dismiss();
-                  }}
-                  returnFocus={() =>
-                    // Stepping aside for its card hands focus to that card.
-                    onScreenSubagentGroupElement(
-                      subagentPillGenerations,
-                    )?.querySelector<HTMLElement>("[data-subagent-chip-group-toggle]") ??
-                    composerRef.current
-                  }
-                />
+              {showGetStartedStrip && !recoveredQuestion ? (
+                <ComposerBannerSlot key="onboarding-get-started" group="environment">
+                  <OnboardingGetStartedStrip
+                    onOpenFolder={openFolderFromGetStarted}
+                    onOpenBotChat={(botId) =>
+                      void navigate({ to: "/bots/$botId/chat", params: { botId } })
+                    }
+                  />
+                </ComposerBannerSlot>
               ) : null}
-            </ComposerFloatingRow>
-            {draft ? null : (
-              <ChatGoalBar
-                chatId={chatId}
-                className="aiden-dock-inset chat-content-column pb-2"
-                onStartProposal={startProposedGoal}
-              />
-            )}
-            {spending.status ? (
-              <SpendingLimitNotice
-                status={spending.status}
-                allowing={spending.allowing}
-                onAllowMore={() => void spending.allowMore()}
-                className="aiden-dock-inset chat-content-column pb-2"
-              />
-            ) : null}
-            {btwView ? (
-              <BtwCard
-                view={btwView}
-                onAsk={(question) => handleSend(question, [], undefined, { btw: true })}
-                onCancel={async () => {
-                  if (btwView.requestId !== "pending") {
-                    await chatsApi.btwCancel(chatId, btwView.requestId);
-                  }
-                }}
-                onClear={async () => {
-                  await chatsApi.btwClear(chatId);
-                  setBtwView(null);
-                }}
-                onClose={async () => {
-                  if (
-                    btwView.requestId !== "pending" &&
-                    (btwView.status === "starting" || btwView.status === "running")
-                  ) {
-                    await chatsApi.btwCancel(chatId, btwView.requestId);
-                  }
-                  setBtwView(null);
-                }}
-              />
-            ) : null}
-            {lateQuestionnaireAnswer && !questionnaire ? (
-              <AskUserQuestionExpiryNotice
-                state="late-answer"
-                sending={lateAnswerSending}
-                queued={isGenerating || isStartingGeneration}
-                onDiscard={() => setLateQuestionnaireAnswer(null)}
-                onSend={() => void sendLateQuestionnaireAnswer()}
-              />
-            ) : null}
-            {questionnaireExpired ? <AskUserQuestionExpiryNotice state="expired" /> : null}
-            {questionnaire?.expiresAt && !questionnaireExpired ? (
-              <AskUserQuestionCountdown
-                key={`countdown:${questionnaire.promptId}`}
-                expiresAt={questionnaire.expiresAt}
-              />
-            ) : null}
-            {recoveredQuestion ? <AskUserQuestionExpiryNotice state="restarted" /> : null}
-            {designModeConsent && !questionnaire ? (
-              <DesignModeConsentCard
-                key={designModeConsent.requestId}
-                request={designModeConsent}
-              />
-            ) : null}
-            {designAppConsents.length > 0 && !questionnaire ? (
-              <React.Suspense fallback={null}>
-                <DesignAppConsentCards requests={designAppConsents} />
-              </React.Suspense>
-            ) : null}
-            {missingWorkspaceFolder && !questionnaire ? (
-              <WorkspaceFolderMissingNotice
-                workspaceName={missingWorkspaceFolder.name}
-                folder={missingWorkspaceFolder.folder}
-                {...(missingWorkspaceFolder.worktree
-                  ? { worktree: missingWorkspaceFolder.worktree }
-                  : {})}
-                checking={folderPresenceQuery.isFetching}
-                restoring={restoringWorktree}
-                continuing={continuingInNewChat}
-                continueChoices={continueChoices}
-                onContinueIn={(workspaceId) => void continueInNewChat(workspaceId)}
-                changingFolder={changingMissingFolder}
-                onChangeFolder={() => void changeMissingFolder(missingWorkspaceFolder.id)}
-                onMoveChat={
-                  canAttachChatToWorkspace && !attachWorkspaceBlockedReason
-                    ? () => setAttachDialogOpen(true)
-                    : undefined
-                }
-                onCheckAgain={() => void folderPresenceQuery.refetch()}
-                onRestore={() => void restoreDeletedWorktree(missingWorkspaceFolder.id)}
-                onNewChatInMain={
-                  newChatActions
-                    ? () => {
-                        const mainWorkspaceId = missingWorkspaceFolder.worktree?.mainWorkspaceId;
-                        if (mainWorkspaceId) newChatInMainCheckout(mainWorkspaceId);
+
+              <ComposerBannerSlot
+                key="composer-floating-row"
+                group="status"
+                keepDuringExclusivePrompt
+              >
+                <ComposerFloatingRow
+                  onHeightChange={setFloatingRowHeight}
+                  onCoveredBottomChange={setSubagentGroupBottomInset}
+                >
+                  <TodoPanel snapshot={todoSnapshot} floating={false} active={chatRunLive} />
+                  {subagentPill.model && subagentPillShown ? (
+                    <SubagentComposerPill
+                      className="agent-event-in"
+                      model={subagentPill.model}
+                      open={subagentTrayOpen}
+                      onOpenChange={setSubagentTrayOpen}
+                      stopPendingRunIds={environmentSubagents.subagentStopPendingRunIds}
+                      stopErrors={environmentSubagents.subagentStopErrorsByRunId}
+                      onOpenRun={environmentPanel.openSubagent}
+                      onOpenPanel={(returnTarget) =>
+                        environmentPanel.showTools("subagents", returnTarget)
                       }
-                    : undefined
-                }
-              />
-            ) : null}
-            {chatSubagentEscalations.length > 0 && !questionnaire ? (
-              <div className="aiden-dock-inset chat-content-column pb-2 space-y-2">
-                <React.Suspense fallback={null}>
-                  {chatSubagentEscalations.map((escalation) => (
-                    <SubagentEscalationCard
-                      key={escalation.escalationId}
-                      escalation={escalation}
-                      onAnswer={environmentPanel.answerSubagentEscalation}
-                      showHelperLabel
-                      onOpenHelper={(runId) => environmentPanel.openSubagent(runId)}
+                      onStop={environmentPanel.stopSubagent}
+                      onShowInChat={showSubagentsInChat}
+                      shortcut={subagentTrayShortcut}
+                      parentIdle={!isGenerating && !isStartingGeneration}
+                      onDismiss={() => {
+                        setSubagentTrayOpen(false);
+                        subagentPill.dismiss();
+                      }}
+                      returnFocus={() =>
+                        // Stepping aside for its card hands focus to that card.
+                        onScreenSubagentGroupElement(
+                          subagentPillGenerations,
+                        )?.querySelector<HTMLElement>("[data-subagent-chip-group-toggle]") ??
+                        composerRef.current
+                      }
                     />
-                  ))}
-                </React.Suspense>
-              </div>
-            ) : null}
+                  ) : null}
+                </ComposerFloatingRow>
+              </ComposerBannerSlot>
+              {draft ? null : (
+                <ComposerBannerSlot key="chat-goal-bar" group="status" keepDuringExclusivePrompt>
+                  <ChatGoalBar chatId={chatId} onStartProposal={startProposedGoal} />
+                </ComposerBannerSlot>
+              )}
+              {btwView ? (
+                <ComposerBannerSlot key="btw-card" group="status" keepDuringExclusivePrompt>
+                  <BtwCard
+                    view={btwView}
+                    onAsk={(question) => handleSend(question, [], undefined, { btw: true })}
+                    onCancel={async () => {
+                      if (btwView.requestId !== "pending") {
+                        await chatsApi.btwCancel(chatId, btwView.requestId);
+                      }
+                    }}
+                    onClear={async () => {
+                      await chatsApi.btwClear(chatId);
+                      setBtwView(null);
+                    }}
+                    onClose={async () => {
+                      if (
+                        btwView.requestId !== "pending" &&
+                        (btwView.status === "starting" || btwView.status === "running")
+                      ) {
+                        await chatsApi.btwCancel(chatId, btwView.requestId);
+                      }
+                      setBtwView(null);
+                    }}
+                  />
+                </ComposerBannerSlot>
+              ) : null}
+              {lateQuestionnaireAnswer ? (
+                <ComposerBannerSlot key="late-questionnaire-answer" group="status">
+                  <AskUserQuestionExpiryNotice
+                    state="late-answer"
+                    sending={lateAnswerSending}
+                    queued={isGenerating || isStartingGeneration}
+                    onDiscard={() => setLateQuestionnaireAnswer(null)}
+                    onSend={() => void sendLateQuestionnaireAnswer()}
+                  />
+                </ComposerBannerSlot>
+              ) : null}
+              {questionnaireExpired ? (
+                <ComposerBannerSlot
+                  key="questionnaire-expired"
+                  group="status"
+                  keepDuringExclusivePrompt
+                >
+                  <AskUserQuestionExpiryNotice state="expired" />
+                </ComposerBannerSlot>
+              ) : null}
+              {questionnaire?.expiresAt && !questionnaireExpired ? (
+                <ComposerBannerSlot
+                  key={`countdown:${questionnaire.promptId}`}
+                  group="status"
+                  keepDuringExclusivePrompt
+                >
+                  <AskUserQuestionCountdown
+                    key={`countdown:${questionnaire.promptId}`}
+                    expiresAt={questionnaire.expiresAt}
+                  />
+                </ComposerBannerSlot>
+              ) : null}
+              {recoveredQuestion ? (
+                <ComposerBannerSlot
+                  key="recovered-question"
+                  group="status"
+                  keepDuringExclusivePrompt
+                >
+                  <AskUserQuestionExpiryNotice state="restarted" />
+                </ComposerBannerSlot>
+              ) : null}
+              {designModeConsent ? (
+                <ComposerBannerSlot key={designModeConsent.requestId} group="status">
+                  <DesignModeConsentCard
+                    key={designModeConsent.requestId}
+                    request={designModeConsent}
+                  />
+                </ComposerBannerSlot>
+              ) : null}
+              {designAppConsents.length > 0 ? (
+                <ComposerBannerSlot key="design-app-consents" group="status">
+                  <React.Suspense fallback={null}>
+                    <DesignAppConsentCards requests={designAppConsents} />
+                  </React.Suspense>
+                </ComposerBannerSlot>
+              ) : null}
+              {chatSubagentEscalations.length > 0 ? (
+                <ComposerBannerSlot key="subagent-escalations" group="status">
+                  <div className="space-y-2">
+                    <React.Suspense fallback={null}>
+                      {chatSubagentEscalations.map((escalation) => (
+                        <SubagentEscalationCard
+                          key={escalation.escalationId}
+                          escalation={escalation}
+                          onAnswer={environmentPanel.answerSubagentEscalation}
+                          showHelperLabel
+                          onOpenHelper={(runId) => environmentPanel.openSubagent(runId)}
+                        />
+                      ))}
+                    </React.Suspense>
+                  </div>
+                </ComposerBannerSlot>
+              ) : null}
+
+              <ComposerBannerSlot key="approval" group="attention">
+                <EventPresence
+                  present={Boolean(pending) || approvalStatus.status !== null}
+                  className={
+                    pending ? "flex min-h-[min(11rem,35dvh)] flex-col" : "flex shrink-0 flex-col"
+                  }
+                >
+                  {pending ? (
+                    <React.Suspense fallback={null}>
+                      <LazyChatApprovalCard
+                        pending={pending}
+                        deciding={decidingApprovalId === pending.approvalId}
+                        onDecide={(decision, options) =>
+                          void decideApproval(pending, decision, options)
+                        }
+                        cardRef={approvalCardRef}
+                        denyRef={setApprovalDenyRef}
+                        pendingCount={approvals.length}
+                        keyboardShortcuts={!helperChatExpanded}
+                        liveVoice={pendingLiveVoice}
+                        {...repeatNudge}
+                      />
+                    </React.Suspense>
+                  ) : approvalStatus.status ? (
+                    <ApprovalStatusLine status={approvalStatus.status} />
+                  ) : null}
+                </EventPresence>
+              </ComposerBannerSlot>
+              <ComposerBannerSlot key="computer-use-continue" group="attention">
+                <EventPresence present={showComputerUseContinue}>
+                  {showComputerUseContinue ? (
+                    <ComputerUseContinueCallout
+                      onContinue={continueComputerUse}
+                      onDismiss={dismissComputerUseContinue}
+                      continueDisabledReason={
+                        ready ? undefined : (readinessMessage ?? "This chat can’t send right now.")
+                      }
+                    />
+                  ) : null}
+                </EventPresence>
+              </ComposerBannerSlot>
+            </ComposerBannerStack>
             {questionnaire ? (
               <AskUserQuestionComposer
                 key={questionnaire.promptId}
@@ -5323,247 +5927,232 @@ export function ChatPane({ chatId }: { chatId: string }) {
                 onRespond={answerRecoveredQuestion}
               />
             ) : (
-              <>
-                {showGetStartedStrip ? (
-                  <div className="aiden-dock-inset chat-content-column pb-2">
-                    <OnboardingGetStartedStrip
-                      onOpenFolder={openFolderFromGetStarted}
-                      onOpenBotChat={(botId) =>
-                        void navigate({ to: "/bots/$botId/chat", params: { botId } })
-                      }
-                    />
-                  </div>
-                ) : null}
-                <Composer
-                  ready={
-                    ready && !imageArtifactRecoveryPending && !imageArtifactRecoveryUnavailable
-                  }
-                  readinessSettingsSection={
-                    !chatReadinessMessage && modelReadinessMessage ? "providers" : undefined
-                  }
-                  readinessMessage={
-                    imageArtifactRecoveryUnavailable
-                      ? VISUAL_ARTIFACT_STAGING_UNAVAILABLE_MESSAGE
-                      : imageArtifactRecoveryPending
-                        ? "A visual artifact could not be recovered. Delete this chat to discard it before sending another message."
-                        : readinessMessage
-                  }
-                  hasMessages={hasMessages}
-                  chatId={chatId}
-                  initialText={draft?.initialText}
-                  placeholder={
-                    deniedApprovalChatId === chatId && approvals.length === 0
-                      ? DENIED_APPROVAL_COMPOSER_PLACEHOLDER
-                      : undefined
-                  }
-                  onSend={handleComposerSend}
-                  freezeWhileSending={Boolean(draft)}
-                  firstMessageSaving={draft?.sending === true}
-                  firstSendStatus={
-                    worktreeSend?.view.status === "failed"
-                      ? "Choose how to continue above."
-                      : undefined
-                  }
-                  onQueue={draft ? undefined : handleComposerQueue}
-                  onSteer={draft || observedRunVisible ? undefined : handleComposerSteer}
-                  hasQueuedMessages={queuedState.messages.length > 0}
-                  offerLive={liveChatReachable(chat.data)}
-                  compactionHeld={queuedState.holdReason === "compaction"}
-                  forkSummaryHold={
-                    forkSummary?.state === "pending" || forkSummary?.state === "failed"
-                      ? forkSummary.state
-                      : undefined
-                  }
-                  queuedMessages={
-                    <QueuedMessages
-                      key={chatId}
-                      queue={messageQueue}
-                      canSteer={canSteerQueued}
-                      onSteer={steerQueued}
-                      returnFocus={returnComposerFocus}
-                    />
-                  }
-                  onStop={handleComposerStop}
-                  isGenerating={
-                    isGenerating || isStartingGeneration || Boolean(visibleDetachedProjection)
-                  }
-                  canStopGeneration={
-                    (canStopGeneration || Boolean(visibleDetachedProjection)) &&
-                    !isStoppingGeneration
-                  }
-                  stoppingGeneration={isStoppingGeneration}
-                  configurationBusy={thinkingSaving}
-                  inputRef={composerRef}
-                  workspace={effectiveWorkspace}
-                  gitBranch={git.data?.isRepo ? git.data.branch : undefined}
-                  gitDetached={git.data?.detached}
-                  gitUnborn={git.data?.unborn}
-                  gitStatus={git.data?.isRepo ? git.data : undefined}
-                  onOpenFolder={openFolder}
-                  onChangeApprovals={changeApprovals}
-                  workspacePickerEnabled={isNewChat}
-                  machinePicker={
-                    // A new chat may run on a paired Mac instead.
-                    isNewChat && newChatMachines.length > 0 ? (
-                      <RemoteMachinePicker
-                        machines={newChatMachines}
-                        selected="local"
-                        // Only a Git project can be cloned. A No workspace chat, a scratch
-                        // folder or any other folder outside a repository has none to offer.
-                        onAddProject={
-                          effectiveWorkspace?.folderPath &&
-                          !isNoWorkspace(effectiveWorkspace) &&
-                          git.data?.isRepo === true
-                            ? () => setCloningProject(true)
-                            : undefined
-                        }
-                        disabled={isGenerating || isStartingGeneration}
-                        onSelect={(machine) => {
-                          if (machine !== "local")
-                            void navigate({ to: "/host/$hostId/new", params: { hostId: machine } });
-                        }}
-                      />
-                    ) : undefined
-                  }
-                  workspaces={workspaces}
-                  onSelectWorkspace={moveNewChatToWorkspace}
-                  onCreateScratchWorkspace={createScratchWorkspace}
-                  onChooseNoWorkspace={chooseNoWorkspace}
-                  onOpenFolderAsWorkspace={openFolderForDraft}
-                  workspaceMenuRequest={workspaceMenuRequest}
-                  onCreateGitWorktree={createGitWorktree}
-                  draftGit={draftGit}
-                  onDraftNewWorktree={draftGit ? selectDraftNewWorktree : undefined}
-                  onGitOperationBusyChange={environmentPanel.setGitOperationBusy}
-                  gitOperationBusy={environmentGuards.gitOperationBusy}
-                  workspaceChangeBlockedReason={
-                    documentAppendReconciliationRequired
-                      ? "Reload Aiden before changing this chat's workspace."
-                      : settingsBlockedReason
-                  }
-                  gitMutationBlockedReason={environmentGuards.gitMutationBlockedReason ?? undefined}
-                  gitWorktreeDescription={
-                    isNewChat
-                      ? "Creates a separate workspace and moves this empty chat there. This checkout stays unchanged."
-                      : "Creates a separate workspace and opens a new chat. This conversation stays here."
-                  }
-                  visionSupported={visionSupported}
-                  currentChatTitle={chat.data?.title}
-                  latestAssistantResponse={latestAssistantResponse}
-                  slashNavigationBlockedReason={settingsBlockedReason}
-                  sideQuestionBlockedReason={sideQuestionBlockedReason}
-                  slashSessionBlockedReason={
-                    documentAppendReconciliationRequired
-                      ? "Reload Aiden before copying this chat."
-                      : imageArtifactRecoveryUnavailable
-                        ? "Open Settings → About → Diagnostics and choose Reveal to locate the image staging file that needs repair."
-                        : imageArtifactRecoveryPending
-                          ? "Delete this chat to discard the unrecovered visual artifact before copying."
+              <Composer
+                ready={ready && !imageArtifactRecoveryPending && !imageArtifactRecoveryUnavailable}
+                readinessSettingsSection={
+                  !chatReadinessMessage && modelReadinessMessage ? "providers" : undefined
+                }
+                readinessMessage={
+                  imageArtifactRecoveryUnavailable
+                    ? VISUAL_ARTIFACT_STAGING_UNAVAILABLE_MESSAGE
+                    : imageArtifactRecoveryPending
+                      ? "A visual artifact could not be recovered. Delete this chat to discard it before sending another message."
+                      : readinessMessage
+                }
+                hasMessages={hasMessages}
+                chatId={chatId}
+                initialText={draft?.initialText}
+                placeholder={
+                  deniedApprovalChatId === chatId && approvals.length === 0
+                    ? DENIED_APPROVAL_COMPOSER_PLACEHOLDER
+                    : undefined
+                }
+                onSend={handleComposerSend}
+                freezeWhileSending={Boolean(draft)}
+                firstMessageSaving={draft?.sending === true}
+                firstSendStatus={
+                  worktreeSend?.view.status === "failed"
+                    ? "Choose how to continue above."
+                    : undefined
+                }
+                onQueue={draft ? undefined : handleComposerQueue}
+                onSteer={draft || observedRunVisible ? undefined : handleComposerSteer}
+                hasQueuedMessages={queuedState.messages.length > 0}
+                offerLive={liveChatReachable(chat.data)}
+                compactionHeld={queuedState.holdReason === "compaction"}
+                forkSummaryHold={
+                  forkSummary?.state === "pending" || forkSummary?.state === "failed"
+                    ? forkSummary.state
+                    : undefined
+                }
+                queuedMessages={
+                  <QueuedMessages
+                    key={chatId}
+                    queue={messageQueue}
+                    canSteer={canSteerQueued}
+                    onSteer={steerQueued}
+                    returnFocus={returnComposerFocus}
+                  />
+                }
+                onStop={handleComposerStop}
+                isGenerating={
+                  isGenerating || isStartingGeneration || Boolean(visibleDetachedProjection)
+                }
+                canStopGeneration={
+                  (canStopGeneration || Boolean(visibleDetachedProjection)) && !isStoppingGeneration
+                }
+                stoppingGeneration={isStoppingGeneration}
+                configurationBusy={thinkingSaving}
+                inputRef={composerRef}
+                workspace={effectiveWorkspace}
+                gitBranch={git.data?.isRepo ? git.data.branch : undefined}
+                gitDetached={git.data?.detached}
+                gitUnborn={git.data?.unborn}
+                gitStatus={git.data?.isRepo ? git.data : undefined}
+                onOpenFolder={openFolder}
+                onChangeApprovals={changeApprovals}
+                workspacePickerEnabled={isNewChat}
+                machinePicker={
+                  // A new chat may run on a paired Mac instead.
+                  isNewChat && newChatMachines.length > 0 ? (
+                    <RemoteMachinePicker
+                      machines={newChatMachines}
+                      selected="local"
+                      // Only a Git project can be cloned. A No workspace chat, a scratch
+                      // folder or any other folder outside a repository has none to offer.
+                      onAddProject={
+                        effectiveWorkspace?.folderPath &&
+                        !isNoWorkspace(effectiveWorkspace) &&
+                        git.data?.isRepo === true
+                          ? () => setCloningProject(true)
                           : undefined
-                  }
-                  slashPaletteBlocked={Boolean(pending)}
-                  slashActionBusy={isGenerating || isStartingGeneration}
-                  onOpenSettings={handleOpenSettings}
-                  onRenameChat={renameChat}
-                  onOpenReview={handleOpenReview}
-                  sessionChat={draft ? undefined : (chat.data ?? undefined)}
-                  authenticatedProviders={authenticatedProviders}
-                  onCloneChat={handleCloneChat}
-                  onForkChat={forkFromMessage}
-                  onForkWithSummary={handleForkWithSummary}
-                  onExportChat={exportChat}
-                  onCompactChat={draft ? undefined : compactChat}
-                  onCancelCompact={draft ? undefined : handleCancelCompact}
-                  onLogoutProvider={logoutProvider}
-                  thinkingControl={
-                    stopSetsEffort &&
-                    !localReasoningVisibilitySupported ? undefined : stopSetsEffort ? (
-                      reasoningVisibilityControl
-                    ) : googleThinkingSupported ? (
-                      <ThinkingControl
-                        level={ownLevelIn(googleThinkingLevels) ?? googleThinkingLevel}
-                        levels={googleThinkingLevels}
-                        canDisable={thinkingMetadata?.thinkingCanDisable !== false}
-                        disabled={modelChangeBlocked}
-                        disabledReason={thinkingDisabledReason}
-                        onChange={(level) => void changeGoogleThinking(level)}
-                      />
-                    ) : codexThinkingSupported ? (
-                      <ThinkingControl
-                        providerLabel="Codex"
-                        level={ownLevelIn(codexThinkingLevels) ?? codexThinkingLevel}
-                        levels={codexThinkingLevels}
-                        disabled={modelChangeBlocked}
-                        disabledReason={thinkingDisabledReason}
-                        onChange={(level) => void changeCodexThinking(level)}
-                      />
-                    ) : anthropicThinkingSupported ? (
-                      <ThinkingControl
-                        providerLabel="Claude"
-                        level={ownLevelIn(anthropicThinkingLevels) ?? anthropicThinkingLevel}
-                        levels={anthropicThinkingLevels}
-                        canDisable={thinkingMetadata?.thinkingCanDisable !== false}
-                        disabled={modelChangeBlocked}
-                        disabledReason={thinkingDisabledReason}
-                        onChange={(level) => void changeAnthropicThinking(level)}
-                      />
-                    ) : providerThinkingSupported ? (
-                      <ThinkingControl
-                        providerLabel={selectedProvider?.label ?? "Model"}
-                        level={ownLevelIn(providerThinkingLevels) ?? providerThinkingLevel}
-                        levels={providerThinkingLevels}
-                        canDisable={
-                          selectedProvider?.kind === "openai" &&
-                          customModelThinkingLevels(thinkingMetadata?.overrides)
-                            ? providerThinkingLevels.includes("off")
-                            : thinkingMetadata?.thinkingCanDisable !== false
-                        }
-                        disabled={modelChangeBlocked}
-                        disabledReason={thinkingDisabledReason}
-                        onChange={(level) => void changeProviderThinking(level)}
-                      />
-                    ) : localReasoningVisibilitySupported ? (
-                      reasoningVisibilityControl
-                    ) : undefined
-                  }
-                  contextMeter={
-                    draft || !showComposerContextUsage ? undefined : (
-                      <ContextMeter
-                        onViewDetails={() => environmentPanel.showTools("context")}
-                        pressure={contextPressure}
-                        compacting={contextCompactPending || timelineCompacting}
-                        recentlyCompacted={contextCompactedFlash}
-                        quietWhenHealthy={chatViewStyle === "cards"}
-                      />
-                    )
-                  }
-                  onDraftChange={onDraftContextChange}
-                  contextHistoryPressure={
-                    draft
-                      ? undefined
-                      : contextHistory.chatId === chatId
-                        ? contextHistory.pressure
-                        : null
-                  }
-                  modelPicker={
-                    <AgentModelPopover
-                      providers={pickerProviders}
-                      providerId={providerId}
-                      model={model}
-                      thinkingLevel={selectionThinkingLevel}
-                      slider={agentSlider}
-                      settingsLoaded={settings.data !== undefined}
-                      seedThinkingLevel={seedThinkingLevelValue}
-                      onChange={handleModelChange}
-                      onSelectStop={handleModelSelectStop}
-                      disabled={modelChangeBlocked}
-                      settingsBlockedReason={settingsBlockedReason}
-                      hiddenModelsByProvider={settings.data?.hiddenModelsByProvider}
-                      onOpenSettings={handleOpenModelSettings}
+                      }
+                      disabled={isGenerating || isStartingGeneration}
+                      onSelect={(machine) => {
+                        if (machine !== "local")
+                          void navigate({ to: "/host/$hostId/new", params: { hostId: machine } });
+                      }}
                     />
-                  }
-                />
-              </>
+                  ) : undefined
+                }
+                workspaces={workspaces}
+                onSelectWorkspace={moveNewChatToWorkspace}
+                onCreateScratchWorkspace={createScratchWorkspace}
+                onChooseNoWorkspace={chooseNoWorkspace}
+                onOpenFolderAsWorkspace={openFolderForDraft}
+                workspaceMenuRequest={workspaceMenuRequest}
+                onCreateGitWorktree={createGitWorktree}
+                draftGit={draftGit}
+                onDraftNewWorktree={draftGit ? selectDraftNewWorktree : undefined}
+                onGitOperationBusyChange={environmentPanel.setGitOperationBusy}
+                gitOperationBusy={environmentGuards.gitOperationBusy}
+                workspaceChangeBlockedReason={
+                  documentAppendReconciliationRequired
+                    ? "Reload Aiden before changing this chat's workspace."
+                    : settingsBlockedReason
+                }
+                gitMutationBlockedReason={environmentGuards.gitMutationBlockedReason ?? undefined}
+                gitWorktreeDescription={
+                  isNewChat
+                    ? "Creates a separate workspace and moves this empty chat there. This checkout stays unchanged."
+                    : "Creates a separate workspace and opens a new chat. This conversation stays here."
+                }
+                visionSupported={visionSupported}
+                currentChatTitle={chat.data?.title}
+                latestAssistantResponse={latestAssistantResponse}
+                slashNavigationBlockedReason={settingsBlockedReason}
+                sideQuestionBlockedReason={sideQuestionBlockedReason}
+                slashSessionBlockedReason={
+                  documentAppendReconciliationRequired
+                    ? "Reload Aiden before copying this chat."
+                    : imageArtifactRecoveryUnavailable
+                      ? "Open Settings → About → Diagnostics and choose Reveal to locate the image staging file that needs repair."
+                      : imageArtifactRecoveryPending
+                        ? "Delete this chat to discard the unrecovered visual artifact before copying."
+                        : undefined
+                }
+                slashPaletteBlocked={Boolean(pending)}
+                slashActionBusy={isGenerating || isStartingGeneration}
+                onOpenSettings={handleOpenSettings}
+                onRenameChat={renameChat}
+                onOpenReview={handleOpenReview}
+                sessionChat={draft ? undefined : (chat.data ?? undefined)}
+                authenticatedProviders={authenticatedProviders}
+                onCloneChat={handleCloneChat}
+                onForkChat={forkFromMessage}
+                onForkWithSummary={handleForkWithSummary}
+                onExportChat={exportChat}
+                onCompactChat={draft ? undefined : compactChat}
+                onCancelCompact={draft ? undefined : handleCancelCompact}
+                onLogoutProvider={logoutProvider}
+                thinkingControl={
+                  stopSetsEffort &&
+                  !localReasoningVisibilitySupported ? undefined : stopSetsEffort ? (
+                    reasoningVisibilityControl
+                  ) : googleThinkingSupported ? (
+                    <ThinkingControl
+                      level={ownLevelIn(googleThinkingLevels) ?? googleThinkingLevel}
+                      levels={googleThinkingLevels}
+                      canDisable={thinkingMetadata?.thinkingCanDisable !== false}
+                      disabled={modelChangeBlocked}
+                      disabledReason={thinkingDisabledReason}
+                      onChange={(level) => void changeGoogleThinking(level)}
+                    />
+                  ) : codexThinkingSupported ? (
+                    <ThinkingControl
+                      providerLabel="Codex"
+                      level={ownLevelIn(codexThinkingLevels) ?? codexThinkingLevel}
+                      levels={codexThinkingLevels}
+                      disabled={modelChangeBlocked}
+                      disabledReason={thinkingDisabledReason}
+                      onChange={(level) => void changeCodexThinking(level)}
+                    />
+                  ) : anthropicThinkingSupported ? (
+                    <ThinkingControl
+                      providerLabel="Claude"
+                      level={ownLevelIn(anthropicThinkingLevels) ?? anthropicThinkingLevel}
+                      levels={anthropicThinkingLevels}
+                      canDisable={thinkingMetadata?.thinkingCanDisable !== false}
+                      disabled={modelChangeBlocked}
+                      disabledReason={thinkingDisabledReason}
+                      onChange={(level) => void changeAnthropicThinking(level)}
+                    />
+                  ) : providerThinkingSupported ? (
+                    <ThinkingControl
+                      providerLabel={selectedProvider?.label ?? "Model"}
+                      level={ownLevelIn(providerThinkingLevels) ?? providerThinkingLevel}
+                      levels={providerThinkingLevels}
+                      canDisable={
+                        selectedProvider?.kind === "openai" &&
+                        customModelThinkingLevels(thinkingMetadata?.overrides)
+                          ? providerThinkingLevels.includes("off")
+                          : thinkingMetadata?.thinkingCanDisable !== false
+                      }
+                      disabled={modelChangeBlocked}
+                      disabledReason={thinkingDisabledReason}
+                      onChange={(level) => void changeProviderThinking(level)}
+                    />
+                  ) : localReasoningVisibilitySupported ? (
+                    reasoningVisibilityControl
+                  ) : undefined
+                }
+                contextMeter={
+                  draft || !showComposerContextUsage ? undefined : (
+                    <ContextMeter
+                      onViewDetails={() => environmentPanel.showTools("context")}
+                      pressure={contextPressure}
+                      compacting={contextCompactPending || timelineCompacting}
+                      recentlyCompacted={contextCompactedFlash}
+                      quietWhenHealthy={chatViewStyle === "cards"}
+                    />
+                  )
+                }
+                onDraftChange={onDraftContextChange}
+                contextHistoryPressure={
+                  draft
+                    ? undefined
+                    : contextHistory.chatId === chatId
+                      ? contextHistory.pressure
+                      : null
+                }
+                modelPicker={
+                  <AgentModelPopover
+                    providers={pickerProviders}
+                    providerId={providerId}
+                    model={model}
+                    thinkingLevel={selectionThinkingLevel}
+                    slider={agentSlider}
+                    settingsLoaded={settings.data !== undefined}
+                    seedThinkingLevel={seedThinkingLevelValue}
+                    onChange={handleModelChange}
+                    onSelectStop={handleModelSelectStop}
+                    disabled={modelChangeBlocked}
+                    settingsBlockedReason={settingsBlockedReason}
+                    hiddenModelsByProvider={settings.data?.hiddenModelsByProvider}
+                    onOpenSettings={handleOpenModelSettings}
+                  />
+                }
+              />
             )}
           </ScrollAreaFooterStack>
         }
@@ -5697,6 +6286,12 @@ export function ChatPane({ chatId }: { chatId: string }) {
                   onFork={forkFromTranscript}
                   forkDisabledReason={forkDisabledReason}
                   onForkWithSummary={handleForkWithSummary}
+                  hasOlder={!openedDraft && chat.data?.windowHasOlder === true}
+                  hasNewer={!openedDraft && chat.data?.windowHasNewer === true}
+                  onLoadOlder={openedDraft ? undefined : handleLoadOlder}
+                  onLoadNewer={openedDraft ? undefined : handleLoadNewer}
+                  onJumpToOldest={openedDraft ? undefined : handleJumpToOldest}
+                  onJumpToNewest={openedDraft ? undefined : handleJumpToNewest}
                   forkSummary={turnDeckForkSummary}
                   error={
                     imageArtifactRecoveryUnavailable

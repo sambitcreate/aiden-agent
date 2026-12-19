@@ -9,7 +9,9 @@ import {
   botPlanProposalFingerprint,
   type BotPlanProposal,
 } from "../services/bot-plans/validate.js";
-import { registerBotPlanHandlers } from "./bot-plans.js";
+import { BOT_IPC_GROUP } from "./bot-lazy-groups.js";
+import { createBotPlanHandlers } from "./bot-plans.js";
+import { bindTrustedIpcHandlersForTest } from "./test-support/trusted-ipc.js";
 
 const botId = "bot:chief",
   planId = "plan-1";
@@ -26,7 +28,11 @@ async function fixture(t: TestContext) {
     await rm(profileDir, { recursive: true, force: true });
   });
   const handlers = new Map<string, (event: unknown, ...args: unknown[]) => unknown>();
-  registerBotPlanHandlers({ handle: (channel, handler) => handlers.set(channel, handler), plans });
+  bindTrustedIpcHandlersForTest(
+    BOT_IPC_GROUP,
+    (channel, handler) => handlers.set(channel, handler),
+    createBotPlanHandlers({ plans }),
+  );
   const invoke = (input: unknown) =>
     Promise.resolve(handlers.get(BOT_PLAN_CHANNELS.respond)!({}, input));
   const proposal: BotPlanProposal = {

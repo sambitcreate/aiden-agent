@@ -6,7 +6,6 @@
 import * as React from "react";
 import { ChevronDown, ChevronUp, X } from "lucide-react";
 import { Button, Input } from "./ui-core";
-import { useCommandHandler } from "../lib/command-system";
 import {
   chatFindStatus,
   clearChatMatches,
@@ -15,15 +14,27 @@ import {
 } from "../lib/chat-find";
 import { isEscapeKey } from "../lib/dismiss-key";
 import { returnFocus } from "../lib/focus-return";
-import { findTurnCardMatches, type TurnCard } from "../lib/turn-deck";
+import { findTurnCardMatches } from "../lib/turn-deck";
+import { useStableCallback } from "../lib/use-stable-callback";
+import {
+  CHAT_TRANSCRIPT_FLUSH_EVENT,
+  useChatFind,
+  type ChatFindLocalSearch,
+  type TurnDeckFindAdapter,
+} from "./use-chat-find";
 
-export interface TurnDeckFindAdapter {
-  getCards: () => readonly TurnCard[];
-  onSelectTurnIndex: (index: number) => void;
-}
+import type { ChatSearchMatch } from "../lib/types";
+
+export {
+  CHAT_TRANSCRIPT_FLUSH_EVENT,
+  useChatFind,
+  type ChatFindLocalSearch,
+  type TurnDeckFindAdapter,
+};
 
 const REFRESH_DELAY_MS = 120;
-export const CHAT_TRANSCRIPT_FLUSH_EVENT = "aiden:transcript-flush";
+const LOCAL_SEARCH_DEBOUNCE_MS = 120;
+const MAX_LOCAL_SEARCH_QUERY_CHARS = 512;
 
 function transcriptOf(element: HTMLElement | null): HTMLElement | null {
   return (
@@ -67,13 +78,64 @@ function revealMatch(range: Range | undefined, scrollport: HTMLElement | null): 
   }
 }
 
+function findMessageElement(transcript: HTMLElement, messageId: string): HTMLElement | null {
+  const nodes = transcript.querySelectorAll<HTMLElement>("[data-message-id]");
+  for (let i = 0; i < nodes.length; i++) {
+    const node = nodes[i]!;
+    if (node.dataset.messageId === messageId) return node;
+  }
+  return null;
+}
+
+/**
+ * Reconciles main-process match entries for messages currently mounted in the
+ * DOM against actual DOM `Range` matches so the displayed match count always
+ * matches what can be highlighted and stepped through.
+ */
+function reconcileRemoteMatchesWithDom(
+  transcript: HTMLElement,
+  rawMatches: readonly ChatSearchMatch[],
+  activeQuery: string,
+): ChatSearchMatch[] {
+  if (rawMatches.length === 0 || !activeQuery.trim()) return [];
+  const domCountByMessageId = new Map<string, number>();
+  const reconciled: ChatSearchMatch[] = [];
+  const emittedMounted = new Set<string>();
+
+  for (let i = 0; i < rawMatches.length; i++) {
+    const entry = rawMatches[i]!;
+    if (emittedMounted.has(entry.messageId)) continue;
+    let domCount = domCountByMessageId.get(entry.messageId);
+    if (domCount === undefined) {
+      const el = findMessageElement(transcript, entry.messageId);
+      domCount = el ? findChatMatches(el, activeQuery).length : -1;
+      domCountByMessageId.set(entry.messageId, domCount);
+    }
+    if (domCount >= 0) {
+      emittedMounted.add(entry.messageId);
+      for (let matchIdx = 0; matchIdx < domCount; matchIdx++) {
+        reconciled.push({
+          messageId: entry.messageId,
+          messageIndex: entry.messageIndex,
+          matchIndexInMessage: matchIdx,
+        });
+      }
+    } else {
+      reconciled.push(entry);
+    }
+  }
+  return reconciled;
+}
+
 export function ChatFindBar({
   request,
   onClose,
+  localSearch,
   turnDeck,
 }: {
   request: number;
   onClose(): void;
+  localSearch?: ChatFindLocalSearch;
   turnDeck?: TurnDeckFindAdapter;
 }) {
   const barRef = React.useRef<HTMLDivElement>(null);
@@ -82,17 +144,27 @@ export function ChatFindBar({
   const returnFocusRef = React.useRef<HTMLElement | null>(null);
   const [query, setQuery] = React.useState("");
   const [matches, setMatches] = React.useState<Range[]>([]);
+  const [remoteMatches, setRemoteMatches] = React.useState<ChatSearchMatch[]>([]);
+  const [remoteTruncated, setRemoteTruncated] = React.useState(false);
   const [current, setCurrent] = React.useState(0);
-  const [turnCurrent, setTurnCurrent] = React.useState(0);
+  const [turnSelection, setTurnSelection] = React.useState<{ query: string; index: number }>({
+    query: "",
+    index: 0,
+  });
   const [turnRefreshVersion, setTurnRefreshVersion] = React.useState(0);
-  const turnDeckRef = React.useRef(turnDeck);
-  turnDeckRef.current = turnDeck;
-
+  const getLocalSearch = useStableCallback(() => localSearch);
+  const getTurnDeck = useStableCallback(() => turnDeck);
+  const rawRemoteMatchesRef = React.useRef<ChatSearchMatch[]>([]);
+  const pendingJumpRef = React.useRef<ChatSearchMatch | null>(null);
+  const searchSeqRef = React.useRef(0);
   const isTurnDeck = Boolean(turnDeck);
+  const hasLocalSearch = !isTurnDeck && Boolean(localSearch);
+
   const turnMatches = React.useMemo(() => {
     void turnRefreshVersion;
     return turnDeck && query.trim() ? findTurnCardMatches(turnDeck.getCards(), query) : [];
   }, [query, turnDeck, turnRefreshVersion]);
+  const turnCurrent = turnSelection.query === query ? turnSelection.index : 0;
   const clampedTurnCurrent =
     turnMatches.length > 0 ? Math.min(turnCurrent, turnMatches.length - 1) : 0;
   const activeTurnMatch = turnMatches[clampedTurnCurrent];
@@ -103,8 +175,81 @@ export function ChatFindBar({
       returnFocusRef.current = active;
     inputRef.current?.focus();
     inputRef.current?.select();
-    transcriptOf(barRef.current)?.dispatchEvent(new CustomEvent(CHAT_TRANSCRIPT_FLUSH_EVENT));
-  }, [request]);
+    if (!getLocalSearch() && !getTurnDeck()) {
+      transcriptOf(barRef.current)?.dispatchEvent(new CustomEvent(CHAT_TRANSCRIPT_FLUSH_EVENT));
+    }
+  }, [getLocalSearch, getTurnDeck, request]);
+
+  const highlightLocalMatchInDom = React.useCallback(
+    (target: ChatSearchMatch | null, activeQuery: string, reveal: boolean) => {
+      const transcript = transcriptOf(barRef.current);
+      if (!transcript || !activeQuery.trim()) {
+        setMatches([]);
+        clearChatMatches();
+        return false;
+      }
+      const domRanges = findChatMatches(transcript, activeQuery);
+      setMatches(domRanges);
+      if (!target) {
+        paintChatMatches(domRanges, 0);
+        return false;
+      }
+      const messageEl = findMessageElement(transcript, target.messageId);
+      if (!messageEl) {
+        paintChatMatches(domRanges, -1);
+        return false;
+      }
+      const inMessageRanges = findChatMatches(messageEl, activeQuery);
+      const chosenInMessage =
+        inMessageRanges[
+          Math.min(target.matchIndexInMessage, Math.max(inMessageRanges.length - 1, 0))
+        ];
+      let activeIndex = -1;
+      if (chosenInMessage) {
+        activeIndex = domRanges.findIndex(
+          (range) =>
+            range.startContainer === chosenInMessage.startContainer &&
+            range.startOffset === chosenInMessage.startOffset &&
+            range.endOffset === chosenInMessage.endOffset,
+        );
+      }
+      paintChatMatches(domRanges, activeIndex);
+      if (reveal) {
+        if (activeIndex >= 0) {
+          revealMatch(domRanges[activeIndex], scrollportOf(transcript));
+        } else if (typeof messageEl.scrollIntoView === "function") {
+          messageEl.scrollIntoView({ block: "center" });
+        }
+      }
+      return true;
+    },
+    [],
+  );
+
+  const navigateToRemoteMatch = React.useCallback(
+    async (target: ChatSearchMatch | undefined, activeQuery: string) => {
+      if (!target) {
+        pendingJumpRef.current = null;
+        clearChatMatches();
+        return;
+      }
+      pendingJumpRef.current = target;
+      const transcript = transcriptOf(barRef.current);
+      const alreadyRendered = transcript
+        ? Boolean(findMessageElement(transcript, target.messageId))
+        : false;
+      const localSearch = getLocalSearch();
+      if (!alreadyRendered && localSearch) {
+        await localSearch.onJumpToMessage(target.messageId);
+      }
+      // Re-run after React renders the jumped window.
+      if (pendingJumpRef.current === target) {
+        const revealed = highlightLocalMatchInDom(target, activeQuery, true);
+        if (revealed) pendingJumpRef.current = null;
+      }
+    },
+    [getLocalSearch, highlightLocalMatchInDom],
+  );
 
   // Tracks the card index awaiting DOM mount before revealing/clearing so a
   // search effect firing against the outgoing card never clears the pending reveal.
@@ -120,20 +265,100 @@ export function ChatFindBar({
     }
     if (lastQueriedTurnRef.current === query) return;
     lastQueriedTurnRef.current = query;
-    setTurnCurrent(0);
     const first = turnMatches[0];
     if (first) {
       pendingRevealCardRef.current = first.cardIndex;
-      turnDeckRef.current?.onSelectTurnIndex(first.cardIndex);
+      getTurnDeck()?.onSelectTurnIndex(first.cardIndex);
     } else {
       pendingRevealCardRef.current = null;
     }
-  }, [isTurnDeck, query, turnMatches]);
+  }, [getTurnDeck, isTurnDeck, query, turnMatches]);
 
   // Search now, and again whenever the transcript changes under the query.
+  // check-aiden-rules: allow no-unreasoned-state-sync clears DOM find highlights and resets remote search results when the query empties
   React.useEffect(() => {
     const transcript = transcriptOf(barRef.current);
     if (!transcript) return;
+    if (hasLocalSearch) {
+      const seq = ++searchSeqRef.current;
+      if (!query.trim()) {
+        pendingJumpRef.current = null;
+        rawRemoteMatchesRef.current = [];
+        setRemoteMatches([]);
+        setRemoteTruncated(false);
+        setMatches([]);
+        setCurrent(0);
+        clearChatMatches();
+        return;
+      }
+      const boundedQuery =
+        query.length > MAX_LOCAL_SEARCH_QUERY_CHARS
+          ? query.slice(0, MAX_LOCAL_SEARCH_QUERY_CHARS)
+          : query;
+      let cancelled = false;
+      const debounceTimer = setTimeout(() => {
+        void Promise.resolve(getLocalSearch()?.search(boundedQuery))
+          .then((result) => {
+            if (cancelled || seq !== searchSeqRef.current || !result) return;
+            rawRemoteMatchesRef.current = result.matches;
+            const currentTranscript = transcriptOf(barRef.current);
+            const reconciled = currentTranscript
+              ? reconcileRemoteMatchesWithDom(currentTranscript, result.matches, boundedQuery)
+              : result.matches;
+            setRemoteMatches(reconciled);
+            setRemoteTruncated(Boolean(result.truncated));
+            setCurrent(0);
+            if (reconciled.length > 0) {
+              void navigateToRemoteMatch(reconciled[0], boundedQuery);
+            } else {
+              pendingJumpRef.current = null;
+              setMatches([]);
+              clearChatMatches();
+            }
+          })
+          .catch(() => {
+            if (cancelled || seq !== searchSeqRef.current) return;
+            pendingJumpRef.current = null;
+            rawRemoteMatchesRef.current = [];
+            setRemoteMatches([]);
+            setRemoteTruncated(false);
+            setMatches([]);
+            clearChatMatches();
+          });
+      }, LOCAL_SEARCH_DEBOUNCE_MS);
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const observer = new MutationObserver(() => {
+        if (timer !== undefined) return;
+        timer = setTimeout(() => {
+          timer = undefined;
+          const currentTranscript = transcriptOf(barRef.current);
+          if (currentTranscript && rawRemoteMatchesRef.current.length > 0) {
+            const reconciled = reconcileRemoteMatchesWithDom(
+              currentTranscript,
+              rawRemoteMatchesRef.current,
+              boundedQuery,
+            );
+            setRemoteMatches(reconciled);
+            setCurrent((index) => Math.min(index, Math.max(reconciled.length - 1, 0)));
+          }
+          const target = pendingJumpRef.current;
+          if (target) {
+            const revealed = highlightLocalMatchInDom(target, boundedQuery, true);
+            if (revealed) pendingJumpRef.current = null;
+          } else {
+            highlightLocalMatchInDom(null, boundedQuery, false);
+          }
+        }, REFRESH_DELAY_MS);
+      });
+      observer.observe(transcript, { childList: true, subtree: true, characterData: true });
+      return () => {
+        cancelled = true;
+        clearTimeout(debounceTimer);
+        clearTimeout(timer);
+        observer.disconnect();
+      };
+    }
+
     if (isTurnDeck && activeTurnMatch) {
       pendingRevealCardRef.current = activeTurnMatch.cardIndex;
     }
@@ -210,13 +435,27 @@ export function ChatFindBar({
       clearTimeout(timer);
       observer.disconnect();
     };
-  }, [activeTurnMatch, isTurnDeck, query]);
+  }, [
+    activeTurnMatch,
+    getLocalSearch,
+    hasLocalSearch,
+    highlightLocalMatchInDom,
+    isTurnDeck,
+    navigateToRemoteMatch,
+    query,
+  ]);
 
-  React.useEffect(() => paintChatMatches(matches, current), [current, matches]);
+  React.useEffect(() => {
+    if (!hasLocalSearch) paintChatMatches(matches, current);
+  }, [current, hasLocalSearch, matches]);
   React.useEffect(() => clearChatMatches, []);
 
   const usingTurnMatches = isTurnDeck && turnMatches.length > 0;
-  const totalMatches = usingTurnMatches ? turnMatches.length : matches.length;
+  const totalMatches = usingTurnMatches
+    ? turnMatches.length
+    : hasLocalSearch
+      ? remoteMatches.length
+      : matches.length;
   const activeMatchIndex = usingTurnMatches ? clampedTurnCurrent : current;
 
   const step = (direction: 1 | -1) => {
@@ -224,14 +463,18 @@ export function ChatFindBar({
       const next = (clampedTurnCurrent + direction + turnMatches.length) % turnMatches.length;
       const target = turnMatches[next]!;
       pendingRevealCardRef.current = target.cardIndex;
-      setTurnCurrent(next);
-      turnDeckRef.current?.onSelectTurnIndex(target.cardIndex);
+      setTurnSelection({ query, index: next });
+      getTurnDeck()?.onSelectTurnIndex(target.cardIndex);
       return;
     }
-    if (matches.length === 0) return;
-    const next = (current + direction + matches.length) % matches.length;
+    if (totalMatches === 0) return;
+    const next = (current + direction + totalMatches) % totalMatches;
     setCurrent(next);
-    revealMatch(matches[next], scrollportOf(transcriptOf(barRef.current)));
+    if (hasLocalSearch) {
+      void navigateToRemoteMatch(remoteMatches[next], query);
+    } else {
+      revealMatch(matches[next], scrollportOf(transcriptOf(barRef.current)));
+    }
   };
   const close = () => {
     const target = returnFocusRef.current;
@@ -283,7 +526,14 @@ export function ChatFindBar({
         aria-live="polite"
         className="min-w-16 px-1 text-center text-small tabular-nums text-secondary"
       >
-        {query.trim() ? chatFindStatus(totalMatches, activeMatchIndex) : ""}
+        {query.trim()
+          ? chatFindStatus(
+              totalMatches,
+              activeMatchIndex,
+              undefined,
+              hasLocalSearch && remoteTruncated,
+            )
+          : ""}
       </span>
       <Button
         iconOnly
@@ -319,25 +569,4 @@ export function ChatFindBar({
       </Button>
     </div>
   );
-}
-
-/**
- * ⌘F for the conversation on screen. Returns the bar to pass as the
- * transcript ScrollArea's `overlay`; `scopeKey` (the chat) closes it on change.
- */
-export function useChatFind(
-  scopeKey: string,
-  enabled = true,
-  turnDeck?: TurnDeckFindAdapter,
-): React.ReactNode {
-  const [state, setState] = React.useState<{ scope: string; request: number } | null>(null);
-  useCommandHandler(
-    "chat.find",
-    () => setState((open) => ({ scope: scopeKey, request: (open?.request ?? 0) + 1 })),
-    enabled,
-  );
-  // Leaving the chat forgets the bar, so coming back doesn't reopen it.
-  if (state && state.scope !== scopeKey) setState(null);
-  if (!enabled || state?.scope !== scopeKey) return null;
-  return <ChatFindBar request={state.request} onClose={() => setState(null)} turnDeck={turnDeck} />;
 }

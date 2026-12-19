@@ -107,6 +107,7 @@ export function ScrollArea({
   autoScrollDeps = [],
   autoScrollResetKey,
   showScrollToBottomButton,
+  onJumpToBottom,
   streaming = false,
   scrollToBottomButtonOffset = 0,
   scrollContentBottomOffset = 0,
@@ -166,6 +167,8 @@ export function ScrollArea({
   /** Changing this identity re-arms follow and pins to the latest content. */
   autoScrollResetKey?: unknown;
   showScrollToBottomButton?: boolean;
+  /** Optional hook invoked before snapping to bottom (e.g., reloading the newest history page). */
+  onJumpToBottom?: () => Promise<void> | void;
   /**
    * A reply is streaming in. The jump button then waits for a larger distance,
    * and jumping snaps instead of animating, since the next tick would cut an
@@ -735,7 +738,15 @@ export function ScrollArea({
                   iconOnly
                   size="medium"
                   variant="filled"
-                  onClick={() => scrollToBottom()}
+                  onClick={() => {
+                    if (onJumpToBottom) {
+                      void Promise.resolve(onJumpToBottom()).then(() => {
+                        scrollToBottom("auto");
+                      });
+                    } else {
+                      scrollToBottom();
+                    }
+                  }}
                   aria-label="Scroll to bottom"
                   className="pointer-events-auto absolute left-1/2 -translate-x-1/2 bg-popover/95 shadow-popover hover:bg-popover"
                   style={{ bottom: footerHeight + 12 + Math.max(0, scrollToBottomButtonOffset) }}
@@ -752,6 +763,7 @@ export function ScrollArea({
             // composer's input and actions at the bottom in view.
             <div
               ref={footerRef}
+              data-scroll-area-footer=""
               className="absolute inset-x-0 bottom-0 z-10 flex flex-col justify-end"
               style={{
                 maxHeight: `calc(100% - ${toolbarHeight}px)`,
@@ -786,5 +798,11 @@ export function ScrollAreaFooterStack({
   className,
   ...props
 }: React.HTMLAttributes<HTMLDivElement>) {
-  return <div className={cn("flex min-h-0 flex-col justify-end", className)} {...props} />;
+  return (
+    <div
+      data-scroll-area-footer-stack=""
+      className={cn("flex min-h-0 flex-col justify-end", className)}
+      {...props}
+    />
+  );
 }

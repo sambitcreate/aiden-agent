@@ -38,8 +38,10 @@ export type SettingsSection = (typeof SETTINGS_SECTIONS)[number];
 export const SETTINGS_DESTINATIONS: ReadonlyArray<{
   id: SettingsSection;
   title: string;
-  /** The tab's label when it differs from the title, which search and the palette keep. */
+  /** The tab's label when it differs from the title; search reads it and the palette shows it by default. */
   tabLabel?: string;
+  /** The palette's row title when the tab label would hide the setting's own name. */
+  paletteTitle?: string;
   keywords: string[];
 }> = [
   {
@@ -54,6 +56,7 @@ export const SETTINGS_DESTINATIONS: ReadonlyArray<{
       "lm studio",
       "ollama",
       "custom provider",
+      "manage",
     ],
   },
   {
@@ -157,11 +160,21 @@ export const SETTINGS_DESTINATIONS: ReadonlyArray<{
       "digest",
     ],
   },
-  { id: "skills", title: "Skills", keywords: ["instructions", "tools"] },
+  { id: "skills", title: "Skills", keywords: ["instructions", "tools", "load", "chats"] },
   {
     id: "mcp",
     title: "Connectors",
-    keywords: ["mcp", "plugins", "apps", "integrations", "tools", "servers", "composio"],
+    keywords: [
+      "mcp",
+      "plugins",
+      "apps",
+      "integrations",
+      "tools",
+      "servers",
+      "composio",
+      "services",
+      "extend",
+    ],
   },
   {
     id: "hooks",
@@ -193,6 +206,8 @@ export const SETTINGS_DESTINATIONS: ReadonlyArray<{
       "fixed",
       "privacy",
       "exa",
+      "searches",
+      "reads",
     ],
   },
   {
@@ -343,9 +358,12 @@ export const SETTINGS_DESTINATIONS: ReadonlyArray<{
   {
     id: "bots",
     title: "Bot messaging",
+    tabLabel: "Bots",
+    paletteTitle: "Bot messaging",
     keywords: [
       "bot",
       "bots",
+      "general",
       "message each other",
       "other bots",
       "bot to bot",
@@ -370,7 +388,7 @@ export const SETTINGS_DESTINATIONS: ReadonlyArray<{
   },
   {
     id: "botBubbles",
-    title: "Bots",
+    title: "Bot bubbles",
     keywords: [
       "bubble",
       "bubbles",
@@ -526,44 +544,28 @@ export const SETTINGS_DESTINATIONS: ReadonlyArray<{
   },
 ];
 
-export type SettingsGroup =
-  | "Models & Context"
-  | "Capabilities"
-  | "Autonomy & Devices"
-  | "Voice & Connections"
-  | "App";
+export type SettingsGroup = "Models & AI" | "Tools & Extensions" | "Automation & Devices" | "App";
 
 export const SETTINGS_GROUPS: readonly SettingsGroup[] = [
-  "Models & Context",
-  "Capabilities",
-  "Autonomy & Devices",
-  "Voice & Connections",
+  "Models & AI",
+  "Tools & Extensions",
+  "Automation & Devices",
   "App",
 ];
 
 export type SettingsPageId =
-  | "providers"
-  | "agentSlider"
-  | "limits"
+  | "models"
   | "subagents"
-  | "skills"
-  | "mcp"
-  | "hooks"
-  | "websearch"
-  | "imageGeneration"
   | "memory"
-  | "approvals"
-  | "scheduledTasks"
-  | "computers"
-  | "botBubbles"
-  | "simulator"
+  | "skillsConnectors"
+  | "webMedia"
   | "voiceSpeech"
+  | "approvals"
+  | "devicesBots"
   | "connections"
-  | "appearance"
-  | "shortcut"
-  | "storage"
+  | "preferences"
   | "experiments"
-  | "about";
+  | "storageAbout";
 
 export type SettingsPageEntry = {
   id: SettingsPageId;
@@ -573,68 +575,82 @@ export type SettingsPageEntry = {
   tabs: readonly SettingsSection[];
   /** Sections that open a spot on the page instead of a tab. */
   anchors?: readonly SettingsSection[];
+  /** Which tab holds an anchor when it does not live on the page's first tab. */
+  anchorTab?: Partial<Record<SettingsSection, SettingsSection>>;
 };
 
 /** The sidebar. `section` stays the only URL state; these pages group sections into tabs. */
 export const SETTINGS_PAGES: readonly SettingsPageEntry[] = [
-  { id: "providers", title: "Providers", group: "Models & Context", tabs: ["providers"] },
-  { id: "agentSlider", title: "Agent Slider", group: "Models & Context", tabs: ["agentSlider"] },
-  { id: "limits", title: "Context & Limits", group: "Models & Context", tabs: ["limits"] },
+  {
+    id: "models",
+    title: "Models & Providers",
+    group: "Models & AI",
+    tabs: ["providers", "agentSlider", "limits"],
+  },
   {
     id: "subagents",
     title: "Subagents",
-    group: "Models & Context",
+    group: "Models & AI",
     tabs: ["subagentModels", "subagents", "subagentWatchdog"],
   },
-  { id: "skills", title: "Skills", group: "Capabilities", tabs: ["skills"] },
-  { id: "mcp", title: "Connectors", group: "Capabilities", tabs: ["mcp"] },
-  { id: "hooks", title: "Hooks", group: "Capabilities", tabs: ["hooks"] },
-  { id: "websearch", title: "Web Search", group: "Capabilities", tabs: ["websearch"] },
+  { id: "memory", title: "Memory", group: "Models & AI", tabs: ["memory"] },
   {
-    id: "imageGeneration",
-    title: "Image Generation",
-    group: "Capabilities",
-    tabs: ["imageGeneration"],
-  },
-  { id: "memory", title: "Memory", group: "Capabilities", tabs: ["memory"] },
-  {
-    id: "approvals",
-    title: "Approvals",
-    group: "Autonomy & Devices",
-    tabs: ["approvals", "appControls"],
-    anchors: ["bots"],
+    id: "skillsConnectors",
+    title: "Skills & Connectors",
+    group: "Tools & Extensions",
+    tabs: ["skills", "mcp", "hooks"],
   },
   {
-    id: "scheduledTasks",
-    title: "Scheduled tasks",
-    group: "Autonomy & Devices",
-    tabs: ["scheduledTasks"],
+    id: "webMedia",
+    title: "Web & Media",
+    group: "Tools & Extensions",
+    tabs: ["websearch", "imageGeneration"],
   },
-  {
-    id: "computers",
-    title: "Computers & VMs",
-    group: "Autonomy & Devices",
-    tabs: ["computerUse", "botComputers"],
-  },
-  { id: "botBubbles", title: "Bots", group: "Autonomy & Devices", tabs: ["botBubbles"] },
-  { id: "simulator", title: "Simulator", group: "Autonomy & Devices", tabs: ["simulator"] },
   {
     id: "voiceSpeech",
     title: "Voice & Speech",
-    group: "Voice & Connections",
+    group: "Tools & Extensions",
     tabs: ["voice", "tts", "geminiLive"],
+  },
+  {
+    id: "approvals",
+    title: "Approvals & Automation",
+    group: "Automation & Devices",
+    tabs: ["approvals", "appControls", "scheduledTasks"],
+  },
+  {
+    id: "devicesBots",
+    title: "Devices & Bots",
+    group: "Automation & Devices",
+    tabs: ["computerUse", "bots", "botComputers", "simulator"],
+    anchors: ["botBubbles"],
+    anchorTab: { botBubbles: "bots" },
   },
   {
     id: "connections",
     title: "Connections",
-    group: "Voice & Connections",
+    group: "Automation & Devices",
     tabs: ["remoteAccess", "peerHosts", "otherApps"],
   },
-  { id: "appearance", title: "Appearance", group: "App", tabs: ["appearance"], anchors: ["links"] },
-  { id: "shortcut", title: "Keyboard shortcuts", group: "App", tabs: ["shortcut"] },
-  { id: "storage", title: "Storage", group: "App", tabs: ["storage"] },
-  { id: "experiments", title: "Experiments", group: "App", tabs: ["experiments"] },
-  { id: "about", title: "About", group: "App", tabs: ["about"] },
+  {
+    id: "preferences",
+    title: "Preferences",
+    group: "App",
+    tabs: ["appearance", "shortcut"],
+    anchors: ["links"],
+  },
+  {
+    id: "experiments",
+    title: "Experiments",
+    group: "App",
+    tabs: ["experiments"],
+  },
+  {
+    id: "storageAbout",
+    title: "Storage & About",
+    group: "App",
+    tabs: ["storage", "about"],
+  },
 ];
 
 /** The host features that hide sections. */
@@ -661,10 +677,11 @@ function isSettingsSectionAvailable(
   return (
     (section !== "computerUse" || capabilities.computerUse) &&
     (section !== "simulator" || capabilities.devices) &&
-    (section !== "botComputers" || capabilities.botComputers) &&
+    (section !== "botComputers" || (capabilities.bots !== false && capabilities.botComputers)) &&
     (section !== "hooks" || capabilities.hooks) &&
     (section !== "otherApps" || capabilities.mcpServer) &&
     (section !== "geminiLive" || capabilities.geminiLive !== false) &&
+    (section !== "bots" || capabilities.bots !== false) &&
     (section !== "botBubbles" || capabilities.bots !== false)
   );
 }
@@ -703,9 +720,12 @@ export function isSettingsAnchor(section: SettingsSection): boolean {
   return pageFor(section).anchors?.includes(section) === true;
 }
 
-/** The tab a section shows: itself, or for an anchor the page's first tab. */
+/** The tab a section shows: itself, its anchor tab, or the page's first tab. */
 export function settingsTabFor(page: SettingsPageEntry, section: SettingsSection): SettingsSection {
-  return page.tabs.includes(section) ? section : page.tabs[0]!;
+  if (page.tabs.includes(section)) return section;
+  const anchorTab = page.anchorTab?.[section];
+  if (anchorTab && page.tabs.includes(anchorTab)) return anchorTab;
+  return page.tabs[0]!;
 }
 
 /** What a section's tab says. */
@@ -715,15 +735,25 @@ export function settingsTabLabel(section: SettingsSection): string {
 }
 
 /**
- * The sidebar for this host: unavailable tabs are removed, pages with none left are
- * dropped, and a merged page left with one tab takes that tab's title.
+ * The sidebar for this host: unavailable tabs and anchors are removed, pages with none
+ * left are dropped, and a merged page left with one tab takes that tab's label.
  */
 export function availableSettingsPages(capabilities: SettingsCapabilities): SettingsPageEntry[] {
   return SETTINGS_PAGES.flatMap((page) => {
     const tabs = page.tabs.filter((tab) => isSettingsSectionAvailable(tab, capabilities));
     if (tabs.length === 0) return [];
+    const anchors = page.anchors?.filter((anchor) =>
+      isSettingsSectionAvailable(anchor, capabilities),
+    );
     const merged = page.tabs.length > 1 && tabs.length === 1;
-    return [{ ...page, tabs, title: merged ? settingsTabLabel(tabs[0]!) : page.title }];
+    return [
+      {
+        ...page,
+        tabs,
+        ...(anchors ? { anchors } : {}),
+        title: merged ? settingsTabLabel(tabs[0]!) : page.title,
+      },
+    ];
   });
 }
 
@@ -744,6 +774,35 @@ export function resolveSettingsSection(
 }
 
 /**
+ * All sections on a page that match a search, in priority order: sections whose own tab
+ * or anchor label matches come first, then sections matching via their own keywords or
+ * description, then sections matching only via the parent page title.
+ */
+export function matchingSettingsSections(
+  page: SettingsPageEntry,
+  search: string,
+  describe: (section: SettingsSection) => string = () => "",
+): SettingsSection[] {
+  const sections = [...page.tabs, ...(page.anchors ?? [])];
+  if (!search.trim()) return page.tabs.length > 0 ? [page.tabs[0]!] : [];
+  const matches = (section: SettingsSection, context: string) =>
+    matchesSettingsSearch(
+      destinationFor(section),
+      search,
+      `${settingsTabLabel(section)} ${describe(section)} ${context}`,
+    );
+  const named = sections.filter((section) =>
+    matchesSettingsSearch({ title: settingsTabLabel(section), keywords: [] }, search),
+  );
+  const direct = sections.filter((section) => !named.includes(section) && matches(section, ""));
+  const viaPage = sections.filter(
+    (section) =>
+      !named.includes(section) && !direct.includes(section) && matches(section, page.title),
+  );
+  return [...named, ...direct, ...viaPage];
+}
+
+/**
  * The section a sidebar row opens for a search, or undefined when the page doesn't match.
  * A tab that matches on its own wins, so "controls in chat" opens that tab and not the
  * first tab of Approvals. The page title counts only after that.
@@ -753,19 +812,7 @@ export function firstMatchingSettingsSection(
   search: string,
   describe: (section: SettingsSection) => string = () => "",
 ): SettingsSection | undefined {
-  const sections = [...page.tabs, ...(page.anchors ?? [])];
-  const matching = (context: string) =>
-    sections.find((section) =>
-      matchesSettingsSearch(
-        destinationFor(section),
-        search,
-        `${settingsTabLabel(section)} ${describe(section)} ${context}`,
-      ),
-    );
-  const named = sections.find((section) =>
-    matchesSettingsSearch({ title: settingsTabLabel(section), keywords: [] }, search),
-  );
-  return named ?? matching("") ?? matching(page.title);
+  return matchingSettingsSections(page, search, describe)[0];
 }
 
 /**

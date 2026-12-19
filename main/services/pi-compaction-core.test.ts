@@ -1,8 +1,10 @@
 import { InMemorySessionRepo } from "./pi-session-repository-port.js";
 import assert from "node:assert/strict";
-import {
+import { execFileSync } from "node:child_process";
+import fsPromises, {
   appendFile,
   chmod,
+  lstat,
   mkdtemp,
   mkdir,
   readFile,
@@ -80,6 +82,8 @@ import {
   type ChatTurnState,
 } from "./chat-frozen-state.js";
 import { compileVcc } from "./pi-vcc/compiler.js";
+import { MediaLimitStore, mediaRouteForModel } from "./media-limit.js";
+import { SCREENSHOT_TRIM_LIMITS } from "./screenshot-trimming.js";
 import { rememberStableHead, withPromptCacheBreakpoints } from "./prompt-cache-breakpoints.js";
 import { temporaryDirectory } from "../shared/temp-dir-test-support.js";
 
@@ -1550,8 +1554,7 @@ test("cancelling summary generation leaves the journal uncompacted", async () =>
   const session = await memorySession();
   const last = await appendCompressibleHistory(session, model);
   const before = await session.getEntries();
-  let coordinator!: PiCompactionCoordinator;
-  coordinator = new PiCompactionCoordinator({
+  const coordinator: PiCompactionCoordinator = new PiCompactionCoordinator({
     session,
     models,
     model,
@@ -1576,13 +1579,12 @@ test("cancellation racing checkpoint append restores the exact prior branch leaf
   const last = await appendCompressibleHistory(session, model);
   const priorLeaf = await session.getLeafId();
   const appendCompaction = session.appendCompaction.bind(session);
-  let coordinator!: PiCompactionCoordinator;
   session.appendCompaction = async (...args) => {
     const checkpointId = await appendCompaction(...args);
     coordinator.abort();
     return checkpointId;
   };
-  coordinator = new PiCompactionCoordinator({
+  const coordinator: PiCompactionCoordinator = new PiCompactionCoordinator({
     session,
     models,
     model,
@@ -1617,7 +1619,6 @@ for (const failure of [
     const priorLeaf = await session.getLeafId();
     const priorContext = await session.buildContext();
     const appendCompaction = session.appendCompaction.bind(session);
-    let coordinator!: PiCompactionCoordinator;
     session.appendCompaction = async (...args) => {
       if (failure === "before-append") throw new Error("private append failure");
       const checkpoint = await appendCompaction(...args);
@@ -1629,7 +1630,7 @@ for (const failure of [
       throw new Error("private reconstruction failure");
     };
     const events: PiCompactionEvent[] = [];
-    coordinator = new PiCompactionCoordinator({
+    const coordinator: PiCompactionCoordinator = new PiCompactionCoordinator({
       session,
       models,
       model,
@@ -1963,7 +1964,7 @@ test("primary generation reconciles a visible assistant after a journal batch fa
     /if \(!piJournalHealthy\) \{[\s\S]{0,500}await reconcileVisibleAssistant\(\);/u,
   );
   assert.doesNotMatch(source, /chat:\s*persisted\.chat/u);
-  assert.match(source, /chat:\s*chatForRenderer\(persisted\.chat/u);
+  assert.match(source, /settlement:\s*chatTurnSettlementForRenderer\(\s*persisted\.chat/u);
   assert.match(
     source,
     /if \(persisted\.error\) \{[\s\S]{0,300}await turnLease\.rollback\(\);[\s\S]{0,200}await agent\.reconcileDurableEvidenceAfterRollback\(\);/u,
@@ -3151,6 +3152,43 @@ test("with skills off, the on-demand tools a turn declared are still recorded fo
   assert.deepEqual(onDemandDeclaredOfBranch(await turnThree.getBranch()), ["render_ui"]);
 });
 
+test("aiden.on-demand-declared.v1 written inside a committed turn lease survives a later turn rollback", async () => {
+  const { model } = compactionFixture();
+  const session = await memorySession();
+  await syncChatMessagesToPiSession(
+    session,
+    [{ id: "u1", role: "user", content: "Load render_artifact", createdAt: 10 }],
+    model,
+    false,
+  );
+
+  // Turn 1 writes its on-demand tool record inside its visible-turn lease before commit.
+  const turnOneLease = await beginPiVisibleTurnLease(session);
+  assert.equal(turnOneLease.started, true);
+  await session.appendMessage({
+    ...assistant(model),
+    content: [{ type: "text", text: "Loaded render_artifact." }],
+  });
+  await session.appendCustomEntry(ON_DEMAND_DECLARED_ENTRY, {
+    names: ["render_artifact", "preview_visual"],
+  });
+  await turnOneLease.commit("a1");
+
+  // Turn 2 opens its own lease, loads another tool, then rolls back.
+  const turnTwoLease = await beginPiVisibleTurnLease(session);
+  assert.equal(turnTwoLease.started, true);
+  await session.appendCustomEntry(ON_DEMAND_DECLARED_ENTRY, {
+    names: ["render_artifact", "preview_visual", "make_schedule"],
+  });
+  await turnTwoLease.rollback();
+
+  // Turn 1's committed declaration survives Turn 2's rollback; Turn 2's uncommitted one is gone.
+  assert.deepEqual(onDemandDeclaredOfBranch(await session.getBranch()), [
+    "render_artifact",
+    "preview_visual",
+  ]);
+});
+
 test("skill-free visible context compacts and reopens through the real JSONL repository", async (t) => {
   const root = await temporaryDirectory(t, "aiden-skill-free-jsonl-");
   const { model, models, faux } = compactionFixture();
@@ -4275,6 +4313,30 @@ test("dirCache enables cold restart openChat recovery and tolerates corrupt dirC
     name.startsWith(".aiden-journal-index.json."),
   );
   assert.equal(corruptCopies.length, 0);
+
+  // A stale validationVersion or ill-typed owner field discards dirCache and re-inspects cleanly.
+  const currentIndex = JSON.parse(await readFile(indexPath, "utf8")) as {
+    version: number;
+    chats: Record<string, string[]>;
+    dirCache: { signature: string; validationVersion: number; files: Record<string, unknown> };
+  };
+  const firstRel = Object.keys(currentIndex.dirCache.files)[0]!;
+  for (const dirCache of [
+    { ...currentIndex.dirCache, validationVersion: 0 },
+    {
+      ...currentIndex.dirCache,
+      files: {
+        ...currentIndex.dirCache.files,
+        [firstRel]: { ...(currentIndex.dirCache.files[firstRel] as object), legacyOwnerId: null },
+      },
+    },
+  ]) {
+    await writeFile(indexPath, JSON.stringify({ ...currentIndex, dirCache }));
+    const recovered = await new PiCompactionSessionStore({ root: async () => root }).openChat(
+      "cached-chat-3",
+    );
+    assert.equal((await recovered.buildContext()).messages.length, 1);
+  }
 });
 
 test("dirCache invalidates per-file metadata when ctime changes with identical ino/size/mtime or legacy stamp", async (t) => {
@@ -4344,4 +4406,842 @@ test("dirCache invalidates per-file metadata when ctime changes with identical i
   const fourth = new PiCompactionSessionStore({ root: async () => root });
   const reopened = await fourth.openChat("chat-legacy-stamp");
   assert.equal((await reopened.buildContext()).messages.length, 1);
+});
+
+test("staged media recovery learns explicit and fallback image caps and retries without compaction", async () => {
+  const session = await memorySession("media-count-recovery");
+  const faux = fauxProvider({
+    models: [{ id: "vision-model", input: ["text", "image"], contextWindow: 8_000 }],
+  });
+  const model = faux.getModel();
+  const models = createModels();
+  models.setProvider(faux.provider);
+
+  for (let index = 0; index < 6; index += 1) {
+    await session.appendMessage({
+      role: "user",
+      content: [
+        { type: "text", text: `mockup ${index}` },
+        { type: "image", data: `img-${index}`, mimeType: "image/png" },
+      ],
+      timestamp: 100 + index,
+    });
+  }
+  const failed = assistant(model, {
+    stopReason: "error",
+    errorMessage: "Request may contain at most 4 images.",
+    timestamp: 200,
+  });
+  await session.appendMessage(failed);
+
+  const mediaLimits = new MediaLimitStore();
+  const coordinator = new PiCompactionCoordinator({
+    session,
+    models,
+    model,
+    thinkingLevel: "off",
+    mediaLimits,
+    mediaSessionId: "chat-media-1",
+  });
+
+  const result = await coordinator.check(failed);
+  assert.equal(result.compacted, false, "media recovery must not run full compaction");
+  assert.equal(result.shouldRetry, true);
+  assert.equal(result.mediaRecovery, true);
+  assert.equal(result.retryDelayMs, 0);
+  assert.equal(result.messages?.length, 6, "failed assistant tail is removed for retry");
+  assert.equal(faux.state.callCount, 0, "summary model is never invoked");
+
+  const route = mediaRouteForModel(model);
+  const learned = mediaLimits.limitsFor("chat-media-1", route);
+  assert.equal(learned.maxImages, 4);
+  assert.equal(learned.keepImages, 3, "25% headroom window between trigger and target");
+  assert.equal(
+    mediaLimits.limitsFor("chat-other-session", route).maxImages,
+    4,
+    "explicit count cap is shared by route",
+  );
+
+  // Generic image-count error without an explicit number halves the sent count for this session only.
+  const genericFailed = assistant(model, {
+    stopReason: "error",
+    errorMessage: "Too many images in request",
+    timestamp: 201,
+  });
+  const second = await coordinator.check(genericFailed, {
+    liveMessages: [...(result.messages ?? []), genericFailed],
+  });
+  assert.equal(second.compacted, false);
+  assert.equal(second.shouldRetry, true);
+  assert.equal(second.mediaRecovery, true);
+  assert.equal(mediaLimits.limitsFor("chat-media-1", route).maxImages, 2);
+  assert.equal(
+    mediaLimits.limitsFor("chat-other-session", route).maxImages,
+    4,
+    "fallback halved cap stays scoped to the session",
+  );
+});
+
+test("HTTP 413 with inline images halves the route byte budget, restores it when a text-only retry still 413s, and falls back to compaction", async () => {
+  const session = await memorySession("media-413-recovery");
+  const faux = fauxProvider({
+    models: [{ id: "vision-413", input: ["text", "image"], contextWindow: 8_000 }],
+  });
+  faux.setResponses([fauxAssistantMessage(structuredSummary("413 fallback"))]);
+  const model = faux.getModel();
+  const models = createModels();
+  models.setProvider(faux.provider);
+
+  const blob = "a".repeat(2 * 1024 * 1024);
+  for (let index = 0; index < 3; index += 1) {
+    await session.appendMessage({
+      role: "user",
+      content: [
+        { type: "text", text: `turn ${index} ${"detail ".repeat(40)}` },
+        { type: "image", data: blob, mimeType: "image/png" },
+      ],
+      timestamp: 100 + index * 2,
+    });
+    await session.appendMessage(
+      assistant(model, {
+        text: `reply ${index} ${"context ".repeat(40)}`,
+        timestamp: 101 + index * 2,
+      }),
+    );
+  }
+  const failed413 = assistant(model, {
+    stopReason: "error",
+    errorMessage: "Anthropic API error (413): request_too_large",
+    timestamp: 200,
+  });
+  await session.appendMessage(failed413);
+
+  const mediaLimits = new MediaLimitStore();
+  const route = mediaRouteForModel(model);
+  const coordinator = new PiCompactionCoordinator({
+    session,
+    models,
+    model,
+    thinkingLevel: "off",
+    mediaLimits,
+    mediaSessionId: "chat-413",
+    settings: { keepRecentTokens: 100, reserveTokens: 200 },
+  });
+
+  // First 413: 3 x 2 MiB = 6 MiB -> halves byte cap to 3 MiB (keepBytes 2.25 MiB) -> keeps 1 image.
+  const first = await coordinator.check(failed413);
+  assert.equal(first.compacted, false);
+  assert.equal(first.shouldRetry, true);
+  assert.equal(first.mediaRecovery, true);
+  assert.equal(mediaLimits.limitsFor("chat-413", route).maxBytes, 3 * 1024 * 1024);
+  assert.equal(faux.state.callCount, 0);
+
+  // Second 413: 1 x 2 MiB = 2 MiB -> halves byte cap to 1 MiB -> drops remaining image (0 images).
+  const secondFailed = assistant(model, {
+    stopReason: "error",
+    errorMessage: "413 Payload Too Large",
+    timestamp: 201,
+  });
+  const second = await coordinator.check(secondFailed, {
+    liveMessages: [...(first.messages ?? []), secondFailed],
+  });
+  assert.equal(second.compacted, false);
+  assert.equal(second.shouldRetry, true);
+  assert.equal(second.mediaRecovery, true);
+  assert.equal(mediaLimits.limitsFor("chat-413", route).maxBytes, 1024 * 1024);
+
+  // Third 413: 0 inline images remain -> falls back cleanly to full text compaction.
+  const thirdFailed = assistant(model, {
+    stopReason: "error",
+    errorMessage: "413 Payload Too Large",
+    timestamp: 202,
+  });
+  const third = await coordinator.check(thirdFailed, {
+    liveMessages: [...(second.messages ?? []), thirdFailed],
+  });
+  assert.equal(third.compacted, true, "falls back to full compaction once no images remain");
+  assert.equal(third.shouldRetry, true);
+  assert.equal(faux.state.callCount, 1);
+
+  // A 413 with no images left proves images were not the cause: restore the byte cap.
+  const restored = mediaLimits.limitsFor("chat-413", route);
+  assert.equal(restored.maxBytes, SCREENSHOT_TRIM_LIMITS.maxBytes);
+  assert.notEqual(restored.allowDropAll, true);
+});
+
+async function seedV4SessionFile(root: string, chatId: string, createdAt: number): Promise<string> {
+  const subdir = path.join(root, "sessions");
+  await mkdir(subdir, { recursive: true });
+  const filePath = path.join(subdir, `${chatId}.jsonl`);
+  const header = JSON.stringify({
+    v: 4,
+    kind: "header",
+    id: chatId,
+    storageVersion: 1,
+    createdAt,
+    cwd: root,
+  });
+  const metadata = JSON.stringify({
+    kind: "value",
+    op: "set",
+    seq: 1,
+    namespace: "aiden",
+    key: "session-metadata",
+    value: { kind: "aiden-chat-compaction-v1", chatId },
+  });
+  const lane = JSON.stringify({
+    kind: "value",
+    op: "set",
+    seq: 2,
+    namespace: "pi.branch.tip",
+    key: "main",
+    value: null,
+  });
+  await writeFile(filePath, `${header}\n${metadata}\n${lane}\n`, { mode: 0o600 });
+  return filePath;
+}
+
+test("warm deleteChat and reconcileChats open zero unrelated .jsonl files across hundreds of sessions and preserve dirCache for next openChatIfEligible", async (t) => {
+  const root = await temporaryDirectory(t, "aiden-pi-warm-delete-");
+  const totalSessions = 200;
+  const sessionPaths = new Map<string, string>();
+  for (let i = 0; i < totalSessions; i++) {
+    const id = `bulk-chat-${String(i).padStart(3, "0")}`;
+    sessionPaths.set(id, await seedV4SessionFile(root, id, 1_000 + i));
+  }
+
+  // Warm dirIndex and persisted dirCache via a single chat open.
+  const store = new PiCompactionSessionStore({ root: async () => root });
+  const opened0 = await store.openChatIfEligible("bulk-chat-000");
+  assert.ok(opened0.session);
+
+  const openedJsonlPaths: string[] = [];
+  const originalOpen = fsPromises.open.bind(fsPromises);
+  t.mock.method(fsPromises, "open", (filePath: unknown, ...rest: unknown[]) => {
+    const p = String(filePath);
+    if (p.includes(".jsonl")) openedJsonlPaths.push(path.resolve(p));
+    return (originalOpen as (...args: unknown[]) => Promise<unknown>)(filePath, ...rest);
+  });
+
+  // Warm deleteChat must open zero unrelated .jsonl files and keep dirCache persisted.
+  await store.deleteChat("bulk-chat-001");
+  const deletedOwnPath = path.resolve(sessionPaths.get("bulk-chat-001")!);
+  const unrelatedDeleteOpens = openedJsonlPaths.filter(
+    (p) => p !== deletedOwnPath && p !== `${deletedOwnPath}.pi084-backup`,
+  );
+  assert.deepEqual(unrelatedDeleteOpens, []);
+  await assert.rejects(() => stat(sessionPaths.get("bulk-chat-001")!), { code: "ENOENT" });
+
+  const indexAfterDelete = JSON.parse(
+    await readFile(path.join(root, "aiden-journal-index.json"), "utf8"),
+  ) as {
+    version: number;
+    dirCache?: {
+      signature: string;
+      files: Record<string, { stamp: string; historyHeaderValid?: boolean }>;
+    };
+  };
+  assert.equal(indexAfterDelete.version, 1);
+  assert.ok(indexAfterDelete.dirCache);
+  assert.equal(Object.keys(indexAfterDelete.dirCache.files).length, totalSessions - 1);
+
+  // Next openChatIfEligible on the same store must not trigger a cold re-index.
+  openedJsonlPaths.length = 0;
+  const opened2 = await store.openChatIfEligible("bulk-chat-002");
+  assert.ok(opened2.session);
+  assert.deepEqual(
+    openedJsonlPaths.filter((p) => p !== path.resolve(sessionPaths.get("bulk-chat-002")!)),
+    [],
+  );
+
+  // Next openChatIfEligible on a restarted store reading persisted dirCache must also skip unrelated files.
+  openedJsonlPaths.length = 0;
+  const restarted = new PiCompactionSessionStore({ root: async () => root });
+  const opened3 = await restarted.openChatIfEligible("bulk-chat-003");
+  assert.ok(opened3.session);
+  assert.deepEqual(
+    openedJsonlPaths.filter((p) => p !== path.resolve(sessionPaths.get("bulk-chat-003")!)),
+    [],
+  );
+
+  // Sequential deletions via reconcileChats must perform O(1) opens per deleted chat (0 unrelated opens).
+  openedJsonlPaths.length = 0;
+  const deletedByReconcile = new Set([
+    "bulk-chat-004",
+    "bulk-chat-005",
+    "bulk-chat-006",
+    "bulk-chat-007",
+    "bulk-chat-008",
+  ]);
+  const validChatIds = new Set(
+    [...sessionPaths.keys()].filter((id) => !deletedByReconcile.has(id)),
+  );
+  await restarted.reconcileChats(validChatIds);
+  const deletedAbsPaths = new Set<string>();
+  for (const id of deletedByReconcile) {
+    const resolved = path.resolve(sessionPaths.get(id)!);
+    deletedAbsPaths.add(resolved);
+    deletedAbsPaths.add(`${resolved}.pi084-backup`);
+  }
+  assert.deepEqual(
+    openedJsonlPaths.filter((p) => !deletedAbsPaths.has(p)),
+    [],
+  );
+  for (const id of deletedByReconcile) {
+    await assert.rejects(() => stat(sessionPaths.get(id)!), { code: "ENOENT" });
+  }
+});
+
+test("deleteChat removes legacy v3 journals including invalid UTF-8 headers with a lossy no-follow scan", async (t) => {
+  const root = await temporaryDirectory(t, "aiden-pi-legacy-delete-");
+  const sessions = path.join(root, "sessions");
+  await mkdir(sessions, { recursive: true });
+  await seedV4SessionFile(root, "warm-other-legacy", 4_000);
+
+  const legacyHeader = (id: string) =>
+    JSON.stringify({
+      type: "session",
+      version: 3,
+      id,
+      timestamp: "2026-08-31T12:00:00.000Z",
+      cwd: root,
+      metadata: { kind: "aiden-chat-compaction-v1", chatId: id },
+    });
+  const legacyMessage = JSON.stringify({
+    type: "message",
+    id: "m1",
+    parentId: null,
+    timestamp: "2026-08-31T12:00:01.000Z",
+    message: { role: "user", content: "legacy private body", timestamp: 1 },
+  });
+  const validLegacyPath = path.join(sessions, "legacy-valid.jsonl");
+  await writeFile(validLegacyPath, `${legacyHeader("legacy-valid")}\n${legacyMessage}\n`, {
+    mode: 0o600,
+  });
+
+  const corruptLegacyPath = path.join(sessions, "legacy-corrupt.jsonl");
+  const corruptHeader = Buffer.concat([
+    Buffer.from(
+      `{"type":"session","version":3,"id":"legacy-corrupt","timestamp":"2026-08-31T12:00:00.000Z","cwd":"${root}/`,
+      "utf8",
+    ),
+    Buffer.from([0x80]),
+    Buffer.from(
+      `","metadata":{"kind":"aiden-chat-compaction-v1","chatId":"legacy-corrupt"}}`,
+      "utf8",
+    ),
+  ]);
+  await writeFile(
+    corruptLegacyPath,
+    Buffer.concat([corruptHeader, Buffer.from(`\n${legacyMessage}\n`, "utf8")]),
+    { mode: 0o600 },
+  );
+
+  // Warm dirCache (strict parsing records the corrupted legacy header as invalid).
+  const writer = new PiCompactionSessionStore({ root: async () => root });
+  await writer.openChat("warm-other-legacy");
+
+  const openedJsonlPaths: string[] = [];
+  const originalOpen = fsPromises.open.bind(fsPromises);
+  t.mock.method(fsPromises, "open", (filePath: unknown, ...rest: unknown[]) => {
+    const p = String(filePath);
+    if (p.includes(".jsonl")) openedJsonlPaths.push(path.resolve(p));
+    return (originalOpen as (...args: unknown[]) => Promise<unknown>)(filePath, ...rest);
+  });
+
+  const deleter = new PiCompactionSessionStore({ root: async () => root });
+  // Before deletion the corrupted strict header fails hasChatHistory closed.
+  await assert.rejects(deleter.hasChatHistory("legacy-corrupt"));
+
+  // Invalid UTF-8 in cwd still identifies the legacy owner through the lossy fallback.
+  await deleter.deleteChat("legacy-corrupt");
+  await assert.rejects(stat(corruptLegacyPath), { code: "ENOENT" });
+  assert.deepEqual(
+    openedJsonlPaths.filter((p) => p !== path.resolve(corruptLegacyPath)),
+    [],
+  );
+  assert.equal(await deleter.hasChatHistory("legacy-corrupt"), false);
+
+  // A warm valid legacy journal deletes through dirIndex without re-opening it or unrelated files.
+  openedJsonlPaths.length = 0;
+  await deleter.deleteChat("legacy-valid");
+  await assert.rejects(stat(validLegacyPath), { code: "ENOENT" });
+  assert.deepEqual(openedJsonlPaths, []);
+});
+
+test(
+  "deleteChat and reconcileChats tolerate stray symlinks, FIFOs, and unreadable entries while hasChatHistory stays fail-closed",
+  { skip: process.platform === "win32" },
+  async (t) => {
+    const root = await temporaryDirectory(t, "aiden-pi-stray-entries-");
+    const deletePath = await seedV4SessionFile(root, "chat-delete-me", 4_100);
+    const keepPath = await seedV4SessionFile(root, "chat-keep", 4_101);
+    const orphanPath = await seedV4SessionFile(root, "chat-orphan", 4_102);
+    const writer = new PiCompactionSessionStore({ root: async () => root });
+    await writer.openChat("chat-keep");
+
+    const sessions = path.join(root, "sessions");
+    const strayLink = path.join(sessions, "stray-link.jsonl");
+    await symlink(path.join(root, "missing-stray-target"), strayLink);
+    const strayFifo = path.join(sessions, "stray-fifo.jsonl");
+    execFileSync("mkfifo", [strayFifo]);
+    const unreadable = path.join(sessions, "stray-unreadable.jsonl");
+    await writeFile(unreadable, "{private\n", { mode: 0o600 });
+    const canMakeUnreadable = process.platform !== "win32" && process.getuid?.() !== 0;
+    if (canMakeUnreadable) await chmod(unreadable, 0o000);
+    t.after(async () => {
+      if (canMakeUnreadable) await chmod(unreadable, 0o600).catch(() => undefined);
+    });
+
+    // hasChatHistory remains fail-closed on the same tree.
+    await assert.rejects(
+      new PiCompactionSessionStore({ root: async () => root }).hasChatHistory("chat-keep"),
+      /symbolic link/u,
+    );
+
+    const deleter = new PiCompactionSessionStore({ root: async () => root });
+    await deleter.deleteChat("chat-delete-me");
+    await assert.rejects(stat(deletePath), { code: "ENOENT" });
+    assert.equal((await stat(keepPath)).isFile(), true);
+    await assert.rejects(stat(path.join(root, "missing-stray-target")), { code: "ENOENT" });
+
+    const reconciler = new PiCompactionSessionStore({ root: async () => root });
+    await reconciler.reconcileChats(new Set(["chat-keep"]));
+    await assert.rejects(stat(orphanPath), { code: "ENOENT" });
+    assert.equal((await stat(keepPath)).isFile(), true);
+    assert.equal((await lstat(strayLink)).isSymbolicLink(), true);
+    assert.equal((await lstat(strayFifo)).isFIFO(), true);
+  },
+);
+
+test("warm hasChatHistory opens zero .jsonl files for unindexed or empty chats while staying read-only and failing closed", async (t) => {
+  const root = await temporaryDirectory(t, "aiden-pi-warm-history-");
+  const sessionPaths = new Map<string, string>();
+  for (let i = 0; i < 40; i++) {
+    const id = `hist-chat-${String(i).padStart(2, "0")}`;
+    sessionPaths.set(id, await seedV4SessionFile(root, id, 2_000 + i));
+  }
+
+  // Add auxiliary files (.jsonl.v3-backup, .jsonl.migration-v1.json, .jsonl.pi084-backup) for other chats.
+  const legacyMessage = JSON.stringify({
+    type: "message",
+    id: "legacy-m1",
+    parentId: null,
+    timestamp: "2026-08-31T12:00:01.000Z",
+    message: { role: "user", content: "legacy private body", timestamp: 1 },
+  });
+  const migratedPath = path.join(root, "sessions", "migrated-other.jsonl");
+  const legacyHeader = JSON.stringify({
+    type: "session",
+    version: 3,
+    id: "migrated-other",
+    timestamp: "2026-08-31T12:00:00.000Z",
+    cwd: root,
+    metadata: { kind: "aiden-chat-compaction-v1", chatId: "migrated-other" },
+  });
+  await writeFile(migratedPath, `${legacyHeader}\n${legacyMessage}\n`, { mode: 0o600 });
+  const migration = await migratePiSessionJournal(migratedPath, "migrated-other");
+
+  const oldV4Path = path.join(root, "sessions", "old-v4-other.jsonl");
+  const oldV4Header = JSON.stringify({
+    kind: "header",
+    version: 4,
+    id: "old-v4-other",
+    createdAt: 1,
+    cwd: root,
+    metadata: { kind: "aiden-chat-compaction-v1", chatId: "old-v4-other" },
+  });
+  await writeFile(
+    oldV4Path,
+    `${oldV4Header}\n${JSON.stringify({
+      kind: "entry",
+      seq: 1,
+      id: "old-v4-m1",
+      parentId: null,
+      timestamp: 2,
+      type: "message",
+      message: { role: "user", content: "old v4 private body", timestamp: 2 },
+    })}\n`,
+    { mode: 0o600 },
+  );
+  await upgradeOldPiV4File(oldV4Path);
+
+  // Owned-but-unindexed primary journal with a body (forces the tree-skip path).
+  const ownedBodyPath = await seedV4SessionFile(root, "owned-body-other", 2_100);
+  await appendFile(
+    ownedBodyPath,
+    `${JSON.stringify({
+      kind: "entry",
+      seq: 3,
+      id: "owned-m1",
+      parentId: null,
+      timestamp: 2,
+      type: "message",
+      message: { role: "user", content: "owned private body", timestamp: 2 },
+    })}\n`,
+  );
+
+  // Owned-but-unindexed legacy backup with a body.
+  const backupBodyPath = path.join(root, "sessions", "backup-body-other.jsonl.v3-backup");
+  await writeFile(
+    backupBodyPath,
+    `${JSON.stringify({
+      type: "session",
+      version: 3,
+      id: "backup-body-other",
+      timestamp: "2026-08-31T12:00:00.000Z",
+      cwd: root,
+      metadata: { kind: "aiden-chat-compaction-v1", chatId: "backup-body-other" },
+    })}\n${legacyMessage}\n`,
+    { mode: 0o600 },
+  );
+
+  const corruptOwnedPath = path.join(root, "sessions", "quarantined-other.jsonl.corrupt-1");
+  const corruptOwnedContents = `${JSON.stringify({
+    kind: "header",
+    version: 4,
+    id: "quarantined-other",
+    metadata: { kind: "aiden-chat-compaction-v1", chatId: "quarantined-other" },
+  })}\n{"partial":true}\n`;
+
+  // Warm persisted dirCache via a writer store.
+  const writer = new PiCompactionSessionStore({ root: async () => root });
+  await writer.openChat("hist-chat-00");
+  const indexBefore = await readFile(path.join(root, "aiden-journal-index.json"), "utf8");
+  const indexBeforeParsed = JSON.parse(indexBefore) as {
+    version: number;
+    chats: Record<string, string[]>;
+    dirCache: {
+      signature: string;
+      validationVersion?: number;
+      files: Record<string, unknown>;
+    };
+  };
+  assert.equal(indexBeforeParsed.dirCache.validationVersion, 1);
+  assert.equal(indexBeforeParsed.chats["owned-body-other"], undefined);
+
+  // Create a strictly read-only store that forbids repository initialization.
+  const readOnlyStore = new PiCompactionSessionStore({
+    root: async () => {
+      throw new Error("hasChatHistory must not initialize repository");
+    },
+    readOnlyRoot: async () => root,
+  });
+
+  const openedJsonlPaths: string[] = [];
+  const originalOpen = fsPromises.open.bind(fsPromises);
+  t.mock.method(fsPromises, "open", (filePath: unknown, ...rest: unknown[]) => {
+    const p = String(filePath);
+    if (p.includes(".jsonl")) openedJsonlPaths.push(path.resolve(p));
+    return (originalOpen as (...args: unknown[]) => Promise<unknown>)(filePath, ...rest);
+  });
+
+  // Unindexed empty chat opens zero .jsonl files.
+  assert.equal(await readOnlyStore.hasChatHistory("unindexed-empty"), false);
+  assert.deepEqual(openedJsonlPaths, []);
+  // Index file was never modified.
+  assert.equal(await readFile(path.join(root, "aiden-journal-index.json"), "utf8"), indexBefore);
+
+  // Warm-positive tree-skip path: an owned, unindexed primary journal with a body returns true
+  // while opening only its own file. A weakened owner check would skip it and return false.
+  openedJsonlPaths.length = 0;
+  assert.equal(await readOnlyStore.hasChatHistory("owned-body-other"), true);
+  assert.deepEqual(
+    openedJsonlPaths.filter((p: string) => !p.includes("owned-body-other")),
+    [],
+  );
+
+  // Warm-positive auxiliary backup: owned legacy backup bodies are not skipped.
+  openedJsonlPaths.length = 0;
+  assert.equal(await readOnlyStore.hasChatHistory("backup-body-other"), true);
+  assert.deepEqual(
+    openedJsonlPaths.filter((p: string) => !p.includes("backup-body-other")),
+    [],
+  );
+
+  // Migrated and upgraded chats return true through their own cached records, opening zero unrelated files.
+  for (const ownedChat of ["migrated-other", "old-v4-other"]) {
+    openedJsonlPaths.length = 0;
+    assert.equal(await readOnlyStore.hasChatHistory(ownedChat), true);
+    assert.deepEqual(
+      openedJsonlPaths.filter((p: string) => !p.includes(ownedChat)),
+      [],
+    );
+  }
+
+  // Header-only indexed chat opens only its own file, zero unrelated files.
+  openedJsonlPaths.length = 0;
+  assert.equal(await readOnlyStore.hasChatHistory("hist-chat-00"), false);
+  assert.deepEqual(
+    openedJsonlPaths.filter((p) => p !== path.resolve(sessionPaths.get("hist-chat-00")!)),
+    [],
+  );
+
+  // Quarantines stay out of the persisted dirCache so it cannot grow without bound;
+  // the owning chat still resolves true by inspecting its own quarantine only.
+  assert.deepEqual(
+    Object.keys(indexBeforeParsed.dirCache.files).filter((rel) => rel.includes(".corrupt-")),
+    [],
+  );
+  await writeFile(corruptOwnedPath, corruptOwnedContents, { mode: 0o600 });
+  openedJsonlPaths.length = 0;
+  assert.equal(await readOnlyStore.hasChatHistory("quarantined-other"), true);
+  assert.deepEqual(openedJsonlPaths, [path.resolve(corruptOwnedPath)]);
+  await unlink(corruptOwnedPath);
+
+  // Legacy version: 1 dirCache record missing historyHeaderValid cleanly re-inspects that file only.
+  const parsedIndex = JSON.parse(indexBefore) as {
+    version: number;
+    chats: Record<string, string[]>;
+    dirCache: { signature: string; files: Record<string, Record<string, unknown>> };
+  };
+  const targetRel = "sessions/hist-chat-05.jsonl";
+  delete parsedIndex.dirCache.files[targetRel]!.historyHeaderValid;
+  await writeFile(path.join(root, "aiden-journal-index.json"), JSON.stringify(parsedIndex));
+  openedJsonlPaths.length = 0;
+  assert.equal(await readOnlyStore.hasChatHistory("unindexed-empty"), false);
+  assert.deepEqual(openedJsonlPaths, [path.resolve(sessionPaths.get("hist-chat-05")!)]);
+
+  // Restore warm index and verify fail-closed checks:
+  await writeFile(path.join(root, "aiden-journal-index.json"), indexBefore);
+
+  // 1) Symlink anywhere in root rejects immediately.
+  const linkPath = path.join(root, "sessions", "evil.jsonl");
+  await symlink(path.join(root, "nonexistent"), linkPath);
+  await assert.rejects(readOnlyStore.hasChatHistory("unindexed-empty"), /symbolic link/u);
+  await unlink(linkPath);
+
+  // 2) Corrupt header in any file rejects immediately (and only opens the modified file).
+  const corruptTarget = sessionPaths.get("hist-chat-10")!;
+  const savedTargetBytes = await readFile(corruptTarget);
+  await new Promise((resolve) => setTimeout(resolve, 15));
+  await writeFile(corruptTarget, "{corrupt header\n");
+  openedJsonlPaths.length = 0;
+  await assert.rejects(readOnlyStore.hasChatHistory("unindexed-empty"));
+  assert.deepEqual(openedJsonlPaths, [path.resolve(corruptTarget)]);
+  await writeFile(corruptTarget, savedTargetBytes);
+
+  // 3) Malformed migration receipt rejects immediately.
+  const savedReceipt = await readFile(migration.receiptPath);
+  await new Promise((resolve) => setTimeout(resolve, 15));
+  await writeFile(migration.receiptPath, "{broken receipt");
+  await assert.rejects(readOnlyStore.hasChatHistory("unindexed-empty"));
+  await writeFile(migration.receiptPath, savedReceipt);
+});
+
+test("modifying a file's ctime, mtime, or size invalidates only that file's cached record in deleteChat and hasChatHistory", async (t) => {
+  const { utimes } = await import("node:fs/promises");
+  const root = await temporaryDirectory(t, "aiden-pi-stamp-invalidation-");
+  const sessionPaths = new Map<string, string>();
+  for (let i = 0; i < 25; i++) {
+    const id = `stamp-chat-${String(i).padStart(2, "0")}`;
+    sessionPaths.set(id, await seedV4SessionFile(root, id, 3_000 + i));
+  }
+
+  // Warm dirCache.
+  const writer = new PiCompactionSessionStore({ root: async () => root });
+  await writer.openChat("stamp-chat-00");
+
+  const openedJsonlPaths: string[] = [];
+  const originalOpen = fsPromises.open.bind(fsPromises);
+  t.mock.method(fsPromises, "open", (filePath: unknown, ...rest: unknown[]) => {
+    const p = String(filePath);
+    if (p.includes(".jsonl")) openedJsonlPaths.push(path.resolve(p));
+    return (originalOpen as (...args: unknown[]) => Promise<unknown>)(filePath, ...rest);
+  });
+
+  const reader = new PiCompactionSessionStore({
+    root: async () => {
+      throw new Error("must stay read-only");
+    },
+    readOnlyRoot: async () => root,
+  });
+
+  // 1) Size change on stamp-chat-05 invalidates only stamp-chat-05 in hasChatHistory.
+  const sizeTarget = sessionPaths.get("stamp-chat-05")!;
+  await appendFile(sizeTarget, " \n");
+  openedJsonlPaths.length = 0;
+  assert.equal(await reader.hasChatHistory("unrelated-probe"), false);
+  assert.deepEqual(openedJsonlPaths, [path.resolve(sizeTarget)]);
+
+  // Re-warm cache so stamp-chat-05 is clean again.
+  await writer.openChat("stamp-chat-01");
+
+  // 2) mtime change on stamp-chat-06 invalidates only stamp-chat-06 in hasChatHistory.
+  const mtimeTarget = sessionPaths.get("stamp-chat-06")!;
+  const st6 = await stat(mtimeTarget);
+  await utimes(mtimeTarget, st6.atime, new Date(st6.mtimeMs + 2_000));
+  openedJsonlPaths.length = 0;
+  assert.equal(await reader.hasChatHistory("unrelated-probe"), false);
+  assert.deepEqual(openedJsonlPaths, [path.resolve(mtimeTarget)]);
+
+  // Re-warm cache so stamp-chat-06 is clean again.
+  await writer.openChat("stamp-chat-02");
+
+  // 3) ctime-only change (identical ino/size/mtime) rewriting owner stamp-chat-07 -> stamp-chat-99
+  // invalidates only stamp-chat-07 in both hasChatHistory and deleteChat.
+  const ctimeTarget = sessionPaths.get("stamp-chat-07")!;
+  const st7 = await stat(ctimeTarget);
+  const original7 = await readFile(ctimeTarget, "utf8");
+  const rewritten7 = original7.replace(/stamp-chat-07/gu, "stamp-chat-99");
+  assert.equal(Buffer.byteLength(rewritten7), Buffer.byteLength(original7));
+  await new Promise((resolve) => setTimeout(resolve, 15));
+  await writeFile(ctimeTarget, rewritten7, "utf8");
+  await utimes(ctimeTarget, st7.atime, st7.mtime);
+
+  openedJsonlPaths.length = 0;
+  assert.equal(await reader.hasChatHistory("stamp-chat-99"), false);
+  assert.deepEqual(openedJsonlPaths, [path.resolve(ctimeTarget)]);
+
+  openedJsonlPaths.length = 0;
+  const deleter = new PiCompactionSessionStore({ root: async () => root });
+  await deleter.deleteChat("stamp-chat-99");
+  assert.deepEqual(openedJsonlPaths, [
+    path.resolve(ctimeTarget),
+    `${path.resolve(ctimeTarget)}.pi084-backup`,
+  ]);
+  await assert.rejects(() => stat(ctimeTarget), { code: "ENOENT" });
+});
+
+test("learned fallback media bounds survive threshold compaction", async () => {
+  const session = await memorySession("media-bounds-survive-compaction");
+  const faux = fauxProvider({
+    models: [{ id: "vision-compact", input: ["text", "image"], contextWindow: 8_000 }],
+  });
+  faux.setResponses([fauxAssistantMessage(structuredSummary("media summary"))]);
+  const model = faux.getModel();
+  const models = createModels();
+  models.setProvider(faux.provider);
+
+  for (let index = 0; index < 4; index += 1) {
+    await session.appendMessage({
+      role: "user",
+      content: [
+        { type: "text", text: `mockup ${index} ${"detail ".repeat(60)}` },
+        { type: "image", data: `img-${index}`, mimeType: "image/png" },
+      ],
+      timestamp: 100 + index,
+    });
+  }
+  const failed = assistant(model, {
+    stopReason: "error",
+    errorMessage: "Too many images in request",
+    timestamp: 200,
+  });
+  const mediaLimits = new MediaLimitStore();
+  const route = mediaRouteForModel(model);
+  const coordinator = new PiCompactionCoordinator({
+    session,
+    models,
+    model,
+    thinkingLevel: "off",
+    mediaLimits,
+    mediaSessionId: "chat-media-survive",
+    settings: { keepRecentTokens: 100, reserveTokens: 200 },
+  });
+
+  const recovered = await coordinator.check(failed);
+  assert.equal(recovered.shouldRetry, true);
+  assert.equal(recovered.mediaRecovery, true);
+  assert.equal(mediaLimits.limitsFor("chat-media-survive", route).maxImages, 2);
+
+  const compacted = await coordinator.compact();
+  assert.equal(compacted.compacted, true);
+  assert.equal(faux.state.callCount, 1);
+  assert.equal(
+    mediaLimits.limitsFor("chat-media-survive", route).maxImages,
+    2,
+    "threshold compaction keeps learned session bounds instead of re-learning the same rejection",
+  );
+});
+
+test("media recovery still retries when compaction is disabled", async () => {
+  const session = await memorySession("media-recovery-compaction-off");
+  const faux = fauxProvider({
+    models: [{ id: "vision-no-compact", input: ["text", "image"], contextWindow: 8_000 }],
+  });
+  const model = faux.getModel();
+  const models = createModels();
+  models.setProvider(faux.provider);
+
+  for (let index = 0; index < 6; index += 1) {
+    await session.appendMessage({
+      role: "user",
+      content: [
+        { type: "text", text: `mockup ${index}` },
+        { type: "image", data: `img-${index}`, mimeType: "image/png" },
+      ],
+      timestamp: 100 + index,
+    });
+  }
+  const failed = assistant(model, {
+    stopReason: "error",
+    errorMessage: "Request may contain at most 4 images.",
+    timestamp: 200,
+  });
+  const mediaLimits = new MediaLimitStore();
+  const coordinator = new PiCompactionCoordinator({
+    session,
+    models,
+    model,
+    thinkingLevel: "off",
+    mediaLimits,
+    mediaSessionId: "chat-media-off",
+    settings: { enabled: false },
+  });
+
+  const recovered = await coordinator.check(failed);
+  assert.equal(recovered.shouldRetry, true);
+  assert.equal(recovered.mediaRecovery, true);
+  assert.equal(recovered.compacted, false);
+  assert.equal(mediaLimits.limitsFor("chat-media-off", mediaRouteForModel(model)).maxImages, 4);
+  assert.equal(faux.state.callCount, 0);
+});
+
+test("a token/context overflow 413 compacts instead of stripping images as a payload 413", async () => {
+  const session = await memorySession("media-context-413");
+  const faux = fauxProvider({
+    models: [{ id: "vision-ctx-413", input: ["text", "image"], contextWindow: 8_000 }],
+  });
+  faux.setResponses([fauxAssistantMessage(structuredSummary("context 413 summary"))]);
+  const model = faux.getModel();
+  const models = createModels();
+  models.setProvider(faux.provider);
+
+  await session.appendMessage({
+    role: "user",
+    content: [
+      { type: "text", text: "Look at this" },
+      { type: "image", data: "img-0", mimeType: "image/png" },
+    ],
+    timestamp: 1,
+  });
+  const failed = assistant(model, {
+    stopReason: "error",
+    errorMessage: "Anthropic API error (413): prompt is too long: 210000 tokens > 200000 maximum",
+    timestamp: 2,
+  });
+  const mediaLimits = new MediaLimitStore();
+  const route = mediaRouteForModel(model);
+  const coordinator = new PiCompactionCoordinator({
+    session,
+    models,
+    model,
+    thinkingLevel: "off",
+    mediaLimits,
+    mediaSessionId: "chat-context-413",
+    settings: { keepRecentTokens: 100, reserveTokens: 200 },
+  });
+
+  const result = await coordinator.check(failed);
+  assert.equal(result.mediaRecovery, undefined);
+  assert.equal(result.compacted, true);
+  assert.equal(
+    mediaLimits.limitsFor("chat-context-413", route).maxImages,
+    SCREENSHOT_TRIM_LIMITS.maxImages,
+  );
+  assert.equal(
+    mediaLimits.limitsFor("chat-context-413", route).maxBytes,
+    SCREENSHOT_TRIM_LIMITS.maxBytes,
+  );
 });

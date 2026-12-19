@@ -157,9 +157,13 @@ page file's old words back and `⇧⌘Z` writes them again.
 
 `↑` in an empty message box opens message history above the composer, fills the box with your latest sent prompt, and shows its paired reply beneath the list. Press `↑` and `↓` to step through earlier prompts (moving `↓` past the latest entry restores the empty box), `↩` or click a row to keep that prompt in the box for editing or sending, `Esc` to close and restore the box, or `⌥↩` (`Alt+Enter` on Linux and Windows) on a settled turn to open **Edit in fork** just before that prompt. Moving the caret or typing detaches history so arrow keys edit normally. It does nothing when the box already holds text, attachments, mentions, or a skill, or while voice input is recording or waiting for its final transcript. `⌥↑` works
 from the conversation or an empty message box; `⌥↓` past the latest reply
-returns to the message box. Find in chat searches the conversation on screen,
-ignoring case, and keeps counting as replies stream in. A word split by
-formatting (half bold) is not found.
+returns to the message box. In a long local chat, `Home` and `End` with the
+conversation focused jump to the oldest and newest pages without mounting the
+entire history at once. Find in chat searches the full local conversation
+(including older turns not currently on screen, jumping directly to matches) and
+searches the loaded transcript on remote or unsent chats, ignoring case, and
+keeps counting as replies stream in. A word split by formatting (half bold) is
+not found.
 
 The approval keys are fixed rather than set in Settings. They act only on the
 open chat's approval (the first one in a Bot chat), and only from the message
@@ -190,7 +194,8 @@ the ones you can change. `⌘/` also works from the message box.
 
 The menu bar has **View** (sidebar, terminal, Environment, the Focus commands),
 **Go** (back, forward, previous and next chat, Search chats, Bots, Scheduled,
-Profile), **Chat** (model, attach, find, stop and the open chat's actions) and
+Profile), **Chat** (model, attach, find, stop and the open chat's actions,
+including Copy Last Reply and Copy Chat Link) and
 **Help → Keyboard Shortcuts**, next to File, Edit and Window. Each item shows
 its current key, and items that can't run right now (no chat open, nothing to
 stop) are greyed out. These items only show their key: the key itself still
@@ -214,9 +219,19 @@ key. You can give any of them one in Settings.
 - **Workspace tools:** Open Changes, Files, Browser, Device, Context,
   Subagents and Artifacts.
 - **Chat actions:** Rename chat…, Duplicate chat, Delete chat…, Export chat,
-  Compact chat, Fork chat…, Move to workspace…, Copy last reply, Chat details,
-  Change folder access. These use the same rules as the matching slash
-  commands and appear only while the open chat can run them.
+  Compact chat, Fork chat…, Move to workspace…, Copy last reply, Copy chat
+  link, Chat details, Change folder access. These use the same rules as the
+  matching slash commands and appear only while the open chat can run them.
+  Copy chat link copies `aiden://chat/<id>` for saved ordinary chats; Temporary,
+  Assistant, Bot and feature-owned chats have no link.
+
+**Search chats** (`⇧⌘F`, or `⌘K` → **Chats**) searches chats across every
+workspace and shows each row's workspace name (No workspace chats are grouped
+as **Chats**). You can match a title, workspace name, exact or 4+ character
+chat ID prefix, or paste an `aiden://chat/<id>` link; dates aren't searched.
+See [Chat links and cross-workspace search](chat-links.md) for the link
+contract, the **Copy chat link** menu item, and how external `aiden://` links
+are validated.
 
 ## Menus on rows and messages
 

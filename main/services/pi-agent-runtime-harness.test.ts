@@ -40,6 +40,8 @@ import {
   type PiVisibleTurnLease,
 } from "./pi-compaction-session-store.js";
 import { PiCompactionCoordinator } from "./pi-compaction-core.js";
+import { MediaLimitStore, mediaRouteForModel } from "./media-limit.js";
+import { measureInlineMedia } from "./screenshot-trimming.js";
 import { CUT_OFF_CONTINUATION_TEXT, MAX_CUT_OFF_CONTINUATIONS } from "./cut-off-reply.js";
 import { buildAgentRuntimeOptions } from "./generation-runtime.js";
 import {
@@ -753,7 +755,6 @@ test("registry descriptors and critical faults remain operation-scoped snapshots
   const registry = new PiAgentRuntimeExtensionRegistry();
   registry.register(extension);
   let reentry: Promise<unknown> | undefined;
-  let harness!: PiAgentRuntimeHarness;
   const fixture = testHarness([fauxAssistantMessage("reply")], {
     extensions: registry.snapshot(),
     onFault: (fault) => {
@@ -762,7 +763,7 @@ test("registry descriptors and critical faults remain operation-scoped snapshots
       }
     },
   });
-  harness = fixture.harness;
+  const harness: PiAgentRuntimeHarness = fixture.harness;
   extension.onEvent = () => {
     mutatedEvents += 1;
   };
@@ -934,11 +935,11 @@ test("managed run commits an assistant tool plan before executing effects", asyn
 
 test("codemode nested calls retain approval, schema validation, sequential execution and durable effect ownership", async (t) => {
   const effectStore = await effectStoreFixture(t);
-  let harness!: PiAgentRuntimeHarness;
+  const harnessRef: { current?: PiAgentRuntimeHarness } = {};
   const trace: string[] = [];
   const codemode = createPiCodemodeTool({
-    tools: () => harness.state.tools,
-    executeTool: (...args) => harness.executeNestedToolCall(...args),
+    tools: () => harnessRef.current!.state.tools,
+    executeTool: (...args) => harnessRef.current!.executeNestedToolCall(...args),
   });
   const read: AgentTool = {
     name: "read_file",
@@ -967,7 +968,7 @@ test("codemode nested calls retain approval, schema validation, sequential execu
     },
   };
   const events: string[] = [];
-  ({ harness } = await managedTestHarness(
+  const { harness } = await managedTestHarness(
     [
       fauxAssistantMessage(
         [
@@ -989,7 +990,8 @@ test("codemode nested calls retain approval, schema validation, sequential execu
       beforeToolCall: async ({ toolCall }) =>
         toolCall.name === "write_file" ? { block: true, reason: "Denied by user" } : undefined,
     },
-  ));
+  );
+  harnessRef.current = harness;
   harness.subscribe((event) => {
     if (event.type === "tool_execution_start" || event.type === "tool_execution_end")
       events.push(`${event.type}:${event.toolCallId}`);
@@ -1050,7 +1052,6 @@ test("codemode cannot recover from a nested effect whose terminal persistence fa
     }
     return finish(input);
   };
-  let harness!: PiAgentRuntimeHarness;
   let mutations = 0;
   const codemode = createPiCodemodeTool({
     tools: () => harness.state.tools,
@@ -1081,7 +1082,7 @@ test("codemode cannot recover from a nested effect whose terminal persistence fa
     ],
     { tools: [write, codemode], effects: { store: effectStore, chatId: "nested-failure" } },
   );
-  harness = prepared.harness;
+  const harness: PiAgentRuntimeHarness = prepared.harness;
   const outcome = await harness.runManaged({
     kind: "append-and-run",
     message: { role: "user", content: "run", timestamp: 1 },
@@ -1094,10 +1095,10 @@ test("codemode cannot recover from a nested effect whose terminal persistence fa
 });
 
 test("nested result redaction removes stale structured data before the script receives it", async () => {
-  let harness!: PiAgentRuntimeHarness;
+  const harnessRef: { current?: PiAgentRuntimeHarness } = {};
   const codemode = createPiCodemodeTool({
-    tools: () => harness.state.tools,
-    executeTool: (...args) => harness.executeNestedToolCall(...args),
+    tools: () => harnessRef.current!.state.tools,
+    executeTool: (...args) => harnessRef.current!.executeNestedToolCall(...args),
   });
   const read: AgentTool = {
     name: "read_file",
@@ -1110,7 +1111,7 @@ test("nested result redaction removes stale structured data before the script re
       details: null,
     }),
   };
-  ({ harness } = testHarness(
+  const { harness } = testHarness(
     [
       fauxAssistantMessage(
         [
@@ -1129,7 +1130,8 @@ test("nested result redaction removes stale structured data before the script re
           ? { content: [{ type: "text", text: "redacted" }] }
           : undefined,
     },
-  ));
+  );
+  harnessRef.current = harness;
   await harness.prompt("run");
   const result = harness.state.messages.find(
     (message) => message.role === "toolResult" && message.toolName === "codemode",
@@ -1143,10 +1145,10 @@ test("nested result redaction removes stale structured data before the script re
 });
 
 test("nested MCP calls hand the script their full result while the parent transcript stays bounded", async () => {
-  let harness!: PiAgentRuntimeHarness;
+  const harnessRef: { current?: PiAgentRuntimeHarness } = {};
   const codemode = createPiCodemodeTool({
-    tools: () => harness.state.tools,
-    executeTool: (...args) => harness.executeNestedToolCall(...args),
+    tools: () => harnessRef.current!.state.tools,
+    executeTool: (...args) => harnessRef.current!.executeNestedToolCall(...args),
   });
   const long = `HEAD${"x".repeat(120_000)}TAIL`;
   const remote: AgentTool = Object.assign(
@@ -1163,7 +1165,7 @@ test("nested MCP calls hand the script their full result while the parent transc
     },
     { codemode: true },
   );
-  ({ harness } = testHarness(
+  const { harness } = testHarness(
     [
       fauxAssistantMessage(
         [
@@ -1176,7 +1178,8 @@ test("nested MCP calls hand the script their full result while the parent transc
       fauxAssistantMessage("done"),
     ],
     { initialState: { tools: [remote, codemode] } },
-  ));
+  );
+  harnessRef.current = harness;
   await harness.prompt("run");
   const result = harness.state.messages.find(
     (message) => message.role === "toolResult" && message.toolName === "codemode",
@@ -1190,10 +1193,10 @@ test("nested MCP calls hand the script their full result while the parent transc
 });
 
 test("nested call arguments are retained within per-call and per-script budgets that reset for each parent", async () => {
-  let harness!: PiAgentRuntimeHarness;
+  const harnessRef: { current?: PiAgentRuntimeHarness } = {};
   const codemode = createPiCodemodeTool({
-    tools: () => harness.state.tools,
-    executeTool: (...args) => harness.executeNestedToolCall(...args),
+    tools: () => harnessRef.current!.state.tools,
+    executeTool: (...args) => harnessRef.current!.executeNestedToolCall(...args),
   });
   const read: AgentTool = {
     name: "read_file",
@@ -1205,7 +1208,7 @@ test("nested call arguments are retained within per-call and per-script budgets 
   // Each call's arguments serialize to exactly 7000 UTF-8 bytes ({"path":"…"} adds 11 bytes, "é" is two).
   const script =
     'for (const size of [6989, 6989, 6989, 6989, 6989]) await tools.read_file({path:"x".repeat(size)}); await tools.read_file({path:"é".repeat(4100)});';
-  ({ harness } = testHarness(
+  const { harness } = testHarness(
     [
       fauxAssistantMessage([fauxToolCall("codemode", { code: script }, { id: "first" })], {
         stopReason: "toolUse",
@@ -1223,7 +1226,8 @@ test("nested call arguments are retained within per-call and per-script budgets 
       fauxAssistantMessage("done"),
     ],
     { initialState: { tools: [read, codemode] } },
-  ));
+  );
+  harnessRef.current = harness;
   await harness.prompt("run");
   const nested = (id: string) => {
     const message = harness.state.messages.find(
@@ -1245,11 +1249,11 @@ test("nested call arguments are retained within per-call and per-script budgets 
 });
 
 test("nested termination fences tool calls already queued by a script", async () => {
-  let harness!: PiAgentRuntimeHarness;
+  const harnessRef: { current?: PiAgentRuntimeHarness } = {};
   let calls = 0;
   const codemode = createPiCodemodeTool({
-    tools: () => harness.state.tools,
-    executeTool: (...args) => harness.executeNestedToolCall(...args),
+    tools: () => harnessRef.current!.state.tools,
+    executeTool: (...args) => harnessRef.current!.executeNestedToolCall(...args),
   });
   const read: AgentTool = {
     name: "read_file",
@@ -1261,7 +1265,7 @@ test("nested termination fences tool calls already queued by a script", async ()
       return { content: [{ type: "text", text: "stop" }], details: null, terminate: true };
     },
   };
-  ({ harness } = testHarness(
+  const { harness } = testHarness(
     [
       fauxAssistantMessage(
         [
@@ -1274,7 +1278,8 @@ test("nested termination fences tool calls already queued by a script", async ()
       fauxAssistantMessage("must not continue"),
     ],
     { initialState: { tools: [read, codemode] } },
-  ));
+  );
+  harnessRef.current = harness;
   await harness.prompt("run");
   assert.equal(calls, 1);
   assert.equal(harness.state.messages.filter((message) => message.role === "assistant").length, 1);
@@ -4224,7 +4229,6 @@ test("the meter's projection breaks static context down and lists tools deferred
     },
     { codemode: true, discovery: { namespace: "docs", label: "Documents" } },
   );
-  let harness!: PiAgentRuntimeHarness;
   const codemode = createPiCodemodeTool({
     tools: () => harness.getCallableTools(),
     executeTool: (...args) => harness.executeNestedToolCall(...args),
@@ -4239,7 +4243,7 @@ test("the meter's projection breaks static context down and lists tools deferred
       pressures.push(chatContextPressureFromProjection(projection, options));
     },
   });
-  harness = prepared.harness;
+  const harness: PiAgentRuntimeHarness = prepared.harness;
   const outcome = await harness.runManaged({
     kind: "append-and-run",
     message: { role: "user", content: "measure", timestamp: 1 },
@@ -4791,7 +4795,7 @@ test(
 
 test("host preparation failures remain closed, including explicit host faults concurrent with Stop", async () => {
   for (const concurrentStop of [false, true]) {
-    let stop: (() => void) | undefined;
+    const stopRef: { current?: () => void } = {};
     const tool = declarePiRuntimeReplay(
       {
         name: "prepare_next_turn",
@@ -4814,14 +4818,14 @@ test("host preparation failures remain closed, including explicit host faults co
         tools: [tool],
         prepareNextTurnWithContext: async () => {
           if (concurrentStop) {
-            stop?.();
+            stopRef.current?.();
             throw new PiAgentRuntimeHostError("PRIVATE_HOST_CANARY", "policy");
           }
           throw new Error("PRIVATE_HOST_CANARY");
         },
       },
     );
-    stop = () => harness.abort();
+    stopRef.current = () => harness.abort();
     const outcome = await harness.runManaged({
       kind: "append-and-run",
       message: { role: "user", content: "Inspect browser", timestamp: 1 },
@@ -4990,7 +4994,6 @@ test("AGENTS edits enter only the next logical model request and preserve the to
   );
   const prompts: string[] = [];
   const toolSets: string[][] = [];
-  let providerCore!: ReturnType<typeof createFauxCore>;
   const { core, harness } = await managedTestHarness(
     [
       fauxAssistantMessage([fauxToolCall(tool.name, {})], { stopReason: "toolUse" }),
@@ -5010,7 +5013,7 @@ test("AGENTS edits enter only the next logical model request and preserve the to
       }),
     },
   );
-  providerCore = core;
+  const providerCore: ReturnType<typeof createFauxCore> = core;
   const result = await harness.runManaged({
     kind: "append-and-run",
     message: { role: "user", content: "Run the edit", timestamp: 1 },
@@ -5049,7 +5052,6 @@ test("a design turn's canvas note reaches its first request and the journal, so 
     (error) => warnings.push(error),
   );
   const requests: string[] = [];
-  let providerCore!: ReturnType<typeof createFauxCore>;
   const { core, harness } = await managedTestHarness(
     [fauxAssistantMessage("Here is the layout.")],
     {
@@ -5061,7 +5063,7 @@ test("a design turn's canvas note reaches its first request and the journal, so 
       },
     },
   );
-  providerCore = core;
+  const providerCore: ReturnType<typeof createFauxCore> = core;
   const result = await harness.runManaged({
     kind: "append-and-run",
     message: { role: "user", content: "Tighten it", timestamp: 3 },
@@ -5119,7 +5121,6 @@ test("a section patch the host declares durable is journaled where it was added 
     "safe",
   );
   const requests: string[] = [];
-  let providerCore!: ReturnType<typeof createFauxCore>;
   let patched = false;
   const { core, harness, session } = await managedTestHarness(
     [
@@ -5153,7 +5154,7 @@ test("a section patch the host declares durable is journaled where it was added 
       },
     },
   );
-  providerCore = core;
+  const providerCore: ReturnType<typeof createFauxCore> = core;
   const result = await harness.runManaged({
     kind: "append-and-run",
     message: { role: "user", content: "Design it", timestamp: 1 },
@@ -5175,8 +5176,8 @@ test("a section patch the host declares durable is journaled where it was added 
 
 test("deferred MCP schemas stay outside provider requests while discovery and approved effects remain available", async (t) => {
   const store = await effectStoreFixture(t);
-  let harness!: PiAgentRuntimeHarness;
-  let providerCore!: ReturnType<typeof createFauxCore>;
+  const harnessRef: { current?: PiAgentRuntimeHarness } = {};
+  const providerCoreRef: { current?: ReturnType<typeof createFauxCore> } = {};
   const leaseRegistry = new McpConfigurationLeaseRegistry();
   const lease = leaseRegistry.acquire("docs");
   const toolSets: string[][] = [];
@@ -5204,8 +5205,8 @@ test("deferred MCP schemas stay outside provider requests while discovery and ap
   );
   const deferred = [remote];
   const codemode = createPiCodemodeTool({
-    tools: () => harness.getCallableTools(),
-    executeTool: (...args) => harness.executeNestedToolCall(...args),
+    tools: () => harnessRef.current!.getCallableTools(),
+    executeTool: (...args) => harnessRef.current!.executeNestedToolCall(...args),
   });
   const prepared = await managedTestHarness(
     [
@@ -5230,12 +5231,13 @@ test("deferred MCP schemas stay outside provider requests while discovery and ap
       },
       streamFn: (model, context, options) => {
         toolSets.push(getCurrentTools(context.messages).map((tool) => tool.name));
-        return providerCore.streamSimple(model, context, options);
+        return providerCoreRef.current!.streamSimple(model, context, options);
       },
     },
   );
-  harness = prepared.harness;
-  providerCore = prepared.core;
+  const harness = prepared.harness;
+  harnessRef.current = harness;
+  providerCoreRef.current = prepared.core;
   deferred.length = 0;
   remote.parameters = Type.Object({ changed: Type.Number() });
   assert.equal(
@@ -5345,8 +5347,8 @@ test("a persisted system-only prefix adds no hidden summary before bounded activ
 
 test("an MCP server that finished discovery after the turn started is searchable and callable through codemode", async (t) => {
   const store = await effectStoreFixture(t);
-  let harness!: PiAgentRuntimeHarness;
-  let providerCore!: ReturnType<typeof createFauxCore>;
+  const harnessRef: { current?: PiAgentRuntimeHarness } = {};
+  const providerCoreRef: { current?: ReturnType<typeof createFauxCore> } = {};
   const toolSets: string[][] = [];
   const approved: string[] = [];
   const late: AgentTool[] = [];
@@ -5372,8 +5374,8 @@ test("an MCP server that finished discovery after the turn started is searchable
     };
   });
   const codemode = createPiCodemodeTool({
-    tools: () => harness.getCallableTools(),
-    executeTool: (...args) => harness.executeNestedToolCall(...args),
+    tools: () => harnessRef.current!.getCallableTools(),
+    executeTool: (...args) => harnessRef.current!.executeNestedToolCall(...args),
     settled: () => arrived,
   });
   const prepared = await managedTestHarness(
@@ -5398,12 +5400,13 @@ test("an MCP server that finished discovery after the turn started is searchable
       },
       streamFn: (model, context, options) => {
         toolSets.push(getCurrentTools(context.messages).map((tool) => tool.name));
-        return providerCore.streamSimple(model, context, options);
+        return providerCoreRef.current!.streamSimple(model, context, options);
       },
     },
   );
-  harness = prepared.harness;
-  providerCore = prepared.core;
+  const harness = prepared.harness;
+  harnessRef.current = harness;
+  providerCoreRef.current = prepared.core;
   assert.deepEqual(
     harness.getCallableTools().map((tool) => tool.name),
     ["codemode"],
@@ -5470,7 +5473,6 @@ test("a loaded held-back tool a script can call runs and the reply finishes", as
     {},
   );
   const loading = createOnDemandTools([read, classify], new Set(["classify"]))!;
-  let harness!: PiAgentRuntimeHarness;
   const callable: string[][] = [];
   const prepared = await managedTestHarness(
     [
@@ -5493,7 +5495,7 @@ test("a loaded held-back tool a script can call runs and the reply finishes", as
       },
     },
   );
-  harness = prepared.harness;
+  const harness: PiAgentRuntimeHarness = prepared.harness;
   const outcome = await harness.runManaged({
     kind: "append-and-run",
     message: { role: "user", content: "Classify great", timestamp: 1 },
@@ -5715,4 +5717,225 @@ test("already-frozen host snapshots reuse WeakSet identity and afterToolCall def
   await harness.dispose();
   assert.equal(sawFrozenLazyContext, true);
   assert.equal(mutationRejected, true);
+});
+
+test("managed runtime recovers from provider image-count rejection via staged media trimming without full compaction", async () => {
+  const core = createFauxCore({
+    provider: `aiden-media-recovery-${Math.random().toString(36).slice(2)}`,
+    models: [
+      {
+        id: "vision-harness",
+        input: ["text", "image"],
+        contextWindow: 16_000,
+        maxTokens: 2_000,
+      },
+    ],
+  });
+  const model = core.getModel();
+  const seenImageCounts: number[] = [];
+  core.setResponses([
+    (context) => {
+      seenImageCounts.push(measureInlineMedia(context.messages).imageCount);
+      return fauxAssistantMessage("", {
+        stopReason: "error",
+        errorMessage: "Request may contain at most 2 images.",
+      });
+    },
+    (context) => {
+      seenImageCounts.push(measureInlineMedia(context.messages).imageCount);
+      return fauxAssistantMessage("Recovered with trimmed images.");
+    },
+  ]);
+
+  const session = createPiSessionPort(
+    await new InMemorySessionRepo().create({ id: "media-harness-1" }),
+  );
+  const mediaLimits = new MediaLimitStore();
+  const route = mediaRouteForModel(model);
+  const initialMessages: AgentMessage[] = [
+    {
+      role: "user",
+      content: [
+        { type: "text", text: "First mockup" },
+        { type: "image", data: "img-1", mimeType: "image/png" },
+        { type: "image", data: "img-2", mimeType: "image/png" },
+      ],
+      timestamp: 10,
+    },
+    fauxAssistantMessage("Looks good."),
+  ];
+  for (const msg of initialMessages) await session.appendMessage(msg);
+
+  const compactionEvents: string[] = [];
+  const harness = new PiAgentRuntimeHarness({
+    identity: { runId: "run-media-1", sessionId: "chat-media-harness", lane: "foreground" },
+    convertToLlm,
+    streamFn: core.streamSimple,
+    transformContext: createGenerationContextTransform({
+      contextWindow: model.contextWindow,
+      systemPrompt: "Vision prompt",
+      tools: [],
+      supportsImages: true,
+      providerId: model.provider,
+      modelId: model.id,
+      mediaLimits: () => mediaLimits.limitsFor("chat-media-harness", route),
+    }),
+    initialState: {
+      systemPrompt: "Vision prompt",
+      thinkingLevel: "off",
+      tools: [],
+      messages: initialMessages,
+      model,
+    },
+    durability: {
+      session,
+      appendMessages: appendPiMessages,
+      compaction: {
+        models: createModels(),
+        model,
+        thinkingLevel: "off",
+        mediaLimits,
+        mediaSessionId: "chat-media-harness",
+        onEvent: (event) => compactionEvents.push(event.type),
+      },
+    },
+  });
+
+  const outcome = await harness.runManaged({
+    kind: "append-and-run",
+    message: {
+      role: "user",
+      content: [
+        { type: "text", text: "Compare with two more mockups" },
+        { type: "image", data: "img-3", mimeType: "image/png" },
+        { type: "image", data: "img-4", mimeType: "image/png" },
+      ],
+      timestamp: 20,
+    },
+  });
+
+  assert.equal(outcome.kind, "completed");
+  assert.equal(messageText(outcome.finalMessage), "Recovered with trimmed images.");
+  assert.deepEqual(seenImageCounts, [4, 2], "retry sends trimmed images under learned cap");
+  assert.deepEqual(compactionEvents, [], "full text compaction was not triggered");
+  // Stored session journal still keeps all original images untouched.
+  const stored = (await session.buildContext()).messages;
+  assert.equal(measureInlineMedia(stored).imageCount, 4);
+  await harness.dispose();
+});
+
+test("managed runtime falls back cleanly to provider_failed when image-count rejection repeats beyond media retry cap", async () => {
+  const core = createFauxCore({
+    provider: `aiden-media-cap-${Math.random().toString(36).slice(2)}`,
+    models: [
+      {
+        id: "vision-cap",
+        input: ["text", "image"],
+        contextWindow: 16_000,
+        maxTokens: 2_000,
+      },
+    ],
+  });
+  const model = core.getModel();
+  core.setResponses([
+    fauxAssistantMessage("", { stopReason: "error", errorMessage: "Too many images" }),
+    fauxAssistantMessage("", { stopReason: "error", errorMessage: "Too many images" }),
+    fauxAssistantMessage("", { stopReason: "error", errorMessage: "Too many images" }),
+    fauxAssistantMessage("", { stopReason: "error", errorMessage: "Too many images" }),
+    fauxAssistantMessage("must not be reached"),
+  ]);
+
+  const session = createPiSessionPort(
+    await new InMemorySessionRepo().create({ id: "media-harness-cap" }),
+  );
+  const mediaLimits = new MediaLimitStore();
+  const route = mediaRouteForModel(model);
+  const harness = new PiAgentRuntimeHarness({
+    identity: { runId: "run-media-cap", sessionId: "chat-media-cap", lane: "foreground" },
+    convertToLlm,
+    streamFn: core.streamSimple,
+    transformContext: createGenerationContextTransform({
+      contextWindow: model.contextWindow,
+      systemPrompt: "Vision prompt",
+      tools: [],
+      supportsImages: true,
+      providerId: model.provider,
+      modelId: model.id,
+      mediaLimits: () => mediaLimits.limitsFor("chat-media-cap", route),
+    }),
+    initialState: {
+      systemPrompt: "Vision prompt",
+      thinkingLevel: "off",
+      tools: [],
+      messages: [],
+      model,
+    },
+    durability: {
+      session,
+      appendMessages: appendPiMessages,
+      compaction: {
+        models: createModels(),
+        model,
+        thinkingLevel: "off",
+        mediaLimits,
+        mediaSessionId: "chat-media-cap",
+      },
+    },
+  });
+
+  const outcome = await harness.runManaged({
+    kind: "append-and-run",
+    message: {
+      role: "user",
+      content: [
+        { type: "text", text: "Eight images" },
+        ...Array.from({ length: 8 }, (_, index) => ({
+          type: "image" as const,
+          data: `img-${index}`,
+          mimeType: "image/png",
+        })),
+      ],
+      timestamp: 30,
+    },
+  });
+
+  assert.equal(outcome.kind, "provider_failed");
+  assert.equal(outcome.reason, "request-failed");
+  assert.equal(
+    core.state.callCount,
+    4,
+    "1 initial try + 3 trims until the image fits the learned cap",
+  );
+  await harness.dispose();
+});
+
+test("successful stop continuations do not consume the provider retry budget", async () => {
+  const drafts = Array.from({ length: 8 }, (_, index) =>
+    fauxAssistantMessage(`Draft ${index + 1}.`),
+  );
+  const { core, harness } = await managedTestHarness(
+    [
+      ...drafts,
+      fauxAssistantMessage("", { stopReason: "error", errorMessage: "502 Bad Gateway" }),
+      fauxAssistantMessage("Final answer"),
+    ],
+    { retryDelayMs: 1, maxRetries: 5, finishTurn: () => ({ action: "end" }) },
+  );
+  const retries: Array<[number, number]> = [];
+  const outcome = await harness.runManaged(
+    {
+      kind: "append-and-run",
+      message: { role: "user", content: [{ type: "text", text: "Keep going" }], timestamp: 1 },
+    },
+    {
+      maxStopContinuations: 8,
+      onStop: ({ continuations }) =>
+        continuations < 8 ? { continueWith: "Continue." } : undefined,
+      onRetry: ({ attempt, maxAttempts }) => void retries.push([attempt, maxAttempts]),
+    },
+  );
+  assert.equal(outcome.kind, "completed");
+  assert.equal(messageText(outcome.finalMessage), "Final answer");
+  assert.equal(core.state.callCount, 10);
+  assert.deepEqual(retries, [[2, 6]], "the late transient failure is still retried");
 });

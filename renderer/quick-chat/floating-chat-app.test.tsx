@@ -1,5 +1,6 @@
 // Installs happy-dom and the fake IPC bridge; must stay the first import.
 import { emitBotTestNotification, installBotTestIpc } from "../main/bots/test-dom";
+import { countRenders } from "../main/bots/test-render-probe";
 import type { GenerationThinkingLevel } from "../shared/generation-thinking";
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
@@ -10,6 +11,7 @@ import { AppCapabilitiesProvider, DISABLED_APP_CAPABILITIES } from "../lib/app-c
 import type { Chat, Provider, Workspace } from "../lib/types";
 import { applyChatMetadataUpdate } from "../shared/chat-metadata-update";
 import { FloatingChatApp } from "./floating-chat-app";
+import { FloatingComposer } from "./floating-composer";
 
 const PROVIDERS: Provider[] = [
   {
@@ -254,6 +256,81 @@ test("a burst of streamed tokens reaches the screen once per frame, in full and 
   }
 });
 
+test("FloatingChatApp and FloatingComposer do not re-render across repeated onDelta and onReasoningDelta frames", async () => {
+  const frames = new Map<number, FrameRequestCallback>();
+  let nextId = 1;
+  const original = {
+    request: globalThis.requestAnimationFrame,
+    cancel: globalThis.cancelAnimationFrame,
+  };
+  globalThis.requestAnimationFrame = (callback) => {
+    const id = nextId++;
+    frames.set(id, callback);
+    return id;
+  };
+  globalThis.cancelAnimationFrame = (id) => {
+    frames.delete(id);
+  };
+  const runFrames = () => {
+    const due = [...frames.values()];
+    frames.clear();
+    for (const callback of due) callback(0);
+  };
+  const rootRenders = countRenders(FloatingChatApp);
+  const composerRenders = countRenders(FloatingComposer);
+  const { calls, qc } = mountFloatingApp();
+  try {
+    const input = await screen.findByTestId("quick-chat-input");
+    await waitFor(() => {
+      fireEvent.change(input, { target: { value: "Explain isolation" } });
+      assert.equal(
+        (screen.getByTestId("quick-chat-send-btn") as HTMLButtonElement).disabled,
+        false,
+      );
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("quick-chat-send-btn"));
+    });
+    await waitFor(() => assert.ok(calls.some((c) => c.channel === "chat:start")));
+    const streamId = String(calls.find((c) => c.channel === "chat:start")!.args[0]);
+    await act(async () => runFrames());
+
+    const rootBefore = rootRenders();
+    const composerBefore = composerRenders();
+
+    for (const [reasoning, delta] of [
+      ["First thought. ", "Alpha "],
+      ["Second thought. ", "Beta "],
+      ["Third thought. ", "Gamma "],
+      ["Fourth thought.", "Delta"],
+    ] as const) {
+      await act(async () => {
+        emitBotTestNotification("chat:reasoning-delta", { streamId, delta: reasoning });
+        emitBotTestNotification("chat:delta", { streamId, delta });
+      });
+      await act(async () => runFrames());
+    }
+
+    await waitFor(() => {
+      assert.ok((document.body.textContent ?? "").includes("Alpha Beta Gamma Delta"));
+    });
+    assert.equal(
+      rootRenders(),
+      rootBefore,
+      "FloatingChatApp root must not re-render on streamed delta frames",
+    );
+    assert.equal(
+      composerRenders(),
+      composerBefore,
+      "FloatingComposer must not re-render on streamed delta frames",
+    );
+  } finally {
+    globalThis.requestAnimationFrame = original.request;
+    globalThis.cancelAnimationFrame = original.cancel;
+    qc.clear();
+  }
+});
+
 test("Expand mid-stream hands off cleanly and quickChat:handoff-complete resets to State 1 without cancelling", async () => {
   const { calls, qc } = mountFloatingApp();
   try {
@@ -458,7 +535,13 @@ test("failed expandToMain unlocks Expand button and Stop clears queued follow-up
       });
     });
 
-    assert.equal(calls.filter((c) => c.channel === "chat:cancel").length, 1);
+    const cancelCalls = calls.filter((c) => c.channel === "chat:cancel");
+    assert.equal(cancelCalls.length, 1);
+    assert.deepEqual(
+      cancelCalls[0]?.args,
+      [String(startCall.args[0]), "user_stop"],
+      "Quick Chat Stop omits takeBackOnEmpty so main preserves cancelled turns",
+    );
     assert.equal(calls.filter((c) => c.channel === "chats:appendMessage").length, 0);
     assert.equal(modalInput.value, "Queued follow-up");
   } finally {
@@ -1143,6 +1226,193 @@ test("compactStage omits the outer transparent shadow gutter on Wayland tiling W
       delete aidenApi.window;
       compactQc.clear();
     }
+  } finally {
+    qc.clear();
+  }
+});
+
+test("chat:done with matching settlement delta merges in place without calling chats:get", async () => {
+  let getCalls = 0;
+  let capturedChatId = "";
+  const { calls, qc } = mountFloatingApp({
+    "chats:createWithFirstMessage": (input: unknown) => {
+      const req = input as {
+        draftId: string;
+        workspaceId: string;
+        ephemeral?: true;
+        message: { content: string };
+      };
+      capturedChatId = req.draftId;
+      return {
+        id: req.draftId,
+        workspaceId: req.workspaceId,
+        ...(req.ephemeral ? { ephemeral: true as const } : {}),
+        title: req.message.content,
+        providerId: "lmstudio",
+        model: "local-model",
+        summaryRevision: "rev-1",
+        messages: [{ id: "m-user-1", role: "user", content: req.message.content, createdAt: 10 }],
+        createdAt: 10,
+        updatedAt: 10,
+      } satisfies Chat;
+    },
+    "chats:get": (chatId: unknown) => {
+      getCalls += 1;
+      return {
+        id: String(chatId),
+        workspaceId: "nows-ephemeral-1",
+        ephemeral: true as const,
+        title: "Delta test",
+        providerId: "lmstudio",
+        model: "local-model",
+        summaryRevision: "rev-resynced",
+        messages: [
+          { id: "m-user-1", role: "user", content: "Delta test", createdAt: 10 },
+          { id: "m-assistant-resync", role: "assistant", content: "Resynced reply", createdAt: 20 },
+        ],
+        createdAt: 10,
+        updatedAt: 20,
+      } satisfies Chat;
+    },
+  });
+
+  try {
+    const input = await screen.findByTestId("quick-chat-input");
+    fireEvent.change(input, { target: { value: "Delta test" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    await waitFor(() => {
+      assert.ok(calls.some((call) => call.channel === "chat:start"));
+    });
+    const startCall = calls.find((call) => call.channel === "chat:start")!;
+    const streamId = String(startCall.args[0]);
+
+    await act(async () => {
+      emitBotTestNotification("chat:done", {
+        streamId,
+        fullContent: "Delta reply",
+        settlement: {
+          chatId: capturedChatId,
+          message: {
+            id: "m-assistant-1",
+            role: "assistant",
+            content: "Delta reply",
+            createdAt: 20,
+            model: "local-model",
+          },
+          meta: {
+            id: capturedChatId,
+            workspaceId: "nows-ephemeral-1",
+            ephemeral: true,
+            title: "Delta test",
+            providerId: "lmstudio",
+            model: "local-model",
+            lastAssistantAt: 20,
+            lastAssistantSequence: 1,
+            lastAssistantMessageId: "m-assistant-1",
+            createdAt: 10,
+            updatedAt: 20,
+          },
+          summaryRevision: "rev-2",
+          previousSummaryRevision: "rev-1",
+          messageCount: 2,
+        },
+      });
+    });
+
+    await screen.findByText("Delta reply");
+    assert.equal(getCalls, 0, "matching settlement delta should not call chats:get");
+  } finally {
+    qc.clear();
+  }
+});
+
+test("FloatingChatApp retains visible reply text when delta settlement rejects and fallback chats:get fails", async () => {
+  let capturedChatId = "";
+  let getCalls = 0;
+  const { qc, calls } = mountFloatingApp({
+    "chats:createWithFirstMessage": (input: unknown) => {
+      const req = input as {
+        draftId: string;
+        workspaceId: string;
+        ephemeral?: true;
+        message: { content: string };
+      };
+      capturedChatId = req.draftId;
+      return {
+        id: req.draftId,
+        workspaceId: req.workspaceId,
+        ...(req.ephemeral ? { ephemeral: true as const } : {}),
+        title: req.message.content,
+        providerId: "lmstudio",
+        model: "local-model",
+        summaryRevision: "rev-1",
+        messages: [{ id: "m-user-1", role: "user", content: req.message.content, createdAt: 10 }],
+        createdAt: 10,
+        updatedAt: 10,
+      } satisfies Chat;
+    },
+    "chats:get": () => {
+      getCalls += 1;
+      throw new Error("temporary read failure");
+    },
+  });
+
+  try {
+    const input = await screen.findByTestId("quick-chat-input");
+    fireEvent.change(input, { target: { value: "Keep visible test" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    await waitFor(() => {
+      assert.ok(calls.some((call) => call.channel === "chat:start"));
+    });
+    const startCall = calls.find((call) => call.channel === "chat:start")!;
+    const streamId = String(startCall.args[0]);
+
+    await act(async () => {
+      emitBotTestNotification("chat:delta", {
+        streamId,
+        delta: "Persisted reply must stay visible",
+      });
+      emitBotTestNotification("chat:done", {
+        streamId,
+        content: "Persisted reply must stay visible",
+        settlement: {
+          chatId: capturedChatId,
+          message: {
+            id: "m-assistant-1",
+            role: "assistant",
+            content: "Persisted reply must stay visible",
+            createdAt: 20,
+            model: "local-model",
+          },
+          meta: {
+            id: capturedChatId,
+            workspaceId: "nows-ephemeral-1",
+            ephemeral: true,
+            title: "Keep visible test",
+            providerId: "lmstudio",
+            model: "local-model",
+            lastAssistantAt: 20,
+            lastAssistantSequence: 1,
+            lastAssistantMessageId: "m-assistant-1",
+            createdAt: 10,
+            updatedAt: 20,
+          },
+          summaryRevision: "rev-9",
+          previousSummaryRevision: "rev-diverged",
+          messageCount: 2,
+        },
+      });
+    });
+
+    await waitFor(() => {
+      assert.equal(getCalls, 1);
+      assert.ok(
+        (document.body.textContent ?? "").includes("Persisted reply must stay visible"),
+        "reply must stay visible when both delta merge and fallback chats:get fail",
+      );
+    });
   } finally {
     qc.clear();
   }

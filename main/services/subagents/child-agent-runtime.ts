@@ -43,6 +43,7 @@ import {
 import { sanitizeSubagentText } from "../../../renderer/shared/subagent-safe-text.js";
 import type { SubagentHealthMetricsSink } from "./subagent-health-metrics-core.js";
 import { createPiCompactionModels } from "../pi-compaction-core.js";
+import { defaultMediaLimitStore, mediaRouteForModel } from "../media-limit.js";
 import {
   createSideCallPrefixLedger,
   withSideCallPrefixLedger,
@@ -356,7 +357,7 @@ export class SubagentRuntimeRegistry {
     }
     const { childId, sessionId } = childIdentity(spec.groupId, spec.childId);
     if (this.children.has(childId)) throw new Error("Subagent child identity was reused.");
-    let entry!: RegisteredSubagentChild;
+    const entryRef: { current?: RegisteredSubagentChild } = {};
     const isolatedRuntime =
       this.inferenceIsolation?.wrap(spec.runtime, {
         runId: spec.runId ?? childId,
@@ -403,6 +404,7 @@ export class SubagentRuntimeRegistry {
           fallbackCachedSystemPrompt ||
           spec.systemPrompt
         : spec.systemPrompt;
+    const mediaRoute = mediaRouteForModel(childRuntime.model);
     const contextOptions = {
       compactionReserveTokens: inputReserveTokens,
       contextWindow: childRuntime.model.contextWindow,
@@ -411,6 +413,7 @@ export class SubagentRuntimeRegistry {
       supportsImages: childRuntime.model.input.includes("image"),
       providerId: childRuntime.model.provider,
       modelId: childRuntime.model.id,
+      mediaLimits: () => defaultMediaLimitStore.limitsFor(sessionId, mediaRoute),
     };
     const sessionPromise = createInMemoryPiSession(sessionId);
     const cancellation = new AbortController();
@@ -430,6 +433,8 @@ export class SubagentRuntimeRegistry {
       thinkingLevel: spec.thinkingLevel,
       signal: cancellation.signal,
       consumeHostFailure: childRuntime.consumeIsolatedHostFailure,
+      mediaLimits: defaultMediaLimitStore,
+      mediaSessionId: sessionId,
       ...(keepsPrefix ? { cachedPrefix: () => prefixes.latest(sessionId) } : {}),
     };
     // Preserve exact parent tool declarations for cache-preserving `"full"` forks
@@ -474,7 +479,7 @@ export class SubagentRuntimeRegistry {
       // response for this child. It deliberately carries no response content,
       // headers, model metadata, or identity beyond the already-owned entry.
       onResponse: () => {
-        entry.providerResponseReceived = true;
+        if (entryRef.current) entryRef.current.providerResponseReceived = true;
       },
       beforeToolCall: spec.beforeToolCall,
       prepareNextTurnWithContext: spec.prepareNextTurnWithContext,
@@ -487,7 +492,7 @@ export class SubagentRuntimeRegistry {
         messages: spec.initialMessages ?? [],
       },
     });
-    entry = {
+    const entry: RegisteredSubagentChild = {
       ...(spec.runId ? { runId: spec.runId } : {}),
       agent,
       cancellation,
@@ -500,6 +505,7 @@ export class SubagentRuntimeRegistry {
       yieldingInference: false,
       cleanupPending: false,
     };
+    entryRef.current = entry;
     this.children.set(childId, entry);
 
     const cancel = (reason = new Error("Subagent task cancelled.")) => {

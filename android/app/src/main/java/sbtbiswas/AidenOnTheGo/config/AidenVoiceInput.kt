@@ -1,6 +1,7 @@
 package sbtbiswas.AidenOnTheGo.config
 
 import android.content.Context
+import androidx.core.content.edit
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -26,7 +27,7 @@ class AidenVoiceInputStore(context: Context) {
     val mode: StateFlow<AidenVoiceInputMode> = _mode.asStateFlow()
 
     fun updateMode(mode: AidenVoiceInputMode) {
-        preferences.edit().putString(KEY_MODE, mode.wireValue).apply()
+        preferences.edit { putString(KEY_MODE, mode.wireValue) }
         _mode.value = mode
     }
 
