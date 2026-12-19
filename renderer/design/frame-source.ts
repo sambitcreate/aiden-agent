@@ -37,11 +37,12 @@ export function useFrameSource(
     ? `${frame.id}:${frame.mediaId ?? frame.componentFile ?? frame.path}`
     : null;
   const key = frame ? `${identity}:${versionOf(frame.componentFile ?? frame.path)}` : null;
+  const frameId = frame?.id ?? null;
   const [loaded, setLoaded] = React.useState<DesignLoadedSource | null>(null);
   React.useEffect(() => {
-    if (!frame || !key) return;
+    if (!frameId || !key) return;
     let cancelled = false;
-    void readSource(frame.id).then(
+    void readSource(frameId).then(
       (answer) => {
         if (cancelled) return;
         if ("text" in answer) setLoaded({ key, text: answer.text, truncated: answer.truncated });
@@ -53,7 +54,7 @@ export function useFrameSource(
       cancelled = true;
     };
     // The key changes with the frame, its file and each change on disk.
-  }, [readSource, key]);
+  }, [readSource, frameId, key]);
   return loaded &&
     identity !== null &&
     loaded.key.slice(0, loaded.key.lastIndexOf(":")) === identity

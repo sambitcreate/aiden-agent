@@ -4,6 +4,144 @@ import tsPlugin from "@typescript-eslint/eslint-plugin";
 import reactHooksPlugin from "eslint-plugin-react-hooks";
 import globals from "globals";
 
+const COMPONENT_OR_HOOK_NAME_RE = /^(?:[A-Z]|use[A-Z0-9])/;
+const HOOK_CALL_NAME_RE = /^use[A-Z0-9]/;
+const PASCAL_CASE_NAME_RE = /^[A-Z]/;
+
+function getReactFunctionName(node) {
+  if (node.id && node.id.type === "Identifier") return node.id.name;
+  const parent = node.parent;
+  if (parent && parent.type === "VariableDeclarator" && parent.id.type === "Identifier") {
+    return parent.id.name;
+  }
+  if (
+    parent &&
+    parent.type === "CallExpression" &&
+    parent.parent &&
+    parent.parent.type === "VariableDeclarator" &&
+    parent.parent.id.type === "Identifier"
+  ) {
+    return parent.parent.id.name;
+  }
+  return null;
+}
+
+function isHookCallExpression(node) {
+  if (!node || node.type !== "CallExpression") return false;
+  const { callee } = node;
+  if (callee.type === "Identifier") {
+    return HOOK_CALL_NAME_RE.test(callee.name);
+  }
+  if (
+    callee.type === "MemberExpression" &&
+    !callee.computed &&
+    callee.object.type === "Identifier" &&
+    PASCAL_CASE_NAME_RE.test(callee.object.name) &&
+    callee.property.type === "Identifier"
+  ) {
+    return HOOK_CALL_NAME_RE.test(callee.property.name);
+  }
+  return false;
+}
+
+function branchEndsInThrow(node) {
+  if (!node) return false;
+  if (node.type === "ThrowStatement") return true;
+  if (node.type === "BlockStatement") {
+    return statementsEndInThrow(node.body);
+  }
+  return false;
+}
+
+function statementsEndInThrow(statements) {
+  if (!statements || statements.length === 0) return false;
+  return branchEndsInThrow(statements[statements.length - 1]);
+}
+
+function hasConditionalThrowBranch(stmt) {
+  if (!stmt) return false;
+  if (stmt.type === "IfStatement") {
+    return (
+      branchEndsInThrow(stmt.consequent) ||
+      hasConditionalThrowBranch(stmt.consequent) ||
+      branchEndsInThrow(stmt.alternate) ||
+      hasConditionalThrowBranch(stmt.alternate)
+    );
+  }
+  if (stmt.type === "SwitchStatement") {
+    return stmt.cases.some((switchCase) => statementsEndInThrow(switchCase.consequent));
+  }
+  if (stmt.type === "BlockStatement") {
+    return stmt.body.some((child) => hasConditionalThrowBranch(child));
+  }
+  return false;
+}
+
+function collectHookCallsInSubtree(node, visitorKeys, out) {
+  if (!node || typeof node !== "object") return;
+  if (
+    node.type === "FunctionDeclaration" ||
+    node.type === "FunctionExpression" ||
+    node.type === "ArrowFunctionExpression"
+  ) {
+    return;
+  }
+  if (isHookCallExpression(node)) {
+    out.push(node);
+  }
+  const keys = visitorKeys[node.type] ?? [];
+  for (const key of keys) {
+    const value = node[key];
+    if (Array.isArray(value)) {
+      for (const item of value) {
+        collectHookCallsInSubtree(item, visitorKeys, out);
+      }
+    } else if (value && typeof value.type === "string") {
+      collectHookCallsInSubtree(value, visitorKeys, out);
+    }
+  }
+}
+
+const noHooksAfterConditionalThrowRule = {
+  meta: {
+    type: "problem",
+    docs: {
+      description:
+        "Disallow calling React hooks after an if/switch branch that conditionally throws.",
+    },
+    schema: [],
+  },
+  create(context) {
+    const { visitorKeys } = context.sourceCode;
+    function checkFunction(node) {
+      const name = getReactFunctionName(node);
+      if (!name || !COMPONENT_OR_HOOK_NAME_RE.test(name)) return;
+      if (!node.body || node.body.type !== "BlockStatement") return;
+      let seenConditionalThrow = false;
+      for (const stmt of node.body.body) {
+        if (seenConditionalThrow) {
+          const hookCalls = [];
+          collectHookCallsInSubtree(stmt, visitorKeys, hookCalls);
+          for (const hookCall of hookCalls) {
+            context.report({
+              node: hookCall,
+              message:
+                "React Hook must not be called after a conditional `throw` guard. Call hooks unconditionally before throwing.",
+            });
+          }
+        } else if (hasConditionalThrowBranch(stmt)) {
+          seenConditionalThrow = true;
+        }
+      }
+    }
+    return {
+      FunctionDeclaration: checkFunction,
+      FunctionExpression: checkFunction,
+      ArrowFunctionExpression: checkFunction,
+    };
+  },
+};
+
 const reactLegacyRefSelectors = (name, { includeRuntime = false } = {}) => {
   const selectors = [
     `ImportDeclaration[source.value='react'] ImportSpecifier[imported.name='${name}']`,
@@ -81,10 +219,16 @@ export default [
     files: ["renderer/**/*.{ts,tsx}"],
     plugins: {
       "react-hooks": reactHooksPlugin,
+      "aiden-react-hooks": {
+        rules: {
+          "no-hooks-after-conditional-throw": noHooksAfterConditionalThrowRule,
+        },
+      },
     },
     rules: {
       "react-hooks/rules-of-hooks": "error",
-      "react-hooks/exhaustive-deps": "warn",
+      "react-hooks/exhaustive-deps": "error",
+      "aiden-react-hooks/no-hooks-after-conditional-throw": "error",
       "no-restricted-syntax": [
         "error",
         {

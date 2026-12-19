@@ -184,7 +184,7 @@ function useRemoteImageReads(
   const outcomeKey = results
     .map((result) => (result.data ? "1" : result.error instanceof RemoteImageGone ? "0" : "-"))
     .join("");
-  return React.useMemo(() => {
+  const buildOutcome = () => {
     const loaded = new Map<string, string>();
     const gone = new Set<string>();
     results.forEach((result, index) => {
@@ -193,8 +193,19 @@ function useRemoteImageReads(
       else if (result.error instanceof RemoteImageGone) gone.add(id);
     });
     return { loaded, gone };
-    // `results` is a new array on every render; the key says when an outcome changed.
-  }, [outcomeKey, wanted]);
+  };
+  const [stable, setStable] = React.useState(() => ({
+    outcomeKey,
+    wanted,
+    value: buildOutcome(),
+  }));
+  // `results` is a new array on every render; the key says when an outcome changed.
+  if (stable.outcomeKey !== outcomeKey || stable.wanted !== wanted) {
+    const value = buildOutcome();
+    setStable({ outcomeKey, wanted, value });
+    return value;
+  }
+  return stable.value;
 }
 
 /** `wanted`, kept the same array while the same images are wanted. */
@@ -205,7 +216,12 @@ function useStableWanted(
     .map((image) => `${image.id}\u0000${image.mimeType}\u0000${image.size}`)
     .join("\u0001");
   // The key names every field a read depends on.
-  return React.useMemo(() => images, [key]);
+  const [stable, setStable] = React.useState({ key, images });
+  if (stable.key !== key) {
+    setStable({ key, images });
+    return images;
+  }
+  return stable.images;
 }
 
 /** Reads the images in a paired host's chat transcript and returns it with them drawn. */

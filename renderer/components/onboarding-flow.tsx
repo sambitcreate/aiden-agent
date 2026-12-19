@@ -1166,7 +1166,7 @@ export function OnboardingFlow({
 
   useBrowserSurfaceBlocker(open);
 
-  const allProviders = providers.data ?? [];
+  const allProviders = React.useMemo(() => providers.data ?? [], [providers.data]);
   const openAiLoginProvider = allProviders.find(
     (provider) => provider.id === "openai" && provider.isBuiltin,
   );
@@ -1216,10 +1216,13 @@ export function OnboardingFlow({
     return true;
   });
 
-  const needsGoogleChatAccess = (provider: Provider): boolean =>
-    provider.id === "google" &&
-    provider.hasKey &&
-    effectiveSettings.geminiUsageScope === "transcription_only";
+  const needsGoogleChatAccess = React.useCallback(
+    (provider: Provider): boolean =>
+      provider.id === "google" &&
+      provider.hasKey &&
+      effectiveSettings.geminiUsageScope === "transcription_only",
+    [effectiveSettings.geminiUsageScope],
+  );
 
   const selectedChoiceReady = React.useMemo(() => {
     if (selectedBuiltinProvider) {
@@ -1306,14 +1309,7 @@ export function OnboardingFlow({
       return "Configure and save a custom provider to continue.";
     }
     return "Choose a model connection to continue.";
-  }, [
-    canContinue,
-    choice,
-    effectiveSettings.geminiUsageScope,
-    selectedBuiltinProvider,
-    stateReady,
-    step,
-  ]);
+  }, [canContinue, choice, needsGoogleChatAccess, selectedBuiltinProvider, stateReady, step]);
 
   const selectProviderChoice = React.useCallback(
     (nextChoice: OnboardingProviderChoice | null) => {
@@ -1396,7 +1392,7 @@ export function OnboardingFlow({
         setSaving(false);
       }
     },
-    [completeProviderStep, readCurrentSettings],
+    [completeProviderStep, persistAndSeedModel, readCurrentSettings],
   );
 
   const repairSavedConnection = React.useCallback(
@@ -1608,7 +1604,7 @@ export function OnboardingFlow({
         }
       }
     },
-    [cancelActiveAuthSession, queryClient, readCurrentSettings],
+    [cancelActiveAuthSession, persistAndSeedModel, queryClient, readCurrentSettings],
   );
 
   const respondInlineAuth = React.useCallback(
@@ -1689,7 +1685,7 @@ export function OnboardingFlow({
         setSaving(false);
       }
     },
-    [apiKey, queryClient, readCurrentSettings],
+    [apiKey, persistAndSeedModel, queryClient, readCurrentSettings],
   );
 
   const checkEndpointServer = React.useCallback(
@@ -2091,6 +2087,7 @@ export function OnboardingFlow({
     newChatActions,
     onClosed,
     openCustomProviderEditor,
+    persistAndSeedModel,
     pickedWorkspace,
     pickingFolder,
     providerSkipped,

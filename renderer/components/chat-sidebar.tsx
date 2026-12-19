@@ -1606,6 +1606,8 @@ function WorkspaceChatSidebar({
     { gitBusy: environmentGuards.gitOperationBusy, saving: environmentGuards.editorState.saving },
     "restarting",
   );
+  const { agentBusy: environmentAgentBusy, cancelAgent: cancelEnvironmentAgent } =
+    environmentGuards;
   const openChat = React.useCallback(
     async (chat: ChatMeta | null | undefined) => {
       if (!chat) return;
@@ -1621,7 +1623,7 @@ function WorkspaceChatSidebar({
         targetWorkspaceId !== activeId &&
         workspacesById.has(targetWorkspaceId)
       ) {
-        if (environmentGuards.agentBusy) environmentGuards.cancelAgent?.();
+        if (environmentAgentBusy) cancelEnvironmentAgent?.();
         select(targetWorkspaceId);
       }
       try {
@@ -1635,8 +1637,8 @@ function WorkspaceChatSidebar({
     },
     [
       activeId,
-      environmentGuards.agentBusy,
-      environmentGuards.cancelAgent,
+      cancelEnvironmentAgent,
+      environmentAgentBusy,
       navigate,
       select,
       settingsBlockedReason,
@@ -1913,7 +1915,7 @@ function WorkspaceChatSidebar({
         toast.info(blocked);
         return false;
       }
-      if (environmentGuards.agentBusy) environmentGuards.cancelAgent?.();
+      if (environmentAgentBusy) cancelEnvironmentAgent?.();
       const list = await chatsApi.list(id);
       if (list.length === 0 && appendReconciliationRequired) {
         toast.error("Reload Aiden before creating a chat in this workspace.");
@@ -1934,13 +1936,12 @@ function WorkspaceChatSidebar({
     [
       activeId,
       appendReconciliationRequired,
-      environmentGuards.agentBusy,
-      environmentGuards.cancelAgent,
+      cancelEnvironmentAgent,
+      environmentAgentBusy,
       environmentGuards.editorState.dirty,
       environmentGuards.editorState.saving,
       environmentGuards.gitOperationBusy,
       navigate,
-      qc,
       select,
     ],
   );

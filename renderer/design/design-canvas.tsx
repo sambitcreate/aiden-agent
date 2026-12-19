@@ -737,12 +737,15 @@ function LoadedDesignCanvas({
   // The page a pan or zoom began on. One that ends after Aiden showed another
   // page belongs to neither, so it is not kept.
   const pageAtMoveStart = React.useRef<string | null>(null);
-  const pageViewport = view.viewport;
+  const pageViewportRef = React.useRef(view.viewport);
+  React.useInsertionEffect(() => {
+    pageViewportRef.current = view.viewport;
+  }, [view.viewport]);
   // check-aiden-rules: allow no-unreasoned-state-sync syncs React Flow viewport and clears selection when switching canvas page
   React.useEffect(() => {
     if (shownPage.current === pageId) return;
     shownPage.current = pageId;
-    const next = pageViewport;
+    const next = pageViewportRef.current;
     latestViewport.current = next;
     void flow.current?.setViewport(next, { duration: 0 });
     setSelection((current) => (current.size === 0 ? current : new Set()));

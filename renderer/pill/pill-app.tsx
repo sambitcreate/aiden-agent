@@ -616,7 +616,14 @@ export function PillApp() {
           .catch(() => {});
       }
     },
-    [beginSlowLoad, endSlowLoad, recordedRetryConsent, releaseRecording, startWaveform],
+    [
+      beginSlowLoad,
+      clearStopTimer,
+      endSlowLoad,
+      recordedRetryConsent,
+      releaseRecording,
+      startWaveform,
+    ],
   );
 
   const stopRecording = React.useCallback(() => {

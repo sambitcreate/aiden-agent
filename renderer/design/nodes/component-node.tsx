@@ -263,6 +263,7 @@ export function ComponentNodeView({
   const revisionRef = React.useRef(board?.revision ?? 0);
   revisionRef.current = board?.revision ?? 0;
 
+  const { chatId: ctxChatId, flushCanvas } = ctx;
   React.useEffect(() => {
     if (mountKey === null) {
       setMount(null);
@@ -271,10 +272,9 @@ export function ComponentNodeView({
     let alive = true;
     const token = newMountToken();
     setMount({ key: mountKey, token, revision: revisionRef.current, result: null });
-    void ctx
-      .flushCanvas()
+    void flushCanvas()
       .catch(() => undefined)
-      .then(() => (alive ? mountFn(ctx.chatId, frame.id, token) : null))
+      .then(() => (alive ? mountFn(ctxChatId, frame.id, token) : null))
       .then(
         (result) => {
           if (alive && result) setMount((cur) => (cur?.token === token ? { ...cur, result } : cur));
@@ -289,7 +289,7 @@ export function ComponentNodeView({
     return () => {
       alive = false;
     };
-  }, [mountKey, ctx.chatId, frame.id, mountFn]);
+  }, [mountKey, ctxChatId, flushCanvas, frame.id, mountFn]);
 
   React.useEffect(() => {
     const rev = board?.revision ?? 0;

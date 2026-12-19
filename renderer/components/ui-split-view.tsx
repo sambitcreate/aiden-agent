@@ -217,12 +217,13 @@ function SplitViewRoot({
         first.focus();
       }
     };
+    const sidebarElement = sidebarRef.current;
     document.addEventListener("keydown", onKeyDown);
     return () => {
       if (frame !== null) cancelAnimationFrame(frame);
       document.removeEventListener("keydown", onKeyDown);
       if (!contentModalOpenRef.current && !hasOpenLayer(isOverlayLayer) && previousFocus)
-        requestAnimationFrame(() => restoreFocus([previousFocus], { closing: sidebarRef.current }));
+        requestAnimationFrame(() => restoreFocus([previousFocus], { closing: sidebarElement }));
     };
   }, [compactLayer, compactOpen, leadingAnchor]);
 

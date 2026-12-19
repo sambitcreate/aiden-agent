@@ -211,21 +211,6 @@ export function useSettingsSave(hookOptions: UseSettingsSaveOptions = {}): Setti
   });
 
   const mountedRef = React.useRef(true);
-  React.useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      if (debounceRef.current.timer) {
-        clearTimeout(debounceRef.current.timer);
-        debounceRef.current.timer = null;
-      }
-      if (debounceRef.current.resolve) {
-        debounceRef.current.resolve(false);
-        debounceRef.current.resolve = null;
-      }
-    };
-  }, []);
-
   const queueRef = React.useRef({
     chain: Promise.resolve(),
     pending: 0,
@@ -240,6 +225,22 @@ export function useSettingsSave(hookOptions: UseSettingsSaveOptions = {}): Setti
     timer: ReturnType<typeof setTimeout> | null;
     resolve: ((ok: boolean) => void) | null;
   }>({ timer: null, resolve: null });
+
+  React.useEffect(() => {
+    mountedRef.current = true;
+    const debounce = debounceRef.current;
+    return () => {
+      mountedRef.current = false;
+      if (debounce.timer) {
+        clearTimeout(debounce.timer);
+        debounce.timer = null;
+      }
+      if (debounce.resolve) {
+        debounce.resolve(false);
+        debounce.resolve = null;
+      }
+    };
+  }, []);
 
   const publishErrorState = React.useCallback(() => {
     if (!mountedRef.current) return;

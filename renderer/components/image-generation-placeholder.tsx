@@ -53,9 +53,15 @@ export function ImageScanPlaceholder({ slot, onRevealed }: ImageScanPlaceholderP
 
   const revealedRef = React.useRef(onRevealed);
   revealedRef.current = onRevealed;
+  const reduceMotionRef = React.useRef(reduceMotion);
+  React.useInsertionEffect(() => {
+    reduceMotionRef.current = reduceMotion;
+  }, [reduceMotion]);
   React.useEffect(() => {
     if (!arriving) return;
-    const duration = reduceMotion ? IMAGE_SCAN_SPEC.arrivalFadeMs : IMAGE_SCAN_SPEC.arrivalSlideMs;
+    const duration = reduceMotionRef.current
+      ? IMAGE_SCAN_SPEC.arrivalFadeMs
+      : IMAGE_SCAN_SPEC.arrivalSlideMs;
     const timer = window.setTimeout(() => revealedRef.current?.(slot.stepId), duration + 40);
     return () => window.clearTimeout(timer);
     // The reveal runs once per arrival; a Reduce Motion change mid-reveal keeps its timer.

@@ -278,12 +278,13 @@ export function useAppAdopt(input: {
     // Round 1 (n8): nothing to reset on a first mount (or with design live off), so no extra render.
     if (stateRef.current !== null) setAdoptState(null);
     setDimming((current) => (current.size === 0 ? current : NONE));
-    busy.current.clear();
+    const busySet = busy.current;
+    busySet.clear();
     return () => {
       scopeSeq.current += 1;
       openSeq.current += 1;
       dialog.current = null;
-      busy.current.clear();
+      busySet.clear();
       drain();
     };
   }, [chatId, workspaceId, setAdoptState, drain]);

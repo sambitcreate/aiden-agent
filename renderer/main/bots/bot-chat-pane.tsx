@@ -566,6 +566,7 @@ export function BotChatPane({ botId }: { botId: string }) {
     0,
   );
   const savedResumes = React.useMemo(() => {
+    void resumeJournalVersion;
     try {
       return { rows: pendingBotResumes(botId), error: null as string | null };
     } catch (error) {
