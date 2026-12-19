@@ -96,7 +96,7 @@ interface PendingTool {
   /** Whether the call has been shown to Pi as a tool call yet. */
   announced: boolean;
   resolve(result: CallToolResult): void;
-  timer: ReturnType<typeof setTimeout>;
+  cleanup(): void;
 }
 
 interface WrittenFileEntry {
@@ -621,7 +621,7 @@ export class AcpHarnessRuntime {
       return true;
     }
     for (const { pending, index } of results) {
-      clearTimeout(pending.timer);
+      pending.cleanup();
       binding.pendingTools.delete(pending.invocation.id);
       pending.resolve(toMcpResult(conversation[index] as ToolResultMessage));
     }
@@ -824,7 +824,7 @@ export class AcpHarnessRuntime {
       if (initialize.agentCapabilities?.mcpCapabilities?.http === true) {
         bridge = new AcpMcpBridge({
           tools: host.bridgeableTools(tools),
-          onCall: (invocation) => this.onBridgeCall(binding, invocation),
+          onCall: (invocation, callSignal) => this.onBridgeCall(binding, invocation, callSignal),
           onOmissions: (omissions) => this.onBridgeOmissions?.(omissions),
         });
         mcpServers.push(await bridge.start());
@@ -1164,13 +1164,27 @@ export class AcpHarnessRuntime {
   private onBridgeCall(
     binding: Binding | undefined,
     invocation: BridgeInvocation,
+    signal?: AbortSignal,
   ): Promise<CallToolResult> {
     if (!binding?.turn || binding.turn.abortRequested) {
       return Promise.resolve(toolError("Aiden cannot run this tool right now."));
     }
+    if (signal?.aborted) {
+      return Promise.resolve(toolError("The tool call was cancelled."));
+    }
     return new Promise<CallToolResult>((resolve) => {
+      const cleanup = () => {
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", onAbort);
+      };
+      const onAbort = () => {
+        if (!binding.pendingTools.delete(invocation.id)) return;
+        cleanup();
+        resolve(toolError("The tool call was cancelled."));
+      };
       const timer = setTimeout(() => {
         if (!binding.pendingTools.delete(invocation.id)) return;
+        cleanup();
         resolve(toolError("The tool did not finish in time."));
         // The Aiden tool may still finish later. End the agent's turn now so
         // that late result starts a clean prompt instead of resuming a turn
@@ -1178,7 +1192,13 @@ export class AcpHarnessRuntime {
         if (binding.turn) this.requestCancel(binding, binding.turn);
       }, this.options.toolTimeoutMs);
       timer.unref?.();
-      binding.pendingTools.set(invocation.id, { invocation, announced: false, resolve, timer });
+      signal?.addEventListener("abort", onAbort, { once: true });
+      binding.pendingTools.set(invocation.id, {
+        invocation,
+        announced: false,
+        resolve,
+        cleanup,
+      });
       this.announcePending(binding);
     });
   }
@@ -1458,7 +1478,7 @@ function cancelTools(binding: Binding, reason: string): void {
   if (binding.toolBatchTimer) clearTimeout(binding.toolBatchTimer);
   binding.toolBatchTimer = undefined;
   for (const pending of binding.pendingTools.values()) {
-    clearTimeout(pending.timer);
+    pending.cleanup();
     pending.resolve(toolError(reason));
   }
   binding.pendingTools.clear();

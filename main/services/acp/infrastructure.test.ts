@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { writeFileSync } from "node:fs";
+import { request as httpRequest } from "node:http";
 import path from "node:path";
 import { PassThrough, Readable, Writable } from "node:stream";
 import test from "node:test";
@@ -917,4 +918,151 @@ test("the tool bridge requires its bearer token and validates arguments against 
   bridge.setTools([]);
   assert.match(await call({ value: "x" }), /not available/u);
   await bridge.close();
+});
+
+test("the tool bridge returns application/json responses and does not abort on normal completion", async (t) => {
+  let observedSignal: AbortSignal | undefined;
+  const bridge = new AcpMcpBridge({
+    tools: [
+      { name: "lookup", description: "d", parameters: Type.Object({ value: Type.String() }) },
+    ],
+    onCall: async (_invocation, signal) => {
+      observedSignal = signal;
+      return { content: [{ type: "text", text: "ok" }] };
+    },
+  });
+  const descriptor = (await bridge.start()) as {
+    url: string;
+    headers: Array<{ value: string }>;
+  };
+  t.after(() => bridge.close());
+  const auth = descriptor.headers[0]!.value;
+
+  const postJson = async (payload: Record<string, unknown>) => {
+    const response = await fetch(descriptor.url, {
+      method: "POST",
+      headers: {
+        authorization: auth,
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+      },
+      body: JSON.stringify(payload),
+    });
+    assert.equal(response.status, 200);
+    assert.match(response.headers.get("content-type") ?? "", /^application\/json\b/u);
+    return (await response.json()) as { jsonrpc: string; result?: unknown };
+  };
+
+  const init = await postJson({
+    jsonrpc: "2.0",
+    id: 1,
+    method: "initialize",
+    params: {
+      protocolVersion: "2025-03-26",
+      capabilities: {},
+      clientInfo: { name: "test", version: "1.0.0" },
+    },
+  });
+  assert.equal(init.jsonrpc, "2.0");
+
+  const listed = await postJson({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} });
+  assert.equal(listed.jsonrpc, "2.0");
+
+  const called = await postJson({
+    jsonrpc: "2.0",
+    id: 3,
+    method: "tools/call",
+    params: { name: "aiden_lookup", arguments: { value: "x" } },
+  });
+  assert.equal(called.jsonrpc, "2.0");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.ok(observedSignal, "onCall receives an AbortSignal");
+  assert.equal(observedSignal.aborted, false, "normal completion must not abort the signal");
+});
+
+test("the tool bridge aborts onCall on client disconnect and ignores closed responses", async (t) => {
+  let started!: () => void;
+  const callStarted = new Promise<void>((resolve) => {
+    started = resolve;
+  });
+  let aborted!: () => void;
+  const callAborted = new Promise<void>((resolve) => {
+    aborted = resolve;
+  });
+  let observedSignal: AbortSignal | undefined;
+
+  const bridge = new AcpMcpBridge({
+    tools: [{ name: "slow", description: "d", parameters: Type.Object({ value: Type.String() }) }],
+    onCall: (_invocation, signal) =>
+      new Promise((resolve) => {
+        observedSignal = signal;
+        started();
+        signal?.addEventListener(
+          "abort",
+          () => {
+            aborted();
+            resolve({ content: [{ type: "text", text: "cancelled" }], isError: true });
+          },
+          { once: true },
+        );
+      }),
+  });
+  const descriptor = (await bridge.start()) as {
+    url: string;
+    headers: Array<{ value: string }>;
+  };
+  t.after(() => bridge.close());
+  const auth = descriptor.headers[0]!.value;
+
+  const controller = new AbortController();
+  const pending = fetch(descriptor.url, {
+    method: "POST",
+    headers: {
+      authorization: auth,
+      "content-type": "application/json",
+      accept: "application/json, text/event-stream",
+    },
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: { name: "aiden_slow", arguments: { value: "wait" } },
+    }),
+    signal: controller.signal,
+  }).catch(() => {});
+
+  await callStarted;
+  assert.equal(observedSignal?.aborted, false);
+  controller.abort();
+  await Promise.all([callAborted, pending]);
+  assert.equal(observedSignal?.aborted, true);
+
+  // Drop a connection mid-body so the response closes before handle() writes a reply.
+  await new Promise<void>((resolve) => {
+    const req = httpRequest(descriptor.url, {
+      method: "POST",
+      headers: {
+        authorization: auth,
+        "content-type": "application/json",
+        "content-length": "128",
+      },
+    });
+    req.on("error", () => resolve());
+    req.on("close", () => resolve());
+    req.write('{"jsonrpc":"2.0"');
+    setTimeout(() => req.destroy(), 20);
+  });
+
+  // The bridge stays healthy and serves subsequent JSON requests.
+  const followUp = await fetch(descriptor.url, {
+    method: "POST",
+    headers: {
+      authorization: auth,
+      "content-type": "application/json",
+      accept: "application/json, text/event-stream",
+    },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }),
+  });
+  assert.equal(followUp.status, 200);
+  assert.match(followUp.headers.get("content-type") ?? "", /^application\/json\b/u);
 });

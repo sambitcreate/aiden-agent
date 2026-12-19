@@ -78,7 +78,7 @@ interface BridgeTool {
 
 export interface McpBridgeOptions {
   tools: readonly Tool[];
-  onCall(invocation: BridgeInvocation): Promise<CallToolResult>;
+  onCall(invocation: BridgeInvocation, signal?: AbortSignal): Promise<CallToolResult>;
   /** Tools left off the catalog, reported when that list changes. */
   onOmissions?(omissions: readonly string[]): void;
 }
@@ -129,6 +129,7 @@ export class AcpMcpBridge {
     if (this.server && this.url) return this.descriptor();
     const server = createServer((request, response) => {
       void this.handle(request, response).catch(() => {
+        if (isResponseClosed(response)) return;
         if (!response.headersSent) response.writeHead(500, { "content-type": "application/json" });
         response.end(
           JSON.stringify({
@@ -180,6 +181,7 @@ export class AcpMcpBridge {
   }
 
   private async handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
+    if (isResponseClosed(response)) return;
     if (request.url !== "/mcp" || request.method !== "POST") {
       response.writeHead(405).end();
       return;
@@ -189,6 +191,7 @@ export class AcpMcpBridge {
       return;
     }
     const read = await readBody(request);
+    if (isResponseClosed(response)) return;
     if (read.tooLarge) {
       // Say why, so the agent can send something smaller instead of retrying.
       const payload = JSON.stringify({
@@ -223,6 +226,12 @@ export class AcpMcpBridge {
       response.end(payload);
       return;
     }
+    if (isResponseClosed(response)) return;
+    const closed = new AbortController();
+    const onClose = () => {
+      if (!response.writableFinished) closed.abort();
+    };
+    response.once("close", onClose);
     const protocol = new Server(
       { name: "aiden-tools", version: "1.0.0" },
       { capabilities: { tools: {} } },
@@ -245,17 +254,24 @@ export class AcpMcpBridge {
       } catch {
         return toolError("The tool's schema could not validate these arguments.");
       }
-      return this.options.onCall({
-        id: `acp-${randomUUID()}`,
-        name: tool.hostName,
-        arguments: args,
-      });
+      return this.options.onCall(
+        {
+          id: `acp-${randomUUID()}`,
+          name: tool.hostName,
+          arguments: args,
+        },
+        closed.signal,
+      );
     });
-    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
+    const transport = new StreamableHTTPServerTransport({
+      sessionIdGenerator: undefined,
+      enableJsonResponse: true,
+    });
     try {
       await protocol.connect(transport);
       await transport.handleRequest(request, response, body);
     } finally {
+      response.off("close", onClose);
       await transport.close();
       await protocol.close();
     }
@@ -438,6 +454,10 @@ function readBody(request: IncomingMessage): Promise<BodyRead> {
     request.once("end", onEnd);
     request.once("error", onError);
   });
+}
+
+function isResponseClosed(response: ServerResponse): boolean {
+  return response.destroyed || response.writableEnded || response.closed;
 }
 
 function validBearer(header: string | undefined, token: string): boolean {
