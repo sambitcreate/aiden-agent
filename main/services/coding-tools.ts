@@ -2375,6 +2375,8 @@ export interface CodingToolOptions {
   pathPrefix?: string | (() => string | null | undefined);
   /** `run_command`'s limit when a host sets its own; the model is then told it. Unset, the fixed limit applies. */
   commandTimeoutMs?: number;
+  /** Kill a command still running when this process exits, for a host that can be made to exit at once. */
+  killCommandsOnExit?: boolean;
   /** Trusted native helper from the application installation, if packaged outside Electron. */
   fileMutatorBinary?: string;
   /** Tracks what a command leaves running; without it, leftovers run untracked as before. */
@@ -2507,6 +2509,7 @@ function makeRunCommand(workspace: WorkspaceRootGuard, options: CodingToolOption
               }
             : {}),
           ...(leftovers ? { releaseLeftoversAfterMs: LEFTOVER_RELEASE_MS } : {}),
+          killOnExit: options.killCommandsOnExit,
         });
         if (result.aborted) {
           throw signal?.reason instanceof Error ? signal.reason : new Error("Command cancelled.");

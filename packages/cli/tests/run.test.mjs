@@ -2,6 +2,7 @@
 // local provider. What it prints, how it exits, and what it leaves behind.
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
+import { createServer } from "node:http";
 import {
   existsSync,
   mkdirSync,
@@ -20,10 +21,12 @@ import test from "node:test";
 import * as api from "../dist/parity-test-api.js";
 import {
   callTool,
+  chunk,
   hangAfter,
   reject,
   reply,
   startFakeProvider,
+  usage,
 } from "./fixtures/fake-provider.mjs";
 
 const pkgDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -365,7 +368,7 @@ test("SIGINT and SIGHUP exit with their own codes", posix, async (t) => {
   }
 });
 
-test("a second signal exits at once and still removes the state", posix, async (t) => {
+test("a second signal exits at once and leaves nothing behind", posix, async (t) => {
   const box = await sandbox(t);
   // The command ignores the polite stop, so the first signal has something to wait for.
   box.steps.push(
@@ -378,10 +381,7 @@ test("a second signal exits at once and still removes the state", posix, async (
   const pidFile = join(box.work, "pid");
   await until(() => existsSync(pidFile) && readFileSync(pidFile, "utf8").trim(), "the command");
   const group = Number(readFileSync(pidFile, "utf8"));
-  t.after(() => {
-    // Exiting at once leaves a command that ignores the stop, in a group of its own.
-    if (alive(group)) process.kill(-group, "SIGKILL");
-  });
+  t.after(() => alive(group) && process.kill(-group, "SIGKILL"));
   child.kill("SIGTERM");
   await new Promise((resolveWait) => setTimeout(resolveWait, 100));
   child.kill("SIGTERM");
@@ -389,7 +389,117 @@ test("a second signal exits at once and still removes the state", posix, async (
   assert.equal(result.code, 143);
   const last = jsonLines(result.stdout).at(-1);
   assert.notEqual(last.type, "aiden_result", "the second signal does not wait for the command");
+  await until(() => !alive(group), "the command to be killed", 5_000);
   assert.deepEqual(readdirSync(box.temp), []);
+});
+
+test("a server the task leaves in the background outlives the run", posix, async (t) => {
+  const box = await sandbox(t);
+  box.steps.push(
+    callTool("run_command", {
+      command: "sleep 60 > /dev/null 2>&1 & echo $! > pid",
+      description: "Starts a server",
+    }),
+    reply("It is up."),
+  );
+  const result = await run(t, box);
+  const pid = Number(readFileSync(join(box.work, "pid"), "utf8"));
+  t.after(() => alive(pid) && process.kill(pid, "SIGKILL"));
+  assert.equal(result.code, 0, result.stderr);
+  assert.ok(alive(pid));
+});
+
+test("a signal while an MCP server connects still ends in order", posix, async (t) => {
+  const box = await sandbox(t);
+  let asked = false;
+  const silent = createServer(() => {
+    asked = true;
+  });
+  await new Promise((resolveListen) => silent.listen(0, "127.0.0.1", resolveListen));
+  t.after(() => {
+    silent.closeAllConnections();
+    silent.close();
+  });
+  api.atomicJson(join(box.agentDir, "aiden-mcp.json"), [
+    {
+      id: "silent",
+      name: "Silent",
+      enabled: true,
+      transport: "http",
+      url: `http://127.0.0.1:${silent.address().port}/mcp`,
+    },
+  ]);
+  const { child, finished } = start(t, box, [...MODEL, "--json"]);
+  await until(() => asked, "the connection");
+  child.kill("SIGTERM");
+  const result = await finished;
+  assert.equal(result.code, 143, result.stderr);
+  const last = jsonLines(result.stdout).at(-1);
+  assert.deepEqual([last?.type, last?.status], ["aiden_result", "cancelled"]);
+  assert.equal(result.stderr, "", "a server the person stopped waiting for is not a problem");
+  assert.equal(box.requests.length, 0);
+});
+
+test("a run leaves retired MCP servers in the profile's list", async (t) => {
+  const box = await sandbox(t);
+  const file = join(box.agentDir, "aiden-mcp.json");
+  api.atomicJson(file, [
+    { id: "old", name: "Old", enabled: true, transport: "sse", url: "https://old.example/sse" },
+  ]);
+  const before = readFileSync(file, "utf8");
+  const result = await run(t, box);
+  assert.equal(result.code, 0, result.stderr);
+  assert.equal(readFileSync(file, "utf8"), before);
+});
+
+/** A finished answer that leaves the context over its compaction threshold. */
+const nearlyFull = (text) => (response) => {
+  response.write(chunk({ role: "assistant", content: text }));
+  response.write(chunk({}, "stop"));
+  response.write(
+    usage.replace('"prompt_tokens":10', '"prompt_tokens":31000').replace(":14", ":31004"),
+  );
+  response.end("data: [DONE]\n\n");
+};
+
+test("a full context is summarized only when the run goes on", posix, async (t) => {
+  const keepLittle = (box) =>
+    api.atomicJson(join(box.agentDir, "settings.json"), { compaction: { keepRecentTokens: 1 } });
+  await t.test("not after the final answer", async (t) => {
+    const box = await sandbox(t);
+    keepLittle(box);
+    box.steps.push(callTool("list_dir", { path: "." }), nearlyFull("The answer."));
+    const result = await run(t, box);
+    assert.deepEqual([result.code, result.stdout], [0, "The answer.\n"], result.stderr);
+    assert.equal(box.requests.length, 2);
+  });
+  await t.test("before a Stop hook's next request", async (t) => {
+    const box = await sandbox(t);
+    keepLittle(box);
+    const again = JSON.stringify({ decision: "block", reason: "Check it once more." });
+    const command = `[ -e asked ] || { touch asked; echo '${again}'; }`;
+    await approveHooks(box, { Stop: [{ hooks: [{ type: "command", command }] }] });
+    box.steps.push(
+      callTool("list_dir", { path: "." }),
+      nearlyFull("The answer."),
+      reply("A summary."),
+      reply("Checked."),
+    );
+    const result = await run(t, box);
+    assert.deepEqual([result.code, result.stdout], [0, "Checked.\n"], result.stderr);
+    assert.equal(box.requests.length, 4);
+  });
+});
+
+test("a run offers no tools that draw for a person", async (t) => {
+  const box = await sandbox(t);
+  await run(t, box);
+  const names = box.requests[0].tools.map((tool) => tool.function.name);
+  assert.ok(names.includes("run_command"));
+  assert.deepEqual(
+    names.filter((name) => name.startsWith("render_")),
+    [],
+  );
 });
 
 test("--state-dir keeps a readable journal however the run was ended", posix, async (t) => {

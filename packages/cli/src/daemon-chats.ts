@@ -243,6 +243,11 @@ interface DaemonTurnOptions {
   unattended?: boolean;
   /** `run_command`'s limit for this turn. The model is told it, and the inactivity limit waits for the command. */
   commandTimeoutMs?: number;
+  /**
+   * The chat and this process end with the turn. Nobody sees a drawn visual, a summary after the
+   * final answer is never read, and a command may not outlive the process.
+   */
+  oneShot?: boolean;
   onTurnAccepted?(): void;
   /** The Pi session's header, then every event of it. */
   onSessionEvent?(event: SessionHeader | AgentSessionEvent): void;
@@ -506,7 +511,9 @@ export function createDaemonChats(agentDir: string, chatsOptions: DaemonChatsOpt
     };
     const produced: AssistantMessage[] = [];
     let content = "",
-      separator = false;
+      separator = false,
+      /** The last reply ended the run, and nothing has asked for more since. */
+      answered = false;
     const timeline = new GenerationTimelineProjector(streamId, (value) =>
       send("chat:timeline", { streamId, timeline: value }),
     );
@@ -799,7 +806,10 @@ export function createDaemonChats(agentDir: string, chatsOptions: DaemonChatsOpt
       const { commandTimeoutMs } = options;
       const codingTools =
         !botAdmission && hasWorkspaceAccess
-          ? cliWorkspaceCodingTools(cwd, false, { commandTimeoutMs }).map((tool) =>
+          ? cliWorkspaceCodingTools(cwd, false, {
+              commandTimeoutMs,
+              killCommandsOnExit: options.oneShot,
+            }).map((tool) =>
               commandTimeoutMs !== undefined && tool.name === "run_command"
                 ? {
                     ...tool,
@@ -920,12 +930,15 @@ export function createDaemonChats(agentDir: string, chatsOptions: DaemonChatsOpt
         : [
             memory,
             createTodoInlineExtension(),
-            createMcpExtension(agentDir),
+            createMcpExtension(agentDir, {
+              signal: entry.abort.signal,
+              keepRetired: options.oneShot,
+            }),
             createAdvisorInlineExtension({
               agentDir: stateDir,
               assertAuthority: assertRequestAuthority,
             }),
-            createArtifactsExtension(stateDir, { visuals }),
+            ...(options.oneShot ? [] : [createArtifactsExtension(stateDir, { visuals })]),
           ];
       if (!botAdmission && hasWorkspaceAccess) {
         const web = await createWebSearchInlineExtension({ agentDir });
@@ -1152,6 +1165,13 @@ export function createDaemonChats(agentDir: string, chatsOptions: DaemonChatsOpt
                   : undefined;
               });
               pi.on("session_before_compact", async (event, ctx) => {
+                if (
+                  options.oneShot &&
+                  answered &&
+                  !event.willRetry &&
+                  !entry.session?.agent.hasQueuedMessages()
+                )
+                  return { cancel: true };
                 // Observe-only; a throw here must not skip the memory filter, or Pi would store its own summary.
                 try {
                   hooks.observe(
@@ -1271,6 +1291,7 @@ export function createDaemonChats(agentDir: string, chatsOptions: DaemonChatsOpt
           send("chat:reasoning-delta", { streamId, delta: event.assistantMessageEvent.delta });
         }
         if (event.type === "message_end" && event.message.role === "assistant") {
+          answered = event.message.stopReason === "stop";
           produced.push(event.message);
           separator = true;
           const miss = promptCacheRequest?.complete(event.message);
@@ -1409,6 +1430,7 @@ export function createDaemonChats(agentDir: string, chatsOptions: DaemonChatsOpt
         const next = hookStopContinuation(stop);
         if (!next) break;
         await assertAuthority();
+        answered = false;
         await session.prompt(next, { expandPromptTemplates: false });
       }
       if (entry.stopRequested) throw new Error("Generation cancelled.");
