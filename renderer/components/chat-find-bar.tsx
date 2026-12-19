@@ -14,6 +14,7 @@ import {
 } from "../lib/chat-find";
 import { isEscapeKey } from "../lib/dismiss-key";
 import { returnFocus } from "../lib/focus-return";
+import { useStableCallback } from "../lib/use-stable-callback";
 import {
   CHAT_TRANSCRIPT_FLUSH_EVENT,
   useChatFind,
@@ -137,10 +138,7 @@ export function ChatFindBar({
   const [remoteMatches, setRemoteMatches] = React.useState<ChatSearchMatch[]>([]);
   const [remoteTruncated, setRemoteTruncated] = React.useState(false);
   const [current, setCurrent] = React.useState(0);
-  const localSearchRef = React.useRef(localSearch);
-  React.useInsertionEffect(() => {
-    localSearchRef.current = localSearch;
-  }, [localSearch]);
+  const getLocalSearch = useStableCallback(() => localSearch);
   const rawRemoteMatchesRef = React.useRef<ChatSearchMatch[]>([]);
   const pendingJumpRef = React.useRef<ChatSearchMatch | null>(null);
   const searchSeqRef = React.useRef(0);
@@ -152,10 +150,10 @@ export function ChatFindBar({
       returnFocusRef.current = active;
     inputRef.current?.focus();
     inputRef.current?.select();
-    if (!localSearchRef.current) {
+    if (!getLocalSearch()) {
       transcriptOf(barRef.current)?.dispatchEvent(new CustomEvent(CHAT_TRANSCRIPT_FLUSH_EVENT));
     }
-  }, [request]);
+  }, [getLocalSearch, request]);
 
   const highlightLocalMatchInDom = React.useCallback(
     (target: ChatSearchMatch | null, activeQuery: string, reveal: boolean) => {
@@ -215,8 +213,9 @@ export function ChatFindBar({
       const alreadyRendered = transcript
         ? Boolean(findMessageElement(transcript, target.messageId))
         : false;
-      if (!alreadyRendered && localSearchRef.current) {
-        await localSearchRef.current.onJumpToMessage(target.messageId);
+      const localSearch = getLocalSearch();
+      if (!alreadyRendered && localSearch) {
+        await localSearch.onJumpToMessage(target.messageId);
       }
       // Re-run after React renders the jumped window.
       if (pendingJumpRef.current === target) {
@@ -224,11 +223,11 @@ export function ChatFindBar({
         if (revealed) pendingJumpRef.current = null;
       }
     },
-    [highlightLocalMatchInDom],
+    [getLocalSearch, highlightLocalMatchInDom],
   );
 
   // Search now, and again whenever the transcript changes under the query.
-  // check-aiden-rules: allow no-unreasoned-state-sync syncs DOM transcript MutationObserver and CSS highlight matches with query state
+  // check-aiden-rules: allow no-unreasoned-state-sync clears DOM find highlights and resets remote search results when the query empties
   React.useEffect(() => {
     const transcript = transcriptOf(barRef.current);
     if (!transcript) return;
@@ -250,7 +249,7 @@ export function ChatFindBar({
           : query;
       let cancelled = false;
       const debounceTimer = setTimeout(() => {
-        void Promise.resolve(localSearchRef.current?.search(boundedQuery))
+        void Promise.resolve(getLocalSearch()?.search(boundedQuery))
           .then((result) => {
             if (cancelled || seq !== searchSeqRef.current || !result) return;
             rawRemoteMatchesRef.current = result.matches;
@@ -338,7 +337,7 @@ export function ChatFindBar({
       clearTimeout(timer);
       observer.disconnect();
     };
-  }, [hasLocalSearch, highlightLocalMatchInDom, navigateToRemoteMatch, query]);
+  }, [getLocalSearch, hasLocalSearch, highlightLocalMatchInDom, navigateToRemoteMatch, query]);
 
   React.useEffect(() => {
     if (!hasLocalSearch) paintChatMatches(matches, current);

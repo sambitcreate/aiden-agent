@@ -2644,6 +2644,178 @@ test("listSummaryMetadata returns defensive copies across cached reads and refre
   assert.equal(third[0]?.title, "Updated summary");
 });
 
+test("removeTrailingUserMessage rolls back a matching trailing user prompt and preserves workspace and model", async (t) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-chat-takeback-"));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const store = createChatStore(async () => directory);
+
+  const created = await store.create({
+    title: "New chat",
+    workspaceId: "ws-keep",
+    providerId: "openai",
+    model: "gpt-5",
+  });
+  const afterAppend = await store.appendMessage(
+    created.id,
+    { role: "user", content: "First prompt to take back" },
+    { providerId: "openai", model: "gpt-5" },
+  );
+  const userMessageId = afterAppend.messages[0]!.id;
+
+  // Mismatched message ID leaves the chat unchanged.
+  assert.equal(await store.removeTrailingUserMessage(created.id, "wrong-id"), null);
+  assert.equal((await store.get(created.id))?.messages.length, 1);
+
+  // Matching trailing user message is popped and written durably.
+  const rolledBack = await store.removeTrailingUserMessage(created.id, userMessageId);
+  assert.ok(rolledBack);
+  assert.equal(rolledBack.messages.length, 0);
+  assert.equal(rolledBack.workspaceId, "ws-keep");
+  assert.equal(rolledBack.providerId, "openai");
+  assert.equal(rolledBack.model, "gpt-5");
+  assert.ok(rolledBack.updatedAt >= afterAppend.updatedAt);
+
+  // Fresh store instance sees the durable rollback.
+  const reloaded = await createChatStore(async () => directory).get(created.id);
+  assert.equal(reloaded?.messages.length, 0);
+  assert.equal(reloaded?.workspaceId, "ws-keep");
+  assert.equal(reloaded?.model, "gpt-5");
+});
+
+test("removeTrailingUserMessage retains partial assistant replies and refuses feature-owned chats", async (t) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-chat-takeback-guard-"));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const store = createChatStore(async () => directory);
+
+  const regular = await store.create({ title: "Partial reply" });
+  const afterUser = await store.appendMessage(regular.id, { role: "user", content: "Prompt" });
+  const userMessageId = afterUser.messages[0]!.id;
+  await store.appendMessage(regular.id, { role: "assistant", content: "Partial answer" });
+
+  // Once an assistant reply exists, rollback returns null and retains both messages.
+  assert.equal(await store.removeTrailingUserMessage(regular.id, userMessageId), null);
+  const retained = await store.get(regular.id);
+  assert.equal(retained?.messages.length, 2);
+  assert.equal(retained?.messages[1]?.content, "Partial answer");
+
+  // Feature-owned chats reject renderer take-back.
+  const owned = await store.create({
+    title: "Design chat",
+    owner: { kind: "design-project", projectId: "proj-1" },
+  });
+  const ownedWithUser = await store.appendMessage(owned.id, {
+    role: "user",
+    content: "Design prompt",
+  });
+  await assert.rejects(
+    store.removeTrailingUserMessage(owned.id, ownedWithUser.messages[0]!.id, {
+      rejectFeatureOwned: true,
+    }),
+    /belongs to another Aiden feature/u,
+  );
+  assert.equal((await store.get(owned.id))?.messages.length, 1);
+});
+
+test("removeTrailingUserMessage rolls back auto-seeded and auto-generated titles while preserving manual renames", async (t) => {
+  const store = await testStore(t);
+
+  // 1. Auto-seeded first message via appendMessage resets title and restores first-turn eligibility.
+  const chat = await store.create({ workspaceId: "ws-title" });
+  const titleChanges: string[] = [];
+  store.onTitleChanged((chatId) => titleChanges.push(chatId));
+
+  const seeded = await store.appendMessage(
+    chat.id,
+    { role: "user", content: "Draft first prompt to abort" },
+    { autoTitle: true },
+  );
+  assert.equal(seeded.title, "Draft first prompt to abort");
+  const firstId = seeded.messages[0]!.id;
+
+  const rolledBack = await store.removeTrailingUserMessage(chat.id, firstId);
+  assert.ok(rolledBack);
+  assert.equal(rolledBack.messages.length, 0);
+  assert.equal(rolledBack.title, "New agent");
+  assert.equal(titleChanges.filter((id) => id === chat.id).length, 2);
+
+  // Late in-flight background auto-title for the taken-back message is rejected.
+  assert.equal(
+    await store.replaceAutoTitle(chat.id, seeded.title, "Stale Generated Title", firstId),
+    null,
+  );
+  assert.equal((await store.get(chat.id))?.title, "New agent");
+
+  // Next real first prompt still satisfies default title and seeds cleanly.
+  const secondFirst = await store.appendMessage(
+    chat.id,
+    { role: "user", content: "Real first prompt" },
+    { autoTitle: true },
+  );
+  assert.equal(secondFirst.title, "Real first prompt");
+
+  // 2. Background replaceAutoTitle completed before take-back also rolls back to default title.
+  const autoReplaced = await store.replaceAutoTitle(
+    chat.id,
+    secondFirst.title,
+    "Generated First Title",
+    secondFirst.messages[0]!.id,
+  );
+  assert.equal(autoReplaced?.title, "Generated First Title");
+  const rolledBackAfterAuto = await store.removeTrailingUserMessage(
+    chat.id,
+    secondFirst.messages[0]!.id,
+  );
+  assert.equal(rolledBackAfterAuto?.title, "New agent");
+
+  // 3. First message created via createWithFirstMessage also rolls back its seeded title.
+  const createdWithFirst = await store.createWithFirstMessage({
+    id: "chat-first-takeback",
+    workspaceId: "ws-title",
+    turnId: "turn-first",
+    fingerprint: "fp-first",
+    message: { id: "msg-first", content: "Created draft prompt" },
+    assertCurrent: () => {},
+  });
+  assert.equal(createdWithFirst.title, "Created draft prompt");
+  const rolledBackCreated = await store.removeTrailingUserMessage(createdWithFirst.id, "msg-first");
+  assert.equal(rolledBackCreated?.title, "New agent");
+  assert.equal(rolledBackCreated?.messages.length, 0);
+
+  // 4. Manual rename before take-back is preserved.
+  const manualChat = await store.create({ workspaceId: "ws-title" });
+  const manualPrompt = await store.appendMessage(
+    manualChat.id,
+    { role: "user", content: "Prompt before manual rename" },
+    { autoTitle: true },
+  );
+  await store.rename(manualChat.id, "Custom Kept Title");
+  const manualRolledBack = await store.removeTrailingUserMessage(
+    manualChat.id,
+    manualPrompt.messages[0]!.id,
+  );
+  assert.equal(manualRolledBack?.title, "Custom Kept Title");
+  assert.equal(manualRolledBack?.messages.length, 0);
+
+  // 5. Removing a later user message leaves the chat's title intact.
+  const multiChat = await store.create({ workspaceId: "ws-title" });
+  await store.appendMessage(
+    multiChat.id,
+    { role: "user", content: "Original question" },
+    { autoTitle: true },
+  );
+  await store.appendMessage(multiChat.id, { role: "assistant", content: "Original answer" });
+  const followUp = await store.appendMessage(multiChat.id, {
+    role: "user",
+    content: "Follow-up to take back",
+  });
+  const multiRolledBack = await store.removeTrailingUserMessage(
+    multiChat.id,
+    followUp.messages[2]!.id,
+  );
+  assert.equal(multiRolledBack?.title, "Original question");
+  assert.equal(multiRolledBack?.messages.length, 2);
+});
+
 test("chatCache enforces configured byte budget across 10 long chats and readWithImageReferencesReadOnly avoids cloning cached chats", async (t) => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-cache-bytes-"));
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
