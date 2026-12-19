@@ -2036,3 +2036,306 @@ test("link webhook 415, 413, 400, and 401 refusals release only their own slot, 
     link.triggers.stop();
   }
 });
+
+test("reconcileMcpEventSubscriptionsOnce subscribes 6 routines with bounded concurrency 4 and isolates failures", async () => {
+  function deferred<T>() {
+    let resolve!: (value: T) => void;
+    let reject!: (reason?: unknown) => void;
+    const promise = new Promise<T>((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    return { promise, resolve, reject };
+  }
+
+  const taskIds = ["mcp-0", "mcp-1", "mcp-2", "mcp-3", "mcp-4", "mcp-5"];
+  const tasks = taskIds.map((id) =>
+    watchTask({
+      id,
+      trigger: {
+        kind: "mcp_event",
+        serverId: `srv-${id}`,
+        event: "item.updated",
+      },
+    }),
+  );
+
+  const gates = new Map(taskIds.map((id) => [id, deferred<void>()]));
+  let inFlight = 0;
+  let maxInFlight = 0;
+  const started: string[] = [];
+  const errors: unknown[] = [];
+  const activeSubs = new Set<string>();
+
+  const persistence = new MemoryPersistence<unknown>({ version: 1, tasks: {} });
+  const store = createScheduledTaskTriggerStore({
+    persistence,
+    tasks: async () => structuredClone(tasks),
+    pauseTask: async () => {},
+    now: () => 1_800_000_000_000,
+  });
+
+  const triggers = createScheduledTaskTriggers({
+    store,
+    isActive: () => true,
+    runEvent: async (_taskId, _event, runId) => ({
+      id: runId,
+      taskId: _taskId,
+      startedAt: 0,
+      finishedAt: 0,
+      result: "success",
+      output: "",
+    }),
+    findRun: async () => undefined,
+    fetchUrl: async () => ({ ok: false, error: "unused" }),
+    resolveScript: async () => {
+      throw new Error("unused");
+    },
+    execScript: async () => {
+      throw new Error("unused");
+    },
+    checkStateDir: async () => os.tmpdir(),
+    linkSecret: async () => null,
+    paused: async () => {},
+    now: () => 1_800_000_000_000,
+    timeZone: () => "UTC",
+    setTimer: () => ({ cancel: () => {} }),
+    onError: (err) => {
+      errors.push(err);
+    },
+    subscribeMcpEvent: async ({ task }) => {
+      started.push(task.id);
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      try {
+        await gates.get(task.id)!.promise;
+        if (task.id === "mcp-2") {
+          throw new Error("mcp-2 subscribe failed");
+        }
+        activeSubs.add(task.id);
+        return {
+          unsubscribe: async () => {
+            activeSubs.delete(task.id);
+          },
+        };
+      } finally {
+        inFlight -= 1;
+      }
+    },
+  });
+
+  const startPromise = triggers.start();
+  // Wait for store + reconcile to launch initial concurrent batch (fails if serial).
+  for (let i = 0; i < 10 && started.length < 4; i += 1) {
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  assert.equal(inFlight, 4);
+  assert.equal(maxInFlight, 4);
+  assert.deepEqual(started, ["mcp-0", "mcp-1", "mcp-2", "mcp-3"]);
+
+  // Slow task mcp-0 stays pending while healthy tasks finish and launch mcp-4 and mcp-5.
+  gates.get("mcp-1")!.resolve();
+  gates.get("mcp-2")!.resolve();
+  gates.get("mcp-3")!.resolve();
+  for (let i = 0; i < 10 && started.length < 6; i += 1) {
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  assert.deepEqual(started, ["mcp-0", "mcp-1", "mcp-2", "mcp-3", "mcp-4", "mcp-5"]);
+  assert.equal(maxInFlight, 4);
+
+  gates.get("mcp-4")!.resolve();
+  gates.get("mcp-5")!.resolve();
+  for (let i = 0; i < 10 && activeSubs.size < 4; i += 1) {
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  // All 4 healthy routines are active even while slow mcp-0 is still pending.
+  assert.deepEqual([...activeSubs].sort(), ["mcp-1", "mcp-3", "mcp-4", "mcp-5"]);
+
+  gates.get("mcp-0")!.resolve();
+  await startPromise;
+
+  assert.deepEqual([...activeSubs].sort(), ["mcp-0", "mcp-1", "mcp-3", "mcp-4", "mcp-5"]);
+  assert.equal(errors.length, 1);
+  assert.match(String(errors[0]), /mcp-2 subscribe failed/u);
+  triggers.stop();
+});
+
+test("reconcileMcpEventSubscriptionsOnce completes stale unsubscribes before replacement subscribes and cleans up on mid-reconciliation stop()", async () => {
+  function deferred<T>() {
+    let resolve!: (value: T) => void;
+    let reject!: (reason?: unknown) => void;
+    const promise = new Promise<T>((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    return { promise, resolve, reject };
+  }
+
+  const taskIds = ["r0", "r1", "r2", "r3", "r4"];
+  let version = 1;
+  const tasks = taskIds.map((id) =>
+    watchTask({
+      id,
+      updatedAt: version,
+      trigger: {
+        kind: "mcp_event",
+        serverId: `srv-${id}`,
+        event: `evt.v${version}`,
+      },
+    }),
+  );
+
+  const timeline: string[] = [];
+  const unsubscribeGates = new Map<string, ReturnType<typeof deferred<void>>>();
+  let unsubInFlight = 0;
+  let maxUnsubInFlight = 0;
+  let subscribeHandler: (params: {
+    task: ScheduledTask;
+    signal: AbortSignal;
+  }) => Promise<{ unsubscribe: () => Promise<void> }> = async ({ task }) => {
+    timeline.push(`sub:${task.id}:v${version}`);
+    return {
+      unsubscribe: async () => {
+        timeline.push(`unsub-start:${task.id}`);
+        unsubInFlight += 1;
+        maxUnsubInFlight = Math.max(maxUnsubInFlight, unsubInFlight);
+        try {
+          const gate = unsubscribeGates.get(task.id);
+          if (gate) await gate.promise;
+          timeline.push(`unsub-done:${task.id}`);
+        } finally {
+          unsubInFlight -= 1;
+        }
+      },
+    };
+  };
+
+  const persistence = new MemoryPersistence<unknown>({ version: 1, tasks: {} });
+  const store = createScheduledTaskTriggerStore({
+    persistence,
+    tasks: async () => structuredClone(tasks),
+    pauseTask: async () => {},
+    now: () => 1_800_000_000_000,
+  });
+
+  const triggers = createScheduledTaskTriggers({
+    store,
+    isActive: () => true,
+    runEvent: async (_taskId, _event, runId) => ({
+      id: runId,
+      taskId: _taskId,
+      startedAt: 0,
+      finishedAt: 0,
+      result: "success",
+      output: "",
+    }),
+    findRun: async () => undefined,
+    fetchUrl: async () => ({ ok: false, error: "unused" }),
+    resolveScript: async () => {
+      throw new Error("unused");
+    },
+    execScript: async () => {
+      throw new Error("unused");
+    },
+    checkStateDir: async () => os.tmpdir(),
+    linkSecret: async () => null,
+    paused: async () => {},
+    now: () => 1_800_000_000_000,
+    timeZone: () => "UTC",
+    setTimer: () => ({ cancel: () => {} }),
+    subscribeMcpEvent: (params) => subscribeHandler(params),
+  });
+
+  await triggers.start();
+  timeline.length = 0;
+
+  // 1. Update all 5 tasks so every existing subscription becomes stale.
+  version = 2;
+  for (let i = 0; i < tasks.length; i += 1) {
+    const id = taskIds[i]!;
+    tasks[i] = watchTask({
+      id,
+      updatedAt: version,
+      trigger: {
+        kind: "mcp_event",
+        serverId: `srv-${id}`,
+        event: `evt.v${version}`,
+      },
+    });
+    unsubscribeGates.set(id, deferred<void>());
+  }
+
+  const rearmPromise = triggers.rearm();
+  for (let i = 0; i < 10 && unsubInFlight < 4; i += 1) {
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  // Stale unsubscribes overlap up to concurrency 4 and NO replacement subscribe has started yet.
+  assert.equal(unsubInFlight, 4);
+  assert.equal(maxUnsubInFlight, 4);
+  assert.equal(
+    timeline.some((entry) => entry.startsWith("sub:")),
+    false,
+  );
+
+  for (const id of taskIds) {
+    unsubscribeGates.get(id)!.resolve();
+  }
+  await rearmPromise;
+
+  const lastUnsubDoneIdx = Math.max(...taskIds.map((id) => timeline.indexOf(`unsub-done:${id}`)));
+  const firstReplacementSubIdx = Math.min(...taskIds.map((id) => timeline.indexOf(`sub:${id}:v2`)));
+  assert.ok(
+    lastUnsubDoneIdx >= 0 && firstReplacementSubIdx > lastUnsubDoneIdx,
+    `expected all stale unsubscribes to complete before replacement subscribes (${JSON.stringify(timeline)})`,
+  );
+
+  // 2. Calling stop() mid-reconciliation aborts in-flight subscribes, skips queued ones, and unsubscribes late finishers without leaks.
+  version = 3;
+  for (let i = 0; i < tasks.length; i += 1) {
+    const id = taskIds[i]!;
+    tasks[i] = watchTask({
+      id,
+      updatedAt: version,
+      trigger: {
+        kind: "mcp_event",
+        serverId: `srv-${id}`,
+        event: `evt.v${version}`,
+      },
+    });
+  }
+  unsubscribeGates.clear();
+
+  const v3Gates = new Map(taskIds.map((id) => [id, deferred<void>()]));
+  const v3Started: string[] = [];
+  const v3Signals = new Map<string, AbortSignal>();
+  const orphanUnsubscribed: string[] = [];
+  subscribeHandler = async ({ task, signal }) => {
+    v3Started.push(task.id);
+    v3Signals.set(task.id, signal);
+    await v3Gates.get(task.id)!.promise;
+    return {
+      unsubscribe: async () => {
+        orphanUnsubscribed.push(task.id);
+      },
+    };
+  };
+
+  const rearmV3 = triggers.rearm();
+  for (let i = 0; i < 10 && v3Started.length < 4; i += 1) {
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  assert.deepEqual(v3Started, ["r0", "r1", "r2", "r3"]);
+
+  // Stop mid-reconciliation while r0..r3 are in flight and r4 is queued.
+  triggers.stop();
+  for (const id of ["r0", "r1", "r2", "r3"]) {
+    assert.equal(v3Signals.get(id)?.aborted, true);
+    v3Gates.get(id)!.resolve();
+  }
+  await rearmV3;
+  await triggers.idle();
+
+  // r4 must never have started, and all 4 in-flight late-resolving subscriptions must be unsubscribed.
+  assert.deepEqual(v3Started, ["r0", "r1", "r2", "r3"]);
+  assert.deepEqual(orphanUnsubscribed.sort(), ["r0", "r1", "r2", "r3"]);
+});
