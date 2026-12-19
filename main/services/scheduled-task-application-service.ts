@@ -8,6 +8,7 @@ import {
   type McpPushEventDescriptor,
 } from "./mcp-push-events.js";
 import { validateScheduledMcpServerIds } from "./schedule-guard.js";
+import type { ListRunsFinishedSinceOptions } from "./schedule-run-ledger.js";
 import { assertScheduledMcpServerBindings } from "./schedule-mcp-binding.js";
 import { assertScheduledScriptBinding, bindScheduledScript } from "./schedule-script.js";
 import {
@@ -56,6 +57,7 @@ export interface ScheduledTaskApplicationDependencies {
     list(): Promise<ScheduledTask[]>;
     get(id: string): Promise<ScheduledTask | undefined>;
     runs(id: string): Promise<ScheduledRun[]>;
+    runsFinishedSince?(options: ListRunsFinishedSinceOptions): Promise<ScheduledRun[]>;
     /** Drop the task's chat binding; undefined when it had none. */
     clearOriginChat(
       id: string,
@@ -558,6 +560,44 @@ export function createScheduledTaskApplicationService(
     runs: async (id: string) => {
       await get(id);
       return dependencies.store.runs(id);
+    },
+    runsFinishedSince: async (options: ListRunsFinishedSinceOptions) => {
+      const allowedTaskIds = new Set(
+        (await dependencies.store.list())
+          .filter((task) => task.botId === undefined)
+          .map((task) => task.id),
+      );
+      const requestedTaskIds =
+        options.taskIds === undefined
+          ? allowedTaskIds
+          : new Set([...options.taskIds].filter((id) => allowedTaskIds.has(id)));
+      const limit = Math.floor(options.limit);
+      if (requestedTaskIds.size === 0 || !Number.isFinite(limit) || limit <= 0) return [];
+      if (typeof dependencies.store.runsFinishedSince === "function") {
+        return dependencies.store.runsFinishedSince({
+          ...options,
+          taskIds: requestedTaskIds,
+          limit,
+        });
+      }
+      const excluded = options.excludeResults ? new Set(options.excludeResults) : undefined;
+      const matched: ScheduledRun[] = [];
+      for (const taskId of requestedTaskIds) {
+        const taskRuns = await dependencies.store.runs(taskId);
+        for (const run of taskRuns) {
+          if (options.since !== undefined && run.finishedAt < options.since) continue;
+          if (excluded?.has(run.result)) continue;
+          matched.push(run);
+        }
+      }
+      matched.sort(
+        (a, b) =>
+          a.finishedAt - b.finishedAt ||
+          a.result.localeCompare(b.result) ||
+          a.taskId.localeCompare(b.taskId) ||
+          a.id.localeCompare(b.id),
+      );
+      return matched.slice(0, limit);
     },
     preview: (cron: string, timezone: string, count = 3) =>
       dependencies.nextRuns(cron, timezone, count),

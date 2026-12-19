@@ -6,6 +6,12 @@
       "version": 1,
       "path": "main/services/sqlite-migrations/schedule-runs/0001_initial.ts",
       "sha256": "c9579a9f97196cfc8c9a2f8112ff4f4a844da1141799caa22d2c756f431344ad"
+    },
+    {
+      "store": "schedule-runs",
+      "version": 2,
+      "path": "main/services/sqlite-migrations/schedule-runs/0002_finished_at_index.ts",
+      "sha256": "43e629b17f2f0b990576340936844ec6209cfa0e151812ad0bc071b1b2875ac8"
     }
   ]
 }

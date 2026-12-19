@@ -116,7 +116,8 @@ export interface AidenRemoteSchedulesOptions {
     | "isRunning"
     | "prepareScript"
     | "existingScriptSelection"
-  >;
+  > &
+    Partial<Pick<ScheduledTaskApplicationService, "runsFinishedSince">>;
   models: Pick<AidenRemoteModelService, "resolve">;
   idempotency?: AidenIdempotencyLedger;
   persistIdempotency?: (snapshot: AidenIdempotencySnapshot) => Promise<void>;
@@ -957,19 +958,32 @@ export class AidenRemoteScheduleService {
    */
   async notifications(since?: number) {
     const tasks = await this.options.application.list();
-    const notifications: Array<ReturnType<typeof mapRun> & { taskName: string; notify: boolean }> =
-      [];
+    const taskById = new Map<string, { taskName: string; notify: boolean }>();
     for (const task of tasks) {
       if (task.trigger) continue;
-      let taskName: string;
-      let runs: ScheduledRun[];
       try {
-        taskName = [...task.name].slice(0, 120).join("");
-        runs = await this.options.application.runs(task.id);
+        taskById.set(task.id, {
+          taskName: [...task.name].slice(0, 120).join(""),
+          notify: task.notify,
+        });
       } catch {
-        // A task deleted/corrupt between list() and here must not poison the feed.
+        // A corrupt task record must not poison the feed.
         continue;
       }
+    }
+    if (taskById.size === 0) {
+      return { notifications: [], now: this.now() };
+    }
+
+    const notifications: Array<ReturnType<typeof mapRun> & { taskName: string; notify: boolean }> =
+      [];
+    if (typeof this.options.application.runsFinishedSince === "function") {
+      const runs = await this.options.application.runsFinishedSince({
+        since,
+        excludeResults: ["silent", "skipped"],
+        taskIds: new Set(taskById.keys()),
+        limit: 100,
+      });
       for (const run of runs) {
         if (since !== undefined && run.finishedAt < since) continue;
         // Quiet and skipped runs (a busy chat, a chat's hourly share) never notify,
@@ -977,7 +991,32 @@ export class AidenRemoteScheduleService {
         if (run.result === "silent" || run.result === "skipped") continue;
         // A corrupt stored row must not poison the whole feed.
         if (!isWellFormedRun(run)) continue;
-        notifications.push({ ...mapRun(run, 2_000), taskName, notify: task.notify });
+        const task = taskById.get(run.taskId);
+        if (!task) continue;
+        notifications.push({ ...mapRun(run, 2_000), taskName: task.taskName, notify: task.notify });
+      }
+    } else {
+      for (const [taskId, task] of taskById) {
+        let runs: ScheduledRun[];
+        try {
+          runs = await this.options.application.runs(taskId);
+        } catch {
+          // A task deleted/corrupt between list() and here must not poison the feed.
+          continue;
+        }
+        for (const run of runs) {
+          if (since !== undefined && run.finishedAt < since) continue;
+          // Quiet and skipped runs (a busy chat, a chat's hourly share) never notify,
+          // as on the desktop.
+          if (run.result === "silent" || run.result === "skipped") continue;
+          // A corrupt stored row must not poison the whole feed.
+          if (!isWellFormedRun(run)) continue;
+          notifications.push({
+            ...mapRun(run, 2_000),
+            taskName: task.taskName,
+            notify: task.notify,
+          });
+        }
       }
     }
     notifications.sort((a, b) => Date.parse(a.finishedAt) - Date.parse(b.finishedAt));
