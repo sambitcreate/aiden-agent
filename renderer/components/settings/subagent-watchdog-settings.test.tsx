@@ -312,10 +312,10 @@ test("keeps watchdog authority copy and digest approval visible on the page", as
   renderWatchdogSettings({ subagentWatchdog: { enabled: true } }, EMPTY_GUIDANCE);
 
   await screen.findByRole("switch", { name: "Fail closed if watchdog is unavailable" });
-  screen.getByText(/never approves or bypasses human tool approvals/u);
+  screen.getByText(/without bypassing approvals/u);
   assert.equal(screen.getAllByText(/Off by default/u).length, 2);
   screen.getByText(/Files stay ignored until you inspect and approve their exact SHA-256 digest/u);
-  screen.getByText(/Every file requires digest-pinned approval before injection/u);
+  screen.getByText(/Each file needs digest approval before use/u);
 });
 
 test("shows an error with retry instead of an off watchdog when settings fail to load", async () => {
@@ -390,7 +390,7 @@ test("opens InfoHint tooltips for deterministic verification, second-model watch
 
   const watchdogHint = screen.getByRole("button", { name: "About second-model watchdog" });
   fireEvent.keyDown(watchdogHint, { key: "Enter" });
-  assert.match((await screen.findByRole("tooltip")).textContent ?? "", /human tool approvals/i);
+  assert.match((await screen.findByRole("tooltip")).textContent ?? "", /workspace subagents only/i);
   fireEvent.keyDown(watchdogHint, { key: "Escape" });
 
   const failClosedHint = screen.getByRole("button", { name: "About fail-closed behavior" });

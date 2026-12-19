@@ -59,7 +59,12 @@ test("check-backs sit in a While you're away group after Background execution, o
   const current = screen.getByText("Current tasks");
   assert.ok(background.compareDocumentPosition(away) & Node.DOCUMENT_POSITION_FOLLOWING);
   assert.ok(away.compareDocumentPosition(current) & Node.DOCUMENT_POSITION_FOLLOWING);
-  assert.ok(screen.getByText(/Turning this off cancels every pending check-back/u));
+  assert.ok(screen.getByText(/Turning this off cancels pending check-backs/u));
+  fireEvent.click(screen.getByRole("button", { name: "About chat check-backs" }));
+  assert.match(
+    (await screen.findByRole("tooltip")).textContent ?? "",
+    /checking a deploy in 20 minutes/u,
+  );
   // One group holds both rows: keep awake first, then check-backs.
   const keepAwake = await screen.findByRole("switch", {
     name: "Keep this computer awake while Aiden works",

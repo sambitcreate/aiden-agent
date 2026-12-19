@@ -1024,7 +1024,7 @@ function AddModelDialog({
         if (!open) onClose();
       }}
       title="Add model by ID"
-      description="Add a model the lists don’t include yet. Aiden checks the ID format here; the provider checks the rest when you generate."
+      description="Add a model not in the lists yet. Aiden checks the ID format here; the provider validates the rest."
       confirmLabel="Add model"
       confirmDisabled={!id.trim()}
       busy={busy}

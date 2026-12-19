@@ -11,6 +11,7 @@ import {
   SelectValue,
   Switch,
 } from "../ui";
+import { InfoHint } from "../ui-info-hint";
 import { useSettings } from "../../lib/queries";
 import { useSettingsSave } from "../../lib/use-settings-save";
 import {
@@ -91,7 +92,12 @@ export function QuickChatSettings() {
         </Field>
         <Field
           label="Keep mini-modal open when clicking outside"
-          description="Once you send a message in Quick Chat, keep the floating conversation pinned on screen while you switch to other apps. Press Escape or the close button to hide it."
+          hint={
+            <InfoHint topic="Quick Chat pinning">
+              Press Escape or the close button to hide the pinned conversation.
+            </InfoHint>
+          }
+          description="Keep Quick Chat pinned on screen after sending a message while switching apps."
         >
           <Switch
             checked={keepOpenOnBlur}

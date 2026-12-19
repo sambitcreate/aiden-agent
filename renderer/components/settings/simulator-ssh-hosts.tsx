@@ -24,6 +24,7 @@ import {
   Text,
   type BadgeColor,
 } from "../ui";
+import { InfoHint } from "../ui-info-hint";
 import { devicesApi } from "../../lib/ipc-devices";
 import type { DeviceHostInfo, DeviceServiceState } from "../../shared/devices";
 import {
@@ -93,7 +94,12 @@ export function SimulatorSshHostsView({
     <FieldSet title="SSH hosts">
       <Field
         label="Simulators on other Macs"
-        description="Reach a Mac you can already SSH into. It needs Xcode, Node.js 22 or newer, and npm. Aiden uses your SSH keys and config, never stores passwords, and connects only when you ask."
+        hint={
+          <InfoHint topic="SSH hosts">
+            Requires Xcode, Node.js 22+, and npm on the remote Mac. Uses your SSH keys and config.
+          </InfoHint>
+        }
+        description="Reach a Mac over SSH. Aiden never stores passwords and connects only when you ask."
       >
         <div className="flex justify-end">
           <Button
@@ -391,7 +397,7 @@ export function SshHostEditor({
       open={open}
       onOpenChange={(next) => (next ? undefined : onClose())}
       title={isNew ? "Add SSH host" : "Edit SSH host"}
-      description="Aiden runs your system ssh with BatchMode, so the key must be in ssh-agent or your SSH config. A target that is this Mac is skipped."
+      description="Uses system ssh with BatchMode (key must be in ssh-agent or SSH config). Targets pointing to this Mac are skipped."
       confirmLabel="Save host"
       confirmDisabled={check?.status === "pending"}
       busy={saving}

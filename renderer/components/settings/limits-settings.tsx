@@ -128,7 +128,7 @@ export function LimitsSettings() {
       >
         <Field
           label="Wait for a limit to clear"
-          description="When a provider’s rate limit or plan limit turns a reply away before it starts, Aiden waits and sends it again with the same model. Chats, Bots and routines all wait."
+          description="When a rate or plan limit blocks a reply before it starts, Aiden waits and retries for chats, Bots, and routines."
         >
           <Select
             value={String(waitHours)}
