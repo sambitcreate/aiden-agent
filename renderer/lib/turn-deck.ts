@@ -104,38 +104,109 @@ const foldedSearchTextCache = new WeakMap<ChatMessage, string>();
 
 const PLAIN_DOT: DotSummary = { dotKind: "plain" };
 
+const TEXT_RUN_SEPARATOR = "\0";
+
+function stripProseMarkdown(prose: string): string {
+  const inlineCodes: string[] = [];
+  const withCodePlaceholders = prose
+    // Drop HTML comments (never rendered in DOM).
+    .replace(/<!--[\s\S]*?-->/gu, TEXT_RUN_SEPARATOR)
+    // Preserve inline code verbatim while isolating it as its own text run.
+    .replace(/`([^`\n]+)`/gu, (_match, code: string) => {
+      const idx = inlineCodes.length;
+      inlineCodes.push(code);
+      return `${TEXT_RUN_SEPARATOR}\uE000${idx}\uE001${TEXT_RUN_SEPARATOR}`;
+    });
+
+  const stripped = withCodePlaceholders
+    // Drop reference link definitions (invisible in rendered Markdown).
+    .replace(/^\s*\[[^\]]+\]:\s*\S+.*$/gmu, TEXT_RUN_SEPARATOR)
+    // Drop inline images (rendered as <img> / consent button, not alt text nodes).
+    .replace(/!\[[^\]]*\]\((?:[^()\\]|\\.|(?:\([^()]*\)))*\)/gu, TEXT_RUN_SEPARATOR)
+    .replace(/!\[[^\]]*\]\[[^\]]*\]/gu, TEXT_RUN_SEPARATOR)
+    // Keep visible label from inline links, drop URLs/titles (handling balanced parens in URLs).
+    .replace(
+      /\[([^\]]+)\]\((?:[^()\\]|\\.|(?:\([^()]*\)))*\)/gu,
+      `${TEXT_RUN_SEPARATOR}$1${TEXT_RUN_SEPARATOR}`,
+    )
+    // Keep visible label from reference links.
+    .replace(/\[([^\]]+)\]\[[^\]]*\]/gu, `${TEXT_RUN_SEPARATOR}$1${TEXT_RUN_SEPARATOR}`)
+    // Keep visible URL text from Markdown autolinks without angle brackets.
+    .replace(/<(https?:\/\/[^\s<>]+)>/gu, `${TEXT_RUN_SEPARATOR}$1${TEXT_RUN_SEPARATOR}`)
+    // Drop raw HTML tags so tag names and attributes (such as href="...") are not indexed.
+    .replace(/<\/?[a-zA-Z][^>\n]*>/gu, TEXT_RUN_SEPARATOR)
+    // Drop horizontal rules and GFM table delimiter rows.
+    .replace(/^[ \t]*(?:[-*_][ \t]*){3,}$/gmu, TEXT_RUN_SEPARATOR)
+    .replace(
+      /^[ \t]*\|?(?:[ \t]*:?-{2,}:?[ \t]*\|)+[ \t]*:?-{2,}:?[ \t]*\|?[ \t]*$/gmu,
+      TEXT_RUN_SEPARATOR,
+    )
+    // Strip leading heading, blockquote, and list / task markers (rendered as CSS/inputs, not text).
+    .replace(/^[ \t]*(?:#{1,6}[ \t]+|>[ \t]?)/gmu, TEXT_RUN_SEPARATOR)
+    .replace(/^[ \t]*(?:[-*+]|\d+\.)[ \t]+(?:\[[ xX]\][ \t]+)?/gmu, TEXT_RUN_SEPARATOR)
+    // Separate paragraph breaks so matches cannot bridge distinct DOM text nodes.
+    .replace(/\n{2,}/gu, TEXT_RUN_SEPARATOR)
+    // Remove inline formatting markers while preserving element text-node boundaries.
+    .replace(/\*\*([^*]+)\*\*/gu, `${TEXT_RUN_SEPARATOR}$1${TEXT_RUN_SEPARATOR}`)
+    .replace(/__([^_]+)__/gu, `${TEXT_RUN_SEPARATOR}$1${TEXT_RUN_SEPARATOR}`)
+    .replace(/~~([^~]+)~~/gu, `${TEXT_RUN_SEPARATOR}$1${TEXT_RUN_SEPARATOR}`)
+    .replace(/(^|[^\w*])\*([^*\n]+)\*(?!\*)/gu, `$1${TEXT_RUN_SEPARATOR}$2${TEXT_RUN_SEPARATOR}`)
+    .replace(/(^|[^\w_])_([^_\n]+)_(?!_)/gu, `$1${TEXT_RUN_SEPARATOR}$2${TEXT_RUN_SEPARATOR}`)
+    // Unescape Markdown backslash escapes.
+    .replace(/\\([\\`*_{}[\]()#+\-.!|>~])/gu, "$1");
+
+  if (inlineCodes.length === 0) return stripped;
+  return stripped.replace(/\uE000(\d+)\uE001/gu, (_match, rawIdx: string) => {
+    const idx = Number.parseInt(rawIdx, 10);
+    return inlineCodes[idx] ?? "";
+  });
+}
+
 function stripMarkdownToVisibleText(markdown: string): string {
-  return (
-    markdown
-      // Drop HTML comments (never rendered in DOM).
-      .replace(/<!--[\s\S]*?-->/gu, "")
-      // Drop reference link definitions (invisible in rendered Markdown).
-      .replace(/^\s*\[[^\]]+\]:\s*\S+.*$/gmu, "")
-      // Drop inline images (rendered as <img> / consent button, not alt text nodes).
-      .replace(/!\[[^\]]*\]\((?:[^()\\]|\\.|(?:\([^()]*\)))*\)/gu, "")
-      .replace(/!\[[^\]]*\]\[[^\]]*\]/gu, "")
-      // Keep visible label from inline links, drop URLs/titles (handling balanced parens in URLs).
-      .replace(/\[([^\]]+)\]\((?:[^()\\]|\\.|(?:\([^()]*\)))*\)/gu, "$1")
-      // Keep visible label from reference links.
-      .replace(/\[([^\]]+)\]\[[^\]]*\]/gu, "$1")
-      // Drop horizontal rules and GFM table delimiter rows.
-      .replace(/^[ \t]*(?:[-*_][ \t]*){3,}$/gmu, "")
-      .replace(/^[ \t]*\|?(?:[ \t]*:?-{2,}:?[ \t]*\|)+[ \t]*:?-{2,}:?[ \t]*\|?[ \t]*$/gmu, "")
-      // Drop fenced code block delimiters while keeping the code body.
-      .replace(/^[ \t]*(?:```|~~~)[^\n]*$/gmu, "")
-      // Strip leading heading, blockquote, and list / task markers (rendered as CSS/inputs, not text).
-      .replace(/^[ \t]*(?:#{1,6}[ \t]+|>[ \t]?)/gmu, "")
-      .replace(/^[ \t]*(?:[-*+]|\d+\.)[ \t]+(?:\[[ xX]\][ \t]+)?/gmu, "")
-      // Remove inline formatting markers.
-      .replace(/`([^`]+)`/gu, "$1")
-      .replace(/\*\*([^*]+)\*\*/gu, "$1")
-      .replace(/__([^_]+)__/gu, "$1")
-      .replace(/~~([^~]+)~~/gu, "$1")
-      .replace(/(^|[^\w*])\*([^*\n]+)\*(?!\*)/gu, "$1$2")
-      .replace(/(^|[^\w_])_([^_\n]+)_(?!_)/gu, "$1$2")
-      // Unescape Markdown backslash escapes.
-      .replace(/\\([\\`*_{}[\]()#+\-.!|>~])/gu, "$1")
-  );
+  const lines = markdown.split("\n");
+  const segments: string[] = [];
+  let proseLines: string[] = [];
+  let codeLines: string[] = [];
+  let activeFence: { char: "`" | "~"; length: number } | null = null;
+
+  const flushProse = () => {
+    if (proseLines.length === 0) return;
+    segments.push(stripProseMarkdown(proseLines.join("\n")));
+    proseLines = [];
+  };
+  const flushCode = () => {
+    if (codeLines.length === 0) return;
+    segments.push(codeLines.join("\n"));
+    codeLines = [];
+  };
+
+  for (const line of lines) {
+    if (!activeFence) {
+      const openMatch = /^[ \t]{0,3}(`{3,}|~{3,})[^\n]*$/u.exec(line);
+      if (openMatch) {
+        const fence = openMatch[1]!;
+        flushProse();
+        activeFence = { char: fence[0] as "`" | "~", length: fence.length };
+        continue;
+      }
+      proseLines.push(line);
+    } else {
+      const closeMatch = /^[ \t]{0,3}(`{3,}|~{3,})[ \t]*$/u.exec(line);
+      if (
+        closeMatch &&
+        closeMatch[1]![0] === activeFence.char &&
+        closeMatch[1]!.length >= activeFence.length
+      ) {
+        flushCode();
+        activeFence = null;
+        continue;
+      }
+      codeLines.push(line);
+    }
+  }
+  flushProse();
+  flushCode();
+  return segments.join(TEXT_RUN_SEPARATOR);
 }
 
 function visibleMessageContent(message: ChatMessage): string {
@@ -143,7 +214,7 @@ function visibleMessageContent(message: ChatMessage): string {
     const parts: string[] = [];
     if (message.notice.title) parts.push(message.notice.title);
     if (message.content) parts.push(stripMarkdownToVisibleText(message.content));
-    return parts.join("\n");
+    return parts.join(TEXT_RUN_SEPARATOR);
   }
   if (!message.content) return "";
   if (message.role !== "assistant") return message.content;
@@ -163,7 +234,7 @@ function foldedMessageText(message: ChatMessage): string {
   for (const artifact of message.htmlArtifacts ?? []) {
     if (artifact.title) parts.push(artifact.title);
   }
-  const folded = parts.length > 0 ? foldChatFindText(parts.join("\n")) : "";
+  const folded = parts.length > 0 ? foldChatFindText(parts.join(TEXT_RUN_SEPARATOR)) : "";
   foldedSearchTextCache.set(message, folded);
   return folded;
 }
@@ -181,7 +252,7 @@ function foldedLiveCardText(card: TurnCard): string {
   for (const artifact of card.liveHtmlArtifacts ?? []) {
     if (artifact.title) parts.push(artifact.title);
   }
-  return parts.length > 0 ? foldChatFindText(parts.join("\n")) : "";
+  return parts.length > 0 ? foldChatFindText(parts.join(TEXT_RUN_SEPARATOR)) : "";
 }
 
 export function normalizeWheelDelta(delta: number, deltaMode = 0, viewportHeight = 600): number {
@@ -296,6 +367,153 @@ function previewPromptText(
   return "Reply";
 }
 
+export interface TurnDeckLiveGroupingState {
+  chatId: string;
+  liveRun: {
+    promptId: string;
+    handoffId: string | null;
+  } | null;
+  steeredToPrompt: ReadonlyMap<string, string>;
+}
+
+export interface TurnDeckLiveSearchPayload {
+  content: string;
+  timeline?: GenerationTimeline | null;
+  uiVisuals?: readonly ChatUiVisualV1[];
+  htmlArtifacts?: readonly ChatHtmlArtifactV1[];
+}
+
+export function isTurnDeckLiveActive(input: {
+  hasStreamingText?: boolean;
+  streamingRowVisibleBase?: boolean;
+  liveImageArtifactIdsKey?: string;
+  hasVisualDrafts?: boolean;
+  isStartingGeneration?: boolean;
+  detachedActive?: boolean;
+  detachedContent?: string | null;
+}): boolean {
+  return Boolean(
+    input.hasStreamingText ||
+    input.streamingRowVisibleBase ||
+    input.liveImageArtifactIdsKey ||
+    input.hasVisualDrafts ||
+    input.isStartingGeneration ||
+    input.detachedActive ||
+    (input.detachedContent !== null && input.detachedContent !== undefined),
+  );
+}
+
+export function createInitialTurnDeckLiveGrouping(chatId: string): TurnDeckLiveGroupingState {
+  return {
+    chatId,
+    liveRun: null,
+    steeredToPrompt: new Map(),
+  };
+}
+
+/**
+ * Pure, idempotent state transition tracking the prompt that initiated the active
+ * live run and any mid-run steered user messages appended before its reply settles.
+ * Shared by `TurnDeck` and the `⌘F` Find adapter so both produce identical card indices.
+ */
+export function advanceTurnDeckLiveGrouping(
+  prev: TurnDeckLiveGroupingState,
+  input: {
+    chatId: string;
+    messages: readonly ChatMessage[];
+    liveActive: boolean;
+    handoffMessageId: string | null;
+  },
+): TurnDeckLiveGroupingState {
+  const { chatId, messages, liveActive, handoffMessageId } = input;
+  const chatChanged = prev.chatId !== chatId;
+  let liveRun = chatChanged ? null : prev.liveRun;
+  let steeredToPrompt = chatChanged ? new Map<string, string>() : prev.steeredToPrompt;
+
+  if (
+    !liveActive ||
+    (liveRun && liveRun.handoffId !== null && liveRun.handoffId !== handoffMessageId)
+  ) {
+    liveRun = null;
+  }
+
+  if (liveActive) {
+    if (!liveRun) {
+      let promptId: string | null = null;
+      if (handoffMessageId) {
+        const handoffIdx = messages.findIndex((m) => m.id === handoffMessageId);
+        for (let i = handoffIdx - 1; i >= 0; i -= 1) {
+          const msg = messages[i]!;
+          if (msg.notice) continue;
+          if (msg.role === "user") {
+            promptId = msg.id;
+            break;
+          }
+          if (msg.role === "assistant") break;
+        }
+      } else {
+        for (let i = messages.length - 1; i >= 0; i -= 1) {
+          const msg = messages[i]!;
+          if (msg.notice) continue;
+          if (msg.role === "user") {
+            promptId = msg.id;
+            break;
+          }
+          if (msg.role === "assistant") break;
+        }
+      }
+      if (promptId) {
+        liveRun = { promptId, handoffId: handoffMessageId };
+      }
+    } else if (handoffMessageId && liveRun.handoffId !== handoffMessageId) {
+      liveRun = { promptId: liveRun.promptId, handoffId: handoffMessageId };
+    }
+
+    // Any consecutive user message appended after the run's prompt before an
+    // assistant reply arrives is a mid-run steer belonging to this same turn.
+    if (liveRun) {
+      const activePromptId = liveRun.promptId;
+      const promptIdx = messages.findIndex((m) => m.id === activePromptId);
+      if (promptIdx >= 0) {
+        let nextMap: Map<string, string> | null = null;
+        for (let i = promptIdx + 1; i < messages.length; i += 1) {
+          const msg = messages[i]!;
+          if (msg.notice) continue;
+          if (msg.role === "assistant") break;
+          if (msg.role === "user" && steeredToPrompt.get(msg.id) !== activePromptId) {
+            nextMap ??= new Map(steeredToPrompt);
+            nextMap.set(msg.id, activePromptId);
+          }
+        }
+        if (nextMap) steeredToPrompt = nextMap;
+      }
+    }
+  }
+
+  if (!chatChanged && liveRun === prev.liveRun && steeredToPrompt === prev.steeredToPrompt) {
+    return prev;
+  }
+  return { chatId, liveRun, steeredToPrompt };
+}
+
+export function buildTurnCardsWithLiveGrouping(
+  messages: readonly ChatMessage[],
+  grouping: TurnDeckLiveGroupingState,
+  options: {
+    liveActive: boolean;
+    handoffMessageId: string | null;
+    liveSearch?: TurnDeckLiveSearchPayload;
+  },
+): TurnCard[] {
+  return buildTurnCards(messages, {
+    liveActive: options.liveActive,
+    persistedHandoffMessageId: options.handoffMessageId,
+    livePromptMessageId: grouping.liveRun?.promptId ?? null,
+    steeredToPrompt: grouping.steeredToPrompt.size > 0 ? grouping.steeredToPrompt : undefined,
+    liveSearch: options.liveSearch,
+  });
+}
+
 /**
  * Groups persisted messages (plus an optional in-flight live turn) into atomic
  * magnetic TurnCards. Guarantees zero dropped messages and stable card IDs
@@ -308,12 +526,7 @@ export function buildTurnCards(
     persistedHandoffMessageId?: string | null;
     livePromptMessageId?: string | null;
     steeredToPrompt?: ReadonlyMap<string, string>;
-    liveSearch?: {
-      content: string;
-      timeline?: GenerationTimeline | null;
-      uiVisuals?: readonly ChatUiVisualV1[];
-      htmlArtifacts?: readonly ChatHtmlArtifactV1[];
-    };
+    liveSearch?: TurnDeckLiveSearchPayload;
   },
 ): TurnCard[] {
   const liveActive = Boolean(options?.liveActive);

@@ -40,11 +40,15 @@ export function ExperimentsSettings() {
     () => readCurrentAppearance() ?? createDefaultAppearanceConfig(),
   );
   const [hydrated, setHydrated] = React.useState(false);
+  const [hydrationAttempt, setHydrationAttempt] = React.useState(0);
   const [saveError, setSaveError] = React.useState<string | null>(null);
+  const [retryKind, setRetryKind] = React.useState<"load" | "save" | null>(null);
   const configRef = React.useRef(config);
-  configRef.current = config;
   const hydratedRef = React.useRef(hydrated);
-  hydratedRef.current = hydrated;
+  React.useLayoutEffect(() => {
+    configRef.current = config;
+    hydratedRef.current = hydrated;
+  }, [config, hydrated]);
   const nativeInfoRef = React.useRef<NativeThemeInfo>(fallbackNativeThemeInfo());
   const pendingSaveRef = React.useRef<{ config: AppearanceConfig; revision: number } | null>(null);
   const mountedRef = React.useRef(true);
@@ -57,12 +61,16 @@ export function ExperimentsSettings() {
         await settingsApi.set({ appearance: next });
         if (isCurrent() && pendingSaveRef.current?.revision === revision) {
           pendingSaveRef.current = null;
-          if (mountedRef.current) setSaveError(null);
+          if (mountedRef.current) {
+            setSaveError(null);
+            setRetryKind(null);
+          }
         }
       } catch (error) {
         if (isCurrent() && pendingSaveRef.current?.revision === revision) {
           if (mountedRef.current) {
             setSaveError(errorMessage(error, "Aiden could not save experiment settings."));
+            setRetryKind("save");
           }
         }
       }
@@ -76,22 +84,29 @@ export function ExperimentsSettings() {
     const hydrationRevision = readAppearanceIntentRevision();
 
     void (async () => {
+      const readNativeInfo = window.aidenAPI?.nativeTheme?.getInfo
+        ? nativeRevision
+            .readStable(() => window.aidenAPI.nativeTheme.getInfo())
+            .catch(() => fallbackNativeThemeInfo())
+        : Promise.resolve(nativeInfoRef.current);
       const [appearanceState, nativeInfo] = await Promise.all([
         settingsApi.getAppearanceState(),
-        window.aidenAPI?.nativeTheme?.getInfo
-          ? nativeRevision.readStable(() => window.aidenAPI.nativeTheme.getInfo())
-          : Promise.resolve(nativeInfoRef.current),
+        readNativeInfo,
       ]);
       if (cancelled || !mountedRef.current) return;
       nativeInfoRef.current = nativeInfo;
       if (hydrationRevision !== readAppearanceIntentRevision() || pendingSaveRef.current) {
         hydratedRef.current = true;
         setHydrated(true);
+        setSaveError(null);
+        setRetryKind(null);
         return;
       }
       const next = normalizeAppearanceConfig(appearanceState.appearance);
       configRef.current = next;
       setConfig(next);
+      setSaveError(null);
+      setRetryKind(null);
       if (appearanceState.pending) {
         persist(next, beginAppearanceIntent());
       } else {
@@ -107,6 +122,7 @@ export function ExperimentsSettings() {
     })().catch((error: unknown) => {
       if (cancelled || !mountedRef.current) return;
       setSaveError(errorMessage(error, "Aiden could not load experiment settings."));
+      setRetryKind("load");
     });
 
     const unsubscribeNative = window.aidenAPI?.nativeTheme?.onChanged?.((nativeInfo) => {
@@ -134,6 +150,7 @@ export function ExperimentsSettings() {
       if (reconciled.supersedesPending) {
         pendingSaveRef.current = null;
         setSaveError(null);
+        setRetryKind(null);
       }
       configRef.current = reconciled.config;
       setConfig(reconciled.config);
@@ -151,7 +168,7 @@ export function ExperimentsSettings() {
       unsubscribeNative?.();
       window.removeEventListener(APPEARANCE_CHANGE_EVENT, handleChange);
     };
-  }, [persist]);
+  }, [hydrationAttempt, persist]);
 
   const setChatBubblesEnabled = React.useCallback(
     (enabled: boolean) => {
@@ -164,6 +181,7 @@ export function ExperimentsSettings() {
       configRef.current = next;
       setConfig(next);
       setSaveError(null);
+      setRetryKind(null);
       applyAppearanceConfig(
         next,
         nativeInfoRef.current.shouldUseDarkColors,
@@ -184,15 +202,22 @@ export function ExperimentsSettings() {
           <Text variant="small" color="red">
             {saveError}
           </Text>
-          {pendingSaveRef.current ? (
+          {retryKind ? (
             <Button
               size="small"
               variant="muted"
               onClick={() => {
+                if (retryKind === "load") {
+                  setSaveError(null);
+                  setRetryKind(null);
+                  setHydrationAttempt((attempt) => attempt + 1);
+                  return;
+                }
                 const pending = pendingSaveRef.current;
                 if (!pending) return;
                 const retryRevision = beginAppearanceIntent();
                 setSaveError(null);
+                setRetryKind(null);
                 persist(pending.config, retryRevision);
               }}
             >

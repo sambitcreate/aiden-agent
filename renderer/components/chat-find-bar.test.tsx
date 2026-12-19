@@ -7,7 +7,14 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { ChatFindBar, useChatFind } from "./chat-find-bar";
 import { TurnDeck } from "./turn-deck";
 import { ScrollArea } from "./ui";
-import { buildTurnCards } from "../lib/turn-deck";
+import {
+  advanceTurnDeckLiveGrouping,
+  buildTurnCards,
+  buildTurnCardsWithLiveGrouping,
+  createInitialTurnDeckLiveGrouping,
+  type TurnDeckLiveGroupingState,
+} from "../lib/turn-deck";
+import { LiveTurnStore } from "../lib/live-turn-store";
 import type { ChatMessage } from "../lib/types";
 import { chatFindStatus, findChatMatches } from "../lib/chat-find";
 import { CommandSystemProvider, useCommandSystem } from "../lib/command-system";
@@ -267,6 +274,153 @@ test("⌘F in TurnDeck mode waits for the target card to mount before revealing 
   await waitFor(() => {
     assert.equal(barStatus(), "2 of 2");
     assert.equal(deck.dataset.activeTurnIndex, "1");
+  });
+});
+
+test("⌘F in TurnDeck mode shares live steering grouping so steered prompts match the mounted card index", async () => {
+  const store = new LiveTurnStore();
+  store.update({
+    streamingText: "Updating chart colors",
+    isStartingGeneration: false,
+    persistedHandoffMessageId: null,
+  });
+  const initialMessages: ChatMessage[] = [
+    { id: "u1", role: "user", content: "Build the chart", createdAt: 1 },
+  ];
+  const steeredMessages: ChatMessage[] = [
+    ...initialMessages,
+    { id: "u2", role: "user", content: "Steered needle blue bars", createdAt: 2 },
+  ];
+
+  function SteeredTurnDeckFindHarness({ messages }: { messages: ChatMessage[] }) {
+    const liveGroupingRef = React.useRef<TurnDeckLiveGroupingState | null>(null);
+    const [jump, setJump] = React.useState<{ chatId: string; index: number; nonce: number } | null>(
+      null,
+    );
+    const adapter = React.useMemo(
+      () => ({
+        getCards: () => {
+          const grouping = advanceTurnDeckLiveGrouping(
+            liveGroupingRef.current ?? createInitialTurnDeckLiveGrouping("chat-steer"),
+            {
+              chatId: "chat-steer",
+              messages,
+              liveActive: true,
+              handoffMessageId: null,
+            },
+          );
+          return buildTurnCardsWithLiveGrouping(messages, grouping, {
+            liveActive: true,
+            handoffMessageId: null,
+            liveSearch: { content: store.getSnapshot().streamingText ?? "" },
+          });
+        },
+        onSelectTurnIndex: (index: number) =>
+          setJump((curr) => ({ chatId: "chat-steer", index, nonce: (curr?.nonce ?? 0) + 1 })),
+      }),
+      [messages],
+    );
+    return (
+      <ScrollArea
+        lockViewport
+        focusRegion="chat"
+        overlay={<ChatFindBar request={1} onClose={() => undefined} turnDeck={adapter} />}
+      >
+        <TurnDeck
+          chatId="chat-steer"
+          messages={messages}
+          liveTurnStore={store}
+          liveGroupingRef={liveGroupingRef}
+          jumpToTurn={jump}
+          subagentsEnabled={false}
+          onOpenSubagent={() => undefined}
+        />
+      </ScrollArea>
+    );
+  }
+
+  const { rerender } = render(<SteeredTurnDeckFindHarness messages={initialMessages} />);
+  rerender(<SteeredTurnDeckFindHarness messages={steeredMessages} />);
+  const deck = document.querySelector("[data-turn-deck]") as HTMLElement;
+  const barStatus = () => within(screen.getByRole("search")).getByRole("status").textContent;
+  assert.equal(deck.dataset.activeTurnIndex, "0");
+
+  fireEvent.change(search(), { target: { value: "Steered needle" } });
+  await waitFor(() => {
+    assert.equal(barStatus(), "1 of 1");
+    assert.equal(deck.dataset.activeTurnIndex, "0");
+    assert.ok(findChatMatches(deck, "Steered needle").length === 1);
+  });
+});
+
+test("⌘F in TurnDeck mode reconciles phantom index hits against mounted DOM ranges", async () => {
+  const messages: ChatMessage[] = [
+    { id: "u1", role: "user", content: "First turn without visible match", createdAt: 1 },
+    { id: "a1", role: "assistant", content: "Clean reply", createdAt: 2 },
+    { id: "u2", role: "user", content: "Second turn with phantom-needle visible", createdAt: 3 },
+    { id: "a2", role: "assistant", content: "Second reply", createdAt: 4 },
+  ];
+
+  function ReconcileTurnDeckFindHarness() {
+    const [jump, setJump] = React.useState<{ chatId: string; index: number; nonce: number } | null>(
+      null,
+    );
+    const adapter = React.useMemo(
+      () => ({
+        // Inject a synthetic title match on card 0 that is not rendered in the DOM,
+        // plus a real visible match on card 1.
+        getCards: () => {
+          const cards = buildTurnCards(messages);
+          cards[0] = {
+            ...cards[0]!,
+            assistantMessage: {
+              ...cards[0]!.assistantMessage!,
+              uiVisuals: [
+                {
+                  version: 1,
+                  kind: "ui",
+                  catalogVersion: 1,
+                  id: "v-phantom",
+                  title: "phantom-needle",
+                  tree: { k: "root", t: "Stack" },
+                  fallbackText: "phantom-needle",
+                },
+              ],
+            },
+          };
+          return cards;
+        },
+        onSelectTurnIndex: (index: number) =>
+          setJump((curr) => ({ chatId: "chat-reconcile", index, nonce: (curr?.nonce ?? 0) + 1 })),
+      }),
+      [],
+    );
+    return (
+      <ScrollArea
+        lockViewport
+        focusRegion="chat"
+        overlay={<ChatFindBar request={1} onClose={() => undefined} turnDeck={adapter} />}
+      >
+        <TurnDeck
+          chatId="chat-reconcile"
+          messages={messages}
+          jumpToTurn={jump}
+          subagentsEnabled={false}
+          onOpenSubagent={() => undefined}
+        />
+      </ScrollArea>
+    );
+  }
+
+  render(<ReconcileTurnDeckFindHarness />);
+  const deck = document.querySelector("[data-turn-deck]") as HTMLElement;
+  const barStatus = () => within(screen.getByRole("search")).getByRole("status").textContent;
+
+  fireEvent.change(search(), { target: { value: "phantom-needle" } });
+  await waitFor(() => {
+    assert.equal(barStatus(), "1 of 1");
+    assert.equal(deck.dataset.activeTurnIndex, "1");
+    assert.equal(findChatMatches(deck, "phantom-needle").length, 1);
   });
 });
 

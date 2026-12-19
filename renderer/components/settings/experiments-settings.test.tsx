@@ -153,3 +153,88 @@ test("Chat bubbles experiment preserves native dark mode and high contrast when 
     window.removeEventListener("aiden:appearance-changed", onAppearanceChange);
   }
 });
+
+test("Chat bubbles experiment recovers via Retry when initial appearance hydration rejects", async () => {
+  const saved: AppearanceConfig[] = [];
+  const persisted: AppearanceConfig = {
+    ...createDefaultAppearanceConfig(),
+    mode: "dark",
+    uiFontSize: 16,
+    chatWidth: "wide",
+  };
+  let attempts = 0;
+  installBotTestIpc({
+    "settings:getAppearanceState": () => {
+      attempts += 1;
+      if (attempts === 1) return Promise.reject(new Error("Transient IPC read failure"));
+      return { appearance: persisted, pending: false };
+    },
+    "settings:previewAppearance": (appearance: unknown) => appearance,
+    "settings:set": (patch: unknown) => {
+      const appearance = (patch as { appearance?: AppearanceConfig }).appearance;
+      if (appearance) saved.push(appearance);
+      return { appearance: appearance ?? persisted };
+    },
+  });
+
+  render(<ExperimentsSettings />);
+  const toggle = (await screen.findByRole("switch", { name: "Chat bubbles" })) as HTMLButtonElement;
+  const retryButton = await screen.findByRole("button", { name: "Retry" });
+  assert.equal(toggle.disabled, true, "keeps switch disabled while hydration has failed");
+  fireEvent.click(toggle);
+  assert.equal(saved.length, 0, "does not overwrite persisted appearance from unhydrated state");
+
+  fireEvent.click(retryButton);
+  await waitFor(() => {
+    assert.equal(toggle.disabled, false);
+    assert.equal(screen.queryByRole("alert"), null);
+  });
+
+  fireEvent.click(toggle);
+  await waitFor(() => {
+    assert.equal(saved.length, 1);
+    assert.equal(saved[0]?.chatViewStyle, "cards");
+    assert.equal(saved[0]?.mode, "dark");
+    assert.equal(saved[0]?.uiFontSize, 16);
+    assert.equal(saved[0]?.chatWidth, "wide");
+  });
+});
+
+test("Chat bubbles experiment falls back safely when nativeTheme.getInfo rejects during hydration", async () => {
+  const saved: AppearanceConfig[] = [];
+  const persisted: AppearanceConfig = {
+    ...createDefaultAppearanceConfig(),
+    mode: "light",
+    uiFontSize: 15,
+    chatWidth: "narrow",
+  };
+  installBotTestIpc({
+    "settings:getAppearanceState": () => ({ appearance: persisted, pending: false }),
+    "settings:previewAppearance": (appearance: unknown) => appearance,
+    "settings:set": (patch: unknown) => {
+      const appearance = (patch as { appearance?: AppearanceConfig }).appearance;
+      if (appearance) saved.push(appearance);
+      return { appearance: appearance ?? persisted };
+    },
+  });
+  const api = window.aidenAPI as unknown as Record<string, unknown>;
+  api.nativeTheme = {
+    getInfo: async () => {
+      throw new Error("nativeTheme unavailable");
+    },
+    onChanged: () => () => undefined,
+  };
+
+  render(<ExperimentsSettings />);
+  const toggle = (await screen.findByRole("switch", { name: "Chat bubbles" })) as HTMLButtonElement;
+  await waitFor(() => assert.equal(toggle.disabled, false));
+  assert.equal(screen.queryByRole("alert"), null);
+
+  fireEvent.click(toggle);
+  await waitFor(() => {
+    assert.equal(saved.length, 1);
+    assert.equal(saved[0]?.chatViewStyle, "cards");
+    assert.equal(saved[0]?.uiFontSize, 15);
+    assert.equal(saved[0]?.chatWidth, "narrow");
+  });
+});

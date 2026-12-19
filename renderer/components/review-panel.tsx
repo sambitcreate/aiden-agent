@@ -578,6 +578,7 @@ function WorkingChangesPanel({
 
   // If a new reply diff request references paths missing from a cached git:review
   // snapshot, refetch once so newly edited files appear and get focused.
+  // check-aiden-rules: allow no-unreasoned-state-sync triggers one-shot git:review refetch for newly requested paths and records the refetched request id
   React.useEffect(() => {
     if (!awaitingRefetch || !reviewRequest) return;
     setRefetchedRequestId(reviewRequest.id);

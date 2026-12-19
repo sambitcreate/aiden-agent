@@ -147,7 +147,13 @@ import {
   useLiveTurnPhase,
 } from "../lib/live-turn-store";
 import { MessageList, type LiveTurnMessageListContext } from "../components/message-list";
-import { buildTurnCards } from "../lib/turn-deck";
+import {
+  advanceTurnDeckLiveGrouping,
+  buildTurnCardsWithLiveGrouping,
+  createInitialTurnDeckLiveGrouping,
+  isTurnDeckLiveActive,
+  type TurnDeckLiveGroupingState,
+} from "../lib/turn-deck";
 
 const LazyTurnDeck = React.lazy(() =>
   import("../components/turn-deck").then((module) => ({ default: module.TurnDeck })),
@@ -5350,8 +5356,8 @@ export function ChatPane({ chatId }: { chatId: string }) {
     !(chat.isError && messages.length === 0) &&
     (messages.length > 0 || hasDisplayedStreamingText || Boolean(worktreeSend));
 
-  const liveTurnContextRef = React.useRef(liveTurnContext);
-  liveTurnContextRef.current = liveTurnContext;
+  const getLiveTurnContext = useStableCallback(() => liveTurnContext);
+  const turnDeckLiveGroupingRef = React.useRef<TurnDeckLiveGroupingState | null>(null);
 
   const turnDeckFindAdapter = React.useMemo(
     () =>
@@ -5361,15 +5367,20 @@ export function ChatPane({ chatId }: { chatId: string }) {
               const liveSnap = liveTurnStore.getSnapshot();
               const layoutSnap = liveTurnStore.getListLayoutSnapshot();
               const phaseSnap = liveTurnStore.getPhaseSnapshot();
-              const ctx = liveTurnContextRef.current;
-              const liveActive = Boolean(
-                layoutSnap.hasStreamingText ||
-                layoutSnap.streamingRowVisibleBase ||
-                layoutSnap.liveImageArtifactIdsKey ||
-                layoutSnap.hasVisualDrafts ||
-                phaseSnap.isStartingGeneration ||
-                ctx?.detachedActive ||
-                (ctx?.detachedContent !== null && ctx?.detachedContent !== undefined),
+              const ctx = getLiveTurnContext();
+              const liveActive = isTurnDeckLiveActive({
+                hasStreamingText: layoutSnap.hasStreamingText,
+                streamingRowVisibleBase: layoutSnap.streamingRowVisibleBase,
+                liveImageArtifactIdsKey: layoutSnap.liveImageArtifactIdsKey,
+                hasVisualDrafts: layoutSnap.hasVisualDrafts,
+                isStartingGeneration: phaseSnap.isStartingGeneration,
+                detachedActive: ctx?.detachedActive,
+                detachedContent: ctx?.detachedContent,
+              });
+              const handoffMessageId = layoutSnap.persistedHandoffMessageId;
+              const grouping = advanceTurnDeckLiveGrouping(
+                turnDeckLiveGroupingRef.current ?? createInitialTurnDeckLiveGrouping(chatId),
+                { chatId, messages, liveActive, handoffMessageId },
               );
               const liveContent = liveSnap.streamingText ?? ctx?.detachedContent ?? "";
               const liveTimeline = liveSnap.generationTimeline ?? ctx?.detachedTimeline ?? null;
@@ -5381,9 +5392,9 @@ export function ChatPane({ chatId }: { chatId: string }) {
                 liveSnap.streamingUiVisuals.length > 0
                   ? liveSnap.streamingUiVisuals
                   : (ctx?.detachedUiVisuals ?? []);
-              return buildTurnCards(messages, {
+              return buildTurnCardsWithLiveGrouping(messages, grouping, {
                 liveActive,
-                persistedHandoffMessageId: layoutSnap.persistedHandoffMessageId,
+                handoffMessageId,
                 liveSearch: liveActive
                   ? {
                       content: liveContent,
@@ -5402,7 +5413,7 @@ export function ChatPane({ chatId }: { chatId: string }) {
               })),
           }
         : undefined,
-    [chatId, isCardDeck, liveTurnStore, messages],
+    [chatId, getLiveTurnContext, isCardDeck, liveTurnStore, messages],
   );
   const turnDeckForkSummary = React.useMemo(
     () =>
@@ -6240,6 +6251,7 @@ export function ChatPane({ chatId }: { chatId: string }) {
                     onVisualPrompt={handleVisualPrompt}
                     visualFollowUpBusy={visualPromptBusy}
                     jumpToTurn={turnJump?.chatId === chatId ? turnJump : null}
+                    liveGroupingRef={turnDeckLiveGroupingRef}
                     onRetryUsageLimit={handleRetryUsageLimit}
                     readAloudMessageId={readAloudCandidateId}
                     failureActions={failureActions}

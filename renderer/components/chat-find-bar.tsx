@@ -14,7 +14,7 @@ import {
 } from "../lib/chat-find";
 import { isEscapeKey } from "../lib/dismiss-key";
 import { returnFocus } from "../lib/focus-return";
-import { findTurnCardMatches } from "../lib/turn-deck";
+import { findTurnCardMatches, type TurnCardMatch } from "../lib/turn-deck";
 import { useStableCallback } from "../lib/use-stable-callback";
 import {
   CHAT_TRANSCRIPT_FLUSH_EVENT,
@@ -127,6 +127,30 @@ function reconcileRemoteMatchesWithDom(
   return reconciled;
 }
 
+function reconcileTurnCardMatchesWithDom(
+  rawMatches: readonly TurnCardMatch[],
+  domCountsByCard: Readonly<Record<number, number>>,
+): TurnCardMatch[] {
+  if (rawMatches.length === 0) return [];
+  if (Object.keys(domCountsByCard).length === 0) return rawMatches as TurnCardMatch[];
+  const reconciled: TurnCardMatch[] = [];
+  const emittedMounted = new Set<number>();
+  for (let i = 0; i < rawMatches.length; i += 1) {
+    const entry = rawMatches[i]!;
+    if (emittedMounted.has(entry.cardIndex)) continue;
+    if (Object.prototype.hasOwnProperty.call(domCountsByCard, entry.cardIndex)) {
+      emittedMounted.add(entry.cardIndex);
+      const count = domCountsByCard[entry.cardIndex]!;
+      for (let localIndex = 0; localIndex < count; localIndex += 1) {
+        reconciled.push({ cardIndex: entry.cardIndex, localIndex });
+      }
+    } else {
+      reconciled.push(entry);
+    }
+  }
+  return reconciled;
+}
+
 export function ChatFindBar({
   request,
   onClose,
@@ -151,6 +175,10 @@ export function ChatFindBar({
     query: "",
     index: 0,
   });
+  const [turnDomCounts, setTurnDomCounts] = React.useState<{
+    query: string;
+    counts: Record<number, number>;
+  }>({ query: "", counts: {} });
   const [turnRefreshVersion, setTurnRefreshVersion] = React.useState(0);
   const getLocalSearch = useStableCallback(() => localSearch);
   const getTurnDeck = useStableCallback(() => turnDeck);
@@ -160,10 +188,18 @@ export function ChatFindBar({
   const isTurnDeck = Boolean(turnDeck);
   const hasLocalSearch = !isTurnDeck && Boolean(localSearch);
 
-  const turnMatches = React.useMemo(() => {
+  const rawTurnMatches = React.useMemo(() => {
     void turnRefreshVersion;
     return turnDeck && query.trim() ? findTurnCardMatches(turnDeck.getCards(), query) : [];
   }, [query, turnDeck, turnRefreshVersion]);
+  const turnMatches = React.useMemo(
+    () =>
+      reconcileTurnCardMatchesWithDom(
+        rawTurnMatches,
+        turnDomCounts.query === query ? turnDomCounts.counts : {},
+      ),
+    [query, rawTurnMatches, turnDomCounts],
+  );
   const turnCurrent = turnSelection.query === query ? turnSelection.index : 0;
   const clampedTurnCurrent =
     turnMatches.length > 0 ? Math.min(turnCurrent, turnMatches.length - 1) : 0;
@@ -254,25 +290,31 @@ export function ChatFindBar({
   // Tracks the card index awaiting DOM mount before revealing/clearing so a
   // search effect firing against the outgoing card never clears the pending reveal.
   const pendingRevealCardRef = React.useRef<number | null>(null);
-  const lastQueriedTurnRef = React.useRef<string>("");
+  const lastSelectedTurnRef = React.useRef<{ query: string; cardIndex: number } | null>(null);
 
-  // In TurnDeck mode, jump to the first matching turn card when the query changes.
+  // In TurnDeck mode, jump to the active matching turn card when the query changes
+  // or DOM reconciliation discards a phantom match and advances to the next card.
   React.useEffect(() => {
-    if (!isTurnDeck) {
+    if (!isTurnDeck || !query.trim()) {
       pendingRevealCardRef.current = null;
-      lastQueriedTurnRef.current = "";
+      lastSelectedTurnRef.current = null;
       return;
     }
-    if (lastQueriedTurnRef.current === query) return;
-    lastQueriedTurnRef.current = query;
-    const first = turnMatches[0];
-    if (first) {
-      pendingRevealCardRef.current = first.cardIndex;
-      getTurnDeck()?.onSelectTurnIndex(first.cardIndex);
-    } else {
+    if (!activeTurnMatch) {
       pendingRevealCardRef.current = null;
+      lastSelectedTurnRef.current = null;
+      return;
     }
-  }, [getTurnDeck, isTurnDeck, query, turnMatches]);
+    if (
+      lastSelectedTurnRef.current?.query === query &&
+      lastSelectedTurnRef.current.cardIndex === activeTurnMatch.cardIndex
+    ) {
+      return;
+    }
+    lastSelectedTurnRef.current = { query, cardIndex: activeTurnMatch.cardIndex };
+    pendingRevealCardRef.current = activeTurnMatch.cardIndex;
+    getTurnDeck()?.onSelectTurnIndex(activeTurnMatch.cardIndex);
+  }, [activeTurnMatch, getTurnDeck, isTurnDeck, query]);
 
   // Search now, and again whenever the transcript changes under the query.
   // check-aiden-rules: allow no-unreasoned-state-sync clears DOM find highlights and resets remote search results when the query empties
@@ -371,8 +413,8 @@ export function ChatFindBar({
     };
     const search = (reveal: boolean) => {
       if (isTurnDeck) {
+        const mounted = mountedTurnIndex();
         if (activeTurnMatch) {
-          const mounted = mountedTurnIndex();
           // Target card has not mounted yet: keep pendingRevealCardRef intact
           // and avoid painting or revealing matches on the outgoing card.
           if (mounted !== null && mounted !== activeTurnMatch.cardIndex) {
@@ -381,6 +423,13 @@ export function ChatFindBar({
           }
         }
         const found = findChatMatches(transcript, query);
+        if (mounted !== null && query.trim()) {
+          setTurnDomCounts((prev) => {
+            const base = prev.query === query ? prev.counts : {};
+            if (base[mounted] === found.length) return prev;
+            return { query, counts: { ...base, [mounted]: found.length } };
+          });
+        }
         setMatches(found);
         const localIdx = activeTurnMatch
           ? Math.min(activeTurnMatch.localIndex, Math.max(found.length - 1, 0))
@@ -462,6 +511,7 @@ export function ChatFindBar({
     if (usingTurnMatches) {
       const next = (clampedTurnCurrent + direction + turnMatches.length) % turnMatches.length;
       const target = turnMatches[next]!;
+      lastSelectedTurnRef.current = { query, cardIndex: target.cardIndex };
       pendingRevealCardRef.current = target.cardIndex;
       setTurnSelection({ query, index: next });
       getTurnDeck()?.onSelectTurnIndex(target.cardIndex);

@@ -49,14 +49,19 @@ import {
 } from "../lib/live-turn-store";
 import { resolveAgentActivity, type AgentActivity, type ToolActivity } from "../lib/agent-activity";
 import { useUsageLimitNow } from "../lib/use-usage-limit-wait";
+import { useStableCallback } from "../lib/use-stable-callback";
 import {
-  buildTurnCards,
+  advanceTurnDeckLiveGrouping,
+  buildTurnCardsWithLiveGrouping,
   computeVisibleDotWindow,
+  createInitialTurnDeckLiveGrouping,
   createInitialWheelGestureState,
   decideWheelTurnStep,
+  isTurnDeckLiveActive,
   normalizeWheelDelta,
   WHEEL_MIN_DELTA_PX,
   type TurnCard,
+  type TurnDeckLiveGroupingState,
   type TurnDotKind,
   type WheelGestureState,
 } from "../lib/turn-deck";
@@ -109,6 +114,8 @@ export interface TurnDeckProps {
   visualFollowUpBusy?: boolean;
   /** External turn jump (e.g. from TurnDeck-aware ⌘F Find in chat). */
   jumpToTurn?: { chatId?: string; index: number; nonce: number } | null;
+  /** Shared live prompt/steering grouping state mirrored for the ⌘F Find adapter. */
+  liveGroupingRef?: React.RefObject<TurnDeckLiveGroupingState | null>;
   compact?: boolean;
 }
 
@@ -256,6 +263,7 @@ const TurnScrubberRail = React.memo(function TurnScrubberRail({
 
   // Preserve keyboard focus on the newly active dot when Arrow stepping shifts
   // the 11-dot sliding window in >11-turn chats.
+  // check-aiden-rules: allow no-unreasoned-state-sync measures shifted dot DOM offsetTop and railHeight after moving keyboard focus
   React.useLayoutEffect(() => {
     if (!restoreDotFocusRef.current) return;
     restoreDotFocusRef.current = false;
@@ -955,105 +963,52 @@ export const TurnDeck = React.memo(function TurnDeck({
   onVisualPrompt,
   visualFollowUpBusy = false,
   jumpToTurn,
+  liveGroupingRef,
   compact = false,
 }: TurnDeckProps) {
   const liveLayout = useLiveTurnListLayout(liveTurnStore);
   const livePhase = useLiveTurnPhase(liveTurnStore ?? IDLE_LIVE_TURN_STORE);
-  const liveActive = Boolean(
-    liveLayout?.hasStreamingText ||
-    liveLayout?.streamingRowVisibleBase ||
-    liveLayout?.liveImageArtifactIdsKey ||
-    liveLayout?.hasVisualDrafts ||
-    livePhase?.isStartingGeneration ||
-    liveTurnContext?.detachedActive ||
-    (liveTurnContext?.detachedContent !== null && liveTurnContext?.detachedContent !== undefined),
-  );
+  const liveActive = isTurnDeckLiveActive({
+    hasStreamingText: liveLayout?.hasStreamingText,
+    streamingRowVisibleBase: liveLayout?.streamingRowVisibleBase,
+    liveImageArtifactIdsKey: liveLayout?.liveImageArtifactIdsKey,
+    hasVisualDrafts: liveLayout?.hasVisualDrafts,
+    isStartingGeneration: livePhase?.isStartingGeneration,
+    detachedActive: liveTurnContext?.detachedActive,
+    detachedContent: liveTurnContext?.detachedContent,
+  });
   const handoffMessageId = liveLayout?.persistedHandoffMessageId ?? null;
 
   // Track the prompt that initiated the active live run (and any mid-run steered
   // prompts appended before its reply settles) so steering never strands the
   // initial prompt or remounts the live reply onto a new card prematurely.
-  const liveRunRef = React.useRef<{
-    chatId: string;
-    promptId: string;
-    handoffId: string | null;
-  } | null>(null);
-  const steeredToPromptRef = React.useRef<{ chatId: string; map: Map<string, string> }>({
-    chatId,
-    map: new Map(),
-  });
-  if (steeredToPromptRef.current.chatId !== chatId) {
-    steeredToPromptRef.current = { chatId, map: new Map() };
-    liveRunRef.current = null;
+  const [liveGroupingState, setLiveGroupingState] = React.useState<TurnDeckLiveGroupingState>(() =>
+    createInitialTurnDeckLiveGrouping(chatId),
+  );
+  const liveGrouping = React.useMemo(
+    () =>
+      advanceTurnDeckLiveGrouping(liveGroupingState, {
+        chatId,
+        messages,
+        liveActive,
+        handoffMessageId,
+      }),
+    [chatId, handoffMessageId, liveActive, liveGroupingState, messages],
+  );
+  if (liveGrouping !== liveGroupingState) {
+    setLiveGroupingState(liveGrouping);
   }
-  if (
-    !liveActive ||
-    (liveRunRef.current &&
-      (liveRunRef.current.chatId !== chatId ||
-        (liveRunRef.current.handoffId && liveRunRef.current.handoffId !== handoffMessageId)))
-  ) {
-    liveRunRef.current = null;
-  }
-  if (liveActive) {
-    if (!liveRunRef.current) {
-      let promptId: string | null = null;
-      if (handoffMessageId) {
-        const handoffIdx = messages.findIndex((m) => m.id === handoffMessageId);
-        for (let i = handoffIdx - 1; i >= 0; i -= 1) {
-          const msg = messages[i]!;
-          if (msg.notice) continue;
-          if (msg.role === "user") {
-            promptId = msg.id;
-            break;
-          }
-          if (msg.role === "assistant") break;
-        }
-      } else {
-        for (let i = messages.length - 1; i >= 0; i -= 1) {
-          const msg = messages[i]!;
-          if (msg.notice) continue;
-          if (msg.role === "user") {
-            promptId = msg.id;
-            break;
-          }
-          if (msg.role === "assistant") break;
-        }
-      }
-      if (promptId) {
-        liveRunRef.current = { chatId, promptId, handoffId: handoffMessageId };
-      }
-    } else if (handoffMessageId) {
-      liveRunRef.current.handoffId = handoffMessageId;
-    }
-
-    // Any consecutive user message appended after the run's prompt before an
-    // assistant reply arrives is a mid-run steer belonging to this same turn.
-    if (liveRunRef.current) {
-      const promptIdx = messages.findIndex((m) => m.id === liveRunRef.current?.promptId);
-      if (promptIdx >= 0) {
-        for (let i = promptIdx + 1; i < messages.length; i += 1) {
-          const msg = messages[i]!;
-          if (msg.notice) continue;
-          if (msg.role === "assistant") break;
-          if (msg.role === "user") {
-            steeredToPromptRef.current.map.set(msg.id, liveRunRef.current.promptId);
-          }
-        }
-      }
-    }
-  }
-  const livePromptMessageId = liveRunRef.current?.promptId ?? null;
-  const steeredMap = steeredToPromptRef.current.map;
+  React.useLayoutEffect(() => {
+    if (liveGroupingRef) liveGroupingRef.current = liveGrouping;
+  }, [liveGrouping, liveGroupingRef]);
 
   const cards = React.useMemo<TurnCard[]>(
     () =>
-      buildTurnCards(messages, {
+      buildTurnCardsWithLiveGrouping(messages, liveGrouping, {
         liveActive,
-        persistedHandoffMessageId: handoffMessageId,
-        livePromptMessageId,
-        steeredToPrompt: steeredMap.size > 0 ? steeredMap : undefined,
+        handoffMessageId,
       }),
-    [handoffMessageId, liveActive, livePromptMessageId, messages, steeredMap],
+    [handoffMessageId, liveActive, liveGrouping, messages],
   );
 
   const [nav, setNav] = React.useState<TurnNavState>(() => ({
@@ -1071,9 +1026,11 @@ export const TurnDeck = React.memo(function TurnDeck({
   const clearHoverRef = React.useRef<(() => void) | null>(null);
   const restoreDotFocusRef = React.useRef(false);
   const navIndexRef = React.useRef(nav.index);
-  navIndexRef.current = nav.index;
   const cardCountRef = React.useRef(cards.length);
-  cardCountRef.current = cards.length;
+  React.useLayoutEffect(() => {
+    navIndexRef.current = nav.index;
+    cardCountRef.current = cards.length;
+  }, [cards.length, nav.index]);
   const wheelGestureRef = React.useRef<WheelGestureState>(createInitialWheelGestureState());
   const cachedWheelTargetRef = React.useRef<{
     target: EventTarget | null;
@@ -1091,6 +1048,7 @@ export const TurnDeck = React.memo(function TurnDeck({
   }, []);
 
   const lastJumpNonceRef = React.useRef<number | null>(null);
+  // check-aiden-rules: allow no-unreasoned-state-sync applies imperative Find-in-chat turn jump requests and resets hover rail
   React.useEffect(() => {
     if (!jumpToTurn) return;
     if (jumpToTurn.chatId && jumpToTurn.chatId !== chatId) return;
@@ -1108,6 +1066,7 @@ export const TurnDeck = React.memo(function TurnDeck({
 
   // Clamp or auto-snap to the newest turn when switching chats, sending a prompt,
   // or starting a live turn while following the tail.
+  // check-aiden-rules: allow no-unreasoned-state-sync resets wheel/hover DOM state and clamps active turn index before paint on chat switch or tail growth
   React.useLayoutEffect(() => {
     const lastIndex = Math.max(0, cards.length - 1);
     const currentIndex = navIndexRef.current;
@@ -1488,18 +1447,13 @@ export const TurnDeck = React.memo(function TurnDeck({
 
   const forkMenuHandlerRef = React.useRef<DelegatedForkMenuHandle | null>(null);
   const forkEnabled = Boolean(onFork);
-  const onForkRef = React.useRef(onFork);
-  const onForkWithSummaryRef = React.useRef(onForkWithSummary);
-  onForkRef.current = onFork;
-  onForkWithSummaryRef.current = onForkWithSummary;
-  const stableOnFork = React.useCallback((messageId: string, position: ChatForkPosition) => {
-    onForkRef.current?.(messageId, position);
-  }, []);
-  const stableOnForkWithSummary = React.useCallback(
+  const stableOnFork = useStableCallback((messageId: string, position: ChatForkPosition) => {
+    onFork?.(messageId, position);
+  });
+  const stableOnForkWithSummary = useStableCallback(
     (messageId: string, position: ChatForkPosition) => {
-      onForkWithSummaryRef.current?.(messageId, position);
+      onForkWithSummary?.(messageId, position);
     },
-    [],
   );
   const handleTranscriptContextMenu = React.useCallback(
     (event: React.MouseEvent<HTMLDivElement>) => {

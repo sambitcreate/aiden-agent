@@ -528,11 +528,7 @@ export function ScrollArea({
   }, [autoScrollResetKey, autoScrollToBottom, dispatchFollow, lockViewport, scheduleFollowBottom]);
 
   React.useLayoutEffect(() => {
-    if (lockViewport) {
-      setAtTop(true);
-      setAtScrollEnd(true);
-      return;
-    }
+    if (lockViewport) return;
     const element = viewport.current;
     const contentElement = content.current;
     if (!element) return;
@@ -593,10 +589,13 @@ export function ScrollArea({
     }
   }, [lockViewport]);
 
+  const effectiveAtTop = lockViewport || atTop;
+  const effectiveAtScrollEnd = lockViewport || atScrollEnd;
+
   return (
     <div
       data-scroll-area
-      data-scroll-at-top={atTop}
+      data-scroll-at-top={effectiveAtTop}
       className={cn("relative isolate h-full min-h-0 overflow-hidden bg-background", className)}
       // Sticky descendants (transcript section headers) rest just below the
       // overlaid toolbar instead of sliding underneath it.
@@ -618,8 +617,8 @@ export function ScrollArea({
           <div
             ref={viewport}
             data-scroll-restoration-id={scrollRestorationId}
-            data-scroll-top={atTop}
-            data-scroll-bottom={atScrollEnd}
+            data-scroll-top={effectiveAtTop}
+            data-scroll-bottom={effectiveAtScrollEnd}
             data-follow={autoScrollToBottom ? following : undefined}
             {...(focusRegion
               ? {

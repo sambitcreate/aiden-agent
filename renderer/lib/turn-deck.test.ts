@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  advanceTurnDeckLiveGrouping,
   buildTurnCards,
+  buildTurnCardsWithLiveGrouping,
   computeVisibleDotWindow,
+  createInitialTurnDeckLiveGrouping,
   createInitialWheelGestureState,
   decideWheelTurnStep,
   findTurnCardMatches,
@@ -254,6 +257,85 @@ describe("findTurnCardMatches", () => {
     assert.deepEqual(findTurnCardMatches(cards, "live audit summary"), [
       { cardIndex: 1, localIndex: 0 },
     ]);
+  });
+
+  it("matches findChatMatches text-run boundaries across inline formatting, HTML tags, and fenced code", () => {
+    const cards = buildTurnCards([
+      userMsg("u1", "Check formatting"),
+      assistantMsg(
+        "a1",
+        [
+          'Hello **world** and <a href="https://hidden-attr.example">Visible Link</a>.',
+          "",
+          "```ts",
+          "const marker = '**literal**';",
+          "```",
+        ].join("\n"),
+      ),
+    ]);
+
+    // Cross-node prose query ("Hello world") does not match a single DOM text node.
+    assert.deepEqual(findTurnCardMatches(cards, "Hello world"), []);
+    // Individual text runs inside formatting and HTML elements remain searchable.
+    assert.deepEqual(findTurnCardMatches(cards, "world"), [{ cardIndex: 0, localIndex: 0 }]);
+    assert.deepEqual(findTurnCardMatches(cards, "Visible Link"), [{ cardIndex: 0, localIndex: 0 }]);
+    // Raw HTML attribute URLs are excluded.
+    assert.deepEqual(findTurnCardMatches(cards, "hidden-attr.example"), []);
+    // Fenced code blocks preserve literal Markdown characters verbatim.
+    assert.deepEqual(findTurnCardMatches(cards, "**literal**"), [{ cardIndex: 0, localIndex: 0 }]);
+  });
+
+  it("keeps live prompt and mid-run steer grouping identical via advanceTurnDeckLiveGrouping", () => {
+    const u1 = userMsg("u1", "Initial request");
+    const u2 = userMsg("u2", "Steer with alpha detail");
+    const a1 = assistantMsg("a1", "Done with alpha detail.");
+
+    let grouping = createInitialTurnDeckLiveGrouping("chat-1");
+    grouping = advanceTurnDeckLiveGrouping(grouping, {
+      chatId: "chat-1",
+      messages: [u1],
+      liveActive: true,
+      handoffMessageId: null,
+    });
+    grouping = advanceTurnDeckLiveGrouping(grouping, {
+      chatId: "chat-1",
+      messages: [u1, u2],
+      liveActive: true,
+      handoffMessageId: null,
+    });
+    // Idempotent when called again with the same inputs.
+    assert.equal(
+      advanceTurnDeckLiveGrouping(grouping, {
+        chatId: "chat-1",
+        messages: [u1, u2],
+        liveActive: true,
+        handoffMessageId: null,
+      }),
+      grouping,
+    );
+
+    const liveCards = buildTurnCardsWithLiveGrouping([u1, u2], grouping, {
+      liveActive: true,
+      handoffMessageId: null,
+      liveSearch: { content: "Working on alpha" },
+    });
+    assert.equal(liveCards.length, 1);
+    assert.deepEqual(findTurnCardMatches(liveCards, "Steer with alpha"), [
+      { cardIndex: 0, localIndex: 0 },
+    ]);
+
+    const settledGrouping = advanceTurnDeckLiveGrouping(grouping, {
+      chatId: "chat-1",
+      messages: [u1, u2, a1],
+      liveActive: false,
+      handoffMessageId: null,
+    });
+    const settledCards = buildTurnCardsWithLiveGrouping([u1, u2, a1], settledGrouping, {
+      liveActive: false,
+      handoffMessageId: null,
+    });
+    assert.equal(settledCards.length, 1);
+    assert.deepEqual(settledCards[0]?.steeredUserMessages, [u2]);
   });
 });
 

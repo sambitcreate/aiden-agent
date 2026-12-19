@@ -152,7 +152,9 @@ export function MessageAttachmentPreviewProvider({ children }: React.PropsWithCh
   const [session, setSession] = React.useState<PreviewSession | null>(null);
   const [failedImageIds, setFailedImageIds] = React.useState<ReadonlySet<string>>(() => new Set());
   const failedImageIdsRef = React.useRef(failedImageIds);
-  failedImageIdsRef.current = failedImageIds;
+  React.useLayoutEffect(() => {
+    failedImageIdsRef.current = failedImageIds;
+  }, [failedImageIds]);
   const previewTriggerRef = React.useRef<HTMLButtonElement | null>(null);
   const previewAttachmentIdRef = React.useRef<string | undefined>(undefined);
   const previewBodyRef = React.useRef<HTMLDivElement | null>(null);
