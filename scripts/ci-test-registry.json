@@ -1685,7 +1685,7 @@
         "renderer/components/bot-avatar.test.tsx",
         "renderer/components/aiden-activity-mark.test.tsx",
         "renderer/components/ui-info-hint.test.tsx",
-        "renderer/components/model-picker.test.tsx",
+        "renderer/components/model-list-panel.test.tsx",
         "renderer/components/model-hover-details.test.tsx",
         "renderer/lib/model-details.test.ts",
         "renderer/lib/google-provider-migration.test.ts",
