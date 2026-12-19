@@ -125,6 +125,7 @@ function settingsValue(
     defaultMcpEnabled: input.scheduledDefaultMcpEnabled === true,
     defaultNotify: input.scheduledDefaultNotify !== false,
     keepAwakeWhileWorking: input.keepAwakeWhileWorking !== false,
+    ...(input.keepAwakeForBotRoutines === true ? { keepAwakeForBotRoutines: true } : {}),
     defaultTimezone: dependencies.validateTimezone(
       input.scheduledDefaultTimezone ?? dependencies.systemTimezone(),
     ),

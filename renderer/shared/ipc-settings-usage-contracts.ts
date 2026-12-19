@@ -393,6 +393,8 @@ export interface AppSettings extends AidenLiveSettingsFields {
   chatCheckBacks?: boolean;
   /** Settings → Scheduled tasks → While you're away. Omitted means on; only `false` is stored. */
   keepAwakeWhileWorking?: boolean;
+  /** Hold awake on AC power within 60 minutes of an upcoming recurring Bot routine. */
+  keepAwakeForBotRoutines?: boolean;
   /** Aiden assistant window, hotkey, and proactivity settings. */
   assistant?: AssistantConfig;
   /** Device-local display name used by the private usage profile. */

@@ -4471,6 +4471,70 @@ final class AidenRemoteClient: @unchecked Sendable {
         return result
     }
 
+    // MARK: Revision 75 (push:alerts)
+
+    func registerPush(
+        _ registration: AidenRemotePushRegistration,
+        idempotencyKey: UUID = UUID()
+    ) async throws -> AidenRemotePushRegistrationResponse {
+        try await send(
+            method: "PUT",
+            path: ["device", "push"],
+            body: registration,
+            headers: idempotencyHeaders(idempotencyKey)
+        )
+    }
+
+    func unregisterPush(
+        idempotencyKey: UUID = UUID()
+    ) async throws -> AidenRemotePushDisableResponse {
+        try await send(
+            method: "DELETE",
+            path: ["device", "push"],
+            headers: idempotencyHeaders(idempotencyKey)
+        )
+    }
+
+    func sendTestPush(
+        idempotencyKey: UUID = UUID()
+    ) async throws -> AidenRemotePushTestResponse {
+        try await send(
+            method: "POST",
+            path: ["device", "push", "test"],
+            headers: idempotencyHeaders(idempotencyKey),
+            acceptedStatus: [202]
+        )
+    }
+
+    func registerLiveActivityPushToken(
+        runId: String,
+        token: String,
+        idempotencyKey: UUID = UUID()
+    ) async throws {
+        try validateSafeIdentifier(runId, maximumScalars: AidenRemoteProtocol.maxIdentifierLength)
+        let encoded = try JSONEncoder().encode(AidenRemoteLiveActivityTokenRequest(token: token))
+        try await sendWithoutResponse(
+            method: "PUT",
+            path: ["device", "push", "live-activities", runId],
+            body: encoded,
+            headers: idempotencyHeaders(idempotencyKey),
+            acceptedStatus: [204]
+        )
+    }
+
+    func removeLiveActivityPushToken(
+        runId: String,
+        idempotencyKey: UUID = UUID()
+    ) async throws {
+        try validateSafeIdentifier(runId, maximumScalars: AidenRemoteProtocol.maxIdentifierLength)
+        try await sendWithoutResponse(
+            method: "DELETE",
+            path: ["device", "push", "live-activities", runId],
+            headers: idempotencyHeaders(idempotencyKey),
+            acceptedStatus: [204]
+        )
+    }
+
     private func eventStream(
         path: [String],
         expectedStreamId: String?,

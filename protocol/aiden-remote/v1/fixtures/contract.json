@@ -1,5 +1,5 @@
 {
-  "contractRevision": 74,
+  "contractRevision": 75,
   "peerRouteAdvertisement": {
     "feature": "peer-routes-v1",
     "routes": [
@@ -102,6 +102,7 @@
     "chat:new-worktree",
     "inbox:events",
     "live:voice",
+    "push:alerts",
     "questions:respond",
     "runs:control",
     "runs:observe",
@@ -2357,7 +2358,7 @@
     "instanceId": "instance_fixture_01",
     "displayName": "Fixture Aiden",
     "platform": "mac",
-    "contractRevision": 74,
+    "contractRevision": 75,
     "pairingRequests": true
   },
   "hostFeedEvents": [

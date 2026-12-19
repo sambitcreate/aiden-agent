@@ -19,6 +19,7 @@ import { botsApi } from "../../lib/ipc-bots";
 import { userFacingErrorMessage } from "../../lib/ipc-error";
 import type { BotRoutine } from "../../../main/services/scheduled-bot-routines";
 import { formatBotRoutineLabel } from "../../shared/bot-routine-label";
+import { parseBotRoutineApprovedReadActions } from "../../shared/bot-routine-read-scope";
 import {
   BOT_ROUTINE_MAX_MONTH_DAY,
   type BotRoutineSchedule,
@@ -136,6 +137,9 @@ export function BotRoutineEditor({
   const initial = source ? formFromRoutine(source) : { ...defaultSchedule(), name: "", prompt: "" };
   const [name, setName] = React.useState(initial.name);
   const [prompt, setPrompt] = React.useState(initial.prompt);
+  const [approvedReadActionsText, setApprovedReadActionsText] = React.useState(
+    (routine?.approvedReadActions ?? []).join(", "),
+  );
   const [kind, setKind] = React.useState<BotRoutineScheduleKind>(initial.kind);
   const [time, setTime] = React.useState(initial.time);
   const [date, setDate] = React.useState(initial.date);
@@ -170,6 +174,21 @@ export function BotRoutineEditor({
     if (!name.trim()) return setError("Give the routine a name.");
     if (!prompt.trim()) return setError("Tell the Bot what to do.");
     if (!("schedule" in scheduled)) return setError(scheduled.error);
+    const rawReadActions = approvedReadActionsText
+      .split(/[\n,]+/u)
+      .map((entry) => entry.trim())
+      .filter((entry) => entry.length > 0);
+    let approvedReadActions: string[] | undefined;
+    try {
+      approvedReadActions =
+        rawReadActions.length > 0 ? parseBotRoutineApprovedReadActions(rawReadActions) : [];
+    } catch (caught) {
+      return setError(
+        caught instanceof Error
+          ? caught.message
+          : "Only read-only connector action slugs can be pre-approved.",
+      );
+    }
     setBusy(true);
     setError(null);
     try {
@@ -183,6 +202,7 @@ export function BotRoutineEditor({
             schedule: scheduled.schedule,
             prompt: prompt.trim(),
             timezone,
+            approvedReadActions: approvedReadActions ?? [],
           })
         : await botsApi.routines.create({
             botId: bot.id,
@@ -190,6 +210,9 @@ export function BotRoutineEditor({
             schedule: scheduled.schedule,
             prompt: prompt.trim(),
             timezone,
+            ...(approvedReadActions && approvedReadActions.length > 0
+              ? { approvedReadActions }
+              : {}),
           });
       onSaved(saved);
       onOpenChange(false);
@@ -351,6 +374,22 @@ export function BotRoutineEditor({
             disabled={busy}
             onChange={(event) => setPrompt(event.target.value)}
           />
+        </div>
+        <div className="flex flex-col gap-1.5">
+          <FieldLabel htmlFor={`${formId}-approved-reads`} className="text-small-strong">
+            Pre-approved read-only actions (optional)
+          </FieldLabel>
+          <Input
+            id={`${formId}-approved-reads`}
+            value={approvedReadActionsText}
+            placeholder="gmail_fetch_emails, calendar_list_events"
+            disabled={busy}
+            onChange={(event) => setApprovedReadActionsText(event.target.value)}
+          />
+          <Text as="p" variant="small" color="secondary">
+            Comma-separated read-only connector action slugs allowed to run unattended on this
+            routine. Cleared automatically if the Bot rewrites the routine prompt.
+          </Text>
         </div>
         {routine ? (
           <div className="pt-1">

@@ -23,6 +23,7 @@ import {
   createBotRoutineExecutor,
   type BotRoutineExecutorPorts,
 } from "../../../main/services/scheduled-bot-routines.js";
+import type { BotDeliveryFunnel } from "../../../main/services/bot-delivery/funnel.js";
 import { addProtectedAgentConfigRoots } from "../../../main/services/protected-agent-config-paths.js";
 import {
   assertScheduledMcpServerBindings,
@@ -638,12 +639,15 @@ export function createCliScheduler(agentDir: string) {
   );
   const active = new Map<string, AbortController>();
   let botPorts: BotRoutineExecutorPorts | undefined;
+  let botDeliver: BotDeliveryFunnel["deliver"] | undefined;
+  let onBotRoutineRemoved: ((botId: string, routineId: string) => Promise<void>) | undefined;
   const routineExecutor = createBotRoutineExecutor({
     store,
     ports: () => {
       if (!botPorts) throw new Error("Durable Bot routines are not available on this computer.");
       return botPorts;
     },
+    deliver: async (input) => (botDeliver ? botDeliver(input) : "suppressed"),
     broadcast: () => {},
     onRecordRunError: (taskId, error) =>
       process.stderr.write(
@@ -1303,7 +1307,11 @@ export function createCliScheduler(agentDir: string) {
     },
     async remove(...args: Parameters<typeof baseService.remove>) {
       const [id] = args;
+      const existing = await store.get(id).catch(() => undefined);
       await baseService.remove(...args);
+      if (existing?.botId && onBotRoutineRemoved) {
+        await onBotRoutineRemoved(existing.botId, id).catch(() => undefined);
+      }
       await codemodeStateStore.update((draft) => {
         delete draft.entries[id];
       });
@@ -1455,6 +1463,12 @@ export function createCliScheduler(agentDir: string) {
     command,
     setBotPorts(ports: BotRoutineExecutorPorts) {
       botPorts = ports;
+    },
+    setBotDelivery(deliver: BotDeliveryFunnel["deliver"]) {
+      botDeliver = deliver;
+    },
+    setOnBotRoutineRemoved(handler: (botId: string, routineId: string) => Promise<void>) {
+      onBotRoutineRemoved = handler;
     },
   };
 }

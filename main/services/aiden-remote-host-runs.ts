@@ -382,7 +382,7 @@ export function hostRunEndedEvent(summary: HostRunSummary): AidenRemoteRunEvent 
  * card), or whose details were too large to journal, can be denied from a
  * phone but allowed only on the host.
  */
-function phoneMayAllow(payload: Record<string, unknown>): boolean {
+export function phoneMayAllow(payload: Record<string, unknown>): boolean {
   if (payload.detailsOmitted === true) return false;
   const details = isRecord(payload.details) ? payload.details : undefined;
   return (
