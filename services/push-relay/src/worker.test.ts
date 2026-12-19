@@ -11,6 +11,8 @@ const rsaKey = generateKeyPairSync("rsa", { modulusLength: 2048 })
   .privateKey.export({ type: "pkcs8", format: "pem" })
   .toString();
 
+const TEST_RELAY_TOKEN = "relay-test-token-0123456789abcdef";
+
 function baseEnv(overrides: Partial<PushRelayEnv> = {}): PushRelayEnv {
   return {
     APNS_KEY_P8: ecKey,
@@ -22,14 +24,19 @@ function baseEnv(overrides: Partial<PushRelayEnv> = {}): PushRelayEnv {
       client_email: "push@aiden-test.iam.gserviceaccount.com",
       private_key: rsaKey,
     }),
+    RELAY_AUTH_TOKEN: TEST_RELAY_TOKEN,
     ...overrides,
   };
 }
 
-function sendReq(body: unknown): Request {
+function sendReq(body: unknown, authHeader: string | null = `Bearer ${TEST_RELAY_TOKEN}`): Request {
   return new Request("https://push.example.test/v1/send", {
     method: "POST",
-    headers: { "content-type": "application/json", "cf-connecting-ip": "203.0.113.1" },
+    headers: {
+      "content-type": "application/json",
+      "cf-connecting-ip": "203.0.113.1",
+      ...(authHeader !== null ? { authorization: authHeader } : {}),
+    },
     body: JSON.stringify(body),
   });
 }
@@ -150,10 +157,28 @@ test("rejects invalid UTF-8 with 400, normalizes iOS token case in PER_TOKEN, an
     now: () => clock,
   });
 
+  // Fail closed when RELAY_AUTH_TOKEN is missing (503) or caller auth is missing/wrong (401)
+  const unconfiguredRes = await handler.fetch(
+    sendReq({}),
+    baseEnv({ RELAY_AUTH_TOKEN: undefined }),
+  );
+  assert.equal(unconfiguredRes.status, 503);
+  assert.deepEqual(await unconfiguredRes.json(), { status: "unconfigured" });
+
+  const missingAuthRes = await handler.fetch(sendReq({}, null), baseEnv());
+  assert.equal(missingAuthRes.status, 401);
+  assert.deepEqual(await missingAuthRes.json(), { status: "unauthorized" });
+
+  const wrongAuthRes = await handler.fetch(sendReq({}, "Bearer wrong-token"), baseEnv());
+  assert.equal(wrongAuthRes.status, 401);
+
   // Invalid UTF-8 bytes -> 400 invalid (not 500)
   const badUtf8 = new Request("https://push.example.test/v1/send", {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: {
+      "content-type": "application/json",
+      authorization: `Bearer ${TEST_RELAY_TOKEN}`,
+    },
     body: new Uint8Array([0xff, 0xfe, 0xfd]),
   });
   const utf8Res = await handler.fetch(badUtf8, baseEnv());

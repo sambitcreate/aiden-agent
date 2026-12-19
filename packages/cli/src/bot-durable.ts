@@ -52,6 +52,7 @@ import {
   isComposioServiceToolDescriptor,
 } from "../../../main/services/composio-service-tool.js";
 import { mcpAgentToolDescriptor } from "../../../main/services/mcp-agent-tool-descriptor.js";
+import { mcpAgentToolIdentity } from "../../../main/services/mcp-tool-identity.js";
 import type { BotRuntimeAuthorityAdmission } from "../../../main/services/bot-runtime-authority.js";
 import type { createBotApplicationService } from "../../../main/services/bot-application-service.js";
 import type { createBotRuntimeAuthorityResolver } from "../../../main/services/bot-runtime-authority.js";
@@ -89,7 +90,11 @@ import {
 import { wakeUpCandidate } from "../../../main/services/bot-wake-ups/wake-up-candidate.js";
 import type { BotWakeUps } from "../../../main/services/bot-wake-ups/wake-ups.js";
 import type { createBotRoutineProposalService } from "../../../main/services/bot-routine-proposals.js";
-import type { BotRoutineService } from "../../../main/services/scheduled-bot-routines.js";
+import {
+  botRoutineTaskIdOf,
+  type BotRoutineService,
+} from "../../../main/services/scheduled-bot-routines.js";
+import { routineApprovedReadCallAllowed } from "../../../renderer/shared/bot-routine-read-scope.js";
 
 export interface CliDurableBotPorts {
   application: ReturnType<typeof createBotApplicationService>;
@@ -112,6 +117,11 @@ export interface CliDurableBotPorts {
   proposals?(): ReturnType<typeof createBotRoutineProposalService> | undefined;
   /** Late-bound per-Bot self wake-ups wired alongside `routines`. */
   wakeUps?(): BotWakeUps | undefined;
+  /** Read-only action slugs the person pre-approved for one routine task. */
+  routineApprovedReadActions?(
+    botId: string,
+    taskId: string,
+  ): Promise<readonly string[] | undefined>;
   /** Fence and remove a deleted Bot's delivery log so flushes never recreate it. */
   forgetDeliveryLog?(botId: string): Promise<void>;
 }
@@ -557,10 +567,47 @@ export async function createCliDurableBots(profileDir: string, ports: CliDurable
             };
           // An MCP descriptor is treated conservatively: all connection calls
           // ask the person, including providers without effect annotations.
-          // Nobody is watching an unattended routine turn, so refuse rather
-          // than waiting forever for an approval that has no consumer.
-          if (mcpAgentToolDescriptor(tool)) {
+          // On unattended routine turns, honor person-configured read-only
+          // `approvedReadActions` (matching desktop `bot-tool-assembly.ts`), and
+          // refuse anything else rather than waiting forever for an approval.
+          const descriptor = mcpAgentToolDescriptor(tool);
+          if (descriptor) {
             if (!botTurnAttended(call?.requestIds ?? [])) {
+              const requestIds = call?.requestIds ?? [];
+              const taskIds = new Set(
+                requestIds
+                  .map((requestId) => botRoutineTaskIdOf(requestId))
+                  .filter((id): id is string => Boolean(id)),
+              );
+              const singleTaskId =
+                requestIds.length > 0 && taskIds.size === 1 ? [...taskIds][0] : undefined;
+              if (singleTaskId && ports.routineApprovedReadActions) {
+                const identity = mcpAgentToolIdentity(tool);
+                const approved = await ports
+                  .routineApprovedReadActions(botId, singleTaskId)
+                  .catch(() => undefined);
+                const connection = identity
+                  ? lease.authority.connections.find(
+                      (candidate) =>
+                        candidate.sourceId === identity.serverId &&
+                        candidate.tools.some((entry) => entry.name === identity.toolName),
+                    )
+                  : undefined;
+                if (
+                  identity &&
+                  connection &&
+                  routineApprovedReadCallAllowed(approved, call?.args, {
+                    isComposioService: isComposioServiceToolDescriptor(descriptor),
+                    serverId: identity.serverId,
+                    remoteName: identity.toolName,
+                    destructive:
+                      (descriptor.annotations as { destructiveHint?: unknown } | undefined)
+                        ?.destructiveHint === true,
+                  })
+                ) {
+                  return { allowed: true };
+                }
+              }
               return {
                 allowed: false,
                 reason:

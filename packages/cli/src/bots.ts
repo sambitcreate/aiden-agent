@@ -700,6 +700,12 @@ export async function createCliBots(
           routines: () => routines,
           proposals: () => proposals,
           wakeUps: () => wakeUps,
+          routineApprovedReadActions: async (botId, taskId) => {
+            const task = await routineScheduler?.store.get(taskId);
+            return task?.botId === botId && task.wakeUp === undefined
+              ? task.approvedReadActions
+              : undefined;
+          },
           forgetDeliveryLog: (botId) => deliveryLog.forgetBot(botId),
           messagingEnabled: async () => botMessagingEnabled(await settings.load()),
           instructions: async (admission) => {

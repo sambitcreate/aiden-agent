@@ -12292,10 +12292,11 @@ test("revision 75 push registration routes require push:alerts, Idempotency-Key,
     } as never,
     hostRuns: {
       chatIdForRun: (runId: string) => {
-        if (runId === "run-99") return "chat-allowed";
+        if (runId === "run-99" || runId === "run-terminal") return "chat-allowed";
         if (runId === "run-hidden") return "chat-hidden";
         throw new AidenRemoteServiceError("not_found", "Run not found.", 404);
       },
+      isRunActive: (runId: string) => runId === "run-99",
       currentRunId: () => undefined,
       openRunEvents: () => undefined,
       cancel: async () => ({ runId: "", state: "cancelled" }),
@@ -12502,13 +12503,21 @@ test("revision 75 push registration routes require push:alerts, Idempotency-Key,
       "concurrent and sequential idempotent replays must not send twice",
     );
 
-    // Live activity register rejects unauthorized/hidden chat run and attaches response headers on 204
+    // Live activity register rejects unauthorized/hidden chat run, rejects terminal runs, and attaches response headers on 204
     const laHidden = await fetch(`${base}/device/push/live-activities/run-hidden`, {
       method: "PUT",
       headers: { ...authHeaders, "idempotency-key": "push-key-00000005h" },
       body: JSON.stringify({ token: "e".repeat(64) }),
     });
     assert.equal(laHidden.status, 404);
+
+    const laTerminal = await fetch(`${base}/device/push/live-activities/run-terminal`, {
+      method: "PUT",
+      headers: { ...authHeaders, "idempotency-key": "push-key-00000005t" },
+      body: JSON.stringify({ token: "e".repeat(64) }),
+    });
+    assert.equal(laTerminal.status, 404);
+    assert.equal((await laTerminal.json()).error?.code, "run_gone");
 
     const laPut = await fetch(`${base}/device/push/live-activities/run-99`, {
       method: "PUT",

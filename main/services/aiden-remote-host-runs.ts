@@ -503,6 +503,17 @@ export class AidenRemoteHostRunService {
     return summary.chatId;
   }
 
+  /** True when the run exists and has not reached a terminal state. */
+  isRunActive(runId: string): boolean {
+    const summary = this.options.registry.summary(runId);
+    return (
+      summary !== undefined &&
+      summary.state !== "done" &&
+      summary.state !== "failed" &&
+      summary.state !== "cancelled"
+    );
+  }
+
   /** The newest retained run for a chat; `run_gone` when none is retained. */
   currentRunId(chatId: string): string {
     const summary = this.options.registry.currentRunForChat(chatId);

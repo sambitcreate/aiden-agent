@@ -863,7 +863,7 @@ export interface AidenRemoteRouterDependencies {
     | "respondQuestion"
     | "submitInput"
   > &
-    Partial<Pick<AidenRemoteHostRunService, "currentPendingPrompt">>;
+    Partial<Pick<AidenRemoteHostRunService, "currentPendingPrompt" | "isRunActive">>;
   /** The host platform published by the opt-in `/health?detail=host` descriptor. */
   platform?: AidenRemoteHostPlatform;
   /** Revision 71: `GET /server`'s `host.kind`; the desktop app unless `aiden serve` says otherwise. */
@@ -3834,6 +3834,25 @@ export function createAidenRemoteRequestHandler(
   const admitDevice = (deviceId: string) => () => {
     dependencies.devices.acquireDeviceAuthorization(deviceId, false)();
   };
+  const devicePushLocks = new Map<string, Promise<void>>();
+  const withDevicePushLock = async <T>(deviceId: string, fn: () => Promise<T>): Promise<T> => {
+    const previous = devicePushLocks.get(deviceId) ?? Promise.resolve();
+    let release: (() => void) | undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const tail = previous.catch(() => undefined).then(() => gate);
+    devicePushLocks.set(deviceId, tail);
+    await previous.catch(() => undefined);
+    try {
+      return await fn();
+    } finally {
+      release?.();
+      if (devicePushLocks.get(deviceId) === tail) {
+        devicePushLocks.delete(deviceId);
+      }
+    }
+  };
   const MAX_PUSH_IDEMPOTENCY_ENTRIES = 512;
   const pushIdempotency = new Map<
     string,
@@ -4256,13 +4275,18 @@ export function createAidenRemoteRequestHandler(
             400,
           );
         }
-        const outcome = await runPushIdempotent(
-          device.id,
-          "PUT:/device/push",
-          key,
-          parsed,
-          async () => {
+        const outcome = await runPushIdempotent(device.id, "PUT:/device/push", key, parsed, () =>
+          withDevicePushLock(device.id, async () => {
+            const previous = (await dependencies.devices.listPushDevices?.())?.find(
+              (entry) => entry.deviceId === device.id,
+            );
             const stored = await dependencies.devices.setDevicePush!(device.id, parsed);
+            if (
+              previous &&
+              (previous.push.token !== stored.token || previous.push.platform !== stored.platform)
+            ) {
+              dependencies.push!.revokeDevice(device.id);
+            }
             const pairing = pushPairingTag(Buffer.from(stored.previewKey, "base64"));
             return {
               status: 200,
@@ -4272,7 +4296,7 @@ export function createAidenRemoteRequestHandler(
                 updatedAt: stored.updatedAt,
               },
             };
-          },
+          }),
         );
         writeJson(response, outcome.status, outcome.body);
         return;
@@ -4296,16 +4320,12 @@ export function createAidenRemoteRequestHandler(
           );
         }
         const key = requiredHeader(request, "idempotency-key", /^[\x21-\x7e]{16,128}$/u);
-        const outcome = await runPushIdempotent(
-          device.id,
-          "DELETE:/device/push",
-          key,
-          null,
-          async () => {
+        const outcome = await runPushIdempotent(device.id, "DELETE:/device/push", key, null, () =>
+          withDevicePushLock(device.id, async () => {
             await dependencies.devices.clearDevicePush!(device.id);
             dependencies.push!.revokeDevice(device.id);
             return { status: 200, body: { enabled: false } };
-          },
+          }),
         );
         writeJson(response, outcome.status, outcome.body);
         return;
@@ -4385,6 +4405,13 @@ export function createAidenRemoteRequestHandler(
           if (!dependencies.hostRuns || !dependencies.chats) throw hostRunsUnavailable();
           const chatId = dependencies.hostRuns.chatIdForRun(runId);
           await requireChatAccess(dependencies.chats, device, chatId, "read", "stream");
+          if (dependencies.hostRuns.isRunActive && !dependencies.hostRuns.isRunActive(runId)) {
+            throw new AidenRemoteServiceError(
+              "run_gone",
+              "This run is no longer active on this computer.",
+              404,
+            );
+          }
           const body = await readJsonBody(request, 2_048);
           let parsed: ReturnType<typeof parseAidenRemoteLiveActivityToken>;
           try {
@@ -4401,27 +4428,38 @@ export function createAidenRemoteRequestHandler(
             `PUT:/device/push/live-activities/${runId}`,
             key,
             parsed,
-            async () => {
-              const registration = (await dependencies.devices.listPushDevices?.())?.find(
-                (entry) => entry.deviceId === device.id,
-              );
-              if (!registration) {
-                throw new AidenRemoteServiceError(
-                  "push_not_enabled",
-                  "Turn on push notifications for this iOS device before registering a Live Activity.",
-                  409,
+            () =>
+              withDevicePushLock(device.id, async () => {
+                if (
+                  dependencies.hostRuns!.isRunActive &&
+                  !dependencies.hostRuns!.isRunActive(runId)
+                ) {
+                  throw new AidenRemoteServiceError(
+                    "run_gone",
+                    "This run is no longer active on this computer.",
+                    404,
+                  );
+                }
+                const registration = (await dependencies.devices.listPushDevices?.())?.find(
+                  (entry) => entry.deviceId === device.id,
                 );
-              }
-              if (registration.push.platform !== "ios") {
-                throw new AidenRemoteServiceError(
-                  "invalid_request",
-                  "Live Activity push updates are only supported on iOS devices.",
-                  400,
-                );
-              }
-              dependencies.push!.registerLiveActivity(device.id, runId, parsed.token);
-              return { status: 204 };
-            },
+                if (!registration) {
+                  throw new AidenRemoteServiceError(
+                    "push_not_enabled",
+                    "Turn on push notifications for this iOS device before registering a Live Activity.",
+                    409,
+                  );
+                }
+                if (registration.push.platform !== "ios") {
+                  throw new AidenRemoteServiceError(
+                    "invalid_request",
+                    "Live Activity push updates are only supported on iOS devices.",
+                    400,
+                  );
+                }
+                dependencies.push!.registerLiveActivity(device.id, runId, parsed.token);
+                return { status: 204 };
+              }),
           );
         } else {
           await runPushIdempotent(
@@ -4429,10 +4467,11 @@ export function createAidenRemoteRequestHandler(
             `DELETE:/device/push/live-activities/${runId}`,
             key,
             null,
-            async () => {
-              dependencies.push!.removeLiveActivity(device.id, runId);
-              return { status: 204 };
-            },
+            () =>
+              withDevicePushLock(device.id, async () => {
+                dependencies.push!.removeLiveActivity(device.id, runId);
+                return { status: 204 };
+              }),
           );
         }
         writeNoContent(response);

@@ -20,6 +20,8 @@ npx wrangler secret put APNS_KEY_P8
 npx wrangler secret put APNS_KEY_ID
 npx wrangler secret put APNS_TEAM_ID
 npx wrangler secret put FCM_SERVICE_ACCOUNT_JSON
+# Required: host-to-relay sender bearer token (fail-closed; must match host AIDEN_PUSH_RELAY_TOKEN)
+npx wrangler secret put RELAY_AUTH_TOKEN
 npm run deploy
 ```
 
@@ -30,4 +32,4 @@ cd services/push-relay
 npm run check
 ```
 
-Then set `AIDEN_PUSH_RELAY_ORIGIN` in `main/services/push/push-relay-origin.ts` to the deployed HTTPS origin.
+Then set `AIDEN_PUSH_RELAY_ORIGIN` in `main/services/push/push-relay-origin.ts` to the deployed HTTPS origin and supply the matching `AIDEN_PUSH_RELAY_TOKEN` to the Aiden host environment.

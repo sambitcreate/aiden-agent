@@ -589,6 +589,7 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
   let activeInboxHints: AidenRemoteInboxHintService | undefined;
   let activePush: PushService | undefined;
   let activePushAbort: AbortController | undefined;
+  let resumeActivePush: (() => void) | undefined;
   let activeBotSessions: AidenRemoteBotSessionService | undefined;
   // A connect card a phone shows as pending turns Connected once the app is set up here.
   mcpLiveStatus.subscribe(() => void activeBotSessions?.refreshConnectCards());
@@ -1554,19 +1555,88 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
         activePushAbort?.abort();
         activePush?.dispose();
         setBotDeliveryPushSink(undefined);
-        const pushAbort = new AbortController();
+        const buildPushService = (signal: AbortSignal): PushService =>
+          createPushService({
+            registry: state,
+            sender: createPushSender({
+              origin: AIDEN_PUSH_RELAY_ORIGIN,
+              fetch: globalThis.fetch,
+              env: process.env,
+              signal,
+            }),
+            onLog: (phase) => logger.warn("aiden-remote", phase),
+          });
+        let pushAbort = new AbortController();
+        let pushService = buildPushService(pushAbort.signal);
+        let pushDisposed = false;
         activePushAbort = pushAbort;
-        const pushService = createPushService({
-          registry: state,
-          sender: createPushSender({
-            origin: AIDEN_PUSH_RELAY_ORIGIN,
-            fetch: globalThis.fetch,
-            env: process.env,
-            signal: pushAbort.signal,
-          }),
-          onLog: (phase) => logger.warn("aiden-remote", phase),
-        });
         activePush = pushService;
+        const pushFacade: Pick<
+          PushService,
+          | "isConfigured"
+          | "sendTest"
+          | "registerLiveActivity"
+          | "removeLiveActivity"
+          | "revokeDevice"
+        > = {
+          isConfigured: () => pushService.isConfigured(),
+          sendTest: (deviceId, id) => pushService.sendTest(deviceId, id),
+          registerLiveActivity: (deviceId, runId, token) =>
+            pushService.registerLiveActivity(deviceId, runId, token),
+          removeLiveActivity: (deviceId, runId) => pushService.removeLiveActivity(deviceId, runId),
+          revokeDevice: (deviceId) => pushService.revokeDevice(deviceId),
+        };
+        const attachPushDeliverySink = () => {
+          setBotDeliveryPushSink((row) => {
+            if (row.quiet) return;
+            void botStore
+              .get(row.botId)
+              .then((bot) => {
+                if (!bot) return;
+                if (row.class === "issue") {
+                  const reminder = row.title.startsWith("Reminder:");
+                  const event = eventForBotIssue({
+                    id: row.id,
+                    botId: row.botId,
+                    botName: bot.name,
+                    body: row.body,
+                    asking: !row.quiet,
+                    reminder,
+                    ...(row.requiredCapability
+                      ? { requiredCapability: row.requiredCapability }
+                      : {}),
+                    instanceId,
+                  });
+                  if (event) return pushService.notify(event);
+                } else if (row.class === "routine_result" || row.class === "digest") {
+                  const event = eventForBotRoutineDelivery({
+                    id: row.id,
+                    botId: row.botId,
+                    botName: bot.name,
+                    routineName: row.title,
+                    body: row.body,
+                    ...(row.status ? { status: row.status } : {}),
+                    quiet: row.quiet,
+                    instanceId,
+                  });
+                  if (event) return pushService.notify(event);
+                }
+                return undefined;
+              })
+              .catch(() => undefined);
+          });
+        };
+        const resumePush = () => {
+          if (pushDisposed) {
+            pushAbort = new AbortController();
+            pushService = buildPushService(pushAbort.signal);
+            pushDisposed = false;
+            activePushAbort = pushAbort;
+            activePush = pushService;
+          }
+          attachPushDeliverySink();
+        };
+        resumeActivePush = resumePush;
         const isEphemeralOnlyNoWorkspace = async (workspace: {
           id: string;
           noWorkspace?: boolean;
@@ -1721,42 +1791,7 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
           }),
           () => setBotDeliveryPushSink(undefined),
         ];
-        setBotDeliveryPushSink((row) => {
-          if (row.quiet) return;
-          void botStore
-            .get(row.botId)
-            .then((bot) => {
-              if (!bot) return;
-              if (row.class === "issue") {
-                const reminder = row.title.startsWith("Reminder:");
-                const event = eventForBotIssue({
-                  id: row.id,
-                  botId: row.botId,
-                  botName: bot.name,
-                  body: row.body,
-                  asking: !row.quiet,
-                  reminder,
-                  ...(row.requiredCapability ? { requiredCapability: row.requiredCapability } : {}),
-                  instanceId,
-                });
-                if (event) return pushService.notify(event);
-              } else if (row.class === "routine_result" || row.class === "digest") {
-                const event = eventForBotRoutineDelivery({
-                  id: row.id,
-                  botId: row.botId,
-                  botName: bot.name,
-                  routineName: row.title,
-                  body: row.body,
-                  ...(row.status ? { status: row.status } : {}),
-                  quiet: row.quiet,
-                  instanceId,
-                });
-                if (event) return pushService.notify(event);
-              }
-              return undefined;
-            })
-            .catch(() => undefined);
-        });
+        attachPushDeliverySink();
         detachHostFeed = () => {
           for (const detach of detachers) detach();
         };
@@ -1914,7 +1949,7 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
             : {}),
           hostFeed,
           inboxHints,
-          push: pushService,
+          push: pushFacade,
           hostRuns,
           // Revision 71: a workspace's saved pages, opened on phones as read-only snapshots.
           workspaceArtifacts: new AidenRemoteWorkspaceArtifactService({
@@ -1939,6 +1974,7 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
             liveVoice?.endAll();
             inboxHints.disconnectAll();
             setBotDeliveryPushSink(undefined);
+            pushDisposed = true;
             pushAbort.abort();
             pushService.dispose();
             return streams.settlePersistence();
@@ -1959,6 +1995,7 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
         };
       });
       api.readAloud.resume();
+      resumeActivePush?.();
       return api;
     }),
     loadTlsIdentity: () =>
