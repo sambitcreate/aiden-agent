@@ -2096,9 +2096,12 @@ test("lazy IPC forwarder registers channels synchronously and loads the module o
 
   let loaderCalls = 0;
   const group = createLazyIpcGroup(
-    { handle: registerHandle, capture: (run) => scope.capture(run) },
-    "demo",
-    ["demo:alpha", "demo:beta"],
+    { handle: registerHandle, capture: (run) => scope.capture(run), beforeLoad: () => undefined },
+    {
+      name: "demo",
+      channels: ["demo:alpha", "demo:beta"],
+      policies: { "demo:alpha": "main-window", "demo:beta": "main-window" },
+    },
     async () => {
       loaderCalls += 1;
       await Promise.resolve();
@@ -2135,9 +2138,12 @@ test("lazy IPC forwarder rejects channel drift and retries after transient loade
   };
 
   const mismatched = createLazyIpcGroup(
-    { handle: registerHandle, capture: (run) => scope.capture(run) },
-    "mismatched",
-    ["mismatch:expected"],
+    { handle: registerHandle, capture: (run) => scope.capture(run), beforeLoad: () => undefined },
+    {
+      name: "mismatched",
+      channels: ["mismatch:expected"],
+      policies: { "mismatch:expected": "main-window" },
+    },
     async () => () => {
       registerHandle("mismatch:unexpected", () => "wrong");
     },
@@ -2150,9 +2156,12 @@ test("lazy IPC forwarder rejects channel drift and retries after transient loade
 
   let attempts = 0;
   const recoverable = createLazyIpcGroup(
-    { handle: registerHandle, capture: (run) => scope.capture(run) },
-    "recoverable",
-    ["recoverable:ping"],
+    { handle: registerHandle, capture: (run) => scope.capture(run), beforeLoad: () => undefined },
+    {
+      name: "recoverable",
+      channels: ["recoverable:ping"],
+      policies: { "recoverable:ping": "main-window" },
+    },
     async () => {
       attempts += 1;
       if (attempts === 1) throw new Error("transient load failure");
@@ -2234,9 +2243,12 @@ test("closing lazy IPC groups fences in-flight loads before subsystem teardown a
   let untouchedImports = 0;
 
   const inFlightGroup = createLazyIpcGroup(
-    { handle: registerHandle, capture: (run) => scope.capture(run) },
-    "goals",
-    ["chats:goal:set"],
+    { handle: registerHandle, capture: (run) => scope.capture(run), beforeLoad: () => undefined },
+    {
+      name: "goals",
+      channels: ["chats:goal:set"],
+      policies: { "chats:goal:set": "main-window" },
+    },
     async () => {
       await importGate;
       registry.register("goalLoop", {
@@ -2255,9 +2267,12 @@ test("closing lazy IPC groups fences in-flight loads before subsystem teardown a
   );
 
   const untouchedGroup = createLazyIpcGroup(
-    { handle: registerHandle, capture: (run) => scope.capture(run) },
-    "untouched",
-    ["untouched:ping"],
+    { handle: registerHandle, capture: (run) => scope.capture(run), beforeLoad: () => undefined },
+    {
+      name: "untouched",
+      channels: ["untouched:ping"],
+      policies: { "untouched:ping": "main-window" },
+    },
     async () => {
       untouchedImports += 1;
       return () => {
@@ -2314,9 +2329,12 @@ test("closing lazy IPC groups fences already-loaded groups against new invokes w
   });
 
   const botsGroup = createLazyIpcGroup(
-    { handle: registerHandle, capture: (run) => scope.capture(run) },
-    "bots",
-    ["bots:send", "bots:resume"],
+    { handle: registerHandle, capture: (run) => scope.capture(run), beforeLoad: () => undefined },
+    {
+      name: "bots",
+      channels: ["bots:send", "bots:resume"],
+      policies: { "bots:send": "main-window", "bots:resume": "main-window" },
+    },
     async () => () => {
       registerHandle("bots:send", async (_event, mode) => {
         sendCalls += 1;
@@ -2381,9 +2399,12 @@ test("closing a lazy IPC group right as its loader resolves still prevents handl
 
   let dispatched = 0;
   const group = createLazyIpcGroup(
-    { handle: registerHandle, capture: (run) => scope.capture(run) },
-    "race",
-    ["race:run"],
+    { handle: registerHandle, capture: (run) => scope.capture(run), beforeLoad: () => undefined },
+    {
+      name: "race",
+      channels: ["race:run"],
+      policies: { "race:run": "main-window" },
+    },
     async () => {
       await importGate;
       return () => {

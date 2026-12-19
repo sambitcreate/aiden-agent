@@ -4,7 +4,10 @@
 // and every input is checked again here.
 import { writeFile } from "node:fs/promises";
 import { BrowserWindow, dialog, type IpcMainInvokeEvent } from "electron";
-import { handleIpc } from "../platform.js";
+import { createTrustedIpc } from "../platform.js";
+import { singleArg } from "../trusted-ipc-core.js";
+import { bindTrustedIpcGroup } from "./define-ipc-group.js";
+import { MCP_APP_IPC_GROUP } from "./feature-lazy-groups.js";
 import { isRecord } from "../shared/guards.js";
 import { rendererDocumentOwner } from "../services/renderer-document-owner.js";
 import { McpAppStoreUnavailableError } from "../services/mcp-apps-store.js";
@@ -64,92 +67,114 @@ async function whileOwned<T>(
 }
 
 export function registerMcpAppHandlers(): void {
-  handleIpc("mcp:apps:list", async (event, raw: unknown) => {
-    owner(event);
-    try {
-      return await mcpAppStore().list(chatId(input(raw)));
-    } catch (error) {
-      if (error instanceof McpAppStoreUnavailableError) return [];
-      throw error;
-    }
-  });
+  bindTrustedIpcGroup(MCP_APP_IPC_GROUP, createTrustedIpc(), {
+    "mcp:apps:list": {
+      decode: singleArg((raw) => raw),
+      handle: async (event, raw) => {
+        owner(event);
+        try {
+          return await mcpAppStore().list(chatId(input(raw)));
+        } catch (error) {
+          if (error instanceof McpAppStoreUnavailableError) return [];
+          throw error;
+        }
+      },
+    },
 
-  handleIpc("mcp:apps:open", (event, raw: unknown) =>
-    whileOwned(event, (signal) => {
-      const request = input(raw);
-      return mcpAppRequests().open(chatId(request), appId(request), signal);
-    }),
-  );
+    "mcp:apps:open": {
+      decode: singleArg((raw) => raw),
+      handle: (event, raw) =>
+        whileOwned(event, (signal) => {
+          const request = input(raw);
+          return mcpAppRequests().open(chatId(request), appId(request), signal);
+        }),
+    },
 
-  handleIpc("mcp:apps:callTool", (event, raw: unknown) =>
-    whileOwned(event, (signal) => {
-      const request = input(raw);
-      const call = parseMcpAppToolCall(request);
-      if (!call) throw new Error("tools/call needs a tool name and object arguments.");
-      return mcpAppRequests().callTool(chatId(request), appId(request), call, signal);
-    }),
-  );
+    "mcp:apps:callTool": {
+      decode: singleArg((raw) => raw),
+      handle: (event, raw) =>
+        whileOwned(event, (signal) => {
+          const request = input(raw);
+          const call = parseMcpAppToolCall(request);
+          if (!call) throw new Error("tools/call needs a tool name and object arguments.");
+          return mcpAppRequests().callTool(chatId(request), appId(request), call, signal);
+        }),
+    },
 
-  /** Run on Aiden's approval card: only the call that card showed, by its id. */
-  handleIpc("mcp:apps:confirmTool", (event, raw: unknown) =>
-    whileOwned(event, (signal) => {
-      const request = input(raw);
-      return mcpAppRequests().confirmTool(
-        chatId(request),
-        appId(request),
-        approvalId(request),
-        signal,
-      );
-    }),
-  );
+    /** Run on Aiden's approval card: only the call that card showed, by its id. */
+    "mcp:apps:confirmTool": {
+      decode: singleArg((raw) => raw),
+      handle: (event, raw) =>
+        whileOwned(event, (signal) => {
+          const request = input(raw);
+          return mcpAppRequests().confirmTool(
+            chatId(request),
+            appId(request),
+            approvalId(request),
+            signal,
+          );
+        }),
+    },
 
-  handleIpc("mcp:apps:dismissTool", (event, raw: unknown) => {
-    owner(event);
-    const request = input(raw);
-    mcpAppRequests().dismissTool(chatId(request), appId(request), approvalId(request));
-  });
+    "mcp:apps:dismissTool": {
+      decode: singleArg((raw) => raw),
+      handle: (event, raw) => {
+        owner(event);
+        const request = input(raw);
+        mcpAppRequests().dismissTool(chatId(request), appId(request), approvalId(request));
+      },
+    },
 
-  handleIpc("mcp:apps:readResource", (event, raw: unknown) =>
-    whileOwned(event, (signal) => {
-      const request = input(raw);
-      const uri = parseMcpAppResourceRead(request);
-      if (!uri) throw new Error("resources/read needs a uri.");
-      return mcpAppRequests().readResource(chatId(request), appId(request), uri, signal);
-    }),
-  );
+    "mcp:apps:readResource": {
+      decode: singleArg((raw) => raw),
+      handle: (event, raw) =>
+        whileOwned(event, (signal) => {
+          const request = input(raw);
+          const uri = parseMcpAppResourceRead(request);
+          if (!uri) throw new Error("resources/read needs a uri.");
+          return mcpAppRequests().readResource(chatId(request), appId(request), uri, signal);
+        }),
+    },
 
-  handleIpc("mcp:apps:updateModelContext", async (event, raw: unknown) => {
-    owner(event);
-    const request = input(raw);
-    const params = request.params;
-    if (!isRecord(params) || Array.isArray(params)) throw new Error("Invalid model context.");
-    await mcpAppRequests().updateModelContext(chatId(request), appId(request), params);
-  });
+    "mcp:apps:updateModelContext": {
+      decode: singleArg((raw) => raw),
+      handle: async (event, raw) => {
+        owner(event);
+        const request = input(raw);
+        const params = request.params;
+        if (!isRecord(params) || Array.isArray(params)) throw new Error("Invalid model context.");
+        await mcpAppRequests().updateModelContext(chatId(request), appId(request), params);
+      },
+    },
 
-  /** Files the person chose to save from an app: each through the system save panel. */
-  handleIpc("mcp:apps:download", async (event, raw: unknown) => {
-    const current = owner(event);
-    const request = input(raw);
-    // The app must still exist in this chat.
-    await mcpAppStore().get(chatId(request), appId(request));
-    const files = parseMcpAppDownload(isRecord(request.params) ? request.params : {});
-    if (!files) throw new Error("The app's download is not an embedded file within the limit.");
-    const parent = BrowserWindow.fromWebContents(event.sender);
-    if (!parent || parent.isDestroyed()) throw new Error("The window is unavailable.");
-    let saved = 0;
-    for (const file of files) {
-      if (current.isDestroyed()) break;
-      const result = await dialog.showSaveDialog(parent, {
-        title: "Save file from app",
-        defaultPath: file.name,
-        properties: ["createDirectory", "showOverwriteConfirmation"],
-      });
-      if (result.canceled || !result.filePath) continue;
-      await writeFile(result.filePath, Buffer.from(file.base64, "base64"));
-      // Gatekeeper checks it before it opens, as for a browser download.
-      await quarantineDownloadedFile(result.filePath);
-      saved += 1;
-    }
-    return { saved };
+    /** Files the person chose to save from an app: each through the system save panel. */
+    "mcp:apps:download": {
+      decode: singleArg((raw) => raw),
+      handle: async (event, raw) => {
+        const current = owner(event);
+        const request = input(raw);
+        // The app must still exist in this chat.
+        await mcpAppStore().get(chatId(request), appId(request));
+        const files = parseMcpAppDownload(isRecord(request.params) ? request.params : {});
+        if (!files) throw new Error("The app's download is not an embedded file within the limit.");
+        const parent = BrowserWindow.fromWebContents(event.sender);
+        if (!parent || parent.isDestroyed()) throw new Error("The window is unavailable.");
+        let saved = 0;
+        for (const file of files) {
+          if (current.isDestroyed()) break;
+          const result = await dialog.showSaveDialog(parent, {
+            title: "Save file from app",
+            defaultPath: file.name,
+            properties: ["createDirectory", "showOverwriteConfirmation"],
+          });
+          if (result.canceled || !result.filePath) continue;
+          await writeFile(result.filePath, Buffer.from(file.base64, "base64"));
+          // Gatekeeper checks it before it opens, as for a browser download.
+          await quarantineDownloadedFile(result.filePath);
+          saved += 1;
+        }
+        return { saved };
+      },
+    },
   });
 }

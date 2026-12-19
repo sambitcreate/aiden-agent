@@ -296,7 +296,7 @@ test("Restart now uses Aiden's protected shutdown before launching the installer
   assert.ok(settleIndex > cleanupIndex);
   assert.ok(installIndex > settleIndex);
 
-  const handlerStart = main.indexOf('ipcMain.handle("app:restartToUpdate"');
+  const handlerStart = main.indexOf('mainTrustedIpc.handle("app:restartToUpdate"');
   const handlerEnd = main.indexOf("\n});", handlerStart);
   const handler = main.slice(handlerStart, handlerEnd);
   assert.match(handler, /setImmediate\(\(\) => continueApplicationQuit\(window,/u);

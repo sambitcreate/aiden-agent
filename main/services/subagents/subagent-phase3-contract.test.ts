@@ -16,18 +16,27 @@ async function source(relativePath: string): Promise<string> {
 }
 
 function ipcHandlerStart(contents: string, channel: string): number {
+  const propIndex = contents.indexOf(`"${channel}": {`);
+  if (propIndex >= 0) return propIndex;
   const channelIndex = contents.indexOf(`"${channel}"`);
   assert.ok(channelIndex >= 0, `Missing IPC handler for ${channel}`);
-  const start = contents.lastIndexOf("ipcMain.handle", channelIndex);
+  const start = Math.max(
+    contents.lastIndexOf("trustedIpc.handle", channelIndex),
+    contents.lastIndexOf("ipcMain.handle", channelIndex),
+  );
   assert.ok(start >= 0, `Missing IPC registration for ${channel}`);
   return start;
 }
 
 function ipcHandlerSource(contents: string, channel: string): string {
-  const channelIndex = contents.indexOf(`"${channel}"`);
   const start = ipcHandlerStart(contents, channel);
-  const next = contents.indexOf("ipcMain.handle", channelIndex + channel.length + 2);
-  return contents.slice(start, next === -1 ? undefined : next);
+  const afterHeader = start + channel.length + 4;
+  const rest = contents.slice(afterHeader);
+  const nextProp = rest.search(/\n {2,8}"[a-zA-Z0-9_-]+:[a-zA-Z0-9_:-]+": \{/u);
+  const nextCall = rest.search(/(?:mainTrustedIpc|trustedIpc|ipcMain)\.handle\(/u);
+  const offsets = [nextProp, nextCall].filter((idx) => idx >= 0);
+  const next = offsets.length > 0 ? afterHeader + Math.min(...offsets) : undefined;
+  return contents.slice(start, next);
 }
 
 test("live child snapshots are durable before owner-bound renderer delivery", async () => {
@@ -218,7 +227,7 @@ test("empty-chat workspace moves serialize against generation authority and term
     source("main/services/chat-store-core.ts"),
   ]);
 
-  const moveHandler = handler.indexOf('ipcMain.handle(\n    "chats:moveEmptyToWorkspace"');
+  const moveHandler = handler.indexOf('"chats:moveEmptyToWorkspace": {');
   assert.match(handler.slice(moveHandler), /chatApplicationService\.moveEmptyToWorkspace\(/u);
   const beginMove = applicationService.indexOf("deps.llmClient.beginChatWorkspaceChange(chatId)");
   const workspaceLookup = applicationService.indexOf(
@@ -304,7 +313,7 @@ test("renderer message appends serialize against detached terminal persistence",
   );
   assert.match(
     handler,
-    /"chats:waitUntilIdle"[\s\S]{0,180}chatApplicationService\.waitUntilIdle\(asString\(id, "id"\)\)/u,
+    /"chats:waitUntilIdle": \{[\s\S]{0,180}asString\(id, "id"\)[\s\S]{0,180}chatApplicationService\.waitUntilIdle\(id\)/u,
   );
   const applicationService = await source("main/services/chat-application-service.ts");
   assert.match(applicationService, /return deps\.llmClient\.waitForChatIdle\(chatId\)/u);
@@ -544,7 +553,7 @@ test("persisted chat workspace ownership closes generation admission before setu
   const updateHandler = ipcHandlerStart(workspaces, "workspaces:update");
   assert.match(
     workspaces.slice(updateHandler),
-    /workspaceApplicationService\.update\(asString\(id, "id"\), patch\)/u,
+    /asString\(id, "id"\)[\s\S]{0,200}workspaceApplicationService\.update\(id, patch\)/u,
   );
   const beginMutation = workspaceApplicationService.indexOf("deps.workspaceMutationGate.begin(id)");
   const drainWorkspaceOperations = workspaceApplicationService.indexOf(
@@ -826,7 +835,7 @@ test("terminal writes pause across workspace mutations and documents lose PTYs o
   const updateHandler = ipcHandlerStart(workspaces, "workspaces:update");
   assert.match(
     workspaces.slice(updateHandler),
-    /workspaceApplicationService\.update\(asString\(id, "id"\), patch\)/u,
+    /asString\(id, "id"\)[\s\S]{0,200}workspaceApplicationService\.update\(id, patch\)/u,
   );
   const updateMethod = workspaceApplicationService.indexOf("async update(");
   const permissionChange = workspaceApplicationService.indexOf(
@@ -873,7 +882,7 @@ test("terminal writes pause across workspace mutations and documents lose PTYs o
   const removeHandler = ipcHandlerStart(workspaces, "workspaces:remove");
   assert.match(
     workspaces.slice(removeHandler),
-    /workspaceApplicationService\.remove\(asString\(id, "id"\)\)/u,
+    /asString\(id, "id"\)[\s\S]{0,160}workspaceApplicationService\.remove\(id\)/u,
   );
   const removeMethod = workspaceApplicationService.indexOf("async remove(");
   const removeTerminalClose = workspaceApplicationService.indexOf(

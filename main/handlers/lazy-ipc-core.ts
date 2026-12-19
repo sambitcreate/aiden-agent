@@ -83,11 +83,10 @@ export interface LazyIpcPorts<TEvent = unknown> {
   handle(channel: string, listener: IpcInvokeHandler<TEvent>): void;
   capture(register: () => void): ReadonlyMap<string, IpcInvokeHandler<TEvent>>;
   /**
-   * Optional pre-load sender policy check. When a lazy group descriptor carries
-   * `policies`, this runs BEFORE `load()` so untrusted senders cannot trigger
-   * dynamic module imports or deferred service startup.
+   * Mandatory pre-load sender policy check. Runs BEFORE `load()` so untrusted
+   * senders cannot trigger dynamic module imports or deferred service startup.
    */
-  beforeLoad?: (
+  beforeLoad: (
     channel: string,
     policy: TrustedIpcSenderPolicy,
     event: TEvent,
@@ -117,16 +116,13 @@ export function assertCapturedChannelsMatch<TListener>(
 export interface LazyIpcGroupDescriptor {
   readonly name: string;
   readonly channels: readonly AnyInvokeChannel[];
-  readonly policies?: Readonly<Record<string, TrustedIpcSenderPolicy>>;
+  readonly policies: Readonly<Record<string, TrustedIpcSenderPolicy>>;
 }
 
-export type LazyIpcGroupArgs =
-  | readonly [descriptor: LazyIpcGroupDescriptor, loadRegistrar: () => Promise<() => void>]
-  | readonly [
-      name: string,
-      channels: readonly AnyInvokeChannel[],
-      loadRegistrar: () => Promise<() => void>,
-    ];
+export type LazyIpcGroupArgs = readonly [
+  descriptor: LazyIpcGroupDescriptor,
+  loadRegistrar: () => Promise<() => void>,
+];
 
 /**
  * Registers all `channels` synchronously via `ports.handle` while deferring
@@ -136,15 +132,8 @@ export function createLazyIpcGroup<TEvent = unknown>(
   ports: LazyIpcPorts<TEvent>,
   ...args: LazyIpcGroupArgs
 ): LazyIpcGroup<TEvent> {
-  const [name, channels, policies, loadRegistrar] =
-    typeof args[0] === "string"
-      ? [
-          args[0],
-          args[1] as readonly AnyInvokeChannel[],
-          undefined,
-          args[2] as () => Promise<() => void>,
-        ]
-      : [args[0].name, args[0].channels, args[0].policies, args[1] as () => Promise<() => void>];
+  const [descriptor, loadRegistrar] = args;
+  const { name, channels, policies } = descriptor;
   let resolved: ReadonlyMap<string, IpcInvokeHandler<TEvent>> | null = null;
   let inFlight: Promise<ReadonlyMap<string, IpcInvokeHandler<TEvent>>> | null = null;
   let closed = false;
@@ -176,10 +165,13 @@ export function createLazyIpcGroup<TEvent = unknown>(
   };
 
   for (const channel of channels) {
-    const policy = policies?.[channel];
+    const policy = policies[channel];
+    if (!policy) {
+      throw new Error(`Lazy IPC group "${name}" is missing a sender policy for "${channel}".`);
+    }
     ports.handle(channel, async (event: TEvent, ...args: unknown[]) => {
       if (closed) throw closedError();
-      if (!resolved && policy && ports.beforeLoad) {
+      if (!resolved) {
         ports.beforeLoad(channel, policy, event, args);
       }
       const handlers = resolved ?? (await load());

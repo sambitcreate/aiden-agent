@@ -67,7 +67,7 @@ import type { spending } from "./services/spending-main.js";
 import type { usageLimits } from "./services/usage-limit-main.js";
 import type { disposeDictation } from "./services/dictation.js";
 import type { disposeLocalSpeech } from "./services/local-speech.js";
-import type { destroyPill } from "./windows/pill-window.js";
+import type { destroyPill, isCurrentPillEvent } from "./windows/pill-window.js";
 import type {
   assertQuickChatConversationAccess,
   authorizeQuickChatConversation,
@@ -168,7 +168,7 @@ export interface LoadedSubsystemMap {
   usageLimits: typeof usageLimits;
   dictation: { disposeDictation: typeof disposeDictation };
   localSpeech: { disposeLocalSpeech: typeof disposeLocalSpeech };
-  pillWindow: { destroyPill: typeof destroyPill };
+  pillWindow: { destroyPill: typeof destroyPill; isCurrentPillEvent: typeof isCurrentPillEvent };
   quickChatWindow: {
     destroyQuickChat: typeof destroyQuickChat;
     assertQuickChatConversationAccess: typeof assertQuickChatConversationAccess;

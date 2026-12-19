@@ -24,6 +24,9 @@ import type {
   McpToolSummary,
 } from "../../renderer/shared/mcp-status.js";
 import type { McpServer } from "../services/types.js";
+import type { GroupHandlers } from "./define-ipc-group.js";
+import type { McpControlEndpoints } from "./core-lazy-groups.js";
+import { noArgs, singleArg, tupleArgs } from "../trusted-ipc-core.js";
 
 /** Longest API key a draft test accepts; matches what a pasted key can be. */
 const MAX_DRAFT_KEY_CHARS = 8_192;
@@ -122,7 +125,9 @@ function notConnected(error: string): McpStatus {
   return { connected: false, toolCount: 0, tools: [], serverCapabilities: null, error };
 }
 
-export function registerMcpControlHandlers<Event>(deps: McpControlDependencies<Event>): void {
+export function createMcpControlHandlers<Event>(
+  deps: Omit<McpControlDependencies<Event>, "handle">,
+): GroupHandlers<McpControlEndpoints, Event> {
   const live = (event: Event) => {
     const owner = deps.owner(event);
     const isCurrent = () => !owner.isDestroyed();
@@ -130,163 +135,214 @@ export function registerMcpControlHandlers<Event>(deps: McpControlDependencies<E
     return isCurrent;
   };
 
-  deps.handle("mcp:authorize", async (event, value: unknown) => {
-    const owner = deps.owner(event);
-    const isCurrent = () => !owner.isDestroyed();
-    if (!isCurrent())
-      throw new Error("MCP authorization must come from the active application document.");
-    const server = parseMcpServer(value);
-    const preset = assertMcpPresetServer(server);
-    if (preset && preset.auth.kind !== "oauth")
-      throw new Error(`${preset.name} does not use browser sign-in.`);
-    if (!usesBrowserSignIn(server))
-      throw new Error("This MCP server does not use browser sign-in.");
-    const ownerAbort = new AbortController();
-    const stopWatching = owner.onInvalidated?.(() =>
-      ownerAbort.abort(new Error("The renderer document is no longer active.")),
-    );
-    try {
-      const result = await deps.authorize(server, isCurrent, ownerAbort.signal);
-      if (!result.connectionError) deps.reportAuthorizeSuccess?.(server);
-      return result.connectionError
-        ? { authorized: true, connectionError: result.connectionError }
-        : { authorized: true };
-    } catch (error) {
-      deps.reportAuthorizeFailure?.(server, error);
-      throw error;
-    } finally {
-      stopWatching?.();
-    }
-  });
-
-  deps.handle("mcp:cancelAuthorize", (event, id: unknown) => {
-    live(event);
-    return { cancelled: deps.cancelAuthorization(asString(id, "id")) };
-  });
-
-  deps.handle("mcp:signOut", async (event, id: unknown) => {
-    const isCurrent = live(event);
-    const serverId = asString(id, "id");
-    const configured = await deps.configured(serverId);
-    if (!configured) throw new Error("This MCP server is no longer configured.");
-    if (!usesBrowserSignIn(configured))
-      throw new Error("This MCP server does not use browser sign-in.");
-    // A sign-in still waiting in the browser would otherwise store tokens again.
-    deps.cancelAuthorization(serverId);
-    await deps.signOut(configured, isCurrent);
-    if (!isCurrent()) throw new Error(INACTIVE);
-    return { authorized: false };
-  });
-
-  deps.handle("mcp:testDraft", async (event, value: unknown, key: unknown) => {
-    const isCurrent = live(event);
-    // The same validation as save, without persisting anything.
-    const draft = parseMcpServer(value);
-    const preset = assertMcpPresetServer(draft);
-    if (key !== undefined && typeof key !== "string") throw new Error("Invalid API key.");
-    const apiKey = typeof key === "string" ? key.trim() : "";
-    if (apiKey && preset?.auth.kind !== "apiKey")
-      throw new Error("This MCP server does not take an API key.");
-    if (apiKey.length > MAX_DRAFT_KEY_CHARS) throw new Error("This API key is too long.");
-    const saved = await deps.configured(draft.id);
-    const matchesSaved = Boolean(
-      saved &&
-      sameMcpCredentialConnection(
-        mcpCredentialConnectionSnapshot(saved),
-        mcpCredentialConnectionSnapshot(draft),
-      ),
-    );
-    // Stored sign-in tokens belong to the saved endpoint. A new or changed
-    // endpoint must never borrow them, register a client, or overwrite them.
-    if (usesBrowserSignIn(draft) && !matchesSaved) {
-      return notConnected("Authorize this server to test the connection.");
-    }
-    const savedDestination = Boolean(saved && sameDestination(saved, draft));
-    // Testing the saved command of a local server runs it: that needs the same
-    // approval as any launch. A command the person typed themselves may run.
-    if (draft.transport === "stdio" && savedDestination && !(await deps.launchApproved(saved!))) {
-      return notConnected("Approve this server to run before testing it.");
-    }
-    const test = () =>
-      deps.testDraft(
-        draft,
-        { matchesSaved, savedDestination, ...(apiKey ? { apiKey } : {}) },
-        isCurrent,
-      );
-    if (!matchesSaved) {
-      const status = await test();
-      if (!isCurrent()) throw new Error(INACTIVE);
-      return status;
-    }
-    // Saved credentials are read only under admission for the exact saved
-    // record that was compared, so a concurrent edit cannot lend them out.
-    const status = await deps.admitSaved(
-      saved!,
-      async () => {
-        const result = await test();
-        if (!usesBrowserSignIn(draft)) return result;
-        const { authorized, needsSignIn, hasSession } = await deps.signInState(saved!);
-        return {
-          ...result,
-          authorized,
-          ...(needsSignIn ? { needsSignIn: true } : {}),
-          ...(hasSession ? { hasSession: true } : {}),
-        };
+  return {
+    "mcp:authorize": {
+      decode: singleArg((value) => value),
+      handle: async (event, value) => {
+        const owner = deps.owner(event);
+        const isCurrent = () => !owner.isDestroyed();
+        if (!isCurrent())
+          throw new Error("MCP authorization must come from the active application document.");
+        const server = parseMcpServer(value);
+        const preset = assertMcpPresetServer(server);
+        if (preset && preset.auth.kind !== "oauth")
+          throw new Error(`${preset.name} does not use browser sign-in.`);
+        if (!usesBrowserSignIn(server))
+          throw new Error("This MCP server does not use browser sign-in.");
+        const ownerAbort = new AbortController();
+        const stopWatching = owner.onInvalidated?.(() =>
+          ownerAbort.abort(new Error("The renderer document is no longer active.")),
+        );
+        try {
+          const result = await deps.authorize(server, isCurrent, ownerAbort.signal);
+          if (!result.connectionError) deps.reportAuthorizeSuccess?.(server);
+          return result.connectionError
+            ? { authorized: true, connectionError: result.connectionError }
+            : { authorized: true };
+        } catch (error) {
+          deps.reportAuthorizeFailure?.(server, error);
+          throw error;
+        } finally {
+          stopWatching?.();
+        }
       },
-      isCurrent,
-    );
-    if (!isCurrent()) throw new Error(INACTIVE);
-    return status;
-  });
+    },
+    "mcp:cancelAuthorize": {
+      decode: singleArg((id) => asString(id, "id")),
+      handle: (event, id) => {
+        live(event);
+        return { cancelled: deps.cancelAuthorization(id) };
+      },
+    },
+    "mcp:signOut": {
+      decode: singleArg((id) => asString(id, "id")),
+      handle: async (event, serverId) => {
+        const isCurrent = live(event);
+        const configured = await deps.configured(serverId);
+        if (!configured) throw new Error("This MCP server is no longer configured.");
+        if (!usesBrowserSignIn(configured))
+          throw new Error("This MCP server does not use browser sign-in.");
+        // A sign-in still waiting in the browser would otherwise store tokens again.
+        deps.cancelAuthorization(serverId);
+        await deps.signOut(configured, isCurrent);
+        if (!isCurrent()) throw new Error(INACTIVE);
+        return { authorized: false };
+      },
+    },
+    "mcp:testDraft": {
+      decode: tupleArgs(
+        (value) => value,
+        (key) => key,
+      ),
+      handle: async (event, value, key) => {
+        const isCurrent = live(event);
+        // The same validation as save, without persisting anything.
+        const draft = parseMcpServer(value);
+        const preset = assertMcpPresetServer(draft);
+        if (key !== undefined && typeof key !== "string") throw new Error("Invalid API key.");
+        const apiKey = typeof key === "string" ? key.trim() : "";
+        if (apiKey && preset?.auth.kind !== "apiKey")
+          throw new Error("This MCP server does not take an API key.");
+        if (apiKey.length > MAX_DRAFT_KEY_CHARS) throw new Error("This API key is too long.");
+        const saved = await deps.configured(draft.id);
+        const matchesSaved = Boolean(
+          saved &&
+          sameMcpCredentialConnection(
+            mcpCredentialConnectionSnapshot(saved),
+            mcpCredentialConnectionSnapshot(draft),
+          ),
+        );
+        // Stored sign-in tokens belong to the saved endpoint. A new or changed
+        // endpoint must never borrow them, register a client, or overwrite them.
+        if (usesBrowserSignIn(draft) && !matchesSaved) {
+          return notConnected("Authorize this server to test the connection.");
+        }
+        const savedDestination = Boolean(saved && sameDestination(saved, draft));
+        // Testing the saved command of a local server runs it: that needs the same
+        // approval as any launch. A command the person typed themselves may run.
+        if (
+          draft.transport === "stdio" &&
+          savedDestination &&
+          !(await deps.launchApproved(saved!))
+        ) {
+          return notConnected("Approve this server to run before testing it.");
+        }
+        const test = () =>
+          deps.testDraft(
+            draft,
+            { matchesSaved, savedDestination, ...(apiKey ? { apiKey } : {}) },
+            isCurrent,
+          );
+        if (!matchesSaved) {
+          const status = await test();
+          if (!isCurrent()) throw new Error(INACTIVE);
+          return status;
+        }
+        // Saved credentials are read only under admission for the exact saved
+        // record that was compared, so a concurrent edit cannot lend them out.
+        const status = await deps.admitSaved(
+          saved!,
+          async () => {
+            const result = await test();
+            if (!usesBrowserSignIn(draft)) return result;
+            const { authorized, needsSignIn, hasSession } = await deps.signInState(saved!);
+            return {
+              ...result,
+              authorized,
+              ...(needsSignIn ? { needsSignIn: true } : {}),
+              ...(hasSession ? { hasSession: true } : {}),
+            };
+          },
+          isCurrent,
+        );
+        if (!isCurrent()) throw new Error(INACTIVE);
+        return status;
+      },
+    },
+    "mcp:dependents": {
+      decode: singleArg((id) => asString(id, "id")),
+      handle: async (event, id) => {
+        live(event);
+        return deps.dependents(id);
+      },
+    },
+    "mcp:liveStatus": {
+      decode: noArgs,
+      handle: (event) => {
+        live(event);
+        return deps.liveStatus();
+      },
+    },
+    "mcp:launchApprovals": {
+      decode: noArgs,
+      handle: async (event) => {
+        live(event);
+        return deps.pendingLaunchApprovals();
+      },
+    },
+    "mcp:approveLaunch": {
+      decode: tupleArgs(
+        (id) => asString(id, "id"),
+        (fingerprint) => fingerprint,
+      ),
+      handle: async (event, serverId, fingerprint) => {
+        const isCurrent = live(event);
+        if (typeof fingerprint !== "string" || !/^[a-f0-9]{64}$/u.test(fingerprint))
+          throw new Error("Invalid launch fingerprint.");
+        const configured = await deps.configured(serverId);
+        if (!configured) throw new Error("This MCP server is no longer configured.");
+        if (configured.transport !== "stdio")
+          throw new Error("Only local MCP servers need approval to run.");
+        if (!isCurrent()) throw new Error(INACTIVE);
+        const approved = await deps.approveLaunch(configured, fingerprint, isCurrent);
+        // The command changed after it was shown: show it again instead of approving it.
+        if (!approved)
+          throw new Error("This server’s command changed. Review it again before approving.");
+        return { approved: true };
+      },
+    },
+    // Never connects: null until a discovery listed the server's tools.
+    "mcp:toolList": {
+      decode: singleArg((id) => asString(id, "id")),
+      handle: (event, id) => {
+        live(event);
+        return deps.toolList(id) ?? null;
+      },
+    },
+    "mcp:macAppStatus": {
+      decode: singleArg((presetId) => presetId),
+      handle: async (event, presetId) => {
+        live(event);
+        return deps.macAppStatus(macAppPreset(presetId));
+      },
+    },
+    "mcp:openMacApp": {
+      decode: singleArg((presetId) => presetId),
+      handle: async (event, presetId) => {
+        const isCurrent = live(event);
+        const preset = macAppPreset(presetId);
+        await deps.openMacApp(preset, isCurrent);
+        if (!isCurrent()) throw new Error(INACTIVE);
+        return { opened: true };
+      },
+    },
+  };
+}
 
-  deps.handle("mcp:dependents", async (event, id: unknown) => {
-    live(event);
-    return deps.dependents(asString(id, "id"));
-  });
-
-  deps.handle("mcp:liveStatus", (event) => {
-    live(event);
-    return deps.liveStatus();
-  });
-
-  deps.handle("mcp:launchApprovals", async (event) => {
-    live(event);
-    return deps.pendingLaunchApprovals();
-  });
-
-  deps.handle("mcp:approveLaunch", async (event, id: unknown, fingerprint: unknown) => {
-    const isCurrent = live(event);
-    const serverId = asString(id, "id");
-    if (typeof fingerprint !== "string" || !/^[a-f0-9]{64}$/u.test(fingerprint))
-      throw new Error("Invalid launch fingerprint.");
-    const configured = await deps.configured(serverId);
-    if (!configured) throw new Error("This MCP server is no longer configured.");
-    if (configured.transport !== "stdio")
-      throw new Error("Only local MCP servers need approval to run.");
-    if (!isCurrent()) throw new Error(INACTIVE);
-    const approved = await deps.approveLaunch(configured, fingerprint, isCurrent);
-    // The command changed after it was shown: show it again instead of approving it.
-    if (!approved)
-      throw new Error("This server’s command changed. Review it again before approving.");
-    return { approved: true };
-  });
-
-  // Never connects: null until a discovery listed the server's tools.
-  deps.handle("mcp:toolList", (event, id: unknown) => {
-    live(event);
-    return deps.toolList(asString(id, "id")) ?? null;
-  });
-
-  deps.handle("mcp:macAppStatus", async (event, presetId: unknown) => {
-    live(event);
-    return deps.macAppStatus(macAppPreset(presetId));
-  });
-
-  deps.handle("mcp:openMacApp", async (event, presetId: unknown) => {
-    const isCurrent = live(event);
-    const preset = macAppPreset(presetId);
-    await deps.openMacApp(preset, isCurrent);
-    if (!isCurrent()) throw new Error(INACTIVE);
-    return { opened: true };
-  });
+export function registerMcpControlHandlers<Event>(deps: McpControlDependencies<Event>): void {
+  const handlers = createMcpControlHandlers(deps);
+  for (const [channel, def] of Object.entries(handlers) as Array<
+    [
+      keyof McpControlEndpoints,
+      {
+        decode: (...raw: unknown[]) => readonly unknown[];
+        handle: (event: Event, ...args: never[]) => unknown;
+      },
+    ]
+  >) {
+    deps.handle(channel, (event, ...raw) => {
+      const decoded = def.decode(...raw);
+      return (def.handle as (event: Event, ...args: unknown[]) => unknown)(event, ...decoded);
+    });
+  }
 }

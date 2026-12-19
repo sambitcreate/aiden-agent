@@ -35,16 +35,16 @@ const handlers = readFileSync(new URL("../../handlers/tts.ts", import.meta.url),
 const bindings = readFileSync(new URL("./service-main.ts", import.meta.url), "utf8");
 
 function handler(channel: string): string {
-  const start = handlers.indexOf(`ipcMain.handle("${channel}"`);
+  const start = handlers.indexOf(`"${channel}": {`);
   assert.ok(start >= 0, `missing ${channel}`);
-  const end = handlers.indexOf("ipcMain.handle(", start + 1);
-  return handlers.slice(start, end < 0 ? undefined : end);
+  const afterHeader = start + channel.length + 4;
+  const rest = handlers.slice(afterHeader);
+  const next = rest.search(/\n {4}"tts:[^"]+": \{/u);
+  return handlers.slice(start, next < 0 ? undefined : afterHeader + next);
 }
 
 test("every TTS IPC handler validates the active renderer document", () => {
-  const channels = [...handlers.matchAll(/ipcMain.handle\("(tts:[^"]+)"/gu)].map(
-    (match) => match[1]!,
-  );
+  const channels = [...handlers.matchAll(/"(tts:[^"]+)": \{/gu)].map((match) => match[1]!);
   assert.ok(channels.length >= 12);
   for (const channel of channels) assert.match(handler(channel), /owner\(event\)/u, channel);
 });
