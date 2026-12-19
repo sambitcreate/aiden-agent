@@ -957,7 +957,7 @@ test("image operations use only the image registry and classification only the c
       model: "chat-only-image",
       prompt: "A fox",
     }),
-    /Unknown image model.*Settings → Image Generation/,
+    /Unknown image model.*Settings → Web & Media → Image Generation/,
   );
   assert.equal(classifiers.calls.generate, 0);
   const generated = await get("generate_image").execute("fal", {
@@ -988,11 +988,11 @@ test("the operations prompt names the default image model, or says where image k
     defaultImageModel: { provider: "fal", id: "fal-ai/flux/schnell", name: "FLUX schnell" },
   });
   assert.match(withDefault, /Default image model: fal\/fal-ai\/flux\/schnell \(FLUX schnell\)/);
-  assert.match(withDefault, /Settings → Image Generation/);
+  assert.match(withDefault, /Settings → Web & Media → Image Generation/);
   assert.match(withDefault, /classify/);
   const without = piModelOperationsSystemPrompt();
   assert.doesNotMatch(without, /Default image model/);
-  assert.match(without, /Add an image key in Settings → Image Generation\./);
+  assert.match(without, /Add an image key in Settings → Web & Media → Image Generation\./);
   const imageOnly = piModelOperationsSystemPrompt({ classifiers: false });
   assert.doesNotMatch(imageOnly, /classif/i, "a chat without classify is not told about it");
 });
@@ -1064,7 +1064,7 @@ test("an image model without a key, or no image model at all, points to Settings
       model: "black-forest-labs/flux-schnell",
       prompt: "A fox",
     }),
-    /no image key\. Add an image key in Settings → Image Generation\./,
+    /no image key\. Add an image key in Settings → Web & Media → Image Generation\./,
   );
   assert.equal(keyless.calls.generate, 0);
 
@@ -1072,7 +1072,8 @@ test("an image model without a key, or no image model at all, points to Settings
   assert.deepEqual(listed.structuredContent, {
     models: [],
     truncated: false,
-    imageSetup: "No image model is available. Add an image key in Settings → Image Generation.",
+    imageSetup:
+      "No image model is available. Add an image key in Settings → Web & Media → Image Generation.",
   });
   const classifiersOnly = await get("list_operation_models").execute("list", {
     type: "classifier",

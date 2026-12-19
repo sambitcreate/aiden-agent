@@ -11,6 +11,7 @@ import type {
   AnalyticsStatusView,
 } from "../shared/analytics";
 import { Button, Dialog, type DialogLayer, Field, FieldSet, Switch, Text, toast } from "./ui";
+import { settingsPathLabel } from "../lib/settings-section";
 
 // Usage-data consent shared by Settings → About, onboarding's first step
 // (Identity & Theme), and the one-time notice for people who installed Aiden before analytics.
@@ -310,7 +311,7 @@ export function UsageDataNotice() {
               Aiden now shares anonymous usage data
             </h2>
             <p className="mt-1 text-small text-secondary">
-              {USAGE_DATA_SUMMARY} You can turn it off anytime in Settings → About.
+              {USAGE_DATA_SUMMARY} You can turn it off anytime in {settingsPathLabel("about")}.
             </p>
             <UsageDataSheetLink className="mt-2" />
           </div>

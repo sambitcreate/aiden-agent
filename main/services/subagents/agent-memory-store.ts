@@ -30,6 +30,7 @@ import { promptSectionDeviceKey } from "../prompt-section-secret.js";
 import { addProtectedAgentConfigRoots } from "../protected-agent-config-paths.js";
 import { isValidCustomAgentName } from "./agent-definition-core.js";
 import { subagentAgentMemoryEnabled } from "./feature-flag.js";
+import { settingsPathLabel } from "../../../renderer/shared/settings-section.js";
 
 export const SUBAGENT_MEMORY_DIRNAME = "subagent-memory";
 export const SUBAGENT_MEMORY_FILENAME = "MEMORY.md";
@@ -646,8 +647,7 @@ export function createSubagentMemoryStore(
         return {
           ok: false,
           code: "unreadable",
-          error:
-            "This agent's MEMORY.md is unreadable or exceeds limits. Ask the person to inspect or clear it in Settings → Subagents → Agents.",
+          error: `This agent's MEMORY.md is unreadable or exceeds limits. Ask the person to inspect or clear it in ${settingsPathLabel("subagents")}.`,
           texts: [],
           loaded,
         };

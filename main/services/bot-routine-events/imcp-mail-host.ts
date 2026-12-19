@@ -21,6 +21,7 @@ import {
   type ImcpWatchPort,
   type ImcpWatchTool,
 } from "./connector-watch-imcp.js";
+import { settingsPathLabel } from "../../../renderer/shared/settings-section.js";
 
 const REQUIRED = ["mail_mailboxes_list", "mail_messages_search"] as const;
 const fail = (message: string): never => {
@@ -43,7 +44,7 @@ export function inspectImcpMailSourceTools(
       !botMcpLiveToolMatchesGrant(allowed, live)
     )
       return fail(
-        "This iMCP version does not provide the verified read-only Mail tools. Review its setup in Settings → Connectors.",
+        `This iMCP version does not provide the verified read-only Mail tools. Review its setup in ${settingsPathLabel("mcp")}.`,
       );
     const exact = botMcpLiveToolGrantFacts(live)!;
     if (expected && !expected.tools.some((tool) => isDeepStrictEqual(tool, exact)))

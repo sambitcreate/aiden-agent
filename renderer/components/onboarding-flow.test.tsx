@@ -647,7 +647,11 @@ test("Step 2 discloses 17-page Settings privacy notes, validates hosted API keys
   assert.match(ttsNote.textContent ?? "", /Settings → Voice & Speech → Text to Speech/u);
   assert.match(ttsNote.textContent ?? "", /Google charges may apply/u);
   assert.match(ttsNote.textContent ?? "", /this Mac’s setup/u);
-  assert.ok(screen.getByText(/Settings → Context & Limits offers optional prompt cache warming/u));
+  assert.ok(
+    screen.getByText(
+      /Settings → Models & Providers → Context & Limits offers optional prompt cache warming/u,
+    ),
+  );
 
   // Antigravity never auto-installs; sign-in button stays disabled while runtime is not_installed
   assert.equal(channelCalls(calls, "providers:harness:install").length, 0);
@@ -848,7 +852,7 @@ test("Skip provider displays skipped banner on Step 3 and persists deferred outc
   assert.deepEqual(channelCalls(calls, "app:setOnboardingOutcome"), []);
   assert.ok(
     screen.getByText(
-      "Provider setup skipped — connect a provider anytime in Settings → Providers.",
+      "Provider setup skipped — connect a provider anytime in Settings → Models & Providers → Providers.",
     ),
   );
 
@@ -976,7 +980,7 @@ test("Step 3 chooses optional folder, defaults to Auto (Recommended), scopes Nev
   assert.equal(neverRadio.getAttribute("aria-checked"), "true");
   assert.ok(
     screen.getByText(
-      /In this starter workspace Aiden won’t ask first, even before a purchase or the first use of your Mac\. Your other workspaces and your Bots follow Settings → Approvals\./u,
+      /In this starter workspace Aiden won’t ask first, even before a purchase or the first use of your Mac\. Your other workspaces and your Bots follow Settings → Approvals & Automation → Approvals\./u,
     ),
   );
 
@@ -1565,7 +1569,7 @@ test("the capability bento gallery renders grouped shipped capabilities with alw
   );
   assert.match(
     featurePresentation,
-    /Use your local skill folders and enabled installed Claude Code plugin skills\. Skills can allow automatic use, explicit attachment with \$, or both\. Turn all skills off anytime in Settings → Skills\./u,
+    /Use your local skill folders and enabled installed Claude Code plugin skills\. Skills can allow automatic use, explicit attachment with \$, or both\. Turn all skills off anytime in Settings → Skills & Connectors → Skills\./u,
   );
   assert.match(
     featurePresentation,
@@ -1623,7 +1627,7 @@ test("the capability bento gallery renders grouped shipped capabilities with alw
   assert.match(featurePresentation, /Your first Bot asks what you need and sets itself up\./u);
   assert.match(
     featurePresentation,
-    /Set it up in Settings → Bots → Computers; nothing downloads until you choose Set up\./u,
+    /Set it up in Settings → Devices & Bots → Bot computers; nothing downloads until you choose Set up\./u,
   );
   assert.match(
     featurePresentation,

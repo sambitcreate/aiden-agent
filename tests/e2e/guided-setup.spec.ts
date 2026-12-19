@@ -133,7 +133,7 @@ test("skipping provider setup configures starter approvals, persists Get started
     onboarding.getByText(
       `In this starter workspace Aiden won’t ask first, even before a purchase or the first use of your ${
         process.platform === "darwin" ? "Mac" : "computer"
-      }. Your other workspaces and your Bots follow Settings → Approvals.`,
+      }. Your other workspaces and your Bots follow Settings → Approvals & Automation → Approvals.`,
       { exact: true },
     ),
   ).toBeVisible();
@@ -579,7 +579,7 @@ for (const [host, botComputers] of [
     const description = tile.locator("[data-onboarding-feature-description]");
     await expect(description).toBeVisible();
     await expect(description).toContainText(
-      "Set it up in Settings → Bots → Computers; nothing downloads until you choose Set up.",
+      "Set it up in Settings → Devices & Bots → Bot computers; nothing downloads until you choose Set up.",
     );
   });
 }

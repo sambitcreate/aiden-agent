@@ -461,7 +461,10 @@ import {
   createWorkflowWorktreeInspector,
   readGitHeadSha,
 } from "./subagents/workflow-resume-service.js";
-import { assistantSettingsPages } from "../../renderer/lib/settings-section.js";
+import {
+  assistantSettingsPages,
+  settingsPathLabel,
+} from "../../renderer/shared/settings-section.js";
 import {
   SUBAGENT_TRANSCRIPT_TURN_END_WAIT_MS,
   SubagentSupervisor,
@@ -3792,7 +3795,7 @@ async function prepareGeneration(
   } = imageModelOps;
   if (!artifactStoreAvailability.available && modelOperationsPlan.staging === "fail") {
     throw new Error(
-      `${artifactStoreAvailability.reason} Open Settings → About → Diagnostics and choose Reveal to locate the staging file that needs repair.`,
+      `${artifactStoreAvailability.reason} Open ${settingsPathLabel("about", "Diagnostics")} and choose Reveal to locate the staging file that needs repair.`,
     );
   }
   if (!artifactStoreAvailability.available && modelOperationsPlan.staging === "skip") {
@@ -6613,7 +6616,7 @@ export const llmClient = {
           initialization.skillPrompt
         ) {
           if ((await configStore.getSettings()).skillsEnabled === false) {
-            throw new Error("Skills are disabled in Settings → Skills.");
+            throw new Error(`Skills are disabled in ${settingsPathLabel("skills")}.`);
           }
           if (preparedBotContext) {
             const allowedSkill = skillSnapshot?.available.find(
@@ -7676,8 +7679,7 @@ export const llmClient = {
               timeline.toolFinished(context.toolCall.id, "blocked");
               return {
                 block: true,
-                reason:
-                  "A Block rule in Settings → Approvals stops this. Do not try it another way.",
+                reason: `A Block rule in ${settingsPathLabel("approvals")} stops this. Do not try it another way.`,
               };
             }
             if (workspaceDecision.outcome === "allow") {

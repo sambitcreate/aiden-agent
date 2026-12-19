@@ -1,5 +1,6 @@
 import type { McpServer } from "./types.js";
 import { mcpServerOffersTools } from "../../renderer/shared/mcp-exposure.js";
+import { settingsPathLabel } from "../../renderer/shared/settings-section.js";
 
 /** Resolve an exact persisted MCP scope against the current configured identities. */
 export function selectedMcpServers(
@@ -16,7 +17,7 @@ export function selectedMcpServers(
     if (!server.enabled) throw new Error(`MCP server "${server.name}" is disabled.`);
     if (!mcpServerOffersTools(server))
       throw new Error(
-        `MCP server "${server.name}" is off for the model. Turn it on in Settings → Connectors or edit this task.`,
+        `MCP server "${server.name}" is off for the model. Turn it on in ${settingsPathLabel("mcp")} or edit this task.`,
       );
     return server;
   });

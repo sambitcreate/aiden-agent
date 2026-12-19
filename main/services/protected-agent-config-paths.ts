@@ -20,6 +20,7 @@
 import { realpathSync } from "node:fs";
 import * as path from "node:path";
 import { aidenConfigDir } from "./aiden-config-dir.js";
+import { settingsPathLabel } from "../../renderer/shared/settings-section.js";
 
 /**
  * Protected children of a configuration directory. Each entry is protected
@@ -49,7 +50,7 @@ export const PROTECTED_AGENT_CONFIG_WRITE_MESSAGE =
   "File tools cannot change hook or agent settings files (.aiden/hooks.json, .aiden/hooks/, .aiden/agents/, .aiden/WATCHDOG.md, .aiden/workflows/, " +
   ".claude/settings.json, .claude/settings.local.json, .claude/hooks/, .claude/plugins/, " +
   ".codex/config.toml, .codex/hooks.json, .codex/hooks/, .aiden/scripts/, anything in or named .git, or Aiden's own hooks/scripts/agent/watchdog/workflow trust stores) because they run commands on this computer or control agent trust. " +
-  "Ask the person to change it in Settings → Hooks or Settings → Subagents, or to edit the file by hand.";
+  `Ask the person to change it in ${settingsPathLabel("hooks")} or ${settingsPathLabel("subagents")}, or to edit the file by hand.`;
 
 /**
  * Fold a path segment the way a case- and normalization-insensitive volume

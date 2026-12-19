@@ -27,6 +27,7 @@ import type {
   PeerPairingProgress,
   PeerPairingResult,
 } from "../../shared/peer-host";
+import { settingsPathLabel } from "../../lib/settings-section";
 
 interface PickedDevice {
   id: string;
@@ -215,9 +216,9 @@ function SetupCodeForm({
       }}
     >
       <Text as="p" variant="small" color="secondary">
-        On {device ? device.name : "the other computer"}, open Settings → Connections → Control this
-        device and choose Connect a device. Enter the{" "}
-        {device ? "setup code" : "address and setup code"} it shows.
+        On {device ? device.name : "the other computer"}, open {settingsPathLabel("remoteAccess")}{" "}
+        and choose Connect a device. Enter the {device ? "setup code" : "address and setup code"} it
+        shows.
       </Text>
       {device ? null : (
         <label htmlFor={addressId} className="flex flex-col gap-1.5">

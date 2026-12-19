@@ -2,6 +2,7 @@ import type { CompactionEngine } from "../shared/compaction";
 import type { CommandId } from "../shared/keybindings";
 import type { SettingsSection } from "../shared/settings-section";
 import type { SlashCommandDefinition } from "../shared/slash-commands";
+import { settingsPathLabel } from "./settings-section";
 
 export interface SlashCommandActionContext {
   canExecuteCommand: (commandId: CommandId) => boolean;
@@ -173,7 +174,9 @@ export function slashCommandAvailability(
     command.action.instruction === "visualize" &&
     context.inlineVisualsOff
   ) {
-    return unavailable("Inline visuals are off. Turn them on in Settings → Appearance.");
+    return unavailable(
+      `Inline visuals are off. Turn them on in ${settingsPathLabel("appearance")}.`,
+    );
   }
   if (
     command.action.kind === "composer-instruction" &&

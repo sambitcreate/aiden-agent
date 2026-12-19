@@ -16,6 +16,7 @@ import {
   publicComposioWatchProbeResult,
   type ComposioWatchProbeResult,
 } from "./connector-watch-composio-probe.js";
+import { settingsPathLabel } from "../../../renderer/shared/settings-section.js";
 
 interface ComposioSourceInspectionPorts {
   hasExistingConnector(serverId: string): boolean;
@@ -85,12 +86,12 @@ export function createComposioSourceInspection(ports: ComposioSourceInspectionPo
         if (!isComposioServiceServer(server))
           throw new BotConnectorWatchError(
             "unavailable",
-            "Restore the catalog Composio connection in Settings → Connectors.",
+            `Restore the catalog Composio connection in ${settingsPathLabel("mcp")}.`,
           );
         if (!ports.hasExistingConnector(server.id))
           throw new BotConnectorWatchError(
             "unavailable",
-            "Connect Composio in Settings → Connectors, then find sources again.",
+            `Connect Composio in ${settingsPathLabel("mcp")}, then find sources again.`,
           );
         await foreground();
         admission = await ports.admit(botId, server.id);

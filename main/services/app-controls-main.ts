@@ -13,6 +13,7 @@ import { applySettingsEffects, appearancePreview } from "./settings-application-
 import { normalizeAppearanceConfig } from "../../renderer/shared/appearance.js";
 import { assertWebSearchRolloutMutationAllowed, webSearchRollout } from "./web-search-rollout.js";
 import { parseAppControlOperation } from "../../renderer/shared/app-controls.js";
+import { settingsPathLabel } from "../../renderer/shared/settings-section.js";
 
 function validLedger(value: unknown): value is StoredAppOperation[] {
   if (!Array.isArray(value) || value.length > 500) return false;
@@ -75,7 +76,7 @@ export const appControlsService = new AppControlsService({
     const settings = await configStore.getSettings();
     if (appearancePreview.snapshot(normalizeAppearanceConfig(settings.appearance)).pending)
       throw new Error(
-        "Settings → Appearance has changes that are still being saved. Try again in a moment, or change it there.",
+        `${settingsPathLabel("appearance")} has changes that are still being saved. Try again in a moment, or change it there.`,
       );
   },
   commit: async (operation, context) => {

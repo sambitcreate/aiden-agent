@@ -73,11 +73,14 @@ class GeminiLiveTranscriptionManager {
     const resolution = await resolveVoiceProviderNow();
     const resolvedGemini = resolution.kind === "ready" && resolution.provider === "gemini";
     if (!resolvedGemini || !isGeminiLiveTranscriptionModel(selected)) {
-      throw new Error("Select Gemini 3.5 Transcribe Live in Settings → Voice & Speech first.");
+      throw new Error(`Select Gemini 3.5 Transcribe Live in ${settingsPathLabel("voice")} first.`);
     }
     const auth = await providerRegistry.getBuiltinRequestAuth(GOOGLE_PROVIDER_ID);
     const key = auth?.auth.apiKey;
-    if (!key) throw new Error("Set up Google Gemini in Settings → Providers to use voice input.");
+    if (!key)
+      throw new Error(
+        `Set up Google Gemini in ${settingsPathLabel("providers")} to use voice input.`,
+      );
     const provider = await providerRegistry.selectionProvider(GOOGLE_PROVIDER_ID);
     if (!provider) throw new Error("Google Gemini provider settings are unavailable.");
 
@@ -318,4 +321,5 @@ class GeminiLiveTranscriptionManager {
 export const geminiLiveTranscription = new GeminiLiveTranscriptionManager();
 
 import { registerLoadedSubsystem } from "../loaded-subsystems.js";
+import { settingsPathLabel } from "../../renderer/shared/settings-section.js";
 registerLoadedSubsystem("geminiLiveTranscription", geminiLiveTranscription);

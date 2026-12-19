@@ -76,6 +76,7 @@ import {
   subscribeWorkspaceSettingsOpen,
   type OpenWorkspaceSettingsRequest,
 } from "../lib/workspace-settings-dialog-state";
+import { settingsPathLabel } from "../lib/settings-section";
 
 export { openWorkspaceSettings };
 
@@ -361,7 +362,7 @@ export function WorkspaceApprovalFields({
           <RadioChoiceCard
             value="global"
             title={`Use Settings (${APPROVAL_MODE_LABELS[globalMode]})`}
-            description={`Follows Settings → Approvals. ${approvalModeHelp(globalMode, computer)}`}
+            description={`Follows ${settingsPathLabel("approvals")}. ${approvalModeHelp(globalMode, computer)}`}
             radioProps={{ "aria-label": `Use Settings (${APPROVAL_MODE_LABELS[globalMode]})` }}
           />
           {modes.map((mode) => (
@@ -813,7 +814,7 @@ function ConnectorsTab({ workspace, onClose }: { workspace: Workspace; onClose: 
         </Text>
       ) : all.length === 0 ? (
         <Callout>
-          <Text variant="small">No connectors yet. Add one in Settings → Connectors.</Text>
+          <Text variant="small">No connectors yet. Add one in {settingsPathLabel("mcp")}.</Text>
           <div>
             <Button variant="filled" size="small" onClick={openConnectorSettings}>
               Open Connectors

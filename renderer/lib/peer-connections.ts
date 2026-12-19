@@ -4,6 +4,7 @@ import type {
   PeerHostView,
   PeerPairingFailure,
 } from "../shared/peer-host";
+import { settingsPathLabel } from "./settings-section";
 
 /** Soft status fills from the shared `Badge`; `gray` is the neutral control fill. */
 export type PeerConnectionTone = "gray" | "blue" | "green" | "warning" | "red";
@@ -44,7 +45,7 @@ export function peerConnectionRecovery(
     case "dns":
       return `Aiden couldn't resolve the other computer's address. ${routeHelp}`;
     case "refused":
-      return "The other computer refused the connection. Open Aiden there and turn on Control this device in Settings → Connections. Check its firewall allows Aiden.";
+      return `The other computer refused the connection. Open Aiden there and turn on Control this device in ${settingsPathLabel("remoteAccess")}. Check its firewall allows Aiden.`;
     case "timeout":
       return `The other computer didn't respond in time. ${routeHelp}`;
     case "network":
@@ -192,8 +193,7 @@ export function peerPairingOutcomeCopy(outcome: PeerPairingFailure): PeerPairing
     case "closed":
       return {
         title: "Requests are off",
-        message:
-          "Turn on Accept connection requests in Settings → Connections on the other device, or use a setup code.",
+        message: `Turn on Accept connection requests in ${settingsPathLabel("remoteAccess")} on the other device, or use a setup code.`,
       };
     case "unsupported":
       return {

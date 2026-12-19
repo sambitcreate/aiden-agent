@@ -31,6 +31,7 @@ import {
 } from "../wake-up-time.js";
 import type { AgentNoticeOutcome } from "./notice-delivery.js";
 import { isRecord } from "../../shared/guards.js";
+import { settingsPathLabel } from "../../../renderer/shared/settings-section.js";
 
 export type CheckBackState = "pending" | "claimed" | "fired" | "cancelled";
 
@@ -106,8 +107,7 @@ const RETRY_AFTER_DROP_MS = 60_000;
 const MAX_DELIVERY_ATTEMPTS = 3;
 /** Quitting waits at most this long for notices already going out. */
 const SHUTDOWN_DRAIN_MS = 2_000;
-const OFF_MESSAGE =
-  "Check-backs are off in Settings → Scheduled tasks. Do the work now, or tell the person what to look at later.";
+const OFF_MESSAGE = `Check-backs are off in ${settingsPathLabel("scheduledTasks")}. Do the work now, or tell the person what to look at later.`;
 
 function view(record: CheckBackRecord): CheckBackView {
   return { id: record.id, fireAt: record.fireAt, note: record.note, setAt: record.setAt };

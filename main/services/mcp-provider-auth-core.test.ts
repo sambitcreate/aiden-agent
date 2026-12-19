@@ -400,7 +400,7 @@ test("only the opted-in saved API key may reach a custom connector; sign-in and 
   );
   assert.match(
     (await refusal(resolveMcpProviderSharedKey("groq", source))) ?? "",
-    /Settings → Providers/u,
+    /Settings → Models & Providers → Providers/u,
     "an API key still needs the provider's opt-in",
   );
   assert.equal(
@@ -433,7 +433,7 @@ test("an opt-in covers only the key it was given: a replaced key, a sign-in or a
   stored.openai = { type: "api_key", key: "sk-replaced" };
   assert.match(
     (await refusal(resolveMcpProviderSharedKey("openai", source))) ?? "",
-    /Settings → Providers/u,
+    /Settings → Models & Providers → Providers/u,
   );
   stored.openai = { type: "oauth" };
   assert.match(

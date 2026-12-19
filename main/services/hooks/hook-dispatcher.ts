@@ -46,6 +46,7 @@ import {
   type HookRunRecord,
   type HookScope,
 } from "./hook-types.js";
+import { settingsPathLabel } from "../../../renderer/shared/settings-section.js";
 
 export const HOOK_RUN_CONCURRENCY = 4;
 /** `async` hooks running at once, across every dispatch. */
@@ -336,7 +337,7 @@ export function createHookDispatcher(options: HookDispatcherOptions): AidenHookD
           if (health.autoDisabled) options.onAutoDisabled?.(hook);
           if (failClosed && health.consecutive >= failureLimit && result.error) {
             // It stays on and keeps blocking: say so every time, so the owner can fix it.
-            result.error = `${result.error} (${health.consecutive} failures in a row; it stays on because it blocks when it fails, so fix it or turn it off in Settings → Hooks)`;
+            result.error = `${result.error} (${health.consecutive} failures in a row; it stays on because it blocks when it fails, so fix it or turn it off in ${settingsPathLabel("hooks")})`;
           }
         } else {
           await options.health.recordSuccess(hook);

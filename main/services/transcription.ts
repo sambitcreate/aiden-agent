@@ -32,6 +32,7 @@ import {
   GEMINI_TRANSCRIPTION_MODEL,
   resolveCloudVoiceModel,
 } from "../../renderer/shared/voice-models.js";
+import { settingsPathLabel } from "../../renderer/shared/settings-section.js";
 
 export async function recordTranscription(input: {
   provider: StoredProvider;
@@ -70,7 +71,8 @@ async function transcribeOpenAI(input: TranscribeInput): Promise<string> {
   await listProvidersWithLegacyPiCredentialMigration({ includeProviders: false });
   const auth = await providerRegistry.getBuiltinRequestAuth("openai");
   const key = auth?.auth.apiKey;
-  if (!key) throw new Error("Set up OpenAI in Settings → Providers to use voice input.");
+  if (!key)
+    throw new Error(`Set up OpenAI in ${settingsPathLabel("providers")} to use voice input.`);
   const provider = await providerRegistry.selectionProvider("openai");
   if (!provider) throw new Error("OpenAI provider settings are unavailable.");
   const baseUrl = (auth.auth.baseUrl ?? provider.baseUrl ?? "https://api.openai.com/v1").replace(
@@ -139,7 +141,10 @@ async function transcribeGemini(input: TranscribeInput): Promise<string> {
   await listProvidersWithLegacyPiCredentialMigration({ includeProviders: false });
   const auth = await providerRegistry.getBuiltinRequestAuth(GOOGLE_PROVIDER_ID);
   const key = auth?.auth.apiKey;
-  if (!key) throw new Error("Set up Google Gemini in Settings → Providers to use voice input.");
+  if (!key)
+    throw new Error(
+      `Set up Google Gemini in ${settingsPathLabel("providers")} to use voice input.`,
+    );
   // Recorded Gemini audio always uses the one-shot companion, even when Live is selected.
   const model = GEMINI_TRANSCRIPTION_MODEL;
   const provider = await providerRegistry.selectionProvider(GOOGLE_PROVIDER_ID);

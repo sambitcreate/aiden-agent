@@ -711,6 +711,27 @@ export function settingsTabLabel(section: SettingsSection): string {
 }
 
 /**
+ * Canonical user-facing Settings path (e.g. `Settings → Models & Providers → Providers`),
+ * derived from `SETTINGS_PAGES` so page renames and tab moves propagate automatically.
+ */
+export function settingsPathLabel(
+  section: SettingsSection,
+  ...subpages: readonly string[]
+): string {
+  const page = pageFor(section);
+  const tabLabel = settingsTabLabel(section);
+  const parts = ["Settings", page.title];
+  if ((page.tabs.length > 1 || isSettingsAnchor(section)) && tabLabel !== page.title) {
+    parts.push(tabLabel);
+  }
+  for (const subpage of subpages) {
+    const trimmed = subpage.trim();
+    if (trimmed) parts.push(trimmed);
+  }
+  return parts.join(" → ");
+}
+
+/**
  * The sidebar for this host: unavailable tabs and anchors are removed, pages with none
  * left are dropped, and a merged page left with one tab takes that tab's label.
  */
