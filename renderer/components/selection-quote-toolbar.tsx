@@ -102,7 +102,6 @@ export function SelectionQuoteToolbar({
   React.useEffect(() => {
     if (disabled) {
       cancelScheduled();
-      setVisible(null);
       return;
     }
     if (typeof document === "undefined" || typeof window === "undefined") return;
@@ -161,7 +160,7 @@ export function SelectionQuoteToolbar({
     };
   }, [cancelScheduled, disabled, scheduleEvaluate]);
 
-  if (!visible || typeof document === "undefined") return null;
+  if (disabled || !visible || typeof document === "undefined") return null;
 
   const toolbar = (
     <div
