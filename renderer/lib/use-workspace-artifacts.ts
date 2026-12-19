@@ -20,10 +20,13 @@ export interface WorkspaceArtifactsState {
 /**
  * The active workspace's artifacts, re-read whenever main reports a change
  * to that workspace. `onChange` sees every change event, for any workspace.
+ * When `enabled` is false, `workspaces:artifacts:list` IPC fetches are skipped
+ * while `onChange` stays subscribed so reveal events can still open the tab.
  */
 export function useWorkspaceArtifacts(
   workspaceId: string | null,
   onChange?: (event: WorkspaceArtifactsChangedEvent) => void,
+  enabled = true,
 ): WorkspaceArtifactsState {
   const [state, setState] = React.useState<
     Omit<WorkspaceArtifactsState, "reload" | "rememberState">
@@ -35,10 +38,12 @@ export function useWorkspaceArtifacts(
   });
   const requestRef = React.useRef(0);
   const workspaceRef = React.useRef(workspaceId);
+  const enabledRef = React.useRef(enabled);
   const onChangeRef = React.useRef(onChange);
   React.useLayoutEffect(() => {
     onChangeRef.current = onChange;
-  }, [onChange]);
+    enabledRef.current = enabled;
+  }, [enabled, onChange]);
 
   const load = React.useCallback((id: string | null) => {
     const request = ++requestRef.current;
@@ -70,18 +75,25 @@ export function useWorkspaceArtifacts(
 
   React.useEffect(() => {
     workspaceRef.current = workspaceId;
+    enabledRef.current = enabled;
     setState((current) =>
       current.workspaceId === workspaceId
         ? current
-        : { workspaceId, views: [], loaded: false, error: null },
+        : { workspaceId, views: [], loaded: workspaceId === null, error: null },
     );
+    if (!enabled) {
+      requestRef.current += 1;
+      return;
+    }
     load(workspaceId);
-  }, [load, workspaceId]);
+  }, [enabled, load, workspaceId]);
 
   React.useEffect(
     () =>
       workspaceArtifactsApi.onChanged((event) => {
-        if (event.workspaceId === workspaceRef.current) load(event.workspaceId);
+        if (enabledRef.current && event.workspaceId === workspaceRef.current) {
+          load(event.workspaceId);
+        }
         onChangeRef.current?.(event);
       }),
     [load],
