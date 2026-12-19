@@ -113,9 +113,18 @@ export interface TurnDeckProps {
   onVisualPrompt?: GuestPromptHandler;
   visualFollowUpBusy?: boolean;
   /** External turn jump (e.g. from TurnDeck-aware ⌘F Find in chat). */
-  jumpToTurn?: { chatId?: string; index: number; nonce: number } | null;
+  jumpToTurn?: { chatId?: string; index?: number; messageId?: string; nonce: number } | null;
   /** Shared live prompt/steering grouping state mirrored for the ⌘F Find adapter. */
   liveGroupingRef?: React.RefObject<TurnDeckLiveGroupingState | null>;
+  /** Registers TurnDeck's live-searchable card getter so ChatPane avoids statically importing turn-deck. */
+  findCardsRef?: React.RefObject<(() => readonly TurnCard[]) | null>;
+  /** Windowed local-chat history paging controls (mirroring MessageList). */
+  hasOlder?: boolean;
+  hasNewer?: boolean;
+  onLoadOlder?: () => void;
+  onLoadNewer?: () => void;
+  onJumpToOldest?: () => void;
+  onJumpToNewest?: () => void;
   compact?: boolean;
 }
 
@@ -206,16 +215,34 @@ function settledFooterNode(message: ChatMessage): React.ReactNode {
  * turn card, Markdown, or OutcomeShelf. Uses `offsetTop` + compositor-only
  * `translate3d` for the tooltip (zero `getBoundingClientRect()` per dot).
  */
+function findCardIndexByMessageId(cards: readonly TurnCard[], messageId: string): number {
+  return cards.findIndex(
+    (card) =>
+      card.userMessage?.id === messageId ||
+      card.assistantMessage?.id === messageId ||
+      card.steeredUserMessages?.some((msg) => msg.id === messageId) ||
+      card.notices.some((msg) => msg.id === messageId),
+  );
+}
+
 const TurnScrubberRail = React.memo(function TurnScrubberRail({
   cards,
   safeIndex,
   onSelectTurn,
+  hasOlder = false,
+  hasNewer = false,
+  onLoadOlder,
+  onLoadNewer,
   clearHoverRef,
   restoreDotFocusRef,
 }: {
   cards: readonly TurnCard[];
   safeIndex: number;
   onSelectTurn: (index: number) => void;
+  hasOlder?: boolean;
+  hasNewer?: boolean;
+  onLoadOlder?: () => void;
+  onLoadNewer?: () => void;
   clearHoverRef: React.RefObject<(() => void) | null>;
   restoreDotFocusRef: React.RefObject<boolean>;
 }) {
@@ -311,12 +338,16 @@ const TurnScrubberRail = React.memo(function TurnScrubberRail({
         variant="transparent"
         size="small"
         iconOnly
-        disabled={safeIndex <= 0}
-        aria-label="Previous turn"
-        title="Previous turn (↑)"
+        disabled={safeIndex <= 0 && !(hasOlder && onLoadOlder)}
+        aria-label={safeIndex <= 0 && hasOlder ? "Load earlier turns" : "Previous turn"}
+        title={safeIndex <= 0 && hasOlder ? "Load earlier turns (↑)" : "Previous turn (↑)"}
         onClick={() => {
           clearHover();
-          onSelectTurn(safeIndex - 1);
+          if (safeIndex <= 0 && hasOlder && onLoadOlder) {
+            onLoadOlder();
+          } else {
+            onSelectTurn(safeIndex - 1);
+          }
         }}
         className="mb-1.5 size-7 text-tertiary hover:text-primary"
       >
@@ -409,12 +440,16 @@ const TurnScrubberRail = React.memo(function TurnScrubberRail({
         variant="transparent"
         size="small"
         iconOnly
-        disabled={safeIndex >= cards.length - 1}
-        aria-label="Next turn"
-        title="Next turn (↓)"
+        disabled={safeIndex >= cards.length - 1 && !(hasNewer && onLoadNewer)}
+        aria-label={safeIndex >= cards.length - 1 && hasNewer ? "Load newer turns" : "Next turn"}
+        title={safeIndex >= cards.length - 1 && hasNewer ? "Load newer turns (↓)" : "Next turn (↓)"}
         onClick={() => {
           clearHover();
-          onSelectTurn(safeIndex + 1);
+          if (safeIndex >= cards.length - 1 && hasNewer && onLoadNewer) {
+            onLoadNewer();
+          } else {
+            onSelectTurn(safeIndex + 1);
+          }
         }}
         className="mt-1.5 size-7 text-tertiary hover:text-primary"
       >
@@ -879,6 +914,7 @@ const TurnDeckReply = React.memo(function TurnDeckReply({
 
   return (
     <div
+      data-message-id={assistantMessage?.id}
       data-fork-message-id={!isLive && fork && assistantMessage ? assistantMessage.id : undefined}
       data-fork-kind={!isLive && fork ? "fork" : undefined}
       data-fork-has-summary={!isLive && fork?.onForkWithSummary ? "true" : undefined}
@@ -964,6 +1000,13 @@ export const TurnDeck = React.memo(function TurnDeck({
   visualFollowUpBusy = false,
   jumpToTurn,
   liveGroupingRef,
+  findCardsRef,
+  hasOlder = false,
+  hasNewer = false,
+  onLoadOlder,
+  onLoadNewer,
+  onJumpToOldest,
+  onJumpToNewest,
   compact = false,
 }: TurnDeckProps) {
   const liveLayout = useLiveTurnListLayout(liveTurnStore);
@@ -1002,6 +1045,59 @@ export const TurnDeck = React.memo(function TurnDeck({
     if (liveGroupingRef) liveGroupingRef.current = liveGrouping;
   }, [liveGrouping, liveGroupingRef]);
 
+  const getFindCards = useStableCallback((): readonly TurnCard[] => {
+    const store = liveTurnStore;
+    const liveSnap = store?.getSnapshot();
+    const layoutSnap = store?.getListLayoutSnapshot();
+    const phaseSnap = store?.getPhaseSnapshot();
+    const active = isTurnDeckLiveActive({
+      hasStreamingText: layoutSnap?.hasStreamingText,
+      streamingRowVisibleBase: layoutSnap?.streamingRowVisibleBase,
+      liveImageArtifactIdsKey: layoutSnap?.liveImageArtifactIdsKey,
+      hasVisualDrafts: layoutSnap?.hasVisualDrafts,
+      isStartingGeneration: phaseSnap?.isStartingGeneration,
+      detachedActive: liveTurnContext?.detachedActive,
+      detachedContent: liveTurnContext?.detachedContent,
+    });
+    const handoffId = layoutSnap?.persistedHandoffMessageId ?? null;
+    const grouping = advanceTurnDeckLiveGrouping(liveGrouping, {
+      chatId,
+      messages,
+      liveActive: active,
+      handoffMessageId: handoffId,
+    });
+    const liveContent = liveSnap?.streamingText ?? liveTurnContext?.detachedContent ?? "";
+    const liveTimeline = liveSnap?.generationTimeline ?? liveTurnContext?.detachedTimeline ?? null;
+    const liveArtifacts =
+      liveSnap && liveSnap.streamingArtifacts.length > 0
+        ? liveSnap.streamingArtifacts
+        : (liveTurnContext?.detachedArtifacts ?? []);
+    const liveUiVisuals =
+      liveSnap && liveSnap.streamingUiVisuals.length > 0
+        ? liveSnap.streamingUiVisuals
+        : (liveTurnContext?.detachedUiVisuals ?? []);
+    return buildTurnCardsWithLiveGrouping(messages, grouping, {
+      liveActive: active,
+      handoffMessageId: handoffId,
+      liveSearch: active
+        ? {
+            content: liveContent,
+            timeline: liveTimeline,
+            uiVisuals: liveUiVisuals,
+            htmlArtifacts: liveArtifacts.filter(isChatHtmlArtifact),
+          }
+        : undefined,
+    });
+  });
+
+  React.useLayoutEffect(() => {
+    if (!findCardsRef) return;
+    findCardsRef.current = getFindCards;
+    return () => {
+      if (findCardsRef.current === getFindCards) findCardsRef.current = null;
+    };
+  }, [findCardsRef, getFindCards]);
+
   const cards = React.useMemo<TurnCard[]>(
     () =>
       buildTurnCardsWithLiveGrouping(messages, liveGrouping, {
@@ -1027,6 +1123,9 @@ export const TurnDeck = React.memo(function TurnDeck({
   const restoreDotFocusRef = React.useRef(false);
   const navIndexRef = React.useRef(nav.index);
   const cardCountRef = React.useRef(cards.length);
+  const activeCardIdRef = React.useRef<string | null>(
+    cards[Math.max(0, Math.min(cards.length - 1, nav.index))]?.id ?? null,
+  );
   React.useLayoutEffect(() => {
     navIndexRef.current = nav.index;
     cardCountRef.current = cards.length;
@@ -1042,10 +1141,48 @@ export const TurnDeck = React.memo(function TurnDeck({
   const prevCardCountRef = React.useRef(cards.length);
   const prevLiveActiveRef = React.useRef(liveActive);
   const prevChatIdRef = React.useRef(chatId);
+  const prevFirstCardIdRef = React.useRef<string | null>(cards[0]?.id ?? null);
+  const prevLastCardIdRef = React.useRef<string | null>(cards[cards.length - 1]?.id ?? null);
+  const pendingEdgeStepRef = React.useRef<"older" | "newer" | "oldest" | "newest" | null>(null);
+  const pendingJumpMessageIdRef = React.useRef<string | null>(null);
 
   const clearHoverState = React.useCallback(() => {
     clearHoverRef.current?.();
   }, []);
+
+  const requestLoadOlder = useStableCallback(() => {
+    if (!hasOlder || !onLoadOlder) return false;
+    pendingEdgeStepRef.current = "older";
+    onLoadOlder();
+    return true;
+  });
+  const requestLoadNewer = useStableCallback(() => {
+    if (!hasNewer || !onLoadNewer) return false;
+    pendingEdgeStepRef.current = "newer";
+    onLoadNewer();
+    return true;
+  });
+  const requestJumpToOldest = useStableCallback(() => {
+    clearHoverState();
+    if (hasOlder && onJumpToOldest) {
+      pendingEdgeStepRef.current = "oldest";
+      onJumpToOldest();
+      return;
+    }
+    setNav((current) => (current.index === 0 ? current : { index: 0, dir: null }));
+  });
+  const requestJumpToNewest = useStableCallback(() => {
+    clearHoverState();
+    if (hasNewer && onJumpToNewest) {
+      pendingEdgeStepRef.current = "newest";
+      onJumpToNewest();
+      return;
+    }
+    setNav((current) => {
+      const last = Math.max(0, cardCountRef.current - 1);
+      return current.index === last ? current : { index: last, dir: null };
+    });
+  });
 
   const lastJumpNonceRef = React.useRef<number | null>(null);
   // check-aiden-rules: allow no-unreasoned-state-sync applies imperative Find-in-chat turn jump requests and resets hover rail
@@ -1055,27 +1192,55 @@ export const TurnDeck = React.memo(function TurnDeck({
     if (lastJumpNonceRef.current === jumpToTurn.nonce) return;
     lastJumpNonceRef.current = jumpToTurn.nonce;
     clearHoverState();
-    setNav((current) => {
-      const clamped = Math.max(0, Math.min(cardCountRef.current - 1, jumpToTurn.index));
-      if (clamped === current.index) return current;
-      return { index: clamped, dir: clamped > current.index ? "down" : "up" };
-    });
-  }, [chatId, clearHoverState, jumpToTurn]);
+    if (jumpToTurn.messageId) {
+      const targetIdx = findCardIndexByMessageId(cards, jumpToTurn.messageId);
+      if (targetIdx >= 0) {
+        pendingJumpMessageIdRef.current = null;
+        pendingEdgeStepRef.current = null;
+        setNav((current) => {
+          if (targetIdx === current.index) return current;
+          return { index: targetIdx, dir: targetIdx > current.index ? "down" : "up" };
+        });
+      } else {
+        // Target message is being loaded by a window jump; snap as soon as cards includes it.
+        pendingJumpMessageIdRef.current = jumpToTurn.messageId;
+      }
+      return;
+    }
+    if (jumpToTurn.index !== undefined) {
+      pendingJumpMessageIdRef.current = null;
+      const requestedIndex = jumpToTurn.index;
+      setNav((current) => {
+        const clamped = Math.max(0, Math.min(cardCountRef.current - 1, requestedIndex));
+        if (clamped === current.index) return current;
+        return { index: clamped, dir: clamped > current.index ? "down" : "up" };
+      });
+    }
+  }, [cards, chatId, clearHoverState, jumpToTurn]);
 
   const liveCardIndex = React.useMemo(() => cards.findIndex((card) => card.isLive), [cards]);
 
   // Clamp or auto-snap to the newest turn when switching chats, sending a prompt,
-  // or starting a live turn while following the tail.
-  // check-aiden-rules: allow no-unreasoned-state-sync resets wheel/hover DOM state and clamps active turn index before paint on chat switch or tail growth
+  // paging windowed history, or starting a live turn while following the tail.
+  // check-aiden-rules: allow no-unreasoned-state-sync resets wheel/hover DOM state and clamps active turn index before paint on chat switch, window paging, or tail growth
   React.useLayoutEffect(() => {
     const lastIndex = Math.max(0, cards.length - 1);
     const currentIndex = navIndexRef.current;
+    const prevFirstId = prevFirstCardIdRef.current;
+    const prevLastId = prevLastCardIdRef.current;
+    const prevActiveId = activeCardIdRef.current;
+    const nextFirstId = cards[0]?.id ?? null;
+    const nextLastId = cards[cards.length - 1]?.id ?? null;
 
     if (prevChatIdRef.current !== chatId) {
       prevChatIdRef.current = chatId;
       prevCardCountRef.current = cards.length;
       prevLiveActiveRef.current = liveActive;
+      prevFirstCardIdRef.current = nextFirstId;
+      prevLastCardIdRef.current = nextLastId;
       lastJumpNonceRef.current = null;
+      pendingEdgeStepRef.current = null;
+      pendingJumpMessageIdRef.current = null;
       wheelGestureRef.current = createInitialWheelGestureState();
       cachedWheelTargetRef.current = { target: null, scroller: null };
       clearHoverState();
@@ -1083,7 +1248,7 @@ export const TurnDeck = React.memo(function TurnDeck({
       return;
     }
 
-    if (cards.length <= 1) {
+    if (cards.length <= 1 && !hasOlder && !hasNewer) {
       clearHoverState();
     }
 
@@ -1093,6 +1258,41 @@ export const TurnDeck = React.memo(function TurnDeck({
     const currentlyOnLiveCard = liveCardIndex >= 0 && currentIndex === liveCardIndex;
     prevCardCountRef.current = cards.length;
     prevLiveActiveRef.current = liveActive;
+    prevFirstCardIdRef.current = nextFirstId;
+    prevLastCardIdRef.current = nextLastId;
+
+    if (pendingJumpMessageIdRef.current) {
+      const targetIdx = findCardIndexByMessageId(cards, pendingJumpMessageIdRef.current);
+      if (targetIdx >= 0) {
+        pendingJumpMessageIdRef.current = null;
+        pendingEdgeStepRef.current = null;
+        setNav({ index: targetIdx, dir: null });
+        return;
+      }
+    }
+
+    const anchoredIndex = prevActiveId ? cards.findIndex((card) => card.id === prevActiveId) : -1;
+    const pendingEdge = pendingEdgeStepRef.current;
+    if (pendingEdge === "older" && anchoredIndex > 0) {
+      pendingEdgeStepRef.current = null;
+      setNav({ index: anchoredIndex - 1, dir: "up" });
+      return;
+    }
+    if (pendingEdge === "newer" && anchoredIndex >= 0 && anchoredIndex < lastIndex) {
+      pendingEdgeStepRef.current = null;
+      setNav({ index: anchoredIndex + 1, dir: "down" });
+      return;
+    }
+    if (pendingEdge === "oldest" && nextFirstId !== prevFirstId) {
+      pendingEdgeStepRef.current = null;
+      setNav({ index: 0, dir: null });
+      return;
+    }
+    if (pendingEdge === "newest" && nextLastId !== prevLastId) {
+      pendingEdgeStepRef.current = null;
+      setNav({ index: lastIndex, dir: null });
+      return;
+    }
 
     if (justStartedLive) {
       const targetIndex = liveCardIndex >= 0 ? liveCardIndex : lastIndex;
@@ -1102,17 +1302,30 @@ export const TurnDeck = React.memo(function TurnDeck({
       return;
     }
 
-    if (grew && wasAtTail && !currentlyOnLiveCard) {
+    if (grew && wasAtTail && !currentlyOnLiveCard && !hasNewer && nextLastId !== prevLastId) {
       if (lastIndex !== currentIndex) {
         setNav({ index: lastIndex, dir: lastIndex > currentIndex ? "down" : "up" });
       }
       return;
     }
 
+    // Preserve the active card when older/newer pages prepend or evict cards around it.
+    if (anchoredIndex >= 0 && anchoredIndex !== currentIndex) {
+      setNav({ index: anchoredIndex, dir: null });
+      return;
+    }
+
     if (currentIndex > lastIndex) {
       setNav({ index: lastIndex, dir: null });
     }
-  }, [cards.length, chatId, clearHoverState, liveActive, liveCardIndex]);
+  }, [cards, chatId, clearHoverState, hasNewer, hasOlder, liveActive, liveCardIndex]);
+
+  // Runs after the anchoring layout effect above so the next commit can anchor
+  // against the previously committed active card id.
+  React.useLayoutEffect(() => {
+    const clamped = Math.max(0, Math.min(cards.length - 1, nav.index));
+    activeCardIdRef.current = cards[clamped]?.id ?? null;
+  }, [cards, nav.index]);
 
   const selectTurnFromRail = React.useCallback((nextIndex: number) => {
     setNav((current) => {
@@ -1185,6 +1398,14 @@ export const TurnDeck = React.memo(function TurnDeck({
       if (decision.action === "step") {
         cachedWheelTargetRef.current = { target: null, scroller: null };
         clearHoverState();
+        if (decision.delta < 0 && navIndexRef.current <= 0) {
+          requestLoadOlder();
+          return;
+        }
+        if (decision.delta > 0 && navIndexRef.current >= cardCountRef.current - 1) {
+          requestLoadNewer();
+          return;
+        }
         setNav((current) => {
           const next = Math.max(
             0,
@@ -1198,7 +1419,7 @@ export const TurnDeck = React.memo(function TurnDeck({
 
     stage.addEventListener("wheel", handleWheel, { passive: false });
     return () => stage.removeEventListener("wheel", handleWheel);
-  }, [clearHoverState]);
+  }, [clearHoverState, requestLoadNewer, requestLoadOlder]);
 
   // Scoped keyboard navigation: only acts when the chat stage is visible/not inert,
   // focus is inside the chat region (or document.body), and inner bubble text cannot scroll.
@@ -1218,7 +1439,9 @@ export const TurnDeck = React.memo(function TurnDeck({
         event.key !== "ArrowUp" &&
         event.key !== "ArrowDown" &&
         event.key !== "PageUp" &&
-        event.key !== "PageDown"
+        event.key !== "PageDown" &&
+        event.key !== "Home" &&
+        event.key !== "End"
       ) {
         return;
       }
@@ -1234,6 +1457,17 @@ export const TurnDeck = React.memo(function TurnDeck({
         stage.contains(active) ||
         Boolean(active.closest('[data-focus-region="chat"]'));
       if (!inChatRegion) return;
+
+      if (event.key === "Home") {
+        event.preventDefault();
+        requestJumpToOldest();
+        return;
+      }
+      if (event.key === "End") {
+        event.preventDefault();
+        requestJumpToNewest();
+        return;
+      }
 
       const delta: -1 | 1 = event.key === "ArrowUp" || event.key === "PageUp" ? -1 : 1;
       const inScrubberRail = Boolean(active?.closest("[data-turn-scrubber-rail]"));
@@ -1265,6 +1499,14 @@ export const TurnDeck = React.memo(function TurnDeck({
 
       event.preventDefault();
       clearHoverState();
+      if (delta < 0 && navIndexRef.current <= 0) {
+        requestLoadOlder();
+        return;
+      }
+      if (delta > 0 && navIndexRef.current >= cardCountRef.current - 1) {
+        requestLoadNewer();
+        return;
+      }
       const onRailDot = Boolean(active?.closest("[data-turn-dot]"));
       setNav((current) => {
         const next = Math.max(0, Math.min(cardCountRef.current - 1, current.index + delta));
@@ -1277,7 +1519,13 @@ export const TurnDeck = React.memo(function TurnDeck({
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [clearHoverState]);
+  }, [
+    clearHoverState,
+    requestJumpToNewest,
+    requestJumpToOldest,
+    requestLoadNewer,
+    requestLoadOlder,
+  ]);
 
   const safeIndex = Math.max(0, Math.min(cards.length - 1, nav.index));
   const activeCard = cards[safeIndex];
@@ -1506,7 +1754,7 @@ export const TurnDeck = React.memo(function TurnDeck({
               onContextMenu={forkEnabled ? handleTranscriptContextMenu : undefined}
               onKeyDown={forkEnabled ? handleTranscriptKeyDown : undefined}
               data-turn-deck=""
-              data-has-rail={cards.length > 1 ? "true" : undefined}
+              data-has-rail={cards.length > 1 || hasOlder || hasNewer ? "true" : undefined}
               data-live-content="chat"
               data-subagent-chip-focus-scope="true"
               data-active-turn-index={safeIndex}
@@ -1551,11 +1799,15 @@ export const TurnDeck = React.memo(function TurnDeck({
               ) : null}
 
               {/* Isolated left-edge vertical turn scrubber rail (floats in left gutter so column matches Composer) */}
-              {cards.length > 1 ? (
+              {cards.length > 1 || hasOlder || hasNewer ? (
                 <TurnScrubberRail
                   cards={cards}
                   safeIndex={safeIndex}
                   onSelectTurn={selectTurnFromRail}
+                  hasOlder={hasOlder}
+                  hasNewer={hasNewer}
+                  onLoadOlder={onLoadOlder ? requestLoadOlder : undefined}
+                  onLoadNewer={onLoadNewer ? requestLoadNewer : undefined}
                   clearHoverRef={clearHoverRef}
                   restoreDotFocusRef={restoreDotFocusRef}
                 />
@@ -1581,6 +1833,21 @@ export const TurnDeck = React.memo(function TurnDeck({
                     >
                       <ChevronUp aria-hidden="true" className="size-3 shrink-0" />
                       <span className="truncate">{previousCard.previewPrompt}</span>
+                    </button>
+                  </div>
+                ) : hasOlder && onLoadOlder ? (
+                  <div
+                    data-chat-find-skip=""
+                    className="pointer-events-none absolute inset-x-0 top-2 z-10 flex justify-center px-4"
+                  >
+                    <button
+                      type="button"
+                      data-turn-peek="load-older"
+                      onClick={requestLoadOlder}
+                      className="surface-popover-interactive pointer-events-auto inline-flex max-w-[min(28rem,85%)] items-center gap-1.5 rounded-button px-3 py-1 text-mini text-tertiary shadow-popover outline-none transition-[background-color,color] duration-(--motion-fast-duration) ease-standard hover:text-primary motion-reduce:transition-none"
+                    >
+                      <ChevronUp aria-hidden="true" className="size-3 shrink-0" />
+                      <span className="truncate">Load earlier turns</span>
                     </button>
                   </div>
                 ) : null}
@@ -1624,6 +1891,7 @@ export const TurnDeck = React.memo(function TurnDeck({
                       <div className="-mx-1.5 flex max-h-[40%] shrink-0 flex-col gap-2 overflow-y-auto px-1.5 py-1">
                         <div
                           data-live-item=""
+                          data-message-id={activeCard.userMessage.id}
                           data-fork-message-id={userFork ? activeCard.userMessage.id : undefined}
                           data-fork-kind={userFork ? "edit" : undefined}
                           data-fork-has-summary={userFork?.onForkWithSummary ? "true" : undefined}
@@ -1666,6 +1934,7 @@ export const TurnDeck = React.memo(function TurnDeck({
                             <div
                               key={steeredMsg.id}
                               data-live-item=""
+                              data-message-id={steeredMsg.id}
                               data-fork-message-id={steeredFork ? steeredMsg.id : undefined}
                               data-fork-kind={steeredFork ? "edit" : undefined}
                               data-fork-has-summary={
@@ -1726,7 +1995,12 @@ export const TurnDeck = React.memo(function TurnDeck({
 
                     {activeCard.notices.map((noticeMsg) =>
                       noticeMsg.notice ? (
-                        <div key={noticeMsg.id} data-live-item="" className="shrink-0">
+                        <div
+                          key={noticeMsg.id}
+                          data-live-item=""
+                          data-message-id={noticeMsg.id}
+                          className="shrink-0"
+                        >
                           <AgentNoticeCard
                             notice={noticeMsg.notice}
                             content={noticeMsg.content}
@@ -1734,7 +2008,12 @@ export const TurnDeck = React.memo(function TurnDeck({
                           />
                         </div>
                       ) : noticeMsg.content ? (
-                        <div key={noticeMsg.id} data-live-item="" className="shrink-0">
+                        <div
+                          key={noticeMsg.id}
+                          data-live-item=""
+                          data-message-id={noticeMsg.id}
+                          className="shrink-0"
+                        >
                           <Callout>
                             <Text variant="small" color="secondary">
                               {noticeMsg.content}

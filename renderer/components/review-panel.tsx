@@ -23,7 +23,7 @@ import { gitApi } from "../lib/ipc";
 import { errorMessage } from "../lib/ipc-error";
 import { useGitBranches, useGitComparison, useGitReview } from "../lib/queries";
 import { cn } from "../lib/ui-utils";
-import { normalizeWorkspaceRelativePath } from "../lib/turn-outcomes";
+import { normalizeWorkspaceRelativePath } from "../lib/workspace-relative-path";
 import type { GitComparison, GitFileDiff, GitReviewFile, Workspace } from "../lib/types";
 import type { EnvironmentReviewMode, EnvironmentReviewRequest } from "./environment-panel";
 import { ChatPullRequestReviewFooter } from "./chat-pull-requests";

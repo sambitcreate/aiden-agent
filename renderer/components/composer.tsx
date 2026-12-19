@@ -69,8 +69,10 @@ const LazyFollowThroughChips = React.lazy(() =>
 const LazyChatPullRequestsChip = React.lazy(() =>
   import("./chat-pull-requests").then((m) => ({ default: m.ChatPullRequestsChip })),
 );
+const LazyStartedChatsChip = React.lazy(() =>
+  import("./started-chats-chip").then((m) => ({ default: m.StartedChatsChip })),
+);
 import { useComposerContextChips } from "./use-composer-context-chips";
-import { StartedChatsChip } from "./started-chats-chip";
 import { ChatTaskChip } from "./chat-task-chips";
 import { GitBranchPicker, type GitBranchPickerDraft } from "./git-branch-picker";
 import { isWorktreeSendCancelled } from "../lib/draft-worktree-send";
@@ -3731,7 +3733,9 @@ export const Composer = React.memo(function Composer({
                 ) : null}
                 {contextChips.startedChats ? (
                   <span className="composer-context-chip-enter flex shrink-0">
-                    <StartedChatsChip leadChatId={chatId} views={startedChats} />
+                    <React.Suspense fallback={null}>
+                      <LazyStartedChatsChip leadChatId={chatId} views={startedChats} />
+                    </React.Suspense>
                   </span>
                 ) : null}
                 {contextChips.followThrough ? (

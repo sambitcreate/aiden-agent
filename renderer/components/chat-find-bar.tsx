@@ -168,9 +168,14 @@ export function ChatFindBar({
   const returnFocusRef = React.useRef<HTMLElement | null>(null);
   const [query, setQuery] = React.useState("");
   const [matches, setMatches] = React.useState<Range[]>([]);
-  const [remoteMatches, setRemoteMatches] = React.useState<ChatSearchMatch[]>([]);
-  const [remoteTruncated, setRemoteTruncated] = React.useState(false);
+  const [remoteState, setRemoteState] = React.useState<{
+    query: string;
+    matches: ChatSearchMatch[];
+    truncated: boolean;
+  }>({ query: "", matches: [], truncated: false });
   const [current, setCurrent] = React.useState(0);
+  const remoteMatches = remoteState.query === query ? remoteState.matches : [];
+  const remoteTruncated = remoteState.query === query && remoteState.truncated;
   const [turnSelection, setTurnSelection] = React.useState<{ query: string; index: number }>({
     query: "",
     index: 0,
@@ -263,10 +268,12 @@ export function ChatFindBar({
   );
 
   const navigateToRemoteMatch = React.useCallback(
-    async (target: ChatSearchMatch | undefined, activeQuery: string) => {
-      if (!target) {
-        pendingJumpRef.current = null;
-        clearChatMatches();
+    async (target: ChatSearchMatch | undefined, activeQuery: string, expectedSeq: number) => {
+      if (!target || searchSeqRef.current !== expectedSeq) {
+        if (searchSeqRef.current === expectedSeq) {
+          pendingJumpRef.current = null;
+          clearChatMatches();
+        }
         return;
       }
       pendingJumpRef.current = target;
@@ -278,8 +285,8 @@ export function ChatFindBar({
       if (!alreadyRendered && localSearch) {
         await localSearch.onJumpToMessage(target.messageId);
       }
-      // Re-run after React renders the jumped window.
-      if (pendingJumpRef.current === target) {
+      // Re-run after React renders the jumped window, only if this search is still active.
+      if (searchSeqRef.current === expectedSeq && pendingJumpRef.current === target) {
         const revealed = highlightLocalMatchInDom(target, activeQuery, true);
         if (revealed) pendingJumpRef.current = null;
       }
@@ -323,11 +330,10 @@ export function ChatFindBar({
     if (!transcript) return;
     if (hasLocalSearch) {
       const seq = ++searchSeqRef.current;
+      pendingJumpRef.current = null;
+      rawRemoteMatchesRef.current = [];
       if (!query.trim()) {
-        pendingJumpRef.current = null;
-        rawRemoteMatchesRef.current = [];
-        setRemoteMatches([]);
-        setRemoteTruncated(false);
+        setRemoteState({ query: "", matches: [], truncated: false });
         setMatches([]);
         setCurrent(0);
         clearChatMatches();
@@ -347,11 +353,14 @@ export function ChatFindBar({
             const reconciled = currentTranscript
               ? reconcileRemoteMatchesWithDom(currentTranscript, result.matches, boundedQuery)
               : result.matches;
-            setRemoteMatches(reconciled);
-            setRemoteTruncated(Boolean(result.truncated));
+            setRemoteState({
+              query,
+              matches: reconciled,
+              truncated: Boolean(result.truncated),
+            });
             setCurrent(0);
             if (reconciled.length > 0) {
-              void navigateToRemoteMatch(reconciled[0], boundedQuery);
+              void navigateToRemoteMatch(reconciled[0], boundedQuery, seq);
             } else {
               pendingJumpRef.current = null;
               setMatches([]);
@@ -362,8 +371,7 @@ export function ChatFindBar({
             if (cancelled || seq !== searchSeqRef.current) return;
             pendingJumpRef.current = null;
             rawRemoteMatchesRef.current = [];
-            setRemoteMatches([]);
-            setRemoteTruncated(false);
+            setRemoteState({ query, matches: [], truncated: false });
             setMatches([]);
             clearChatMatches();
           });
@@ -373,6 +381,7 @@ export function ChatFindBar({
         if (timer !== undefined) return;
         timer = setTimeout(() => {
           timer = undefined;
+          if (cancelled || seq !== searchSeqRef.current) return;
           const currentTranscript = transcriptOf(barRef.current);
           if (currentTranscript && rawRemoteMatchesRef.current.length > 0) {
             const reconciled = reconcileRemoteMatchesWithDom(
@@ -380,7 +389,9 @@ export function ChatFindBar({
               rawRemoteMatchesRef.current,
               boundedQuery,
             );
-            setRemoteMatches(reconciled);
+            setRemoteState((prev) =>
+              prev.query === query ? { ...prev, matches: reconciled } : prev,
+            );
             setCurrent((index) => Math.min(index, Math.max(reconciled.length - 1, 0)));
           }
           const target = pendingJumpRef.current;
@@ -521,7 +532,11 @@ export function ChatFindBar({
     const next = (current + direction + totalMatches) % totalMatches;
     setCurrent(next);
     if (hasLocalSearch) {
-      void navigateToRemoteMatch(remoteMatches[next], query);
+      const boundedQuery =
+        query.length > MAX_LOCAL_SEARCH_QUERY_CHARS
+          ? query.slice(0, MAX_LOCAL_SEARCH_QUERY_CHARS)
+          : query;
+      void navigateToRemoteMatch(remoteMatches[next], boundedQuery, searchSeqRef.current);
     } else {
       revealMatch(matches[next], scrollportOf(transcriptOf(barRef.current)));
     }

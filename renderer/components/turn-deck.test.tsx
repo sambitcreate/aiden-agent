@@ -416,3 +416,78 @@ test("TurnScrubberRail shows tooltip on keyboard focus and preserves dot focus a
   const focused = document.activeElement as HTMLElement | null;
   assert.equal(focused?.dataset.turnDot, "6");
 });
+
+test("TurnDeck supports windowed paging (hasOlder/hasNewer, Home/End) and anchors across prepended older turns", () => {
+  const olderTurns: ChatMessage[] = [
+    { id: "u1", role: "user", content: "Oldest prompt", createdAt: 1 },
+    { id: "a1", role: "assistant", content: "Oldest reply", createdAt: 2 },
+    { id: "u2", role: "user", content: "Middle prompt", createdAt: 3 },
+    { id: "a2", role: "assistant", content: "Middle reply", createdAt: 4 },
+  ];
+  const newerTurns: ChatMessage[] = [
+    { id: "u3", role: "user", content: "Newest prompt", createdAt: 5 },
+    { id: "a3", role: "assistant", content: "Newest reply", createdAt: 6 },
+  ];
+  let loadOlderCalls = 0;
+  let jumpOldestCalls = 0;
+  let jumpNewestCalls = 0;
+
+  const { rerender } = render(
+    <TurnDeck
+      chatId="chat-paged"
+      messages={newerTurns}
+      hasOlder
+      hasNewer={false}
+      onLoadOlder={() => {
+        loadOlderCalls += 1;
+      }}
+      onJumpToOldest={() => {
+        jumpOldestCalls += 1;
+      }}
+      onJumpToNewest={() => {
+        jumpNewestCalls += 1;
+      }}
+      subagentsEnabled={false}
+      onOpenSubagent={() => undefined}
+    />,
+  );
+
+  // Even with 1 turn loaded, hasOlder keeps the rail and "Load earlier turns" controls available.
+  const loadOlderButtons = screen.getAllByRole("button", { name: "Load earlier turns" });
+  assert.equal(loadOlderButtons.length, 2);
+  assert.ok(document.querySelector('[data-turn-peek="load-older"]'));
+
+  // Pressing ArrowUp at index 0 triggers onLoadOlder.
+  fireEvent.keyDown(window, { key: "ArrowUp" });
+  assert.equal(loadOlderCalls, 1);
+
+  // When older turns prepend, TurnDeck anchors smoothly onto the immediately preceding older turn (u2, index 1).
+  rerender(
+    <TurnDeck
+      chatId="chat-paged"
+      messages={[...olderTurns, ...newerTurns]}
+      hasOlder
+      hasNewer
+      onLoadOlder={() => {
+        loadOlderCalls += 1;
+      }}
+      onJumpToOldest={() => {
+        jumpOldestCalls += 1;
+      }}
+      onJumpToNewest={() => {
+        jumpNewestCalls += 1;
+      }}
+      subagentsEnabled={false}
+      onOpenSubagent={() => undefined}
+    />,
+  );
+  const deck = document.querySelector("[data-turn-deck]") as HTMLElement;
+  assert.equal(deck.dataset.activeTurnIndex, "1");
+  assert.ok(screen.getByText("Middle prompt"));
+
+  // Home and End trigger windowed edge jumps when hasOlder / hasNewer are true.
+  fireEvent.keyDown(window, { key: "Home" });
+  assert.equal(jumpOldestCalls, 1);
+  fireEvent.keyDown(window, { key: "End" });
+  assert.equal(jumpNewestCalls, 1);
+});

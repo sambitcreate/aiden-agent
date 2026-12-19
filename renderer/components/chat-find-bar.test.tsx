@@ -580,3 +580,174 @@ test("ChatFindBar debounces rapid keystrokes in localSearch and reconciles mount
     queryClient.clear();
   }
 });
+
+test("ChatFindBar ignores stale remoteMatches during debounce and gates in-flight jumps by search sequence", async () => {
+  installBotTestIpc({
+    "settings:get": () => null,
+    "app:renderer-ready": () => null,
+    "shortcut:get": () => null,
+  });
+  const queryClient = createTestQueryClient();
+  const jumpedIds: string[] = [];
+  const resolveAlphaJump: { current: (() => void) | null } = { current: null };
+
+  const localSearch = {
+    search: async (q: string) => {
+      if (q === "alpha") {
+        return {
+          totalMatches: 2,
+          truncated: false,
+          matches: [
+            { messageId: "msg-a1", messageIndex: 1, matchIndexInMessage: 0 },
+            { messageId: "msg-a2", messageIndex: 2, matchIndexInMessage: 0 },
+          ],
+        };
+      }
+      if (q === "beta") {
+        return {
+          totalMatches: 1,
+          truncated: false,
+          matches: [{ messageId: "msg-b1", messageIndex: 10, matchIndexInMessage: 0 }],
+        };
+      }
+      return { totalMatches: 0, truncated: false, matches: [] };
+    },
+    onJumpToMessage: async (messageId: string) => {
+      jumpedIds.push(messageId);
+      if (messageId === "msg-a1") {
+        await new Promise<void>((resolve) => {
+          resolveAlphaJump.current = resolve;
+        });
+      }
+    },
+  };
+
+  try {
+    render(
+      <QueryClientProvider client={queryClient}>
+        <CommandSystemProvider>
+          <ScrollArea
+            overlay={
+              <ChatFindBar request={1} onClose={() => undefined} localSearch={localSearch} />
+            }
+          >
+            <div data-message-id="msg-b1">
+              <p>Visible beta turn</p>
+            </div>
+          </ScrollArea>
+        </CommandSystemProvider>
+      </QueryClientProvider>,
+    );
+
+    const searchbox = await screen.findByRole("searchbox", { name: "Find in chat" });
+    fireEvent.change(searchbox, { target: { value: "alpha" } });
+    await waitFor(() => {
+      assert.deepEqual(jumpedIds, ["msg-a1"]);
+    });
+
+    // Change query to "beta" and press Enter immediately during the 120ms debounce window:
+    // must NOT index alpha's stale remoteMatches[1] (msg-a2).
+    fireEvent.change(searchbox, { target: { value: "beta" } });
+    fireEvent.keyDown(searchbox, { key: "Enter" });
+    assert.deepEqual(
+      jumpedIds,
+      ["msg-a1"],
+      "pressing Enter during debounce never navigates stale previous-query matches",
+    );
+
+    // Resolving the superseded alpha jump must not clobber the newer beta search.
+    resolveAlphaJump.current?.();
+    await waitFor(() => {
+      assert.equal(screen.getByRole("status").textContent, "1 of 1");
+    });
+    assert.deepEqual(jumpedIds, ["msg-a1"]);
+  } finally {
+    cleanup();
+    queryClient.clear();
+  }
+});
+
+test("ChatFindBar with localSearch jumps to an unloaded older turn in TurnDeck via messageId", async () => {
+  installBotTestIpc({
+    "settings:get": () => null,
+    "app:renderer-ready": () => null,
+    "shortcut:get": () => null,
+  });
+  const queryClient = createTestQueryClient();
+  const olderPage: ChatMessage[] = [
+    { id: "u-old", role: "user", content: "Archived needle question", createdAt: 1 },
+    { id: "a-old", role: "assistant", content: "Archived reply", createdAt: 2 },
+  ];
+  const newerPage: ChatMessage[] = [
+    { id: "u-new", role: "user", content: "Recent question", createdAt: 10 },
+    { id: "a-new", role: "assistant", content: "Recent reply", createdAt: 11 },
+  ];
+
+  function PagedTurnDeckFindHost() {
+    const [messages, setMessages] = React.useState<ChatMessage[]>(newerPage);
+    const [jump, setJump] = React.useState<{
+      chatId: string;
+      messageId?: string;
+      nonce: number;
+    } | null>(null);
+    const localSearch = React.useMemo(
+      () => ({
+        search: async (q: string) =>
+          q === "needle"
+            ? {
+                totalMatches: 1,
+                truncated: false,
+                matches: [{ messageId: "u-old", messageIndex: 0, matchIndexInMessage: 0 }],
+              }
+            : { totalMatches: 0, truncated: false, matches: [] },
+        onJumpToMessage: async (messageId: string) => {
+          if (messageId === "u-old") setMessages(olderPage);
+          setJump((curr) => ({
+            chatId: "chat-paged-find",
+            messageId,
+            nonce: (curr?.nonce ?? 0) + 1,
+          }));
+        },
+      }),
+      [],
+    );
+    return (
+      <ScrollArea
+        lockViewport
+        focusRegion="chat"
+        overlay={<ChatFindBar request={1} onClose={() => undefined} localSearch={localSearch} />}
+      >
+        <TurnDeck
+          chatId="chat-paged-find"
+          messages={messages}
+          hasOlder={messages === newerPage}
+          hasNewer={messages === olderPage}
+          jumpToTurn={jump}
+          subagentsEnabled={false}
+          onOpenSubagent={() => undefined}
+        />
+      </ScrollArea>
+    );
+  }
+
+  try {
+    render(
+      <QueryClientProvider client={queryClient}>
+        <CommandSystemProvider>
+          <PagedTurnDeckFindHost />
+        </CommandSystemProvider>
+      </QueryClientProvider>,
+    );
+    const searchbox = await screen.findByRole("searchbox", { name: "Find in chat" });
+    fireEvent.change(searchbox, { target: { value: "needle" } });
+    await waitFor(() => {
+      assert.equal(within(screen.getByRole("search")).getByRole("status").textContent, "1 of 1");
+      assert.ok(screen.getByText("Archived needle question"));
+    });
+    const deck = document.querySelector("[data-turn-deck]") as HTMLElement;
+    assert.equal(findChatMatches(deck, "needle").length, 1);
+  } finally {
+    cleanup();
+    queryClient.clear();
+  }
+});

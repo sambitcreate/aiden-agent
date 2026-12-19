@@ -7,7 +7,7 @@ import {
   type WorkspaceArtifactsState,
 } from "../lib/use-workspace-artifacts";
 import { useContainerWidth } from "../lib/use-container-width";
-import { normalizeWorkspaceRelativePath } from "../lib/turn-outcomes";
+import { normalizeWorkspaceRelativePath } from "../lib/workspace-relative-path";
 import { revealsWorkspaceArtifact } from "../lib/workspace-artifacts-view";
 import type { WorkspaceArtifactsChangedEvent } from "../shared/workspace-artifacts";
 import { useWorkspaceTerminal, TERMINAL_PANEL_EVENT } from "./workspace-terminal-provider";

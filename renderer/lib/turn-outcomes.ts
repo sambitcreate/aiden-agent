@@ -17,6 +17,9 @@ import {
 import { ASK_USER_QUESTION_TOOL_NAME } from "../shared/ask-user-question";
 import { RENDER_ARTIFACT_TOOL_NAME, RENDER_UI_TOOL_NAME } from "../shared/generative-ui";
 import type { SubagentMessageReferenceV1, SubagentRunSnapshot } from "../shared/subagent-runs";
+import { normalizeWorkspaceRelativePath } from "./workspace-relative-path";
+
+export { normalizeWorkspaceRelativePath };
 
 export interface TurnDiffFile {
   path: string;
@@ -117,19 +120,6 @@ const IMAGE_TOOL_PATTERN = /^(?:generate|display|share)_image$/u;
 const SEARCH_READ_TOOL_PATTERN =
   /(?:^|[_:-])(find|glob|grep|list|read|search|web_fetch|vcc_recall)(?:$|[_:-])/iu;
 const SUBAGENT_TOOL_PATTERN = /^(?:agent_)?subagent/u;
-
-/** Normalize workspace-relative paths to canonical POSIX form for deduplication and git:review matching. */
-export function normalizeWorkspaceRelativePath(raw: string | undefined): string | undefined {
-  if (!raw) return undefined;
-  let normalized = raw.trim().replace(/\\/gu, "/").replace(/\/+/gu, "/");
-  while (normalized.startsWith("./")) {
-    normalized = normalized.slice(2);
-  }
-  while (normalized.endsWith("/") && normalized.length > 1) {
-    normalized = normalized.slice(0, -1);
-  }
-  return normalized.length > 0 && normalized !== "." ? normalized : undefined;
-}
 
 function clampNonNegativeInt(value: number | undefined): number {
   if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) return 0;

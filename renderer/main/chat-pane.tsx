@@ -147,13 +147,7 @@ import {
   useLiveTurnPhase,
 } from "../lib/live-turn-store";
 import { MessageList, type LiveTurnMessageListContext } from "../components/message-list";
-import {
-  advanceTurnDeckLiveGrouping,
-  buildTurnCardsWithLiveGrouping,
-  createInitialTurnDeckLiveGrouping,
-  isTurnDeckLiveActive,
-  type TurnDeckLiveGroupingState,
-} from "../lib/turn-deck";
+import type { TurnCard } from "../lib/turn-deck";
 
 const LazyTurnDeck = React.lazy(() =>
   import("../components/turn-deck").then((module) => ({ default: module.TurnDeck })),
@@ -443,7 +437,7 @@ import { ASSISTANT_WORKSPACE_ID } from "../shared/assistant";
 import { isAppendReconciliationRequired } from "../shared/chat-message-contract";
 import { useAppendReconciliationRequired } from "../lib/append-reconciliation";
 import { isLocalProviderDeployment } from "../shared/provider-deployment";
-import { isChatHtmlArtifact, type ChatArtifactV1 } from "../shared/chat-artifacts";
+import type { ChatArtifactV1 } from "../shared/chat-artifacts";
 import { useAppCapabilities } from "../lib/app-capabilities";
 import { useAidenMcpChatProvenance } from "../lib/aiden-mcp";
 import {
@@ -1225,7 +1219,8 @@ export function ChatPane({ chatId }: { chatId: string }) {
   useCommandHandler("composer.focus", () => composerRef.current?.focus());
   const [turnJump, setTurnJump] = React.useState<{
     chatId: string;
-    index: number;
+    index?: number;
+    messageId?: string;
     nonce: number;
   } | null>(null);
   const windowLoadInFlightRef = React.useRef<string | null>(null);
@@ -1296,6 +1291,11 @@ export function ChatPane({ chatId }: { chatId: string }) {
       if (openedDraft) return;
       const mod = await loadChatWindowPaging();
       await mod.jumpToLocalWindowMessage(localWindowPagingContext, messageId);
+      setTurnJump((current) => ({
+        chatId: chatIdRef.current,
+        messageId,
+        nonce: (current?.nonce ?? 0) + 1,
+      }));
     },
     [localWindowPagingContext, openedDraft],
   );
@@ -5356,55 +5356,15 @@ export function ChatPane({ chatId }: { chatId: string }) {
     !(chat.isError && messages.length === 0) &&
     (messages.length > 0 || hasDisplayedStreamingText || Boolean(worktreeSend));
 
-  const getLiveTurnContext = useStableCallback(() => liveTurnContext);
-  const turnDeckLiveGroupingRef = React.useRef<TurnDeckLiveGroupingState | null>(null);
+  const turnDeckFindCardsRef = React.useRef<(() => readonly TurnCard[]) | null>(null);
+  const hasPagedHistory =
+    !openedDraft && (chat.data?.windowHasOlder === true || chat.data?.windowHasNewer === true);
 
   const turnDeckFindAdapter = React.useMemo(
     () =>
-      isCardDeck
+      isCardDeck && !hasPagedHistory
         ? {
-            getCards: () => {
-              const liveSnap = liveTurnStore.getSnapshot();
-              const layoutSnap = liveTurnStore.getListLayoutSnapshot();
-              const phaseSnap = liveTurnStore.getPhaseSnapshot();
-              const ctx = getLiveTurnContext();
-              const liveActive = isTurnDeckLiveActive({
-                hasStreamingText: layoutSnap.hasStreamingText,
-                streamingRowVisibleBase: layoutSnap.streamingRowVisibleBase,
-                liveImageArtifactIdsKey: layoutSnap.liveImageArtifactIdsKey,
-                hasVisualDrafts: layoutSnap.hasVisualDrafts,
-                isStartingGeneration: phaseSnap.isStartingGeneration,
-                detachedActive: ctx?.detachedActive,
-                detachedContent: ctx?.detachedContent,
-              });
-              const handoffMessageId = layoutSnap.persistedHandoffMessageId;
-              const grouping = advanceTurnDeckLiveGrouping(
-                turnDeckLiveGroupingRef.current ?? createInitialTurnDeckLiveGrouping(chatId),
-                { chatId, messages, liveActive, handoffMessageId },
-              );
-              const liveContent = liveSnap.streamingText ?? ctx?.detachedContent ?? "";
-              const liveTimeline = liveSnap.generationTimeline ?? ctx?.detachedTimeline ?? null;
-              const liveArtifacts =
-                liveSnap.streamingArtifacts.length > 0
-                  ? liveSnap.streamingArtifacts
-                  : (ctx?.detachedArtifacts ?? []);
-              const liveUiVisuals =
-                liveSnap.streamingUiVisuals.length > 0
-                  ? liveSnap.streamingUiVisuals
-                  : (ctx?.detachedUiVisuals ?? []);
-              return buildTurnCardsWithLiveGrouping(messages, grouping, {
-                liveActive,
-                handoffMessageId,
-                liveSearch: liveActive
-                  ? {
-                      content: liveContent,
-                      timeline: liveTimeline,
-                      uiVisuals: liveUiVisuals,
-                      htmlArtifacts: liveArtifacts.filter(isChatHtmlArtifact),
-                    }
-                  : undefined,
-              });
-            },
+            getCards: () => turnDeckFindCardsRef.current?.() ?? [],
             onSelectTurnIndex: (index: number) =>
               setTurnJump((current) => ({
                 chatId,
@@ -5413,7 +5373,7 @@ export function ChatPane({ chatId }: { chatId: string }) {
               })),
           }
         : undefined,
-    [chatId, getLiveTurnContext, isCardDeck, liveTurnStore, messages],
+    [chatId, hasPagedHistory, isCardDeck],
   );
   const turnDeckForkSummary = React.useMemo(
     () =>
@@ -5439,7 +5399,7 @@ export function ChatPane({ chatId }: { chatId: string }) {
   const findBar = useChatFind(
     chatId,
     true,
-    isCardDeck ? undefined : localChatSearch,
+    isCardDeck && !hasPagedHistory ? undefined : localChatSearch,
     turnDeckFindAdapter,
   );
 
@@ -6251,7 +6211,13 @@ export function ChatPane({ chatId }: { chatId: string }) {
                     onVisualPrompt={handleVisualPrompt}
                     visualFollowUpBusy={visualPromptBusy}
                     jumpToTurn={turnJump?.chatId === chatId ? turnJump : null}
-                    liveGroupingRef={turnDeckLiveGroupingRef}
+                    findCardsRef={turnDeckFindCardsRef}
+                    hasOlder={!openedDraft && chat.data?.windowHasOlder === true}
+                    hasNewer={!openedDraft && chat.data?.windowHasNewer === true}
+                    onLoadOlder={openedDraft ? undefined : handleLoadOlder}
+                    onLoadNewer={openedDraft ? undefined : handleLoadNewer}
+                    onJumpToOldest={openedDraft ? undefined : handleJumpToOldest}
+                    onJumpToNewest={openedDraft ? undefined : handleJumpToNewest}
                     onRetryUsageLimit={handleRetryUsageLimit}
                     readAloudMessageId={readAloudCandidateId}
                     failureActions={failureActions}
