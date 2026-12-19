@@ -166,6 +166,7 @@
         "main/services/gemini-live-transcription-core.test.ts",
         "main/services/generation-bound-connection-cache.test.ts",
         "main/services/generation-context.test.ts",
+        "main/services/media-limit.test.ts",
         "main/services/screenshot-trimming.test.ts",
         "main/services/prompt-cache-lifetimes.test.ts",
         "main/services/generation-emergency-outcome.test.ts",
