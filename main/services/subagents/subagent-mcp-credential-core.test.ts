@@ -478,3 +478,45 @@ test("only secret-intent MCP config values register so ordinary prose stays inta
     assert.equal(redactModelText(`b64 ${base64}`).includes(base64), false);
   }
 });
+
+test("subagent MCP credential redactors handle lone surrogates without throwing URIError", () => {
+  const secret = 'mcp-\uD800-"secret"';
+  const jsonForm = JSON.stringify(secret).slice(1, -1);
+  const base64 = Buffer.from(secret, "utf8").toString("base64");
+
+  let credentialBoundary!: ReturnType<typeof createSubagentMcpCredentialBoundary>;
+  assert.doesNotThrow(() => {
+    credentialBoundary = boundary({ endpointCredentials: [secret] });
+  });
+  let oauthRedact!: ReturnType<typeof createSubagentMcpOAuthTokenRedactor>;
+  assert.doesNotThrow(() => {
+    oauthRedact = createSubagentMcpOAuthTokenRedactor({ access_token: secret });
+  });
+
+  for (const form of [secret, jsonForm, base64]) {
+    const boundaryOut = credentialBoundary.redactText(`echo=${form}`);
+    assert.equal(boundaryOut.includes(form), false);
+    assert.ok(boundaryOut.includes("[REDACTED MCP CREDENTIAL]"));
+
+    const oauthOut = oauthRedact(`echo=${form}`);
+    assert.equal(oauthOut.includes(form), false);
+    assert.ok(oauthOut.includes("[REDACTED MCP CREDENTIAL]"));
+  }
+});
+
+test("subagent MCP credential boundary retains derived forms for 4-to-7-character secrets", () => {
+  const shortSecret = 'a/b"c';
+  const value = boundary({ endpointCredentials: [shortSecret] });
+  const base64 = Buffer.from(shortSecret, "utf8").toString("base64");
+  const forms = [
+    shortSecret,
+    JSON.stringify(shortSecret).slice(1, -1),
+    encodeURIComponent(shortSecret),
+    new URLSearchParams([["token", shortSecret]]).toString().slice("token=".length),
+    base64,
+    base64.replace(/\+/gu, "-").replace(/\//gu, "_").replace(/=+$/gu, ""),
+  ];
+  for (const form of forms) {
+    assert.equal(value.redactText(`echo=${form}`), "echo=[REDACTED MCP CREDENTIAL]");
+  }
+});
