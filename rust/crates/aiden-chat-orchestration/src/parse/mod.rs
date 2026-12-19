@@ -17,17 +17,24 @@ use aiden_json::Value;
 pub mod append;
 pub mod create;
 pub mod first_message;
+pub mod session;
 pub mod start;
 
 #[cfg(test)]
 mod tests;
 
+pub use append::ChatInputSource;
 pub use append::{
     ParsedAttachment, ParsedAttachmentKind, ParsedChatAppend, ParsedSkillInvocation, attachment_representation_bytes,
     parse_attachments, parse_chat_append,
 };
 pub use create::{ParsedChatCreate, parse_chat_create};
 pub use first_message::{ParsedChatFirstMessage, parse_chat_first_message};
+pub use session::{
+    ChatCopyKind, ChatForkPosition, ParsedChatContextPressureRequest, ParsedChatCopyRequest,
+    ParsedContextPressureAttachment, ParsedForkPoint, parse_chat_context_pressure_request, parse_chat_copy_request,
+    parse_chat_only_request,
+};
 pub use start::{
     ChatStartMode, DesignViewSize, DesignViewState, InlineVisualsMode, ParsedChatStart, ThinkingLevel,
     parse_chat_start, parse_design_view_state,

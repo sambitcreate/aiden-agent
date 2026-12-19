@@ -391,6 +391,7 @@ struct Fixture {
     visual_snapshots: Option<Hook<&'static str, ()>>,
     follow_through: Option<FollowThrough>,
     release_chat_context: Option<Hook<&'static str, ()>>,
+    release_chat_cache_warmer: Option<Hook<&'static str, ()>>,
     attachments: Option<AttachmentFence>,
     after_chat_removed: Option<Hook<&'static str, AppResult<()>>>,
     analytics: Arc<Mutex<Vec<(String, Object)>>>,
@@ -432,6 +433,7 @@ impl Fixture {
             visual_snapshots: None,
             follow_through: None,
             release_chat_context: None,
+            release_chat_cache_warmer: None,
             attachments: None,
             after_chat_removed: None,
             analytics: Arc::default(),
@@ -520,6 +522,11 @@ impl ChatApplicationDeps for Fixture {
             hook(leak(chat_id));
         }
     }
+    fn release_chat_cache_warmer(&self, chat_id: &str) {
+        if let Some(hook) = &self.release_chat_cache_warmer {
+            hook(leak(chat_id));
+        }
+    }
     fn forget_deleted_chat(&self, chat_id: &str) -> AppResult<()> {
         if let Some(hook) = &self.forget_deleted_chat {
             hook(leak(chat_id));
@@ -576,6 +583,28 @@ fn assert_err_contains<T: std::fmt::Debug>(result: AppResult<T>, needle: &str) {
 
 fn failing_remove(message: &'static str) -> FakeStore {
     FakeStore { remove: Some(Box::new(move |_| Err(message.to_owned()))), ..Default::default() }
+}
+
+/// ts: deleting a chat from any surface stops its idle cache warmer, and a failed delete leaves it running
+#[test]
+fn deleting_a_chat_stops_its_idle_cache_warmer_and_a_failed_delete_leaves_it_running() {
+    let running = Arc::new(Mutex::new(HashSet::from(["chat-1", "chat-2"])));
+    let stops = || -> Option<Hook<&'static str, ()>> {
+        let running = Arc::clone(&running);
+        Some(Box::new(move |chat_id| {
+            running.lock().unwrap().remove(chat_id);
+        }))
+    };
+    let mut failing = Fixture::new();
+    failing.release_chat_cache_warmer = stops();
+    failing.store = Box::new(failing_remove("disk failed"));
+    assert_err_contains(failing.service().remove("chat-1", &no_options()), "disk failed");
+    assert!(running.lock().unwrap().contains("chat-1"), "the chat still exists, so its warmer keeps running");
+
+    let mut deleting = Fixture::new();
+    deleting.release_chat_cache_warmer = stops();
+    deleting.service().remove("chat-1", &no_options()).unwrap();
+    assert_eq!(*running.lock().unwrap(), HashSet::from(["chat-2"]), "another chat's warmer is untouched");
 }
 
 /// ts: shared chat creation preserves workspace and renderer-owner commit gates

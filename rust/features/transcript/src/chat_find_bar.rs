@@ -132,7 +132,10 @@ impl ChatFindUi {
             return;
         }
         if let Some(row) = self.rows.iter().find(|r| self.current >= r.start && self.current < r.start + r.count) {
-            tx.scroll_center_in(SCROLL_KEY, format!("{}/{}", row.row_key, match_highlight_key(self.current)));
+            // Only rows near the viewport are mounted: the row mounts first, then its match, which
+            // sits at any depth inside it, is centred. Both jump, as `revealMatch` does.
+            tx.scroll_center_in_instant(SCROLL_KEY, row.row_key.clone());
+            tx.scroll_center_in_instant(SCROLL_KEY, match_highlight_key(self.current));
         }
     }
 

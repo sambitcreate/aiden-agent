@@ -20,6 +20,7 @@ pub mod empty_chat_migration;
 pub mod export;
 pub mod fork;
 pub mod generative_ui_store;
+pub mod image_dimensions;
 pub mod image_placements;
 pub mod images;
 pub mod message_fields;

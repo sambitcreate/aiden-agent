@@ -415,3 +415,99 @@ pub fn connector_catalog() -> Vec<ConnectorCatalogEntry> {
 pub fn get_connector_catalog_entry(id: &str) -> Option<ConnectorCatalogEntry> {
     connector_catalog().into_iter().find(|entry| entry.id == id)
 }
+
+const COMPOSIO_SEARCH_ALIASES: &[&str] = &[
+    "Gmail",
+    "Google Calendar",
+    "Outlook Email",
+    "Outlook Calendar",
+    "Slack",
+    "Teams",
+    "Google Drive",
+    "Google Docs",
+    "Google Sheets",
+    "Microsoft Teams",
+    "Outlook",
+    "OneDrive",
+    "SharePoint",
+    "Zoom",
+    "Shopify",
+    "HubSpot",
+    "Salesforce",
+    "Asana",
+    "Trello",
+    "Discord",
+];
+
+const IMCP_SEARCH_ALIASES: &[&str] = &[
+    "Calendar",
+    "Apple Calendar",
+    "Contacts",
+    "Messages",
+    "iMessage",
+    "Reminders",
+    "Apple Notes",
+    "Apple Mail",
+    "Apple Maps",
+    "Apple Music",
+    "Shortcuts",
+    "Voice Memos",
+    "Weather",
+];
+
+/// `aliasHint`: the line shown on a connector card when the search matched one of its aliases.
+pub fn alias_hint(entry_id: &str) -> Option<&'static str> {
+    match entry_id {
+        "composio" => Some("Gmail, Slack and 500+ apps through Composio"),
+        "imcp" => Some("Calendar, Messages and more from this Mac through iMCP"),
+        _ => None,
+    }
+}
+
+/// `searchAliases`: apps or products this connector reaches, matched by search.
+pub fn search_aliases(entry_id: &str) -> &'static [&'static str] {
+    match entry_id {
+        "composio" => COMPOSIO_SEARCH_ALIASES,
+        "atlassian-rovo" => &["Jira", "Confluence"],
+        "imcp" => IMCP_SEARCH_ALIASES,
+        _ => &[],
+    }
+}
+
+/// One search result (`ConnectorSearchResult`).
+#[derive(Debug, Clone)]
+pub struct ConnectorSearchResult {
+    /// The connector.
+    pub entry: ConnectorCatalogEntry,
+    /// The alias the search matched, if any.
+    pub matched_alias: Option<&'static str>,
+}
+
+/// `filterConnectorCatalog(entries, search, category)`: filters by category (`all` for every one)
+/// and a case-insensitive search over the aliases, name, tagline, vendor, category and endpoint.
+pub fn filter_connector_catalog(
+    entries: &[ConnectorCatalogEntry],
+    search: &str,
+    category: &str,
+) -> Vec<ConnectorSearchResult> {
+    let needle = search.trim().to_lowercase();
+    let in_category = entries.iter().filter(|entry| category == "all" || entry.category == category);
+    in_category
+        .filter_map(|entry| {
+            let result = |matched_alias| Some(ConnectorSearchResult { entry: entry.clone(), matched_alias });
+            if needle.is_empty() {
+                return result(None);
+            }
+            // An app reached through this connector gets its hint even when the card also names it.
+            let alias = search_aliases(&entry.id).iter().find(|alias| alias.to_lowercase().contains(&needle));
+            if let Some(alias) = alias {
+                return result(Some(*alias));
+            }
+            let place = entry.mac_app.as_ref().map(|app| app.bundle_name.as_str()).or(entry.url.as_deref());
+            let card = [entry.name.as_str(), &entry.tagline, &entry.vendor, &entry.category, place.unwrap_or_default()]
+                .join(" ")
+                .to_lowercase();
+            if card.contains(&needle) { result(None) } else { None }
+        })
+        .collect()
+}

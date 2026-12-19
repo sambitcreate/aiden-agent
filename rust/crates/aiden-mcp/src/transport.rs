@@ -780,11 +780,7 @@ pub fn read_process_start_id(pid: i32) -> Option<String> {
         return None;
     }
     #[cfg(target_os = "linux")]
-    if let Some(start) = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok().and_then(|stat| {
-        let close = stat.rfind(')')?;
-        let fields: Vec<&str> = stat[close + 2..].split_whitespace().collect();
-        fields.get(19).map(|value| format!("proc:{value}"))
-    }) {
+    if let Some((_, start)) = linux_proc_stat(pid) {
         return Some(start);
     }
     let output = probe_output(
@@ -798,6 +794,38 @@ pub fn read_process_start_id(pid: i32) -> Option<String> {
     }
     let text = String::from_utf8_lossy(&output.stdout).split_whitespace().collect::<Vec<_>>().join(" ");
     if text.is_empty() { None } else { Some(format!("lstart:{text}")) }
+}
+
+/// The process group and `proc:<start ticks>` id in `/proc/<pid>/stat` (`readLinuxProcStat`).
+#[cfg(target_os = "linux")]
+fn linux_proc_stat(pid: i32) -> Option<(i32, String)> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let mut fields = stat.get(stat.rfind(')')? + 2..)?.split_whitespace();
+    let pgid = fields.nth(2)?.parse::<i32>().ok().filter(|pgid| *pgid > 0)?;
+    let start = fields.nth(16)?.parse::<u64>().ok()?;
+    Some((pgid, format!("proc:{start}")))
+}
+
+/// [`list_observed_processes`] with the members of `pgid` carrying the same exact start ids as
+/// [`read_process_start_id`] (`exactStartIdForPgids`). On Linux `ps` only knows the second a
+/// process started, which never equals the boot-tick id recorded for the leader.
+fn list_observed_processes_exact(pgid: i32) -> Option<Vec<ObservedProcess>> {
+    let processes = list_observed_processes()?;
+    #[cfg(target_os = "linux")]
+    let processes = processes
+        .into_iter()
+        .map(|mut process| {
+            if process.pgid == pgid {
+                // A `/proc` row in another group means the `ps` row is stale (the PID was reused).
+                process.start_id =
+                    linux_proc_stat(process.pid).filter(|(group, _)| *group == pgid).map(|(_, start)| start);
+            }
+            process
+        })
+        .collect();
+    #[cfg(not(target_os = "linux"))]
+    let _ = pgid;
+    Some(processes)
 }
 
 /// One `ps` row (`ObservedProcessEntry`).
@@ -889,25 +917,51 @@ pub fn list_observed_processes() -> Option<Vec<ObservedProcess>> {
     Some(processes)
 }
 
+/// `ps lstart` counts whole seconds, and the two probes may straddle one (`LSTART_TOLERANCE_MS`).
+const LSTART_TOLERANCE_SECONDS: i64 = 2;
+
+/// `startIdNotOlderThan`: whether `candidate` started no earlier than `leader`. Ids that cannot be
+/// compared do not rule a process out; they are no proof of membership either.
 fn start_id_not_older_than(candidate: Option<&str>, leader: Option<&str>) -> bool {
-    match (candidate, leader) {
-        (Some(candidate), Some(leader)) if candidate.starts_with("proc:") && leader.starts_with("proc:") => {
-            match (candidate[5..].parse::<u64>(), leader[5..].parse::<u64>()) {
-                (Ok(candidate), Ok(leader)) => candidate >= leader,
-                _ => true,
-            }
-        }
+    let (Some(candidate), Some(leader)) = (candidate, leader) else { return true };
+    if let (Some(candidate), Some(leader)) = (candidate.strip_prefix("proc:"), leader.strip_prefix("proc:")) {
+        return match (candidate.parse::<u64>(), leader.parse::<u64>()) {
+            (Ok(candidate), Ok(leader)) => candidate >= leader,
+            _ => true,
+        };
+    }
+    let seconds = |id: &str| id.strip_prefix("lstart:").and_then(lstart_seconds);
+    match (seconds(candidate), seconds(leader)) {
+        (Some(candidate), Some(leader)) => candidate >= leader - LSTART_TOLERANCE_SECONDS,
         _ => true,
     }
 }
 
+/// Seconds since the epoch of a UTC `ps lstart` (`Sat Dec 19 06:58:53 2026`).
+fn lstart_seconds(text: &str) -> Option<i64> {
+    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    let mut fields = text.split_whitespace().skip(1);
+    let month = fields.next()?;
+    let month = MONTHS.iter().position(|name| *name == month)? as i64 + 1;
+    let day = fields.next()?.parse::<i64>().ok()?;
+    let mut time = fields.next()?.split(':').map(|part| part.parse::<i64>().ok());
+    let (hour, minute, second) = (time.next()??, time.next()??, time.next()??);
+    let year = fields.next()?.parse::<i64>().ok()?;
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = year.div_euclid(400);
+    let year_of_era = year.rem_euclid(400);
+    let day_of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
+    let days = era * 146_097 + year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year - 719_468;
+    Some(days * 86_400 + hour * 3_600 + minute * 60 + second)
+}
+
 /// `observePreExitProcessGroupMembers`: non-zombie same-UID members while our verified leader is live.
 pub fn observe_pre_exit_members(pgid: i32, leader_start_id: &str) -> Vec<ProcessIncarnationSurvivor> {
-    let Some(processes) = list_observed_processes() else { return Vec::new() };
+    let Some(processes) = list_observed_processes_exact(pgid) else { return Vec::new() };
     let Some(leader) = processes.iter().find(|process| process.pid == pgid) else {
         return Vec::new();
     };
-    if leader.zombie || leader.pgid != pgid {
+    if leader.zombie || leader.pgid != pgid || leader.ppid != std::process::id() as i32 {
         return Vec::new();
     }
     if leader.start_id.as_deref() != Some(leader_start_id) {
@@ -930,6 +984,70 @@ pub fn observe_pre_exit_members(pgid: i32, leader_start_id: &str) -> Vec<Process
         .collect()
 }
 
+/// What [`select_verified_process_group_survivors`] judges (`VerifyProcessGroupSurvivorsInput`).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SurvivorProof<'a> {
+    /// The group.
+    pub pgid: i32,
+    /// One process snapshot.
+    pub processes: &'a [ObservedProcess],
+    /// The start id recorded for our leader.
+    pub leader_start_id: Option<&'a str>,
+    /// The process that spawned the leader.
+    pub parent_pid: Option<i32>,
+    /// Our user; other users' processes are never ours.
+    pub current_uid: Option<u32>,
+    /// Members observed while the verified leader was still live.
+    pub pre_exit_members: &'a [ProcessIncarnationSurvivor],
+    /// Processes proven to hold our transport's own stdio pipe.
+    pub pipe_verified_pids: Option<&'a BTreeSet<i32>>,
+}
+
+/// `selectVerifiedProcessGroupSurvivors`: the live members of the group proven to belong to this
+/// incarnation, directly or through an ancestor in the group. A group whose leader id now
+/// belongs to somebody else yields nothing, and neither does a member that is only "newer".
+pub fn select_verified_process_group_survivors(proof: &SurvivorProof<'_>) -> Vec<ProcessIncarnationSurvivor> {
+    let SurvivorProof { pgid, processes, leader_start_id, parent_pid, current_uid, .. } = *proof;
+    if pgid <= 0 {
+        return Vec::new();
+    }
+    if let Some(leader) = processes.iter().find(|process| process.pid == pgid) {
+        let own_unreaped = parent_pid == Some(leader.ppid)
+            && leader_start_id.is_some()
+            && leader.start_id.as_deref() == leader_start_id;
+        if !own_unreaped {
+            return Vec::new();
+        }
+    }
+    // Zombies stay in: one observed before the leader exited still vouches for its children.
+    let members: Vec<(&ObservedProcess, &str)> = processes
+        .iter()
+        .filter(|process| process.pgid == pgid && process.pid != pgid)
+        .filter(|process| current_uid.is_none() || process.uid == current_uid)
+        .filter_map(|process| process.start_id.as_deref().map(|start_id| (process, start_id)))
+        .filter(|(_, start_id)| start_id_not_older_than(Some(start_id), leader_start_id))
+        .collect();
+    let by_pid: BTreeMap<i32, &ObservedProcess> = processes.iter().map(|process| (process.pid, process)).collect();
+    let verified_roots: BTreeSet<i32> = members
+        .iter()
+        .filter(|(process, start_id)| {
+            proof.pre_exit_members.iter().any(|entry| entry.pid == process.pid && entry.start_id == *start_id)
+                || (!process.zombie && proof.pipe_verified_pids.is_some_and(|pids| pids.contains(&process.pid)))
+                || parent_pid.is_some_and(|parent| is_descendant_of(process, parent, &by_pid))
+        })
+        .map(|(process, _)| process.pid)
+        .collect();
+    if verified_roots.is_empty() {
+        return Vec::new();
+    }
+    let group: BTreeMap<i32, &ObservedProcess> = members.iter().map(|(process, _)| (process.pid, *process)).collect();
+    members
+        .iter()
+        .filter(|(process, _)| !process.zombie && is_descendant_in_group(process, &verified_roots, &group))
+        .map(|(process, start_id)| ProcessIncarnationSurvivor { pid: process.pid, start_id: (*start_id).to_owned() })
+        .collect()
+}
+
 /// `captureProcessGroupSurvivors`: survivors proven to belong to this incarnation.
 pub fn capture_process_group_survivors(
     pgid: i32,
@@ -940,20 +1058,23 @@ pub fn capture_process_group_survivors(
     if pgid <= 0 || !process_group_exists(pgid) {
         return Vec::new();
     }
-    let Some(processes) = list_observed_processes() else { return Vec::new() };
+    let Some(processes) = list_observed_processes_exact(pgid) else { return Vec::new() };
     let uid = current_uid();
-    let parent_pid = std::process::id() as i32;
-    let leader = processes.iter().find(|process| process.pid == pgid);
-    if let Some(leader) = leader {
-        let own_unreaped =
-            leader.ppid == parent_pid && leader_start_id.is_some() && leader.start_id.as_deref() == leader_start_id;
-        if !own_unreaped {
-            return Vec::new();
-        }
+    let proof = SurvivorProof {
+        pgid,
+        processes: &processes,
+        leader_start_id,
+        parent_pid: Some(std::process::id() as i32),
+        current_uid: uid,
+        pre_exit_members,
+        pipe_verified_pids: None,
+    };
+    let verified = select_verified_process_group_survivors(&proof);
+    if transport_fds.is_empty() {
+        return verified;
     }
-    let by_pid: BTreeMap<i32, ObservedProcess> =
-        processes.iter().cloned().map(|process| (process.pid, process)).collect();
-    let eligible: Vec<&ObservedProcess> = processes
+    // Pipes are inspected only for members nothing else has proven yet.
+    let unverified: Vec<&ObservedProcess> = processes
         .iter()
         .filter(|process| {
             process.pgid == pgid
@@ -962,38 +1083,14 @@ pub fn capture_process_group_survivors(
                 && (uid.is_none() || process.uid == uid)
                 && process.start_id.is_some()
                 && start_id_not_older_than(process.start_id.as_deref(), leader_start_id)
+                && !verified.iter().any(|survivor| survivor.pid == process.pid)
         })
         .collect();
-    if eligible.is_empty() {
-        return Vec::new();
+    if unverified.is_empty() {
+        return verified;
     }
-    let pipe_verified = if transport_fds.is_empty() {
-        BTreeSet::new()
-    } else {
-        find_transport_pipe_verified_pids(&eligible, transport_fds)
-    };
-    let pre_exit: BTreeSet<(i32, String)> =
-        pre_exit_members.iter().map(|entry| (entry.pid, entry.start_id.clone())).collect();
-    let verified_roots: BTreeSet<i32> = eligible
-        .iter()
-        .filter(|process| {
-            let Some(start_id) = &process.start_id else { return false };
-            pre_exit.contains(&(process.pid, start_id.clone()))
-                || (!process.zombie && pipe_verified.contains(&process.pid))
-                || is_descendant_of(process, parent_pid, &by_pid)
-        })
-        .map(|process| process.pid)
-        .collect();
-    if verified_roots.is_empty() {
-        return Vec::new();
-    }
-    eligible
-        .iter()
-        .filter(|process| is_descendant_in_group(process, &verified_roots, &processes))
-        .filter_map(|process| {
-            process.start_id.clone().map(|start_id| ProcessIncarnationSurvivor { pid: process.pid, start_id })
-        })
-        .collect()
+    let pipe_verified = find_transport_pipe_verified_pids(&unverified, transport_fds);
+    select_verified_process_group_survivors(&SurvivorProof { pipe_verified_pids: Some(&pipe_verified), ..proof })
 }
 
 fn current_uid() -> Option<u32> {
@@ -1007,7 +1104,7 @@ fn current_uid() -> Option<u32> {
     }
 }
 
-fn is_descendant_of(process: &ObservedProcess, ancestor_pid: i32, by_pid: &BTreeMap<i32, ObservedProcess>) -> bool {
+fn is_descendant_of(process: &ObservedProcess, ancestor_pid: i32, by_pid: &BTreeMap<i32, &ObservedProcess>) -> bool {
     if process.pid == ancestor_pid {
         return false;
     }
@@ -1027,11 +1124,15 @@ fn is_descendant_of(process: &ObservedProcess, ancestor_pid: i32, by_pid: &BTree
     false
 }
 
-fn is_descendant_in_group(member: &ObservedProcess, roots: &BTreeSet<i32>, processes: &[ObservedProcess]) -> bool {
+/// Whether `member` is a verified root or descends from one through `group` only.
+fn is_descendant_in_group(
+    member: &ObservedProcess,
+    roots: &BTreeSet<i32>,
+    group: &BTreeMap<i32, &ObservedProcess>,
+) -> bool {
     if roots.contains(&member.pid) {
         return true;
     }
-    let by_pid: BTreeMap<i32, &ObservedProcess> = processes.iter().map(|process| (process.pid, process)).collect();
     let mut visited = BTreeSet::new();
     visited.insert(member.pid);
     let mut parent = member.ppid;
@@ -1042,7 +1143,7 @@ fn is_descendant_in_group(member: &ObservedProcess, roots: &BTreeSet<i32>, proce
         if !visited.insert(parent) {
             return false;
         }
-        let Some(entry) = by_pid.get(&parent) else { return false };
+        let Some(entry) = group.get(&parent) else { return false };
         parent = entry.ppid;
     }
     false
@@ -1053,7 +1154,7 @@ fn incarnation_still_runs(pgid: i32, record: &Option<TrackedGroup>) -> bool {
     if !process_group_exists(pgid) {
         return false;
     }
-    let Some(processes) = list_observed_processes() else { return process_group_still_runs(pgid) };
+    let Some(processes) = list_observed_processes_exact(pgid) else { return process_group_still_runs(pgid) };
     let members: Vec<&ObservedProcess> = processes.iter().filter(|process| process.pgid == pgid).collect();
     if members.is_empty() {
         return false;
@@ -1071,8 +1172,8 @@ fn incarnation_still_runs(pgid: i32, record: &Option<TrackedGroup>) -> bool {
                 members.iter().any(|process| !process.zombie)
             }
             None => {
-                let by_pid: BTreeMap<i32, ObservedProcess> =
-                    processes.iter().cloned().map(|process| (process.pid, process)).collect();
+                let by_pid: BTreeMap<i32, &ObservedProcess> =
+                    processes.iter().map(|process| (process.pid, process)).collect();
                 let self_pid = std::process::id() as i32;
                 members.iter().any(|process| !process.zombie && is_descendant_of(process, self_pid, &by_pid))
                     || process_group_still_runs(pgid)
@@ -1099,9 +1200,9 @@ fn incarnation_still_runs(pgid: i32, record: &Option<TrackedGroup>) -> bool {
     if verified.is_empty() {
         return false;
     }
-    members
-        .iter()
-        .any(|process| !process.zombie && same_user(process) && is_descendant_in_group(process, &verified, &processes))
+    let group: BTreeMap<i32, &ObservedProcess> =
+        members.iter().filter(|process| same_user(process)).map(|process| (process.pid, *process)).collect();
+    group.values().any(|process| !process.zombie && is_descendant_in_group(process, &verified, &group))
 }
 
 /// `processGroupStillRuns`: whether anything non-zombie is in the group.
@@ -1121,7 +1222,8 @@ pub fn process_group_still_runs(pgid: i32) -> bool {
     }
 }
 
-/// PIDs proven to hold the peer of one of our transport pipes/socketpairs (`lsof` on macOS).
+/// PIDs proven to hold the other end of one of our transport pipes: `lsof` on macOS, `/proc` on
+/// Linux (our stdio is always a pipe there, so no socketpair lookup is needed).
 fn find_transport_pipe_verified_pids(candidates: &[&ObservedProcess], transport_fds: &[i32]) -> BTreeSet<i32> {
     #[cfg(target_os = "macos")]
     {
@@ -1132,13 +1234,41 @@ fn find_transport_pipe_verified_pids(candidates: &[&ObservedProcess], transport_
             .join(",");
         let output = probe_output(std::process::Command::new("lsof").args(["-nP", "-p", &pids, "-F", "pftdDn"]));
         let Some(output) = output else { return BTreeSet::new() };
-        let Ok(text) = String::from_utf8(output.stdout) else { return BTreeSet::new() };
-        parse_darwin_lsof_shared_pipe_pids(&text, self_pid, transport_fds, candidates)
+        let text = String::from_utf8_lossy(&output.stdout);
+        let candidate_pids = candidates.iter().map(|process| process.pid).collect();
+        let matched = parse_darwin_lsof_shared_pipe_pids(
+            &text,
+            self_pid,
+            &transport_fds.iter().copied().collect(),
+            &candidate_pids,
+        );
+        // The PID may have been reused while `lsof` ran.
+        candidates
+            .iter()
+            .filter(|process| matched.contains(&process.pid) && read_process_start_id(process.pid) == process.start_id)
+            .map(|process| process.pid)
+            .collect()
     }
     #[cfg(target_os = "linux")]
     {
-        let _ = (candidates, transport_fds);
-        BTreeSet::new()
+        let link = |path: String| std::fs::read_link(path).ok().and_then(|target| target.to_str().map(str::to_owned));
+        let ours: BTreeSet<String> = transport_fds
+            .iter()
+            .filter_map(|fd| link(format!("/proc/self/fd/{fd}")))
+            .filter(|target| target.starts_with("pipe:["))
+            .collect();
+        candidates
+            .iter()
+            .filter(|process| {
+                let Ok(entries) = std::fs::read_dir(format!("/proc/{}/fd", process.pid)) else { return false };
+                let holds_ours = entries
+                    .flatten()
+                    .any(|entry| link(entry.path().display().to_string()).is_some_and(|target| ours.contains(&target)));
+                // The PID may have been reused while its descriptors were read.
+                holds_ours && linux_proc_stat(process.pid).map(|(_, start)| start) == process.start_id
+            })
+            .map(|process| process.pid)
+            .collect()
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
@@ -1147,126 +1277,115 @@ fn find_transport_pipe_verified_pids(candidates: &[&ObservedProcess], transport_
     }
 }
 
-#[cfg(target_os = "macos")]
-fn parse_darwin_lsof_shared_pipe_pids(
+/// One descriptor in `lsof -F pftdDn` output.
+#[derive(Debug, Default)]
+struct LsofDescriptor {
+    fd: Option<i32>,
+    kind: Option<String>,
+    dev_char: Option<String>,
+    dev_num: Option<String>,
+    peer: Option<String>,
+    named: bool,
+}
+
+/// `parseDarwinLsofSharedPipePids`: the candidates that hold the peer of an anonymous `PIPE` or
+/// `unix` socketpair `self_pid` holds on one of `transport_fds`. Named sockets, all-zero
+/// addresses, malformed suffixes and unconnected endpoints prove nothing.
+pub fn parse_darwin_lsof_shared_pipe_pids(
     text: &str,
     self_pid: i32,
-    transport_fds: &[i32],
-    candidates: &[&ObservedProcess],
+    transport_fds: &BTreeSet<i32>,
+    candidate_pids: &BTreeSet<i32>,
 ) -> BTreeSet<i32> {
-    #[derive(Clone)]
     struct Endpoint {
         pid: i32,
         kind: String,
         local: String,
         peer: Option<String>,
     }
-    let transport: BTreeSet<i32> = transport_fds.iter().copied().collect();
-    let candidate_pids: BTreeSet<i32> = candidates.iter().map(|process| process.pid).collect();
-    let mut parent: Vec<Endpoint> = Vec::new();
-    let mut others: Vec<Endpoint> = Vec::new();
-    let mut pid: Option<i32> = None;
-    let mut fd: Option<i32> = None;
-    let mut kind: Option<String> = None;
-    let mut dev_char: Option<String> = None;
-    let mut dev_num: Option<String> = None;
-    let mut peer: Option<String> = None;
-    let mut named = false;
-    let mut flush = |pid: &mut Option<i32>,
-                     fd: &mut Option<i32>,
-                     kind: &mut Option<String>,
-                     dev_char: &mut Option<String>,
-                     dev_num: &mut Option<String>,
-                     peer: &mut Option<String>,
-                     named: &mut bool| {
-        let (Some(current_pid), Some(current_fd), Some(current_kind)) = (*pid, *fd, kind.clone()) else {
-            *fd = None;
-            *kind = None;
-            *dev_char = None;
-            *dev_num = None;
-            *peer = None;
-            *named = false;
+    let mut ours: Vec<Endpoint> = Vec::new();
+    let mut theirs: Vec<Endpoint> = Vec::new();
+    let mut file = |pid: Option<i32>, descriptor: LsofDescriptor| {
+        let LsofDescriptor { fd: Some(fd), kind: Some(kind), dev_char, dev_num, peer, named: false } = descriptor
+        else {
             return;
         };
-        if let Some(local) = dev_char.clone().or_else(|| dev_num.clone())
-            && !*named
-        {
-            let endpoint = Endpoint { pid: current_pid, kind: current_kind, local, peer: peer.clone() };
-            if current_pid == self_pid && transport.contains(&current_fd) {
-                parent.push(endpoint);
-            } else if candidate_pids.contains(&current_pid) {
-                others.push(endpoint);
-            }
+        let (Some(pid), Some(local)) = (pid, dev_char.or(dev_num)) else { return };
+        let endpoint = Endpoint { pid, kind, local, peer };
+        if pid == self_pid && transport_fds.contains(&fd) {
+            ours.push(endpoint);
+        } else if candidate_pids.contains(&pid) {
+            theirs.push(endpoint);
         }
-        *fd = None;
-        *kind = None;
-        *dev_char = None;
-        *dev_num = None;
-        *peer = None;
-        *named = false;
     };
-    for raw in text.lines() {
-        let line = raw.trim_end_matches('\r');
-        let Some(tag) = line.chars().next() else { continue };
-        let value = &line[1..];
+    let mut pid: Option<i32> = None;
+    let mut current = LsofDescriptor::default();
+    for line in text.lines() {
+        let mut chars = line.chars();
+        let Some(tag) = chars.next() else { continue };
+        let value = chars.as_str();
         match tag {
             'p' => {
-                flush(&mut pid, &mut fd, &mut kind, &mut dev_char, &mut dev_num, &mut peer, &mut named);
+                file(pid, std::mem::take(&mut current));
                 pid = value.parse::<i32>().ok().filter(|value| *value > 0);
             }
             'f' => {
-                flush(&mut pid, &mut fd, &mut kind, &mut dev_char, &mut dev_num, &mut peer, &mut named);
-                fd = value.trim_end_matches(['r', 'w', 'u']).parse::<i32>().ok();
+                file(pid, std::mem::take(&mut current));
+                let digits = value.strip_suffix(['r', 'w', 'u']).unwrap_or(value);
+                current.fd = digits.parse::<i32>().ok();
             }
-            't' => kind = (value == "PIPE" || value == "unix").then(|| value.to_owned()),
-            'd' => dev_char = kernel_hex(value),
-            'D' => dev_num = kernel_hex(value),
-            'n' => {
-                let trimmed = value.trim();
-                if trimmed.is_empty() {
-                    continue;
-                }
-                let parsed = trimmed.trim_start_matches("->").split(',').next().and_then(kernel_hex);
-                match parsed {
-                    Some(address) => peer = Some(address),
-                    None => named = true,
-                }
-            }
+            't' => current.kind = (value == "PIPE" || value == "unix").then(|| value.to_owned()),
+            'd' => current.dev_char = kernel_hex(value),
+            'D' => current.dev_num = kernel_hex(value),
+            'n' if !value.trim().is_empty() => match lsof_peer_address(value.trim()) {
+                Some(address) => current.peer = Some(address),
+                None => current.named = true,
+            },
             _ => {}
         }
     }
-    flush(&mut pid, &mut fd, &mut kind, &mut dev_char, &mut dev_num, &mut peer, &mut named);
-    drop(flush);
-    let mut verified = BTreeSet::new();
-    for candidate in &others {
-        for transport_endpoint in &parent {
-            if transport_endpoint.kind != candidate.kind {
-                continue;
-            }
-            let matched = match (&transport_endpoint.peer, &candidate.peer) {
-                (Some(parent_peer), Some(candidate_peer)) => {
-                    parent_peer == &candidate.local && candidate_peer == &transport_endpoint.local
-                }
-                _ => {
-                    transport_endpoint.peer.as_ref() == Some(&candidate.local)
-                        || candidate.peer.as_ref() == Some(&transport_endpoint.local)
-                }
-            };
-            if matched {
-                verified.insert(candidate.pid);
-            }
-        }
-    }
-    verified
+    file(pid, current);
+    theirs
+        .iter()
+        .filter(|candidate| {
+            ours.iter().any(|own| {
+                own.kind == candidate.kind
+                    && (own.peer.is_some() || candidate.peer.is_some())
+                    && own.peer.as_ref().is_none_or(|peer| *peer == candidate.local)
+                    && candidate.peer.as_ref().is_none_or(|peer| *peer == own.local)
+            })
+        })
+        .map(|candidate| candidate.pid)
+        .collect()
 }
 
-#[cfg(target_os = "macos")]
-fn kernel_hex(value: &str) -> Option<String> {
-    let trimmed = value.trim().to_ascii_lowercase();
-    if !trimmed.starts_with("0x") || !trimmed[2..].chars().all(|ch| ch.is_ascii_hexdigit()) {
+/// The peer in an anonymous endpoint's name: `->0x<hex>`, then `, cnt=<bytes>` when the pipe holds
+/// unread bytes, then a parenthesised note.
+fn lsof_peer_address(name: &str) -> Option<String> {
+    let rest = name.strip_prefix("->")?;
+    let end = rest.find(|ch: char| ch == ',' || ch.is_whitespace()).unwrap_or(rest.len());
+    let (address, mut suffix) = rest.split_at(end);
+    if let Some(count) = suffix.strip_prefix(',') {
+        let count = count.trim_start().strip_prefix("cnt=")?;
+        let digits = count.find(|ch: char| !ch.is_ascii_digit()).unwrap_or(count.len());
+        if digits == 0 {
+            return None;
+        }
+        suffix = &count[digits..];
+    }
+    let note = suffix.trim_start();
+    let noted = note.len() < suffix.len()
+        && note.strip_prefix('(').and_then(|note| note.strip_suffix(')')).is_some_and(|note| !note.contains(')'));
+    if !suffix.is_empty() && !noted {
         return None;
     }
-    if trimmed[2..].chars().all(|ch| ch == '0') {
+    kernel_hex(address)
+}
+
+fn kernel_hex(value: &str) -> Option<String> {
+    let trimmed = value.trim().to_ascii_lowercase();
+    let digits = trimmed.strip_prefix("0x")?;
+    if !digits.chars().all(|ch| ch.is_ascii_hexdigit()) || digits.chars().all(|ch| ch == '0') {
         return None;
     }
     Some(trimmed)
@@ -1313,6 +1432,16 @@ mod tests {
         let output = probe_output(std::process::Command::new("echo").arg("lstart")).expect("echo answers");
         assert!(output.status.success());
         assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "lstart");
+    }
+
+    #[test]
+    fn a_process_older_than_the_leader_is_ruled_out_to_the_second_ps_reports() {
+        let leader = Some("lstart:Sat Dec 19 06:58:53 2026");
+        assert_eq!(lstart_seconds("Thu Jan 1 00:00:00 1970"), Some(0));
+        assert_eq!(lstart_seconds("Sat Dec 19 06:58:53 2026"), Some(1_797_663_533));
+        assert!(start_id_not_older_than(Some("lstart:Sat Dec 19 06:58:51 2026"), leader));
+        assert!(!start_id_not_older_than(Some("lstart:Sat Dec 19 06:58:50 2026"), leader));
+        assert!(!start_id_not_older_than(Some("proc:99"), Some("proc:100")));
     }
 
     #[test]

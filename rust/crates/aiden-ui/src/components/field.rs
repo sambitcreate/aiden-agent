@@ -79,6 +79,7 @@ pub fn input_submitting<S: 'static>(
         .color(p.text)
         .grow(1.0)
         .on_edit(access);
+    let field = if invalid { field.invalid(true) } else { field };
     let field = match submit {
         Some(submit) if !disabled => field.on_submit(move |s: &mut S, tx: &mut rune::Tx| submit(s, tx)),
         _ => field,
@@ -140,6 +141,7 @@ pub fn textarea<S: 'static>(
         .spellcheck(true)
         .grow(1.0)
         .on_edit(access);
+    let field = if invalid { field.invalid(true) } else { field };
     let mut shell = row()
         .key(format!("{key}-shell"))
         .min_h(if density == Density::Compact { 28.0 } else { 64.0 })

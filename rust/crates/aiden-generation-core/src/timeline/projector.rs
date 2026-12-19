@@ -16,7 +16,7 @@ use super::{content_offset, is_terminal_status, is_tool, step_status, tool_name}
 use crate::compaction::{CompactionEngine, compaction_engine_label};
 use crate::js::{field, num, number_at};
 use crate::recaps::{
-    ASK_USER_QUESTION_TOOL_NAME, BROWSER_RECORDING_STOP_TOOL_NAME, CHECK_BACK_TOOL_NAME, NoRecaps, StepRecaps,
+    ASK_USER_QUESTION_TOOL_NAME, BROWSER_RECORDING_STOP_TOOL_NAME, CHECK_BACK_TOOL_NAME, InstalledRecaps, StepRecaps,
     WEB_FETCH_TOOL_NAME, parse_browser_recording_recap, parse_produced_file,
 };
 
@@ -135,7 +135,7 @@ impl GenerationTimelineProjector {
             tool_label: Box::new(|_| None),
             publish,
             now,
-            recaps: Box::new(NoRecaps),
+            recaps: Box::new(InstalledRecaps),
         }
     }
 

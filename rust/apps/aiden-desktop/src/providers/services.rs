@@ -25,6 +25,9 @@ use aiden_providers::catalog::{ModelCatalog, model_catalog_loader};
 use aiden_providers::catalog_service::{
     CatalogInventory, ModelsCatalogReader, ProviderCatalogDependencies, ProviderCatalogService,
 };
+use aiden_providers::concentrate_provider::{
+    CONCENTRATE_API_KEY_ENV, CONCENTRATE_PROVIDER_ID, register_aiden_builtin_providers,
+};
 use aiden_providers::http::{HttpFetch, UreqFetch};
 use aiden_providers::model_info::ModelCatalogReader;
 use aiden_providers::models_dev::{
@@ -40,8 +43,12 @@ use aiden_providers::pi_remote_catalog::{
     ApiKeyAuth, AuthConfig, AuthContext, CatalogProvider, PiRemoteCatalog, PiRemoteCatalogOptions,
     additional_aiden_pi_apis,
 };
-use aiden_providers::provider_list::{OPENAI_CODEX_PROVIDER_ID, builtin_provider_records};
+use aiden_providers::provider_list::{OPENAI_CODEX_PROVIDER_ID, builtin_provider_records, registered_builtin_provider};
+use aiden_providers::retired_model_scoring::{
+    RETIRED_DESKTOP_MODEL_SCORING, RetiredCredentials, remove_file_forcefully, remove_retired_model_scoring_data,
+};
 use aiden_secrets::pi_store::{EncryptedPiCredentialStore, PiStoreOptions};
+use aiden_secrets::provider_credential_rotation::ProviderCredentialRotation;
 use aiden_secrets::provider_keys::{ProviderConnection, ProviderKeyStore};
 use aiden_secrets::{ElectronSafeStorage, LinuxBackend, SafeStorageNames, SecureStorage, system_keyring};
 use zeroize::Zeroizing;
@@ -61,6 +68,8 @@ pub struct AntigravityAuthSession {
 pub struct ProviderServices {
     /// `provider-keys.json` (custom connections' bound keys) through Electron's `safeStorage`.
     pub key_store: Arc<ProviderKeyStore>,
+    /// The journaled custom-provider save/remove queue (`provider-credential-rotation.ts`).
+    pub credential_rotation: Arc<ProviderCredentialRotation>,
     /// `pi-provider-credentials.json`: Pi's credentials for the built-in providers.
     pub pi_credentials: EncryptedPiCredentialStore,
     /// Pi's model registry (`providerRegistry.models`), shared with the catalog refresher.
@@ -196,7 +205,7 @@ fn api_key_credential(key: &str) -> aiden_json::Value {
 /// Pi's environment variables for it (`envApiKeyAuth`, `getApiKeyEnvVars`). Providers without
 /// API-key auth (Codex) resolve nothing.
 fn provider_auth(provider_id: &str, env: &EnvSnapshot) -> Option<AuthConfig> {
-    let name = aiden_pi_ai::catalog::provider(provider_id)?.api_key_name?;
+    let name = registered_builtin_provider(provider_id)?.api_key_name?;
     let env = env.clone();
     let id = provider_id.to_owned();
     Some(AuthConfig {
@@ -243,6 +252,7 @@ pub fn pi_registry(clock: Arc<dyn Clock>, env: &EnvSnapshot) -> PiModelsRegistry
         };
         registry.set_provider(provider);
     }
+    register_aiden_builtin_providers(&registry, Arc::new(UreqFetch), env);
     registry
 }
 
@@ -294,7 +304,7 @@ impl ProviderServices {
         let refresher_for_catalogs = Arc::clone(&refresher);
         let catalog = Arc::new(ProviderCatalogService::new(ProviderCatalogDependencies {
             provider_auth_owner: Box::new(|| Ok(())),
-            is_builtin_provider: Box::new(|id: &str| aiden_pi_ai::catalog::provider(id).is_some()),
+            is_builtin_provider: Box::new(is_builtin),
             refresh_provider_catalogs: Box::new(move |ids: Option<&[String]>, force: Option<bool>| {
                 let result =
                     refresher_for_catalogs.refresh_builtin_catalogs(ids.map(<[String]>::to_vec), force.unwrap_or(true));
@@ -339,6 +349,7 @@ impl ProviderServices {
         ));
         let antigravity_provider = antigravity.create_provider();
         providers.attach_antigravity(Arc::clone(&antigravity_provider));
+        providers.attach_registry(pi_models.clone());
         // `registerDesktopHarnessProviders`: the harness is a Pi provider like every built-in, so
         // checkAuth, hydration, the post-sign-in refresh and "Update model catalogs" reach it.
         if crate::providers::antigravity_enabled(snapshot.get("AIDEN_DISABLE_ANTIGRAVITY")) {
@@ -372,6 +383,7 @@ impl ProviderServices {
         ));
         Self {
             key_store,
+            credential_rotation: Arc::new(ProviderCredentialRotation::new()),
             pi_credentials,
             pi_models,
             ids: env.ids.clone(),
@@ -403,6 +415,34 @@ impl ProviderServices {
         self.refresher.start_background();
     }
 
+    /// `cleanUpRetiredModelScoring`: delete what the retired model scoring stored. Local, off the
+    /// UI thread, and quiet: a miss is logged and retried next launch.
+    pub fn clean_up_retired_model_scoring(&self, user_data: PathBuf) {
+        let credentials = self.pi_credentials.clone();
+        std::thread::spawn(move || Self::remove_retired_model_scoring(&user_data, credentials));
+    }
+
+    /// The clean-up itself, on the calling thread (onboarding reset runs it before the restart).
+    pub fn remove_retired_model_scoring(user_data: &std::path::Path, credentials: EncryptedPiCredentialStore) {
+        struct Credentials(EncryptedPiCredentialStore);
+        impl RetiredCredentials for Credentials {
+            fn has(&self, id: &str) -> Result<bool, String> {
+                let stored = self.0.list(None).map_err(|error| error.to_string())?;
+                Ok(stored.iter().any(|entry| entry.provider_id == id))
+            }
+            fn delete(&self, id: &str) -> Result<(), String> {
+                self.0.delete(id, None).map_err(|error| error.to_string())
+            }
+        }
+        remove_retired_model_scoring_data(
+            user_data,
+            &RETIRED_DESKTOP_MODEL_SCORING,
+            &Credentials(credentials),
+            &remove_file_forcefully,
+            &|item, _error| eprintln!("aiden: could not remove {item}; it will be retried next launch."),
+        );
+    }
+
     /// `hasKey`: a custom connection's key for its exact connection; for a built-in, Pi's
     /// `checkAuth` (a stored credential or Pi's environment API key).
     pub fn has_stored_key(&self, provider: &Provider) -> bool {
@@ -429,7 +469,11 @@ impl ProviderServices {
 
     /// Pi's environment API key for built-in `provider_id` from the launch snapshot.
     pub fn env_api_key(&self, provider_id: &str) -> Option<String> {
-        aiden_pi_ai::env_api_keys::env_api_key(provider_id, &|name| self.env.get(name).map(str::to_owned))
+        let env = |name: &str| self.env.get(name).map(str::to_owned);
+        if provider_id == CONCENTRATE_PROVIDER_ID {
+            return env(CONCENTRATE_API_KEY_ENV).filter(|key| !key.is_empty());
+        }
+        aiden_pi_ai::env_api_keys::env_api_key(provider_id, &env)
     }
 
     /// The API key a turn authenticates with: a built-in's stored Pi `api_key` credential, else
@@ -473,5 +517,5 @@ impl ProviderServices {
 
 /// Whether `provider_id` is a Pi-owned built-in provider.
 pub fn is_builtin(provider_id: &str) -> bool {
-    aiden_pi_ai::catalog::provider(provider_id).is_some()
+    registered_builtin_provider(provider_id).is_some()
 }

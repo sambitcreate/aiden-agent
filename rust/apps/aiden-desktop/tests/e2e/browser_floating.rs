@@ -9,7 +9,7 @@ use aiden_e2e::{AppHarness, Options};
 use aiden_feature_browser::{BrowserHost, BrowserPanelCommand};
 
 #[derive(Default)]
-struct OfflineEngine;
+pub(crate) struct OfflineEngine;
 
 fn page(url: &str) -> aiden_browser::engine::EnginePageInfo {
     aiden_browser::engine::EnginePageInfo {

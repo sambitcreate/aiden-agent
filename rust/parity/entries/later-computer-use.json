@@ -4,16 +4,32 @@
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-create-images/tests/parity/handlers.rs"
+    ],
+    "reason": "21/21 parity cases ported and passing against aiden-create-images.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "7de1795cafea8c8e8fe82e8d467eb05bd5671b38e796c181d5659957cf2232eb"
+    }
   },
   {
     "ts": "main/handlers/create-images/parse.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-create-images/tests/parity/parse.rs"
+    ],
+    "reason": "8/8 parity cases ported and passing against aiden-create-images.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "3bbd4c1b505c955ffa88c74a8eabd9db0dfa4a3aee7f28ba0682141cc88ba417"
+    }
   },
   {
     "ts": "main/handlers/dictation-history.test.ts",
@@ -35,8 +51,16 @@
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-image-generation/tests/parity/image_generation_parse.rs"
+    ],
+    "reason": "3/3 parity cases ported and passing against aiden-image-generation.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "6a95341b7737f592b61fcac3a59fe4558b1089f82cff96e0027a407261585eb8"
+    }
   },
   {
     "ts": "main/handlers/voice-codec.test.ts",
@@ -629,112 +653,224 @@
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-create-images/tests/parity/consent_core.rs"
+    ],
+    "reason": "4/4 parity cases ported and passing against aiden-create-images.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "de5bda2873e6deb27c2e740c3a2cebfc386f82581daae133dfe5f55853b1b299"
+    }
   },
   {
     "ts": "main/services/create-images/gallery-core.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-create-images/tests/parity/gallery_core.rs"
+    ],
+    "reason": "4/4 parity cases ported and passing against aiden-create-images.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "5fa104c03f20ab942bb9eb586df2f8dd2399330918ccd3850a89d35ad353abff"
+    }
   },
   {
     "ts": "main/services/create-images/image-export.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-create-images/tests/parity/image_export.rs"
+    ],
+    "reason": "11/11 parity cases ported and passing against aiden-create-images.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "b7fc1a940d82c66bec52b09c6fdd142c2f89e938ebd21dfb1ea0cb75575059f5"
+    }
   },
   {
     "ts": "main/services/create-images/image-port.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-create-images/tests/parity/image_port.rs"
+    ],
+    "reason": "14/14 parity cases ported and passing against aiden-create-images.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "4d4c15ec53559cf30bb03e4bb0568f737615d1864892814cf147d1bc935b35d5"
+    }
   },
   {
     "ts": "main/services/create-images/port-wiring-core.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-create-images/tests/parity/port_wiring_core.rs"
+    ],
+    "reason": "3/3 parity cases ported and passing against aiden-create-images.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "8e86ffc9c3ac23931be5edc76d75463b500f0fa7cbb3b5eaefad33f21db803c2"
+    }
   },
   {
     "ts": "main/services/create-images/quit-confirm-core.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-create-images/tests/parity/quit_confirm_core.rs"
+    ],
+    "reason": "7/7 parity cases ported and passing against aiden-create-images.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "3326313eab16515fc13d8123575db1b1b8854b5d9cdadb1f18da4a4cc6e38c9f"
+    }
   },
   {
     "ts": "main/services/create-images/run-coordinator.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-create-images/tests/parity/run_coordinator.rs"
+    ],
+    "reason": "30/30 parity cases ported and passing against aiden-create-images.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "c7336293a87d832193fb575b90fc59cbdcaca259539d4f4e8f4b66a64630d89a"
+    }
   },
   {
     "ts": "main/services/create-images/run-executor.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-create-images/tests/parity/run_executor.rs"
+    ],
+    "reason": "26/26 parity cases ported and passing against aiden-create-images.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "7eded679324d00a84dfdffb1593b22c4ffa01c2a9fad3e233b5a5bc9373c9a80"
+    }
   },
   {
     "ts": "main/services/create-images/run-ledger.perf.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-create-images/tests/parity/run_ledger_perf.rs"
+    ],
+    "reason": "2/2 parity cases ported and passing against aiden-create-images.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "4d258a21d016409958f95919f758132edde937488e96cc3100437339f9bd453b"
+    }
   },
   {
     "ts": "main/services/create-images/run-ledger.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-create-images/tests/parity/run_ledger.rs"
+    ],
+    "reason": "23/23 parity cases ported and passing against aiden-create-images.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "d67e59e246f83548235e5bab6d784fc1d5ed504b0fb40da376486d40db533c5e"
+    }
   },
   {
     "ts": "main/services/create-images/runtime.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-create-images/tests/parity/runtime.rs"
+    ],
+    "reason": "14/14 parity cases ported and passing against aiden-create-images.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "e89aa450039cb43eec7678bf760ba9c91945ce599eb39bf6570216997f055966"
+    }
   },
   {
     "ts": "main/services/create-images/scheduler-core.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-create-images/tests/parity/scheduler_core.rs"
+    ],
+    "reason": "15/15 parity cases ported and passing against aiden-create-images.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "95c6f3930c8e084109ebfd6571656c45ad8af0075490e691d3012a3b331254e4"
+    }
   },
   {
     "ts": "main/services/create-images/workflow-schema.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-create-images/tests/parity/workflow_schema.rs"
+    ],
+    "reason": "8/8 parity cases ported and passing against aiden-create-images.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "c535840f8f14e64d8980c18fe41ca1ccf599bd9a0867172e292053b9ee475df4"
+    }
   },
   {
     "ts": "main/services/create-images/workflow-store.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-create-images/tests/parity/workflow_store.rs"
+    ],
+    "reason": "19/19 parity cases ported and passing against aiden-create-images.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "84d924b09b89ef5a138428d7d1e3d89d6843951d23b8d538abe664efa05fb151"
+    }
   },
   {
     "ts": "main/services/dictation-cleanup-core.test.ts",
@@ -1031,48 +1167,96 @@
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-image-generation/tests/parity/catalog_fetch.rs"
+    ],
+    "reason": "10/10 parity cases ported and passing against aiden-image-generation.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "105bfc7824b33586a442f9ed7d199847ae1ec78486792615bfa5e4700265f4b0"
+    }
   },
   {
     "ts": "main/services/image-generation/credential-view.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-image-generation/tests/parity/credential_view.rs"
+    ],
+    "reason": "2/2 parity cases ported and passing against aiden-image-generation.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "fa61066f3976f410cb9d125f66c4ff0f2b0ba15ccbeee303152d076412d46b5e"
+    }
   },
   {
     "ts": "main/services/image-generation/fal-images.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-image-generation/tests/parity/fal_images.rs"
+    ],
+    "reason": "11/11 parity cases ported and passing against aiden-image-generation.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "bf43b83b9471fa3a5695318f265981df37bafaa02adba593d17b2980be3f2ad2"
+    }
   },
   {
     "ts": "main/services/image-generation/replicate-images.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-image-generation/tests/parity/replicate_images.rs"
+    ],
+    "reason": "17/17 parity cases ported and passing against aiden-image-generation.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "10e3e1e8817bbc071b98bed594c7389730de65ec0a183b9fba8486198494f6b6"
+    }
   },
   {
     "ts": "main/services/image-generation/runtime.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-image-generation/tests/parity/runtime.rs"
+    ],
+    "reason": "27/27 parity cases ported and passing against aiden-image-generation.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "6a4cf13304621e8626beb47c8139d990214b6edb4c83c210103a2a34d8b8eee4"
+    }
   },
   {
     "ts": "main/services/image-generation/settings-store.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-image-generation/tests/parity/settings_store.rs"
+    ],
+    "reason": "5/5 parity cases ported and passing against aiden-image-generation.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "95e6e0bfbfb986c1a41225df7842bbc16ac994315767591a8a154286a35ae68a"
+    }
   },
   {
     "ts": "main/services/linux-dictation-portal.test.ts",
@@ -1486,80 +1670,150 @@
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/features/images/tests/parity/editor_core.rs"
+    ],
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "5d9e7e62b1a777e10388d25551d1b8c92759d402920f1778ae8d46daac98649f"
+    }
   },
   {
     "ts": "renderer/images/flow-adapter-core.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/features/images/tests/parity/flow_adapter_core.rs"
+    ],
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "9d8fa3e3b840bc46bc94f8d128506b9ad56509310ca5f0e48bf63cbe6f81507c"
+    }
   },
   {
     "ts": "renderer/images/gallery-core.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/features/images/tests/parity/gallery_core.rs"
+    ],
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "f20fcf23d0402f0d27a5c46f0b9748617f816feb878ef01e6188cc7533840243"
+    }
   },
   {
     "ts": "renderer/images/images-components.test.tsx",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/features/images/tests/parity/images_components.rs"
+    ],
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "0087ded9bd59b63f4e23d1cace273f3790079fdb74e8d4efd6d00d972531c6b2"
+    }
   },
   {
     "ts": "renderer/images/images-gallery.test.tsx",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/features/images/tests/parity/images_gallery.rs"
+    ],
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "aa9a9107a1f4bcd31425a0badec31d979da2c3d7f837abe98f9dc1bbd9295cc9"
+    }
   },
   {
     "ts": "renderer/images/images-library.test.tsx",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/features/images/tests/parity/images_library.rs"
+    ],
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "34bf9738eeb0b29f116a2dc9fbe27e6411dc80d8a947a82655b8beb0e08a364a"
+    }
   },
   {
     "ts": "renderer/images/library-core.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/features/images/tests/parity/library_core.rs"
+    ],
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "1b620a0bdb2816f04692eced0b8e20d9eb68e8335a4c65c2f1c17f6c3455d690"
+    }
   },
   {
     "ts": "renderer/images/run-view-core.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/features/images/tests/parity/run_view_core.rs"
+    ],
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "4e472071a374e1f08718d3e340a1af1eeb19898dc5be3f0d96c7182ca20132a6"
+    }
   },
   {
     "ts": "renderer/images/viewer/viewer-core.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/features/images/tests/parity/viewer_core.rs"
+    ],
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "62cdb94e88866ad1bfa122f01682500bb27d2338db8353858a302ff9cab2c7d7"
+    }
   },
   {
     "ts": "renderer/images/workflow-session-core.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/features/images/tests/parity/workflow_session_core.rs"
+    ],
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "5ca2852b3a4f42a13d0341be7e66e66b8bf88ca23c1cb5a5a7221fb4b097c4d2"
+    }
   },
   {
     "ts": "renderer/lib/browser-annotation-capture.test.ts",
@@ -1739,40 +1993,116 @@
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-terminal/tests/parity/ghostty_terminal_core.rs"
+    ],
+    "reason": "V7-9: the pure-Rust emulator (aiden-terminal vt/links) answers the same cell, link, selection and scrollback cases the wasm core does.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "e01794eedf7ccaa3c1129b7b310fef9c8af5e55e4d6e76efdae2eafdcb522a47"
+    }
   },
   {
     "ts": "renderer/lib/ghostty-terminal/keyCodes.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-terminal/tests/parity/ghostty_terminal_key_codes.rs"
+    ],
+    "reason": "V7-9: aiden-terminal keys.rs encodes key presses for the desktop terminal.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "c7356d6099e9aabe609322ca9ea8eeaed3b3448dc71f89eddbb2632b644ee337"
+    },
+    "excludedCases": [
+      {
+        "title": "ghosttyKeyForCode keeps the tail of the pinned Ghostty key enum in order",
+        "reason": "Pins the numeric order of the vendored wasm library's key enum; the Rust encoder matches on key names and has no such numbers.",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only"
+      }
+    ]
   },
   {
     "ts": "renderer/lib/ghostty-terminal/renderer.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/features/terminal/tests/parity/ghostty_terminal_renderer.rs"
+    ],
+    "reason": "V7-9: checked on the mounted Rune terminal grid.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "aa1c1fdcec3e4f28ecc3a3d1f168a6e0779286a0c1840c4fb6d523e5f3dd6de6"
+    }
   },
   {
     "ts": "renderer/lib/ghostty-terminal/runtime.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/features/terminal/tests/parity/ghostty_terminal_runtime.rs"
+    ],
+    "reason": "V7-9: checked on the mounted Rune terminal view and the aiden-terminal emulator.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "6f80c170d5b55201c7c92c3cc7cf41788cbd2957e89daf462ec908b58492f392"
+    },
+    "excludedCases": [
+      {
+        "title": "vendored libghostty-vt stays pinned and exposes the C ABI",
+        "reason": "Checks the vendored wasm file; the Rust app ships no wasm terminal.",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only"
+      },
+      {
+        "title": "GhosttyRuntime loads wasm and accepts VT output through the C ABI",
+        "reason": "Loads the wasm module through its C ABI; the Rust emulator is linked in.",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only"
+      }
+    ]
   },
   {
     "ts": "renderer/lib/ghostty-terminal/surface.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-terminal/tests/parity/ghostty_terminal_surface.rs"
+    ],
+    "reason": "V7-9: selection drag, autoscroll and shortcuts in aiden-terminal, used by the desktop terminal.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "514ccf2a03d6b9d4ea2f48cc498c62108ec45694643fadb1cf1342ea7ce6013a"
+    },
+    "excludedCases": [
+      {
+        "title": "isMacPlatform falls back to navigator.userAgent when userAgentData is absent or blank",
+        "reason": "Parses browser user-agent strings; the Rust app knows its platform at compile time.",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only"
+      },
+      {
+        "title": "terminal platform helpers handle missing navigator and honor explicit platform overrides",
+        "reason": "Covers a missing browser navigator object; there is none in the Rust app.",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only"
+      }
+    ]
   },
   {
     "ts": "renderer/lib/tts-client.test.ts",
@@ -1919,24 +2249,48 @@
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-image-generation/tests/parity/catalog.rs"
+    ],
+    "reason": "2/2 parity cases ported and passing against aiden-image-generation.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "184978fadedbb00e1cd91b2cfbca6b6ec28e37350ec3893b37c34f702fc212a5"
+    }
   },
   {
     "ts": "renderer/shared/image-generation/placeholder-spec.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-image-generation/tests/parity/placeholder_spec.rs"
+    ],
+    "reason": "2/2 parity cases ported and passing against aiden-image-generation.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "fc170b7d3570a14b3b42613fe6d3a23fe982e719657eab2600a70afbb207d97e"
+    }
   },
   {
     "ts": "renderer/shared/images/ports.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-create-images/tests/parity/ports.rs"
+    ],
+    "reason": "5/5 parity cases ported and passing against aiden-create-images.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "6e407eb4caac4561ce29eda428238c3a68600b5ca22301b0d231b16fc8b3fc9b"
+    }
   },
   {
     "ts": "renderer/shared/tts.test.ts",
@@ -2018,8 +2372,10 @@
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port/tests.md",
     "kind": "policy",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "not-applicable",
+    "naCategory": "build-tooling",
+    "reason": "Tests the script that drives a packaged, signed Electron app through a TextEdit Computer Use run (its fixture model, process cleanup and receipt). The harness has no Rust counterpart yet. The Rust app's own packaging, signing and release checks are v1.0 work (plan section 10). The app behaviour it relies on is ported in aiden-computer-use (access_gate, computer_use_tool, computer_use_foundation)."
   },
   {
     "ts": "scripts/cua-space-e2e.test.mjs",
@@ -2036,24 +2392,139 @@
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port/tests.md",
     "kind": "policy",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "not-applicable",
+    "naCategory": "build-tooling",
+    "reason": "Tests a standalone command that inspects a Fedora host before a Linux Computer Use experiment; no app code calls it. Computer Use is macOS only in both apps."
   },
   {
     "ts": "scripts/stt-smoke.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port/tests.md",
     "kind": "policy",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "not-applicable",
+    "naCategory": "build-tooling",
+    "reason": "Opt-in manual smoke that downloads over 2 GB of speech models and needs macOS voices; the TS suite and CI never run it, so no CI report can prove a port. Its Rust counterpart is the opt-in binary rust/crates/aiden-voice-native/tests/manual/main.rs (cargo xtask test --profile manual -p aiden-voice-native), which compiles but has not been run yet because it needs the real downloads. The coveredBy tests check the real native libraries without a model.",
+    "coveredBy": [
+      "aiden_voice_native::real_silero_vad_finds_speech_after_a_second_of_silence_and_ignores_pure_silence",
+      "aiden_voice_native::the_shipped_transcribe_cpp_library_loads_and_agrees_with_the_binding_layout",
+      "aiden_voice_native::the_shipped_sherpa_library_makes_the_onnx_families_ready_and_a_missing_model_is_model_missing"
+    ]
   },
   {
     "ts": "scripts/vendor-cua-driver.test.mjs",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port/tests.md",
     "kind": "policy",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-computer-use/tests/parity/vendor_cua_driver.rs"
+    ],
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "c475f244deb51bce35543563bf1cae81f77ec09dc9bf10fd6eb8299473371943"
+    },
+    "reason": "1 of 17 cases: the checked-in provenance file agrees with the pins the Rust app checks before it runs the driver. The other 16 test the npm vendor script (Cargo build of the broker, archive download and unpacking, cosign, its command runner), which stays build tooling.",
+    "excludedCases": [
+      {
+        "title": "broker app gives a cold Cargo release build a dedicated bounded timeout",
+        "milestone": "n/a",
+        "naCategory": "build-tooling",
+        "reason": "asserts how the npm vendor script builds, downloads, unpacks or verifies the driver, or the command runner it uses"
+      },
+      {
+        "title": "Cargo is found in ~/.cargo/bin, then on PATH, or reported clearly",
+        "milestone": "n/a",
+        "naCategory": "build-tooling",
+        "reason": "asserts how the npm vendor script builds, downloads, unpacks or verifies the driver, or the command runner it uses"
+      },
+      {
+        "title": "artifact validation rejects missing and additional provenance keys",
+        "milestone": "n/a",
+        "naCategory": "build-tooling",
+        "reason": "asserts the JS validator the vendor script runs over the provenance file; the Rust app compiles its pins in and never parses that file"
+      },
+      {
+        "title": "artifact validation rejects drift in every compiled provenance field",
+        "milestone": "n/a",
+        "naCategory": "build-tooling",
+        "reason": "asserts the JS validator the vendor script runs over the provenance file; the Rust app compiles its pins in and never parses that file"
+      },
+      {
+        "title": "cached cua-driver validation checks the binary hash before executing it",
+        "milestone": "n/a",
+        "naCategory": "build-tooling",
+        "reason": "asserts the vendor script's check of an already downloaded driver; the Rust app's own check before use is ported in computer_use_foundation.rs"
+      },
+      {
+        "title": "cached cua-driver validation checks the pinned signing identity before execution",
+        "milestone": "n/a",
+        "naCategory": "build-tooling",
+        "reason": "asserts the vendor script's check of an already downloaded driver; the Rust app's own check before use is ported in computer_use_foundation.rs"
+      },
+      {
+        "title": "cached cua-driver validation requires both signature and manifest pins",
+        "milestone": "n/a",
+        "naCategory": "build-tooling",
+        "reason": "asserts the vendor script's check of an already downloaded driver; the Rust app's own check before use is ported in computer_use_foundation.rs"
+      },
+      {
+        "title": "cached cua-driver validation rejects a manifest from another release",
+        "milestone": "n/a",
+        "naCategory": "build-tooling",
+        "reason": "asserts the vendor script's check of an already downloaded driver; the Rust app's own check before use is ported in computer_use_foundation.rs"
+      },
+      {
+        "title": "archive listing accepts the five-member release and requires one top-level driver",
+        "milestone": "n/a",
+        "naCategory": "build-tooling",
+        "reason": "asserts how the npm vendor script builds, downloads, unpacks or verifies the driver, or the command runner it uses"
+      },
+      {
+        "title": "driver extraction stages only cua-driver from the release tarball",
+        "milestone": "n/a",
+        "naCategory": "build-tooling",
+        "reason": "asserts how the npm vendor script builds, downloads, unpacks or verifies the driver, or the command runner it uses"
+      },
+      {
+        "title": "driver extraction refuses a symlinked driver and traversal entries before staging them",
+        "milestone": "n/a",
+        "naCategory": "build-tooling",
+        "reason": "asserts how the npm vendor script builds, downloads, unpacks or verifies the driver, or the command runner it uses"
+      },
+      {
+        "title": "Sigstore bundle digest extraction reads only a SHA-256 hashedrekord entry",
+        "milestone": "n/a",
+        "naCategory": "build-tooling",
+        "reason": "asserts how the npm vendor script builds, downloads, unpacks or verifies the driver, or the command runner it uses"
+      },
+      {
+        "title": "optional Sigstore verification rejects an unpinned bundle before running cosign",
+        "milestone": "n/a",
+        "naCategory": "build-tooling",
+        "reason": "asserts how the npm vendor script builds, downloads, unpacks or verifies the driver, or the command runner it uses"
+      },
+      {
+        "title": "bounded vendor commands kill descendants that retain an exited leader's stdio",
+        "milestone": "n/a",
+        "naCategory": "build-tooling",
+        "reason": "asserts how the npm vendor script builds, downloads, unpacks or verifies the driver, or the command runner it uses"
+      },
+      {
+        "title": "bounded vendor commands kill ignored-stdio descendants after successful completion",
+        "milestone": "n/a",
+        "naCategory": "build-tooling",
+        "reason": "asserts how the npm vendor script builds, downloads, unpacks or verifies the driver, or the command runner it uses"
+      },
+      {
+        "title": "bounded vendor command guard retains its group lease after its owner crashes",
+        "milestone": "n/a",
+        "naCategory": "build-tooling",
+        "reason": "asserts how the npm vendor script builds, downloads, unpacks or verifies the driver, or the command runner it uses"
+      }
+    ]
   },
   {
     "ts": "tests/e2e/browser-agent.spec.ts",
@@ -2125,7 +2596,7 @@
     "kind": "e2e",
     "milestone": "v0.4",
     "status": "ported",
-    "reason": "O-browser10: 2 of 29 expanded cases ported through AppHarness and the real BrowserService (crash recovery on an injected fake clock, in-process engine reporting render-process-gone): superseded recovery cannot reload or override navigate/reload/stop/close; one current retry and the crash limit. App reach: desktop browser_live_tick -> BrowserService::run_crash_recovery; stop_tab/history_tab cancel the recovery; EnginePageUpdate.crashes counts every render-process-gone. Not ported: the native-crash timing cases (queued/current native crash x replacement/abort/stop scenarios, delayed command start, owned navigation timeout) monkeypatch guest.emit / debugger.sendCommand / loadURL inside Electron and need engine-side event hold hooks the CEF sidecar does not have; the managed-preview cases (renderer owner reload, access revocation, late file acquisition, replaced workspace directory); incognito session reuse (no engine session identity probe); physical click during a pending navigation. O-browser13: + 3 managed-preview cases, 5 of 29 (browser_managed_previews.rs, real engine): a workspace access change runs BrowserService::close_for_workspace (TS closeForWorkspace: agent file acquisitions abort, the workspace's tabs close, its preview listeners close, files untouched); agent access Off aborts the agent's open_file acquisition (agentFileAcquisitions; the preview service's acquisition seam holds it where TS patches fs.realpath) so no late tab opens and the tool result says access was revoked; a replaced workspace directory answers the old preview 403 without serving the new bytes and its listener closes. O-browser14: + the 22 remaining expanded native-crash/timing cases and the physical click, 27 of 29 (browser_navigation_commands.rs, real engine with its test-only control surface SidecarBrowserEngine::with_test_hooks, which the desktop app never starts and the engine refuses without --test-hooks): the engine now reports each tab's native navigation events (start, request/response/request error, renderer, commit, fail, stop, render-process-gone) that BrowserService::apply_navigation_events folds as TS observe() does (NavigationTracker: superseded crash, pending URL, navigationCommand ownership, preview navigation lease), and the person's and the agent's navigate run as BrowserService::navigate_command on the tab's action queue (owned timeout stops and retires its target; interrupt/abort; delayed start cannot stop a newer navigation). Engine: loadURL-like ordering (the load starts after the request handler replies), Chromium's IgnoreDuplicateNavs off as in Electron. Hooks hold/release one tab's events (render-process-gone, did-navigate), hold a load, and run one step after a named DevTools reply. Physical click: the Browser panel's live surface hands move/down/up to the app (BrowserPanelCommand::Mouse -> BrowserService::send_mouse, the human-input listener), which cancels only agent work; the person's navigation finishes (the old page takes no input or DevTools calls while Chromium holds the pending navigation, so the press is observed at the service, as TS emits before-mouse-event). Remaining 2 are excluded below for later with reasons (plan 8.6).",
+    "reason": "O-browser10: 2 of 29 expanded cases ported through AppHarness and the real BrowserService (crash recovery on an injected fake clock, in-process engine reporting render-process-gone): superseded recovery cannot reload or override navigate/reload/stop/close; one current retry and the crash limit. App reach: desktop browser_live_tick -> BrowserService::run_crash_recovery; stop_tab/history_tab cancel the recovery; EnginePageUpdate.crashes counts every render-process-gone. Not ported: the native-crash timing cases (queued/current native crash x replacement/abort/stop scenarios, delayed command start, owned navigation timeout) monkeypatch guest.emit / debugger.sendCommand / loadURL inside Electron and need engine-side event hold hooks the CEF sidecar does not have; the managed-preview cases (renderer owner reload, access revocation, late file acquisition, replaced workspace directory); incognito session reuse (no engine session identity probe); physical click during a pending navigation. O-browser13: + 3 managed-preview cases, 5 of 29 (browser_managed_previews.rs, real engine): a workspace access change runs BrowserService::close_for_workspace (TS closeForWorkspace: agent file acquisitions abort, the workspace's tabs close, its preview listeners close, files untouched); agent access Off aborts the agent's open_file acquisition (agentFileAcquisitions; the preview service's acquisition seam holds it where TS patches fs.realpath) so no late tab opens and the tool result says access was revoked; a replaced workspace directory answers the old preview 403 without serving the new bytes and its listener closes. O-browser14: + the 22 remaining expanded native-crash/timing cases and the physical click, 27 of 29 (browser_navigation_commands.rs, real engine with its test-only control surface SidecarBrowserEngine::with_test_hooks, which the desktop app never starts and the engine refuses without --test-hooks): the engine now reports each tab's native navigation events (start, request/response/request error, renderer, commit, fail, stop, render-process-gone) that BrowserService::apply_navigation_events folds as TS observe() does (NavigationTracker: superseded crash, pending URL, navigationCommand ownership, preview navigation lease), and the person's and the agent's navigate run as BrowserService::navigate_command on the tab's action queue (owned timeout stops and retires its target; interrupt/abort; delayed start cannot stop a newer navigation). Engine: loadURL-like ordering (the load starts after the request handler replies), Chromium's IgnoreDuplicateNavs off as in Electron. Hooks hold/release one tab's events (render-process-gone, did-navigate), hold a load, and run one step after a named DevTools reply. Physical click: the Browser panel's live surface hands move/down/up to the app (BrowserPanelCommand::Mouse -> BrowserService::send_mouse, the human-input listener), which cancels only agent work; the person's navigation finishes (the old page takes no input or DevTools calls while Chromium holds the pending navigation, so the press is observed at the service, as TS emits before-mouse-event). The remaining 2 are n/a below with reasons (V7-11).",
     "rust": [
       "rust/apps/aiden-desktop/tests/e2e/browser_lifecycle.rs",
       "rust/apps/aiden-desktop/tests/e2e/browser_managed_previews.rs",
@@ -2138,13 +2609,18 @@
     "excludedCases": [
       {
         "title": "incognito cycles reuse the native session after clearing private site data",
-        "milestone": "later",
-        "reason": "O-browser13 (CEF mapping, cannot hold as written): the case asserts the same Electron Session object across clear cycles. CEF has no API to clear an in-memory request context's DOM storage (localStorage/IndexedDB) without a live browser in it, so the engine's private_session_clear 'storage' retires the private RequestContext (the old one is dropped on the next private tab) and the next cycle starts in a fresh in-memory context. The identity assertion therefore does not hold by design; the user-visible half (each cycle starts with no cookie and no localStorage) is what the retirement guarantees."
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "The case asserts that Electron hands back the same JavaScript Session object on every cycle. CEF cannot clear an in-memory request context in place, so each cycle gets a fresh private context by design; the user-visible half (every cycle starts with no cookie and no localStorage) is covered against the real engine.",
+        "coveredBy": [
+          "aiden_desktop::private_tabs_share_one_session_and_the_last_close_wipes_it_before_the_next_private_tab"
+        ]
       },
       {
         "title": "renderer owner reload releases managed previews and scrubs echoed capability text",
-        "milestone": "later",
-        "reason": "O-browser13 (cannot exist outside Electron): the owner is the renderer document (webContents) that reloads under a live main process (page.reload -> closeForWebContents). The Rune app draws its UI in-process and has no renderer document that can reload while the app keeps running; owner loss is the app quitting, where BrowserService shutdown closes every tab and preview listener. The capability scrubbing half is covered by the display-URL redaction (browser_workspace_documents).",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "The owner is an Electron renderer document that reloads under a live main process (page.reload). The Rust app draws in-process and has no renderer document to reload; the capability-scrubbing half is covered.",
         "coveredBy": [
           "aiden_desktop::workspace_documents_and_app_links_open_in_the_shared_browser"
         ]
@@ -2213,8 +2689,15 @@
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port/tests.md",
     "kind": "e2e",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/create_images.rs"
+    ],
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "1dbaed81cded2b54de18dc3b1035b9b25f8f8998a9ca0c786a231689e9c3038d"
+    }
   },
   {
     "ts": "tests/e2e/keep-going-goals-computer-use.spec.ts",

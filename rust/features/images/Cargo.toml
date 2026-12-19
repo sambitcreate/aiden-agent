@@ -1,0 +1,27 @@
+[package]
+name = "aiden-feature-images"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Rune UI for Create Images: the workflow home, the image library and viewer, and the workflow editor."
+
+[dependencies]
+aiden-create-images.workspace = true
+aiden-image-generation.workspace = true
+aiden-icons.workspace = true
+aiden-json.workspace = true
+aiden-shared.workspace = true
+aiden-theme.workspace = true
+aiden-ui.workspace = true
+rune.workspace = true
+rune-core.workspace = true
+time.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+aiden-rune-test.workspace = true
+pretty_assertions.workspace = true
+
+[lints]
+workspace = true

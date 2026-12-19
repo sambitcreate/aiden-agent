@@ -216,18 +216,11 @@ fn build_page(app: &App) -> ApprovalRulesPage {
             Some(ApprovalRulesPageWorkspace { id, name, permission, approval_mode, mac_grants })
         })
         .collect();
-    let stores_for_revoke = app.services.stores.clone();
+    let workspaces = Arc::clone(&app.workspace_changes.service);
     let revoke_workspace_mac = Arc::new(move |workspace_id: &str, grant: MacGrantClass| {
-        if let Ok(Some(Value::Object(mut ws))) = stores_for_revoke.get_workspace(workspace_id)
-            && let Some(Value::Object(mut grants)) = ws.get("macGrants").cloned()
-        {
-            grants.remove(grant.as_str());
-            if grants.is_empty() {
-                ws.remove("macGrants");
-            } else {
-                ws.insert("macGrants", Value::Object(grants));
-            }
-            drop(stores_for_revoke.save_workspace(&Value::Object(ws), None));
+        let patch = aiden_json::json!({ "revokeMacGrant": grant.as_str() });
+        if let Err(error) = workspaces.update(workspace_id, &patch, Default::default()) {
+            eprintln!("aiden: could not turn off a workspace's Mac permission: {error}");
         }
     });
     let mut picker_options = builtin_picker_options();

@@ -14,6 +14,7 @@ pub mod admission;
 pub mod approvals;
 pub mod assistant;
 pub mod catalog;
+pub mod client_boundary;
 pub mod config_lease;
 pub mod connection;
 pub mod controls;

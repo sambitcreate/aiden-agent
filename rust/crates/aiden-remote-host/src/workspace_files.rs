@@ -7,13 +7,13 @@
 //! draft in place. Every path resolves against the persisted workspace root and every identity
 //! is re-verified at the moment of use, so a replaced folder, symlink or ancestor fails closed.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fs::{File, Metadata, OpenOptions};
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard, PoisonError};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt as _;
@@ -71,6 +71,124 @@ impl Drop for MetadataSlot {
         *active = active.saturating_sub(1);
         METADATA_ACTIVE.store(*active, Ordering::SeqCst);
         ready.notify_one();
+    }
+}
+
+/// `MAX_WAITING_BATCHES`: listings that may queue for the metadata budget.
+pub const MAX_WAITING_BATCHES: usize = 64;
+
+/// How often a queued listing looks at its own cancellation.
+const CANCELLATION_POLL: Duration = Duration::from_millis(10);
+
+#[derive(Default)]
+struct BatchAdmission {
+    active: bool,
+    waiting: VecDeque<u64>,
+    next_ticket: u64,
+}
+
+/// First come, first served admission to the metadata reads: one batch of at most four at a time.
+#[derive(Default)]
+pub struct MetadataBudget {
+    admission: Mutex<BatchAdmission>,
+    changed: Condvar,
+}
+
+/// The budget every listing of this process shares.
+static SHARED_BUDGET: LazyLock<MetadataBudget> = LazyLock::new(MetadataBudget::default);
+
+/// Whether an operation's authority is gone (`signal.aborted`).
+pub type Cancelled<'a> = &'a (dyn Fn() -> bool + Sync);
+
+fn check_cancelled(is_cancelled: Option<Cancelled<'_>>) -> Result<(), WorkspaceFileError> {
+    if is_cancelled.is_some_and(|is_cancelled| is_cancelled()) {
+        return Err(WorkspaceFileError::new(WorkspaceFileErrorCode::IoError, "The workspace operation was cancelled."));
+    }
+    Ok(())
+}
+
+/// The one running batch; dropping it lets the next queued batch start.
+struct BatchGuard<'a>(&'a MetadataBudget);
+
+impl Drop for BatchGuard<'_> {
+    fn drop(&mut self) {
+        lock(&self.0.admission).active = false;
+        self.0.changed.notify_all();
+    }
+}
+
+impl MetadataBudget {
+    /// `acquireBatch(signal)`. A queued batch whose operation is cancelled leaves the queue without
+    /// waiting for the file system.
+    fn acquire(&self, is_cancelled: Option<Cancelled<'_>>) -> Result<BatchGuard<'_>, WorkspaceFileError> {
+        check_cancelled(is_cancelled)?;
+        let mut state = lock(&self.admission);
+        if !state.active && state.waiting.is_empty() {
+            state.active = true;
+            return Ok(BatchGuard(self));
+        }
+        if state.waiting.len() >= MAX_WAITING_BATCHES {
+            return Err(WorkspaceFileError::new(
+                WorkspaceFileErrorCode::IoError,
+                "Too many workspace metadata requests. Try again in a moment.",
+            ));
+        }
+        let ticket = state.next_ticket;
+        state.next_ticket += 1;
+        state.waiting.push_back(ticket);
+        loop {
+            if let Err(cancelled) = check_cancelled(is_cancelled) {
+                state.waiting.retain(|waiting| *waiting != ticket);
+                self.changed.notify_all();
+                return Err(cancelled);
+            }
+            if !state.active && state.waiting.front() == Some(&ticket) {
+                state.waiting.pop_front();
+                state.active = true;
+                return Ok(BatchGuard(self));
+            }
+            state = self.changed.wait_timeout(state, CANCELLATION_POLL).unwrap_or_else(PoisonError::into_inner).0;
+        }
+    }
+
+    /// `mapWorkspaceMetadata(items, inspect, signal)`: ordered batches of at most four. Work a batch
+    /// started always settles before the budget is released.
+    ///
+    /// # Errors
+    /// The first failed inspection, a cancelled operation, or a full queue.
+    pub fn map<T: Sync, R: Send>(
+        &self,
+        items: &[T],
+        inspect: &(dyn Fn(&T) -> Result<R, WorkspaceFileError> + Sync),
+        is_cancelled: Option<Cancelled<'_>>,
+    ) -> Result<Vec<R>, WorkspaceFileError> {
+        let mut results = Vec::with_capacity(items.len());
+        for batch in items.chunks(METADATA_CONCURRENCY) {
+            let _batch = self.acquire(is_cancelled)?;
+            let settled: Vec<Result<R, WorkspaceFileError>> = if let [only] = batch {
+                vec![inspect(only)]
+            } else {
+                std::thread::scope(|scope| {
+                    let workers: Vec<_> = batch.iter().map(|item| scope.spawn(|| inspect(item))).collect();
+                    workers
+                        .into_iter()
+                        .map(|worker| {
+                            worker.join().unwrap_or_else(|_| {
+                                Err(WorkspaceFileError::new(
+                                    WorkspaceFileErrorCode::IoError,
+                                    "The workspace's files could not be checked.",
+                                ))
+                            })
+                        })
+                        .collect()
+                })
+            };
+            check_cancelled(is_cancelled)?;
+            for result in settled {
+                results.push(result?);
+            }
+        }
+        Ok(results)
     }
 }
 
@@ -251,14 +369,20 @@ fn assert_relative_path(value: &str) -> Result<PathBuf, WorkspaceFileError> {
     Ok(normalized)
 }
 
+/// `path.normalize`.
 fn lexical_normalize(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for component in path.components() {
         match component {
             std::path::Component::CurDir => {}
-            std::path::Component::ParentDir => {
-                out.pop();
-            }
+            std::path::Component::ParentDir => match out.components().next_back() {
+                Some(std::path::Component::Normal(_)) => {
+                    out.pop();
+                }
+                Some(std::path::Component::RootDir) => {}
+                // `path.normalize` keeps a leading `..`, which is what marks the path as outside.
+                _ => out.push(".."),
+            },
             other => out.push(other.as_os_str()),
         }
     }
@@ -434,6 +558,29 @@ fn skip_directory(name: &str) -> bool {
 
 /// `listWorkspaceFiles(root)`: a bounded breadth-first index, never following directory links.
 pub fn list_workspace_files(root: &Path) -> Result<WorkspaceFileIndex, WorkspaceFileError> {
+    list_workspace_files_with(root, &WorkspaceFileIndexOptions::default())
+}
+
+/// What a listing runs with.
+#[derive(Default, Clone, Copy)]
+pub struct WorkspaceFileIndexOptions<'a> {
+    /// The operation's signal: a cancelled listing stops after the reads it started.
+    pub is_cancelled: Option<Cancelled<'a>>,
+    /// Replaces the metadata read of a regular file.
+    #[allow(clippy::type_complexity, reason = "callback seam shape mirrors the TS dependency")]
+    pub stat: Option<&'a (dyn Fn(&Path) -> std::io::Result<Metadata> + Sync)>,
+}
+
+/// `listWorkspaceFiles(root, signal)`.
+pub fn list_workspace_files_with(
+    root: &Path,
+    options: &WorkspaceFileIndexOptions<'_>,
+) -> Result<WorkspaceFileIndex, WorkspaceFileError> {
+    let stat = |path: &Path| match options.stat {
+        Some(stat) => stat(path),
+        None => std::fs::metadata(path),
+    };
+    check_cancelled(options.is_cancelled)?;
     let real_root = canonical_root(root)?;
     let mut entries: Vec<WorkspaceFileEntry> = Vec::new();
     let mut truncated = false;
@@ -460,21 +607,11 @@ pub fn list_workspace_files(root: &Path) -> Result<WorkspaceFileIndex, Workspace
                 truncated = true;
                 break;
             }
-            let batch: Vec<DirectoryChild> =
-                children[child_index..(child_index + METADATA_CONCURRENCY).min(children.len())].to_vec();
+            let room = METADATA_CONCURRENCY.min(MAX_INDEX_ENTRIES - entries.len());
+            let batch: Vec<DirectoryChild> = children[child_index..(child_index + room).min(children.len())].to_vec();
             child_index += batch.len();
-            let mut inspected: Vec<WorkspaceFileEntry> = Vec::new();
-            for child in batch {
-                if fold_workspace_segment(&child.name) == ".git" {
-                    if child.is_directory {
-                        skipped_directories += 1;
-                    }
-                    continue;
-                }
-                if child.is_directory && skip_directory(&child.name) {
-                    skipped_directories += 1;
-                    continue;
-                }
+            let inspect = |child: &DirectoryChild| -> Result<Option<WorkspaceFileEntry>, WorkspaceFileError> {
+                let child = child.clone();
                 let relative = relative_directory.join(&child.name);
                 let portable = to_portable_path(&relative);
                 let parent_path = to_portable_path(&relative_directory);
@@ -515,11 +652,10 @@ pub fn list_workspace_files(root: &Path) -> Result<WorkspaceFileIndex, Workspace
                             filesystem_inode: None,
                         },
                     };
-                    inspected.push(entry);
-                    continue;
+                    return Ok(Some(entry));
                 }
                 if child.is_directory {
-                    inspected.push(WorkspaceFileEntry {
+                    return Ok(Some(WorkspaceFileEntry {
                         path: portable,
                         name: child.name,
                         parent_path,
@@ -530,15 +666,11 @@ pub fn list_workspace_files(root: &Path) -> Result<WorkspaceFileIndex, Workspace
                         modified_at: None,
                         filesystem_device: None,
                         filesystem_inode: None,
-                    });
-                    continue;
+                    }));
                 }
                 if child.is_file {
-                    let metadata = {
-                        let _slot = MetadataSlot::acquire();
-                        std::fs::metadata(&lexical).map_err(|error| io_error("The file cannot be read", error))?
-                    };
-                    inspected.push(WorkspaceFileEntry {
+                    let metadata = stat(&lexical).map_err(|error| io_error("The file cannot be read", error))?;
+                    return Ok(Some(WorkspaceFileEntry {
                         path: portable,
                         name: child.name,
                         parent_path,
@@ -549,10 +681,27 @@ pub fn list_workspace_files(root: &Path) -> Result<WorkspaceFileIndex, Workspace
                         modified_at: modified_millis(&metadata),
                         filesystem_device: None,
                         filesystem_inode: None,
-                    });
+                    }));
+                }
+                Ok(None)
+            };
+            let mut listed = Vec::with_capacity(batch.len());
+            for child in batch {
+                let git = fold_workspace_segment(&child.name) == ".git";
+                if child.is_directory && (git || skip_directory(&child.name)) {
+                    skipped_directories += 1;
+                } else if !git {
+                    listed.push(child);
                 }
             }
-            for entry in inspected {
+            let inspected = {
+                let inspect = |child: &DirectoryChild| {
+                    let _slot = MetadataSlot::acquire();
+                    inspect(child)
+                };
+                SHARED_BUDGET.map(&listed, &inspect, options.is_cancelled)?
+            };
+            for entry in inspected.into_iter().flatten() {
                 if entry.kind == WorkspaceFileKind::Directory {
                     directories.push((PathBuf::from(&entry.path), depth + 1));
                 }
@@ -639,6 +788,26 @@ pub fn read_workspace_file(
     exclusive: Option<&FileIdentity>,
     max_bytes: Option<u64>,
 ) -> Result<WorkspaceFileDocument, WorkspaceFileError> {
+    read_workspace_file_observed(root, supplied_path, exclusive, max_bytes, &WorkspaceFileReadHooks::default())
+}
+
+/// Interleaving points of a read, where another program can still change the file.
+#[derive(Default, Clone, Copy)]
+pub struct WorkspaceFileReadHooks<'a> {
+    /// After the path's size check, before the file is opened.
+    pub after_path_stat: Option<&'a dyn Fn()>,
+    /// After the opened file's check, before its bytes are read.
+    pub after_open_stat: Option<&'a dyn Fn(&File)>,
+}
+
+/// [`read_workspace_file`] with its interleaving points.
+pub fn read_workspace_file_observed(
+    root: &Path,
+    supplied_path: &str,
+    exclusive: Option<&FileIdentity>,
+    max_bytes: Option<u64>,
+    hooks: &WorkspaceFileReadHooks<'_>,
+) -> Result<WorkspaceFileDocument, WorkspaceFileError> {
     let limit = max_bytes.unwrap_or(MAX_EDITOR_BYTES).min(MAX_EDITOR_BYTES);
     let resolved = resolve_existing_path(root, supplied_path)?;
     let metadata =
@@ -659,15 +828,19 @@ pub fn read_workspace_file(
             ),
         ));
     }
+    if let Some(after_path_stat) = hooks.after_path_stat {
+        after_path_stat();
+    }
     let identity = exclusive.and_then(|identity| {
         Some(aiden_fs::read::FileIdentity {
             device: identity.device.parse().ok()?,
             inode: identity.inode.parse().ok()?,
         })
     });
-    let bytes = aiden_fs::read::read_regular_file(&resolved.full_path, Some(limit), identity).map_err(|error| {
-        let message = error.to_string();
-        if message.contains("too large") {
+    let read =
+        aiden_fs::read::read_regular_file_observed(&resolved.full_path, Some(limit), identity, hooks.after_open_stat);
+    let bytes = read.map_err(|error| {
+        if matches!(error, aiden_fs::ReadError::TooLarge(_)) {
             WorkspaceFileError::new(
                 WorkspaceFileErrorCode::IoError,
                 format!("{} is too large to edit in Aiden.", resolved.relative_path),

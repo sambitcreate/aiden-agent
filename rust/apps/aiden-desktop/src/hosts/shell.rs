@@ -37,6 +37,21 @@ impl SidebarHost for App {
     fn sidebar(&self) -> &SidebarData {
         &self.sidebar
     }
+    fn chat_delete_task_note(&self, ids: &[String]) -> String {
+        let tasks =
+            aiden_feature_scheduled::chat_task_chips::chat_delete_task_note(&self.scheduled.view_state.tasks, ids);
+        let discards = ids.iter().any(|id| {
+            crate::workspaces::chat_workspace_id(self, id).is_some_and(|workspace| {
+                self.design_pane.has_refused_canvas(&workspace)
+                    && crate::workspaces::hidden_without_remaining_chats(self, &workspace, ids)
+            })
+        });
+        match (tasks.is_empty(), discards) {
+            (_, false) => tasks,
+            (true, true) => crate::workspaces::REFUSED_DESIGN_NOTE.to_owned(),
+            (false, true) => format!("{tasks} {}", crate::workspaces::REFUSED_DESIGN_NOTE),
+        }
+    }
     // NOTE S-final3: the sidebar update banner (`UpdateReadyBanner`) above Profile. A source
     // build's updater stays idle, so this is `None` there and nothing is fetched.
     fn update_banner(&self) -> Option<rune::El> {
@@ -51,6 +66,8 @@ impl SidebarHost for App {
         aiden_feature_settings::update_banner::update_banner(self, blocked, app_icon_pixels().as_ref(), &look)
     }
     fn open_chat(&mut self, id: &str, tx: &mut Tx) {
+        // One chat replaces another in the same frame: the outgoing reply never fades over it.
+        tx.instant();
         if self.is_draft(id) && self.sidebar.chats.iter().any(|c| c.id == id && c.draft) {
             self.open_draft(id);
             // TS: a draft route's composer autofocuses (draft-agent-chats.spec.ts clicks the
@@ -103,7 +120,7 @@ impl SidebarHost for App {
             Err(e) => self.toast_error_now("The workspace could not be created.", Some(&e)),
         }
     }
-    fn workspace_action(&mut self, workspace_id: &str, item: GroupMenuItem, _tx: &mut Tx) {
+    fn workspace_action(&mut self, workspace_id: &str, item: GroupMenuItem, tx: &mut Tx) {
         match item {
             GroupMenuItem::ShowInFileManager => {
                 if let Some(folder) =
@@ -116,6 +133,7 @@ impl SidebarHost for App {
             GroupMenuItem::WorkspaceSettings => {
                 self.open_workspace_settings_for(workspace_id, None);
             }
+            GroupMenuItem::Remove => crate::workspace_remove::open(self, workspace_id, tx),
             _ => {}
         }
     }
@@ -147,7 +165,8 @@ impl SidebarHost for App {
     fn history(&self) -> (bool, bool) {
         (self.history_index > 0, self.history_index + 1 < self.history.len())
     }
-    fn traverse(&mut self, direction: i32, _tx: &mut Tx) {
+    fn traverse(&mut self, direction: i32, tx: &mut Tx) {
+        tx.instant();
         self.traverse_history(direction);
     }
     fn regions(&self) -> Vec<RegionSpec> {
@@ -170,6 +189,15 @@ impl SidebarHost for App {
                 FocusRegion::Panel,
                 crate::terminal::TERMINAL_DRAWER_KEY,
                 crate::terminal::TERMINAL_INPUT_KEY,
+            ));
+        }
+        // The work surface beside the chat is the same area (`workbench-panel.tsx`); F6 lands on its
+        // selected tab.
+        if self.environment_ui.tools_presented(self.environment_container_width()) {
+            regions.push(RegionSpec::new(
+                FocusRegion::Panel,
+                crate::environment_ui::TOOLS_SURFACE_KEY,
+                crate::environment_ui::selected_strip_key(self),
             ));
         }
         regions
@@ -211,6 +239,30 @@ impl SidebarHost for App {
     fn open_remote_chat(&mut self, host_id: &str, chat_id: &str, _tx: &mut Tx) {
         self.peers.open_remote_chat(host_id, chat_id);
         App::navigate(self, Route::parse(&format!("/host/{host_id}/chat/{chat_id}")));
+    }
+    fn mark_remote_chat_read(&mut self, host_id: &str, chat_id: &str, _tx: &mut Tx) {
+        crate::peer_sidebar::mark_chat_read(self, host_id, chat_id);
+    }
+    fn rename_remote_chat(&mut self, host_id: &str, chat_id: &str, title: &str) -> Result<(), String> {
+        crate::peer_sidebar::rename_chat(self, host_id, chat_id, title)
+    }
+    fn triage_remote_chat(
+        &mut self,
+        host_id: &str,
+        chat_id: &str,
+        kind: aiden_shell_core::inbox::InboxTriageKind,
+        until: Option<f64>,
+        _tx: &mut Tx,
+    ) {
+        crate::dock_badge::apply_remote_triage(self, host_id, chat_id, kind, until);
+    }
+    fn set_machine_filter(&mut self, filter: aiden_shell_core::sidebar::organize::SidebarMachineFilter) {
+        self.peers.sidebar.filter = crate::peer_sidebar::peer_filter(&filter);
+        crate::peer_sidebar::refresh_rows(self);
+    }
+    fn set_project_grouping(&mut self, grouping: aiden_shell_core::sidebar::organize::SidebarProjectGrouping) {
+        self.peers.sidebar.grouping = crate::peer_sidebar::peer_grouping(grouping);
+        crate::peer_sidebar::refresh_rows(self);
     }
     fn new_remote_chat(&mut self, host_id: &str, workspace_id: Option<&str>, _tx: &mut Tx) {
         self.peers.open_remote_new_chat(host_id);
@@ -297,22 +349,13 @@ impl ChatTopBarHost for App {
     fn open_fork_source(&mut self, source_chat_id: &str, _tx: &mut Tx) {
         self.navigate(aiden_shell_core::route::Route::Chat { chat_id: source_chat_id.to_owned() });
     }
-    fn started_by_chat(&self) -> Option<(String, String)> {
-        let id = self.open_chat_id()?;
-        let meta = self.services.chats.get_meta(id).ok().flatten()?;
-        let lead_id = meta.get("startedBy")?.get("chatId")?.as_str()?.to_owned();
-        let lead_title = self
-            .services
-            .chats
-            .get_meta(&lead_id)
-            .ok()
-            .flatten()
-            .and_then(|m| m.get("title").and_then(aiden_json::Value::as_str).map(str::to_owned))
-            .unwrap_or_default();
-        Some((lead_id, lead_title))
+    fn started_by_chat(&self) -> Option<(String, Option<String>)> {
+        let meta = self.services.chats.get_meta(self.open_chat_id()?).ok().flatten()?;
+        let lead = crate::chat_lead::ChatLeadName::of(self, meta.get("startedBy")?)?;
+        Some((aiden_shell::host::started_by_label(lead.lead()), lead.path()))
     }
-    fn open_started_by_chat(&mut self, lead_chat_id: &str, _tx: &mut Tx) {
-        self.navigate(aiden_shell_core::route::Route::Chat { chat_id: lead_chat_id.to_owned() });
+    fn open_started_by_chat(&mut self, lead_path: &str, _tx: &mut Tx) {
+        App::navigate(self, Route::parse(lead_path));
     }
     fn workspace_chip_menu_info(&self) -> Option<aiden_shell::host::WorkspaceChipMenuInfo> {
         App::workspace_chip_menu_info(self)

@@ -97,7 +97,11 @@ impl DesktopHandoffTicketStore {
     /// Create a ticket store with default 30 s TTL and a monotonic millisecond clock.
     #[must_use]
     pub fn new() -> Self {
-        Self::with_clock(DEFAULT_TICKET_TTL_MS, Box::new(|| 0))
+        let clock = aiden_core::SystemClock::new();
+        Self::with_clock(
+            DEFAULT_TICKET_TTL_MS,
+            Box::new(move || i64::try_from(aiden_core::Clock::monotonic(&clock).as_millis()).unwrap_or(i64::MAX)),
+        )
     }
 
     /// Create a ticket store with an explicit TTL and injected clock.

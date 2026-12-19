@@ -116,11 +116,10 @@ fn attachments_for_renderer(
                     && reference.get("height").is_none()
                     && let Some(data) = data.as_ref().and_then(Value::as_str)
                     && let Some(mime) = reference.get("mimeType").and_then(Value::as_str)
-                    && let Ok(bytes) = base64_decode(data)
-                    && let Some((width, height)) = crate::chat_artifacts::display_image_dimensions(&bytes, mime)
+                    && let Some((width, height)) = crate::image_dimensions::image_pixel_size(mime, data)
                 {
-                    reference.insert("width", (width as f64).into());
-                    reference.insert("height", (height as f64).into());
+                    reference.insert("width", f64::from(width).into());
+                    reference.insert("height", f64::from(height).into());
                 }
                 reference.insert("sha256", sha256.clone().into());
                 reference.insert("url", chat_image_url(chat_id, &sha256).into());
@@ -128,11 +127,6 @@ fn attachments_for_renderer(
             })
             .collect(),
     )
-}
-
-fn base64_decode(data: &str) -> Result<Vec<u8>, ()> {
-    use base64::Engine;
-    base64::engine::general_purpose::STANDARD.decode(data).map_err(|_| ())
 }
 
 fn provider_failure_for_renderer(value: Option<&Value>) -> Value {

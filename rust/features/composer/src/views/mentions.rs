@@ -1,17 +1,18 @@
 //! `@` workspace file mention picker (`composer-mention-picker.tsx`) and mention chips.
 
 use aiden_composer_core::mentions::{
-    MentionCandidate, MentionKind, MentionTrigger, add_mention, find_mention_trigger, rank_mention_candidates,
+    MentionCandidate, MentionKind, MentionTrigger, add_mention, find_mention_trigger, rank_mention_matches,
     remove_mention_trigger,
 };
 use aiden_icons::lucide;
+use aiden_shared::text_match::{MatchRange, match_segments};
 use aiden_ui::components::overlay::{PopupMotion, popup_motion};
 use aiden_ui::{Motion, Pal, Type};
-use rune::{Align, El, ScrollSpec, Side, Tx, col, el, icon, row, text};
+use rune::{Align, El, LiveRegion, ScrollSpec, Side, Tx, col, el, icon, row, text};
 
 use super::shadows;
-use super::shell::{COMPOSER_INPUT_KEY, COMPOSER_KEY, slash_session};
-use crate::ComposerHost;
+use super::shell::{COMPOSER_INPUT_KEY, COMPOSER_KEY, slash_session, submits_slash_command};
+use crate::{ComposerHost, MentionFiles};
 
 /// Key of the `"Workspace files"` listbox inside the `@` mention picker.
 pub const MENTION_LIST_KEY: &str = "composer-mention-list";
@@ -52,38 +53,100 @@ fn has_workspace_context<H: ComposerHost>(host: &H) -> bool {
         .is_some_and(|w| !w.no_workspace)
 }
 
-/// The active `@` trigger and ranked candidates if the picker should be open.
-pub fn mention_session<H: ComposerHost>(host: &H) -> Option<(MentionTrigger, Vec<MentionCandidate>)> {
+/// An open `@` picker: the mention being typed and the files that match it.
+pub(crate) struct MentionSession {
+    pub trigger: MentionTrigger,
+    /// Best first, each with what to mark in its name.
+    pub candidates: Vec<(MentionCandidate, Vec<MatchRange>)>,
+    pub files: MentionFiles,
+}
+
+impl MentionSession {
+    /// The highlighted row; the first one until another is chosen.
+    pub fn active_index(&self, selected: Option<&str>) -> usize {
+        selected.and_then(|path| self.candidates.iter().position(|(c, _)| c.path == path)).unwrap_or(0)
+    }
+}
+
+/// The active `@` trigger and ranked candidates if the picker should be open. The host's files are
+/// asked for only once a mention is being typed.
+pub(crate) fn mention_session<H: ComposerHost>(host: &H) -> Option<MentionSession> {
     let state = host.composer();
+    let edit = &state.edit;
     let snap = host.snapshot();
     let blocked = state.history.open
-        || state.history_palette_suppress.as_deref() == Some(state.edit.text.as_str())
+        || state.history_palette_suppress.as_deref() == Some(edit.text.as_str())
+        || state.sending
+        || edit.is_composing()
+        || edit.anchor != edit.focus
         || host.composer_history_blocked()
+        || host.voice_input().is_some_and(|voice| voice.previewing)
         || snap.question.is_some()
         || !has_workspace_context(host)
-        || slash_session(host).is_some();
-    let trigger = find_mention_trigger(&state.edit.text, state.edit.focus, blocked)?;
+        || !host.has_folder_access()
+        || slash_session(host).is_some()
+        // A slash command (/btw, /visualize, …) is sent without the chips, so `@` stays text there.
+        || submits_slash_command(host);
+    let trigger = find_mention_trigger(&edit.text, edit.focus, blocked)?;
     if state.mention_dismissed_trigger == Some(trigger.start) {
         return None;
     }
-    let files: Vec<MentionCandidate> =
-        host.workspace_files().into_iter().filter(|f| !state.mentions.iter().any(|m| m.path == f.path)).collect();
-    // A host that lists no files (no index yet) shows no picker; one that does says "No files match.".
-    if files.is_empty() {
-        return None;
+    let files = host.mention_files();
+    let candidates = match &files {
+        MentionFiles::Unavailable => return None,
+        MentionFiles::Loading | MentionFiles::Failed => Vec::new(),
+        MentionFiles::Ready(entries) => {
+            let open: Vec<MentionCandidate> =
+                entries.iter().filter(|f| !state.mentions.iter().any(|m| m.path == f.path)).cloned().collect();
+            rank_mention_matches(&open, &trigger.query, MAX_CANDIDATES)
+        }
+    };
+    Some(MentionSession { trigger, candidates, files })
+}
+
+/// Says what changed in the chips to a screen reader (`mentionAnnouncement`).
+pub(crate) fn announce_mention<H: ComposerHost>(h: &mut H, message: String) {
+    h.composer_mut().mention_announcement = message;
+}
+
+/// Whether the chips point into a workspace that is no longer the composer's.
+pub(crate) fn mentions_are_foreign<H: ComposerHost>(h: &H) -> bool {
+    h.composer()
+        .mentions_workspace
+        .as_ref()
+        .is_some_and(|picked_in| h.snapshot().active_workspace_id.as_ref() != Some(picked_in) || !h.has_folder_access())
+}
+
+/// Drops chips picked in another workspace.
+pub(crate) fn drop_foreign_mentions<H: ComposerHost>(h: &mut H) {
+    if mentions_are_foreign(h) {
+        let state = h.composer_mut();
+        state.mentions.clear();
+        state.mentions_workspace = None;
     }
-    let candidates = rank_mention_candidates(&files, &trigger.query, MAX_CANDIDATES);
-    Some((trigger, candidates))
+}
+
+/// `MatchText`: a name with its matched letters marked.
+fn match_text(name: &str, ranges: &[MatchRange], font: rune::TextStyle, p: &Pal) -> El {
+    let mut line = row().min_w(0.0);
+    for segment in match_segments(name, ranges) {
+        let piece = text(segment.text).font(font).nowrap();
+        line = line.child(if segment.matched { piece.role("mark").color(p.match_text) } else { piece.color(p.text) });
+    }
+    line
 }
 
 /// Picks `candidate`, replacing `@query` with a staged mention chip while keeping composer focus.
 pub fn pick_mention<H: ComposerHost>(h: &mut H, trigger: &MentionTrigger, candidate: &MentionCandidate, tx: &mut Tx) {
     let current = h.composer().edit.text.clone();
     let (cleaned, caret) = remove_mention_trigger(&current, trigger);
+    drop_foreign_mentions(h);
     let next_mentions = add_mention(&h.composer().mentions, candidate);
+    let workspace = h.snapshot().active_workspace_id.clone();
     {
         let state = h.composer_mut();
         state.mentions = next_mentions;
+        state.mentions_workspace = workspace;
         state.edit = rune::TextEdit::new(&cleaned);
         state.edit.set_caret(caret);
         state.mention_selected = None;
@@ -91,6 +154,7 @@ pub fn pick_mention<H: ComposerHost>(h: &mut H, trigger: &MentionTrigger, candid
         state.history_palette_suppress = None;
         state.send_error = None;
     }
+    announce_mention(h, format!("Mentioned {}.", candidate.path));
     h.persist_draft(&cleaned);
     tx.focus(COMPOSER_INPUT_KEY, false);
 }
@@ -160,7 +224,8 @@ pub fn mention_chips<H: ComposerHost + 'static>(host: &H, p: &Pal, t: &Type) -> 
                             }
                             let list = &mut h.composer_mut().mentions;
                             if index < list.len() {
-                                list.remove(index);
+                                let removed = list.remove(index);
+                                announce_mention(h, format!("Removed {}.", removed.path));
                             }
                             tx.focus(COMPOSER_INPUT_KEY, false);
                         }),
@@ -172,19 +237,33 @@ pub fn mention_chips<H: ComposerHost + 'static>(host: &H, p: &Pal, t: &Type) -> 
 
 /// Renders the `@` mention `"Workspace files"` listbox above the composer.
 pub fn mention_picker<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &Type) -> El {
-    let Some((trigger, candidates)) = mention_session(host) else {
+    let Some(session) = mention_session(host) else {
         return el();
     };
     let state = host.composer();
-    let selected_idx =
-        state.mention_selected.as_deref().and_then(|path| candidates.iter().position(|c| c.path == path)).unwrap_or(0);
+    let selected_idx = session.active_index(state.mention_selected.as_deref());
+    let MentionSession { trigger, candidates, files } = session;
+    let count = candidates.len();
+    let (status, announcement) = match files {
+        MentionFiles::Failed => (Some("Files couldn't be listed."), "Files couldn't be listed.".to_owned()),
+        MentionFiles::Loading => (Some("Loading files…"), "Loading files.".to_owned()),
+        _ if count == 0 => (Some("No files match."), "No matching files.".to_owned()),
+        _ => (None, format!("{count} file{}.", if count == 1 { "" } else { "s" })),
+    };
 
-    let mut list = col().key(MENTION_LIST_KEY).role("listbox").label("Workspace files").w_full().padding(8.0);
-    if candidates.is_empty() {
-        list = list
-            .child(text("No files match.").role("status").font(t.small).color(p.text2).min_h(36.0).px(10.0).py(8.0));
+    // `max-h-[min(20rem,48vh)] overflow-y-auto`: the list is its own scroller, as in `history.rs`.
+    let mut list = col()
+        .key(MENTION_LIST_KEY)
+        .role("listbox")
+        .label("Workspace files")
+        .w_full()
+        .padding(8.0)
+        .max_h(320.0)
+        .scroll(ScrollSpec::default());
+    if let Some(status) = status {
+        list = list.child(text(status).role("status").font(t.small).color(p.text2).min_h(36.0).px(10.0).py(8.0));
     }
-    for (idx, candidate) in candidates.iter().enumerate() {
+    for (idx, (candidate, ranges)) in candidates.iter().enumerate() {
         let on = idx == selected_idx;
         let glyph = if candidate.kind == MentionKind::Directory { &lucide::FOLDER } else { &lucide::FILE_TEXT };
         let candidate_clone = candidate.clone();
@@ -217,7 +296,7 @@ pub fn mention_picker<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, 
             })
             .on_press_tx(move |h: &mut H, tx: &mut Tx| pick_mention(h, &trigger_clone, &candidate_clone, tx))
             .child(icon(glyph, 16.0).color(if on { p.text2 } else { p.text3 }).a11y_hidden())
-            .child(text(candidate.name.clone()).font(t.regular).color(p.text).truncate());
+            .child(match_text(&candidate.name, ranges, t.regular, p));
         if let Some(parent) = parent {
             option = option.child(text(parent).font(t.small).color(p.text3).truncate().min_w(0.0));
         }
@@ -233,8 +312,8 @@ pub fn mention_picker<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, 
         .anchored_fit(COMPOSER_KEY.to_owned(), Side::Top, Align::Center, 8.0)
         // Keeps focus (and the caret) in the message box.
         .preserve_focus_on_press(true)
-        // `max-h-[min(20rem,48vh)] overflow-y-auto`.
-        .child(row().w_full().max_h(320.0).scroll(ScrollSpec::default()).child(list));
+        .child(list)
+        .child(super::sr_only(text(announcement).role("status").live_region(LiveRegion::Polite)));
     let width = state.shell_width - 24.0;
     if width > 0.0 {
         panel = panel.w(width);

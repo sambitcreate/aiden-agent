@@ -1,13 +1,17 @@
-//! `main/services/workspace-mutation-gate.ts`: the `WorkspaceMutationGate` class only.
+//! `main/services/workspace-mutation-gate.ts`.
 //!
 //! A workspace mutation (`begin`) refuses new admissions for that workspace and aborts every
 //! admission still held, so work prepared against the old workspace (a skill turn resolving its
-//! skill) cannot commit across the change. The settlement helpers in the same TS file belong to the
-//! workspace CRUD port and are not here.
+//! skill) cannot commit across the change. [`cancel_workspace_generations_and_settle`] stops and
+//! drains the replies that could cross the change; it blocks its caller, as the workspace service
+//! that calls it does.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
+use std::time::Duration;
+
+use aiden_core::{Clock, SystemClock};
 
 /// `WorkspaceMutationGate`.
 #[derive(Debug, Default)]
@@ -143,6 +147,90 @@ impl WorkspaceMutationGate {
             released: AtomicBool::new(false),
         })
     }
+}
+
+/// Why a commit prepared before a mutation began did not run.
+pub const WORKSPACE_CHANGED_DURING_PREPARATION: &str = "The workspace is changing.";
+
+/// `commitWithWorkspaceMutationAdmission(gate, workspaceId, prepare)`: prepare while holding the
+/// admission, then commit only if no mutation began meanwhile.
+pub async fn commit_with_workspace_mutation_admission<T, C: FnOnce() -> T>(
+    gate: &Arc<WorkspaceMutationGate>,
+    workspace_id: &str,
+    prepare: impl AsyncFnOnce(&WorkspaceAdmission) -> Result<C, String>,
+) -> Result<T, String> {
+    let admission = gate.admit(workspace_id).map_err(|refusal| refusal.to_string())?;
+    let commit = prepare(&admission).await?;
+    if admission.aborted() { Err(WORKSPACE_CHANGED_DURING_PREPARATION.to_owned()) } else { Ok(commit()) }
+}
+
+const SETTLEMENT_POLL: Duration = Duration::from_millis(25);
+
+/// `waitForWorkspaceGenerationSettlement`: blocks until `is_busy` is false, or fails with
+/// `timeout_message`.
+pub fn wait_for_workspace_generation_settlement(
+    is_busy: &dyn Fn() -> bool,
+    timeout_message: &str,
+    timeout: Duration,
+) -> Result<(), String> {
+    let clock = SystemClock::new();
+    let deadline = clock.monotonic() + timeout;
+    let (lock, pause) = (Mutex::new(()), Condvar::new());
+    while is_busy() {
+        let remaining = deadline.saturating_sub(clock.monotonic());
+        if remaining.is_zero() {
+            return Err(timeout_message.to_owned());
+        }
+        let held = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        drop(pause.wait_timeout(held, SETTLEMENT_POLL.min(remaining)));
+    }
+    Ok(())
+}
+
+/// A reply being prepared or running. The workspace is `None` until its chat was read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkspaceGeneration {
+    pub id: String,
+    pub workspace_id: Option<String>,
+}
+
+/// `generationCouldBelongToWorkspace`: without an authoritative workspace it could belong to any,
+/// so it matches every mutation.
+pub fn generation_could_belong_to_workspace(generation: &WorkspaceGeneration, workspace_id: &str) -> bool {
+    generation.workspace_id.as_deref().is_none_or(|id| id == workspace_id)
+}
+
+/// What [`cancel_workspace_generations_and_settle`] stops.
+pub trait WorkspaceGenerations {
+    /// Every reply being prepared or running, in every workspace.
+    fn generations(&self) -> Vec<WorkspaceGeneration>;
+    fn cancel(&self, generation_id: &str);
+    /// Stops the workspace's subagents.
+    fn abort_children(&self, _workspace_id: &str) {}
+    fn has_children(&self, _workspace_id: &str) -> bool {
+        false
+    }
+}
+
+/// `cancelWorkspaceGenerationsAndSettle`: cancel and drain every reply that could cross a workspace
+/// mutation.
+pub fn cancel_workspace_generations_and_settle(
+    generations: &dyn WorkspaceGenerations,
+    workspace_id: &str,
+    timeout_message: &str,
+    timeout: Duration,
+) -> Result<(), String> {
+    for generation in generations.generations() {
+        if generation_could_belong_to_workspace(&generation, workspace_id) {
+            generations.cancel(&generation.id);
+        }
+    }
+    generations.abort_children(workspace_id);
+    let busy = || {
+        generations.generations().iter().any(|entry| generation_could_belong_to_workspace(entry, workspace_id))
+            || generations.has_children(workspace_id)
+    };
+    wait_for_workspace_generation_settlement(&busy, timeout_message, timeout)
 }
 
 /// `workspaceMutationGate`: the process-wide gate every host shares.

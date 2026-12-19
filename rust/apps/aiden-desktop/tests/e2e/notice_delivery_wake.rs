@@ -55,7 +55,12 @@ fn a_waking_notice_in_a_chat_with_an_active_goal_starts_a_goal_round() {
     app.provider
         .answer_tool_free_completions(REVIEW_PROMPT, r#"{"verdict": "done", "reason": "Shipped."}"#, None)
         .expect("script reviewer");
+    let first = app.provider.enqueue_streamed_reply("Ship the release").expect("script the goal's turn");
     app.send("/goal Ship the release");
+    first.push(E2E_ASSISTANT_RESPONSE);
+    // The review that follows this turn stays open, so the goal is still active for the notice.
+    app.provider.hold_completions();
+    first.finish(false);
     app.wait_for_reply(E2E_ASSISTANT_RESPONSE);
     let chat_id = app.state().open_chat_id().expect("the goal's chat").to_owned();
     let before = app.state().goal_for(&chat_id).expect("an active goal");
@@ -78,6 +83,7 @@ fn a_waking_notice_in_a_chat_with_an_active_goal_starts_a_goal_round() {
     assert_eq!(user_messages_with(&app, &chat_id, "The deploy notice for the goal round."), 1, "saved once");
     let after = app.state().goal_for(&chat_id).expect("the goal");
     assert!(after.rounds > before.rounds, "a notice round counts as a round: {before:?} -> {after:?}");
+    app.provider.release_completions();
 }
 
 #[test]

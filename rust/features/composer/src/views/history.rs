@@ -214,7 +214,16 @@ pub fn history_popover<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal,
     let active_entry = active_idx.and_then(|idx| entries.get(idx));
     let count = entries.len();
 
-    let mut list = col().key(HISTORY_LIST_KEY).role("listbox").label("Message history").w_full().padding(6.0);
+    // `max-h-[min(15rem,34vh)] overflow-y-auto`: the list is its own scroller, so its rows keep
+    // their height and the active one can be revealed in it.
+    let mut list = col()
+        .key(HISTORY_LIST_KEY)
+        .role("listbox")
+        .label("Message history")
+        .w_full()
+        .padding(6.0)
+        .max_h(240.0)
+        .scroll(ScrollSpec::default());
     for (idx, entry) in entries.iter().enumerate() {
         let on = active_idx == Some(idx);
         let entry_id = entry.id.clone();
@@ -248,9 +257,6 @@ pub fn history_popover<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal,
         list = list.child(row_el);
     }
 
-    // `max-h-[min(15rem,34vh)] overflow-y-auto`.
-    let scroll_box = row().w_full().max_h(240.0).scroll(ScrollSpec::default()).child(list);
-
     let mut panel = col()
         .key(HISTORY_KEY)
         .clip_rounded(aiden_theme::generated::RADII.dialog)
@@ -260,7 +266,7 @@ pub fn history_popover<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal,
         .anchored_fit(COMPOSER_KEY.to_owned(), Side::Top, Align::Center, 8.0)
         // Keeps focus (and the caret) in the message box when pressing the list or reply footer.
         .preserve_focus_on_press(true)
-        .child(scroll_box);
+        .child(list);
 
     if let Some((idx, active)) = active_idx.zip(active_entry) {
         let status = reply_status_label(active.reply_status);

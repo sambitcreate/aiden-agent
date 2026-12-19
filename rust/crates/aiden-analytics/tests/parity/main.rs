@@ -25,6 +25,7 @@ mod analytics_feature_reports;
 mod analytics_handlers;
 mod analytics_sanitize;
 mod analytics_service;
+mod dev_log;
 mod diagnostic_health;
 mod diagnostic_journal;
 mod diagnostic_support;

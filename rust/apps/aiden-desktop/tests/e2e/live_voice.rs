@@ -504,7 +504,7 @@ fn desktop_live_screen_picker_mounts_and_shares_the_chosen_source() {
     app.advance_clock(400);
     app.click_key("composer-live-button");
     app.wait_until("setup dialog", |a| a.role("dialog", "Set up Aiden Live").is_some());
-    app.click_button("Choose Screen…");
+    app.click_button("Choose…");
     app.wait_until("screen picker", |a| a.role("dialog", "Choose what to share").is_some());
     assert!(app.role("radiogroup", "Share your screen").is_some());
     app.click_key("live-source-window-9-0");
@@ -746,6 +746,12 @@ fn desktop_live_composer_350ms_press_guard_and_dock_shortcut() {
     let (mut app, fake) = setup_app(false);
     app.advance_clock(500);
     app.wait_until("the composer Live button", |a| a.h.by_key("composer-live-button").is_some());
+    // A draft takes the slot back for Send; emptying it swaps Live in again.
+    app.fill(aiden_feature_composer::COMPOSER_INPUT_KEY, "hello");
+    app.wait_until("Send back in the slot", |a| a.h.by_key("composer-live-button").is_none());
+    app.fill(aiden_feature_composer::COMPOSER_INPUT_KEY, "");
+    app.advance_clock(aiden_feature_live::composer_live_button::LIVE_SWAP_DELAY_MS);
+    app.wait_until("Live back in the slot", |a| a.h.by_key("composer-live-button").is_some());
 
     // Pressing right after the swap lands inside the 350 ms guard and does not open setup.
     app.click_key("composer-live-button");

@@ -24,7 +24,7 @@ use aiden_composer_core::queue::{
 };
 use aiden_generation_core::contracts::RunInputMode;
 use aiden_kernel::AppFeedback;
-use aiden_protocol::{Attachment, JsString};
+use aiden_protocol::Attachment;
 
 use crate::app::App;
 
@@ -642,23 +642,4 @@ pub fn attachment_thumbnail(app: &App, attachment: &Attachment) -> Option<rune::
     };
     cache.insert(attachment.id.clone(), decoded.clone());
     decoded
-}
-
-/// A pasted image's attachment (`clipboard image name`).
-pub fn pasted_image(app: &App, png_bytes: &[u8]) -> Attachment {
-    use base64::Engine as _;
-    Attachment {
-        id: format!("att-{}", app.env.ids.uuid()),
-        name: JsString::from("Pasted image.png"),
-        mime_type: "image/png".to_owned(),
-        kind: aiden_protocol::AttachmentKind::Image,
-        size: png_bytes.len() as f64,
-        data: Some(base64::engine::general_purpose::STANDARD.encode(png_bytes)),
-        sha256: None,
-        width: None,
-        height: None,
-        url: None,
-        text: None,
-        extra: Default::default(),
-    }
 }

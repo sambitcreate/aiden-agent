@@ -85,6 +85,9 @@ const REVIEW_POLL_MS: i64 = 1_500;
 /// Review, diff, compare and the open commit/push dialogs.
 #[derive(Default)]
 pub struct GitPanel {
+    /// What opened the commit or push dialog, when it wasn't Review's own button; focus returns
+    /// there.
+    pub dialog_opener: Option<&'static str>,
     pub review: Option<GitReview>,
     pub review_error: Option<String>,
     pub selected_path: Option<String>,
@@ -331,10 +334,18 @@ impl App {
             self.toast_error_now(&reason, None);
             return;
         }
+        self.git_show_commit_dialog(REVIEW_COMMIT_KEY, tx);
+    }
+
+    /// Mounts the commit dialog for `opener` on the loaded review, which explains itself when the
+    /// snapshot can't be committed.
+    pub fn git_show_commit_dialog(&mut self, opener: &'static str, tx: &mut Tx) {
+        let Some(review) = self.git.review.as_ref() else { return };
+        self.git.commit_mode_all = review.summary.staged_files == 0;
         self.git.commit_error = None;
         self.git.commit_message = TextEdit::default();
-        self.git.commit_mode_all = review.summary.staged_files == 0;
-        self.git.commit_dialog.open(&mut self.shell.layers, Some(REVIEW_COMMIT_KEY));
+        self.git.dialog_opener = Some(opener);
+        self.git.commit_dialog.open(&mut self.shell.layers, Some(opener));
         tx.focus(COMMIT_MESSAGE_KEY, false);
     }
 
@@ -397,7 +408,7 @@ impl App {
                     self.git_changed(&workspace_id);
                 }
                 self.refresh_workspace_git_probe();
-                tx.focus(REVIEW_COMMIT_KEY, false);
+                tx.focus(self.git.dialog_opener.unwrap_or(REVIEW_COMMIT_KEY), false);
             }
             Err(error) => {
                 self.git.commit_error = Some(error.message);
@@ -419,9 +430,15 @@ impl App {
             self.toast_error_now(&reason, None);
             return;
         }
+        self.git_show_push_dialog(REVIEW_PUSH_KEY, tx);
+    }
+
+    /// Mounts the push dialog for `opener` on the loaded push state.
+    pub fn git_show_push_dialog(&mut self, opener: &'static str, tx: &mut Tx) {
         self.git.push_error = None;
         self.git.set_upstream = true;
-        self.git.push_dialog.open(&mut self.shell.layers, Some(REVIEW_PUSH_KEY));
+        self.git.dialog_opener = Some(opener);
+        self.git.push_dialog.open(&mut self.shell.layers, Some(opener));
         tx.focus(PUSH_DESTINATION_KEY, false);
     }
 
@@ -504,7 +521,7 @@ impl App {
                     }
                     None => {
                         self.git.push_dialog.close(&mut self.shell.layers);
-                        tx.focus(REVIEW_PUSH_KEY, false);
+                        tx.focus(self.git.dialog_opener.unwrap_or(REVIEW_PUSH_KEY), false);
                     }
                 }
             }
@@ -681,7 +698,7 @@ impl App {
                             None,
                         );
                         crate::github_pr::chat_links_changed(self);
-                        tx.focus(REVIEW_PUSH_KEY, false);
+                        tx.focus(self.git.dialog_opener.unwrap_or(REVIEW_PUSH_KEY), false);
                     }
                     Ok(ChatPullRequestCreateOutcome::Ambiguous { .. }) => {
                         self.git.pr_create.error = Some(
@@ -1547,8 +1564,8 @@ pub fn overview_rows(s: &App) -> Option<El> {
         .size(Size::Small)
         .on_press(|s: &mut App, tx| {
             s.environment_ui.tools_open = true;
-            s.environment_ui.active_tab = crate::environment_ui::EnvironmentTab::Review;
-            s.environment_ui.review_subtab = crate::environment_ui::ReviewSubtab::Compare;
+            s.environment_ui.select_tab(crate::environment_ui::EnvironmentTab::Review);
+            s.set_review_mode(crate::environment_ui::ReviewSubtab::Compare);
             s.git_review_refresh();
             tx.focus(COMPARE_TARGET_KEY, false);
         })

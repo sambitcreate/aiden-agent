@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use aiden_generation_core::recaps::NoRecaps;
+use aiden_generation_core::recaps::InstalledRecaps;
 use aiden_generation_core::timeline::parse_generation_timeline;
 use aiden_json::Value as AidenValue;
 use aiden_protocol::{AgentStep, Attachment, AttachmentKind, ChatMessage, ChatRole, Extra, GenerationTimeline};
@@ -357,7 +357,7 @@ pub fn map_remote_message(value: &Value) -> Option<ChatMessage> {
                 &tl_aiden,
                 Some(utf16_len(content) as f64),
                 Some(reasoning.map(utf16_len).unwrap_or(0) as f64),
-                &NoRecaps,
+                &InstalledRecaps,
             )
         {
             message.timeline = Some(without_host_local_recaps(tl));

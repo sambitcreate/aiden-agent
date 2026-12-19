@@ -103,9 +103,30 @@ pub fn reorder_message(kind: ReorderMessageType, label: &str, position: usize, t
     }
 }
 
+/// Which way a reorderable list runs.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ReorderAxis {
+    /// Up and Down move the item.
+    #[default]
+    Vertical,
+    /// Left and Right move the item, by the reading direction.
+    Horizontal { rtl: bool },
+}
+
 /// Map a Rune key on a vertical reorder handle to a [`ReorderKeyAction`].
 #[must_use]
 pub fn reorder_key_action(key: &Key, mods: rune::Mods, held: bool) -> Option<ReorderKeyAction> {
+    reorder_key_action_along(key, mods, held, ReorderAxis::Vertical)
+}
+
+/// [`reorder_key_action`] for a list that runs along `axis`.
+#[must_use]
+pub fn reorder_key_action_along(
+    key: &Key,
+    mods: rune::Mods,
+    held: bool,
+    axis: ReorderAxis,
+) -> Option<ReorderKeyAction> {
     if mods.alt || mods.ctrl || mods.cmd {
         return None;
     }
@@ -117,14 +138,19 @@ pub fn reorder_key_action(key: &Key, mods: rune::Mods, held: bool) -> Option<Reo
     if is_space || is_enter {
         return Some(ReorderKeyAction::Drop);
     }
-    match key {
-        Key::Escape => Some(ReorderKeyAction::Cancel),
-        Key::Home => Some(ReorderKeyAction::Step(ReorderStep::First)),
-        Key::End => Some(ReorderKeyAction::Step(ReorderStep::Last)),
-        Key::Up => Some(ReorderKeyAction::Step(ReorderStep::Previous)),
-        Key::Down => Some(ReorderKeyAction::Step(ReorderStep::Next)),
-        _ => None,
-    }
+    let step = match (key, axis) {
+        (Key::Escape, _) => return Some(ReorderKeyAction::Cancel),
+        (Key::Home, _) => ReorderStep::First,
+        (Key::End, _) => ReorderStep::Last,
+        (Key::Up, ReorderAxis::Vertical)
+        | (Key::Left, ReorderAxis::Horizontal { rtl: false })
+        | (Key::Right, ReorderAxis::Horizontal { rtl: true }) => ReorderStep::Previous,
+        (Key::Down, ReorderAxis::Vertical)
+        | (Key::Right, ReorderAxis::Horizontal { rtl: false })
+        | (Key::Left, ReorderAxis::Horizontal { rtl: true }) => ReorderStep::Next,
+        _ => return None,
+    };
+    Some(ReorderKeyAction::Step(step))
 }
 
 /// Arranges `list` in the draft's order where its members sit; other entries keep their places.

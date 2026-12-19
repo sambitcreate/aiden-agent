@@ -125,11 +125,84 @@ impl ApprovalsHost for App {
         }
         None
     }
+    fn window_height(&self) -> Option<f32> {
+        Some(self.viewport().1)
+    }
+    fn approval_repeat_nudge(&self) -> Option<u32> {
+        let pending = self.approvals.pending.as_ref()?;
+        if !pending.auto_would_judge || !self.providers.loaded || crate::peers::active_peer_route(self).is_some() {
+            return None;
+        }
+        // The tally is checked before the workspace's record is read, as this runs on every draw.
+        let workspace_id = crate::workspaces::effective_composer_workspace_id(self)?;
+        let allows = self.turns.workspace_allows.count(&workspace_id, &pending.tool_name);
+        if allows < aiden_feature_approvals::repeat_nudge::WORKSPACE_REPEAT_THRESHOLD {
+            return None;
+        }
+        let settings = self.settings.as_ref()?;
+        let settings = aiden_json::json!({
+            "approvalMode": settings.approval_mode.clone(),
+            "approvalModeOrigin": settings.approval_mode_origin.clone(),
+        });
+        let usable_judge = self.providers.list.iter().any(|provider| {
+            aiden_provider_prefs::model_picker_data::is_usable(provider)
+                && !aiden_acp::shared::is_acp_harness_provider(&provider.id)
+        });
+        let workspace = crate::workspace_folder::workspace_record_value(self, &workspace_id)?;
+        aiden_feature_approvals::repeat_nudge::workspace_repeat_nudge(
+            &self.turns.workspace_allows,
+            pending,
+            &aiden_feature_approvals::repeat_nudge::RepeatNudgeContext {
+                settings: &settings,
+                usable_judge,
+                workspace_id: &workspace_id,
+                workspace: &workspace,
+            },
+        )
+    }
+    fn switch_to_auto(&mut self) {
+        use aiden_feature_approvals::repeat_nudge::{SWITCH_TO_AUTO_FAILED, SWITCHED_TO_AUTO};
+        match self.services.settings.set(&aiden_json::json!({ "approvalMode": "auto" })) {
+            Ok(_) => {
+                self.reload_settings();
+                self.toast_now(aiden_ui::toast::ToastKind::Success, SWITCHED_TO_AUTO, None);
+            }
+            Err(_) => self.toast_error_now(SWITCH_TO_AUTO_FAILED, None),
+        }
+    }
     fn approval_live_voice(&self) -> Option<LiveVoiceApprovalMode> {
         let approval_id = self.approvals.pending.as_ref().map(|pending| pending.approval_id.as_str());
         match self.live.voice_approvals.voice_hint(approval_id)? {
             LiveApprovalVoiceHint::Voice => Some(LiveVoiceApprovalMode::Voice),
             LiveApprovalVoiceHint::Tap => Some(LiveVoiceApprovalMode::Tap),
+        }
+    }
+}
+
+impl App {
+    /// Counts one plain "Allow once" of a card Auto would have judged (`chat-pane.tsx`'s
+    /// `noteWorkspaceAllow`), before the settled card is dropped.
+    pub(crate) fn note_workspace_allow(&mut self, approval_id: &str) {
+        let allowed_once = |state: &ApprovalsState| {
+            let pending = state.pending.as_ref().filter(|pending| pending.approval_id == approval_id)?;
+            let aiden_feature_approvals::ReplyState::Deciding(reply) = state.reply.state() else { return None };
+            (pending.auto_would_judge && reply.decision == Decision::Allow && reply.scope.is_none())
+                .then(|| pending.tool_name.clone())
+        };
+        let (tool_name, workspace_id) = if let Some(tool) = allowed_once(&self.approvals) {
+            (tool, crate::workspaces::effective_composer_workspace_id(self))
+        } else {
+            let Some((chat_id, tool)) =
+                self.approvals_by_chat.iter().find_map(|(id, state)| Some((id.clone(), allowed_once(state)?)))
+            else {
+                return;
+            };
+            let meta = self.services.chats.get_meta(&chat_id).ok().flatten();
+            let workspace = meta.as_ref().and_then(|meta| meta.get("workspaceId")).and_then(aiden_json::Value::as_str);
+            (tool, workspace.map(str::to_owned))
+        };
+        if let Some(workspace_id) = workspace_id {
+            self.turns.workspace_allows.note(&workspace_id, &tool_name);
         }
     }
 }

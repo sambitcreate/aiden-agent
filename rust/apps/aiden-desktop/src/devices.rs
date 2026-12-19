@@ -3678,7 +3678,7 @@ impl DevicesHost for App {
                         let file = folder.join(name);
                         let attachment = std::fs::write(&file, &png)
                             .map_err(|e| e.to_string())
-                            .and_then(|()| crate::hosts::composer::read_attachment(&file));
+                            .and_then(|()| crate::attachment_intake::read_attachment(&file));
                         let _ignored = std::fs::remove_dir_all(&folder);
                         attachment
                     },
@@ -4171,7 +4171,7 @@ impl App {
     }
 
     /// `DeviceService.reveal`: an agent opened or closed a device for `chat_id`.
-    fn on_device_reveal(&mut self, chat_id: &str, target: Option<(String, String)>, tx: &mut Tx) {
+    pub fn on_device_reveal(&mut self, chat_id: &str, target: Option<(String, String)>, tx: &mut Tx) {
         if !self.devices.devices_enabled() {
             return;
         }

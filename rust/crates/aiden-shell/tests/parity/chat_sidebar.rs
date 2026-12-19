@@ -225,3 +225,60 @@ fn downloaded_updates_appear_immediately_above_profile_in_the_sidebar_footer() {
     let h = mount(s);
     assert!(h.elements().iter().all(|e| e.key.as_deref().is_none_or(|k| !k.ends_with("app-update-banner"))));
 }
+
+/// ts: workspace actions and destructive confirmations disambiguate duplicate names
+///
+/// The confirmations themselves (which folder a removal or a worktree deletion targets) run in the
+/// desktop's `tests/e2e/workspace_remove.rs` and `managed_worktree_delete_restore.rs`.
+#[test]
+fn workspace_actions_disambiguate_duplicate_names() {
+    let mut s = one_workspace(&["Alpha"]);
+    s.data.workspaces.push(FakeShell::workspace("copy-a1111", "Notes", 2.0));
+    s.data.workspaces.push(FakeShell::workspace("copy-b2222", "Notes", 3.0));
+    let mut branch = FakeShell::workspace("wt", "Site", 4.0);
+    branch.worktree_branch = Some("aiden/fix-login".into());
+    s.data.workspaces.push(branch);
+    let mut scratch = FakeShell::workspace("scratch-1234567", "Ideas", 5.0);
+    scratch.folder_path = None;
+    s.data.workspaces.push(scratch);
+    s.ui.expanded.clear();
+    let mut h = mount(s);
+    let actions = |h: &Harness<FakeShell>, id: &str| {
+        a11y_node(h, &format!("ws-{id}-more")).unwrap()["name"].as_str().unwrap().to_owned()
+    };
+    // One name, two workspaces: the end of each id tells them apart.
+    assert_eq!(actions(&h, "copy-a1111"), "Actions for Notes · 1111");
+    assert_eq!(actions(&h, "copy-b2222"), "Actions for Notes · 2222");
+    // A worktree adds its branch, and a workspace without a folder says so.
+    assert_eq!(actions(&h, "wt"), "Actions for Site, aiden/fix-login");
+    assert_eq!(actions(&h, "scratch-1234567"), "Actions for Ideas, No folder · scratch-");
+    // With paths shown, the folder is part of the name.
+    h.update(|s, _| s.workspace_path_format = Some(aiden_theme::WorkspacePathFormat::Middle));
+    assert_eq!(actions(&h, "copy-a1111"), "Actions for Notes · 1111, /Users/me/Notes");
+    // The menu carries the same name as its button.
+    assert!(h.click("ws-copy-b2222-more"));
+    h.settle();
+    assert!(h.by_role("menu", "Actions for Notes · 2222, /Users/me/Notes").is_some());
+}
+
+/// ts: managed worktrees expose only the recovery-aware delete action
+#[test]
+fn managed_worktrees_expose_only_the_recovery_aware_delete_action() {
+    let mut s = three_workspaces();
+    s.managed_worktrees.push("w2".into());
+    let mut h = mount(s);
+    let items = |h: &mut Harness<FakeShell>, id: &str| {
+        assert!(h.click(&format!("ws-{id}-more")));
+        h.settle();
+        let items = crate::support::menu_items(h);
+        h.press("Escape");
+        h.settle();
+        items
+    };
+    let managed = items(&mut h, "w2");
+    assert!(managed.iter().any(|i| i == "Delete worktree…"), "{managed:?}");
+    assert!(!managed.iter().any(|i| i.starts_with("Remove")), "{managed:?}");
+    let plain = items(&mut h, "w3");
+    assert!(plain.iter().any(|i| i == "Remove “Site”"), "{plain:?}");
+    assert!(!plain.iter().any(|i| i == "Delete worktree…"), "{plain:?}");
+}

@@ -208,7 +208,7 @@ fn turning_skills_off_from_chat_finishes_that_reply_and_applies_from_the_next_sk
     app.wait_until("skills off reply finished", |a| scenario.state().completed && a.has_text_containing(reply));
     let st = scenario.state();
     assert_eq!(st.error, None);
-    assert!(format!("{:?}", st.results).contains("applied"));
+    assert!(format!("{:?}", st.results).contains("applied"), "{:?}", st.results);
     assert_eq!(
         read_settings(&app).get("settings").and_then(|s| s.get("skillsEnabled")).and_then(Value::as_bool),
         Some(false)

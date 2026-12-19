@@ -20,8 +20,16 @@
     "area": "providers",
     "spec": "docs/plans/rust-rune-port/providers.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-remote-server/tests/parity/spending_handlers.rs"
+    ],
+    "reason": "V7-4: every case ported.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "08a6151772b64fa60e08de84d9011bc925c20f0888359ce9e3c50c02e6472068"
+    }
   },
   {
     "ts": "main/services/aiden-remote-models.test.ts",
@@ -44,8 +52,16 @@
     "area": "providers",
     "spec": "docs/plans/rust-rune-port/providers.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-providers/tests/parity/anthropic_provider.rs"
+    ],
+    "reason": "V7-4: every case ported.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "2dca915ba259cf86eeaf205c4dc7895483163d6f55d55a075c10c9885ea73ea9"
+    }
   },
   {
     "ts": "main/services/antigravity/auth.test.ts",
@@ -98,32 +114,64 @@
     "area": "providers",
     "spec": "docs/plans/rust-rune-port/providers.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-providers/tests/parity/codex_provider.rs"
+    ],
+    "reason": "V7-4: every case ported. The provider stream is a fake where TS stubs fetch under Pi's transport; the desktop has no ChatGPT sign-in or openai-codex-responses adapter yet.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "cdf87bd4f1537dcf067af52c0415539361b11b78b7ebd5b4b0a4c4038be3c599"
+    }
   },
   {
     "ts": "main/services/concentrate-provider.test.ts",
     "area": "providers",
     "spec": "docs/plans/rust-rune-port/providers.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-providers/tests/parity/concentrate_provider.rs"
+    ],
+    "reason": "V7-4: every case ported.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "48bc4c03a82ae11ad29d49a9117436ff4cee968252b41716362f8b20fd72c204"
+    }
   },
   {
     "ts": "main/services/foundation-models-connection-core.test.ts",
     "area": "providers",
     "spec": "docs/plans/rust-rune-port/providers.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-chat-orchestration/tests/parity/foundation_models_connection_core.rs"
+    ],
+    "reason": "V7-4: every case ported. The desktop offers no Foundation Models connection (plan D27).",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "7f219dbbdc477a72cbeed31139b07a617ae65a829895f575d52f2df840207d3a"
+    }
   },
   {
     "ts": "main/services/foundation-models-connection.test.ts",
     "area": "providers",
     "spec": "docs/plans/rust-rune-port/providers.md",
     "kind": "contract",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-chat-orchestration/tests/parity/foundation_models_connection.rs"
+    ],
+    "reason": "V7-4: every case ported. The desktop offers no Foundation Models connection (plan D27).",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "0e4e4530d0781013d4fbdca812dc6ac830e35c55c7bb854115d4c1f5bf54c025"
+    }
   },
   {
     "ts": "main/services/github/github-credentials.test.ts",
@@ -146,16 +194,32 @@
     "area": "providers",
     "spec": "docs/plans/rust-rune-port/providers.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-providers/tests/parity/google_provider.rs"
+    ],
+    "reason": "V7-4: every case ported.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "e0977d7cd4fd16d56539a66c1cd450f039f35e0618de8a75779120b58a599daa"
+    }
   },
   {
     "ts": "main/services/local-runtime-status.test.ts",
     "area": "providers",
     "spec": "docs/plans/rust-rune-port/providers.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-providers/tests/parity/local_runtime_status.rs"
+    ],
+    "reason": "V7-4: every case ported.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "c59aae38a2f9374244e4d2f73d309af13ec539c9dc1ae86d8e7fd480e252ca72"
+    }
   },
   {
     "ts": "main/services/mcp-credential-cleanup-core.test.ts",
@@ -210,7 +274,7 @@
     "area": "providers",
     "spec": "docs/plans/rust-rune-port/providers.md",
     "kind": "unit",
-    "milestone": "later",
+    "milestone": "v0.7",
     "status": "ported",
     "rust": [
       "rust/crates/aiden-providers/tests/parity/models_dev_cache_core.rs"
@@ -218,14 +282,15 @@
     "portedAgainst": {
       "commit": "bdb4b26c6",
       "sha256": "307fe3d5e69ef6e5614c82cc761789a223f358490277c6a50f9de3fb01db1580"
-    }
+    },
+    "reason": "V7-11 (verified 2026-12-19): all cases ported 1:1 and passing in the aiden-providers parity suite; the TS sha256 is unchanged. Moved from later, where the row sat although its port was complete."
   },
   {
     "ts": "main/services/models-dev-live-app-policy.test.ts",
     "area": "providers",
     "spec": "docs/plans/rust-rune-port/providers.md",
     "kind": "unit",
-    "milestone": "later",
+    "milestone": "v0.7",
     "status": "ported",
     "rust": [
       "rust/crates/aiden-providers/tests/parity/models_dev_live_app_policy.rs"
@@ -233,23 +298,40 @@
     "portedAgainst": {
       "commit": "bdb4b26c6",
       "sha256": "b2719a585ba7c6cc8d552532bfc90ff6543176770c42c733f0100d255ca5530e"
-    }
+    },
+    "reason": "V7-11 (verified 2026-12-19): all cases ported 1:1 and passing in the aiden-providers parity suite; the TS sha256 is unchanged. Moved from later, where the row sat although its port was complete."
   },
   {
     "ts": "main/services/pi-model-image-output.test.ts",
     "area": "providers",
     "spec": "docs/plans/rust-rune-port/providers.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-image-generation/tests/parity/pi_model_image_output.rs"
+    ],
+    "reason": "V7-4: every case ported.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "622939325c999c43921f251a4a20ff487be99f1ac001dc8a8eb282109403a3b2"
+    }
   },
   {
     "ts": "main/services/pi-model-tools.test.ts",
     "area": "providers",
     "spec": "docs/plans/rust-rune-port/providers.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-extensions/tests/parity/pi_model_tools.rs"
+    ],
+    "reason": "V7-4: every case ported. The desktop offers no classify tool until a local classifier registry exists (main/services/pi-local-classifier).",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "2fe49d3ba3e6c2116ac7ee9a6b1245e2885ec42c7227f61cb0895d4206702b51"
+    }
   },
   {
     "ts": "main/services/portable-credential-snapshot.test.ts",
@@ -272,40 +354,80 @@
     "area": "providers",
     "spec": "docs/plans/rust-rune-port/providers.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-chat-orchestration/tests/parity/prompt_section_secret.rs"
+    ],
+    "reason": "V7-4: every case ported.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "594de70f3735976c162e5866aeae97fa64b59d9ca7ccbcfd9242234e7c51e8a8"
+    }
   },
   {
     "ts": "main/services/provider-artwork-core.test.ts",
     "area": "providers",
     "spec": "docs/plans/rust-rune-port/providers.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-providers/tests/parity/provider_artwork_core.rs"
+    ],
+    "reason": "V7-4: every case ported.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "9bee5cd4a818b6850abc6ff9266928f1dec4fa44188dfc65265839e1cebe608c"
+    }
   },
   {
     "ts": "main/services/provider-artwork.test.ts",
     "area": "providers",
     "spec": "docs/plans/rust-rune-port/providers.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-providers/tests/parity/provider_artwork.rs"
+    ],
+    "reason": "V7-4: every case ported.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "045e997d2ab46a519efaaddc759d87dedad5d73476161191fcac8381d52646ca"
+    }
   },
   {
     "ts": "main/services/provider-auth-flow-core.test.ts",
     "area": "providers",
     "spec": "docs/plans/rust-rune-port/providers.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-providers/tests/parity/provider_auth_flow_core.rs"
+    ],
+    "reason": "V7-4: every case ported. The desktop does not use this coordinator yet.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "81521b909d182e6d3efd7f0024d1930d4152fe1b507b958d004e5c371c9d8524"
+    }
   },
   {
     "ts": "main/services/provider-auth-owner.test.ts",
     "area": "providers",
     "spec": "docs/plans/rust-rune-port/providers.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-providers/tests/parity/provider_auth_owner.rs"
+    ],
+    "reason": "V7-4: every case ported. The desktop does not use it yet.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "003cc4c7c86add04cbc3ff74e4cfcbe3d1690fde671fe3d9947122aefa9d1adb"
+    }
   },
   {
     "ts": "main/services/provider-config-migration-core.test.ts",
@@ -328,32 +450,64 @@
     "area": "providers",
     "spec": "docs/plans/rust-rune-port/providers.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-secrets/tests/parity/provider_credential_rotation_core.rs"
+    ],
+    "reason": "V7-4: every case ported.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "fe2a21386569f8ff05400fb99a5638ec685df827590e9be59f1a1dc594d7e7ca"
+    }
   },
   {
     "ts": "main/services/provider-key-policy.test.ts",
     "area": "providers",
     "spec": "docs/plans/rust-rune-port/providers.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-secrets/tests/parity/provider_key_policy.rs"
+    ],
+    "reason": "V7-4: every case ported.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "73f69787680ce6050d7e888366f73159bfe7a78981931494152d42ba290a718f"
+    }
   },
   {
     "ts": "main/services/retired-model-scoring-cleanup-core.test.ts",
     "area": "providers",
     "spec": "docs/plans/rust-rune-port/providers.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-providers/tests/parity/retired_model_scoring_cleanup_core.rs"
+    ],
+    "reason": "V7-4: every case ported.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "6117ad57a7187d37ccc2fd88290e8b44aea422460fcd2a5df551962145deae91"
+    }
   },
   {
     "ts": "main/services/usage-limit-stream.test.ts",
     "area": "providers",
     "spec": "docs/plans/rust-rune-port/providers.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-limits/tests/parity/usage_limit_stream.rs"
+    ],
+    "reason": "V7-4: every case ported.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "2ac1637f5c040c0abebfa3cd2566b49114afe3d793f3dad649c1384bbee8f838"
+    }
   },
   {
     "ts": "main/services/web-search-credential-core.test.ts",
@@ -393,8 +547,16 @@
     "area": "providers",
     "spec": "docs/plans/rust-rune-port/providers.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/features/images/tests/parity/image_model_logo.rs"
+    ],
+    "reason": "V7-4: every case ported.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "80cfe81f82856bb6f4648ed0e7035e7ecd593293819876429d7f73dc0a3a30bf"
+    }
   },
   {
     "ts": "renderer/components/model-hover-details.test.tsx",
@@ -432,8 +594,16 @@
     "area": "providers",
     "spec": "docs/plans/rust-rune-port/providers.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/features/providers/tests/parity/custom_model_options.rs"
+    ],
+    "reason": "V7-4: every case ported.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "938c30f46269b77dc4c3e54d8d1119f64c9663a192849a57bb2451bd88185433"
+    }
   },
   {
     "ts": "renderer/components/settings/limits-settings.test.tsx",
@@ -472,48 +642,96 @@
     "area": "providers",
     "spec": "docs/plans/rust-rune-port/providers.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/features/providers/tests/parity/provider_editor.rs"
+    ],
+    "reason": "V7-4: every case ported.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "a237ede0e954692964afdf41f9f150a79b689292acda71292ecb7ba196000e3a"
+    }
   },
   {
     "ts": "renderer/components/settings/provider-model-visibility.test.tsx",
     "area": "providers",
     "spec": "docs/plans/rust-rune-port/providers.md",
     "kind": "source-contract",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/features/providers/tests/parity/provider_model_visibility.rs"
+    ],
+    "reason": "V7-4: every case ported.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "6352d6cb37993af60c397be1720c3a9a8e489ba6c3475d4b016240d9cbd2bf8e"
+    }
   },
   {
     "ts": "renderer/components/settings/providers-catalog-update.test.tsx",
     "area": "providers",
     "spec": "docs/plans/rust-rune-port/providers.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/features/providers/tests/parity/providers_catalog_update.rs"
+    ],
+    "reason": "V7-4: every case ported.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "d6e0b76f6515d7c36360eb88d90c497155f2599bdacb0b30daf6e4190d6e4048"
+    }
   },
   {
     "ts": "renderer/lib/codex-auth-session.test.ts",
     "area": "providers",
     "spec": "docs/plans/rust-rune-port/providers.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-providers/tests/parity/codex_auth_session.rs"
+    ],
+    "reason": "V7-4: every case ported. The desktop has no ChatGPT sign-in yet.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "330078dd45b6a701742a1151f1c798469a02c55f00855e0fab18435b903e3e6d"
+    }
   },
   {
     "ts": "renderer/lib/codex-auth-view-state.test.ts",
     "area": "providers",
     "spec": "docs/plans/rust-rune-port/providers.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-providers/tests/parity/codex_auth_view_state.rs"
+    ],
+    "reason": "V7-4: every case ported. The desktop has no ChatGPT sign-in yet.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "45961c951e04b3422bd3ff490243ec4790d939f71b1e1a971dc6f1fed3f6ea7b"
+    }
   },
   {
     "ts": "renderer/lib/codex-provider-cache.test.ts",
     "area": "providers",
     "spec": "docs/plans/rust-rune-port/providers.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-providers/tests/parity/codex_provider_cache.rs"
+    ],
+    "reason": "V7-4: every case ported. The desktop has no ChatGPT sign-in yet.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "636c771d5e0438c81f33208f74486734f808b1a4d95e96aa09dc4b2172b69ca6"
+    }
   },
   {
     "ts": "renderer/lib/device-3d/bundled-models.test.ts",
@@ -565,24 +783,49 @@
     "area": "providers",
     "spec": "docs/plans/rust-rune-port/providers.md",
     "kind": "source-contract",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-voice/tests/parity/gemini_recorded_retry.rs",
+      "rust/apps/aiden-desktop/tests/e2e/gemini_recorded_retry.rs"
+    ],
+    "reason": "V7-4: every case ported.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "2b8a7ebbf869da82d1b1a10c0b1c6e8023ff01f99325fd35aa57ba00889bbb62"
+    }
   },
   {
     "ts": "renderer/lib/google-provider-migration.test.ts",
     "area": "providers",
     "spec": "docs/plans/rust-rune-port/providers.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-provider-prefs/tests/parity/google_provider_migration.rs"
+    ],
+    "reason": "V7-4: every case ported.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "d56690225617bb992c059a3ad24d3279d60a06326c49556347dc90d58da1b053"
+    }
   },
   {
     "ts": "renderer/lib/model-details.test.ts",
     "area": "providers",
     "spec": "docs/plans/rust-rune-port/providers.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/features/models/tests/parity/model_details.rs"
+    ],
+    "reason": "V7-4: every case ported.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "536d315b309ce1caff7993f4f11d85312c2a0c6ffc826d33a4bbd96484f0243a"
+    }
   },
   {
     "ts": "renderer/lib/skill-catalog-workspace.test.ts",
@@ -605,32 +848,65 @@
     "area": "providers",
     "spec": "docs/plans/rust-rune-port/providers.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-voice/tests/parity/slow_model_load.rs"
+    ],
+    "reason": "V7-4: every case ported.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "3c4050a18db4c7c606582a360b2dc0bed04e81bda25fdee92744935073bfe23f"
+    }
   },
   {
     "ts": "renderer/shared/connector-catalog.test.ts",
     "area": "providers",
     "spec": "docs/plans/rust-rune-port/providers.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-mcp/tests/parity/connector_catalog.rs"
+    ],
+    "reason": "V7-4: every case ported.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "53444ffaedc6d8adda9a3010d449fa57b11ffb6ca80ed1369c93b2f371b23fc9"
+    }
   },
   {
     "ts": "renderer/shared/gemini-usage-scope.test.ts",
     "area": "providers",
     "spec": "docs/plans/rust-rune-port/providers.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-shared/tests/parity/gemini_usage_scope.rs",
+      "rust/crates/aiden-tts/tests/parity/gemini_usage_scope.rs"
+    ],
+    "reason": "V7-4: every case ported.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "098323798aaf06d8e55f2ad9775fe5b92108c715bcd9e89558c9688f64fd8ea0"
+    }
   },
   {
     "ts": "renderer/shared/provider-deployment.test.ts",
     "area": "providers",
     "spec": "docs/plans/rust-rune-port/providers.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/features/models/tests/parity/provider_deployment.rs"
+    ],
+    "reason": "V7-4: every case ported.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "d1471551be233345c334cf1baffd85dee67c26fe8f0b0950c83e82358caac545"
+    }
   },
   {
     "ts": "scripts/model-catalog-check-core.test.ts",
@@ -669,24 +945,40 @@
     "area": "providers",
     "spec": "docs/plans/rust-rune-port/tests.md",
     "kind": "policy",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "not-applicable",
+    "naCategory": "build-tooling",
+    "reason": "Tests a patch to electron-builder's macCodeSign.js. The Rust app's own packaging, signing and release checks are v1.0 work (plan section 10)."
   },
   {
     "ts": "scripts/secret-service-authority.integration.test.mjs",
     "area": "providers",
     "spec": "docs/plans/rust-rune-port/tests.md",
     "kind": "policy",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "not-applicable",
+    "naCategory": "replaced",
+    "reason": "Runs the C helper aiden-secret-service-authority against a private gnome-keyring (persistence, duplicates, stray collections, locked and missing default collections). The Rust app still starts that same helper on Linux (it is not in process), so the real-keyring behaviour stays tested here and no Rust test reaches a real Secret Service. The coveredBy tests cover the Rust side's four namespaces and its fail-closed handling of the helper's answers.",
+    "coveredBy": [
+      "aiden_bots::linux_authority_preserves_independent_namespaces_stdin_only_values_and_marker_transitions",
+      "aiden_bots::linux_authority_rejects_locked_duplicate_unavailable_and_invalid_responses_without_diagnostics",
+      "aiden_bots::macos_and_linux_bot_authorities_keep_the_telegram_binding_namespaces_separate_from_bot_policy"
+    ]
   },
   {
     "ts": "scripts/secret-service-authority.test.mjs",
     "area": "providers",
     "spec": "docs/plans/rust-rune-port/tests.md",
     "kind": "policy",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "not-applicable",
+    "naCategory": "replaced",
+    "reason": "Tests the exit codes of the C helper aiden-secret-service-authority for bad arguments and a missing bus. The Rust app still starts that same helper on Linux (it is not in process), so the helper itself stays tested here, in the Linux CI. The coveredBy tests cover the Rust side: it refuses bad commands before starting the helper and treats every exit code but found and missing as unavailable.",
+    "coveredBy": [
+      "aiden_bots::linux_authority_rejects_locked_duplicate_unavailable_and_invalid_responses_without_diagnostics",
+      "aiden_bots::native_helper_runner_bounds_output_time_and_handles_missing_executables_without_revealing_stdin",
+      "aiden_bots::native_authority_helper_inherits_only_validated_desktop_bus_context"
+    ]
   },
   {
     "ts": "scripts/update-model-capabilities.test.mjs",

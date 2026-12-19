@@ -9,6 +9,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod art;
 pub mod bots_step;
 pub mod fake;
 pub mod gallery;

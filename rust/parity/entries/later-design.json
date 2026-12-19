@@ -34,8 +34,25 @@
     "area": "design",
     "spec": "docs/plans/rust-rune-port/design.md",
     "kind": "contract",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/features/scheduled/tests/parity/assistant_motion_contract.rs",
+      "rust/features/live/tests/parity/assistant_motion_contract.rs"
+    ],
+    "reason": "V7-9: the CSS greps are checked on the mounted Scheduled view and Live corner pill.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "15fd02994216c7200731f0340e56f580eb65494f6157e10611d13fb1cd713947"
+    },
+    "excludedCases": [
+      {
+        "title": "the hotkey waits for the central command listener and uses the dock command",
+        "reason": "Greps the order of the main-to-renderer readiness handshake; the Rust app is one process with no renderer to wait for.",
+        "milestone": "n/a",
+        "naCategory": "electron-source-grep"
+      }
+    ]
   },
   {
     "ts": "renderer/lib/device-3d/device-motion.test.ts",
@@ -57,16 +74,32 @@
     "area": "design",
     "spec": "docs/plans/rust-rune-port/design.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-theme/tests/parity/pill_appearance.rs"
+    ],
+    "reason": "V7-9: aiden-theme pill_appearance.rs, followed by the desktop dictation pill window.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "28a3ed2b11416d1801c2a3c225c77e0e2a6890f3c84fdd86b020a936028bf7df"
+    }
   },
   {
     "ts": "renderer/lib/scroll-into-view.test.ts",
     "area": "design",
     "spec": "docs/plans/rust-rune-port/design.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-ui/tests/parity/scroll_into_view.rs"
+    ],
+    "reason": "V7-9: aiden-ui scroll_into_view.rs, used by the Approvals and Appearance settings pages.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "907069708631c64d41feefd6bca94e4f853eef8fb9508696fd952c2b061de445"
+    }
   },
   {
     "ts": "renderer/shared/generative-ui-theme.test.ts",

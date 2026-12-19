@@ -12,6 +12,10 @@ use rune::{
 
 use super::{shadows, sr_only};
 use crate::format::{WorkspaceMenuList, format_relative_time, new_chat_workspace_choices, workspace_menu_list};
+use crate::workspace_menu::{
+    WorkspacePathRow, clone_failure_message, clone_progress_label, is_workspace_path_query, new_clone_id,
+    workspace_path_row,
+};
 use crate::{
     COMPOSER_INPUT_KEY, ComposerHost, ComposerSnapshot, PickerMode, WorkspaceCloneOutcome, WorkspaceClonePreview,
     WorkspaceCloneProgress, WorkspaceCloneRequest, WorkspacePathInspection,
@@ -41,22 +45,6 @@ enum Choice {
     NoWorkspace,
 }
 
-fn looks_like_path(raw: &str) -> bool {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return false;
-    }
-    trimmed == "~"
-        || trimmed.starts_with("~/")
-        || trimmed.starts_with('/')
-        || trimmed.starts_with("./")
-        || trimmed.starts_with("../")
-        || (trimmed.len() >= 3
-            && trimmed.as_bytes()[0].is_ascii_alphabetic()
-            && trimmed.as_bytes()[1] == b':'
-            && matches!(trimmed.as_bytes()[2], b'\\' | b'/'))
-}
-
 fn no_workspace_active(snap: &ComposerSnapshot) -> bool {
     snap.active_workspace_id.as_deref().is_some_and(|id| snap.workspaces.iter().any(|w| w.id == id && w.no_workspace))
 }
@@ -72,7 +60,7 @@ fn choices_of<H: ComposerHost>(h: &H, list: &WorkspaceMenuList) -> Vec<Choice> {
     let picker = &h.composer().picker;
     let clone_supported = h.supports_workspace_clone();
     let mut out = Vec::new();
-    if looks_like_path(&picker.query.text)
+    if is_workspace_path_query(&picker.query.text)
         && let Some(insp) = &picker.path_inspection
     {
         match insp {
@@ -114,7 +102,7 @@ pub fn sync_picker_queries<H: ComposerHost>(h: &mut H) {
                 picker.inspect_seq = picker.inspect_seq.wrapping_add(1);
                 let seq = picker.inspect_seq;
                 picker.path_inspection = None;
-                if looks_like_path(&query) {
+                if is_workspace_path_query(&query) {
                     let rel = h.snapshot().active_workspace_id.clone();
                     if let Some(result) = h.inspect_workspace_path(query.trim(), rel.as_deref()) {
                         deliver_path_inspection(h, seq, result);
@@ -185,8 +173,9 @@ pub fn deliver_clone_outcome<H: ComposerHost>(h: &mut H, clone_id: &str, outcome
                 finish_clone_selection(h, tx);
             }
         }
-        WorkspaceCloneOutcome::Err { reason, .. } => {
-            h.composer_mut().picker.clone_error = Some(reason);
+        WorkspaceCloneOutcome::Err { code, reason, destination } => {
+            h.composer_mut().picker.clone_error =
+                clone_failure_message(&code, &reason, destination.as_deref(), cfg!(target_os = "macos"));
         }
     }
 }
@@ -269,8 +258,7 @@ fn start_clone<H: ComposerHost>(h: &mut H, tx: &mut Tx) {
     if url.is_empty() {
         return;
     }
-    picker.clone_seq = picker.clone_seq.wrapping_add(1);
-    let clone_id = format!("clone-{}", picker.clone_seq);
+    let clone_id = new_clone_id(&aiden_core::IdSource::uuid(&aiden_core::RandomIds));
     let destination = if picker.clone_destination_edited {
         let d = picker.clone_destination.text.trim().to_owned();
         (!d.is_empty()).then_some(d)
@@ -444,6 +432,7 @@ pub fn workspace_picker<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal
         .grow(1.0)
         .min_w(0.0)
         .max_w(256.0);
+    trigger = super::shell::return_strip_focus::<H>(trigger, super::shell::context_bar_is_full);
     // NOTE S-final3: React renders the picker as a fragment, so its trigger (`min-w-0
     // max-w-[16rem] flex-1 shrink`) is a direct flex item of the bar; the wrapper sizes the same
     // way instead of filling the bar, leaving room for the branch chip beside it.
@@ -562,21 +551,23 @@ fn clone_view<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &Type
         .child(col().w_full().gap(4.0).child(text("Destination").font(t.mini).color(p.text2)).child(dest_input))
         .child(text("Uses your git credentials. Runs only when you press Clone.").font(t.small).color(p.text3).wrap());
 
-    if let Some((phase, percent)) = &picker.clone_progress {
-        let display = match percent {
-            Some(pct) => format!("{phase} · {pct}%"),
-            None => phase.clone(),
+    if busy {
+        let progress = picker.clone_progress.as_ref().map(|(phase, percent)| (phase.as_str(), percent.map(f64::from)));
+        let (display, spoken) = if picker.clone_selecting {
+            ("Opening…".to_owned(), "Opening the repository")
+        } else {
+            (clone_progress_label(progress), progress.map_or("Cloning", |(phase, _)| phase))
         };
         let bar = aiden_ui::components::controls::progress(
             "workspace-clone-progress",
             "Clone progress",
-            percent.map(f64::from),
+            progress.and_then(|(_, percent)| percent),
             p,
         );
         body = body
             .child(text(display).font(t.small).color(p.text2).a11y_hidden())
             .child(sr_only(
-                text(phase.clone()).key("workspace-clone-status").role("status").live_region(LiveRegion::Polite),
+                text(spoken.to_owned()).key("workspace-clone-status").role("status").live_region(LiveRegion::Polite),
             ))
             .child(bar);
     }
@@ -663,90 +654,42 @@ fn menu<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &Type) -> E
     let mut index = 0usize;
 
     let mut path_handled = false;
-    if looks_like_path(&picker.query.text)
+    if is_workspace_path_query(&picker.query.text)
         && let Some(insp) = &picker.path_inspection
     {
         path_handled = true;
-        match insp {
-            WorkspacePathInspection::Folder { path, is_git_repo } => {
-                let title = format!("Open {path}");
-                let label = if *is_git_repo { format!("{title} Git repository") } else { title.clone() };
-                let mut body = col().min_w(0.0).grow(1.0).child(text(title).font(t.regular).color(p.text).truncate());
-                if *is_git_repo {
-                    body = body.child(text("Git repository").font(t.small).color(p.text3));
-                }
-                options = options.child(option_row::<H>(
-                    "workspace-option-typed-path".to_owned(),
-                    label,
-                    index == highlighted,
-                    disabled,
-                    Choice::TypedFolder { query: picker.query.text.trim().to_owned(), create: false },
-                    row()
-                        .items_center()
-                        .gap(10.0)
-                        .w_full()
-                        .child(icon(&lucide::FOLDER_OPEN, 18.0).color(p.text2))
-                        .child(body),
-                    p,
-                ));
-                index += 1;
+        let input = picker.query.text.trim();
+        let (choice, glyph, title, detail) = match workspace_path_row(input, insp, &snap.workspaces) {
+            WorkspacePathRow::Select { workspace_id, label, detail, .. } => {
+                (Some(Choice::ExistingPathWorkspace(workspace_id)), &lucide::FOLDER, label, Some(detail))
             }
-            WorkspacePathInspection::Creatable { path } => {
-                let label = format!("Create folder and open {path}");
-                options = options.child(option_row::<H>(
-                    "workspace-option-typed-path".to_owned(),
-                    label.clone(),
-                    index == highlighted,
-                    disabled,
-                    Choice::TypedFolder { query: picker.query.text.trim().to_owned(), create: true },
-                    row()
-                        .items_center()
-                        .gap(10.0)
-                        .w_full()
-                        .child(icon(&lucide::FOLDER_PLUS, 18.0).color(p.text2))
-                        .child(text(label).font(t.regular).color(p.text).truncate().min_w(0.0).grow(1.0)),
-                    p,
-                ));
-                index += 1;
+            WorkspacePathRow::Open { input, label, detail, .. } => {
+                (Some(Choice::TypedFolder { query: input, create: false }), &lucide::FOLDER_OPEN, label, detail)
             }
-            WorkspacePathInspection::ExistingWorkspace { workspace_id, .. } => {
-                let ws_name = snap
-                    .workspaces
-                    .iter()
-                    .find(|w| w.id == *workspace_id)
-                    .map_or_else(|| workspace_id.clone(), |w| w.name.clone());
-                let label = format!("{ws_name} Already a workspace");
-                let body = col()
-                    .min_w(0.0)
-                    .grow(1.0)
-                    .child(text(ws_name).font(t.regular).color(p.text).truncate())
-                    .child(text("Already a workspace").font(t.small).color(p.text3));
-                options = options.child(option_row::<H>(
-                    "workspace-option-typed-path".to_owned(),
-                    label,
-                    index == highlighted,
-                    disabled,
-                    Choice::ExistingPathWorkspace(workspace_id.clone()),
-                    row()
-                        .items_center()
-                        .gap(10.0)
-                        .w_full()
-                        .child(icon(&lucide::FOLDER, 18.0).color(p.text2))
-                        .child(body),
-                    p,
-                ));
-                index += 1;
+            WorkspacePathRow::Create { input, label, .. } => {
+                (Some(Choice::TypedFolder { query: input, create: true }), &lucide::FOLDER_PLUS, label, None)
             }
-            WorkspacePathInspection::Invalid { reason, .. } => {
-                options = options.child(
-                    text(reason.clone())
-                        .key("workspace-path-invalid")
-                        .font(t.small)
-                        .color(p.text3)
-                        .padding(12.0)
-                        .wrap(),
-                );
+            WorkspacePathRow::Invalid { message, .. } => (None, &lucide::FOLDER, message, None),
+        };
+        if let Some(choice) = choice {
+            let label = detail.map_or_else(|| title.clone(), |detail| format!("{title} {detail}"));
+            let mut body = col().min_w(0.0).grow(1.0).child(text(title).font(t.regular).color(p.text).truncate());
+            if let Some(detail) = detail {
+                body = body.child(text(detail).font(t.small).color(p.text3));
             }
+            options = options.child(option_row::<H>(
+                "workspace-option-typed-path".to_owned(),
+                label,
+                index == highlighted,
+                disabled,
+                choice,
+                row().items_center().gap(10.0).w_full().child(icon(glyph, 18.0).color(p.text2)).child(body),
+                p,
+            ));
+            index += 1;
+        } else {
+            options = options
+                .child(text(title).key("workspace-path-invalid").font(t.small).color(p.text3).padding(12.0).wrap());
         }
     }
 
@@ -768,15 +711,20 @@ fn menu<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &Type) -> E
 
     for row_ in &list.rows {
         let w = &row_.workspace;
+        let name = aiden_shared::workspace_name::workspace_display_name(
+            &w.id,
+            &w.name,
+            snap.workspaces.iter().map(|peer| (peer.id.as_str(), peer.name.as_str())),
+        );
         let trailing: El = if row_.current {
             icon(&lucide::CHECK, 16.0).color(p.text2).label("Current workspace").role("image")
         } else {
             text(format_relative_time(row_.last_activity_at, now)).font(t.small).color(p.text3).nowrap()
         };
         let label = if row_.current {
-            format!("{} Current workspace", w.name)
+            format!("{name} Current workspace")
         } else {
-            format!("{} {}", w.name, format_relative_time(row_.last_activity_at, now))
+            format!("{name} {}", format_relative_time(row_.last_activity_at, now))
         };
         group = group.child(option_row::<H>(
             format!("workspace-option-{}", w.id),
@@ -789,7 +737,7 @@ fn menu<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &Type) -> E
                 .gap(10.0)
                 .w_full()
                 .child(icon(&lucide::FOLDER, 18.0).color(p.text2))
-                .child(text(w.name.clone()).font(t.regular).color(p.text).truncate().min_w(0.0).grow(1.0))
+                .child(text(name).font(t.regular).color(p.text).truncate().min_w(0.0).grow(1.0))
                 .child(trailing),
             p,
         ));

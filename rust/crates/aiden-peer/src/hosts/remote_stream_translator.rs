@@ -1,7 +1,7 @@
 //! 1:1 Rust port of `renderer/lib/hosts/remote-stream-translator.ts`.
 
 use aiden_composer_core::ask_user_question::{AskUserQuestionPrompt, parse_ask_user_questions};
-use aiden_generation_core::recaps::NoRecaps;
+use aiden_generation_core::recaps::InstalledRecaps;
 use aiden_generation_core::timeline::parse_generation_timeline;
 use aiden_json::{Object as AidenObject, Value as AidenValue};
 use aiden_protocol::{AgentStep, AgentStepStatus, ChatMessage, ChatRole, GenerationTimeline, GenerationTimelineStatus};
@@ -206,7 +206,7 @@ fn settled_prompts(mut view: RemoteRunView) -> RemoteRunView {
 }
 
 fn parse_timeline_field(value: Option<&AidenValue>) -> Option<GenerationTimeline> {
-    parse_generation_timeline(value?, None, None, &NoRecaps).map(without_host_local_recaps)
+    parse_generation_timeline(value?, None, None, &InstalledRecaps).map(without_host_local_recaps)
 }
 
 /// `applyRemoteRunEvent`.

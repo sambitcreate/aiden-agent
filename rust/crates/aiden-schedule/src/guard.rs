@@ -273,3 +273,16 @@ pub fn assert_scheduled_provider_fingerprint(
     }
     Ok(())
 }
+
+/// `assertScheduledGenerationProvider`: an unattended Assistant run only uses the provider
+/// connection its approval named. Attended and ordinary chats are bound to none.
+pub fn assert_scheduled_generation_provider(
+    mode: Option<&str>,
+    provider: &ProviderBindingInput<'_>,
+    expected: Option<&str>,
+) -> Result<(), String> {
+    if matches!(mode, Some("assistant-automation" | "assistant-unattended")) {
+        assert_scheduled_provider_fingerprint(provider, expected)?;
+    }
+    Ok(())
+}

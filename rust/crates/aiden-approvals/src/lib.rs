@@ -10,6 +10,7 @@ pub mod approval_judge;
 pub mod approval_mode;
 pub mod approval_rules;
 pub mod card_model;
+pub mod classifier_approval;
 pub mod coordinator;
 pub mod gate;
 pub mod js_date;

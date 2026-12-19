@@ -1321,22 +1321,11 @@ pub mod providers_and_config {
         Ok(())
     }
 
-    /// Reads static CLI help for an app topic (`readAidenHelp`).
+    /// Reads bundled help for an app topic (`readAidenHelp`); an unknown topic says what is known.
     pub fn read_aiden_help(topic: &str) -> Value {
-        match topic {
-            "memory" => json!({
-                "topic": "memory",
-                "summary": "Memory remembers facts across chats. Turning it off does not delete existing memories."
-            }),
-            "web-search" => json!({
-                "topic": "web-search",
-                "summary": "Web search lets models look up current web information."
-            }),
-            "skills" => json!({
-                "topic": "skills",
-                "summary": "Skills are reusable instructions loaded on demand."
-            }),
-            other => json!({ "topic": other, "summary": "Unknown help topic." }),
+        match aiden_settings_service::app_help::read_aiden_help(topic) {
+            Ok(help) => aj_to_sj(&help.to_value()),
+            Err(error) => json!({ "topic": topic, "error": error }),
         }
     }
 

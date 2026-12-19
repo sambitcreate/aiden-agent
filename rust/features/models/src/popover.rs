@@ -118,6 +118,8 @@ pub fn ghost(key: impl Into<String>, label: impl Into<String>, open: bool, p: &P
         .color(l.ink)
         .button_shape()
         .focus_default(p)
+        // A `<button>` presses on Return as well as Space.
+        .press_on_return()
 }
 
 fn trigger_el<H: ModelsHost + 'static>(

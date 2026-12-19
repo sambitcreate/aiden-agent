@@ -9,6 +9,9 @@ use aiden_approvals::card_model::{
     ApprovalStatus, MacPart, approval_command, approval_file_path, approval_headline, approval_mac_part,
     approval_status_label, tool_label,
 };
+use aiden_approvals::classifier_approval::{
+    ClassifierApprovalDetails, ClassifierApprovalState, classifier_approval_state,
+};
 use aiden_composer_core::keys::{
     ApprovalShortcut, approval_aria_key_shortcut, approval_shortcut_for_key, approval_shortcut_label,
     approval_shortcut_target_is_free,
@@ -87,7 +90,7 @@ pub fn approval_status_text(pending: &PendingApproval, pending_count: usize, req
 /// Whether the request claims a privileged kind but fails its guard
 /// (`invalidPendingPrivilegedApproval`); it can never be allowed.
 fn claims_invalid_privilege(pending: &PendingApproval) -> bool {
-    matches!(inspect_classifier(pending), ClassifierApproval::Malformed)
+    matches!(inspect_classifier(pending), ClassifierApprovalState::Invalid)
         || crate::schedule::schedule_approval_malformed(pending)
         || matches!(
             crate::hook_proposal::inspect_hook_proposal(pending),
@@ -287,59 +290,25 @@ const MALFORMED_PRIVILEGED: &str = "This malformed privileged action cannot be a
 const WORKSPACE_NOTE: &str =
     "This action needs workspace permission. To allow future actions of this type, choose Allow in this workspace.";
 
-struct ClassifierPayload {
-    provider_label: String,
-    model_id: String,
-    state_json: String,
-    questions_json: String,
-    state_bytes: usize,
-    questions_bytes: usize,
+fn inspect_classifier(pending: &PendingApproval) -> ClassifierApprovalState {
+    classifier_approval_state(&pending.tool_name, pending.details.as_ref())
 }
 
-enum ClassifierApproval {
-    NotClassifier,
-    Valid(ClassifierPayload),
-    Malformed,
-}
-
-fn inspect_classifier(pending: &PendingApproval) -> ClassifierApproval {
-    let details = pending.details.as_ref().and_then(|v| v.as_object());
-    let claimed = pending.tool_name == "classify"
-        || details.and_then(|d| d.get("kind")).and_then(|v| v.as_str()) == Some("model-classification");
-    if !claimed {
-        return ClassifierApproval::NotClassifier;
+/// `toLocaleString("en-US")` for a byte count.
+fn grouped(count: usize) -> String {
+    let digits = count.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(digit);
     }
-    let Some(d) = details else {
-        return ClassifierApproval::Malformed;
-    };
-    if d.get("kind").and_then(|v| v.as_str()) != Some("model-classification")
-        || d.get("payloadComplete").and_then(|v| v.as_bool()) != Some(true)
-    {
-        return ClassifierApproval::Malformed;
-    }
-    let (Some(provider_label), Some(model_id), Some(state_json), Some(questions_json)) = (
-        d.get("providerLabel").and_then(|v| v.as_str()),
-        d.get("modelId").and_then(|v| v.as_str()),
-        d.get("stateJson").and_then(|v| v.as_str()),
-        d.get("questionsJson").and_then(|v| v.as_str()),
-    ) else {
-        return ClassifierApproval::Malformed;
-    };
-    let state_bytes = d.get("stateBytes").and_then(|v| v.as_f64()).map(|n| n as usize).unwrap_or(state_json.len());
-    let questions_bytes =
-        d.get("questionsBytes").and_then(|v| v.as_f64()).map(|n| n as usize).unwrap_or(questions_json.len());
-    ClassifierApproval::Valid(ClassifierPayload {
-        provider_label: provider_label.to_owned(),
-        model_id: model_id.to_owned(),
-        state_json: state_json.to_owned(),
-        questions_json: questions_json.to_owned(),
-        state_bytes,
-        questions_bytes,
-    })
+    out
 }
 
 fn classifier_well<H: ApprovalsHost + 'static>(
-    payload: &ClassifierPayload,
+    payload: &ClassifierApprovalDetails,
     show_state: bool,
     show_questions: bool,
     p: &Pal,
@@ -355,7 +324,10 @@ fn classifier_well<H: ApprovalsHost + 'static>(
         .squircle(WELL_RADIUS)
         .fill(p.well)
         .child(
-            text(format!("Send the state and questions below to {} ({})?", payload.provider_label, payload.model_id))
+            text(format!(
+                "Send the state and questions below to {} ({}) using {}. Provider charges may apply.",
+                payload.provider_label, payload.provider_id, payload.model_id
+            ))
                 .font(t.small)
                 .color(p.text)
                 .wrap(),
@@ -370,58 +342,69 @@ fn classifier_well<H: ApprovalsHost + 'static>(
     let state_toggle = row()
         .key("approval-classifier-state-toggle")
         .role("button")
-        .label(format!("State · {} B", payload.state_bytes))
+        .label(format!("State · {} bytes", grouped(payload.state_bytes)))
         .expanded(show_state)
         .focusable(true)
         .focus_default(p)
         .py(4.0)
-        .child(text(format!("State · {} B", payload.state_bytes)).font(t.small_strong).color(p.text))
+        .child(text(format!("State · {} bytes", grouped(payload.state_bytes))).font(t.small_strong).color(p.text))
         .on_press(|h: &mut H| {
             h.approvals_mut().ui.show_classifier_state = !h.approvals().ui.show_classifier_state;
         });
     well = well.child(state_toggle);
     if show_state {
         well = well.child(
-            text(payload.state_json.clone())
-                .key("approval-classifier-state")
-                .label("Complete classification state")
-                .focusable(true)
-                .focus_default(p)
-                .font(t.small.family(t.code.family))
-                .color(p.text)
-                .max_h(192.0)
-                .wrap(),
+            scroll_well("approval-classifier-state-scroll", 192.0).child(
+                text(payload.state_json.clone())
+                    .key("approval-classifier-state")
+                    .label("Complete classification state")
+                    .focusable(true)
+                    .focus_default(p)
+                    .font(t.small.family(t.code.family))
+                    .color(p.text)
+                    .selectable(true)
+                    .wrap(),
+            ),
         );
     }
 
     let questions_toggle = row()
         .key("approval-classifier-questions-toggle")
         .role("button")
-        .label(format!("Questions · {} B", payload.questions_bytes))
+        .label(format!("Questions · {} bytes", grouped(payload.questions_bytes)))
         .expanded(show_questions)
         .focusable(true)
         .focus_default(p)
         .py(4.0)
-        .child(text(format!("Questions · {} B", payload.questions_bytes)).font(t.small_strong).color(p.text))
+        .child(
+            text(format!("Questions · {} bytes", grouped(payload.questions_bytes))).font(t.small_strong).color(p.text),
+        )
         .on_press(|h: &mut H| {
             h.approvals_mut().ui.show_classifier_questions = !h.approvals().ui.show_classifier_questions;
         });
     well = well.child(questions_toggle);
     if show_questions {
         well = well.child(
-            text(payload.questions_json.clone())
-                .key("approval-classifier-questions")
-                .label("Complete classification questions")
-                .focusable(true)
-                .focus_default(p)
-                .font(t.small.family(t.code.family))
-                .color(p.text)
-                .max_h(192.0)
-                .wrap(),
+            scroll_well("approval-classifier-questions-scroll", 192.0).child(
+                text(payload.questions_json.clone())
+                    .key("approval-classifier-questions")
+                    .label("Complete classification questions")
+                    .focusable(true)
+                    .focus_default(p)
+                    .font(t.small.family(t.code.family))
+                    .color(p.text)
+                    .selectable(true)
+                    .wrap(),
+            ),
         );
     }
 
     well
+}
+
+/// `max-h-* overflow-auto`: a well that scrolls, so nothing in it is ever cut off.
+pub(crate) fn scroll_well(key: &'static str, max_height: f32) -> El {
+    col().key(key).w_full().min_w(0.0).max_h(max_height).scroll(rune::ScrollSpec::default())
 }
 
 fn sr_only(e: El) -> El {
@@ -450,7 +433,7 @@ fn card<H: ApprovalsHost + 'static>(host: &H, pending: &PendingApproval, p: &Pal
     let plain_approval = !malformed_privileged
         && reviewable
         && schedule.is_none()
-        && !matches!(classifier, ClassifierApproval::Valid(_))
+        && !matches!(classifier, ClassifierApprovalState::Valid(_))
         && !subagent.is_specialized()
         && !is_hook_proposal
         && !is_form_fill;
@@ -473,8 +456,9 @@ fn card<H: ApprovalsHost + 'static>(host: &H, pending: &PendingApproval, p: &Pal
         Some(who) => format!("Request from {who}: {headline}"),
         None => headline.clone(),
     };
-    // Specialized cards (hook proposals, form fill, subagent grants/shell/writes/mcp) are never remembered.
-    let scopes = if can_allow && !is_hook_proposal && !is_form_fill && !subagent.is_specialized() {
+    // Specialized cards (classification, hook proposals, form fill, subagent grants/shell/writes/mcp) are never remembered.
+    let is_classifier = matches!(classifier, ClassifierApprovalState::Valid(_));
+    let scopes = if can_allow && !is_classifier && !is_hook_proposal && !is_form_fill && !subagent.is_specialized() {
         pending.remember_scopes()
     } else {
         Vec::new()
@@ -542,7 +526,7 @@ fn card<H: ApprovalsHost + 'static>(host: &H, pending: &PendingApproval, p: &Pal
             .py(12.0)
             .squircle(WELL_RADIUS)
             .fill(p.well)
-    } else if let ClassifierApproval::Valid(payload) = &classifier {
+    } else if let ClassifierApprovalState::Valid(payload) = &classifier {
         classifier_well::<H>(payload, state.ui.show_classifier_state, state.ui.show_classifier_questions, p, t)
     } else if let crate::subagent::SubagentApprovalDetails::WorkspaceWrite(d) = &subagent {
         crate::subagent::subagent_workspace_write_approval_view(d, p, t)
@@ -557,26 +541,31 @@ fn card<H: ApprovalsHost + 'static>(host: &H, pending: &PendingApproval, p: &Pal
     } else if let crate::form_fill::FormFillApprovalState::Valid(ff) = &form_fill {
         crate::form_fill::form_fill_approval_view::<H>(ff, &state.ui.form_fill_excluded, p, t)
     } else if let Some(sched) = &schedule {
-        crate::schedule::schedule_approval_view(sched, host.platform(), host.now_ms(), p, t)
+        // `min-h-[min(7rem,12dvh)]`: the review gives up room first but keeps a few lines; past
+        // that, the card scrolls from its question.
+        let floor = host.window_height().map_or(112.0, |h| (h * 0.12).min(112.0));
+        crate::schedule::schedule_approval_view(sched, host.platform(), host.now_ms(), p, t).shrink().min_h(floor)
     } else if let Some(ToolApprovalPreview::File { operation, path, lines, omitted_lines, .. }) = preview {
         file_change(*operation, path.as_str(), lines, *omitted_lines, p, t)
     } else if let Some(command) = &command {
         command_well::<H>(command, pending, state.ui.show_command, p, t)
     } else {
-        text(pending.summary.clone())
-            .key("approval-summary")
-            .focusable(true)
-            .focus_default(p)
-            // `variant="small" font-mono`.
-            .font(t.small.family(t.code.family))
-            .color(p.text)
-            .wrap()
+        scroll_well("approval-summary-scroll", 128.0)
             .mt(12.0)
-            .max_h(128.0)
             .px(16.0)
             .py(12.0)
             .squircle(WELL_RADIUS)
             .fill(p.well)
+            .child(
+                text(pending.summary.clone())
+                    .key("approval-summary")
+                    .focusable(true)
+                    .focus_default(p)
+                    // `variant="small" font-mono`.
+                    .font(t.small.family(t.code.family))
+                    .color(p.text)
+                    .wrap(),
+            )
     };
 
     let live_voice = host.approval_live_voice();
@@ -589,6 +578,10 @@ fn card<H: ApprovalsHost + 'static>(host: &H, pending: &PendingApproval, p: &Pal
         .focusable(true)
         .focus_default(p)
         .w_full()
+        // The chat's footer gives the card only the room the composer leaves.
+        .shrink()
+        .min_h(0.0)
+        .scroll(rune::ScrollSpec::default())
         .padding(16.0)
         // `overflow-y-auto` under the stylesheet's `scrollbar-gutter: stable` keeps the classic
         // scrollbar's width free at the end.
@@ -642,6 +635,38 @@ fn card<H: ApprovalsHost + 'static>(host: &H, pending: &PendingApproval, p: &Pal
     }
     for note in &pending.notes {
         card = card.child(text(note.clone()).font(t.small).color(p.text3).align(Align::Center).wrap().mt(4.0));
+    }
+    if let Some(count) = host.approval_repeat_nudge() {
+        card = card
+            .child(
+                text(crate::repeat_nudge::repeat_note(count))
+                    .key("approval-repeat-note")
+                    .font(t.small)
+                    .color(p.text3)
+                    .align(Align::Center)
+                    .wrap()
+                    .mt(4.0),
+            )
+            .child(
+                row()
+                    .key("approval-suggestion")
+                    .role("group")
+                    .label(crate::repeat_nudge::SWITCH_TO_AUTO_TEXT)
+                    .flex_wrap()
+                    .items_center()
+                    .justify_center()
+                    .gap(6.0)
+                    .mt(4.0)
+                    .child(text(crate::repeat_nudge::SWITCH_TO_AUTO_TEXT).font(t.small).color(p.text3).wrap())
+                    .child(
+                        Button::<H>::new("approval-switch-to-auto", crate::repeat_nudge::SWITCH_TO_AUTO_ACTION)
+                            .variant(Variant::Transparent)
+                            .size(Size::Small)
+                            .disabled(deciding)
+                            .on_press(|h: &mut H, _| h.switch_to_auto())
+                            .build(p, t),
+                    ),
+            );
     }
     if let Some(device) = &pending.allow_elsewhere {
         card = card.child(
@@ -713,7 +738,7 @@ fn card<H: ApprovalsHost + 'static>(host: &H, pending: &PendingApproval, p: &Pal
     for s in p.elevation.composer {
         card = card.box_shadow(to_shadow(s));
     }
-    let mut out = col().key("approval-dock").w_full().child(card);
+    let mut out = col().key("approval-dock").w_full().shrink().min_h(0.0).child(card);
     if state.ui.menu_open && !scopes.is_empty() && !deciding && disabled_reason.is_none() {
         out = out.child(remember_menu::<H>(
             pending,
@@ -743,7 +768,7 @@ fn command_well<H: ApprovalsHost + 'static>(
     // `pr-10` (command): the face spans the well, keeps the scrollbar gutter free, and the
     // flip and copy buttons float over its top-right corner.
     let gutter = SCROLLBAR_GUTTER;
-    let face = col().key("approval-summary").focusable(true).focus_default(p).w_full().max_h(160.0).py(12.0).pl(16.0);
+    let face = scroll_well("approval-summary", 160.0).focusable(true).focus_default(p).py(12.0).pl(16.0);
     let face = if let (true, Some(words)) = (show_words, explanation.clone()) {
         face.pr(48.0 + gutter)
             .child(text("What it will do").font(t.small).color(p.text3))
@@ -840,6 +865,7 @@ fn file_change(
         .mt(12.0)
         .w_full()
         .max_h(224.0)
+        .scroll(rune::ScrollSpec::default())
         .py(10.0)
         .squircle(WELL_RADIUS)
         .fill(p.well);

@@ -3,9 +3,9 @@
 //! timed out posts one OS notification while the window is not focused (deduplicated per run
 //! revision and state; label and fixed state phrase only).
 //!
-//! The system backend (`crate::notifications::SystemNotifications`) cannot deliver clicks, so the
-//! deep link the TS notification opens on click (`/chat/<id>?subagentRunId=<run>`) is validated
-//! but never followed; the copy names the helper and its state only.
+//! A click follows the deep link (`/chat/<id>?subagentRunId=<run>`) to the helper in its chat. The
+//! command-line backends (`crate::notifications::SystemNotifications`) do not report clicks, so
+//! there the notification only names the helper and its state.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -19,11 +19,16 @@ use aiden_subagents::notifications::{
 use aiden_subagents::wire::SubagentRunSnapshotV2;
 
 use aiden_chats::ChatStore;
+use aiden_shell_core::route::decode_uri_component;
+
+use crate::app::{AppEvent, UiEvent, UiSender};
+use crate::subagents_ui::SubagentsEvent;
 
 /// The app's `subagentNotificationsMain`.
 pub struct DesktopSubagentNotifications {
     service: SubagentNotificationService,
     shared: Arc<Shared>,
+    chats: Arc<ChatStore>,
 }
 
 struct Shared {
@@ -38,6 +43,14 @@ struct Shared {
 struct Deps {
     shared: Arc<Shared>,
     chats: Arc<ChatStore>,
+    /// The window a clicked helper opens in.
+    ui: Option<UiSender>,
+}
+
+/// The chat and run of a [`aiden_subagents::notifications::build_subagent_deep_link_path`] link.
+fn linked_run(path: &str) -> Option<(String, String)> {
+    let (chat, run) = path.strip_prefix("/chat/")?.split_once("?subagentRunId=")?;
+    Some((decode_uri_component(chat)?, decode_uri_component(run)?))
 }
 
 struct Notification {
@@ -95,8 +108,10 @@ impl SubagentNotificationDependencies for Deps {
         Ok(Arc::new(Notification { shared: Arc::clone(&self.shared), payload, click: Mutex::new(None) }))
     }
 
-    fn open_path(&self, _path: String) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send>> {
-        // The CLI notification backends never report a click (module docs).
+    fn open_path(&self, path: String) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send>> {
+        if let (Some(ui), Some((chat_id, run_id))) = (&self.ui, linked_run(&path)) {
+            ui.send(UiEvent::App(AppEvent::Subagents(SubagentsEvent::OpenRun { chat_id, run_id })));
+        }
         Box::pin(async { Ok(()) })
     }
 
@@ -117,8 +132,16 @@ impl DesktopSubagentNotifications {
             system: AtomicBool::new(false),
             shown: Mutex::new(Vec::new()),
         });
-        let deps = Arc::new(Deps { shared: Arc::clone(&shared), chats });
-        Self { service: SubagentNotificationService::new(deps), shared }
+        let deps = Arc::new(Deps { shared: Arc::clone(&shared), chats: Arc::clone(&chats), ui: None });
+        Self { service: SubagentNotificationService::new(deps), shared, chats }
+    }
+
+    /// Opens a clicked helper in `ui`'s window.
+    #[must_use]
+    pub fn with_opener(mut self, ui: UiSender) -> Self {
+        let deps = Deps { shared: Arc::clone(&self.shared), chats: Arc::clone(&self.chats), ui: Some(ui) };
+        self.service = SubagentNotificationService::new(Arc::new(deps));
+        self
     }
 
     /// Lets notifications reach the system (the real app; tests keep them recorded only).

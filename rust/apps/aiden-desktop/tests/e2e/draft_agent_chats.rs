@@ -140,12 +140,12 @@ fn the_sidebar_plus_starts_a_draft_in_its_workspace_and_reuses_only_an_empty_dra
     let initial_draft = draft_rows(&app);
     assert_eq!(initial_draft.len(), 1, "{initial_draft:?}");
     let initial_draft = initial_draft[0].clone();
-    app.click_button("Expand Second workspace");
-    app.wait_until("the expanded workspace", |a| a.button("Collapse Second workspace").is_some());
-    assert!(
-        app.has_state("button", "Collapse Second workspace", "expanded"),
-        "workspace header did not expose aria-expanded=true"
-    );
+    // A workspace without a folder says so after its name (`workspaceAccessibleName`).
+    let header_name = format!("Second workspace, No folder · {}", workspace_id.chars().take(8).collect::<String>());
+    app.click_button(&format!("Expand {header_name}"));
+    let collapse = format!("Collapse {header_name}");
+    app.wait_until("the expanded workspace", |a| a.button(&collapse).is_some());
+    assert!(app.has_state("button", &collapse, "expanded"), "workspace header did not expose aria-expanded=true");
     assert_eq!(draft_rows(&app), vec![initial_draft.clone()]);
     assert_eq!(draft_id(&app), Some(initial_draft.clone()));
 

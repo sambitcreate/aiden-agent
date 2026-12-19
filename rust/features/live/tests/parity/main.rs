@@ -9,6 +9,8 @@
     reason = "tests"
 )]
 
+mod assistant_motion_contract;
+mod assistant_ui;
 mod composer_live_button;
 mod live_chat_access_settings;
 mod live_guard;

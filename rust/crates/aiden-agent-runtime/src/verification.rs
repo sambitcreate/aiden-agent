@@ -5,14 +5,17 @@
 //! raw evidence in `<root>/pi-verification-evidence.json`. Corrupt or unreadable files fail closed
 //! and are preserved untouched without blocking startup or failing a finished run.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use aiden_agent_core::CancelSignal;
 use aiden_core::Clock;
+use aiden_tools::tool_output_store::{ToolOutputStore, tool_output_scope, tool_output_scope_str};
+use futures_util::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -21,6 +24,10 @@ pub const VERIFICATION_RETENTION_MS: i64 = 7 * 24 * 60 * 60 * 1_000;
 const MAX_RECEIPTS: usize = 512;
 const RECEIPTS_FILE: &str = "pi-verification-receipts.json";
 const EVIDENCE_FILE: &str = "pi-verification-evidence.json";
+/// The tool name raw evidence is retained under.
+const EVIDENCE_TOOL: &str = "host_verification";
+const UNREADABLE: &str = "Verification evidence is unreadable and was preserved.";
+const DELETED: &str = "Verification chat was deleted.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -76,13 +83,6 @@ struct StoredReceipt {
     receipt: VerificationReceipt,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-struct EvidenceEntry {
-    chat: String,
-    scope: String,
-    content: String,
-}
-
 /// SHA-256 hex digest (`verificationSnapshot`).
 #[must_use]
 pub fn verification_snapshot(bytes: &[u8]) -> String {
@@ -101,14 +101,13 @@ pub fn verification_identity(kind: &str, value: &str) -> String {
 /// Compute the hashed chat scope key matching `toolOutputScope(chatId)`.
 #[must_use]
 pub fn verification_chat_key(chat_id: &str) -> String {
-    verification_snapshot(chat_id.as_bytes())
+    tool_output_scope_str(chat_id)
 }
 
 /// Compute the hashed run/session scope key matching `toolOutputScope({ runId, sessionId })`.
 #[must_use]
 pub fn verification_run_scope(run_id: &str, session_id: &str) -> String {
-    let payload = format!("{{\"runId\":{:?},\"sessionId\":{:?}}}", run_id, session_id);
-    verification_snapshot(payload.as_bytes())
+    tool_output_scope(&aiden_json::json!({ "runId": run_id, "sessionId": session_id }))
 }
 
 fn is_valid_id(id: &str) -> bool {
@@ -146,6 +145,98 @@ pub struct HostVerificationInput {
     pub cancelled: bool,
 }
 
+/// What a host observer saw (`observe()`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostObservation {
+    pub result: VerificationResult,
+    pub evidence: Option<String>,
+}
+
+/// Hashes the complete artifact examined, not its model description.
+pub type ArtifactSnapshot = Arc<dyn Fn() -> BoxFuture<'static, Result<String, String>> + Send + Sync>;
+/// Observes the artifact once.
+pub type HostObserver =
+    Box<dyn FnOnce(Option<CancelSignal>) -> BoxFuture<'static, Result<HostObservation, String>> + Send>;
+
+/// `HostVerificationCheck`: a check [`PiVerificationStore::check`] runs at most once.
+pub struct HostVerificationCheck {
+    pub check_id: String,
+    pub run_id: String,
+    pub turn_id: String,
+    pub artifact_id: String,
+    pub kind: VerificationKind,
+    pub snapshot: ArtifactSnapshot,
+    pub observe: HostObserver,
+}
+
+/// Whether a receipt's raw evidence can still be read ([`PiVerificationStore::inspect`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EvidenceState {
+    Available,
+    Missing,
+    NotRetained,
+}
+
+/// `inspect(...)`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VerificationInspection {
+    /// The artifact changed since it was checked.
+    pub stale: bool,
+    pub evidence: EvidenceState,
+}
+
+/// The identity a receipt is recorded under.
+struct CheckIdentity<'a> {
+    check_id: &'a str,
+    run_id: &'a str,
+    turn_id: &'a str,
+    artifact_id: &'a str,
+    kind: VerificationKind,
+}
+
+impl CheckIdentity<'_> {
+    fn valid(&self) -> bool {
+        [self.check_id, self.run_id, self.turn_id, self.artifact_id].iter().all(|id| is_valid_id(id))
+    }
+
+    fn receipt(
+        &self,
+        snapshot: String,
+        result: VerificationResult,
+        observed_at: i64,
+        evidence_handle: Option<String>,
+        limitations: Vec<VerificationLimitation>,
+    ) -> VerificationReceipt {
+        let mut unique: Vec<VerificationLimitation> = Vec::new();
+        for limitation in limitations {
+            if !unique.contains(&limitation) {
+                unique.push(limitation);
+            }
+        }
+        VerificationReceipt {
+            version: 1,
+            check_id: self.check_id.to_owned(),
+            run_id: self.run_id.to_owned(),
+            turn_id: self.turn_id.to_owned(),
+            artifact_id: self.artifact_id.to_owned(),
+            snapshot,
+            kind: self.kind,
+            result,
+            observed_at,
+            evidence_handle,
+            limitations: unique,
+        }
+    }
+}
+
+fn kind_limitations(kind: VerificationKind) -> Vec<VerificationLimitation> {
+    match kind {
+        VerificationKind::ResponseEnded => vec![VerificationLimitation::LifecycleOnly],
+        VerificationKind::ToolExecution => vec![VerificationLimitation::CommandOnly],
+        VerificationKind::ArtifactCheck | VerificationKind::TaskPredicate => Vec::new(),
+    }
+}
+
 type CheckInterceptor = Arc<dyn Fn(&str, &str, &str) -> Result<(), String> + Send + Sync>;
 
 struct Inner {
@@ -160,14 +251,44 @@ pub struct PiVerificationStore {
     clock: Arc<dyn Clock>,
     io_lock: Mutex<()>,
     inner: Mutex<Inner>,
+    outputs: ToolOutputStore,
+    /// Checks run one at a time, in the order they were asked for.
+    queue: tokio::sync::Mutex<()>,
+}
+
+/// A chat's queued or running check; reconciliation fences chats that have one.
+struct PendingCheck<'a> {
+    store: &'a PiVerificationStore,
+    chat: String,
+}
+
+impl Drop for PendingCheck<'_> {
+    fn drop(&mut self) {
+        let mut st = self.store.state();
+        if let Some(count) = st.pending_chats.get_mut(&self.chat) {
+            *count -= 1;
+            if *count == 0 {
+                st.pending_chats.remove(&self.chat);
+            }
+        }
+    }
 }
 
 impl PiVerificationStore {
     #[must_use]
     pub fn open(root: &Path, clock: Arc<dyn Clock>) -> Self {
+        let evidence_root = root.to_path_buf();
+        let evidence_clock = Arc::clone(&clock);
         Self {
             root: root.to_path_buf(),
             clock,
+            outputs: ToolOutputStore::new(
+                Arc::new(move || evidence_root.clone()),
+                Arc::new(move || evidence_clock.now_ms()),
+                Some(EVIDENCE_FILE),
+                Arc::new(aiden_core::RandomIds),
+            ),
+            queue: tokio::sync::Mutex::new(()),
             io_lock: Mutex::new(()),
             inner: Mutex::new(Inner {
                 deleted_chats: HashSet::new(),
@@ -180,15 +301,19 @@ impl PiVerificationStore {
     /// Test seam: intercept before a receipt check commits (e.g. to simulate a transient failure
     /// or pause publication while reconciliation runs).
     pub fn set_interceptor(&self, interceptor: Option<CheckInterceptor>) {
-        self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner).interceptor = interceptor;
+        self.state().interceptor = interceptor;
     }
 
     fn receipts_path(&self) -> PathBuf {
         self.root.join(RECEIPTS_FILE)
     }
 
-    fn evidence_path(&self) -> PathBuf {
-        self.root.join(EVIDENCE_FILE)
+    fn state(&self) -> std::sync::MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn io(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.io_lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     fn now_ms(&self) -> i64 {
@@ -222,153 +347,219 @@ impl PiVerificationStore {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(e) => return Err(e.to_string()),
         };
-        let rows: Vec<StoredReceipt> = serde_json::from_str(&text)
-            .map_err(|_| "Verification evidence is unreadable and was preserved.".to_owned())?;
+        let rows: Vec<StoredReceipt> = serde_json::from_str(&text).map_err(|_| UNREADABLE.to_owned())?;
         if rows.len() > MAX_RECEIPTS
             || !rows.iter().all(|r| is_valid_hash(&r.chat) && is_valid_hash(&r.scope) && valid_receipt(&r.receipt))
         {
-            return Err("Verification evidence is unreadable and was preserved.".to_owned());
+            return Err(UNREADABLE.to_owned());
         }
         Ok(rows)
     }
 
-    fn load_evidence_locked(&self) -> BTreeMap<String, EvidenceEntry> {
-        let path = self.evidence_path();
-        fs::read_to_string(&path)
-            .ok()
-            .and_then(|t| serde_json::from_str::<BTreeMap<String, EvidenceEntry>>(&t).ok())
-            .unwrap_or_default()
-    }
-
     fn can_publish(&self, chat_hash: &str) -> bool {
-        !self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner).deleted_chats.contains(chat_hash)
+        !self.state().deleted_chats.contains(chat_hash)
     }
 
-    /// Record one verification receipt (`PiVerificationStore.check`).
+    fn pending(&self, chat: &str) -> PendingCheck<'_> {
+        *self.state().pending_chats.entry(chat.to_owned()).or_insert(0) += 1;
+        PendingCheck { store: self, chat: chat.to_owned() }
+    }
+
+    /// The receipt already recorded for this check; its identity must match.
+    fn prior(
+        &self,
+        chat: &str,
+        scope: &str,
+        identity: &CheckIdentity<'_>,
+    ) -> Result<Option<VerificationReceipt>, String> {
+        let rows = {
+            let _io = self.io();
+            self.load_receipts_locked()?
+        };
+        let Some(prior) = rows
+            .into_iter()
+            .find(|r| r.chat == chat && r.scope == scope && r.receipt.check_id == identity.check_id)
+            .map(|r| r.receipt)
+        else {
+            return Ok(None);
+        };
+        let same = prior.run_id == identity.run_id
+            && prior.turn_id == identity.turn_id
+            && prior.artifact_id == identity.artifact_id
+            && prior.kind == identity.kind;
+        if same { Ok(Some(prior)) } else { Err("Verification identity reused.".into()) }
+    }
+
+    /// Publish a receipt, unless the chat was deleted meanwhile.
+    fn commit(&self, chat: &str, scope: &str, receipt: &VerificationReceipt) -> Result<(), String> {
+        if !valid_receipt(receipt) {
+            return Err("Invalid host verification receipt.".into());
+        }
+        let _io = self.io();
+        let mut rows = self.load_receipts_locked()?;
+        if !self.can_publish(chat) {
+            return Err(DELETED.into());
+        }
+        if rows.iter().any(|r| r.chat == chat && r.scope == scope && r.receipt.check_id == receipt.check_id) {
+            return Err("Verification observation already recorded.".into());
+        }
+        let now = self.now_ms();
+        let cutoff = now - VERIFICATION_RETENTION_MS;
+        rows.retain(|r| r.receipt.observed_at > cutoff && r.receipt.observed_at <= now);
+        if rows.len() >= MAX_RECEIPTS {
+            let drop_count = rows.len() - (MAX_RECEIPTS - 1);
+            rows.drain(0..drop_count);
+        }
+        rows.push(StoredReceipt { chat: chat.to_owned(), scope: scope.to_owned(), receipt: receipt.clone() });
+        let bytes = serde_json::to_vec(&rows).map_err(|e| e.to_string())?;
+        Self::write_private_json(&self.receipts_path(), &bytes)
+    }
+
+    /// `check(chatId, scope, check, signal)`: run a host observation once and record what it saw.
+    /// Duplicates return the recorded receipt without observing again. The artifact is hashed
+    /// before and after, so a result for bytes that changed is inconclusive.
+    pub fn check<'a>(
+        &'a self,
+        chat_id: &'a str,
+        scope: &'a str,
+        check: HostVerificationCheck,
+        signal: Option<CancelSignal>,
+    ) -> BoxFuture<'a, Result<VerificationReceipt, String>> {
+        // Counted before the future is first polled: a queued check is fenced too.
+        let pending = self.pending(&verification_chat_key(chat_id));
+        Box::pin(async move {
+            let _turn = self.queue.lock().await;
+            self.check_once(chat_id, &pending.chat, scope, check, signal).await
+        })
+    }
+
+    async fn check_once(
+        &self,
+        chat_id: &str,
+        chat: &str,
+        scope: &str,
+        check: HostVerificationCheck,
+        signal: Option<CancelSignal>,
+    ) -> Result<VerificationReceipt, String> {
+        let HostVerificationCheck { check_id, run_id, turn_id, artifact_id, kind, snapshot, observe } = check;
+        let identity =
+            CheckIdentity { check_id: &check_id, run_id: &run_id, turn_id: &turn_id, artifact_id: &artifact_id, kind };
+        if !is_valid_hash(scope) || !identity.valid() {
+            return Err("Invalid host verification identity.".into());
+        }
+        if !self.can_publish(chat) {
+            return Err(DELETED.into());
+        }
+        if let Some(prior) = self.prior(chat, scope, &identity)? {
+            return Ok(prior);
+        }
+        let before = snapshot().await?;
+        if !is_valid_hash(&before) {
+            return Err("Invalid artifact snapshot.".into());
+        }
+        let aborted = || signal.as_ref().is_some_and(CancelSignal::is_cancelled);
+        let mut limitations = kind_limitations(kind);
+        let mut result = VerificationResult::NotRun;
+        let mut evidence_handle = None;
+        if aborted() {
+            limitations.push(VerificationLimitation::Cancelled);
+        } else {
+            match observe(signal.clone()).await {
+                Ok(observed) => {
+                    result = observed.result;
+                    if let Some(evidence) = observed.evidence {
+                        let current = || !aborted() && self.can_publish(chat);
+                        match self.outputs.put(chat_id, scope, EVIDENCE_TOOL, &evidence, &current) {
+                            Ok(handle) => evidence_handle = Some(handle),
+                            Err(_) => {
+                                limitations.push(VerificationLimitation::EvidenceUnavailable);
+                                result = VerificationResult::Inconclusive;
+                            }
+                        }
+                    }
+                }
+                Err(_) => {
+                    limitations.push(VerificationLimitation::ObserverFailed);
+                    result = VerificationResult::Inconclusive;
+                }
+            }
+            if aborted() {
+                limitations.push(VerificationLimitation::Cancelled);
+                result = VerificationResult::Inconclusive;
+            }
+            match snapshot().await {
+                Ok(after) if after == before => {}
+                Ok(_) => {
+                    limitations.push(VerificationLimitation::ArtifactChanged);
+                    result = VerificationResult::Inconclusive;
+                }
+                Err(_) => {
+                    limitations.push(VerificationLimitation::ObserverFailed);
+                    result = VerificationResult::Inconclusive;
+                }
+            }
+        }
+        let receipt = identity.receipt(before, result, self.now_ms(), evidence_handle, limitations);
+        self.commit(chat, scope, &receipt)?;
+        Ok(receipt)
+    }
+
+    /// Record a receipt for something the host already observed (a command's result, a finished
+    /// operation), without re-reading an artifact.
     pub fn record(
         &self,
         chat_id: &str,
         scope: &str,
         input: HostVerificationInput,
     ) -> Result<VerificationReceipt, String> {
-        if !is_valid_hash(scope)
-            || !is_valid_id(&input.check_id)
-            || !is_valid_id(&input.run_id)
-            || !is_valid_id(&input.turn_id)
-            || !is_valid_id(&input.artifact_id)
-        {
+        let identity = CheckIdentity {
+            check_id: &input.check_id,
+            run_id: &input.run_id,
+            turn_id: &input.turn_id,
+            artifact_id: &input.artifact_id,
+            kind: input.kind,
+        };
+        if !is_valid_hash(scope) || !identity.valid() {
             return Err("Invalid host verification identity.".into());
         }
         if !is_valid_hash(&input.snapshot) {
             return Err("Invalid artifact snapshot.".into());
         }
-        let chat_hash = verification_chat_key(chat_id);
-        let interceptor = {
-            let mut st = self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            *st.pending_chats.entry(chat_hash.clone()).or_insert(0) += 1;
-            st.interceptor.clone()
-        };
-        let outcome = (|| -> Result<VerificationReceipt, String> {
-            if let Some(hook) = interceptor {
-                hook(chat_id, scope, &input.check_id)?;
-            }
-            if !self.can_publish(&chat_hash) {
-                return Err("Verification chat was deleted.".into());
-            }
-            let _io = self.io_lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            let mut rows = self.load_receipts_locked()?;
-            if let Some(prior) =
-                rows.iter().find(|r| r.chat == chat_hash && r.scope == scope && r.receipt.check_id == input.check_id)
-            {
-                if prior.receipt.run_id != input.run_id
-                    || prior.receipt.turn_id != input.turn_id
-                    || prior.receipt.artifact_id != input.artifact_id
-                    || prior.receipt.kind != input.kind
-                {
-                    return Err("Verification identity reused.".into());
-                }
-                return Ok(prior.receipt.clone());
-            }
-
-            let mut limitations = match input.kind {
-                VerificationKind::ResponseEnded => vec![VerificationLimitation::LifecycleOnly],
-                VerificationKind::ToolExecution => vec![VerificationLimitation::CommandOnly],
-                _ => Vec::new(),
-            };
-            let mut result = input.result;
-            let mut evidence_handle = None;
-            if input.cancelled {
-                limitations.push(VerificationLimitation::Cancelled);
-                result = VerificationResult::Inconclusive;
-            } else if let Some(content) = input.evidence {
-                let handle = verification_snapshot(format!("{}:{}:{}", chat_hash, scope, input.check_id).as_bytes())
-                    [..36]
-                    .to_owned();
-                let mut evidence = self.load_evidence_locked();
-                evidence.insert(
-                    handle.clone(),
-                    EvidenceEntry { chat: chat_hash.clone(), scope: scope.to_owned(), content },
-                );
-                match serde_json::to_vec(&evidence)
-                    .map_err(|e| e.to_string())
-                    .and_then(|bytes| Self::write_private_json(&self.evidence_path(), &bytes))
-                {
-                    Ok(()) => evidence_handle = Some(handle),
-                    Err(_) => {
-                        limitations.push(VerificationLimitation::EvidenceUnavailable);
-                        result = VerificationResult::Inconclusive;
-                    }
-                }
-            }
-
-            if !self.can_publish(&chat_hash) {
-                return Err("Verification chat was deleted.".into());
-            }
-
-            let now = self.now_ms();
-            let receipt = VerificationReceipt {
-                version: 1,
-                check_id: input.check_id,
-                run_id: input.run_id,
-                turn_id: input.turn_id,
-                artifact_id: input.artifact_id,
-                snapshot: input.snapshot,
-                kind: input.kind,
-                result,
-                observed_at: now,
-                evidence_handle,
-                limitations,
-            };
-            if !valid_receipt(&receipt) {
-                return Err("Invalid host verification receipt.".into());
-            }
-            let cutoff = now - VERIFICATION_RETENTION_MS;
-            rows.retain(|r| r.receipt.observed_at > cutoff && r.receipt.observed_at <= now);
-            if rows.len() >= MAX_RECEIPTS {
-                let drop_count = rows.len() - (MAX_RECEIPTS - 1);
-                rows.drain(0..drop_count);
-            }
-            rows.push(StoredReceipt { chat: chat_hash.clone(), scope: scope.to_owned(), receipt: receipt.clone() });
-            let bytes = serde_json::to_vec(&rows).map_err(|e| e.to_string())?;
-            Self::write_private_json(&self.receipts_path(), &bytes)?;
-            Ok(receipt)
-        })();
-        {
-            let mut st = self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(count) = st.pending_chats.get_mut(&chat_hash) {
-                if *count <= 1 {
-                    st.pending_chats.remove(&chat_hash);
-                } else {
-                    *count -= 1;
+        let chat = verification_chat_key(chat_id);
+        let _pending = self.pending(&chat);
+        let interceptor = self.state().interceptor.clone();
+        if let Some(hook) = interceptor {
+            hook(chat_id, scope, &input.check_id)?;
+        }
+        if !self.can_publish(&chat) {
+            return Err(DELETED.into());
+        }
+        if let Some(prior) = self.prior(&chat, scope, &identity)? {
+            return Ok(prior);
+        }
+        let mut limitations = kind_limitations(input.kind);
+        let mut result = input.result;
+        let mut evidence_handle = None;
+        if input.cancelled {
+            limitations.push(VerificationLimitation::Cancelled);
+            result = VerificationResult::Inconclusive;
+        } else if let Some(content) = &input.evidence {
+            match self.outputs.put(chat_id, scope, EVIDENCE_TOOL, content, &|| self.can_publish(&chat)) {
+                Ok(handle) => evidence_handle = Some(handle),
+                Err(_) => {
+                    limitations.push(VerificationLimitation::EvidenceUnavailable);
+                    result = VerificationResult::Inconclusive;
                 }
             }
         }
-        outcome
+        let receipt = identity.receipt(input.snapshot.clone(), result, self.now_ms(), evidence_handle, limitations);
+        self.commit(&chat, scope, &receipt)?;
+        Ok(receipt)
     }
 
     /// List retained receipts for `(chat_id, scope)`.
     pub fn list(&self, chat_id: &str, scope: &str) -> Result<Vec<VerificationReceipt>, String> {
-        let _io = self.io_lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _io = self.io();
         let rows = self.load_receipts_locked()?;
         let chat_hash = verification_chat_key(chat_id);
         let now = self.now_ms();
@@ -385,20 +576,50 @@ impl PiVerificationStore {
             .collect())
     }
 
-    /// Read stored evidence text for `(chat_id, scope, check_id)`.
-    pub fn read_evidence(&self, chat_id: &str, scope: &str, check_id: &str) -> Result<String, String> {
-        let receipts = self.list(chat_id, scope)?;
-        let Some(handle) = receipts.into_iter().find(|r| r.check_id == check_id).and_then(|r| r.evidence_handle) else {
-            return Err("Verification evidence is unavailable.".into());
+    /// `inspect(chatId, scope, receipt, currentSnapshot)`: whether the checked artifact changed
+    /// since, and whether the receipt's raw evidence can still be read.
+    pub fn inspect(
+        &self,
+        chat_id: &str,
+        scope: &str,
+        receipt: &VerificationReceipt,
+        current_snapshot: &str,
+    ) -> Result<VerificationInspection, String> {
+        let stored = self
+            .list(chat_id, scope)?
+            .into_iter()
+            .find(|row| row == receipt)
+            .ok_or("Verification receipt is unavailable.")?;
+        let evidence = match &stored.evidence_handle {
+            None => EvidenceState::NotRetained,
+            Some(handle) if self.evidence(chat_id, scope, handle, 0, 1).is_ok() => EvidenceState::Available,
+            Some(_) => EvidenceState::Missing,
         };
-        let _io = self.io_lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let evidence = self.load_evidence_locked();
-        let chat_hash = verification_chat_key(chat_id);
-        evidence
-            .get(&handle)
-            .filter(|e| e.chat == chat_hash && e.scope == scope)
-            .map(|e| e.content.clone())
-            .ok_or_else(|| "Verification evidence is unavailable.".into())
+        Ok(VerificationInspection { stale: stored.snapshot != current_snapshot, evidence })
+    }
+
+    fn evidence(
+        &self,
+        chat_id: &str,
+        scope: &str,
+        handle: &str,
+        offset: usize,
+        length: usize,
+    ) -> Result<String, String> {
+        self.outputs
+            .read(chat_id, scope, &HashSet::from([EVIDENCE_TOOL.to_owned()]), handle, offset, length)
+            .map_err(|error| error.to_string())
+    }
+
+    /// `readEvidence(chatId, scope, checkId)`: the first window of a receipt's raw evidence.
+    pub fn read_evidence(&self, chat_id: &str, scope: &str, check_id: &str) -> Result<String, String> {
+        let handle = self
+            .list(chat_id, scope)?
+            .into_iter()
+            .find(|r| r.check_id == check_id)
+            .and_then(|r| r.evidence_handle)
+            .ok_or("Verification evidence is unavailable.")?;
+        self.evidence(chat_id, scope, &handle, 0, 8_000)
     }
 
     /// Fence publication for chats synchronously (`revokeChats`).
@@ -407,7 +628,7 @@ impl PiVerificationStore {
         I: IntoIterator<Item = S>,
         S: AsRef<str>,
     {
-        let mut st = self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut st = self.state();
         for chat_id in chat_ids {
             st.deleted_chats.insert(verification_chat_key(chat_id.as_ref()));
         }
@@ -416,8 +637,8 @@ impl PiVerificationStore {
     /// Delete all receipts and evidence for `chat_id` (`deleteByChat`).
     pub fn delete_by_chat(&self, chat_id: &str) -> Result<(), String> {
         let chat_hash = verification_chat_key(chat_id);
-        self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner).deleted_chats.insert(chat_hash.clone());
-        let _io = self.io_lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.state().deleted_chats.insert(chat_hash.clone());
+        let _io = self.io();
         let receipt_res = self.load_receipts_locked().and_then(|mut rows| {
             let before = rows.len();
             rows.retain(|r| r.chat != chat_hash);
@@ -427,22 +648,17 @@ impl PiVerificationStore {
             }
             Ok(())
         });
-        let mut evidence = self.load_evidence_locked();
-        let before = evidence.len();
-        evidence.retain(|_, v| v.chat != chat_hash);
-        if evidence.len() != before
-            && let Ok(bytes) = serde_json::to_vec(&evidence)
-        {
-            drop(Self::write_private_json(&self.evidence_path(), &bytes));
-        }
-        receipt_res
+        // Raw evidence lives in its own store; clean it even when the receipt index is unreadable
+        // and must stay preserved.
+        let evidence_res = self.outputs.delete_by_chat(chat_id).map_err(|error| error.to_string());
+        receipt_res.and(evidence_res)
     }
 
     /// Reconcile receipts and evidence against the set of live `valid_chat_ids` (`reconcileChats`).
     pub fn reconcile_chats(&self, valid_chat_ids: &HashSet<String>) -> Result<(), String> {
         let valid: HashSet<String> = valid_chat_ids.iter().map(|id| verification_chat_key(id)).collect();
         {
-            let mut st = self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut st = self.state();
             let pending: Vec<String> = st.pending_chats.keys().cloned().collect();
             for chat in pending {
                 if !valid.contains(&chat) {
@@ -450,10 +666,10 @@ impl PiVerificationStore {
                 }
             }
         }
-        let _io = self.io_lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _io = self.io();
         let receipt_res = self.load_receipts_locked().and_then(|mut rows| {
             {
-                let mut st = self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                let mut st = self.state();
                 for row in &rows {
                     if !valid.contains(&row.chat) {
                         st.deleted_chats.insert(row.chat.clone());
@@ -468,14 +684,9 @@ impl PiVerificationStore {
             }
             Ok(())
         });
-        let mut evidence = self.load_evidence_locked();
-        let before = evidence.len();
-        evidence.retain(|_, v| valid.contains(&v.chat));
-        if evidence.len() != before
-            && let Ok(bytes) = serde_json::to_vec(&evidence)
-        {
-            drop(Self::write_private_json(&self.evidence_path(), &bytes));
-        }
-        receipt_res
+        // Raw evidence lives in its own store; clean it even when the receipt index is unreadable
+        // and must stay preserved.
+        let evidence_res = self.outputs.reconcile_chats(valid_chat_ids).map_err(|error| error.to_string());
+        receipt_res.and(evidence_res)
     }
 }

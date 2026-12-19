@@ -6,6 +6,7 @@
 
 pub mod bar_view;
 pub mod core;
+pub mod done_when;
 pub mod handlers;
 pub mod loop_engine;
 pub mod notification;
@@ -22,6 +23,7 @@ pub mod window_rounds;
 
 pub use bar_view::*;
 pub use core::*;
+pub use done_when::*;
 pub use handlers::*;
 pub use loop_engine::*;
 pub use notification::*;

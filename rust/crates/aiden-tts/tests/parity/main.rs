@@ -8,6 +8,8 @@
     clippy::let_underscore_must_use,
     reason = "parity test harness helpers"
 )]
+mod cloud_transcription_chunks;
+mod gemini_usage_scope;
 mod tts_audio_store;
 mod tts_authority_contract;
 mod tts_client;

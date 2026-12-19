@@ -19,6 +19,7 @@ use aiden_mcp::secrets::{
     prune_mcp_field_secret_record, serialize_mcp_field_secret_record,
 };
 use aiden_mcp::server::McpServer;
+use aiden_secrets::provider_key_policy::{provider_transition_needs_credential_access, same_provider_connection};
 use aiden_secrets::provider_keys::{ProviderConnection, ProviderKeyStore};
 use aiden_settings_service::ConfigStore;
 use serde::Serialize;
@@ -36,8 +37,21 @@ impl From<CredentialSnapshotError> for SnapshotMutErr {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 struct ProviderCredentialSnapshot {
     id: String,
+    kind: String,
+    base_url: String,
     needs_key: bool,
-    binding: String,
+}
+
+impl ProviderCredentialSnapshot {
+    /// `providerConnectionSnapshot`.
+    fn connection(&self) -> ProviderConnection {
+        ProviderConnection {
+            id: self.id.clone(),
+            kind: self.kind.clone(),
+            base_url: self.base_url.clone(),
+            needs_key: self.needs_key,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -76,8 +90,7 @@ fn portable_credential_state(doc: &Value) -> PortableCredentialState {
                     let kind = obj.get("kind").and_then(Value::as_str).unwrap_or_default().to_owned();
                     let base_url = obj.get("baseUrl").and_then(Value::as_str).unwrap_or_default().to_owned();
                     let needs_key = obj.get("needsKey").and_then(Value::as_bool).unwrap_or(false);
-                    let binding = ProviderConnection { id: id.clone(), kind, base_url, needs_key }.binding();
-                    Some(ProviderCredentialSnapshot { id, needs_key, binding })
+                    Some(ProviderCredentialSnapshot { id, kind, base_url, needs_key })
                 })
                 .collect()
         })
@@ -96,22 +109,17 @@ fn reconcile_external_provider_credentials(
     let curr_by_id: BTreeMap<&str, &ProviderCredentialSnapshot> = current.iter().map(|p| (p.id.as_str(), p)).collect();
     let ids: BTreeSet<&str> = prev_by_id.keys().chain(curr_by_id.keys()).copied().collect();
     for id in ids {
-        let before = prev_by_id.get(id).copied();
-        let after = curr_by_id.get(id).copied();
-        let changed = match (before, after) {
-            (Some(b), Some(a)) => b.binding != a.binding,
-            (Some(_), None) | (None, Some(_)) => true,
-            (None, None) => false,
+        let before = prev_by_id.get(id).map(|provider| provider.connection());
+        let after = curr_by_id.get(id).map(|provider| provider.connection());
+        let unchanged = match after.as_ref() {
+            Some(after) => same_provider_connection(before.as_ref(), after),
+            None => before.is_none(),
         };
-        if !changed {
+        if unchanged || !provider_transition_needs_credential_access(before.as_ref(), after.as_ref()) {
             continue;
         }
-        let needs_credential_access = before.is_some_and(|p| p.needs_key) || after.is_some_and(|p| p.needs_key);
-        if !needs_credential_access {
-            continue;
-        }
-        let desired = after.map(|p| p.binding.as_str());
-        if let Err(error) = key_store.reconcile_provider_key_quarantine(id, desired) {
+        let desired = after.map(|connection| connection.binding());
+        if let Err(error) = key_store.reconcile_provider_key_quarantine(id, desired.as_deref()) {
             eprintln!("aiden: portable provider credential reconciliation failed for {id}: {error}");
         }
     }

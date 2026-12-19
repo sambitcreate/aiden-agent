@@ -249,7 +249,7 @@ fn decode_png_data_url(data_url: &str) -> Option<Vec<u8>> {
     base64::engine::general_purpose::STANDARD.decode(b64).ok()
 }
 
-fn trash_file_to_os_trash(path: &Path, home_dir: &Path) -> Result<(), String> {
+pub(crate) fn trash_file_to_os_trash(path: &Path, home_dir: &Path) -> Result<(), String> {
     if !path.exists() {
         return Err("File does not exist.".to_owned());
     }
@@ -807,7 +807,10 @@ impl HostDirectory {
         let title = meta.get("title").and_then(Value::as_str).unwrap_or("New chat").to_owned();
         let design_mode = meta.get("designMode").and_then(Value::as_bool).unwrap_or(false);
         let bot_id = meta.get("botId").and_then(Value::as_str).filter(|s| !s.is_empty()).map(ToOwned::to_owned);
-        let owner = meta.get("owner").and_then(Value::as_str).filter(|s| !s.is_empty()).map(ToOwned::to_owned);
+        // `ChatOwnerV1` is `{ kind, .. }`: the chat belongs to another feature, whichever it is.
+        let owner = meta
+            .get("owner")
+            .map(|owner| owner.get("kind").or(Some(owner)).and_then(Value::as_str).unwrap_or("feature").to_owned());
         Some(DesignChatRecord { id: chat_id.to_owned(), title, workspace_id, design_mode, bot_id, owner })
     }
 

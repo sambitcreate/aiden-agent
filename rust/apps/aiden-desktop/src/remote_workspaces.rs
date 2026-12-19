@@ -26,6 +26,7 @@ use aiden_remote_host::ports::{WorkspaceManagementPort, WorkspacesPort};
 use aiden_remote_host::state::StateRegistry;
 use aiden_remote_host::util::BoxFut;
 use aiden_remote_host::workspace_application::RemoteGitApplication;
+use aiden_remote_host::workspace_service::{FolderCreationOptions, FolderIdentity, MutationOptions, WorkspaceService};
 use aiden_remote_host::workspaces::{
     RemoteWorkspaceService, WorkspaceApplicationPort, WorkspaceGitSummaries, WorkspaceGitSummary,
     WorkspaceSelectionPort, WorkspaceServiceOptions,
@@ -44,19 +45,13 @@ fn io_error(context: &str, error: std::io::Error) -> HostError {
     HostError::msg(format!("{context}: {error}"))
 }
 
-/// `saveWorkspace`/`removeWorkspace`/`createWorkspace`/`createFromFolder`/`createScratch` over the
-/// portable `config.json` store.
+/// The Remote workspace surface over the shared [`WorkspaceService`].
 pub struct DesktopWorkspaceApplication {
-    stores: Arc<PortableConfigStores>,
-    ids: Arc<dyn IdSource>,
-    clock: Arc<dyn Clock>,
-    home: PathBuf,
-    /// The profile whose workspace artifacts a removal drops (`deps.workspaceArtifacts`).
-    user_data: PathBuf,
+    service: Arc<WorkspaceService>,
 }
 
 impl DesktopWorkspaceApplication {
-    /// An application over `stores` with the desktop's ids and clock.
+    /// An application over `stores` alone: nothing runs in this host's workspaces.
     pub fn new(
         stores: Arc<PortableConfigStores>,
         ids: Arc<dyn IdSource>,
@@ -64,16 +59,45 @@ impl DesktopWorkspaceApplication {
         home: PathBuf,
         user_data: PathBuf,
     ) -> Self {
-        Self { stores, ids, clock, home, user_data }
+        let chats = Arc::new(aiden_chats::ChatStore::new(
+            user_data.join("chats"),
+            aiden_chats::ChatStoreOptions { clock: Some(Arc::clone(&clock)), ..Default::default() },
+        ));
+        let profile = crate::workspace_host::WorkspaceProfile {
+            stores,
+            chats,
+            ids,
+            clock,
+            home,
+            user_data,
+            operations: Arc::new(aiden_chats::application::WorkspaceOperationRegistry::new()),
+            mutations: Arc::new(aiden_skills::workspace_gate::WorkspaceMutationGate::new()),
+        };
+        Self { service: crate::workspace_host::DesktopWorkspaceHost::service(profile, None) }
     }
 
-    fn scratch_root(&self) -> PathBuf {
-        self.home.join("aiden")
+    /// The same workspaces and rules the window uses.
+    pub fn over(service: Arc<WorkspaceService>) -> Self {
+        Self { service }
     }
 }
 
-fn store_error(error: impl std::fmt::Display) -> HostError {
-    HostError::msg(error.to_string())
+/// Runs a change whose checks may refuse with a [`HostError`], so a paired device still gets the
+/// refusal's own code rather than only its text.
+fn checked<T>(
+    assert_current: &(dyn Fn(&Object) -> HostResult<()> + Send + Sync),
+    change: impl FnOnce(&dyn Fn(&Object) -> Result<(), String>) -> Result<T, String>,
+) -> HostResult<T> {
+    let refusal = std::cell::RefCell::new(None);
+    let check = |current: &Object| {
+        assert_current(current).map_err(|error| {
+            let message = error.to_string();
+            *refusal.borrow_mut() = Some(error);
+            message
+        })
+    };
+    let result = change(&check);
+    result.map_err(|message| refusal.into_inner().unwrap_or_else(|| HostError::msg(message)))
 }
 
 impl WorkspaceEnvironmentStore for DesktopWorkspaceApplication {
@@ -84,76 +108,21 @@ impl WorkspaceEnvironmentStore for DesktopWorkspaceApplication {
 
 impl WorkspaceApplicationPort for DesktopWorkspaceApplication {
     fn list(&self) -> HostResult<Vec<Object>> {
-        Ok(self
-            .stores
-            .list_workspaces()
-            .map_err(store_error)?
-            .into_iter()
-            .filter_map(|workspace| workspace.as_object().cloned())
-            .collect())
+        self.service.list().map_err(HostError::msg)
     }
 
     fn get(&self, workspace_id: &str) -> HostResult<Option<Object>> {
-        Ok(self
-            .stores
-            .get_workspace(workspace_id)
-            .map_err(store_error)?
-            .and_then(|workspace| workspace.as_object().cloned()))
+        self.service.get(workspace_id).map_err(HostError::msg)
     }
 
     fn create(&self, name: &str, permission: &str) -> BoxFut<'_, HostResult<Object>> {
-        let result = self
-            .stores
-            .create_workspace(&self.ids.uuid(), Some(name), Some(permission))
-            .map_err(store_error)
-            .and_then(|saved| saved.as_object().cloned().ok_or_else(|| HostError::msg("Invalid workspace.")));
+        let input = aiden_json::json!({ "name": name, "permission": permission });
+        let result = self.service.create(&input).map_err(HostError::msg);
         Box::pin(async move { result })
     }
 
     fn create_scratch(&self) -> BoxFut<'_, HostResult<Object>> {
-        let result = (|| -> HostResult<Object> {
-            let root = self.scratch_root();
-            // 0700, private: the scratch project is the phone's workspace folder.
-            let mut builder = std::fs::DirBuilder::new();
-            builder.recursive(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::DirBuilderExt as _;
-                builder.mode(0o700);
-            }
-            builder.create(&root).map_err(|error| io_error("scratch root", error))?;
-            let words = scratch_words();
-            let token = self.ids.uuid();
-            let bytes = aiden_fs::sha256::sha256(format!("{token}:scratch").as_bytes());
-            let name = format!(
-                "{}-{}-{}",
-                words.0[usize::from(bytes[0]) % words.0.len()],
-                words.1[usize::from(bytes[1]) % words.1.len()],
-                words.2[usize::from(bytes[2]) % words.2.len()],
-            );
-            let folder = root.join(&name);
-            let mut builder = std::fs::DirBuilder::new();
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::DirBuilderExt as _;
-                builder.mode(0o700);
-            }
-            builder.create(&folder).map_err(|error| io_error("scratch folder", error))?;
-            let now = self.clock.now_ms() as f64;
-            let workspace = aiden_json::json!({
-                "id": self.ids.uuid(),
-                "name": name,
-                "folderPath": folder.to_string_lossy(),
-                "permission": "ask",
-                "scratch": true,
-                "createdAt": now,
-                "updatedAt": now,
-            });
-            self.stores
-                .save_workspace(&workspace, None)
-                .map_err(store_error)
-                .and_then(|saved| saved.as_object().cloned().ok_or_else(|| HostError::msg("Invalid workspace.")))
-        })();
+        let result = self.service.create_scratch().map_err(HostError::msg);
         Box::pin(async move { result })
     }
 
@@ -163,14 +132,11 @@ impl WorkspaceApplicationPort for DesktopWorkspaceApplication {
         name: Option<&'a str>,
         assert_current: &'a (dyn Fn(&Object) -> HostResult<()> + Send + Sync),
     ) -> BoxFut<'a, HostResult<Object>> {
-        let result = (|| -> HostResult<Object> {
-            let identity = folder_identity(Path::new(folder_path))?;
-            assert_current(&identity)?;
-            self.stores
-                .add_folder_workspace(&self.ids.uuid(), Path::new(folder_path), name, "ask")
-                .map_err(store_error)
-                .and_then(|saved| saved.as_object().cloned().ok_or_else(|| HostError::msg("Invalid workspace.")))
-        })();
+        let result = checked(assert_current, |check| {
+            let check_folder = |folder: &FolderIdentity| check(&identity_fields(folder));
+            let options = FolderCreationOptions { from_path: true, assert_current: Some(&check_folder) };
+            self.service.create_from_folder(folder_path, name, options)
+        });
         Box::pin(async move { result })
     }
 
@@ -180,23 +146,11 @@ impl WorkspaceApplicationPort for DesktopWorkspaceApplication {
         patch: &Object,
         assert_current: &(dyn Fn(&Object) -> HostResult<()> + Send + Sync),
     ) -> HostResult<Object> {
-        let existing = self
-            .stores
-            .get_workspace(workspace_id)
-            .map_err(store_error)?
-            .ok_or_else(|| HostError::msg(format!("Workspace {workspace_id} not found.")))?;
-        let existing_object = existing.as_object().ok_or_else(|| HostError::msg("Invalid workspace."))?;
-        assert_current(existing_object)?;
-        let mut next = existing_object.clone();
-        for (key, value) in patch {
-            next.insert(key.as_str(), value.clone());
-        }
-        let assert = |current: Option<&Value>| -> Result<(), aiden_fs::StoreError> {
-            let object = current.and_then(Value::as_object).cloned().unwrap_or_default();
-            assert_current(&object).map_err(|error| aiden_fs::StoreError::other(error.to_string()))
-        };
-        let saved = self.stores.save_workspace(&Value::Object(next), Some(&assert)).map_err(store_error)?;
-        saved.as_object().cloned().ok_or_else(|| HostError::msg("Invalid workspace."))
+        checked(assert_current, |check| {
+            let before_save = |current: Option<&Object>| check(current.unwrap_or(&Object::new()));
+            let options = MutationOptions { assert_current: Some(check), before_save: Some(&before_save) };
+            self.service.update(workspace_id, &Value::Object(patch.clone()), options)
+        })
     }
 
     fn remove(
@@ -204,54 +158,19 @@ impl WorkspaceApplicationPort for DesktopWorkspaceApplication {
         workspace_id: &str,
         assert_current: &(dyn Fn(&Object) -> HostResult<()> + Send + Sync),
     ) -> HostResult<()> {
-        let Some(existing) = self.stores.get_workspace(workspace_id).map_err(store_error)? else {
-            return Ok(());
-        };
-        if let Some(object) = existing.as_object() {
-            assert_current(object)?;
-            if object.get("managedWorktree").is_some() {
-                return Err(HostError::msg("Delete worktree through the managed worktree workflow."));
-            }
-        }
-        // TS `remove`: the workspace's scheduled tasks stop first and come back if this fails.
-        let permission = existing.get("permission").and_then(Value::as_str);
-        let stores = &self.stores;
-        crate::schedule_runtime::remove_workspace_with_schedules(stores, workspace_id, permission, || {
-            stores.remove_workspace(workspace_id).map_err(|error| error.to_string())
+        checked(assert_current, |check| {
+            self.service.remove(workspace_id, MutationOptions { assert_current: Some(check), before_save: None })
         })
-        .map_err(HostError::msg)?;
-        // `deps.workspaceArtifacts?.removeWorkspace(id)`: a failure there does not undo the removal.
-        crate::artifacts_ui::remove_workspace_artifacts(&self.user_data, workspace_id);
-        Ok(())
     }
 }
 
 /// `capturePeerProjectRoot`'s identity fields for `assertCurrent`.
-fn folder_identity(folder: &Path) -> HostResult<Object> {
-    let canonical = std::fs::canonicalize(folder).map_err(|error| io_error("realpath", error))?;
-    let metadata = std::fs::metadata(&canonical).map_err(|error| io_error("stat", error))?;
-    #[cfg(unix)]
-    let (device, inode) = {
-        use std::os::unix::fs::MetadataExt as _;
-        (metadata.dev(), metadata.ino())
-    };
-    #[cfg(not(unix))]
-    let (device, inode) = (0_u64, 0_u64);
+fn identity_fields(folder: &FolderIdentity) -> Object {
     let mut identity = Object::new();
-    identity.insert("canonicalPath", canonical.to_string_lossy().as_ref().into());
-    identity.insert("filesystemDevice", device.to_string().as_str().into());
-    identity.insert("filesystemInode", inode.to_string().as_str().into());
-    Ok(identity)
-}
-
-fn scratch_words() -> (&'static [&'static str], &'static [&'static str], &'static [&'static str]) {
-    const LEADS: [&str; 12] =
-        ["day", "calm", "kind", "blue", "fair", "keen", "mild", "neat", "bold", "cozy", "warm", "cool"];
-    const NOUNS: [&str; 12] =
-        ["game", "code", "bird", "dune", "fern", "moon", "star", "tree", "wave", "path", "pond", "rain"];
-    const VERBS: [&str; 12] =
-        ["run", "make", "grow", "roam", "sail", "spin", "jump", "play", "read", "draw", "hike", "glow"];
-    (&LEADS, &NOUNS, &VERBS)
+    identity.insert("canonicalPath", folder.canonical_path.as_str().into());
+    identity.insert("filesystemDevice", folder.filesystem_device.clone().unwrap_or_default().into());
+    identity.insert("filesystemInode", folder.filesystem_inode.clone().unwrap_or_default().into());
+    identity
 }
 
 /// The approved roots, read from the Remote state document (refreshed through the host runtime).
@@ -323,10 +242,35 @@ impl WorkspaceGitSummaries for DesktopGitSummaries {
 /// workspaceIntakeService.clone, notifyChanged: () => broadcast("workspaces:changed") })`).
 #[derive(Default)]
 pub struct DesktopWorkspaceHooks {
+    /// The window's workspace service; without it only the stores change.
+    pub workspaces: Option<Arc<WorkspaceService>>,
     /// A remote create/update/remove happened: the host feed re-reads its workspaces.
     pub notify_changed: Option<Arc<dyn Fn() + Send + Sync>>,
     /// `POST /workspaces` with `mode: "clone"` (desktop devices with folder browsing only).
     pub clone: Option<Arc<dyn aiden_remote_host::workspaces::WorkspaceClonePort>>,
+    /// `chatStore`: a No workspace folder holding only temporary chats stays on this computer.
+    pub chats: Option<Arc<aiden_chats::ChatStore>>,
+}
+
+/// `listRemoteVisibleWorkspaces` over `workspaces`. When the chats can't be read, every private
+/// folder stays hidden rather than a temporary chat's showing up.
+pub(crate) fn remote_visible_workspaces(
+    chats: &aiden_chats::ChatStore,
+    workspaces: &[aiden_json::Object],
+) -> Vec<aiden_json::Object> {
+    aiden_remote_host::workspaces::filter_remote_visible_workspaces(workspaces, || chats.list(None)).unwrap_or_else(
+        |error| {
+            eprintln!("aiden: could not read chats for the paired workspace list: {error}");
+            workspaces
+                .iter()
+                .filter(|workspace| {
+                    workspace.get("noWorkspace") != Some(&Value::Bool(true))
+                        || workspace.get("id").and_then(Value::as_str) == Some("default")
+                })
+                .cloned()
+                .collect()
+        },
+    )
 }
 
 /// The desktop's Remote workspace surface.
@@ -369,14 +313,18 @@ impl DesktopRemoteWorkspaces {
         let settings = Arc::clone(&stores);
         let ledger = load_workspace_ledger(&user_data, Arc::clone(&clock), Arc::clone(&random));
         let owners = Arc::new(WorkspaceOwnerRegistry::new());
-        let environment = Arc::new(WorkspaceEnvironmentService::new(
-            Arc::new(DesktopWorkspaceApplication::new(
+        let application = Arc::new(match hooks.workspaces.clone() {
+            Some(service) => DesktopWorkspaceApplication::over(service),
+            None => DesktopWorkspaceApplication::new(
                 Arc::clone(&stores),
                 Arc::clone(&ids),
                 Arc::clone(&clock),
                 home.clone(),
                 user_data.clone(),
-            )),
+            ),
+        });
+        let environment = Arc::new(WorkspaceEnvironmentService::new(
+            Arc::clone(&application) as Arc<dyn WorkspaceEnvironmentStore>,
             Arc::new(aiden_chats::application::WorkspaceOperationRegistry::new()),
             Arc::new(|_: &str| false),
             Arc::new(|_: &Object| Ok(())),
@@ -432,13 +380,7 @@ impl DesktopRemoteWorkspaces {
             on_pushed: None,
         }));
         let service = Arc::new(RemoteWorkspaceService::new(WorkspaceServiceOptions {
-            application: Arc::new(DesktopWorkspaceApplication::new(
-                stores,
-                Arc::clone(&ids),
-                Arc::clone(&clock),
-                home,
-                user_data.clone(),
-            )),
+            application,
             selection: Some(selection),
             supports_clone: hooks.clone.is_some(),
             clone: hooks.clone,
@@ -450,8 +392,15 @@ impl DesktopRemoteWorkspaces {
             },
             notify_changed: hooks.notify_changed,
             git_summaries: git.map(|cache| Arc::new(DesktopGitSummaries::new(cache)) as Arc<dyn WorkspaceGitSummaries>),
-            is_workspace_hidden: None,
-            filter_visible_workspaces: None,
+            is_workspace_hidden: hooks.chats.clone().map(|chats| {
+                Arc::new(move |workspace: &Object| {
+                    remote_visible_workspaces(&chats, std::slice::from_ref(workspace)).is_empty()
+                }) as Arc<dyn Fn(&Object) -> bool + Send + Sync>
+            }),
+            filter_visible_workspaces: hooks.chats.map(|chats| {
+                Arc::new(move |workspaces: &[Object]| remote_visible_workspaces(&chats, workspaces))
+                    as Arc<dyn Fn(&[Object]) -> Vec<Object> + Send + Sync>
+            }),
             lifecycle: None,
         }));
         Arc::new(Self { service, browser, files, git: remote_git })

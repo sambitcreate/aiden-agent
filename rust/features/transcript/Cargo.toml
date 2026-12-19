@@ -7,6 +7,9 @@ publish.workspace = true
 description = "Transcript feature: message list, rows, bubbles, reasoning, activity, callouts, actions and follow wiring; `TranscriptSource`/`TranscriptActions` host traits."
 
 [dependencies]
+aiden-image-generation.workspace = true
+aiden-json.workspace = true
+aiden-chats.workspace = true
 rune.workspace = true
 rune-kit.workspace = true
 rune-core.workspace = true

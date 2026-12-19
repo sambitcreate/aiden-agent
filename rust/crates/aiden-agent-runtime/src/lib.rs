@@ -40,6 +40,8 @@
 
 #![forbid(unsafe_code)]
 
+pub mod cache_telemetry;
+pub mod cache_warming;
 pub mod codemode;
 mod codemode_vm;
 pub mod cut_off;
@@ -51,6 +53,7 @@ pub mod harness_contributions;
 pub mod interrupted;
 pub mod journal;
 pub mod ports;
+pub mod prompt_cache;
 pub mod retry;
 pub mod session;
 pub mod side_by_side;
@@ -58,6 +61,7 @@ pub mod side_call_prefix;
 pub mod tool_discovery;
 pub mod tool_loop_guard;
 pub mod verification;
+pub mod workflow_evidence;
 
 pub use design_notes::{
     CANVAS_STATUS_SECTION, DESIGN_INSPECT_PAGE_DATA_LINE, DESIGN_PAGE_INSPECT_NOTE_MAX_PAGES,

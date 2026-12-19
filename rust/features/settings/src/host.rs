@@ -20,7 +20,7 @@ use aiden_ui::layers::LayerStack;
 use aiden_updater::{
     AppUpdateCheckOutcome, AppUpdateRestartRefusal, AppUpdateRestartResult, AppUpdateSnapshot, UpdateCapabilities,
 };
-use rune::TextEdit;
+use rune::{TextEdit, Tx};
 
 use crate::Look;
 use crate::appearance::AppearanceUi;
@@ -176,8 +176,16 @@ pub struct AboutUi {
     pub diagnostics_action: Option<DiagnosticsAction>,
     /// The delete confirmation (`AlertDialog`).
     pub diagnostics_delete: DialogState,
+    /// "Enable local crash capture?" is open.
+    pub diagnostics_crash: DialogState,
     /// The Crash capture InfoHint is open.
     pub crash_hint_open: bool,
+    /// `confirmReset`: "Reset profile, providers and preferences?" is open.
+    pub reset: DialogState,
+    /// `resetting`: the data is cleared and the app is on its way to a restart.
+    pub resetting: bool,
+    /// `resetError`, shown in the confirmation.
+    pub reset_error: Option<String>,
     /// The "What’s sent" sheet (`UsageDataSheet`).
     pub usage_sheet_open: bool,
 }
@@ -290,6 +298,8 @@ pub struct SettingsUi {
     pub subagents: crate::subagents::SubagentsSettingsUi,
     /// Settings → Connections → Telegram UI state.
     pub telegram: crate::telegram::TelegramSettingsUi,
+    /// Settings → Image Generation UI state.
+    pub image_generation: crate::image_generation::ImageGenerationSettingsUi,
     /// NOTE(S-final3): the sidebar update banner's local state (`UpdateReadyBanner`).
     pub update_banner: crate::update_banner::UpdateBannerUi,
 }
@@ -335,6 +345,7 @@ impl SettingsUi {
             bot_computers: crate::bot_computers::BotComputersSettingsUi::default(),
             subagents: crate::subagents::SubagentsSettingsUi::default(),
             telegram: crate::telegram::TelegramSettingsUi::default(),
+            image_generation: crate::image_generation::ImageGenerationSettingsUi::default(),
             update_banner: crate::update_banner::UpdateBannerUi::default(),
         }
     }
@@ -499,6 +510,16 @@ pub trait SettingsHost: AppEnv + AppFeedback + AppOverlays {
     fn open_external(&mut self, url: &str) -> Result<(), String>;
     /// `app:setOnboardingOutcome("incomplete")` and show onboarding.
     fn reopen_onboarding(&mut self) -> Result<(), String>;
+
+    /// `app:resetOnboarding`: clears the setup and restarts into onboarding. `Ok(true)` once the
+    /// host has taken it on; a host that first asks about unsaved work reports a refusal later
+    /// through [`crate::about::reset_failed`]. `Ok(false)` when the app will not restart.
+    ///
+    /// # Errors
+    /// What to tell the person.
+    fn reset_onboarding(&mut self, _tx: &mut Tx) -> Result<bool, String> {
+        Err(crate::about::copy::RESET_FAILED.to_owned())
+    }
     /// `analytics:status`; `None` until it loads or when it failed.
     fn usage_data_status(&self) -> Option<UsageDataStatus>;
     /// `analytics:setEnabled`.
@@ -1393,6 +1414,10 @@ pub trait SettingsHost: AppEnv + AppFeedback + AppOverlays {
     fn bot_bubbles_float_over_apps_available(&self) -> bool {
         false
     }
+
+    /// Runs one Image Generation settings call off the UI thread (`imageGeneration:*`) and
+    /// answers it through [`crate::image_generation::deliver`] with the same `id`.
+    fn image_generation_request(&mut self, _id: u64, _request: crate::image_generation::ImageGenerationRequest) {}
 }
 
 /// The local computer's noun for this host (`localComputerNoun`).

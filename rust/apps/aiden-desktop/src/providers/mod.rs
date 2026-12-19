@@ -15,14 +15,23 @@ use aiden_config::PortableConfigStores;
 use aiden_feature_models::ModelSelection;
 use aiden_feature_providers::{CatalogStatus, Discovery, ProvidersReply, ProvidersRequest};
 use aiden_json::{Object, Value};
-use aiden_provider_prefs::custom_model_options::{merge_discovered_model_metadata, parse_custom_model_options};
+use aiden_provider_prefs::custom_model_options::merge_discovered_model_metadata;
 use aiden_provider_prefs::model_picker_data::InfoByProvider;
 use aiden_provider_prefs::types::{Provider, ProviderModelMetadata};
+use aiden_providers::anthropic_provider::parse_anthropic_thinking_selection_with;
 use aiden_providers::discovery::{DiscoveryProvider, ModelDiscovery};
+use aiden_providers::google_provider::parse_google_thinking_selection_with;
 use aiden_providers::model_info::ModelCatalogReader;
 use aiden_providers::onboarding::validate_onboarding_provider_credential;
 use aiden_providers::portable_provider::{compose_stored_provider, split_stored_provider};
-use aiden_providers::provider_list::builtin_provider_records;
+use aiden_providers::provider_list::{
+    builtin_provider_records, registered_builtin_provider, registered_builtin_provider_ids, with_registry_models,
+};
+use aiden_providers::provider_payload::parse_provider_payload;
+use aiden_providers::thinking_selection::thinking_model;
+use aiden_secrets::provider_credential_rotation::normalize_provider_credential_input;
+use aiden_secrets::provider_key_policy::can_use_stored_provider_key;
+use aiden_secrets::provider_keys::ProviderConnection;
 
 use crate::app::{App, LaunchEnv, UiEvent, UiSender};
 use crate::providers::services::{ProviderServices, provider_connection};
@@ -104,7 +113,8 @@ fn load_custom_providers(
     let cache = stores.model_cache.load().unwrap_or(Value::Null);
     let by_provider = cache.get("byProvider").and_then(Value::as_object).cloned().unwrap_or_default();
     let builtin_ids: std::collections::BTreeSet<String> =
-        aiden_pi_ai::catalog::builtin_provider_ids().into_iter().map(str::to_owned).collect();
+        registered_builtin_provider_ids().into_iter().map(str::to_owned).collect();
+    let aliases = portable.get("providerIdAliases").and_then(Value::as_object).cloned().unwrap_or_default();
     let mut out = Vec::new();
     for item in portable.get("providers").and_then(Value::as_array).into_iter().flatten() {
         let Some(o) = item.as_object() else { continue };
@@ -145,6 +155,15 @@ fn load_custom_providers(
             deployment: str_field(o, "deployment"),
             llama_cpp_classifier_enabled: o.get("llamaCppClassifierEnabled").and_then(Value::as_bool),
             has_key: !needs_key,
+            legacy_ids: Some(
+                aliases
+                    .iter()
+                    .filter(|(legacy, _)| {
+                        aiden_config::guards::resolve_provider_alias(&aliases, legacy).as_deref() == Some(&id)
+                    })
+                    .map(|(legacy, _)| legacy.to_string())
+                    .collect(),
+            ),
             id,
             kind,
             ..Provider::default()
@@ -200,21 +219,6 @@ pub fn load_providers_with(
     Ok(builtins)
 }
 
-/// Validates and normalizes every `modelMetadata[id].overrides` entry through
-/// [`parse_custom_model_options`], matching TS `parseProvider` (`provider-payload.ts`).
-pub fn normalize_provider_custom_model_options(provider: &mut Provider) -> Result<(), String> {
-    let Some(metadata) = provider.model_metadata.as_mut() else {
-        return Ok(());
-    };
-    for entry in metadata.values_mut() {
-        if let Some(raw_overrides) = entry.overrides.as_ref() {
-            let parsed = parse_custom_model_options(Some(raw_overrides)).map_err(|e| e.to_string())?;
-            entry.overrides = parsed.map(|options| options.to_value());
-        }
-    }
-    Ok(())
-}
-
 /// The stored record of `provider` (TS `StoredProvider`, key order as TS writes it).
 pub fn stored_provider(provider: &Provider) -> Value {
     let mut o = Object::new();
@@ -248,9 +252,7 @@ pub fn stored_provider(provider: &Provider) -> Value {
 /// Saves `provider` (replacing one with its id) and its discovered models, splitting portable
 /// `customModelOptions` into `config.json` and discovery metadata into `provider-model-cache.json`.
 pub fn save_provider(stores: &PortableConfigStores, provider: &Provider) -> Result<(), String> {
-    let mut normalized = provider.clone();
-    normalize_provider_custom_model_options(&mut normalized)?;
-    normalized.artwork = normalized.artwork.as_ref().and_then(artwork::persistable_provider_artwork);
+    let normalized = parse_provider_payload(provider.clone(), artwork::persistable_provider_artwork)?;
     let Value::Object(mut full) = stored_provider(&normalized) else {
         unreachable!("stored_provider always returns an object");
     };
@@ -342,15 +344,51 @@ pub fn fail_next_provider_remove_for_test() {
 /// Runs one Providers request on a worker thread and answers through `ui`.
 pub fn run_request(
     services: Arc<ProviderServices>,
+    config: Arc<aiden_settings_service::ConfigStore>,
     discovery: Arc<ModelDiscovery>,
     ui: UiSender,
     id: ProvidersRequestId,
     request: ProvidersRequest,
 ) {
     std::thread::spawn(move || {
-        let reply = answer_request_with_ui(&services, &discovery, Some(&ui), request);
+        let reply = match request {
+            ProvidersRequest::SetVisibility { provider_id, change } => {
+                ProvidersReply::Visibility(set_visibility(&config, &provider_id, &change))
+            }
+            request => answer_request_with_ui(&services, &discovery, Some(&ui), request),
+        };
         ui.send(UiEvent::Providers(Event::Request { id, reply: Box::new(reply) }));
     });
+}
+
+/// `settings:setModelVisibility`, `settings:hideAllProviderModels` and
+/// `settings:showAllProviderModels`.
+fn set_visibility(
+    config: &aiden_settings_service::ConfigStore,
+    provider_id: &str,
+    change: &aiden_feature_providers::model_visibility::VisibilityChange,
+) -> Result<(), String> {
+    use aiden_feature_providers::model_visibility::VisibilityChange;
+    match change {
+        VisibilityChange::Model { id, hidden } => config.set_model_visibility(provider_id, id, *hidden),
+        VisibilityChange::HideAll { models } => config.hide_all_provider_models(provider_id, models),
+        VisibilityChange::ShowAll => config.show_all_provider_models(provider_id),
+    }
+    .map(|_| ())
+    .map_err(|error| error.to_string())
+}
+
+/// The remembered provider (`lastProviderId`) as the provider-id migration reads it.
+struct RememberedProvider<'a>(&'a crate::app::App);
+
+impl aiden_provider_prefs::google_provider_migration::SelectedProviderStorage for RememberedProvider<'_> {
+    fn selected_provider(&self) -> Result<Option<String>, String> {
+        Ok(self.0.settings.as_ref().and_then(|settings| settings.last_provider_id.clone()))
+    }
+    fn set_selected_provider(&mut self, provider_id: &str) -> Result<(), String> {
+        let patch = aiden_json::json!({ "lastProviderId": provider_id });
+        self.0.services.settings.set(&patch).map(|_| ()).map_err(|error| error.to_string())
+    }
 }
 
 /// `connectionKey` (`main/handlers/providers.ts`): keyless drafts never pull a stored secret or
@@ -368,7 +406,7 @@ fn connection_key_for_discovery(
         return Some(typed.to_owned());
     }
     let draft_connection = provider_connection(draft);
-    if saved.is_some_and(|existing| provider_connection(existing) == draft_connection) {
+    if can_use_stored_provider_key(saved.map(provider_connection).as_ref(), &draft_connection) {
         return services.key_store.load(&draft_connection).map(|key| key.to_string());
     }
     None
@@ -433,6 +471,16 @@ fn answer_request_with_ui(
                 .map_err(|error| error.0),
         ),
         ProvidersRequest::UpdateCatalogs => ProvidersReply::Catalogs(update_catalogs(services)),
+        // Settings writes go through `run_request`, which holds the settings store.
+        ProvidersRequest::SetVisibility { .. } => {
+            ProvidersReply::Visibility(Err("Model visibility could not be saved.".to_owned()))
+        }
+        ProvidersRequest::NormalizeArtwork { name, bytes } => {
+            use base64::Engine as _;
+            let data = base64::engine::general_purpose::STANDARD.encode(bytes);
+            let input = aiden_json::json!({ "name": name, "dataBase64": data });
+            ProvidersReply::Artwork(artwork::normalize_provider_artwork_input(&input).map_err(str::to_owned))
+        }
         ProvidersRequest::ValidateKey { provider_id, key } => {
             match validate_and_store_key(services, discovery, &provider_id, &key) {
                 Ok((provider, catalog_warning)) => ProvidersReply::KeyStored { provider, catalog_warning },
@@ -695,10 +743,10 @@ fn validate_and_store_key(
     if provider_id != "openai" && provider_id != "anthropic" {
         return Err("This provider does not support onboarding API-key validation.".to_owned());
     }
-    let key = key.trim();
-    if key.is_empty() {
-        return Err("Enter an API key before validating the connection.".to_owned());
-    }
+    let key = normalize_provider_credential_input(key)
+        .map_err(|error| error.to_string())?
+        .ok_or("Enter an API key before validating the connection.")?;
+    let key = key.as_str();
     let mut record = builtin_provider_records(&|_| false)
         .into_iter()
         .find(|provider| provider.id == provider_id)
@@ -725,8 +773,8 @@ fn validate_and_store_key(
     record.has_key = true;
     record.can_logout = Some(true);
     // TS answers with the API-key method only.
-    let label = aiden_pi_ai::catalog::provider(provider_id).and_then(|p| p.api_key_name).unwrap_or("API key");
-    let can_login = aiden_pi_ai::catalog::provider(provider_id).is_some_and(|p| p.api_key_login);
+    let label = registered_builtin_provider(provider_id).and_then(|p| p.api_key_name).unwrap_or("API key");
+    let can_login = registered_builtin_provider(provider_id).is_some_and(|p| p.api_key_login);
     record.auth_methods = Some(aiden_json::json!([{ "type": "api_key", "label": label, "canLogin": can_login }]));
     Ok((record, catalog_warning))
 }
@@ -742,7 +790,7 @@ fn set_builtin_key(services: &ProviderServices, provider_id: &str, key: &str) ->
     if key.is_empty() {
         return Err("Enter an API key before continuing.".to_owned());
     }
-    let pi = aiden_pi_ai::catalog::provider(provider_id).ok_or("This Pi provider is no longer available.")?;
+    let pi = registered_builtin_provider(provider_id).ok_or("This Pi provider is no longer available.")?;
     if !pi.api_key_login {
         return Err(format!("{} does not offer interactive API-key setup.", pi.name));
     }
@@ -764,6 +812,8 @@ fn set_builtin_key(services: &ProviderServices, provider_id: &str, key: &str) ->
 /// `provider-credential-rotation.ts`): keyless-to-keyless saves never touch the secret store; a
 /// typed key is ignored when `!provider.needs_key`; a changed connection or keyed→keyless
 /// transition drops any old key before saving so a rotated endpoint never inherits the old secret.
+/// The encrypted journal ([`ProviderCredentialRotation`](aiden_secrets::provider_credential_rotation::ProviderCredentialRotation))
+/// lets an interrupted save converge.
 pub fn save_with_key(
     services: &ProviderServices,
     provider: Provider,
@@ -771,7 +821,7 @@ pub fn save_with_key(
 ) -> Result<Provider, String> {
     // `saveProviderWithCredentialRotation`: a provider with no saved record before this save is a
     // new connection, counted once after it lands (never an edit or a failed save).
-    let added = aiden_pi_ai::catalog::provider(&provider.id).is_none()
+    let added = registered_builtin_provider(&provider.id).is_none()
         && load_custom_provider(&services.stores, &provider.id).is_none();
     let saved = save_with_key_inner(services, provider, api_key)?;
     if added {
@@ -786,40 +836,33 @@ pub fn save_with_key(
 
 fn save_with_key_inner(
     services: &ProviderServices,
-    mut provider: Provider,
+    provider: Provider,
     api_key: Option<&str>,
 ) -> Result<Provider, String> {
-    if aiden_pi_ai::catalog::provider(&provider.id).is_some() {
+    if registered_builtin_provider(&provider.id).is_some() {
         return Err(format!("{} {BUILTIN_READ_ONLY}", provider.label));
     }
-    normalize_provider_custom_model_options(&mut provider)?;
-    provider.artwork = provider.artwork.as_ref().and_then(artwork::persistable_provider_artwork);
+    let provider = parse_provider_payload(provider, artwork::persistable_provider_artwork)?;
     // TS `providers:save`: `const replacement = provider.needsKey ? replacementKey(keyOverride) : null;`
-    let replacement = if provider.needs_key { api_key.map(str::trim).filter(|key| !key.is_empty()) } else { None };
-    let previous = load_custom_provider(&services.stores, &provider.id);
-    let needs_credential_access = previous.as_ref().is_some_and(|p| p.needs_key) || provider.needs_key;
-    if !needs_credential_access {
-        // Keyless-to-keyless (or fresh keyless local provider): never read or write secrets.
-        crate::providers::save_provider(&services.stores, &provider)?;
-        return Ok(Provider { has_key: true, ..provider });
-    }
-    let connection = provider_connection(&provider);
-    let same_connection = previous.as_ref().is_some_and(|p| provider_connection(p) == connection);
-    if !same_connection || !provider.needs_key {
-        // A rotated endpoint or keyless transition must drop any prior key before the new config
-        // becomes usable.
-        services.key_store.delete_key(&provider.id).map_err(|error| error.to_string())?;
-    }
-    if let Some(key) = replacement {
-        services.key_store.save(&connection, key).map_err(|error| error.to_string())?;
-    }
-    crate::providers::save_provider(&services.stores, &provider)?;
+    let replacement = match api_key {
+        Some(key) if provider.needs_key => {
+            normalize_provider_credential_input(key).map_err(|error| error.to_string())?
+        }
+        _ => None,
+    };
+    services.credential_rotation.save(
+        &services.key_store,
+        &|id: &str| stored_connection(&services.stores, id),
+        &provider_connection(&provider),
+        replacement.as_deref(),
+        &mut || crate::providers::save_provider(&services.stores, &provider),
+    )?;
     let has_key = !provider.needs_key || services.has_stored_key(&provider);
     Ok(Provider { has_key, ..provider })
 }
 
-/// `providers:remove`: the provider record first, then its key family (never the other way, so a
-/// failed config write leaves the key recoverable). Known keyless providers never touch secrets.
+/// `providers:remove`: journaled, so a failed config write leaves the key recoverable and a
+/// committed one always drops its key family. Known keyless providers never touch secrets.
 fn remove_with_key(services: &ProviderServices, provider_id: &str) -> Result<(), String> {
     if FAIL_NEXT_REMOVE.swap(false, std::sync::atomic::Ordering::SeqCst) {
         return Err("Provider store is locked.".to_owned());
@@ -835,15 +878,30 @@ fn remove_with_key(services: &ProviderServices, provider_id: &str) -> Result<(),
             .map_err(|error| error.to_string())?;
         return Ok(());
     }
-    if aiden_pi_ai::catalog::provider(provider_id).is_some() {
+    if registered_builtin_provider(provider_id).is_some() {
         return Err(REMOVE_BUILTIN.to_owned());
     }
-    let previous = load_custom_provider(&services.stores, provider_id);
-    crate::providers::remove_provider(&services.stores, provider_id)?;
-    if previous.as_ref().is_none_or(|p| p.needs_key) {
-        services.key_store.remove(provider_id).map_err(|error| error.to_string())?;
-    }
-    Ok(())
+    services.credential_rotation.remove(
+        &services.key_store,
+        &|id: &str| stored_connection(&services.stores, id),
+        provider_id,
+        &mut || crate::providers::remove_provider(&services.stores, provider_id),
+    )
+}
+
+/// `configStore.getProvider(id)` as the rotation journal needs it: the connection on disk, or an
+/// error when `config.json` cannot be read (never "absent", which would drop a key).
+fn stored_connection(stores: &PortableConfigStores, provider_id: &str) -> Result<Option<ProviderConnection>, String> {
+    Ok(load_custom_providers(stores, &|_| false)?
+        .into_iter()
+        .find(|provider| provider.id == provider_id)
+        .map(|provider| provider_connection(&provider)))
+}
+
+/// `reconcilePendingProviderCredentialRotation` at launch: finish a provider save or removal a
+/// crash interrupted. Nothing is decrypted unless a journal is stored.
+pub fn reconcile_pending_credential_rotation(services: &ProviderServices) -> Result<(), String> {
+    services.credential_rotation.reconcile(&services.key_store, &|id: &str| stored_connection(&services.stores, id))
 }
 
 /// `providers:updateCatalogs`: the one explicit models.dev request plus the Pi inventory refresh.
@@ -904,6 +962,10 @@ impl App {
                             provider.default_model = live.first().cloned();
                             provider.models = live;
                         }
+                    } else {
+                        // `provider.getModels()`: the pi.dev overlay or the provider's own catalog.
+                        let live = provider_services.pi_models.get_models(&provider.id);
+                        *provider = with_registry_models(std::mem::take(provider), &live);
                     }
                     if provider.has_key
                         && provider.credential_type.as_deref() == Some("api_key")
@@ -939,7 +1001,28 @@ impl App {
         self.providers.catalog_status =
             CatalogStatus { source: status.source.to_owned(), fetched_at: status.fetched_at.clone() };
         self.reload_agent_slider();
+        self.migrate_remembered_provider();
         self.ensure_selection();
+    }
+
+    /// `migrateGoogleProviderPreferences` (`app.tsx`): the remembered provider follows a renamed
+    /// Pi id, and then any id a custom provider used to have (`legacyIds`).
+    fn migrate_remembered_provider(&mut self) {
+        let aliases: BTreeMap<String, String> = self
+            .providers
+            .list
+            .iter()
+            .flat_map(|provider| {
+                provider.legacy_ids.iter().flatten().map(|legacy| (legacy.clone(), provider.id.clone()))
+            })
+            .collect();
+        let moved = aiden_provider_prefs::google_provider_migration::migrate_google_provider_preferences(
+            &mut RememberedProvider(self),
+            &aliases,
+        );
+        if moved {
+            self.reload_settings();
+        }
     }
 
     /// A usable chat model: keep the saved one while its provider lists it, else the first
@@ -1066,12 +1149,29 @@ impl App {
             return;
         }
         let config = &self.services.config;
-        let saved = match thinking_family(&sel.provider_id) {
-            ThinkingFamily::Google => config.set_google_thinking_level(&sel.model, level),
-            ThinkingFamily::Codex => config.set_codex_thinking_level(&sel.model, level),
-            ThinkingFamily::Anthropic => config.set_anthropic_thinking_level(&sel.model, level),
-            ThinkingFamily::Provider => config.set_provider_thinking_level(&sel.provider_id, &sel.model, level),
+        let family = thinking_family(&sel.provider_id);
+        // `parse{Anthropic,Google}ThinkingSelection`: only a level this exact model offers is saved.
+        let (model, requested) = (Value::from(sel.model.as_str()), Value::from(level));
+        let resolve =
+            |id: &str| self.services.providers.native_model(&sel.provider_id, id).map(|model| thinking_model(&model));
+        let checked = match family {
+            ThinkingFamily::Google => {
+                parse_google_thinking_selection_with(&model, &requested, &resolve).map(|_selection| ())
+            }
+            ThinkingFamily::Anthropic => {
+                parse_anthropic_thinking_selection_with(&model, &requested, &resolve).map(|_selection| ())
+            }
+            ThinkingFamily::Codex | ThinkingFamily::Provider => Ok(()),
         };
+        let saved = checked.and_then(|()| {
+            match family {
+                ThinkingFamily::Google => config.set_google_thinking_level(&sel.model, level),
+                ThinkingFamily::Codex => config.set_codex_thinking_level(&sel.model, level),
+                ThinkingFamily::Anthropic => config.set_anthropic_thinking_level(&sel.model, level),
+                ThinkingFamily::Provider => config.set_provider_thinking_level(&sel.provider_id, &sel.model, level),
+            }
+            .map_err(|error| error.to_string())
+        });
         if let Err(err) = saved {
             let copy = match thinking_family(&sel.provider_id) {
                 ThinkingFamily::Google => "Couldn't save the Gemini thinking level.",
@@ -1079,7 +1179,7 @@ impl App {
                 ThinkingFamily::Anthropic => "Couldn't save the Claude thinking level.",
                 ThinkingFamily::Provider => "Couldn't save this model's thinking level.",
             };
-            self.toast_error_now(copy, Some(&err.to_string()));
+            self.toast_error_now(copy, Some(&err));
             return;
         }
         if let Ok(settings) = self.services.settings.get() {
@@ -1089,10 +1189,8 @@ impl App {
             return;
         }
         if let Some((chat_id, _)) = self.open_chat_owning_model() {
-            if let Err(err) =
-                self.services.chats.set_chat_model_selection(&chat_id, &sel.provider_id, &sel.model, None, Some(None))
-            {
-                self.toast_error_now("This chat's thinking level could not be changed.", Some(&err.to_string()));
+            if let Err(err) = self.set_open_chat_model(&chat_id, &sel.provider_id, &sel.model, Some(None)) {
+                self.toast_error_now("This chat's thinking level could not be changed.", Some(&err));
             }
             return;
         }
@@ -1246,6 +1344,9 @@ pub fn apply_event(s: &mut App, event: Event, tx: &mut rune::Tx) {
     ) {
         s.reload_providers();
         s.save_selection();
+    }
+    if matches!(request, Some(ProvidersRequest::SetVisibility { .. })) {
+        s.reload_settings();
     }
     let saved = match (&request, reply.as_ref()) {
         (Some(ProvidersRequest::Save { .. }), aiden_feature_providers::ProvidersReply::Provider(Ok(provider)))

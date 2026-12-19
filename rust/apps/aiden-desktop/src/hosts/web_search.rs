@@ -555,6 +555,9 @@ pub fn web_search_key_pool_reset_cooldown(
     entry_id: &str,
 ) -> Result<RendererState, String> {
     fence(app, WebSearchRolloutMutation::SetCredential, Some(provider_id))?;
+    if !aiden_web::search::key_pool::is_entry_id(entry_id) {
+        return Err("Invalid Web Search key entry.".to_owned());
+    }
     shared_tracker(app).clear(provider_id, Some(entry_id));
     web_search_key_pool_get(app, provider_id)
 }

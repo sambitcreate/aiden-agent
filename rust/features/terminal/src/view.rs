@@ -2,7 +2,7 @@
 
 use aiden_icons::lucide;
 use aiden_shell::resize::{DragLens, PanelSide, ResizeEvent, ResizeOptions, ResizeOrientation, resize_divider};
-use aiden_terminal::{PromptMarkKind, SelectionRange};
+use aiden_terminal::{DragPointer, PromptMarkKind, SelectionRange};
 use aiden_theme::generated::RADII;
 use aiden_ui::FocusExt;
 use aiden_ui::Type;
@@ -14,7 +14,10 @@ use aiden_ui::components::overlay::{
 };
 use aiden_ui::motion::Motion;
 use aiden_ui::pal::{CLEAR, Pal};
-use rune::{Cursor, El, Key, KeyEvent, Mods, PointerButton, TextEdit, Tx, col, el, grid, icon, row, text, text_input};
+use rune::{
+    Cursor, Drag, El, Key, KeyEvent, Mods, Phase, PointerButton, TextEdit, Tx, col, el, grid, icon, row, text,
+    text_input,
+};
 
 use crate::grid::{DEFAULT_CELL_H, DEFAULT_CELL_W, TerminalColors};
 
@@ -231,6 +234,16 @@ pub trait TerminalHost: Sized + 'static {
     fn terminal_click_cell(&mut self, pane_id: usize, col: usize, row: usize, mods: Mods, tx: &mut Tx);
     /// Pointer hovered over grid cell `Some((col, row))` or left the pane (`None`).
     fn terminal_hover_cell(&mut self, pane_id: usize, cell: Option<(usize, usize)>, mods: Mods);
+    /// A primary-button drag over the pane's grid, from press to release (text selection).
+    fn terminal_select_drag(&mut self, _pane_id: usize, _drag: TerminalSelectDrag, _tx: &mut Tx) {}
+}
+
+/// One step of selecting terminal text with the pointer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum TerminalSelectDrag {
+    Begin { pointer: DragPointer, clicks: u32 },
+    Move(DragPointer),
+    End,
 }
 
 /// Renders the terminal drawer (`terminal-drawer.tsx`).
@@ -473,6 +486,24 @@ pub fn terminal_drawer<H: TerminalHost>(props: TerminalDrawerProps<'_>, p: &Pal,
                     if !inside {
                         h.terminal_hover_cell(pane_id, None, tx.mods());
                     }
+                })
+                .on_drag(move |h: &mut H, drag: &mut Drag, tx: &mut Tx| {
+                    let cell = |at: f32, size: f32| (at.max(0.0) / size).floor() as usize;
+                    let pointer = DragPointer {
+                        col: cell(drag.x, DEFAULT_CELL_W),
+                        row: cell(drag.y, DEFAULT_CELL_H),
+                        y: drag.y,
+                        height: drag.h,
+                    };
+                    h.terminal_select_drag(
+                        pane_id,
+                        match drag.phase {
+                            Phase::Down => TerminalSelectDrag::Begin { pointer, clicks: drag.clicks },
+                            Phase::Move => TerminalSelectDrag::Move(pointer),
+                            Phase::Up => TerminalSelectDrag::End,
+                        },
+                        tx,
+                    );
                 })
                 .on_any_press(move |h: &mut H, btn: PointerButton, ev, tx| match btn {
                     PointerButton::Primary => {

@@ -4,6 +4,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod aiden_mcp_settings;
+mod assistant_motion_contract;
+mod chat_task_chips;
 mod scheduled_task_connector_fields;
 mod scheduled_task_editor;
 mod scheduled_task_editor_models;

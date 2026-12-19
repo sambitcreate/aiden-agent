@@ -171,6 +171,8 @@ pub struct WorkspaceTools {
     pub devices: Option<Arc<Mutex<aiden_devices::device_runtime::DeviceService>>>,
     /// Direct Telegram delivery for a Telegram-run chat turn.
     pub telegram: Option<Arc<crate::bots::telegram::DesktopTelegram>>,
+    /// Aiden's own settings, for the five settings tools.
+    pub app_controls: Option<Arc<crate::app_controls::DesktopAppControls>>,
     /// Live Design Mode & Studio runtime (`canvas_*`, `design_system`, `design_app`, `design_mode`).
     pub design: Option<Arc<crate::design::DesktopDesignRuntime>>,
     /// Callback invoked when the `design_mode` agent tool toggles design mode on a chat.
@@ -212,6 +214,7 @@ pub fn workspace_tools(services: &crate::app::Services, env: &crate::app::Launch
         browser_files: Some(Arc::clone(&services.browser_files)),
         devices: None,
         telegram: None,
+        app_controls: None,
         design: Some(Arc::clone(&services.design)),
         design_on_mode_change: None,
     }
@@ -332,11 +335,15 @@ impl ToolCatalog for WorkspaceTools {
 
     /// Without a live turn there is no proposal provenance: memory offers `recall_memory` only.
     fn tools(&self, chat_id: &str) -> Vec<Arc<dyn AgentTool>> {
-        self.turn_tools(chat_id, None)
+        let mut tools = self.turn_tools(chat_id, None);
+        crate::schedule_runtime::apply_turn_tool_policy(chat_id, &mut tools);
+        tools
     }
 
     fn tools_for_turn(&self, chat_id: &str, turn: &TurnToolContext<'_>) -> Vec<Arc<dyn AgentTool>> {
-        self.turn_tools(chat_id, Some(turn))
+        let mut tools = self.turn_tools(chat_id, Some(turn));
+        crate::schedule_runtime::apply_turn_tool_policy(chat_id, &mut tools);
+        tools
     }
 
     /// The turn now starting runs with these start options; every per-turn decision below
@@ -655,7 +662,14 @@ impl WorkspaceTools {
                 ));
             }
             let folder_for_jobs = folder.clone();
-            specs.extend(build_coding_tools(folder, options).into_iter().map(Arc::new));
+            // `captureWorkspaceApprovalIdentity`: under Ask the tools are bound to the folder as it
+            // is now, so a call approved later never acts in another folder put at its path.
+            let coding_tools = if permission.as_deref() == Some("ask") && folder.is_dir() {
+                aiden_tools::coding::build_pinned_coding_tools(&folder, options, None).unwrap_or_default()
+            } else {
+                build_coding_tools(folder, options)
+            };
+            specs.extend(coding_tools.into_iter().map(Arc::new));
             // `createBackgroundJobTool`: a running command outlives the tool call; the chat's
             // registry keeps it, reads its log, lists it and stops its whole group.
             if let (Some(jobs), Some(workspace_id)) = (&self.background_jobs, workspace_id.as_deref()) {
@@ -729,15 +743,16 @@ impl WorkspaceTools {
         // `DesktopExtensions::turn_extensions`.)
         if let Some(ui) = self.ui.clone() {
             specs.push(Arc::new(build_propose_goal_tool(chat_id.to_owned(), Arc::clone(&self.chats))));
-            let user_data =
-                self.stores.local.path().ok().and_then(|p| p.parent().map(PathBuf::from)).unwrap_or_default();
-            specs.extend(crate::app_controls::build_app_control_tools(
-                chat_id.to_owned(),
-                workspace_id.clone(),
-                Arc::clone(&self.stores),
-                user_data,
-                ui,
-            ));
+            if let Some(controls) = &self.app_controls {
+                let turn = crate::app_controls::AppToolTurnContext {
+                    chat_id: chat_id.to_owned(),
+                    workspace_id: workspace_id.clone(),
+                    on_this_computer: turn.is_none_or(|t| t.renderer_attended()),
+                    workspace_permission: permission.clone(),
+                    available_tools: specs.iter().map(|spec| spec.name.clone()).collect(),
+                };
+                specs.extend(crate::app_controls::build_app_control_tools(controls, turn, ui));
+            }
         }
 
         let mut tools: Vec<Arc<dyn AgentTool>> = self
@@ -760,6 +775,8 @@ impl WorkspaceTools {
             crate::schedule_runtime::schedule_task_tool(&self.stores, &self.chats, chat_id, workspace_id.as_deref())
         {
             tools.push(Arc::new(SpecTool(spec)));
+            // NOTE V7-6: `createAssistantProjectTool` goes with the scheduling tools too.
+            tools.push(Arc::new(SpecTool(crate::schedule_runtime::list_projects_tool(&self.stores))));
             // NOTE S-final2: `createAssistantMcpServerTool(undefined, ctx.disabledMcpServerIds)` —
             // declared with the scheduling tools: the enabled connectors' exact ids for
             // `schedule_task.mcpServerIds`, without the ones this workspace switched off.
@@ -777,12 +794,6 @@ impl WorkspaceTools {
             if !audience.bot {
                 tools.extend(telegram.turn_tools());
             }
-        }
-        crate::schedule_runtime::apply_turn_tool_policy(chat_id, &mut tools);
-        // `schedulingAllowed` is off once `schedule_task` is excluded (a scheduled run): the
-        // connector listing goes with it.
-        if !tools.iter().any(|tool| tool.name() == aiden_schedule::tool::SCHEDULE_TOOL_NAME) {
-            tools.retain(|tool| tool.name() != aiden_mcp::assistant::ASSISTANT_MCP_SERVERS_TOOL_NAME);
         }
         // Chats that run other chats (`child_chats` at depth 0; `submit_result` inside a started chat with schema).
         if let Some(child_chats) = &self.child_chats {
@@ -1414,6 +1425,7 @@ pub(crate) fn ambient_base_tools(
             .and_then(|id| find_workspace_record(local_doc.as_ref(), id))
             .and_then(|ws| ws.get("disabledMcpServerIds").and_then(Value::as_array).cloned())
             .map(|ids| ids.iter().filter_map(Value::as_str).map(str::to_owned).collect());
+        tools.push(Arc::new(SpecTool(crate::schedule_runtime::list_projects_tool(&services.stores))));
         tools.push(Arc::new(SpecTool(list_mcp_servers_tool(Arc::clone(&services.mcp), disabled))));
         tools.push(Arc::new(SpecTool(spec)));
     }
@@ -2229,6 +2241,7 @@ mod tests {
             browser_files: None,
             devices: None,
             telegram: None,
+            app_controls: None,
             design: None,
             design_on_mode_change: None,
         };
@@ -2342,6 +2355,7 @@ mod tests {
             browser_files: None,
             devices: None,
             telegram: None,
+            app_controls: None,
             design: None,
             design_on_mode_change: None,
         };
@@ -2429,6 +2443,7 @@ mod tests {
             browser_files: None,
             devices: None,
             telegram: None,
+            app_controls: None,
             design: None,
             design_on_mode_change: None,
         };
@@ -2810,6 +2825,7 @@ mod tests {
             computer_use: None,
             workspaces: Arc::new(Mutex::new(map)),
             home: PathBuf::from("/home/e2e"),
+            extensions: None,
         }
     }
 
@@ -3017,6 +3033,7 @@ mod tests {
             browser_files: None,
             devices: None,
             telegram: None,
+            app_controls: None,
             design: None,
             design_on_mode_change: None,
         };
@@ -3044,6 +3061,7 @@ mod tests {
             computer_use: None,
             workspaces,
             home: PathBuf::from("/home/e2e"),
+            extensions: None,
         };
         let read = json!({ "path": "secret.txt" });
         let refused = policy.review("started", "read_file", read.as_object().unwrap());

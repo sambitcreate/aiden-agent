@@ -1,0 +1,35 @@
+[package]
+name = "aiden-image-generation"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Headless image generation: the shared model catalog and placeholder spec, the Replicate, fal and OpenRouter image adapters, the settings store, catalog fetch and the image-only model registry."
+
+[dependencies]
+aiden-chats.workspace = true
+aiden-core.workspace = true
+aiden-fs.workspace = true
+aiden-json.workspace = true
+aiden-net-trust.workspace = true
+aiden-pi-ai.workspace = true
+aiden-secrets.workspace = true
+async-trait.workspace = true
+base64.workspace = true
+futures-util.workspace = true
+regex.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+ureq.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+aiden-testkit.workspace = true
+pretty_assertions.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+
+[lints]
+workspace = true

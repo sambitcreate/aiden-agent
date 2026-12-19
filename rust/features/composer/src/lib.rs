@@ -20,6 +20,7 @@ pub mod format;
 pub mod grab;
 mod state;
 mod views;
+pub mod workspace_menu;
 
 use std::path::PathBuf;
 
@@ -95,14 +96,16 @@ pub use views::picker::{
     workspace_picker,
 };
 pub use views::question::{
-    CUSTOM_INPUT_KEY, QUESTION_KEY, ask_user_question_composer, focus_answers, option_key, present_question,
+    CUSTOM_INPUT_KEY, QUESTION_KEY, ask_user_question_composer, ask_user_question_composer_within, focus_answers,
+    option_key, present_question,
 };
 pub use views::shell::slash_palette_view;
 pub use views::shell::{
     COMPOSER_INPUT_KEY, COMPOSER_KEY, DetachedSubmission, STAGED_TEXT_NOTICE, accept_attachments,
-    attachment_intake_blocked, composer, deliver_composer_images, deliver_draft, detach_pending_send,
-    receive_dropped_paths, request_attach, settle_design_comment_save, settle_design_comment_save_by_id,
-    settle_design_comment_save_for_chat, settle_send, settle_steer_outcome, submit, sync_design_chip_workspace, view,
+    attachment_intake_blocked, composer, context_bar_is_full, deliver_composer_images, deliver_draft,
+    detach_pending_send, receive_dropped_paths, request_attach, return_strip_focus, settle_design_comment_save,
+    settle_design_comment_save_by_id, settle_design_comment_save_for_chat, settle_send, settle_steer_outcome, submit,
+    sync_design_chip_workspace, view,
 };
 pub use views::started_chats_chip::{
     STARTED_CHATS_CHIP_KEY, STARTED_CHATS_POPOVER_KEY, StartedChatsChipHost, StartedChatsChipState, started_chats_chip,
@@ -143,6 +146,8 @@ pub struct WorkspaceEntry {
     pub no_workspace: bool,
     /// A managed worktree (never listed).
     pub managed_worktree: bool,
+    /// The managed worktree's branch.
+    pub worktree_branch: Option<String>,
 }
 
 impl WorkspaceEntry {
@@ -156,6 +161,7 @@ impl WorkspaceEntry {
             scratch: false,
             no_workspace: false,
             managed_worktree: false,
+            worktree_branch: None,
         }
     }
 }
@@ -208,6 +214,8 @@ pub struct ComposerVoiceInput {
     pub recording: bool,
     /// Transcribing: the mic spins and is disabled.
     pub transcribing: bool,
+    /// That transcription waits for an on-device model that is slow to load.
+    pub loading_model: bool,
     /// Another surface (Aiden Live) holds the microphone.
     pub mic_busy: bool,
     /// Live dictation preview words are visible in the draft (`readOnly`).
@@ -273,8 +281,12 @@ pub struct ComposerSnapshot {
     pub workspace_busy_reason: Option<String>,
     /// Sending is blocked, and why (shown as a status line).
     pub send_blocked_reason: Option<String>,
-    /// Transient session-command status shown above the footer (`Exporting chat…`, `Cloning chat…`, `Forking chat…`).
+    /// Transient session-command status shown above the footer (`Exporting chat…`,
+    /// `Cloning chat…`, `Forking chat…`, `Compacting with LLM…`).
     pub session_command_status: Option<String>,
+    /// The chat's prompt cache lapsed and the next message resends this many tokens: the
+    /// "Compact first?" offer (`expiredCacheReturn.offer`).
+    pub expired_cache_offer: Option<f64>,
     /// The chat's model reads text only (`visionSupported === false`): grabbed element chips
     /// say "Text context only for this model".
     pub text_only_model: bool,
@@ -394,6 +406,16 @@ pub enum ComposerSlot {
     ThinkingControl,
     /// The approval card dock (`aiden-feature-approvals`).
     ApprovalCard,
+}
+
+/// What the `@` picker can list (`useWorkspaceFileIndex`'s query state).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MentionFiles {
+    /// No folder to list: `@` stays text.
+    Unavailable,
+    Loading,
+    Failed,
+    Ready(Vec<MentionCandidate>),
 }
 
 /// What the composer needs from the app.
@@ -569,6 +591,10 @@ pub trait ComposerHost: AppEnv + AppFeedback + AppOverlays {
     fn read_local_skills(&self, workspace_id: Option<&str>) -> Vec<aiden_slash::catalog::SkillCatalogEntry> {
         if workspace_id.is_some() { self.skill_catalog() } else { Vec::new() }
     }
+    /// "Compact first?": compacts with the model before the next message.
+    fn accept_expired_cache_offer(&mut self) {}
+    /// "Dismiss compaction suggestion".
+    fn dismiss_expired_cache_offer(&mut self) {}
     /// Cancels the running compaction (`onCancelCompact`).
     fn cancel_compaction(&mut self) {}
     /// Removes a queued message.
@@ -661,6 +687,12 @@ pub trait ComposerHost: AppEnv + AppFeedback + AppOverlays {
     fn workspace_files(&self) -> Vec<MentionCandidate> {
         Vec::new()
     }
+    /// The `@` picker's file index and how far it has come (`useWorkspaceFileIndex`). Asked for
+    /// only while a mention is being typed. A host that lists no files offers no mentions.
+    fn mention_files(&self) -> MentionFiles {
+        let files = self.workspace_files();
+        if files.is_empty() { MentionFiles::Unavailable } else { MentionFiles::Ready(files) }
+    }
     /// Whether queued messages are paused (stopped while queue has items).
     fn queue_paused(&self) -> bool {
         false
@@ -752,6 +784,16 @@ pub trait ComposerHost: AppEnv + AppFeedback + AppOverlays {
     /// carries `data-live-guard="you"`.
     fn live_chat_access(&self) -> bool {
         true
+    }
+    /// The Aiden Live button, while it takes the Send button's place (`primaryAction.action ===
+    /// "live"`): the slot holds one button.
+    fn live_send_slot(&self, p: &Pal, t: &Type) -> Option<El> {
+        let _ = (p, t);
+        None
+    }
+    /// The window's height (`dvh`), which bounds the questionnaire card; `None` leaves it unbounded.
+    fn composer_window_height(&self) -> Option<f32> {
+        None
     }
     /// The open chat's design mode controls (`useDesignModeControls`), or `None` when design mode
     /// is unavailable. Controls whose `chat_id != snapshot().chat_id` are ignored.

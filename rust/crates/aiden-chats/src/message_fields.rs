@@ -10,7 +10,7 @@
 //! parsed with a stricter stand-in for TS's identifier privacy check (see
 //! [`parse_subagent_message_reference_v1`]). Both choices drop more than TS, never less.
 
-use aiden_generation_core::recaps::NoRecaps;
+use aiden_generation_core::recaps::InstalledRecaps;
 use aiden_generation_core::timeline::parse_generation_timeline_value;
 use aiden_json::{JsString, Object, Value};
 use aiden_shared::assistant_turn_stats::parse_assistant_turn_stats_v1;
@@ -397,8 +397,9 @@ pub fn insert_stored_message_fields(full: &mut Object, source: &Object) {
         if let Some(pi) = parse_stored_pi_assistant_message(source.get("pi")) {
             full.insert("pi", pi);
         }
-        if let Some(timeline) =
-            source.get("timeline").and_then(|t| parse_generation_timeline_value(t, Some(content_len), None, &NoRecaps))
+        if let Some(timeline) = source
+            .get("timeline")
+            .and_then(|t| parse_generation_timeline_value(t, Some(content_len), None, &InstalledRecaps))
         {
             full.insert("timeline", timeline);
         }
@@ -591,8 +592,9 @@ pub fn rebuild_stored_message(source: &Object, provider_failure: Option<Value>) 
         if let Some(pi) = parse_stored_pi_assistant_message(source.get("pi")) {
             out.insert("pi", pi);
         }
-        if let Some(timeline) =
-            source.get("timeline").and_then(|t| parse_generation_timeline_value(t, Some(content_len), None, &NoRecaps))
+        if let Some(timeline) = source
+            .get("timeline")
+            .and_then(|t| parse_generation_timeline_value(t, Some(content_len), None, &InstalledRecaps))
         {
             out.insert("timeline", timeline);
         }

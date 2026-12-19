@@ -33,6 +33,8 @@ pub struct DesktopGenerationControl {
     pub admission: ChatTurnAdmission,
     /// `chatDeletionGate`.
     pub deleting: Arc<aiden_chats::deletion::ChatDeletionGate>,
+    /// `chatWorkspaceMutationGate`: a chat changing workspaces starts no reply.
+    pub moves: aiden_chats::application::chat_workspace_gate::ChatWorkspaceMutationGate,
 }
 
 impl DesktopGenerationControl {
@@ -67,8 +69,8 @@ impl ChatGenerationControl for DesktopGenerationControl {
     }
 
     fn begin_chat_workspace_change(&self, chat_id: &str) -> Option<Release> {
-        // A chat whose workspace may change is idle; a live one keeps this refused, as TS does.
-        (!self.busy(chat_id)).then(|| Box::new(|| {}) as Release)
+        let moving = self.moves.try_begin(chat_id, self.busy(chat_id))?;
+        Some(Box::new(move || drop(moving)))
     }
 
     fn begin_chat_deletion(&self, chat_id: &str) -> Release {
@@ -119,20 +121,39 @@ impl ChatDeletionJournal for NoSubagentRuns {
     }
 }
 
-/// The workspace mutation gate: workspace-mutating chat operations (Attach) are not offered from
-/// this service here; the desktop's own workspace flow owns them.
-pub struct DesktopWorkspaceMutationGate;
+/// `workspaceMutationGate`: a chat attaches to a workspace only while that workspace isn't changing.
+pub struct DesktopWorkspaceMutationGate(pub Arc<aiden_skills::workspace_gate::WorkspaceMutationGate>);
 
-impl WorkspaceMutationAdmit for DesktopWorkspaceMutationGate {
-    fn admit(&self, _workspace_id: &str) -> AppResult<Box<dyn WorkspaceMutationAdmission>> {
-        Err("Workspace changes are not available from this view.".to_owned())
+struct HeldAdmission(aiden_skills::workspace_gate::WorkspaceAdmission);
+
+impl WorkspaceMutationAdmission for HeldAdmission {
+    fn aborted(&self) -> bool {
+        self.0.aborted()
+    }
+    fn release(&self) {
+        self.0.release();
     }
 }
+
+impl WorkspaceMutationAdmit for DesktopWorkspaceMutationGate {
+    fn admit(&self, workspace_id: &str) -> AppResult<Box<dyn WorkspaceMutationAdmission>> {
+        match self.0.admit(workspace_id) {
+            Ok(admission) => Ok(Box::new(HeldAdmission(admission))),
+            Err(refusal) => Err(refusal.to_string()),
+        }
+    }
+}
+
+/// `ambientProfiles`: each recent chat's cached ambient options.
+pub type AmbientProfiles =
+    Arc<std::sync::Mutex<aiden_chats::recent_cache::RecentChatCache<crate::hosts::transcript::AmbientContextProfile>>>;
 
 /// What [`crate::app::App`] hands the chat application service: the real stores and the gate.
 pub struct DesktopChatApplicationDeps {
     /// `chatStore`.
     pub store: Arc<ChatStore>,
+    /// The home folder, shown as `~` in what a person reads.
+    pub home: std::path::PathBuf,
     /// `configStore` (the workspace records Attach reads).
     pub stores: Arc<PortableConfigStores>,
     /// The generation side (`llmClient`).
@@ -155,17 +176,43 @@ pub struct DesktopChatApplicationDeps {
     pub triage: Arc<ChatTriageStore>,
     /// `workspaceOperationRegistry`.
     pub workspace_operations: Arc<WorkspaceOperationRegistry>,
+    /// `workspaceApplicationService`: hidden folders for chats moving to No workspace.
+    pub workspaces: Arc<aiden_remote_host::workspace_service::WorkspaceService>,
     /// The staged generative-UI store (v0.3+): inspectable and empty.
     pub empty_artifacts: EmptyStagedArtifacts,
     /// Private subagent history (v0.4): durable chat-deletion roll-forward journal.
     pub subagent_runs: crate::subagents_core::DesktopSubagentDeletionJournal,
     /// `workspaceMutationGate` (Attach is the desktop's own workspace flow).
     pub workspace_gate: DesktopWorkspaceMutationGate,
+    /// The hook service and the runtime its SessionEnd runs on, once the app started.
+    pub hooks: aiden_hooks::HookService,
+    /// See `hooks`.
+    pub hook_runtime: Option<tokio::runtime::Handle>,
+    /// `acpScratch`: the folders agents got for a chat without one.
+    pub acp_scratch: Arc<aiden_acp::scratch_directory::AcpScratchDirectories>,
+    /// `contextPressure`'s cached ambient profiles.
+    pub ambient_profiles: AmbientProfiles,
     /// Live Design Mode & Studio runtime (cleanup, carry, refused workspaces, grants, entry).
     pub design: Arc<crate::design::DesktopDesignRuntime>,
 }
 
 impl DesktopChatApplicationDeps {
+    /// `scheduledTasks`: the profile's scheduler lets go of a chat that was deleted or moved.
+    fn release_chat_tasks(&self, chat_id: &str, moved: bool) -> AppResult<()> {
+        let Some(scheduler) = crate::schedule_runtime::scheduler_for(&self.stores) else { return Ok(()) };
+        crate::schedule_runtime::block_on(&scheduler.handle, async {
+            let store = &scheduler.store;
+            let released =
+                if moved { store.release_moved_chat(chat_id).await } else { store.release_origin_chat(chat_id).await }?;
+            if !released.is_empty() {
+                scheduler.ui.send(crate::app::UiEvent::App(crate::app::AppEvent::Scheduled(
+                    crate::schedule_runtime::ScheduleUiEvent::Changed,
+                )));
+            }
+            Ok(())
+        })
+    }
+
     /// The service over these stores.
     pub fn service(self: &Arc<Self>) -> aiden_chats::application::ChatApplicationService<Self> {
         aiden_chats::application::ChatApplicationService::new(Arc::clone(self))
@@ -220,20 +267,57 @@ impl ChatApplicationDeps for DesktopChatApplicationDeps {
         self.sessions.delete_chat(chat_id)
     }
 
+    fn record_workspace_attached(&self, chat_id: &str, boundary: &Value) -> AppResult<()> {
+        self.sessions.record_workspace_attached(chat_id, boundary).map(drop)
+    }
+
+    fn invalidate_chat_workspace_context(&self, chat_id: &str) {
+        aiden_chat_orchestration::turn_prompt_cache::forget_chat_prompt_cache(chat_id);
+        self.ambient_profiles.lock().unwrap_or_else(std::sync::PoisonError::into_inner).delete(chat_id);
+        self.design.recent_written.forget(chat_id);
+    }
+
+    fn reset_chat_workspace_session(&self, chat_id: &str) -> AppResult<()> {
+        // `endChatWorkspaceSession(chatId, "reattached chat")`.
+        if let Some(runtime) = &self.hook_runtime {
+            crate::chat_hooks::end_workspace_session(&self.hooks, &self.home, runtime, chat_id, "reattached chat");
+        }
+        self.acp_scratch.forget(chat_id);
+        Ok(())
+    }
+
+    fn forget_deleted_chat(&self, chat_id: &str) -> AppResult<()> {
+        self.acp_scratch.forget(chat_id);
+        Ok(())
+    }
+
+    fn release_origin_chat_tasks(&self, chat_id: &str) -> AppResult<()> {
+        self.release_chat_tasks(chat_id, false)
+    }
+
+    fn release_moved_chat_tasks(&self, chat_id: &str) -> AppResult<()> {
+        self.release_chat_tasks(chat_id, true)
+    }
+
+    fn begin_design_operation(&self) -> Option<Release> {
+        let operation = self.design.loader.track_blocking();
+        Some(Box::new(move || drop(operation)))
+    }
+
     fn log_error(&self, area: &str, message: &str, error: &str) {
         eprintln!("aiden: {area}: {message} ({error})");
     }
 
     fn is_protected_scratch_destination(&self, relative_posix: &str, _full: &Path) -> bool {
-        // `.git` internals and the agent config never leave a No workspace folder (`assertAgentMayWriteConfigPath`).
-        relative_posix == ".git" || relative_posix.starts_with(".git/") || relative_posix == ".aiden"
+        // `.git` internals and agent config never leave a No workspace folder (`assertAgentMayWriteConfigPath`).
+        aiden_remote_host::workspace_files::has_workspace_git_segment(relative_posix)
+            || relative_posix == ".aiden"
+            || aiden_tools::coding::is_protected_agent_config_path(relative_posix)
     }
 
     fn workspace_folder_missing(&self, workspace: &Object) -> AppResult<Option<String>> {
-        let folder = workspace.get("folderPath").and_then(Value::as_str).filter(|folder| !folder.is_empty());
-        Ok(folder
-            .filter(|folder| !Path::new(folder).exists())
-            .map(|_| "This workspace's folder is missing.".to_owned()))
+        let record = Value::Object(workspace.clone());
+        Ok(crate::workspace_folder::missing_folder_refusal(&record, &self.home))
     }
 
     fn assert_managed_worktree_admission(&self, workspace: &Object) -> AppResult<()> {
@@ -259,6 +343,11 @@ impl ChatApplicationDeps for DesktopChatApplicationDeps {
 
     fn release_chat_context(&self, chat_id: &str) {
         self.interrupted_waits.forget_chat(chat_id);
+        aiden_chat_orchestration::turn_prompt_cache::forget_chat_prompt_cache(chat_id);
+    }
+
+    fn release_chat_cache_warmer(&self, chat_id: &str) {
+        aiden_agent_runtime::cache_warming::release_chat_cache_warmer(chat_id, None);
     }
 
     fn inbox_state(&self) -> ChatInboxStateStores<'_> {
@@ -266,11 +355,19 @@ impl ChatApplicationDeps for DesktopChatApplicationDeps {
     }
 
     fn can_reserve_no_workspace(&self) -> bool {
-        false
+        true
     }
 
     fn reserve_no_workspace(&self) -> Option<AppResult<NoWorkspaceReservation>> {
-        None
+        Some(
+            self.workspaces
+                .reserve_new_no_workspace()
+                .map(|(workspace, held)| NoWorkspaceReservation { workspace, release: Box::new(move || drop(held)) }),
+        )
+    }
+
+    fn after_chat_removed(&self, workspace_id: &str) -> AppResult<()> {
+        self.workspaces.release_no_workspace_after_chat(workspace_id)
     }
 
     fn design_canvas_cleanup(&self) -> Option<&dyn DesignChatCleanup> {

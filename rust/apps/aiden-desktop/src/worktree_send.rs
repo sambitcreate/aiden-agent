@@ -32,10 +32,10 @@ use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::pal::Tone;
 use aiden_ui::{Pal, Type};
 use aiden_worktrees::{
-    CreateFromBaseRequest, FirstMessageWorktreeDependencies, FirstMessageWorktreeInfo, FirstMessageWorktreeRecord,
-    FirstMessageWorktreeRequest, ManagedWorktree, WorktreeApplicationDependencies, WorktreeCommitError,
-    WorktreeFromBaseResolved, WorktreeFromBaseResult, WorktreeProvisionerDependencies, WorktreeSendDecision,
-    WorktreeSendProgress, WorktreeSendView, create_file_first_message_worktree_ledger,
+    CreateFromBaseRequest, FirstMessageWorktreeBaseSource, FirstMessageWorktreeDependencies, FirstMessageWorktreeInfo,
+    FirstMessageWorktreeRecord, FirstMessageWorktreeRequest, ManagedWorktree, WorktreeApplicationDependencies,
+    WorktreeCommitError, WorktreeFromBaseResolved, WorktreeFromBaseResult, WorktreeProvisionerDependencies,
+    WorktreeSendDecision, WorktreeSendProgress, WorktreeSendView, create_file_first_message_worktree_ledger,
     create_first_message_worktree_coordinator, worktree_commit_error,
 };
 use rune::{El, Key, TextEdit, Tx, col, el, row, text};
@@ -481,14 +481,43 @@ fn record_view(s: &mut App, key: &str) {
     }
 }
 
-/// `draftWorktreeSendBlocker`: why a New worktree draft can't be sent yet.
+/// What [`draft_worktree_send_blocker`] reads.
+#[derive(Debug, Clone, Copy)]
+pub struct DraftWorktreeSendState<'a> {
+    pub git_mode: ChatDraftGitMode,
+    pub sending: bool,
+    pub base_ref: Option<&'a str>,
+    /// The draft already runs in a managed worktree, used as it is.
+    pub in_managed_worktree: bool,
+    pub git_loading: bool,
+    pub is_repo: bool,
+    pub unborn: bool,
+    pub access_off: bool,
+}
+
+/// `draftWorktreeSendBlocker`: why a New worktree draft can't be sent yet. `None` when sending can
+/// go ahead, including in a folder that can't host a worktree.
+pub fn draft_worktree_send_blocker(state: &DraftWorktreeSendState<'_>) -> Option<&'static str> {
+    if state.git_mode != ChatDraftGitMode::Worktree || state.sending || state.in_managed_worktree {
+        return None;
+    }
+    let can_host = state.is_repo && !state.unborn && !state.access_off;
+    (state.git_loading || (can_host && state.base_ref.is_none())).then_some("Reading Git status…")
+}
+
 fn send_blocker(s: &App) -> Option<&'static str> {
     let ws = s.composer_snap.active_workspace_id.as_deref()?;
     let branches = branches_for(s, ws)?;
-    if !branches.info.is_repo || branches.info.unborn {
-        return None;
-    }
-    draft_base_ref(s).is_none().then_some("Reading Git status…")
+    draft_worktree_send_blocker(&DraftWorktreeSendState {
+        git_mode: draft_git_mode(s),
+        sending: false,
+        base_ref: draft_base_ref(s).as_deref(),
+        in_managed_worktree: workspace_record(s, ws).is_some_and(|record| record.get("managedWorktree").is_some()),
+        git_loading: false,
+        is_repo: branches.info.is_repo,
+        unborn: branches.info.unborn,
+        access_off: s.workspace_permission_for(ws) == "none",
+    })
 }
 
 /// Starts a New worktree draft's first send (`startWorktreeFirstSend`). `Ok(false)` when the
@@ -661,6 +690,12 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     changed
 }
 
+/// `worktreeBaseNote`: a quiet note when From origin had no upstream to fetch.
+pub fn worktree_base_note(base_source: FirstMessageWorktreeBaseSource, base_ref: &str) -> Option<String> {
+    (base_source == FirstMessageWorktreeBaseSource::NoUpstream)
+        .then(|| format!("No upstream for {base_ref}; started from local {base_ref}"))
+}
+
 /// The worktree is ready: save the chat in it through the ordinary first send.
 fn finish_in_worktree(s: &mut App, key: &str, info: &FirstMessageWorktreeInfo) {
     let Some(send) = s.worktree_sends.sends.get_mut(key) else { return };
@@ -674,6 +709,9 @@ fn finish_in_worktree(s: &mut App, key: &str, info: &FirstMessageWorktreeInfo) {
         },
     };
     record_view(s, key);
+    if let Some(note) = worktree_base_note(info.base_source, &info.base_ref) {
+        s.toast_now(crate::app::ToastKind::Info, &note, None);
+    }
     s.reload_workspaces();
     let on_this_draft = s.open_chat_id().is_none() && s.draft_id.eq_ignore_ascii_case(key);
     if !on_this_draft {
@@ -1596,7 +1634,10 @@ pub const CHIP_MAX_W: f32 = 224.0;
 pub fn composer_branch_control(s: &App, branch: &str, managed_worktree: bool, p: &Pal, t: &Type) -> El {
     let ws = s.composer_snap.active_workspace_id.clone().unwrap_or_default();
     let branches = branches_for(s, &ws);
-    let uncommitted = branches.map_or(0, |b| b.info.uncommitted);
+    // The closed menu's branches read goes stale, so the count follows Git status when it has one.
+    let probe = &s.environment_ui.git_probe;
+    let probed = probe.is_repo && probe.folder.as_deref().map(Path::new) == folder_of(s, &ws).as_deref();
+    let uncommitted = if probed { probe.changed_files as u64 } else { branches.map_or(0, |b| b.info.uncommitted) };
     let unborn = branches.is_some_and(|b| b.info.unborn);
     let current = branches.and_then(|b| b.current.clone()).unwrap_or_else(|| branch.to_owned());
     let mode = draft_git_mode(s);

@@ -84,18 +84,29 @@ pub fn end_chat_session(app: &App, chat_id: &str) {
     let Some(background) = &app.services.background else {
         return;
     };
-    let _runtime = background.runtime.enter();
-    let service = app.hooks.clone();
+    end_workspace_session(&app.hooks, &app.paths.home, background.runtime.handle(), chat_id, "deleted chat");
+}
+
+/// `endChatWorkspaceSession(chatId, label)` over the app's hook service.
+pub fn end_workspace_session(
+    hooks: &aiden_hooks::HookService,
+    home: &std::path::Path,
+    runtime: &tokio::runtime::Handle,
+    chat_id: &str,
+    label: &'static str,
+) {
+    let _runtime = runtime.enter();
+    let service = hooks.clone();
     aiden_hooks::end_workspace_chat_session(
         chat_id,
-        &app.paths.home.to_string_lossy(),
+        &home.to_string_lossy(),
         Arc::new(move || {
             Arc::new(aiden_chat_orchestration::service::ServiceDispatcher(service.clone()))
                 as Arc<dyn aiden_hooks::HookDispatcher>
         }),
         aiden_hooks::WorkspaceChatHookOptions {
-            on_messages: Some(Arc::new(|lines: Vec<String>| {
-                eprintln!("aiden: SessionEnd hooks for a deleted chat: {}", lines.join("\n"));
+            on_messages: Some(Arc::new(move |lines: Vec<String>| {
+                eprintln!("aiden: SessionEnd hooks for a {label}: {}", lines.join("\n"));
             })),
         },
     );

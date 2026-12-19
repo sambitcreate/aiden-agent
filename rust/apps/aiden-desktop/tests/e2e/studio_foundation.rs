@@ -64,7 +64,7 @@ fn images_row_is_current(app: &AppHarness) -> bool {
 }
 
 fn studio_mounted(app: &AppHarness) -> bool {
-    ["images-studio-home", "images-workflow-detail", "design-canvas-root"].iter().any(|key| app.h.by_key(key).is_some())
+    ["images", "design-canvas-root"].iter().any(|key| app.h.by_key(key).is_some())
 }
 
 /// The normal chat surface: an editable composer, and no studio canvas.

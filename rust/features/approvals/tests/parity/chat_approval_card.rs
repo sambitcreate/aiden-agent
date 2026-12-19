@@ -1088,6 +1088,40 @@ fn a_tall_schedule_review_scrolls_as_one_labelled_region_with_the_notes_outside_
     assert_eq!(h.all_by_role("note").len(), 1, "the scheduling-off note stays in view");
 }
 
+/// The chat's footer gives the card what the composer leaves: in a short window the review shrinks
+/// and scrolls, and the buttons stay inside the card.
+#[test]
+fn a_long_schedule_review_keeps_its_buttons_inside_a_short_card() {
+    fn short(s: &FakeApprovalsHost, _: &mut rune::Cx<FakeApprovalsHost>) -> rune::El {
+        let (p, t) = (Pal::fallback(Scheme::Light), Type::at(14.0, 12.0));
+        // The chat's footer over a message box, as the desktop nests them.
+        let docked = rune::col()
+            .w_full()
+            .shrink()
+            .min_h(0.0)
+            .child(
+                rune::col().w_full().shrink().min_h(0.0).pb(8.0).child(aiden_feature_approvals::view_with(s, &p, &t)),
+            )
+            .child(rune::el().w_full().h(150.0));
+        let footer = rune::col().w_full().shrink().min_h(0.0).child(docked);
+        rune::col().w_full().h_full().child(rune::col().w_full().h(445.0).child(footer))
+    }
+    let steps: Vec<String> = (1..=24)
+        .map(|n| format!("{n}. Review the changes in area {n} and note anything that needs a person."))
+        .collect();
+    let mut state = ApprovalsState::default();
+    state.present(schedule_pending(scheduled_task(aiden_json::json!({ "prompt": (steps.join("\n").as_str()) }))), 1);
+    let mut host = FakeApprovalsHost::new(state);
+    host.window_height = Some(520.0);
+    let mut h = Harness::mount(host, short, (424.0, 520.0), false);
+    h.settle();
+    let rects: Vec<(String, [f32; 4])> =
+        h.elements().into_iter().filter_map(|e| Some((e.key.or(e.text)?, e.rect))).collect();
+    let bottom = |key: &str| h.by_key(key).map(|n| n.info.rect[1] + n.info.rect[3]).expect("shown");
+    assert!(bottom(CARD_KEY) <= 287.5, "{rects:#?}");
+    assert!(bottom("approval-actions") <= bottom(CARD_KEY) - 15.5, "{rects:#?}");
+}
+
 /// ts: a subagent's web search reaches the owner as a plain card with its whole request
 #[test]
 fn a_subagents_web_search_reaches_the_owner_as_a_plain_card_with_its_whole_request() {

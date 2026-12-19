@@ -5,6 +5,8 @@
 //! [`PopoverState`]); `sync` joins or leaves the app's [`LayerStack`] so custom layers know what
 //! covers them. Escape reaches overlays first ([`route_escape`]), then uncovered custom layers.
 
+use std::rc::Rc;
+
 use aiden_theme::generated::{RADII, Z};
 use rune::{Align, El, HasPopup, Icon, Key, ScrollSpec, Side, Transition, Tx, col, el, icon, row, text};
 
@@ -480,6 +482,76 @@ pub struct DialogFrame<'a> {
     pub viewport: (f32, f32),
 }
 
+type RunOverDialog = Rc<dyn Fn(&mut dyn std::any::Any, &mut Tx) -> bool>;
+
+/// A control that sits above every dialog and must not dismiss one (TS: the window controls). The
+/// modal takes every press outside it, so the open dialog runs the control that was pressed. Keep
+/// it in the control's own press handler: it is forgotten once the control is gone.
+pub struct OverDialogs {
+    key: String,
+    rect: rune::Live<[f32; 4]>,
+    run: RunOverDialog,
+}
+
+thread_local! {
+    /// The controls on screen (the UI runs on one thread).
+    static OVER_DIALOGS: std::cell::RefCell<Vec<std::rc::Weak<OverDialogs>>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+    /// The press being handled was on one of them, so it dismisses nothing.
+    static PRESS_HANDLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+impl OverDialogs {
+    /// Registers the control `key`, replacing its previous build.
+    pub fn new<S: 'static>(key: &str, run: impl Fn(&mut S, &mut Tx) + 'static) -> Rc<Self> {
+        OVER_DIALOGS.with(|controls| {
+            let mut controls = controls.borrow_mut();
+            // Rune writes the rect when it moves, so a rebuilt control keeps the one it has.
+            let rect = controls
+                .iter()
+                .filter_map(std::rc::Weak::upgrade)
+                .find(|c| c.key == key)
+                .map_or_else(|| rune::Live::new([0.0; 4]), |c| c.rect.clone());
+            let control = Rc::new(Self {
+                key: key.to_owned(),
+                rect,
+                run: Rc::new(move |s, tx| s.downcast_mut::<S>().map(|s| run(s, tx)).is_some()),
+            });
+            controls.retain(|c| c.upgrade().is_some_and(|c| c.key != key));
+            controls.push(Rc::downgrade(&control));
+            control
+        })
+    }
+
+    /// Where the control is drawn: give it to `El::drawn_rect_into`.
+    pub fn rect(&self) -> &rune::Live<[f32; 4]> {
+        &self.rect
+    }
+
+    /// Runs the control's action.
+    pub fn run<S: 'static>(&self, s: &mut S, tx: &mut Tx) {
+        (self.run)(s, tx);
+    }
+}
+
+/// A modal's `on_any_press`: runs the [`OverDialogs`] control under a press outside the modal.
+fn press_over_dialog<S: 'static>(s: &mut S, button: rune::PointerButton, at: rune::PointerEvent, tx: &mut Tx) {
+    PRESS_HANDLED.set(false);
+    let inside = at.x >= 0.0 && at.y >= 0.0 && at.x <= at.w && at.y <= at.h;
+    if inside || button != rune::PointerButton::Primary {
+        return;
+    }
+    let pressed = OVER_DIALOGS.with(|controls| {
+        controls.borrow().iter().filter_map(std::rc::Weak::upgrade).find(|c| {
+            let [x, y, w, h] = c.rect.get();
+            at.window_x >= x && at.window_y >= y && at.window_x < x + w && at.window_y < y + h
+        })
+    });
+    if let Some(control) = pressed {
+        PRESS_HANDLED.set((control.run)(s, tx));
+    }
+}
+
 /// The dialog content: radius 16, popover fill, modal (or onboarding) shadow, padding 24×20,
 /// title heading2 600, description regular secondary mt 6, a scrolling body mt 16 (`min-h-0
 /// overflow-y-auto px-0.5`), footer mt 20 gap 8 (see [`dialog_footer`]). Escape and outside
@@ -511,7 +583,12 @@ pub fn dialog<S: 'static>(
         .fill(p.popover)
         .px(24.0)
         .py(20.0)
+        .on_any_press(press_over_dialog::<S>)
         .modal_tx(!blocked, move |s: &mut S, tx: &mut Tx| {
+            // Escape dismisses as ever: only a pointer press can be on a window control.
+            if PRESS_HANDLED.take() && !tx.by_keys() {
+                return;
+            }
             // Radix's `onEscapeKeyDown`/`onPointerDownOutside` preventDefault while blocked.
             if !blocked {
                 let ring = dismissal_rings(modality, tx);
@@ -644,6 +721,7 @@ fn alert_dialog_with<S: 'static>(
         .fill(p.popover)
         .px(24.0)
         .py(20.0)
+        .on_any_press(press_over_dialog::<S>)
         .modal_tx(false, move |s: &mut S, tx: &mut Tx| {
             // `onEscapeKeyDown`: `busy && event.preventDefault()`.
             if !busy {
@@ -763,6 +841,8 @@ pub struct MenuItem {
     pub label: String,
     /// Optional trailing detail span (`ml-4 shrink-0 text-small text-tertiary`), e.g. Snooze times.
     pub detail: Option<String>,
+    /// Optional second line under the label (`mt-0.5 block text-small text-tertiary`).
+    pub sublabel: Option<String>,
     pub icon: Option<&'static Icon>,
     pub tone: MenuTone,
     pub disabled: bool,
@@ -775,6 +855,7 @@ impl MenuItem {
             id: id.to_owned(),
             label: label.to_owned(),
             detail: None,
+            sublabel: None,
             icon: None,
             tone: MenuTone::Default,
             disabled: false,
@@ -784,6 +865,12 @@ impl MenuItem {
 
     pub fn detail(mut self, detail: impl Into<String>) -> Self {
         self.detail = Some(detail.into());
+        self
+    }
+
+    /// Adds the second line; it wraps, and the icon stays with the first line (`items-start`).
+    pub fn sublabel(mut self, sublabel: impl Into<String>) -> Self {
+        self.sublabel = Some(sublabel.into());
         self
     }
 
@@ -998,28 +1085,38 @@ pub fn menu<S: 'static>(
             );
         }
         if let Some(i) = item.icon {
-            row_el = row_el.child(icon(i, 16.0).color(ink));
+            let glyph = icon(i, 16.0).color(ink);
+            row_el = if item.sublabel.is_some() {
+                row_el.items_start().py(8.0).child(glyph.mt(2.0))
+            } else {
+                row_el.child(glyph)
+            };
         }
         let label = text(item.label.clone()).font(t.regular).color(ink);
-        row_el = match entry {
-            MenuEntry::Checkbox { sublabel: Some(sub), .. } => row_el.child(
-                col()
-                    .min_w(0.0)
-                    .child(label)
-                    .child(text(sub.clone()).font(t.small).color(if lit { ink } else { p.text3 }).max_w(288.0).wrap()),
-            ),
-            _ if item.detail.is_some() => {
-                let detail = item.detail.as_deref().unwrap_or_default();
-                row_el.child(label.truncate().grow(1.0).min_w(0.0)).child(
-                    text(detail.to_owned())
-                        .key(format!("{key}-{}-detail", item.id))
-                        .font(t.small)
-                        .color(if lit { ink } else { p.text3 })
-                        .ml(16.0),
-                )
-            }
-            _ => row_el.child(label),
-        };
+        row_el =
+            match entry {
+                MenuEntry::Item(MenuItem { sublabel: Some(sub), .. }) => {
+                    row_el.description(sub.clone()).child(col().min_w(0.0).gap(2.0).child(label).child(
+                        text(sub.clone()).font(t.small).color(if lit { ink } else { p.text3 }).max_w(232.0).wrap(),
+                    ))
+                }
+                MenuEntry::Checkbox { sublabel: Some(sub), .. } => {
+                    row_el.child(col().min_w(0.0).child(label).child(
+                        text(sub.clone()).font(t.small).color(if lit { ink } else { p.text3 }).max_w(288.0).wrap(),
+                    ))
+                }
+                _ if item.detail.is_some() => {
+                    let detail = item.detail.as_deref().unwrap_or_default();
+                    row_el.child(label.truncate().grow(1.0).min_w(0.0)).child(
+                        text(detail.to_owned())
+                            .key(format!("{key}-{}-detail", item.id))
+                            .font(t.small)
+                            .color(if lit { ink } else { p.text3 })
+                            .ml(16.0),
+                    )
+                }
+                _ => row_el.child(label),
+            };
         if let MenuEntry::Sub { open, .. } = entry {
             row_el = row_el
                 .has_popup(HasPopup::Menu)

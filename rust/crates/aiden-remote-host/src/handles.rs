@@ -202,17 +202,7 @@ pub struct FilesystemIdentity {
 
 /// `isPathInside(root, candidate)` with `path.relative`'s semantics.
 pub fn is_path_inside(root: &str, candidate: &str) -> bool {
-    let root = Path::new(root);
-    let candidate = Path::new(candidate);
-    let Ok(relative) = candidate.strip_prefix(root) else {
-        return false;
-    };
-    if relative.as_os_str().is_empty() {
-        return true;
-    }
-    // `path.relative` returns a path without a leading separator only inside the tree; a `..`
-    // component means the candidate is a sibling or ancestor.
-    !relative.starts_with("..")
+    aiden_fs::path_containment::is_path_inside(Path::new(root), Path::new(candidate))
 }
 
 /// The filesystem seam, so tests can drive swaps deterministically.

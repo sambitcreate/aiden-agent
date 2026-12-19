@@ -127,6 +127,19 @@ impl ChatReadMarkersSnapshot {
     }
 }
 
+/// `applyChatReadMarkersSnapshot`: ignores a late snapshot, so an initial read can't undo a newer
+/// change.
+#[must_use]
+pub fn apply_chat_read_markers_snapshot(
+    current: Option<ChatReadMarkersSnapshot>,
+    snapshot: ChatReadMarkersSnapshot,
+) -> ChatReadMarkersSnapshot {
+    match current {
+        Some(current) if snapshot.revision < current.revision => current,
+        _ => snapshot,
+    }
+}
+
 /// `MAX_CHAT_READ_MARKERS`.
 pub const MAX_CHAT_READ_MARKERS: usize = 10_000;
 

@@ -1,7 +1,7 @@
 //! port-of: renderer/components/chat-sidebar-scope.test.tsx
 //!
 //! The mounted shell with design mode's scope. The last TS case (a refused Design canvas on
-//! delete) belongs to the app, not the shell, and is excluded in the ledger.
+//! delete) needs the app, so it runs in `apps/aiden-desktop/tests/parity/chat_sidebar_scope.rs`.
 
 use aiden_rune_test::Harness;
 use aiden_shell::fake::FakeShell;

@@ -23,7 +23,7 @@ use aiden_compaction::chat_sync::{
     VisibleTurnLease, begin_pi_visible_turn_lease_owned, sync_chat_messages_to_pi_session,
 };
 use aiden_generation_core::messages::PiModelRef;
-use aiden_json::Value;
+use aiden_json::{Object, Value};
 use aiden_pi_ai::Model;
 use aiden_protocol::ChatMessage;
 
@@ -51,6 +51,11 @@ pub(crate) fn prior_visible_messages(
 /// Every saved visible message of `chat_id`, oldest first.
 fn saved_messages(store: &ChatStore, chat_id: &str) -> Vec<ChatMessage> {
     let Ok(Some(chat)) = store.get(chat_id) else { return Vec::new() };
+    chat_messages(&chat)
+}
+
+/// The visible messages of one saved chat record, oldest first.
+pub(crate) fn chat_messages(chat: &Object) -> Vec<ChatMessage> {
     chat.get("messages")
         .and_then(Value::as_array)
         .map(|messages| messages.iter().filter_map(|message| aiden_json::from_value_ref(message).ok()).collect())

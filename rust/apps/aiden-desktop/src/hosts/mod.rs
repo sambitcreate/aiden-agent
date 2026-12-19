@@ -13,12 +13,12 @@ pub(crate) mod models;
 mod onboarding;
 mod providers;
 pub(crate) mod scheduled;
-mod settings;
+pub(crate) mod settings;
 mod shell;
 pub(crate) mod storage; // NOTE R-sched: split from scheduled.rs
 pub(crate) mod transcript;
 pub(crate) mod voice;
-pub(crate) mod web_search;
+pub mod web_search;
 pub(crate) mod web_search_existing_auth;
 
 use aiden_core::Platform;

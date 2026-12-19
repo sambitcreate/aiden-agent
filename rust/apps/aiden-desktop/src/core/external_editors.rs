@@ -2,6 +2,7 @@
 //! `renderer/lib/editor-preference.ts`).
 
 use std::collections::HashSet;
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -648,54 +649,106 @@ pub fn discover_external_editors(platform: Platform, env: &EnvSnapshot) -> Vec<R
     editors
 }
 
-/// Opens `folder_path` in `editor` (`openFolderInExternalEditor`), checking the directory first.
-pub fn open_folder_in_editor(
-    editor: &ResolvedExternalEditor,
-    folder_path: &Path,
-    opener: &dyn Opener,
-) -> Result<(), String> {
-    let meta = std::fs::metadata(folder_path)
-        .map_err(|_| format!("Workspace folder is no longer available: {}", folder_path.display()))?;
-    if !meta.is_dir() {
-        return Err(format!("Workspace path is not a folder: {}", folder_path.display()));
+/// Starts an installed editor's own program or app bundle on a folder (`launchApplication`).
+pub trait EditorLauncher {
+    /// Runs `program` with exactly `args`, never through a shell. A bundle launch (`wait`) reports
+    /// the launcher's own failure; an editor started directly may live until it is closed, so only
+    /// its start is checked.
+    fn launch(&self, program: &Path, args: &[&OsStr], wait: bool) -> std::io::Result<()>;
+}
+
+/// The real launcher: child processes with no standard streams.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SystemEditorLauncher;
+
+impl EditorLauncher for SystemEditorLauncher {
+    fn launch(&self, program: &Path, args: &[&OsStr], wait: bool) -> std::io::Result<()> {
+        let mut command = Command::new(program);
+        command.args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        #[cfg(unix)]
+        {
+            // `detached: true`: the editor outlives Aiden and its signals.
+            use std::os::unix::process::CommandExt as _;
+            command.process_group(0);
+        }
+        let mut child = command.spawn_locked()?;
+        if !wait {
+            // Reaped when the editor closes, so it never stays behind as a zombie.
+            std::thread::spawn(move || child.wait());
+            return Ok(());
+        }
+        let status = child.wait()?;
+        if status.success() { Ok(()) } else { Err(std::io::Error::other(format!("the launcher ended with {status}"))) }
     }
+}
+
+/// `launchApplicationBundle`: `/usr/bin/open -b <bundle id> <folder>`.
+pub fn launch_application_bundle(
+    bundle_id: &str,
+    folder_path: &Path,
+    launcher: &dyn EditorLauncher,
+) -> std::io::Result<()> {
+    launcher.launch(
+        Path::new("/usr/bin/open"),
+        &[OsStr::new("-b"), OsStr::new(bundle_id), folder_path.as_os_str()],
+        true,
+    )
+}
+
+/// What [`open_folder_in_external_editor`] reaches outside this module.
+pub struct OpenFolderInEditor<'a> {
+    /// The computer's platform (an editor may have no supported launcher on Linux).
+    pub platform: Platform,
+    /// A fresh discovery: an editor may have gone since the menu was drawn.
+    pub editors: &'a dyn Fn() -> Vec<ResolvedExternalEditor>,
+    /// Opens a folder in the platform file manager.
+    pub opener: &'a dyn Opener,
+    /// Starts an editor.
+    pub launcher: &'a dyn EditorLauncher,
+}
+
+/// `openFolderInExternalEditor`: checks the editor id and the folder, looks for the editor again,
+/// then opens the folder in it.
+pub fn open_folder_in_external_editor(
+    folder_path: &Path,
+    editor_id: &str,
+    deps: &OpenFolderInEditor<'_>,
+) -> Result<(), String> {
+    let definition = EXTERNAL_EDITOR_DEFINITIONS
+        .iter()
+        .find(|definition| definition.id == editor_id)
+        .ok_or_else(|| format!("Unknown editor: {editor_id}"))?;
+    // An absolute path can never be read as one of the editor's options.
+    let folder = std::path::absolute(folder_path)
+        .map_err(|_| format!("Workspace folder is no longer available: {}", folder_path.display()))?;
+    let meta = std::fs::metadata(&folder)
+        .map_err(|_| format!("Workspace folder is no longer available: {}", folder.display()))?;
+    if !meta.is_dir() {
+        return Err(format!("Workspace path is not a folder: {}", folder.display()));
+    }
+    let Some(editor) = (deps.editors)().into_iter().find(|editor| editor.id == editor_id) else {
+        let supported = matches!(editor_id, "finder" | "file-manager")
+            || !definition.linux_executables.is_empty()
+            || !definition.linux_flatpaks.is_empty();
+        return Err(if deps.platform == Platform::Linux && !supported {
+            format!("Opening {} from Aiden is not supported on Linux.", definition.label)
+        } else {
+            format!("{} is no longer installed.", definition.label)
+        });
+    };
+    let failed = |error: &dyn std::fmt::Display| format!("Could not open workspace in {}: {error}", editor.label);
     match &editor.launch {
-        EditorLaunch::FileManager => opener
-            .open(OpenRequest::Path(folder_path.to_path_buf()))
-            .map_err(|err| format!("Could not open workspace in {}: {err}", editor.label)),
+        EditorLaunch::FileManager => deps.opener.open(OpenRequest::Path(folder)).map_err(|error| failed(&error)),
         EditorLaunch::Bundle { bundle_id } => {
-            let status = Command::new("/usr/bin/open")
-                .args(["-b", bundle_id])
-                .arg(folder_path)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn_locked()
-                .and_then(|mut child| child.wait())
-                .map_err(|err| format!("Could not open workspace in {}: {err}", editor.label))?;
-            if status.success() { Ok(()) } else { Err(format!("Could not open workspace in {}.", editor.label)) }
+            launch_application_bundle(bundle_id, &folder, deps.launcher).map_err(|error| failed(&error))
         }
         EditorLaunch::Executable { executable_path } => {
-            Command::new(executable_path)
-                .arg(folder_path)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn_locked()
-                .map_err(|err| format!("Could not open workspace in {}: {err}", editor.label))?;
-            Ok(())
+            deps.launcher.launch(executable_path, &[folder.as_os_str()], false).map_err(|error| failed(&error))
         }
-        EditorLaunch::Flatpak { executable_path, application_id } => {
-            Command::new(executable_path)
-                .args(["run", application_id])
-                .arg(folder_path)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn_locked()
-                .map_err(|err| format!("Could not open workspace in {}: {err}", editor.label))?;
-            Ok(())
-        }
+        EditorLaunch::Flatpak { executable_path, application_id } => deps
+            .launcher
+            .launch(executable_path, &[OsStr::new("run"), OsStr::new(application_id), folder.as_os_str()], false)
+            .map_err(|error| failed(&error)),
     }
 }
 

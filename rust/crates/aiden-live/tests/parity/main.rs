@@ -16,6 +16,7 @@ mod app_control_screen;
 mod assistant_live_handlers;
 mod assistant_live_parse;
 mod assistant_live_status;
+mod assistant_ui;
 mod computer_use_bridge;
 mod display_source_picker;
 mod feature_flag;

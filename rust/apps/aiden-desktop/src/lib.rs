@@ -6,6 +6,9 @@
 pub mod analytics_wiring;
 pub mod app;
 pub mod app_controls;
+pub mod attach_workspace;
+mod attachment_intake;
+pub mod mention_index;
 // NOTE G-agent: workspace artifacts store/runner/handlers/tool and Environment panel Artifacts tab.
 pub mod artifacts_ui;
 // NOTE H1-bot-computers: desktop Bot computers host/control/sessions/viewer wiring (Plan §10).
@@ -26,11 +29,13 @@ pub mod browser_tool_port;
 pub mod chat_application;
 pub mod chat_copy_export;
 pub mod chat_hooks;
+pub mod chat_lead;
 pub mod child_chats;
 pub mod command_palette;
 pub mod commands;
 pub mod computer_use;
 pub mod core;
+pub mod create_images;
 pub mod credential_snapshot;
 pub mod design;
 pub mod devices;
@@ -42,6 +47,7 @@ pub mod dictation_linux;
 pub mod dictation_sounds;
 pub mod dock_badge;
 pub mod environment_ui;
+pub mod follow_through;
 pub mod follow_through_chips;
 pub mod git_queries;
 pub mod git_review_ui;
@@ -50,6 +56,7 @@ pub mod goal_turn_hooks;
 pub mod hosts;
 pub mod html_guests;
 pub mod image_actions;
+pub mod image_generation;
 pub mod keep_awake;
 pub mod launch;
 pub mod limits_settings;
@@ -59,12 +66,15 @@ pub mod live;
 pub mod menu;
 pub mod notice_delivery;
 pub mod notifications;
+pub mod onboarding_reset;
 pub mod online_signal;
 pub mod periodic_wake;
 // NOTE G-peers: paired computers registry, manager, discovery, sidebar/host routes & project clone.
 pub mod peer_sidebar;
 pub mod peer_storage;
 pub mod peers;
+pub mod profile_page;
+pub mod prompt_cache;
 pub mod providers;
 pub mod remote_chat;
 pub use providers::onboarding;
@@ -85,6 +95,7 @@ pub mod startup_artifacts;
 // NOTE G-subcore: durable subagent run store, transcript store, runtime diagnostics, and chat-deletion journal.
 pub mod subagents_core;
 // NOTE G-subtools: subagent file-mutation/workspace-write, MCP, shell, web-proxy, watchdog+LSP, and workflows.
+pub mod step_recaps;
 pub mod subagent_detail_reads;
 pub mod subagent_health_metrics;
 pub mod subagent_inference;
@@ -106,7 +117,9 @@ pub mod ui_state;
 pub mod view;
 pub mod window_state;
 pub mod workspace_folder;
+pub mod workspace_host;
 pub mod workspace_intake;
+pub mod workspace_remove;
 pub mod workspaces;
 pub mod worktree_send;
 // NOTE R-git-wt: managed worktree Delete / Restore and launch deletion reconciliation.
@@ -250,6 +263,14 @@ pub fn rune_app(init: impl FnOnce() -> App + 'static, state: &MainWindowState) -
     let app = window_state::install(app);
     let mut app = app
         .on_close_request(|s, tx| s.handle_close_request(tx))
+        // The Dock's Quit, logout and shutdown ask what the menu's Quit asks (`before-quit`).
+        .on_quit_request(|s, tx| {
+            if create_images::may_close(s, create_images::CloseRequest::Quit, tx) {
+                rune::QuitResponse::Quit
+            } else {
+                rune::QuitResponse::Defer
+            }
+        })
         .on_popup_menu(on_popup_menu)
         .modifier_keys()
         .on_modifiers(on_modifiers)

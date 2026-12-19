@@ -17,7 +17,7 @@ use aiden_browser::design_page::{DesignPageEvent, DesignPageFrame, DesignPageMes
 use aiden_browser::engine::BrowserEngine;
 use aiden_core::{Clock as _, SystemClock};
 use aiden_design_canvas::app_frames::app_frame_guard::{
-    GuardContext, GuardNavigation, RedirectAction, decide_frame_navigation, decide_redirect,
+    GuardContext, GuardNavigation, RedirectAction, decide_blocked_load, decide_frame_navigation, decide_redirect,
 };
 use aiden_design_canvas::app_frames::app_frame_ref::{FrameLike, MainFrameOwner, NamedFrameRef, app_frame_ref};
 use aiden_design_canvas::app_frames::app_frame_registry::{AdmitInitiator, AppFrameRegistry, FrameEventPayload};
@@ -260,9 +260,7 @@ struct AidenPorts;
 
 impl LoopbackPortsProvider for AidenPorts {
     fn snapshot(&self) -> HashSet<u16> {
-        let mut ports: HashSet<u16> =
-            aiden_remote_server::loopback_ports::aiden_loopback_ports().ports().into_iter().collect();
-        ports.extend(aiden_mcp_oauth::loopback::aiden_loopback_ports().ports());
+        let mut ports: HashSet<u16> = aiden_core::loopback_ports::aiden_loopback_ports().ports().into_iter().collect();
         ports.extend(aiden_devices::device_hub_proxy::proxy_loopback_ports());
         ports
     }
@@ -491,7 +489,8 @@ impl DesignPageBroker {
             DesignPageEvent::Fetch { tab_id, id, url, method } => self.read_file(tab_id, id, url, method),
             DesignPageEvent::Commit { tab_id, url, status } => self.committed(&tab_id, &url, status),
             DesignPageEvent::Failed { tab_id, url, code } => {
-                if (-1_000..0).contains(&code) && !NOT_LOAD_FAILURES.contains(&code) {
+                let put_back = self.put_back(&tab_id, &url, code);
+                if !put_back && (-1_000..0).contains(&code) && !NOT_LOAD_FAILURES.contains(&code) {
                     self.load_failed(&tab_id, &url, AppFrameLoadFailure::Network { code });
                 }
             }
@@ -640,8 +639,46 @@ impl DesignPageBroker {
         }
     }
 
+    /// A way out the frame's embedder refused: Chromium shows its blocked page in the frame, so
+    /// the refusal is reported as the guard's would be and the canvas puts the frame back.
+    fn put_back(&self, tab_id: &str, url: &str, code: i64) -> bool {
+        let frame = lock(&self.window.pages).records.get(tab_id).map(|record| {
+            Arc::new(FrameSnapshot {
+                id: record.node_id,
+                url: record.url.clone(),
+                origin: origin_of(&record.url, RENDERER_ORIGIN),
+                name: record.name.clone(),
+                parent: Some(main_frame()),
+            })
+        });
+        let (Some(frame), Some(network), Ok(code)) = (frame, self.network.get(), i32::try_from(code)) else {
+            return false;
+        };
+        let (id, registry, own_ports) = (frame.id, &network.registry, self.own_ports());
+        let frame = app_frame_ref(frame, Some(MAIN_FRAME_ID));
+        let context = GuardContext {
+            design_live: self.live.load(Ordering::Acquire),
+            registry: Some(registry),
+            v1: &self.v1,
+            renderer_origin: RENDERER_ORIGIN,
+            own_ports: &own_ports,
+        };
+        let Some(verdict) = decide_blocked_load(url, code, false, Some(frame.as_ref()), &context) else {
+            return false;
+        };
+        registry.report_blocked(Some(frame.as_ref()), &verdict.blocked);
+        if let Some(url) = verdict.refused_url {
+            registry.emit_for(id, FrameEventPayload::NavigationRefused { url });
+        }
+        registry.emit_for(id, FrameEventPayload::NavigationRestore);
+        true
+    }
+
     /// `load-failed`, only for the app's own document on the origin the frame was admitted on.
     fn load_failed(&self, tab_id: &str, url: &str, failure: AppFrameLoadFailure) {
+        if !self.live.load(Ordering::Acquire) {
+            return;
+        }
         let Some(node_id) = lock(&self.window.pages).records.get(tab_id).map(|r| r.node_id) else { return };
         let Some(registry) = self.network.get().map(|n| &n.registry) else { return };
         let frame = app_frame_ref(

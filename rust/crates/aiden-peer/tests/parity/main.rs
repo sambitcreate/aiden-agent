@@ -10,6 +10,7 @@
 )]
 
 mod aiden_remote_service_peer_routes;
+mod chat_row;
 mod chat_session_control;
 mod host_resources;
 mod new_chat_targets;

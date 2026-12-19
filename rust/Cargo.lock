@@ -842,6 +842,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "aiden-create-images"
+version = "0.1.0"
+dependencies = [
+ "aiden-chats",
+ "aiden-core",
+ "aiden-fs",
+ "aiden-image-generation",
+ "aiden-json",
+ "aiden-limits",
+ "aiden-pi-ai",
+ "aiden-secrets",
+ "aiden-shared",
+ "aiden-studio",
+ "aiden-testkit",
+ "async-trait",
+ "base64 0.23.1",
+ "futures-util",
+ "pretty_assertions",
+ "regex",
+ "rusqlite",
+ "rustix 1.1.6",
+ "serde",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
 name = "aiden-design-canvas"
 version = "0.1.0"
 dependencies = [
@@ -929,6 +957,7 @@ dependencies = [
  "aiden-computer-use",
  "aiden-config",
  "aiden-core",
+ "aiden-create-images",
  "aiden-design-canvas",
  "aiden-design-core",
  "aiden-devices",
@@ -943,6 +972,7 @@ dependencies = [
  "aiden-feature-composer",
  "aiden-feature-design-mode",
  "aiden-feature-devices",
+ "aiden-feature-images",
  "aiden-feature-live",
  "aiden-feature-models",
  "aiden-feature-onboarding",
@@ -962,6 +992,7 @@ dependencies = [
  "aiden-goals",
  "aiden-hooks",
  "aiden-icons",
+ "aiden-image-generation",
  "aiden-json",
  "aiden-keep-awake",
  "aiden-kernel",
@@ -1080,6 +1111,7 @@ dependencies = [
  "aiden-agent-core",
  "aiden-agent-runtime",
  "aiden-agent-testkit",
+ "aiden-approvals",
  "aiden-artifacts",
  "aiden-chats",
  "aiden-composer-core",
@@ -1087,6 +1119,7 @@ dependencies = [
  "aiden-fs",
  "aiden-generation-core",
  "aiden-genui-core",
+ "aiden-image-generation",
  "aiden-json",
  "aiden-pi-ai",
  "aiden-shared",
@@ -1284,6 +1317,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "aiden-feature-images"
+version = "0.1.0"
+dependencies = [
+ "aiden-create-images",
+ "aiden-icons",
+ "aiden-image-generation",
+ "aiden-json",
+ "aiden-rune-test",
+ "aiden-shared",
+ "aiden-theme",
+ "aiden-ui",
+ "pretty_assertions",
+ "rune",
+ "rune-core",
+ "time",
+ "uuid",
+]
+
+[[package]]
 name = "aiden-feature-live"
 version = "0.1.0"
 dependencies = [
@@ -1452,6 +1504,7 @@ dependencies = [
  "aiden-generation-core",
  "aiden-hooks",
  "aiden-icons",
+ "aiden-image-generation",
  "aiden-json",
  "aiden-kernel",
  "aiden-keymap",
@@ -1520,10 +1573,13 @@ version = "0.1.0"
 dependencies = [
  "aiden-artifacts",
  "aiden-browser",
+ "aiden-chats",
  "aiden-composer-core",
  "aiden-core",
  "aiden-genui-core",
  "aiden-icons",
+ "aiden-image-generation",
+ "aiden-json",
  "aiden-markdown",
  "aiden-protocol",
  "aiden-rune-test",
@@ -1732,6 +1788,32 @@ dependencies = [
  "pretty_assertions",
  "rune",
  "rune-core",
+]
+
+[[package]]
+name = "aiden-image-generation"
+version = "0.1.0"
+dependencies = [
+ "aiden-chats",
+ "aiden-core",
+ "aiden-fs",
+ "aiden-json",
+ "aiden-net-trust",
+ "aiden-pi-ai",
+ "aiden-secrets",
+ "aiden-testkit",
+ "async-trait",
+ "base64 0.23.1",
+ "futures-util",
+ "pretty_assertions",
+ "regex",
+ "serde",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "ureq",
+ "url",
 ]
 
 [[package]]

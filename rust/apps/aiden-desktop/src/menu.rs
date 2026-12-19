@@ -269,7 +269,7 @@ pub fn popup_pick(s: &mut App, picked: &str, tx: &mut Tx) -> bool {
     }
     match picked {
         "role:quit" => {
-            tx.quit();
+            crate::create_images::quit(s, tx);
             true
         }
         "role:close" => {
@@ -453,7 +453,7 @@ fn role_menu_item(role: aiden_keymap::menu::MenuRole) -> Option<MenuItem<App>> {
     use aiden_keymap::menu::MenuRole;
     let mut item = match role {
         MenuRole::Quit => {
-            MenuItem::with_action("Quit Aiden", |_, tx: &mut Tx| tx.quit()).key_equivalent(rune_shortcut("mod+q")?)
+            MenuItem::with_action("Quit Aiden", crate::create_images::quit).key_equivalent(rune_shortcut("mod+q")?)
         }
         MenuRole::Close => MenuItem::with_action("Close Window", |s: &mut App, tx: &mut Tx| close_window(s, tx))
             .key_equivalent(rune_shortcut("mod+w")?),

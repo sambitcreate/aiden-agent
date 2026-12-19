@@ -11,7 +11,7 @@
 //! from Chromium: data without a `v10`/`v11` prefix is refused rather than returned as legacy
 //! plaintext, so a tampered file cannot inject an unencrypted key.
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use aes::cipher::block_padding::Pkcs7;
 use aes::cipher::{BlockModeDecrypt, BlockModeEncrypt, KeyIvInit};
@@ -203,6 +203,9 @@ pub struct ElectronSafeStorage {
     key: Mutex<Option<KeyState>>,
 }
 
+/// Held while a missing item is looked up again and added.
+static ITEM_CREATION: Mutex<()> = Mutex::new(());
+
 impl ElectronSafeStorage {
     /// `platform` and `linux_backend` come from the host ([`Platform::current`],
     /// [`LinuxBackend::select`]); `names` from the resolved profile's app name.
@@ -251,19 +254,33 @@ impl ElectronSafeStorage {
             return KeyState::Ready(derive_key(LINUX_BASIC_PASSWORD, LINUX_ITERATIONS));
         }
         match self.keyring.find_password(&self.names) {
-            KeyLookup::Found(password) => KeyState::Ready(derive_key(trim_newlines(&password), self.iterations())),
-            KeyLookup::NotFound if self.create_missing_item => {
-                let mut raw = Zeroizing::new([0u8; 16]);
-                if getrandom::fill(raw.as_mut()).is_err() {
-                    return KeyState::Unavailable;
-                }
-                let password = Zeroizing::new(node_base64::encode(raw.as_ref()));
-                match self.keyring.add_password(&self.names, password.as_bytes()) {
-                    Ok(()) => KeyState::Ready(derive_key(password.as_bytes(), self.iterations())),
-                    Err(_) => KeyState::Unavailable,
-                }
-            }
+            KeyLookup::Found(password) => self.ready(&password),
+            KeyLookup::NotFound if self.create_missing_item => self.create_item(),
             KeyLookup::NotFound | KeyLookup::AccessDenied | KeyLookup::Unavailable => KeyState::Unavailable,
+        }
+    }
+
+    fn ready(&self, password: &[u8]) -> KeyState {
+        KeyState::Ready(derive_key(trim_newlines(password), self.iterations()))
+    }
+
+    /// Adds the missing item. Every storage in this process shares that one item, so one creates
+    /// at a time and the others then read it: a second add would fail, or replace the first key.
+    fn create_item(&self) -> KeyState {
+        let _creating = ITEM_CREATION.lock().unwrap_or_else(PoisonError::into_inner);
+        match self.keyring.find_password(&self.names) {
+            KeyLookup::Found(password) => return self.ready(&password),
+            KeyLookup::NotFound => {}
+            KeyLookup::AccessDenied | KeyLookup::Unavailable => return KeyState::Unavailable,
+        }
+        let mut raw = Zeroizing::new([0u8; 16]);
+        if getrandom::fill(raw.as_mut()).is_err() {
+            return KeyState::Unavailable;
+        }
+        let password = Zeroizing::new(node_base64::encode(raw.as_ref()));
+        match self.keyring.add_password(&self.names, password.as_bytes()) {
+            Ok(()) => self.ready(password.as_bytes()),
+            Err(_) => KeyState::Unavailable,
         }
     }
 

@@ -83,12 +83,62 @@ pub struct WorkspaceFolderState {
     pub cached_branch: Option<(String, Option<String>)>,
 }
 
-/// `workspaceFolderCheckApplies` (`workspace-folder-presence.ts`).
-pub fn workspace_folder_check_applies(record: &Value) -> bool {
-    let folder = record.get("folderPath").and_then(Value::as_str).is_some_and(|s| !s.is_empty());
-    let no_workspace = record.get("noWorkspace").and_then(Value::as_bool) == Some(true);
-    let permission_none = record.get("permission").and_then(Value::as_str) == Some("none");
-    folder && !no_workspace && !permission_none
+pub use aiden_remote_server::chats::{checked_workspace_folder, workspace_folder_check_applies};
+
+/// `WorkspaceFolderPresence`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkspaceFolderPresence {
+    /// The folder is on disk.
+    Present,
+    /// The folder is gone, or something else is in its place.
+    Missing,
+    /// The check itself could not answer.
+    Unknown,
+}
+
+/// `workspaceFolderPresence`, from what reading the folder's metadata answered (`is_dir`). Permission
+/// or I/O trouble is not proof the folder is gone; the tools report those themselves.
+pub fn workspace_folder_presence(is_dir: std::io::Result<bool>) -> WorkspaceFolderPresence {
+    use std::io::ErrorKind::{NotADirectory, NotFound};
+    match is_dir {
+        Ok(true) => WorkspaceFolderPresence::Present,
+        Ok(false) => WorkspaceFolderPresence::Missing,
+        Err(error) if matches!(error.kind(), NotFound | NotADirectory) => WorkspaceFolderPresence::Missing,
+        Err(_) => WorkspaceFolderPresence::Unknown,
+    }
+}
+
+/// Reads whether `folder` is a folder.
+pub fn read_is_dir(folder: &str) -> std::io::Result<bool> {
+    std::fs::metadata(folder).map(|metadata| metadata.is_dir())
+}
+
+/// `workspaceFolderMissing` (`workspace-folder-presence.ts`): the folder is checked and gone.
+pub fn workspace_folder_missing(record: &Value) -> bool {
+    workspace_folder_missing_with(record, read_is_dir)
+}
+
+/// [`workspace_folder_missing`] with its folder read.
+pub fn workspace_folder_missing_with(record: &Value, is_dir: impl Fn(&str) -> std::io::Result<bool>) -> bool {
+    workspace_folder_check_applies(record)
+        && checked_workspace_folder(record)
+            .is_some_and(|folder| workspace_folder_presence(is_dir(folder)) == WorkspaceFolderPresence::Missing)
+}
+
+/// `workspaceFolderMissingText`: why a turn can't start in this workspace, or `None` when it can
+/// (`assertWorkspaceFolderPresent`). Aiden chose a worktree's folder, so its path is left out.
+pub fn missing_folder_refusal(record: &Value, home: &Path) -> Option<String> {
+    if !workspace_folder_missing(record) {
+        return None;
+    }
+    let name = record.get("name").and_then(Value::as_str).unwrap_or("Workspace");
+    if record.get("managedWorktree").is_some() {
+        return Some(format!(
+            "The worktree folder for “{name}” is missing. Restore it, or start the chat in another workspace."
+        ));
+    }
+    let folder = record.get("folderPath").and_then(Value::as_str).map(|folder| display_folder(folder, home));
+    Some(workspace_folder_missing_message(name, folder.as_deref()))
 }
 
 /// `workspaceFolderMissingMessage` (`workspace-folder-presence.ts`).
@@ -201,26 +251,115 @@ pub fn git_service(s: &App) -> GitService {
     git_service_from_env(&s.env)
 }
 
-fn display_folder(folder: &str, home: &Path) -> String {
-    let home_str = home.to_string_lossy();
-    if !home_str.is_empty()
-        && let Some(rest) = folder.strip_prefix(home_str.as_ref())
-    {
-        return format!("~{rest}");
+/// `displayWorkspaceFolder`: the folder with the home folder shown as `~`.
+pub fn display_folder(folder: &str, home: &Path) -> String {
+    match Path::new(folder).strip_prefix(home) {
+        Ok(rest) if !home.as_os_str().is_empty() && rest.as_os_str().is_empty() => "~".to_owned(),
+        Ok(rest) if !home.as_os_str().is_empty() => format!("~/{}", rest.display()),
+        _ => folder.to_owned(),
     }
-    folder.to_owned()
 }
 
-fn find_main_workspace_for_repo(s: &App, repo_path: &Path) -> Option<(String, String)> {
-    let canonical_repo = std::fs::canonicalize(repo_path).unwrap_or_else(|_| repo_path.to_path_buf());
-    s.workspaces.iter().find_map(|w| {
-        if w.managed_worktree || w.no_workspace {
-            return None;
-        }
-        let folder = w.folder_path.as_deref()?;
-        let p = Path::new(folder);
-        let c = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-        (c == canonical_repo).then(|| (w.id.clone(), w.name.clone()))
+/// `MissingWorktreeGit`: what Restore has to know first.
+pub trait MissingWorktreeGit {
+    /// The branch still exists.
+    ///
+    /// # Errors
+    /// Git can't answer.
+    fn branch_exists(&self, repository: &Path, branch: &str) -> Result<bool, String>;
+    /// Every worktree's folder and branch.
+    ///
+    /// # Errors
+    /// Git can't answer.
+    fn worktrees(&self, repository: &Path) -> Result<Vec<(PathBuf, Option<String>)>, String>;
+    /// An Aiden Remove of this worktree has not finished.
+    ///
+    /// # Errors
+    /// The removal's journal can't be read.
+    fn deletion_pending(&self, worktree: &Path, git_dir: &Path, token: &str) -> Result<bool, String>;
+    /// Whether a folder exists.
+    fn folder_exists(&self, folder: &Path) -> bool;
+}
+
+impl MissingWorktreeGit for GitService {
+    fn branch_exists(&self, repository: &Path, branch: &str) -> Result<bool, String> {
+        GitService::branch_exists(self, repository, branch).map_err(|error| error.to_string())
+    }
+    fn worktrees(&self, repository: &Path) -> Result<Vec<(PathBuf, Option<String>)>, String> {
+        let worktrees = self.list_worktrees(repository).map_err(|error| error.to_string())?;
+        Ok(worktrees.into_iter().map(|entry| (entry.path, entry.branch)).collect())
+    }
+    fn deletion_pending(&self, worktree: &Path, git_dir: &Path, token: &str) -> Result<bool, String> {
+        self.managed_worktree_deletion_pending(worktree, git_dir, token).map_err(|error| error.to_string())
+    }
+    fn folder_exists(&self, folder: &Path) -> bool {
+        folder.is_dir()
+    }
+}
+
+/// The same folder, however it was spelled (a symlink, or letter case on macOS).
+fn same_folder(left: &Path, right: &Path) -> bool {
+    left == right
+        || std::fs::canonicalize(left).is_ok_and(|left| std::fs::canonicalize(right).is_ok_and(|right| left == right))
+}
+
+/// `missingWorktreeOptions`: what the notice for a deleted managed worktree can offer. Restore needs
+/// its branch, free of other worktrees, no unfinished removal, and the folder it lived in. A new chat
+/// goes to the workspace for the same folder in the main checkout, else the repository root. A Git
+/// error only takes Restore away.
+pub fn missing_worktree_options(
+    record: &Value,
+    workspaces: &[Value],
+    git: &dyn MissingWorktreeGit,
+) -> Option<MissingWorktreeOptions> {
+    let managed = record.get("managedWorktree")?;
+    let string = |value: &Value, key: &str| value.get(key).and_then(Value::as_str).map(str::to_owned);
+    let branch = string(managed, "branch")?;
+    let repository_path = PathBuf::from(string(managed, "repositoryPath")?);
+    let folder = string(record, "folderPath");
+    let worktree_path = PathBuf::from(string(managed, "worktreePath").or_else(|| folder.clone())?);
+    let no_access = |record: &Value| record.get("permission").and_then(Value::as_str) == Some("none");
+    let restorable = || -> Result<bool, String> {
+        let (Some(git_dir), Some(token)) = (string(managed, "worktreeGitDir"), string(managed, "ownershipToken"))
+        else {
+            return Ok(false);
+        };
+        Ok(!no_access(record)
+            && worktree_path.parent().is_some_and(|parent| git.folder_exists(parent))
+            && !git.deletion_pending(&worktree_path, Path::new(&git_dir), &token)?
+            && git.branch_exists(&repository_path, &branch)?
+            && !git
+                .worktrees(&repository_path)?
+                .iter()
+                .any(|(path, held)| held.as_deref() == Some(branch.as_str()) && *path != worktree_path))
+    };
+    let restorable = restorable().unwrap_or(false);
+    let subpath = folder
+        .and_then(|folder| Path::new(&folder).strip_prefix(&worktree_path).ok().map(Path::to_path_buf))
+        .unwrap_or_default();
+    let eligible = || {
+        workspaces.iter().filter(|candidate| {
+            candidate.get("managedWorktree").is_none()
+                && candidate.get("scratch").and_then(Value::as_bool) != Some(true)
+                && !no_access(candidate)
+        })
+    };
+    let nested = if subpath.as_os_str().is_empty() { repository_path.clone() } else { repository_path.join(&subpath) };
+    let main = [nested, repository_path.clone()].iter().find_map(|wanted| {
+        eligible().find(|candidate| {
+            candidate
+                .get("folderPath")
+                .and_then(Value::as_str)
+                .is_some_and(|folder| same_folder(Path::new(folder), wanted))
+        })
+    });
+    Some(MissingWorktreeOptions {
+        branch,
+        restorable,
+        repository_path,
+        worktree_path,
+        main_workspace_id: main.and_then(|main| string(main, "id")),
+        main_workspace_name: main.and_then(|main| string(main, "name")),
     })
 }
 
@@ -228,37 +367,16 @@ fn find_main_workspace_for_repo(s: &App, repo_path: &Path) -> Option<(String, St
 /// applies and the folder is absent (`NotFound` / `NotADirectory` / not a dir).
 pub fn check_missing_workspace_folder(s: &App, chat_id: &str, workspace_id: &str) -> Option<MissingWorkspaceFolder> {
     let record = workspace_record_value(s, workspace_id)?;
-    if !workspace_folder_check_applies(&record) {
+    if !workspace_folder_missing(&record) {
         return None;
     }
     let folder = record.get("folderPath").and_then(Value::as_str)?;
-    let path = Path::new(folder);
-    match std::fs::metadata(path) {
-        Ok(meta) if meta.is_dir() => return None,
-        Ok(_) => {}
-        Err(err) if matches!(err.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => {}
-        Err(_) => return None,
-    }
     let workspace_name = record.get("name").and_then(Value::as_str).unwrap_or("Workspace").to_owned();
-    let worktree = record.get("managedWorktree").and_then(Value::as_object).and_then(|mw| {
-        let branch = mw.get("branch").and_then(Value::as_str)?.to_owned();
-        let repository_path = PathBuf::from(mw.get("repositoryPath").and_then(Value::as_str)?);
-        let worktree_path = PathBuf::from(mw.get("worktreePath").and_then(Value::as_str).unwrap_or(folder));
-        let git = shared_git_service(s);
-        let restorable = inside_managed_worktree_root(s, &worktree_path)
-            && git.worktree_restorable(&repository_path, &worktree_path, &branch);
-        let (main_workspace_id, main_workspace_name) = match find_main_workspace_for_repo(s, &repository_path) {
-            Some((id, name)) => (Some(id), Some(name)),
-            None => (None, None),
-        };
-        Some(MissingWorktreeOptions {
-            branch,
-            restorable,
-            repository_path,
-            worktree_path,
-            main_workspace_id,
-            main_workspace_name,
-        })
+    let local = s.services.stores.local.load().unwrap_or(Value::Null);
+    let workspaces = local.get("workspaces").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
+    let worktree = missing_worktree_options(&record, workspaces, shared_git_service(s).as_ref()).map(|options| {
+        let restorable = options.restorable && inside_managed_worktree_root(s, &options.worktree_path);
+        MissingWorktreeOptions { restorable, ..options }
     });
     Some(MissingWorkspaceFolder {
         chat_id: chat_id.to_owned(),
@@ -312,6 +430,44 @@ pub fn check_before_send(s: &mut App, chat_id: &str, workspace_id: Option<&str>)
 
 /// "Check again" button action.
 pub fn check_again(s: &mut App) {
+    refresh_for_open_chat(s);
+    s.sync();
+}
+
+/// "Change folder…": points the workspace at the folder the person picks; every chat in it follows.
+pub fn change_folder(s: &mut App, tx: &mut Tx) {
+    let Some(workspace_id) = s.workspace_folder.missing.as_ref().map(|missing| missing.workspace_id.clone()) else {
+        return;
+    };
+    let options = rune::FileDialogOptions {
+        title: "Choose this workspace's folder".to_owned(),
+        directory: None,
+        file_name: None,
+        filters: Vec::new(),
+    };
+    tx.open_folder(options, move |s: &mut App, answer, _| {
+        if let Ok(Some(folder)) = answer {
+            change_folder_to(s, &workspace_id, &folder);
+        }
+    });
+}
+
+/// `workspaces:changeMissingFolder` with the folder already picked.
+pub fn change_folder_to(s: &mut App, workspace_id: &str, folder: &Path) {
+    let service = Arc::clone(&s.workspace_changes.service);
+    match service.change_missing_folder(workspace_id, &folder.to_string_lossy(), Default::default()) {
+        Ok(saved) => {
+            s.reload_workspaces();
+            let name = saved.get("name").and_then(Value::as_str).unwrap_or("This workspace");
+            let message = format!("{name} now uses the folder you chose. You can send again.");
+            s.toast_now(aiden_ui::toast::ToastKind::Success, &message, None);
+            s.refresh_workspace_git_probe();
+        }
+        Err(error) => {
+            let message = if error.is_empty() { "The folder could not be changed." } else { &error };
+            s.toast_error_now(message, None);
+        }
+    }
     refresh_for_open_chat(s);
     s.sync();
 }
@@ -511,9 +667,11 @@ pub fn missing_folder_notice(s: &App) -> Option<El> {
     let can_start_in_main = main_ws_id.is_some();
     let choices = continue_in_workspace_choices(&s.workspaces, &missing.workspace_id, main_ws_id.as_deref());
     let can_continue = !choices.is_empty();
-    let accent_taken = can_restore || can_start_in_main;
+    let can_change_folder = !is_worktree;
+    let accent_taken = can_restore || can_start_in_main || can_change_folder;
+    let can_move_chat = crate::attach_workspace::blocked_reason(s, &missing.chat_id).is_none();
 
-    let mut actions = row().w_full().justify_end().items_center().gap(6.0).child(
+    let mut actions = row().w_full().wrap().justify_end().items_center().gap(6.0).child(
         Button::new("missing-folder-check-again", "Check again")
             .variant(Variant::Transparent)
             .size(Size::Small)
@@ -590,6 +748,30 @@ pub fn missing_folder_notice(s: &App) -> Option<El> {
             );
         }
         actions = actions.child(continue_wrap);
+    }
+
+    if can_move_chat {
+        let chat_id = missing.chat_id.clone();
+        actions = actions.child(
+            Button::new("missing-folder-move-chat", "Move chat…")
+                .variant(Variant::Transparent)
+                .size(Size::Small)
+                .icon(&lucide::ARROW_RIGHT_LEFT)
+                .reduced(m.reduced)
+                .on_press(move |s: &mut App, tx| crate::attach_workspace::open(s, &chat_id, tx))
+                .build(&p, &t),
+        );
+    }
+
+    if can_change_folder {
+        actions = actions.child(
+            Button::new("missing-folder-change", "Change folder…")
+                .variant(Variant::Accent)
+                .size(Size::Small)
+                .reduced(m.reduced)
+                .on_press(change_folder)
+                .build(&p, &t),
+        );
     }
 
     if let Some(main_id) = main_ws_id {
@@ -721,7 +903,7 @@ pub fn started_chat_branch_chip(s: &App, p: &Pal, t: &Type) -> Option<El> {
     if let Some(aria) = chip.aria_label {
         trigger = trigger.aria_label(aria);
     }
-    Some(
+    Some(aiden_feature_composer::return_strip_focus::<App>(
         trigger
             .build(p, t)
             .max_w(crate::worktree_send::CHIP_MAX_W)
@@ -734,7 +916,8 @@ pub fn started_chat_branch_chip(s: &App, p: &Pal, t: &Type) -> Option<El> {
                     && !s.environment_ui.branch_picker_programmatic,
             )
             .has_popup(rune::HasPopup::Menu),
-    )
+        started_chat_branch_chip_shown,
+    ))
 }
 
 /// The composer workspace bar's branch chip and its menu on a draft (`GitBranchPicker` with
@@ -821,6 +1004,7 @@ mod tests {
                 scratch: false,
                 no_workspace: true,
                 managed_worktree: false,
+                worktree_branch: None,
             },
             WorkspaceEntry {
                 id: "ws-cur".to_owned(),
@@ -830,6 +1014,7 @@ mod tests {
                 scratch: false,
                 no_workspace: false,
                 managed_worktree: false,
+                worktree_branch: None,
             },
             WorkspaceEntry {
                 id: "ws-wt".to_owned(),
@@ -839,6 +1024,7 @@ mod tests {
                 scratch: false,
                 no_workspace: false,
                 managed_worktree: true,
+                worktree_branch: None,
             },
             WorkspaceEntry {
                 id: "ws-other".to_owned(),
@@ -848,6 +1034,7 @@ mod tests {
                 scratch: false,
                 no_workspace: false,
                 managed_worktree: false,
+                worktree_branch: None,
             },
         ];
         let choices = continue_in_workspace_choices(&list, "ws-cur", None);

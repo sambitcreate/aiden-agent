@@ -29,11 +29,30 @@ pub fn open_no_follow(path: &Path) -> std::io::Result<File> {
     Ok(File::from(fd))
 }
 
+/// Create or truncate `path` for writing without following a symlink. `mode` applies only to a new
+/// file; an existing one keeps its own.
+pub fn create_no_follow(path: &Path, mode: u32) -> std::io::Result<File> {
+    let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::TRUNC | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let fd = rustix::fs::open(path, flags, Mode::from_bits_truncate(mode as _)).map_err(std::io::Error::from)?;
+    Ok(File::from(fd))
+}
+
 /// `readRegularFile(path, maxBytes, { exclusiveIdentity })`.
 pub fn read_regular_file(
     path: &Path,
     max_bytes: Option<u64>,
     identity: Option<FileIdentity>,
+) -> Result<Vec<u8>, ReadError> {
+    read_regular_file_observed(path, max_bytes, identity, None)
+}
+
+/// [`read_regular_file`], with `after_stat` called on the opened file once it has been checked and
+/// before its bytes are read: the point where another program can still grow the file.
+pub fn read_regular_file_observed(
+    path: &Path,
+    max_bytes: Option<u64>,
+    identity: Option<FileIdentity>,
+    after_stat: Option<&dyn Fn(&File)>,
 ) -> Result<Vec<u8>, ReadError> {
     let display = path.display().to_string();
     let mut file = open_no_follow(path)?;
@@ -54,6 +73,9 @@ pub fn read_regular_file(
         return Err(ReadError::NotRegular(display));
     }
     verify(&file)?;
+    if let Some(after_stat) = after_stat {
+        after_stat(&file);
+    }
     let bytes = read_opened(&mut file, &display, info.len(), max_bytes)?;
     verify(&file)?;
     Ok(bytes)

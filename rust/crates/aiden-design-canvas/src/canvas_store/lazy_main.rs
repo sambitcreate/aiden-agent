@@ -81,7 +81,8 @@ pub struct DesignCanvasLoaderDeps<TModule: DesignCanvasFlushableModule + 'static
     pub on_flush_error: Option<Arc<dyn Fn(String) + Send + Sync>>,
 }
 
-struct ActiveOpGuard {
+/// An operation [`DesignCanvasLoader::flush_for_shutdown`] waits for; it ends when this is dropped.
+pub struct ActiveOpGuard {
     active_ops: Arc<AtomicUsize>,
     done_notify: Arc<Notify>,
 }
@@ -216,6 +217,12 @@ impl<TModule: DesignCanvasFlushableModule + 'static> DesignCanvasLoader<TModule>
             return Ok(true);
         }
         Ok(flushed)
+    }
+
+    /// Tracks work that blocks its caller (`track(work)`): registered before this returns, so a quit
+    /// that begins meanwhile waits for it. Dropping the guard ends it.
+    pub fn track_blocking(&self) -> ActiveOpGuard {
+        self.enter_op()
     }
 
     fn enter_op(&self) -> ActiveOpGuard {

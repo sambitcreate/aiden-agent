@@ -4,13 +4,14 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, OpenOptions};
-use std::io::Write as _;
+use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, UNIX_EPOCH};
 
 use aiden_agent_core::AgentMessage;
 use aiden_agent_runtime::{EntryKind, SessionEntry, SessionError, SessionPort};
-use aiden_core::{IdSource as _, RandomIds, utf16_len};
+use aiden_core::{Clock as _, IdSource as _, RandomIds, SystemClock, utf16_len};
 use aiden_fs::sha256::sha256;
 use aiden_json::{Object, Value};
 use aiden_pi_ai::{MessageContent, SystemMessage};
@@ -639,7 +640,53 @@ fn key_slot(dir: &Path, index: usize) -> PathBuf {
     if index == 0 { dir.join(PROMPT_SECTION_KEY_FILE) } else { dir.join(format!("{PROMPT_SECTION_KEY_FILE}.{index}")) }
 }
 
-fn create_key_slot(slot: &Path, fresh: &[u8; 32]) -> Option<[u8; 32]> {
+/// How long a slot still being written by its creator is waited for.
+const SLOT_WRITE_WAIT: Duration = Duration::from_millis(1_000);
+/// An unfinished slot older than this was left by a creator that died between creating and
+/// writing it, and is skipped like a damaged one.
+const SLOT_ABANDONED: Duration = Duration::from_secs(60);
+
+enum SlotState {
+    Key([u8; 32]),
+    Damaged,
+    BeingWritten,
+}
+
+/// Whether `slot` is a recent plain file holding nothing, or only the start of a key.
+fn slot_unfinished(slot: &Path) -> io::Result<bool> {
+    let meta = fs::symlink_metadata(slot)?;
+    // A slot stamped in the future is as recent as one can be.
+    let now = UNIX_EPOCH + Duration::from_millis(u64::try_from(SystemClock::new().now_ms()).unwrap_or_default());
+    let age = now.duration_since(meta.modified()?).unwrap_or_default();
+    if !meta.file_type().is_file() || age >= SLOT_ABANDONED {
+        return Ok(false);
+    }
+    let held = fs::read(slot)?;
+    Ok(held.len() <= 64 && held.iter().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')))
+}
+
+/// What `slot` holds. Only on a volume without hard links can a slot be seen unfinished: it is
+/// created empty and then written in one small write. Such a slot is waited for briefly and never
+/// skipped while its creator may still finish it.
+fn slot_state(slot: &Path) -> SlotState {
+    let clock = SystemClock::new();
+    loop {
+        if let Some(key) = read_key_slot(slot) {
+            return SlotState::Key(key);
+        }
+        if !slot_unfinished(slot).unwrap_or(false) {
+            // Its creator may have finished it between the two looks.
+            return read_key_slot(slot).map_or(SlotState::Damaged, SlotState::Key);
+        }
+        if clock.monotonic() > SLOT_WRITE_WAIT {
+            return SlotState::BeingWritten;
+        }
+        std::thread::park_timeout(Duration::from_millis(20));
+    }
+}
+
+/// Writes `key` to a new private file at `file`; an existing one is never opened.
+fn write_new_key_file(file: &Path, key: &[u8; 32]) -> io::Result<()> {
     let mut opts = OpenOptions::new();
     opts.write(true).create_new(true);
     #[cfg(unix)]
@@ -647,11 +694,54 @@ fn create_key_slot(slot: &Path, fresh: &[u8; 32]) -> Option<[u8; 32]> {
         use std::os::unix::fs::OpenOptionsExt as _;
         opts.mode(0o600);
     }
-    let mut file = opts.open(slot).ok()?;
-    if writeln!(file, "{}", hex_encode(fresh)).is_err() {
-        return None;
+    opts.open(file)?.write_all(format!("{}\n", hex_encode(key)).as_bytes())
+}
+
+/// Creates `slot` holding `key` only if nothing is there yet. `false` when something already is;
+/// the caller then reads it.
+fn create_key_slot(slot: &Path, key: &[u8; 32]) -> io::Result<bool> {
+    let created = |written: io::Result<()>| match written {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(false),
+        Err(error) => Err(error),
+    };
+    // The whole key is written beside the slot and then linked, so a slot is never seen partial.
+    let mut temp = slot.as_os_str().to_owned();
+    temp.push(format!(".{}.{}.tmp", std::process::id(), RandomIds.uuid()));
+    let temp = PathBuf::from(temp);
+    let linked = write_new_key_file(&temp, key).map(|()| fs::hard_link(&temp, slot));
+    fs::remove_file(&temp).ok();
+    match linked? {
+        // No hard links on this volume (EPERM, ENOTSUP, ENOSYS): create the slot exclusively.
+        Err(error) if error.kind() == io::ErrorKind::Unsupported || error.raw_os_error() == Some(1) => {
+            created(write_new_key_file(slot, key))
+        }
+        linked => created(linked),
     }
-    Some(*fresh)
+}
+
+/// The device key in `dir`. Every slot is created exclusively and never replaced, so processes
+/// racing to create one all read the winner's key, and a damaged slot (or a symlink, which is
+/// never followed) is skipped, the same way by every process, for the next one.
+///
+/// `None` when a slot's creator has not finished writing it: this run then uses a key of its own
+/// and claims no spare, so the slot it finishes is still the key every later launch reads.
+fn stored_or_created_key(dir: &Path, fresh: &[u8; 32]) -> io::Result<Option<[u8; 32]>> {
+    for index in 0..KEY_SLOTS {
+        let slot = key_slot(dir, index);
+        if let Some(key) = read_key_slot(&slot) {
+            return Ok(Some(key));
+        }
+        if fs::symlink_metadata(&slot).is_err() && create_key_slot(&slot, fresh)? {
+            return Ok(Some(*fresh));
+        }
+        match slot_state(&slot) {
+            SlotState::Key(key) => return Ok(Some(key)),
+            SlotState::BeingWritten => return Ok(None),
+            SlotState::Damaged => {}
+        }
+    }
+    Ok(None)
 }
 
 fn pseudo_random_32() -> [u8; 32] {
@@ -659,32 +749,15 @@ fn pseudo_random_32() -> [u8; 32] {
     sha256(format!("{}{}", ids.uuid(), ids.uuid()).as_bytes())
 }
 
-/// Reads or creates the per-device prompt section key in `dir` (`promptSectionDeviceKey`).
+/// This device's key, kept in `dir` (`promptSectionDeviceKey`). When the folder cannot store one,
+/// the key is random for this process.
 pub fn prompt_section_device_key(dir: &Path) -> [u8; 32] {
     let mut cache = DEVICE_KEY_CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some(hit) = cache.get(dir) {
         return *hit;
     }
     let fresh = pseudo_random_32();
-    let mut found = None;
-    for index in 0..KEY_SLOTS {
-        let slot = key_slot(dir, index);
-        if let Some(key) = read_key_slot(&slot) {
-            found = Some(key);
-            break;
-        }
-        if fs::symlink_metadata(&slot).is_err()
-            && let Some(created) = create_key_slot(&slot, &fresh)
-        {
-            found = Some(created);
-            break;
-        }
-        if let Some(key) = read_key_slot(&slot) {
-            found = Some(key);
-            break;
-        }
-    }
-    let key = found.unwrap_or(fresh);
+    let key = stored_or_created_key(dir, &fresh).ok().flatten().unwrap_or(fresh);
     cache.insert(dir.to_path_buf(), key);
     key
 }

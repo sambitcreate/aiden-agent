@@ -10,4 +10,5 @@ mod git_managed_worktrees;
 mod git_mutation_safety;
 mod git_mutations;
 mod git_read_cache;
+mod repository_identity;
 mod support;

@@ -8,8 +8,8 @@
 //!
 //! This port carries visible messages, a fork's ready summary
 //! ([`project_visible_history_without_skills_with_fork_summary`]), design-canvas notes
-//! (`withJournaledCanvasStatusNote`, `withDesignInspectNote`), and the on-demand declaration
-//! record; workspace-attached transition notes remain a separate milestone.
+//! (`withJournaledCanvasStatusNote`, `withDesignInspectNote`), workspace-attached transition notes
+//! ([`crate::workspace_attached`]), and the on-demand declaration record.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -186,7 +186,10 @@ pub async fn project_visible_history_without_skills_with_fork_summary(
     let notes_after = canvas_status_notes_by_message(&durable_branch);
     let messages: Vec<&ChatMessage> =
         visible_messages.iter().filter(|message| message.hook_blocked.is_none()).collect();
+    let visible_ids: std::collections::HashSet<&str> = messages.iter().map(|message| message.id.as_str()).collect();
+    let mut attached_notes = crate::workspace_attached::attached_notes_by_message(&durable_branch, &visible_ids)?;
     let mut visible: Vec<SessionEntry> = Vec::with_capacity(messages.len() * 2 + 1);
+    visible.append(&mut attached_notes.before_first);
     for message in messages {
         let marker = SessionEntry {
             id: format!("{VISIBLE_MARKER_PREFIX}{}", message.id),
@@ -241,6 +244,11 @@ pub async fn project_visible_history_without_skills_with_fork_summary(
                     kind: EntryKind::Message { message: note_message.clone() },
                 });
             }
+        }
+        // Workspace-attached notes stay anchored to the turn where the chat moved folders rather
+        // than sliding ahead of newer messages.
+        if let Some(mut notes) = attached_notes.after_message.remove(message.id.as_str()) {
+            visible.append(&mut notes);
         }
     }
     // A run's declaration holds only tool names. Carried forward, the next run declares them in

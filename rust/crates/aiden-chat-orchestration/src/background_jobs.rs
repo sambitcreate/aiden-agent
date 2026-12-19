@@ -9,10 +9,9 @@
 //!
 //! Limits match TS: twenty running jobs, ten per chat.
 
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::Arc;
-use std::sync::Mutex;
-use std::sync::PoisonError;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
 use aiden_core::{Clock, IdSource, RandomIds, SystemClock};
@@ -20,8 +19,8 @@ use aiden_tools::bounded_shell::LeftoverOutput;
 use aiden_tools::coding::{CommandLeftovers, LeftoverHandoff, LeftoverSession};
 
 use crate::follow_through::{
-    BACKGROUND_JOB_MARKER, RunningJobEntry, load_running_jobs, process_group_members, process_has_environment,
-    process_start_time, save_running_jobs,
+    BACKGROUND_JOB_MARKER, ProcessLookups, RunningCheckMeta, RunningJobEntry, end_marked, group_exists, marked_members,
+    process_group_members, reap_running_jobs, signal_group, update_running_jobs, wait_until,
 };
 
 /// `MAX_RUNNING_JOBS`.
@@ -40,6 +39,21 @@ pub const JOB_TAIL_CHARS: usize = 20_000;
 pub const JOB_STOP_GRACE: Duration = Duration::from_millis(4_000);
 /// `MAX_FINISHED_JOBS_PER_CHAT`.
 pub const MAX_FINISHED_JOBS_PER_CHAT: usize = 10;
+/// `MAX_FINISHED_JOBS`: finished jobs kept across all chats. Over the cap, the chat with the most
+/// finished jobs loses its oldest first, so one busy chat cannot push out another's only result.
+pub const MAX_FINISHED_JOBS: usize = 50;
+/// `MAX_BACKGROUND_JOB_PORTS`.
+pub const MAX_BACKGROUND_JOB_PORTS: usize = 5;
+/// `UNLISTED_PORTS`: the Node inspector and Vite's hot-reload socket, never an address to open.
+const UNLISTED_PORTS: [u16; 2] = [9229, 24678];
+/// `ADOPTED_JOB_POLL_MS`: how often an adopted job's process group is checked for having ended.
+pub const ADOPTED_JOB_POLL: Duration = Duration::from_millis(1_000);
+/// How many polls pass between looks for a job's own (marked) processes.
+const ADOPTED_JOB_OWNER_CHECK_POLLS: u64 = 5;
+const ADOPTED_JOB_NOTE: &str =
+    "[A command left this running. Aiden can stop it, but it does not see its output or exit code.]\n";
+const ADOPTED_JOB_OUTPUT_NOTE: &str =
+    "[A command left this running. Its output from here on is below; it has no exit code.]\n";
 /// The `background_job` tool name.
 pub const BACKGROUND_JOB_TOOL_NAME: &str = "background_job";
 /// `BACKGROUND_JOB_START_WAIT_MS`.
@@ -113,33 +127,74 @@ pub struct AdoptInput<'a> {
 
 /// The chat background-job registry.
 pub struct BackgroundJobs {
-    user_data: PathBuf,
-    clock: Arc<dyn Clock>,
-    ids: Arc<dyn IdSource>,
-    settle: Duration,
-    /// Adopted output readers stay alive for the process.
-    drains: Mutex<Vec<std::thread::JoinHandle<()>>>,
-    /// Jobs adopted by this process (the ledger only carries what crash recovery needs).
-    adopted: Mutex<Vec<AdoptedJob>>,
-    /// Jobs started by the `background_job` tool in this process (shared with their watchers).
-    live: SharedLive,
-    /// `maxLogBytes`.
-    max_log_bytes: u64,
-    /// `onEnded`: a job ended on its own (or passed the output limit) with nobody waiting on it.
-    on_ended: Option<OnJobEnded>,
-    /// Listeners notified when jobs start, end, or change listening ports.
-    on_change: ChangeListeners,
+    inner: Arc<Inner>,
 }
 
-/// Listeners notified when jobs start, end, or change listening ports.
-type ChangeListeners = Arc<Mutex<Vec<Arc<dyn Fn() + Send + Sync>>>>;
+/// Told when jobs start, end, or change listening ports, with the job's chat.
+type ChangeListener = Arc<dyn Fn(&str) + Send + Sync>;
 
 /// `onEnded` with the job and its newest output.
 pub type OnJobEnded = Arc<dyn Fn(&BackgroundJobView, &str) + Send + Sync>;
 
+/// The TCP ports these processes listen on.
+pub type PortLookup = Arc<dyn Fn(&[u32]) -> Vec<u16> + Send + Sync>;
+
+/// `log`: what went wrong, and the error.
+pub type JobLog = Arc<dyn Fn(&str, &str) + Send + Sync>;
+
+/// How many jobs may run and stay listed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct JobLimits {
+    /// `maxRunningPerChat`.
+    pub running_per_chat: usize,
+    /// `maxRunning`.
+    pub running: usize,
+    /// `maxFinished`, across all chats.
+    pub finished: usize,
+}
+
+impl Default for JobLimits {
+    fn default() -> Self {
+        Self { running_per_chat: MAX_RUNNING_JOBS_PER_CHAT, running: MAX_RUNNING_JOBS, finished: MAX_FINISHED_JOBS }
+    }
+}
+
+struct Inner {
+    user_data: PathBuf,
+    clock: Arc<dyn Clock>,
+    ids: Arc<dyn IdSource>,
+    settle: Duration,
+    stop_grace: Duration,
+    adopted_poll: Duration,
+    max_log_bytes: u64,
+    limits: JobLimits,
+    lookups: ProcessLookups,
+    /// `None` turns port lookups off.
+    ports: Option<PortLookup>,
+    log: Option<JobLog>,
+    /// `onEnded`: a job ended on its own (or passed the output limit) with nobody waiting on it.
+    on_ended: Option<OnJobEnded>,
+    on_change: Mutex<Vec<ChangeListener>>,
+    state: Mutex<State>,
+}
+
+#[derive(Default)]
+struct State {
+    /// Aiden is quitting: nothing new starts.
+    closed: bool,
+    jobs: Vec<LiveJob>,
+    /// Last launch's jobs whose marked processes outlived cleanup; kept in the ledger so the next
+    /// launch tries again.
+    carried_over: Vec<RunningJobEntry>,
+    /// Goal checks running now, or left by an earlier launch and not yet confirmed stopped.
+    checks: Vec<RunningJobEntry>,
+    /// Every ledger id this registry wrote; the other entries belong to design mode.
+    recorded: HashSet<String>,
+}
+
 impl std::fmt::Debug for BackgroundJobs {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("BackgroundJobs").field("user_data", &self.user_data).finish_non_exhaustive()
+        f.debug_struct("BackgroundJobs").field("user_data", &self.inner.user_data).finish_non_exhaustive()
     }
 }
 
@@ -147,203 +202,207 @@ impl BackgroundJobs {
     /// A registry for `<user_data>/background-jobs/running.json`.
     pub fn new(user_data: impl Into<PathBuf>) -> Self {
         Self {
-            user_data: user_data.into(),
-            clock: Arc::new(SystemClock::new()),
-            ids: Arc::new(RandomIds),
-            settle: ADOPT_SETTLE,
-            drains: Mutex::new(Vec::new()),
-            adopted: Mutex::new(Vec::new()),
-            live: Arc::new(Mutex::new(Vec::new())),
-            max_log_bytes: MAX_JOB_LOG_BYTES,
-            on_ended: None,
-            on_change: Arc::new(Mutex::new(Vec::new())),
+            inner: Arc::new(Inner {
+                user_data: user_data.into(),
+                clock: Arc::new(SystemClock::new()),
+                ids: Arc::new(RandomIds),
+                settle: ADOPT_SETTLE,
+                stop_grace: JOB_STOP_GRACE,
+                adopted_poll: ADOPTED_JOB_POLL,
+                max_log_bytes: MAX_JOB_LOG_BYTES,
+                limits: JobLimits::default(),
+                lookups: ProcessLookups::default(),
+                ports: Some(Arc::new(crate::listening_ports::default_listening_ports)),
+                log: None,
+                on_ended: None,
+                on_change: Mutex::default(),
+                state: Mutex::default(),
+            }),
         }
+    }
+
+    /// Options apply while the registry is being built: nothing shares it before its first job.
+    fn configure(mut self, change: impl FnOnce(&mut Inner)) -> Self {
+        if let Some(inner) = Arc::get_mut(&mut self.inner) {
+            change(inner);
+        }
+        self
     }
 
     /// Registers a listener called when a background job starts, stops, or updates its listening ports.
     pub fn on_change(&self, listener: Arc<dyn Fn() + Send + Sync>) {
-        self.on_change.lock().unwrap_or_else(PoisonError::into_inner).push(listener);
+        self.on_chat_change(Arc::new(move |_| listener()));
     }
 
-    fn notify_change(&self) {
-        let listeners = self.on_change.lock().unwrap_or_else(PoisonError::into_inner).clone();
-        for listener in listeners {
-            listener();
-        }
+    /// `onChange`: the listener also hears whose job changed.
+    pub fn on_chat_change(&self, listener: Arc<dyn Fn(&str) + Send + Sync>) {
+        self.inner.on_change.lock().unwrap_or_else(PoisonError::into_inner).push(listener);
     }
 
     /// A clock for the recorded start times.
-    pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
-        self.clock = clock;
-        self
+    pub fn with_clock(self, clock: Arc<dyn Clock>) -> Self {
+        self.configure(|inner| inner.clock = clock)
     }
 
     /// Deterministic job ids.
-    pub fn with_ids(mut self, ids: Arc<dyn IdSource>) -> Self {
-        self.ids = ids;
-        self
+    pub fn with_ids(self, ids: Arc<dyn IdSource>) -> Self {
+        self.configure(|inner| inner.ids = ids)
     }
 
     /// `onEnded`: told when a job ends by itself and nobody is waiting on it.
-    pub fn with_on_ended(mut self, on_ended: OnJobEnded) -> Self {
-        self.on_ended = Some(on_ended);
-        self
+    pub fn with_on_ended(self, on_ended: OnJobEnded) -> Self {
+        self.configure(|inner| inner.on_ended = Some(on_ended))
     }
 
-    /// A smaller output limit (tests).
-    pub fn with_max_log_bytes(mut self, max_log_bytes: u64) -> Self {
-        self.max_log_bytes = max_log_bytes;
-        self
+    /// `maxLogBytes`.
+    pub fn with_max_log_bytes(self, max_log_bytes: u64) -> Self {
+        self.configure(|inner| inner.max_log_bytes = max_log_bytes)
     }
 
-    /// A shorter settle (tests).
-    pub fn with_settle(mut self, settle: Duration) -> Self {
-        self.settle = settle;
-        self
+    /// `adoptSettleMs`.
+    pub fn with_settle(self, settle: Duration) -> Self {
+        self.configure(|inner| inner.settle = settle)
+    }
+
+    /// `stopGraceMs`.
+    pub fn with_stop_grace(self, stop_grace: Duration) -> Self {
+        self.configure(|inner| inner.stop_grace = stop_grace)
+    }
+
+    /// `adoptedPollMs`.
+    pub fn with_adopted_poll(self, adopted_poll: Duration) -> Self {
+        self.configure(|inner| inner.adopted_poll = adopted_poll)
+    }
+
+    /// `maxRunningPerChat`, `maxRunning` and `maxFinished`.
+    pub fn with_limits(self, limits: JobLimits) -> Self {
+        self.configure(|inner| inner.limits = limits)
+    }
+
+    /// `processStartTime`, `processGroupMembers`, `processHasEnvironment` and `markedProcesses`.
+    pub fn with_lookups(self, lookups: ProcessLookups) -> Self {
+        self.configure(|inner| inner.lookups = lookups)
+    }
+
+    /// `listeningPorts`; `None` turns port lookups off.
+    pub fn with_port_lookup(self, ports: Option<PortLookup>) -> Self {
+        self.configure(|inner| inner.ports = ports)
+    }
+
+    /// `log`.
+    pub fn with_log(self, log: JobLog) -> Self {
+        self.configure(|inner| inner.log = Some(log))
     }
 
     /// `newBackgroundJobId`: `job_` and eight lowercase hex characters.
     pub fn new_job_id(&self) -> String {
         let uuid: String =
-            self.ids.uuid().chars().filter(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()).collect();
+            self.inner.ids.uuid().chars().filter(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()).collect();
         format!("job_{}", uuid.chars().take(8).collect::<String>().to_lowercase())
     }
 
     /// The ledger path.
     pub fn ledger_path(&self) -> PathBuf {
-        crate::follow_through::running_jobs_path(&self.user_data)
+        crate::follow_through::running_jobs_path(&self.inner.user_data)
     }
 
     /// The log a job's later output goes to.
     pub fn log_path(&self, id: &str) -> PathBuf {
-        self.user_data.join("logs").join(format!("background-job-{id}.log"))
+        self.inner.log_path(id)
     }
 
     /// Running jobs, with groups that have ended dropped from the ledger.
     pub fn running(&self) -> Vec<RunningJobEntry> {
-        let mut entries = load_running_jobs(&self.user_data);
-        let before = entries.len();
-        entries.retain(|entry| !process_group_members(entry.pid).is_empty());
-        if entries.len() != before {
-            save_running_jobs(&self.user_data, &entries).ok();
-        }
-        self.adopted
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .retain(|job| !process_group_members(job.group as u32).is_empty());
-        entries
+        let mut live = Vec::new();
+        update_running_jobs(&self.inner.user_data, |entries| {
+            entries.retain(|entry| !process_group_members(entry.pid).is_empty());
+            live.clone_from(entries);
+        })
+        .ok();
+        live
     }
 
     /// The jobs this process adopted and that still run.
     pub fn adopted(&self) -> Vec<AdoptedJob> {
-        self.running();
-        self.adopted.lock().unwrap_or_else(PoisonError::into_inner).clone()
+        self.inner
+            .lock()
+            .jobs
+            .iter()
+            .filter(|job| job.adopted && job.running() && group_exists(job.view.pid))
+            .map(LiveJob::as_adopted)
+            .collect()
     }
 
-    /// `adopt`: only a live group carrying this command's marker becomes a job. `None` when the
-    /// group already ended, the marker is nowhere in it, or the id is not a job id.
+    /// `adopt`: track what a `run_command` call left running (a server started with a trailing
+    /// `&`) as a job of the chat, so it is listed, can be stopped, and ends with the chat or with
+    /// Aiden. Only a live group carrying this command's marker counts. Adopted jobs have no exit
+    /// code, and their end is not announced to the chat. `None` when the group already ended, what
+    /// was left exits after a short wait, the marker is nowhere in it, or the id is not a job id.
     pub fn adopt(&self, input: AdoptInput<'_>) -> Result<Option<AdoptedJob>, BackgroundJobLimitError> {
-        if !is_background_job_id(input.id) || input.group <= 1 || self.has_job(input.id) {
-            return Ok(None);
-        }
-        let group = input.group as u32;
-        if process_group_members(group).is_empty() {
-            return Ok(None);
-        }
-        if !self.settle.is_zero() {
-            // `ADOPT_SETTLE_MS`: wait without a thread sleep (the workspace forbids one outside
-            // aiden-core's clock seam); the channel simply times out.
-            let (_tx, rx) = std::sync::mpsc::channel::<()>();
-            rx.recv_timeout(self.settle).ok();
-        }
-        let members = process_group_members(group);
-        if members.is_empty() {
-            return Ok(None);
-        }
-        let marker = format!("{BACKGROUND_JOB_MARKER}={}", input.id);
-        if !members.iter().any(|pid| process_has_environment(*pid, &marker)) || self.has_job(input.id) {
-            return Ok(None);
-        }
-        // `assertRoomFor`: the chat's limit is said before Aiden's.
-        let running = self.running();
-        let in_chat = self
-            .adopted
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .iter()
-            .filter(|job| job.chat_id == input.chat_id)
-            .count();
-        if in_chat >= MAX_RUNNING_JOBS_PER_CHAT {
-            return Err(BackgroundJobLimitError {
-                message: format!(
-                    "This chat already has {MAX_RUNNING_JOBS_PER_CHAT} background jobs running. Stop one before starting another."
-                ),
-            });
-        }
-        if running.len() >= MAX_RUNNING_JOBS {
-            return Err(BackgroundJobLimitError {
-                message: format!(
-                    "Aiden already has {MAX_RUNNING_JOBS} background jobs running. Stop one before starting another."
-                ),
-            });
-        }
-        let entry = RunningJobEntry {
-            id: input.id.to_owned(),
-            pid: group,
-            process_start: process_start_time(group),
-            check: None,
+        let inner = &self.inner;
+        let group = input.group.max(0) as u32;
+        let open = || {
+            let state = inner.lock();
+            !state.closed && !state.jobs.iter().any(|job| job.view.id == input.id)
         };
-        let mut entries = load_running_jobs(&self.user_data);
-        entries.retain(|existing| existing.id != entry.id);
-        entries.push(entry);
-        save_running_jobs(&self.user_data, &entries).ok();
-        let job = AdoptedJob {
-            id: input.id.to_owned(),
-            chat_id: input.chat_id.to_owned(),
-            workspace_id: input.workspace_id.to_owned(),
-            command: one_line(input.command, MAX_JOB_COMMAND_CHARS),
-            description: input
-                .description
-                .map(|value| one_line(value, MAX_JOB_DESCRIPTION_CHARS))
-                .filter(|value| !value.is_empty()),
-            group: input.group,
-            started_at: self.clock.now_ms(),
-            has_output: input.output.is_some(),
+        if !is_background_job_id(input.id) || !open() || !group_exists(group) {
+            return Ok(None);
+        }
+        if !inner.settle.is_zero() {
+            pause(inner.settle);
+        }
+        if !open() || !group_exists(group) {
+            return Ok(None);
+        }
+        match marked_members(&inner.lookups, group, input.id) {
+            Ok(members) if !members.is_empty() => {}
+            Ok(_) => return Ok(None),
+            Err(error) => {
+                inner.note("What a command left running could not be looked at.", &error);
+                return Ok(None);
+            }
+        }
+        let process_start = (inner.lookups.start_time)(group);
+        let job = {
+            let mut state = inner.lock();
+            if state.closed || state.jobs.iter().any(|job| job.view.id == input.id) {
+                return Ok(None);
+            }
+            inner.assert_room_for(&state, input.chat_id)?;
+            state.jobs.push(LiveJob {
+                view: BackgroundJobView {
+                    id: input.id.to_owned(),
+                    chat_id: input.chat_id.to_owned(),
+                    workspace_id: input.workspace_id.to_owned(),
+                    state: JobState::Running,
+                    command: one_line(input.command, MAX_JOB_COMMAND_CHARS),
+                    description: label(input.description),
+                    started_at: inner.clock.now_ms(),
+                    ended_at: None,
+                    exit_code: None,
+                    signal: None,
+                    stop_when_chat_settles: false,
+                    end_reason: None,
+                    origin: Some("command".to_owned()),
+                    ports: Vec::new(),
+                    pid: group,
+                },
+                process_start,
+                stop_requested: None,
+                watched: false,
+                unreported: false,
+                adopted: true,
+                has_output: input.output.is_some(),
+            });
+            state.jobs.last().map(LiveJob::as_adopted)
         };
         if let Some(output) = input.output {
-            self.drain(output, &job.id);
+            Inner::drain(inner, output, input.id);
         }
-        self.adopted.lock().unwrap_or_else(PoisonError::into_inner).push(job.clone());
-        self.notify_change();
-        Ok(Some(job))
-    }
-
-    fn has_job(&self, id: &str) -> bool {
-        self.adopted.lock().unwrap_or_else(PoisonError::into_inner).iter().any(|job| job.id == id)
-    }
-
-    /// `AdoptedJob`'s output goes on being read (into its log) so a full pipe never stalls it.
-    fn drain(&self, output: &LeftoverOutput, id: &str) {
-        if output.is_draining() {
-            return;
-        }
-        let path = self.log_path(id);
-        let output = output.clone();
-        let handle = std::thread::Builder::new().name(format!("aiden-job-{id}")).spawn(move || {
-            use std::io::Write as _;
-            let mut log = None;
-            while let Some(chunk) = output.next_chunk() {
-                if log.is_none() {
-                    log = open_owner_only_log(&path);
-                }
-                if let Some(file) = log.as_mut() {
-                    file.write_all(&chunk.bytes).ok();
-                }
-            }
-        });
-        if let Ok(handle) = handle {
-            self.drains.lock().unwrap_or_else(PoisonError::into_inner).push(handle);
-        }
+        inner.write_record().ok();
+        Inner::watch_adopted(inner, input.id, group);
+        inner.notify_change(input.chat_id);
+        Ok(job)
     }
 }
 
@@ -375,12 +434,37 @@ impl JobState {
 /// Why a job ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JobEndReason {
-    /// `stop` was called.
+    /// `stop` was called, without saying by whom.
     Stopped,
+    /// The person pressed Stop.
+    Person,
+    /// The agent's `stop` action.
+    Agent,
+    /// Aiden quit.
+    AppQuit,
+    /// Its chat was deleted.
+    ChatDeleted,
+    /// The workspace's folder access changed.
+    AccessChanged,
     /// The chat settled (`stop_when_chat_settles`).
     ChatSettled,
     /// Its output passed [`MAX_JOB_LOG_BYTES`] (`output-limit`).
     OutputLimit,
+}
+
+impl JobEndReason {
+    /// The TS string (`BackgroundJobEndReason`).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Stopped | Self::Person => "person",
+            Self::Agent => "agent",
+            Self::AppQuit => "app-quit",
+            Self::ChatDeleted => "chat-deleted",
+            Self::AccessChanged => "access-changed",
+            Self::ChatSettled => "chat-settled",
+            Self::OutputLimit => "output-limit",
+        }
+    }
 }
 
 /// One background job, as the tool and the renderer see it (`BackgroundJobView`).
@@ -414,6 +498,8 @@ pub struct BackgroundJobView {
     pub origin: Option<String>,
     /// TCP ports the job's processes are currently listening on (lowest first).
     pub ports: Vec<u16>,
+    /// The job's process group (`pid`).
+    pub pid: u32,
 }
 
 impl BackgroundJobView {
@@ -431,6 +517,8 @@ impl BackgroundJobView {
             }
             _ if self.end_reason == Some(JobEndReason::ChatSettled) => "stopped after the chat went quiet".to_owned(),
             _ if self.end_reason.is_some() => "stopped".to_owned(),
+            // Aiden never saw an adopted job's exit code.
+            _ if self.origin.as_deref() == Some("command") => "ended".to_owned(),
             _ => match self.signal {
                 Some(signal) => format!("ended by signal {}", signal_name(signal)),
                 None => format!(
@@ -467,18 +555,46 @@ const JOB_WATCH_TICK: Duration = Duration::from_millis(50);
 /// How often a waiter looks at the job's state.
 const JOB_WAIT_TICK: Duration = Duration::from_millis(20);
 
-/// A job started by this process. The child itself belongs to its watcher thread, which
-/// records the end as soon as the shell exits (`finish` in TS).
-pub struct LiveJob {
+/// A job of this process. A started job's child belongs to its watcher thread, which records the
+/// end as soon as the shell exits (`finish` in TS); an adopted one is only a process group.
+struct LiveJob {
     view: BackgroundJobView,
-    group: i32,
+    process_start: Option<String>,
     /// Set by `stop` (or the output limit) before the group is signalled.
     stop_requested: Option<JobEndReason>,
     /// Someone is waiting on this job (`settle`) and reports its end themselves.
     watched: bool,
+    /// It ended by itself while someone waited on it, and nobody has been told yet.
+    unreported: bool,
+    /// What a command left running.
+    adopted: bool,
+    /// An adopted job whose later output Aiden reads.
+    has_output: bool,
 }
 
-type SharedLive = Arc<Mutex<Vec<LiveJob>>>;
+impl LiveJob {
+    fn running(&self) -> bool {
+        self.view.state == JobState::Running
+    }
+
+    fn as_adopted(&self) -> AdoptedJob {
+        AdoptedJob {
+            id: self.view.id.clone(),
+            chat_id: self.view.chat_id.clone(),
+            workspace_id: self.view.workspace_id.clone(),
+            command: self.view.command.clone(),
+            description: self.view.description.clone(),
+            group: self.view.pid as i32,
+            started_at: self.view.started_at,
+            has_output: self.has_output,
+        }
+    }
+}
+
+/// `oneLine(description)`, when anything is left of it.
+fn label(description: Option<&str>) -> Option<String> {
+    description.map(|value| one_line(value, MAX_JOB_DESCRIPTION_CHARS)).filter(|value| !value.is_empty())
+}
 
 /// `start` input.
 pub struct StartJobInput<'a> {
@@ -511,42 +627,27 @@ fn pause(tick: Duration) {
 impl BackgroundJobs {
     /// `start`: run `command` in its own process group, logging its output to an owner-only file.
     pub fn start(&self, input: StartJobInput<'_>) -> Result<BackgroundJobView, BackgroundJobLimitError> {
-        let command = one_line(input.command, MAX_JOB_COMMAND_CHARS);
-        if command.is_empty() {
-            return Err(BackgroundJobLimitError {
-                message: r#"Give the command to run with action "start"."#.to_owned(),
-            });
-        }
-        // `assertRoomFor`: adopted `run_command` leftovers count too; the chat's limit is said first.
-        let adopted = self.adopted();
+        let inner = &self.inner;
+        let refuse = |message: &str| BackgroundJobLimitError { message: message.to_owned() };
+        const CLOSING: &str = "Aiden is closing; background jobs cannot start now.";
         {
-            let live = self.live.lock().unwrap_or_else(PoisonError::into_inner);
-            let running_in_chat = live
-                .iter()
-                .filter(|job| job.view.chat_id == input.chat_id && job.view.state == JobState::Running)
-                .count()
-                + adopted.iter().filter(|job| job.chat_id == input.chat_id).count();
-            if running_in_chat >= MAX_RUNNING_JOBS_PER_CHAT {
-                return Err(BackgroundJobLimitError {
-                    message: format!(
-                        "This chat already has {MAX_RUNNING_JOBS_PER_CHAT} background jobs running. Stop one before starting another."
-                    ),
-                });
+            let state = inner.lock();
+            if state.closed {
+                return Err(refuse(CLOSING));
             }
-            let running = live.iter().filter(|job| job.view.state == JobState::Running).count() + adopted.len();
-            if running >= MAX_RUNNING_JOBS {
-                return Err(BackgroundJobLimitError {
-                    message: format!(
-                        "Aiden already has {MAX_RUNNING_JOBS} background jobs running. Stop one before starting another."
-                    ),
-                });
+            let command = input.command.trim();
+            if command.is_empty() {
+                return Err(refuse(r#"Give the command to run with action "start"."#));
             }
+            if command.chars().count() > MAX_JOB_COMMAND_CHARS {
+                return Err(refuse("The command is too long."));
+            }
+            inner.assert_room_for(&state, input.chat_id)?;
         }
         let id = self.new_job_id();
-        let log_path = self.log_path(&id);
-        let file = open_owner_only_log(&log_path).ok_or_else(|| BackgroundJobLimitError {
-            message: "Aiden could not open the background job's log.".to_owned(),
-        })?;
+        let log_path = inner.log_path(&id);
+        let file =
+            open_owner_only_log(&log_path).ok_or_else(|| refuse("Aiden could not open the background job's log."))?;
         let mut command_builder = std::process::Command::new("/bin/sh");
         command_builder
             .arg("-c")
@@ -555,26 +656,23 @@ impl BackgroundJobs {
             .envs(input.env.iter().map(|(name, value)| (name, value)))
             .env(BACKGROUND_JOB_MARKER, &id)
             .stdin(std::process::Stdio::null())
-            .stdout(file.try_clone().map_err(|error| BackgroundJobLimitError { message: error.to_string() })?)
+            .stdout(file.try_clone().map_err(|error| refuse(&error.to_string()))?)
             .stderr(file);
         {
             use std::os::unix::process::CommandExt as _;
             command_builder.process_group(0);
         }
-        let child = aiden_core::spawn_lock::spawn(&mut command_builder)
-            .map_err(|error| BackgroundJobLimitError { message: error.to_string() })?;
-        let group = child.id() as i32;
+        let mut child =
+            aiden_core::spawn_lock::spawn(&mut command_builder).map_err(|error| refuse(&error.to_string()))?;
+        let group = child.id();
         let view = BackgroundJobView {
             id: id.clone(),
             chat_id: input.chat_id.to_owned(),
             workspace_id: input.workspace_id.to_owned(),
             state: JobState::Running,
-            command,
-            description: input
-                .description
-                .map(|value| one_line(value, MAX_JOB_DESCRIPTION_CHARS))
-                .filter(|value| !value.is_empty()),
-            started_at: self.clock.now_ms(),
+            command: one_line(input.command, MAX_JOB_COMMAND_CHARS),
+            description: label(input.description),
+            started_at: inner.clock.now_ms(),
             ended_at: None,
             exit_code: None,
             signal: None,
@@ -582,69 +680,83 @@ impl BackgroundJobs {
             end_reason: None,
             origin: None,
             ports: Vec::new(),
+            pid: group,
         };
+        let process_start = (inner.lookups.start_time)(group);
         {
-            let mut live = self.live.lock().unwrap_or_else(PoisonError::into_inner);
-            let mut entries = load_running_jobs(&self.user_data);
-            entries.retain(|entry| entry.id != id);
-            entries.push(RunningJobEntry {
-                id: id.clone(),
-                pid: group as u32,
-                process_start: process_start_time(group as u32),
-                check: None,
-            });
-            save_running_jobs(&self.user_data, &entries).ok();
+            let mut state = inner.lock();
+            if state.closed {
+                // Quitting already looked at the running jobs: this one must not outlive it.
+                drop(state);
+                signal_group(group, true);
+                child.wait().ok();
+                return Err(refuse(CLOSING));
+            }
             // The starter is waiting on it until its first `settle` returns (TS starts and settles
             // in one tick), so a job that ends at once is reported there and never announced.
-            live.push(LiveJob { view: view.clone(), group, stop_requested: None, watched: true });
+            state.jobs.push(LiveJob {
+                view: view.clone(),
+                process_start,
+                stop_requested: None,
+                watched: true,
+                unreported: false,
+                adopted: false,
+                has_output: true,
+            });
         }
-        let watcher = JobWatcher {
-            live: Arc::clone(&self.live),
-            user_data: self.user_data.clone(),
-            clock: Arc::clone(&self.clock),
-            id: id.clone(),
-            group,
-            log_path,
-            max_log_bytes: self.max_log_bytes,
-            on_ended: self.on_ended.clone(),
-            on_change: Arc::clone(&self.on_change),
-        };
+        inner.write_record().ok();
+        let watcher = JobWatcher { inner: Arc::clone(inner), id: id.clone(), group, log_path };
         let spawned = std::thread::Builder::new().name(format!("aiden-job-{id}")).spawn(move || watcher.run(child));
         if spawned.is_err() {
             // Without a watcher nobody would reap it: end it now rather than leave an orphan.
-            terminate_group(group, true);
+            signal_group(group, true);
         }
-        self.notify_change();
+        inner.notify_change(input.chat_id);
         Ok(view)
     }
 
     /// `get`: one of this chat's jobs.
     pub fn get(&self, chat_id: &str, job_id: &str) -> Option<BackgroundJobView> {
-        self.view(chat_id, job_id).ok()
+        self.inner.view(chat_id, job_id).ok()
     }
 
     /// `settle`: wait up to `wait` for a job to end.
     /// A job that ends while someone waits is reported to that waiter, not through `on_ended`.
     pub fn settle(&self, chat_id: &str, job_id: &str, wait: Duration) -> Result<BackgroundJobView, String> {
         self.set_watched(job_id, true);
-        let mut view = self.view(chat_id, job_id);
+        let mut view = self.inner.view(chat_id, job_id);
         for _ in 0..ticks(wait, JOB_WAIT_TICK) {
             match &view {
                 Ok(current) if current.state == JobState::Running => {}
                 _ => break,
             }
             pause(JOB_WAIT_TICK);
-            view = self.view(chat_id, job_id);
+            view = self.inner.view(chat_id, job_id);
         }
-        self.set_watched(job_id, false);
+        // Looked at and let go in one step: a job that ends in between is either in this answer or
+        // announced, never neither.
+        let mut state = self.inner.lock();
+        if let Some(job) = state.jobs.iter_mut().find(|job| job.view.id == job_id && job.view.chat_id == chat_id) {
+            job.watched = false;
+            job.unreported = false;
+            return Ok(job.view.clone());
+        }
         view
     }
 
-    fn set_watched(&self, job_id: &str, watched: bool) {
-        if let Some(job) =
-            self.live.lock().unwrap_or_else(PoisonError::into_inner).iter_mut().find(|job| job.view.id == job_id)
-        {
+    /// Whether someone waits on this job and reports its end themselves. A caller that starts a
+    /// job without ever settling it says so here, so the job's own end is announced, at once when it
+    /// has already ended.
+    pub fn set_watched(&self, job_id: &str, watched: bool) {
+        let ended = {
+            let mut state = self.inner.lock();
+            let Some(job) = state.jobs.iter_mut().find(|job| job.view.id == job_id) else { return };
             job.watched = watched;
+            (!watched && std::mem::take(&mut job.unreported)).then(|| job.view.clone())
+        };
+        if let (Some(view), Some(on_ended)) = (ended, &self.inner.on_ended) {
+            let (tail, _) = read_log_tail(&self.log_path(job_id), (JOB_TAIL_CHARS as u64) * 4);
+            on_ended(&view, &tail);
         }
     }
 
@@ -656,9 +768,16 @@ impl BackgroundJobs {
         job_id: &str,
         max_chars: usize,
     ) -> Result<(BackgroundJobView, String, bool), String> {
-        let view = self.view(chat_id, job_id)?;
+        let view = self.inner.view(chat_id, job_id)?;
         let limit = max_chars.clamp(1, JOB_TAIL_CHARS);
-        let (text, cut) = read_log_tail(&self.log_path(job_id), (limit as u64) * 4);
+        let (mut text, cut) = read_log_tail(&self.log_path(job_id), (limit as u64) * 4);
+        if view.origin.is_some() && !cut {
+            let note = match self.inner.lock().jobs.iter().find(|job| job.view.id == job_id) {
+                Some(job) if job.has_output => ADOPTED_JOB_OUTPUT_NOTE,
+                _ => ADOPTED_JOB_NOTE,
+            };
+            text.insert_str(0, note);
+        }
         let total = text.chars().count();
         let output: String = text.chars().skip(total.saturating_sub(limit)).collect();
         Ok((view, output, cut || total > limit))
@@ -666,151 +785,175 @@ impl BackgroundJobs {
 
     /// `list`: this chat's jobs, newest first.
     pub fn list(&self, chat_id: &str) -> Vec<BackgroundJobView> {
-        let live = self.live.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut jobs: Vec<BackgroundJobView> =
-            live.iter().filter(|job| job.view.chat_id == chat_id).map(|job| job.view.clone()).collect();
-        jobs.sort_by_key(|job| std::cmp::Reverse(job.started_at));
+        let mut jobs = self.list_all();
+        jobs.retain(|job| job.chat_id == chat_id);
         jobs
     }
 
-    /// `listAll`: every chat's live and adopted running jobs (TS `backgroundJobs.listAll()`), newest first.
+    /// `listAll`: every chat's jobs (TS `backgroundJobs.listAll()`), newest first.
     pub fn list_all(&self) -> Vec<BackgroundJobView> {
-        let mut jobs: Vec<BackgroundJobView> =
-            self.live.lock().unwrap_or_else(PoisonError::into_inner).iter().map(|job| job.view.clone()).collect();
-        let adopted = self.adopted.lock().unwrap_or_else(PoisonError::into_inner).clone();
-        for job in adopted {
-            if !jobs.iter().any(|existing| existing.id == job.id) {
-                jobs.push(BackgroundJobView {
-                    id: job.id,
-                    chat_id: job.chat_id,
-                    workspace_id: job.workspace_id,
-                    state: JobState::Running,
-                    command: job.command,
-                    description: job.description,
-                    started_at: job.started_at,
-                    ended_at: None,
-                    exit_code: None,
-                    signal: None,
-                    stop_when_chat_settles: false,
-                    end_reason: None,
-                    origin: Some("command".to_owned()),
-                    ports: Vec::new(),
-                });
-            }
-        }
+        let mut jobs: Vec<BackgroundJobView> = self.inner.lock().jobs.iter().map(|job| job.view.clone()).collect();
         jobs.sort_by_key(|job| std::cmp::Reverse(job.started_at));
         jobs
     }
 
-    /// Refreshes the listening TCP ports of all running jobs synchronously.
+    /// `runningCount`: jobs running in the chat, or everywhere.
+    pub fn running_count(&self, chat_id: Option<&str>) -> usize {
+        let state = self.inner.lock();
+        state.jobs.iter().filter(|job| job.running() && chat_id.is_none_or(|chat| job.view.chat_id == chat)).count()
+    }
+
+    /// `hasSettleStoppable`: whether the chat has a running job that asked to stop once the chat settles.
+    pub fn has_settle_stoppable(&self, chat_id: &str) -> bool {
+        !self.inner.ids_where(|job| job.view.chat_id == chat_id && job.view.stop_when_chat_settles).is_empty()
+    }
+
+    /// The process group of every running job, adopted ones included. Connect running server… never
+    /// lists what runs under these (`ownedPids`), and an attach never accepts one.
+    pub fn running_groups(&self) -> Vec<u32> {
+        self.inner.lock().jobs.iter().filter(|job| job.running()).map(|job| job.view.pid).collect()
+    }
+
+    /// Refreshes the listening TCP ports of all running jobs synchronously (`scanPorts`).
     pub fn refresh_ports(&self) {
-        let groups: Vec<(String, i32)> = self
-            .live
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .iter()
-            .filter(|job| job.view.state == JobState::Running)
-            .map(|job| (job.view.id.clone(), job.group))
-            .collect();
-        let mut changed = false;
-        for (id, group) in groups {
-            let members = process_group_members(group as u32);
-            let ports = crate::listening_ports::default_listening_ports(&members);
-            let mut live = self.live.lock().unwrap_or_else(PoisonError::into_inner);
-            if let Some(job) = live.iter_mut().find(|job| job.view.id == id && job.view.state == JobState::Running)
-                && job.view.ports != ports
-            {
-                job.view.ports = ports;
-                changed = true;
-            }
-        }
-        if changed {
-            self.notify_change();
+        for id in self.inner.ids_where(|_| true) {
+            self.inner.scan_ports(&id);
         }
     }
 
-    /// `stop`: end the job and everything it started, politely first and forced after
-    /// [`JOB_STOP_GRACE`]. A job that already ended comes back as it ended.
+    /// `stop`: end the job and everything it started, politely first and forced after the grace
+    /// period. A job that already ended comes back as it ended, and an adopted one whose end could
+    /// not be confirmed comes back still running.
     pub fn stop(&self, chat_id: &str, job_id: &str, reason: JobEndReason) -> Result<BackgroundJobView, String> {
-        let group = {
-            let mut live = self.live.lock().unwrap_or_else(PoisonError::into_inner);
-            let job = live
-                .iter_mut()
-                .find(|job| job.view.id == job_id && job.view.chat_id == chat_id)
-                .ok_or_else(|| format!("There is no background job \"{job_id}\" in this chat."))?;
-            if job.view.state != JobState::Running {
-                return Ok(job.view.clone());
-            }
-            job.stop_requested.get_or_insert(reason);
-            job.group
-        };
-        self.end_groups(&[group], JOB_STOP_GRACE);
-        self.view(chat_id, job_id)
+        self.inner.view(chat_id, job_id)?;
+        self.inner.stop_jobs(&[job_id.to_owned()], reason);
+        self.inner.view(chat_id, job_id)
     }
 
     /// `stopSettled`: stop this chat's running jobs that asked to stop once the chat goes quiet.
+    /// Other jobs keep running. Returns the jobs that were stopped.
     pub fn stop_settled(&self, chat_id: &str) -> Vec<BackgroundJobView> {
-        let ids: Vec<String> = self
-            .list(chat_id)
-            .into_iter()
-            .filter(|job| job.state == JobState::Running && job.stop_when_chat_settles)
-            .map(|job| job.id)
-            .collect();
-        ids.iter().filter_map(|id| self.stop(chat_id, id, JobEndReason::ChatSettled).ok()).collect()
+        let ids = self.inner.ids_where(|job| job.view.chat_id == chat_id && job.view.stop_when_chat_settles);
+        self.inner.stop_jobs(&ids, JobEndReason::ChatSettled);
+        ids.iter().filter_map(|id| self.get(chat_id, id)).collect()
     }
 
-    /// `shutdown`: stop every job this process started (Aiden quitting). Every group is asked at
-    /// once, so quitting waits one grace period, not one per job.
+    /// `stopChat`: stop the chat's jobs; with `forget`, drop them and their logs too. A stop that
+    /// could not be confirmed keeps the job, so quitting and the next launch still stop what may
+    /// be running.
+    pub fn stop_chat(&self, chat_id: &str, reason: JobEndReason, forget: bool) {
+        let ids = self.inner.ids_where(|job| job.view.chat_id == chat_id);
+        self.inner.stop_jobs(&ids, reason);
+        if !forget {
+            return;
+        }
+        let forgotten: Vec<String> = {
+            let mut state = self.inner.lock();
+            let (gone, kept) =
+                state.jobs.drain(..).partition::<Vec<_>, _>(|job| job.view.chat_id == chat_id && !job.running());
+            state.jobs = kept;
+            gone.into_iter().map(|job| job.view.id).collect()
+        };
+        self.inner.remove_logs(&forgotten);
+        self.inner.notify_change(chat_id);
+    }
+
+    /// `stopWorkspace`: stop every job and check running in the workspace's folder. `Err` when one
+    /// could not be confirmed stopped.
+    pub fn stop_workspace(&self, workspace_id: &str, reason: JobEndReason) -> Result<(), String> {
+        let ids = self.inner.ids_where(|job| job.view.workspace_id == workspace_id);
+        self.inner.stop_jobs(&ids, reason);
+        self.inner.release_checks(|check| check.workspace_id == workspace_id)?;
+        if self.inner.lock().jobs.iter().any(|job| ids.contains(&job.view.id) && job.running()) {
+            return Err("Could not confirm the workspace’s background jobs stopped. Try again.".to_owned());
+        }
+        Ok(())
+    }
+
+    /// `shutdown`: stop every job (Aiden quitting); no new jobs start afterwards. Every job is
+    /// asked at once, so quitting waits one grace period, not one per job.
     pub fn shutdown(&self) {
-        let groups: Vec<i32> = {
-            let mut live = self.live.lock().unwrap_or_else(PoisonError::into_inner);
-            live.iter_mut()
-                .filter(|job| job.view.state == JobState::Running)
-                .map(|job| {
-                    job.stop_requested.get_or_insert(JobEndReason::Stopped);
-                    job.group
-                })
-                .collect()
+        let ids = {
+            let mut state = self.inner.lock();
+            state.closed = true;
+            state.jobs.iter().filter(|job| job.running()).map(|job| job.view.id.clone()).collect::<Vec<_>>()
         };
-        if !groups.is_empty() {
-            self.end_groups(&groups, JOB_STOP_GRACE);
-        }
+        self.inner.stop_jobs(&ids, JobEndReason::AppQuit);
     }
 
-    /// TERM the groups, wait for their watchers to record the end, KILL what is left.
-    fn end_groups(&self, groups: &[i32], grace: Duration) {
-        let running = |live: &SharedLive| {
-            live.lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .iter()
-                .any(|job| groups.contains(&job.group) && job.view.state == JobState::Running)
-        };
-        for group in groups {
-            terminate_group(*group, false);
-        }
-        for _ in 0..ticks(grace, JOB_WAIT_TICK) {
-            if !running(&self.live) {
-                return;
-            }
-            pause(JOB_WAIT_TICK);
-        }
-        for group in groups {
-            terminate_group(*group, true);
-        }
-        for _ in 0..ticks(grace, JOB_WAIT_TICK) {
-            if !running(&self.live) {
-                return;
-            }
-            pause(JOB_WAIT_TICK);
-        }
+    /// `reapPreviousLaunch`: stop what a crash left running and clear its logs; returns how many
+    /// jobs were stopped ([`reap_running_jobs`]).
+    pub fn reap_previous_launch(&self) -> usize {
+        self.reap_previous_launch_within(self.inner.stop_grace)
     }
 
-    fn view(&self, chat_id: &str, job_id: &str) -> Result<BackgroundJobView, String> {
-        let live = self.live.lock().unwrap_or_else(PoisonError::into_inner);
-        live.iter()
-            .find(|job| job.view.id == job_id && job.view.chat_id == chat_id)
-            .map(|job| job.view.clone())
-            .ok_or_else(|| format!("There is no background job \"{job_id}\" in this chat."))
+    /// [`Self::reap_previous_launch`] with another grace period (the window waits for this).
+    pub fn reap_previous_launch_within(&self, grace: Duration) -> usize {
+        let inner = &self.inner;
+        let known = inner.lock().recorded.clone();
+        let reaped = reap_running_jobs(&inner.user_data, &inner.lookups, grace, |entry| !known.contains(&entry.id));
+        {
+            let mut state = inner.lock();
+            state.recorded.extend(reaped.survivors.iter().map(|entry| entry.id.clone()));
+            for entry in reaped.survivors {
+                if entry.check.is_some() {
+                    state.checks.push(entry);
+                } else {
+                    state.carried_over.push(entry);
+                }
+            }
+        }
+        let live: HashSet<String> = inner.lock().jobs.iter().map(|job| job.view.id.clone()).collect();
+        for item in std::fs::read_dir(inner.user_data.join("logs")).into_iter().flatten().flatten() {
+            let name = item.file_name().to_string_lossy().into_owned();
+            if let Some(id) = name.strip_prefix("background-job-").and_then(|rest| rest.strip_suffix(".log"))
+                && is_background_job_id(id)
+                && !live.contains(id)
+            {
+                std::fs::remove_file(item.path()).ok();
+            }
+        }
+        reaped.stopped
+    }
+
+    /// `recordCheckGroup`: notes a check's process group before its command may run, so a crash or
+    /// a removed workspace can account for it. The returned release forgets it once its processes
+    /// have ended.
+    pub fn record_check_group(
+        &self,
+        id: &str,
+        group: i32,
+        workspace_id: &str,
+        chat_id: &str,
+    ) -> Result<aiden_tools::bounded_shell::ReleaseGroup, String> {
+        let inner = &self.inner;
+        let group = group.max(0) as u32;
+        let Some(process_start) = (inner.lookups.start_time)(group) else {
+            return Err("Could not verify the check process. The command was not started.".to_owned());
+        };
+        self.confirm_chat_checks_stopped(chat_id)?;
+        {
+            let mut state = inner.lock();
+            state.recorded.insert(id.to_owned());
+            state.checks.push(RunningJobEntry {
+                id: id.to_owned(),
+                pid: group,
+                process_start: Some(process_start),
+                check: Some(RunningCheckMeta { chat_id: chat_id.to_owned(), workspace_id: workspace_id.to_owned() }),
+                design: false,
+            });
+        }
+        if inner.write_record().is_err() {
+            inner.lock().checks.retain(|entry| entry.id != id);
+            return Err("Could not save the check’s recovery record. The command was not started.".to_owned());
+        }
+        let (inner, id) = (Arc::clone(inner), id.to_owned());
+        Ok(Box::new(move || inner.release_check(&id, group)))
+    }
+
+    /// `confirmChatChecksStopped`: `Err` while an earlier check of this chat may still run.
+    pub fn confirm_chat_checks_stopped(&self, chat_id: &str) -> Result<(), String> {
+        self.inner.release_checks(|check| check.chat_id == chat_id)
     }
 }
 
@@ -821,31 +964,349 @@ impl Drop for BackgroundJobs {
     }
 }
 
-/// Owns one job's child: records its end the moment the shell exits, ends what the group left,
-/// and stops a job whose log passed [`MAX_JOB_LOG_BYTES`].
-struct JobWatcher {
-    live: SharedLive,
-    user_data: PathBuf,
-    clock: Arc<dyn Clock>,
-    id: String,
-    group: i32,
-    log_path: PathBuf,
-    max_log_bytes: u64,
-    on_ended: Option<OnJobEnded>,
-    on_change: ChangeListeners,
-}
+impl Inner {
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 
-impl JobWatcher {
-    fn notify_change(&self) {
-        let listeners = self.on_change.lock().unwrap_or_else(PoisonError::into_inner).clone();
-        for listener in listeners {
-            listener();
+    fn note(&self, message: &str, error: &str) {
+        if let Some(log) = &self.log {
+            log(message, error);
         }
     }
 
+    fn log_path(&self, id: &str) -> PathBuf {
+        self.user_data.join("logs").join(format!("background-job-{id}.log"))
+    }
+
+    fn remove_logs(&self, ids: &[String]) {
+        for id in ids {
+            std::fs::remove_file(self.log_path(id)).ok();
+        }
+    }
+
+    fn notify_change(&self, chat_id: &str) {
+        let listeners = self.on_change.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        for listener in listeners {
+            listener(chat_id);
+        }
+    }
+
+    fn view(&self, chat_id: &str, job_id: &str) -> Result<BackgroundJobView, String> {
+        self.lock()
+            .jobs
+            .iter()
+            .find(|job| job.view.id == job_id && job.view.chat_id == chat_id)
+            .map(|job| job.view.clone())
+            .ok_or_else(|| format!("There is no background job \"{job_id}\" in this chat."))
+    }
+
+    /// The running jobs `pick` accepts.
+    fn ids_where(&self, pick: impl Fn(&LiveJob) -> bool) -> Vec<String> {
+        self.lock().jobs.iter().filter(|job| job.running() && pick(job)).map(|job| job.view.id.clone()).collect()
+    }
+
+    fn is_running(&self, id: &str) -> bool {
+        self.lock().jobs.iter().any(|job| job.view.id == id && job.running())
+    }
+
+    /// `assertRoomFor`: the chat's limit is said before Aiden's.
+    fn assert_room_for(&self, state: &State, chat_id: &str) -> Result<(), BackgroundJobLimitError> {
+        let running = || state.jobs.iter().filter(|job| job.running());
+        let refuse = |who: &str, limit: usize| BackgroundJobLimitError {
+            message: format!("{who} already has {limit} background jobs running. Stop one before starting another."),
+        };
+        if running().filter(|job| job.view.chat_id == chat_id).count() >= self.limits.running_per_chat {
+            return Err(refuse("This chat", self.limits.running_per_chat));
+        }
+        if running().count() >= self.limits.running {
+            return Err(refuse("Aiden", self.limits.running));
+        }
+        Ok(())
+    }
+
+    /// `writeRecord`: what still runs, for a launch after a crash.
+    fn write_record(&self) -> std::io::Result<()> {
+        let written = update_running_jobs(&self.user_data, |entries| {
+            // Read inside the ledger's lock, so the newest state is always the last one written.
+            let mut state = self.lock();
+            let state = &mut *state;
+            let running: Vec<RunningJobEntry> = state
+                .jobs
+                .iter()
+                .filter(|job| job.running())
+                .map(|job| RunningJobEntry {
+                    id: job.view.id.clone(),
+                    pid: job.view.pid,
+                    process_start: job.process_start.clone(),
+                    check: None,
+                    design: false,
+                })
+                .collect();
+            state.recorded.extend(running.iter().map(|entry| entry.id.clone()));
+            let others: Vec<RunningJobEntry> =
+                entries.drain(..).filter(|entry| !state.recorded.contains(&entry.id)).collect();
+            entries.extend(state.carried_over.iter().cloned());
+            entries.extend(state.checks.iter().cloned());
+            entries.extend(running);
+            entries.extend(others);
+        });
+        if let Err(error) = &written {
+            self.note("The background job record could not be saved.", &error.to_string());
+        }
+        written
+    }
+
+    /// Asks every one of these jobs to end and waits until each has, or could not be confirmed.
+    fn stop_jobs(&self, ids: &[String], reason: JobEndReason) {
+        let (mut started, mut adopted) = (Vec::new(), Vec::new());
+        for job in self.lock().jobs.iter_mut().filter(|job| job.running() && ids.contains(&job.view.id)) {
+            job.stop_requested.get_or_insert(reason);
+            if job.adopted { &mut adopted } else { &mut started }.push((job.view.id.clone(), job.view.pid));
+        }
+        if started.is_empty() && adopted.is_empty() {
+            return;
+        }
+        std::thread::scope(|scope| {
+            for (id, group) in &adopted {
+                scope.spawn(move || self.stop_adopted(id, *group));
+            }
+            self.end_started(&started);
+        });
+        // A watcher records the end before it saves the ledger: who stopped a job finds it gone there.
+        self.write_record().ok();
+    }
+
+    /// TERM the groups, wait for their watchers to record the end, KILL what is left.
+    fn end_started(&self, jobs: &[(String, u32)]) {
+        if jobs.is_empty() {
+            return;
+        }
+        let ended = || !jobs.iter().any(|(id, _)| self.is_running(id));
+        for (_, group) in jobs {
+            signal_group(*group, false);
+        }
+        if wait_until(ended, self.stop_grace) {
+            return;
+        }
+        for (id, group) in jobs {
+            if self.is_running(id) {
+                signal_group(*group, true);
+            }
+        }
+        wait_until(ended, JOB_STOP_GRACE);
+    }
+
+    /// `stopAdopted`: polite, then forced, and only ever to processes carrying the job's marker.
+    /// The job ends only once its group is gone or a look finds none of them left; otherwise it
+    /// stays running and listed, and Stop can be tried again.
+    fn stop_adopted(&self, id: &str, group: u32) {
+        let left = if group_exists(group) {
+            end_marked(&self.lookups, group, id, self.stop_grace).map(|ended| ended.remaining)
+        } else {
+            Ok(0)
+        };
+        if left == Ok(0) || !group_exists(group) {
+            self.finish_adopted(id);
+            return;
+        }
+        self.note(
+            "An adopted background job could not be confirmed stopped; it stays listed.",
+            left.err().as_deref().unwrap_or("its processes still run"),
+        );
+        // Not stopping any more: a later end of its own reads as one, and the output limit still applies.
+        if let Some(job) = self.lock().jobs.iter_mut().find(|job| job.view.id == id && job.running()) {
+            job.stop_requested = None;
+        }
+    }
+
+    fn finish_adopted(&self, id: &str) {
+        let (chat_id, forgotten) = {
+            let mut state = self.lock();
+            let Some(job) = state.jobs.iter_mut().find(|job| job.view.id == id && job.running()) else { return };
+            job.view.state = if job.stop_requested.is_some() { JobState::Stopped } else { JobState::Exited };
+            job.view.end_reason = job.stop_requested;
+            job.view.ended_at = Some(self.clock.now_ms());
+            job.view.ports.clear();
+            let chat_id = job.view.chat_id.clone();
+            let forgotten = forget_old_finished(&mut state.jobs, &chat_id, self.limits.finished);
+            (chat_id, forgotten)
+        };
+        self.after_end(&chat_id, forgotten);
+    }
+
+    /// Saves the ledger, drops forgotten jobs' logs, and tells every chat whose list changed.
+    fn after_end(&self, chat_id: &str, forgotten: Vec<LiveJob>) {
+        self.write_record().ok();
+        self.notify_change(chat_id);
+        let mut others = HashSet::new();
+        for job in forgotten {
+            self.remove_logs(&[job.view.id]);
+            if job.view.chat_id != chat_id && others.insert(job.view.chat_id.clone()) {
+                self.notify_change(&job.view.chat_id);
+            }
+        }
+    }
+
+    /// Looks up the ports one running job listens on.
+    fn scan_ports(&self, id: &str) {
+        let Some(look_up) = &self.ports else { return };
+        let Some(group) = self.lock().jobs.iter().find(|job| job.view.id == id).map(|job| job.view.pid) else {
+            return;
+        };
+        let members = match (self.lookups.group_members)(group) {
+            Ok(members) => members,
+            Err(error) => return self.note("Background job ports could not be read.", &error),
+        };
+        let mut ports = look_up(&members);
+        ports.retain(|port| !UNLISTED_PORTS.contains(port));
+        ports.sort_unstable();
+        ports.dedup();
+        ports.truncate(MAX_BACKGROUND_JOB_PORTS);
+        let changed = {
+            let mut state = self.lock();
+            match state.jobs.iter_mut().find(|job| job.view.id == id && job.running() && job.view.ports != ports) {
+                Some(job) => {
+                    job.view.ports = ports;
+                    Some(job.view.chat_id.clone())
+                }
+                None => None,
+            }
+        };
+        if let Some(chat_id) = changed {
+            self.notify_change(&chat_id);
+        }
+    }
+
+    /// `AdoptedJob`'s output goes on being read (into its log) so a full pipe never stalls it.
+    fn drain(inner: &Arc<Self>, output: &LeftoverOutput, id: &str) {
+        if output.is_draining() {
+            return;
+        }
+        let (weak, output, job_id, path) = (Arc::downgrade(inner), output.clone(), id.to_owned(), inner.log_path(id));
+        let limit = inner.max_log_bytes;
+        let reader = std::thread::Builder::new().name(format!("aiden-job-{id}")).spawn(move || {
+            use std::io::Write as _;
+            let mut log = open_owner_only_log(&path);
+            let mut bytes = 0_u64;
+            // A process that left the group can hold the output open after the job ended.
+            while let Some(chunk) = output.next_chunk() {
+                let Some(inner) = weak.upgrade().filter(|inner| inner.is_running(&job_id)) else { break };
+                let within = bytes <= limit;
+                bytes += chunk.bytes.len() as u64;
+                if bytes <= limit {
+                    if let Some(file) = log.as_mut() {
+                        file.write_all(&chunk.bytes).ok();
+                    }
+                } else if within {
+                    if let Some(file) = log.as_mut() {
+                        file.write_all(output_limit_note(limit).as_bytes()).ok();
+                    }
+                    let (inner, job_id) = (Arc::clone(&inner), job_id.clone());
+                    std::thread::spawn(move || inner.stop_jobs(&[job_id], JobEndReason::OutputLimit));
+                }
+            }
+        });
+        if let Err(error) = reader {
+            inner.note("A background job's output could not be read.", &error.to_string());
+        }
+    }
+
+    /// The group can outlive the job: a helper started without the marker, or ended processes
+    /// nobody has reaped yet. So every few polls, look for live marked processes too; a failed look
+    /// proves nothing and changes nothing.
+    fn watch_adopted(inner: &Arc<Self>, id: &str, group: u32) {
+        let (weak, id, poll): (Weak<Self>, _, _) = (Arc::downgrade(inner), id.to_owned(), inner.adopted_poll);
+        let watcher = std::thread::Builder::new().name(format!("aiden-job-{id}-end")).spawn(move || {
+            for polls in 1_u64.. {
+                pause(poll);
+                let Some(inner) = weak.upgrade() else { return };
+                let Some(stopping) = inner
+                    .lock()
+                    .jobs
+                    .iter()
+                    .find(|job| job.view.id == id && job.running())
+                    .map(|job| job.stop_requested)
+                else {
+                    return;
+                };
+                if !group_exists(group) {
+                    inner.finish_adopted(&id);
+                    return;
+                }
+                if polls.is_multiple_of(ADOPTED_JOB_OWNER_CHECK_POLLS)
+                    && stopping.is_none()
+                    && marked_members(&inner.lookups, group, &id).is_ok_and(|left| left.is_empty())
+                {
+                    inner.finish_adopted(&id);
+                    return;
+                }
+                if port_scan_due(poll.saturating_mul(u32::try_from(polls).unwrap_or(u32::MAX)), poll) {
+                    inner.scan_ports(&id);
+                }
+            }
+        });
+        if let Err(error) = watcher {
+            inner.note("An adopted background job could not be watched.", &error.to_string());
+        }
+    }
+
+    /// Releases every check `pick` accepts, in order; the first that may still run is the answer.
+    fn release_checks(&self, pick: impl Fn(&RunningCheckMeta) -> bool) -> Result<(), String> {
+        let checks: Vec<(String, u32)> = self
+            .lock()
+            .checks
+            .iter()
+            .filter(|entry| entry.check.as_ref().is_some_and(&pick))
+            .map(|entry| (entry.id.clone(), entry.pid))
+            .collect();
+        checks.iter().try_for_each(|(id, group)| self.release_check(id, *group))
+    }
+
+    /// `releaseCheckGroup`. SIGKILL is asynchronous and can be denied: the durable record and the
+    /// workspace guard stay until the exit is observable.
+    fn release_check(&self, id: &str, group: u32) -> Result<(), String> {
+        wait_until(|| !group_exists(group), Duration::from_millis(250));
+        if aiden_tools::bounded_shell::process_group_still_runs(group as i32) {
+            return Err(
+                "Could not confirm the workspace’s check stopped. Try again once its processes have ended.".to_owned()
+            );
+        }
+        self.lock().checks.retain(|entry| entry.id != id);
+        // Exit is confirmed. A failed ledger update is logged; the previous entry on disk is safe
+        // for crash recovery to inspect again.
+        self.write_record().ok();
+        Ok(())
+    }
+}
+
+/// `JOB_PORT_SCAN_MS` in a job's first minute (a dev server takes a moment to bind), then
+/// `JOB_SETTLED_PORT_SCAN_MS`.
+fn port_scan_due(age: Duration, tick: Duration) -> bool {
+    let every = if age <= Duration::from_secs(60) { Duration::from_secs(3) } else { Duration::from_secs(30) };
+    let first = Duration::from_millis(250);
+    let crossed = |mark: Duration| age >= mark && age.saturating_sub(tick) < mark;
+    crossed(first) || age.as_millis() / every.as_millis() > age.saturating_sub(tick).as_millis() / every.as_millis()
+}
+
+fn output_limit_note(max_log_bytes: u64) -> String {
+    let megabytes = (max_log_bytes as f64 / (1024.0 * 1024.0)).round();
+    format!("\n[Aiden stopped this job: its output passed {megabytes} MB.]\n")
+}
+
+/// Owns one started job's child: records its end once the shell has exited, ends what the group
+/// left, and stops a job whose log passed the limit.
+struct JobWatcher {
+    inner: Arc<Inner>,
+    id: String,
+    group: u32,
+    log_path: PathBuf,
+}
+
+impl JobWatcher {
     fn run(self, mut child: std::process::Child) {
         let mut limit_ticks: Option<u128> = None;
-        let mut port_ticks: u32 = 0;
+        let mut age = Duration::ZERO;
         loop {
             match child.try_wait() {
                 Ok(Some(status)) => {
@@ -854,44 +1315,27 @@ impl JobWatcher {
                 }
                 Ok(None) => {}
                 Err(_) => {
-                    terminate_group(self.group, true);
+                    signal_group(self.group, true);
                     self.finish(child.wait().ok());
                     return;
                 }
             }
-            // Refresh listening ports periodically (at ~250ms then every ~1s) so keep-awake drops dev servers.
-            port_ticks = port_ticks.wrapping_add(1);
-            if port_ticks == 5 || port_ticks.is_multiple_of(20) {
-                let members = process_group_members(self.group as u32);
-                let ports = crate::listening_ports::default_listening_ports(&members);
-                let changed = {
-                    let mut live = self.live.lock().unwrap_or_else(PoisonError::into_inner);
-                    if let Some(job) =
-                        live.iter_mut().find(|job| job.view.id == self.id && job.view.state == JobState::Running)
-                        && job.view.ports != ports
-                    {
-                        job.view.ports = ports;
-                        true
-                    } else {
-                        false
-                    }
-                };
-                if changed {
-                    self.notify_change();
-                }
+            age += JOB_WATCH_TICK;
+            if port_scan_due(age, JOB_WATCH_TICK) {
+                self.inner.scan_ports(&self.id);
             }
             match limit_ticks.as_mut() {
                 Some(count) => {
                     *count += 1;
-                    if *count == ticks(JOB_STOP_GRACE, JOB_WATCH_TICK) {
-                        terminate_group(self.group, true);
+                    if *count == ticks(self.inner.stop_grace, JOB_WATCH_TICK) {
+                        signal_group(self.group, true);
                     }
                 }
                 None => {
-                    if std::fs::metadata(&self.log_path).is_ok_and(|meta| meta.len() > self.max_log_bytes)
+                    if std::fs::metadata(&self.log_path).is_ok_and(|meta| meta.len() > self.inner.max_log_bytes)
                         && self.request_stop(JobEndReason::OutputLimit)
                     {
-                        terminate_group(self.group, false);
+                        signal_group(self.group, false);
                         limit_ticks = Some(0);
                     }
                 }
@@ -902,9 +1346,8 @@ impl JobWatcher {
 
     /// Mark the job as being stopped; false when someone already did.
     fn request_stop(&self, reason: JobEndReason) -> bool {
-        let mut live = self.live.lock().unwrap_or_else(PoisonError::into_inner);
-        match live.iter_mut().find(|job| job.view.id == self.id) {
-            Some(job) if job.view.state == JobState::Running && job.stop_requested.is_none() => {
+        match self.inner.lock().jobs.iter_mut().find(|job| job.view.id == self.id) {
+            Some(job) if job.running() && job.stop_requested.is_none() => {
                 job.stop_requested = Some(reason);
                 true
             }
@@ -913,73 +1356,90 @@ impl JobWatcher {
     }
 
     fn finish(&self, status: Option<std::process::ExitStatus>) {
-        // Anything still in the group after the shell left is ended with it.
-        terminate_group(self.group, true);
-        let mut live = self.live.lock().unwrap_or_else(PoisonError::into_inner);
-        let over_limit =
-            live.iter().any(|job| job.view.id == self.id && job.stop_requested == Some(JobEndReason::OutputLimit));
+        let inner = &self.inner;
+        // `endLeftovers`: what the shell started in the background ends with it, politely first.
+        if group_exists(self.group) {
+            signal_group(self.group, false);
+            if !wait_until(|| !group_exists(self.group), inner.stop_grace) {
+                signal_group(self.group, true);
+                wait_until(|| !group_exists(self.group), Duration::from_millis(1_000));
+            }
+        }
+        let over_limit = inner
+            .lock()
+            .jobs
+            .iter()
+            .any(|job| job.view.id == self.id && job.stop_requested == Some(JobEndReason::OutputLimit));
         if over_limit && let Some(mut log) = open_owner_only_log(&self.log_path) {
             // Written once nothing in the group can write any more, so it is the log's last line.
             use std::io::Write as _;
-            let megabytes = (self.max_log_bytes as f64 / (1024.0 * 1024.0)).round();
-            log.write_all(format!("\n[Aiden stopped this job: its output passed {megabytes} MB.]\n").as_bytes()).ok();
+            log.write_all(output_limit_note(inner.max_log_bytes).as_bytes()).ok();
         }
-        let mut announce = None;
-        if let Some(job) = live.iter_mut().find(|job| job.view.id == self.id) {
-            let code = status.and_then(|status| status.code());
-            let signal = status.and_then(|status| {
+        let (tail, _) = read_log_tail(&self.log_path, (JOB_TAIL_CHARS as u64) * 4);
+        let (view, announce, forgotten) = {
+            let mut state = inner.lock();
+            let Some(job) = state.jobs.iter_mut().find(|job| job.view.id == self.id) else { return };
+            job.view.ended_at = Some(inner.clock.now_ms());
+            job.view.exit_code = status.and_then(|status| status.code());
+            job.view.signal = status.and_then(|status| {
                 use std::os::unix::process::ExitStatusExt as _;
                 status.signal()
             });
-            job.view.ended_at = Some(self.clock.now_ms());
-            job.view.exit_code = code;
-            job.view.signal = signal;
-            match job.stop_requested {
-                Some(reason) => {
-                    job.view.state = JobState::Stopped;
-                    job.view.end_reason = Some(reason);
-                }
-                None => job.view.state = if code == Some(0) { JobState::Exited } else { JobState::Failed },
-            }
-            if matches!(job.stop_requested, None | Some(JobEndReason::OutputLimit)) && !job.watched {
-                announce = Some(job.view.clone());
-            }
-        }
-        let mut entries = load_running_jobs(&self.user_data);
-        let before = entries.len();
-        entries.retain(|entry| entry.id != self.id);
-        if entries.len() != before {
-            save_running_jobs(&self.user_data, &entries).ok();
-        }
-        forget_old_finished(&mut live);
-        drop(live);
-        self.notify_change();
-        if let (Some(view), Some(on_ended)) = (announce, &self.on_ended) {
-            let (tail, _) = read_log_tail(&self.log_path, (JOB_TAIL_CHARS as u64) * 4);
+            job.view.ports.clear();
+            job.view.end_reason = job.stop_requested;
+            job.view.state = match job.stop_requested {
+                Some(_) => JobState::Stopped,
+                None if job.view.exit_code == Some(0) => JobState::Exited,
+                None => JobState::Failed,
+            };
+            let own_end = matches!(job.stop_requested, None | Some(JobEndReason::OutputLimit));
+            let announce = own_end && !job.watched;
+            job.unreported = own_end && job.watched;
+            let view = job.view.clone();
+            let forgotten = forget_old_finished(&mut state.jobs, &view.chat_id, inner.limits.finished);
+            (view, announce, forgotten)
+        };
+        inner.after_end(&view.chat_id, forgotten);
+        if announce && let Some(on_ended) = &inner.on_ended {
             on_ended(&view, &tail);
         }
     }
 }
 
-/// `forgetOldFinished`: a chat keeps its [`MAX_FINISHED_JOBS_PER_CHAT`] newest finished jobs.
-fn forget_old_finished(live: &mut Vec<LiveJob>) {
-    let mut chats: Vec<String> = live.iter().map(|job| job.view.chat_id.clone()).collect();
-    chats.sort();
-    chats.dedup();
-    for chat in chats {
-        let mut finished: Vec<(i64, String)> = live
-            .iter()
-            .filter(|job| job.view.chat_id == chat && job.view.state != JobState::Running)
-            .map(|job| (job.view.ended_at.unwrap_or_default(), job.view.id.clone()))
-            .collect();
-        if finished.len() <= MAX_FINISHED_JOBS_PER_CHAT {
-            continue;
+/// `forgetOldFinished`: a chat keeps its [`MAX_FINISHED_JOBS_PER_CHAT`] newest finished jobs, and
+/// past `max_finished` in all the chat with the most gives up its oldest; ties go to the older job.
+fn forget_old_finished(jobs: &mut Vec<LiveJob>, chat_id: &str, max_finished: usize) -> Vec<LiveJob> {
+    let mut finished: Vec<(i64, String, String)> = jobs
+        .iter()
+        .filter(|job| !job.running())
+        .map(|job| (job.view.ended_at.unwrap_or_default(), job.view.id.clone(), job.view.chat_id.clone()))
+        .collect();
+    finished.sort_by_key(|(ended_at, ..)| *ended_at);
+    let mut forget = HashSet::new();
+    let in_chat = finished.iter().filter(|(.., chat)| chat == chat_id).count();
+    let mut extra = in_chat.saturating_sub(MAX_FINISHED_JOBS_PER_CHAT);
+    finished.retain(|(_, id, chat)| {
+        let drop = extra > 0 && chat == chat_id;
+        if drop {
+            extra -= 1;
+            forget.insert(id.clone());
         }
-        finished.sort();
-        let drop: Vec<String> =
-            finished[..finished.len() - MAX_FINISHED_JOBS_PER_CHAT].iter().map(|(_, id)| id.clone()).collect();
-        live.retain(|job| !drop.contains(&job.view.id));
+        !drop
+    });
+    while finished.len() > max_finished {
+        let mut counts: HashMap<&str, usize> = HashMap::new();
+        for (.., chat) in &finished {
+            *counts.entry(chat).or_default() += 1;
+        }
+        let most = counts.values().copied().max().unwrap_or_default();
+        let Some(oldest) = finished.iter().position(|(.., chat)| counts.get(chat.as_str()) == Some(&most)) else {
+            break;
+        };
+        forget.insert(finished.remove(oldest).1);
     }
+    let (gone, kept) = jobs.drain(..).partition(|job| forget.contains(&job.view.id));
+    *jobs = kept;
+    gone
 }
 
 /// The last `max_bytes` of a log, starting on a character boundary, and whether older output
@@ -1021,21 +1481,6 @@ pub fn signal_name(signal: i32) -> String {
     name.to_owned()
 }
 
-/// Send a signal to the job's whole process group.
-fn terminate_group(group: i32, force: bool) {
-    if group <= 1 {
-        return;
-    }
-    let signal = if force { "-KILL" } else { "-TERM" };
-    std::process::Command::new("kill")
-        .arg(signal)
-        .arg(format!("-{group}"))
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .ok();
-}
-
 /// A job log holds whatever the command printed (tokens, URLs with secrets), so, as TS
 /// (`fs.mkdirSync(logDir, { mode: 0o700 })`, `fs.openSync(logPath, "w", 0o600)`), only the owner
 /// may read it. TS keeps it at `background-jobs/<id>.log`; the Rust profile allowlist admits job
@@ -1051,12 +1496,12 @@ fn open_owner_only_log(path: &std::path::Path) -> Option<std::fs::File> {
 /// The note a taken-over command adds to its tool result (`runCommandLeftovers`).
 pub fn adopted_job_note(job: &AdoptedJob) -> String {
     let output = if job.has_output {
-        "Its later output is kept in the background job's log."
+        "Read its output with background_job action \"read\"."
     } else {
         "Its output went elsewhere, so Aiden does not capture it."
     };
     format!(
-        "[Aiden: this command left processes running. They are now background job {}: they keep running with the chat, and Aiden stops them when it next starts. {output} Next time, start servers and watchers with the background_job tool.]",
+        "[Aiden: this command left processes running. They are now background job {}: the person sees it beside the chat with a Stop button, and it stops when the chat is deleted or Aiden quits. {output} Next time, start servers and watchers with the background_job tool.]",
         job.id
     )
 }
@@ -1288,8 +1733,7 @@ mod live_job_tests {
 
     impl GroupOf for BackgroundJobView {
         fn id_group(&self, jobs: &BackgroundJobs) -> u32 {
-            let live = jobs.live.lock().unwrap();
-            live.iter().find(|job| job.view.id == self.id).map(|job| job.group as u32).unwrap()
+            jobs.get(&self.chat_id, &self.id).map_or(self.pid, |job| job.pid)
         }
     }
 
@@ -1419,6 +1863,13 @@ mod live_job_tests {
         let (_, output, truncated) = jobs.read("chat-1", &job.id, 20_000).unwrap();
         assert!(output.contains("[Aiden stopped this job: its output passed 0 MB.]"), "{output}");
         assert!(truncated || output.len() <= 20_000);
+        // The end is visible just before its watcher saves the ledger.
+        for _ in 0..250 {
+            if crate::follow_through::load_running_jobs(dir.path()).is_empty() {
+                break;
+            }
+            pause(Duration::from_millis(20));
+        }
         assert!(crate::follow_through::load_running_jobs(dir.path()).is_empty());
     }
 

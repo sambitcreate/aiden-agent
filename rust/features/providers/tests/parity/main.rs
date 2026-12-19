@@ -3,8 +3,13 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "tests fail loudly on missing elements")]
 
+mod custom_model_options;
+mod gemini_voice_setup;
 mod harness_runtime_section;
 mod provider_actions;
+mod provider_editor;
+mod provider_model_visibility;
+mod providers_catalog_update;
 mod providers_settings;
 mod rust_only;
 
@@ -29,6 +34,14 @@ pub fn view(s: &FakeProvidersHost, _: &mut Cx<FakeProvidersHost>) -> El {
 /// Mounts the page.
 pub fn mount(host: FakeProvidersHost) -> Harness<FakeProvidersHost> {
     let mut h = Harness::mount(host, view, (1280.0, 900.0), false);
+    h.settle();
+    h
+}
+
+/// Mounts the page in a window tall enough to show a whole open editor without scrolling.
+pub fn mount_tall(mut host: FakeProvidersHost) -> Harness<FakeProvidersHost> {
+    host.viewport = (1280.0, 3000.0);
+    let mut h = Harness::mount(host, view, (1280.0, 3000.0), false);
     h.settle();
     h
 }
@@ -76,4 +89,17 @@ pub fn states<S>(h: &Harness<S>, key: &str) -> Vec<String> {
         .iter()
         .filter_map(|s| s.as_str().map(str::to_owned))
         .collect()
+}
+
+/// The text of everything inside the element keyed `key` (its last segment or full path).
+pub fn text_in<S>(h: &Harness<S>, key: &str) -> String {
+    let node = h.by_key(key).unwrap_or_else(|| panic!("no {key}"));
+    let inside = format!("{}/", node.info.path);
+    let texts: Vec<String> = h
+        .elements()
+        .into_iter()
+        .filter(|e| e.path == node.info.path || e.path.starts_with(&inside))
+        .filter_map(|e| e.text)
+        .collect();
+    texts.join(" ")
 }

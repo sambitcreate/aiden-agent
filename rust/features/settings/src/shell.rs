@@ -136,6 +136,10 @@ pub fn open_section<H: SettingsHost>(host: &mut H, section: SettingsSection, tx:
         // Unmounting / leaving Telegram drops a typed bot token.
         crate::telegram::leave(host);
     }
+    if host.settings_ui().section == SettingsSection::ImageGeneration && section != SettingsSection::ImageGeneration {
+        // Unmounting / leaving Image Generation drops a typed provider key.
+        crate::image_generation::leave(host);
+    }
     let ui = host.settings_ui_mut();
     ui.section = section;
     ui.anchor = location.anchor;
@@ -203,10 +207,12 @@ pub fn shell<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         col().key(SHELL_KEY).w_full().h_full().fill(look.p.window_base).child(split).child(leading_cluster(host, look));
     let viewport = (host.viewport_width(), host.settings_viewport_height());
     root = root.children(crate::about::diagnostics_overlays(host, look, viewport));
+    root = root.children(crate::about::reset_overlay(host, look, viewport));
     root = root.children(crate::approval_rules::overlays(host, look, viewport));
     root = root.children(crate::app_controls::overlays(host, look));
     root = root.children(crate::computer_use::overlays(host, look, viewport));
     root = root.children(crate::telegram::overlays(host, look, viewport));
+    root = root.children(crate::image_generation::overlays(host, look, viewport));
     if let Some(sheet) = crate::about::usage_sheet_overlay(host, look, viewport) {
         root = root.child(sheet);
     }
@@ -504,6 +510,7 @@ pub fn section_body<H: SettingsHost + 'static>(
         },
         SettingsPageId::BotBubbles => crate::bot_bubbles::page(host, look),
         SettingsPageId::Websearch => crate::web_search::page(host, look),
+        SettingsPageId::ImageGeneration => crate::image_generation::page(host, look),
         SettingsPageId::Simulator => host
             .page_registry()
             .and_then(|r| r.get(SettingsPageId::Simulator))

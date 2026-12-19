@@ -22,7 +22,7 @@ use aiden_limits::persistence::{DataStoreSpendingPersistence, StoreSeams, spendi
 use aiden_limits::ports::{DataStoreUsagePersistence, usage_limits_store_file, usage_store_file};
 use aiden_limits::spending_service::{SpendingService, SpendingServiceDependencies};
 use aiden_limits::usage_accounting::{AccountingProvider, is_local_model_provider};
-use aiden_limits::usage_limit_core::{UsageLimitEntry, parse_usage_limit_entries};
+use aiden_limits::usage_limit_core::{UsageLimitEntry, parse_usage_limit_entries, usage_limit_max_wait_ms};
 use aiden_limits::usage_limit_gate::{GateClock, UsageLimitGate};
 use aiden_limits::usage_store::{
     UsageCostStatus, UsageRequestRecord, UsageRequestStatus, UsageStore, UsageStoreOptions, UsageTokens,
@@ -177,6 +177,10 @@ pub struct Limits {
     usage_limits_store: Arc<DataStore<Value>>,
     clock: Arc<dyn Clock>,
     providers: Arc<Mutex<Option<ProviderBook>>>,
+    /// `settings.usageLimitWaitHours`, read at every hit.
+    wait_hours: Arc<dyn Fn() -> Option<f64> + Send + Sync>,
+    /// The longest wait last applied to running waits.
+    applied_max_wait: Arc<Mutex<f64>>,
 }
 
 impl std::fmt::Debug for Limits {
@@ -195,6 +199,13 @@ impl Limits {
     ) -> Self {
         let seams = StoreSeams { clock: clock.clone(), ids, sync_directory: None };
         let persistence = DataStoreSpendingPersistence::new(spending_store(user_data, seams.clone(), true), true);
+        let wait_hours: Arc<dyn Fn() -> Option<f64> + Send + Sync> = {
+            let stores = Arc::clone(&stores);
+            Arc::new(move || {
+                let doc = stores.settings.load().ok()?;
+                doc.get("settings")?.get("usageLimitWaitHours")?.as_f64()
+            })
+        };
         let spending = SpendingService::new(SpendingServiceDependencies {
             persistence: Arc::new(persistence),
             settings: Arc::new(move || {
@@ -238,7 +249,10 @@ impl Limits {
             doc.insert("entries", Value::Array(entries.iter().map(UsageLimitEntry::to_value).collect()));
             if store_for_save.save(Value::Object(doc), &|| true).is_err() {}
         }));
+        let applied_max_wait = Arc::new(Mutex::new(usage_limit_max_wait_ms(wait_hours())));
         Self {
+            wait_hours,
+            applied_max_wait,
             spending: Arc::new(spending),
             usage: Arc::new(usage),
             gate,
@@ -302,9 +316,19 @@ impl Limits {
         aiden_limits::spending_service::is_reached(&view).then_some(view)
     }
 
-    /// Default longest wait (6 hours in ms), matching TS `DEFAULT_USAGE_LIMIT_WAIT_HOURS`.
+    /// The owner's longest wait (`usageLimitWaitHours`), six hours when unset; 0 is off.
     pub fn max_wait_ms(&self) -> f64 {
-        aiden_limits::usage_limit_core::usage_limit_max_wait_ms(Some(6.0))
+        usage_limit_max_wait_ms((self.wait_hours)())
+    }
+
+    /// `waitSettingChanged`: waiting requests apply a changed longest wait now.
+    pub fn apply_wait_setting(&self) {
+        let max_wait_ms = self.max_wait_ms();
+        let previous =
+            std::mem::replace(&mut *self.applied_max_wait.lock().unwrap_or_else(PoisonError::into_inner), max_wait_ms);
+        if previous != max_wait_ms {
+            self.gate.set_max_wait(max_wait_ms);
+        }
     }
 
     /// Triggers an immediate retry on the usage-limit gate for `owner`.

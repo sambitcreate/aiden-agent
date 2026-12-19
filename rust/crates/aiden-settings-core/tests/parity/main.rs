@@ -9,3 +9,4 @@ mod onboarding_state_core;
 mod settings_application_effects_core;
 mod settings_patch;
 mod settings_section;
+mod skills_settings;

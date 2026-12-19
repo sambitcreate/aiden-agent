@@ -38,6 +38,8 @@ pub struct MockView {
     pub paused: Vec<String>,
     pub resumed: Vec<String>,
     pub deleted: Vec<String>,
+    /// `requestAssistantAutomationComposer` calls.
+    pub created_with_aiden: Vec<Option<String>>,
     /// `schedule:trigger-link:state` answers.
     pub link_state: Option<TaskLinkStateView>,
     /// `schedule:trigger-link:rotate` answer.
@@ -55,7 +57,9 @@ impl ScheduledViewHost for MockView {
     fn scheduled_view_state_mut(&mut self) -> &mut ScheduledViewState {
         &mut self.state
     }
-    fn scheduled_create_with_aiden(&mut self, _suggestion: Option<String>) {}
+    fn scheduled_create_with_aiden(&mut self, suggestion: Option<String>) {
+        self.created_with_aiden.push(suggestion);
+    }
     fn scheduled_pause_task(&mut self, task_id: String) {
         if let Some(t) = self.state.tasks.iter_mut().find(|t| t.id == task_id) {
             t.enabled = false;

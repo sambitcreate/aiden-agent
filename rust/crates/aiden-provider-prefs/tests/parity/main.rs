@@ -6,6 +6,7 @@
 mod agent_slider_view;
 mod anthropic_thinking;
 mod codex_thinking;
+mod google_provider_migration;
 mod google_thinking;
 mod model_display;
 mod model_picker_data;

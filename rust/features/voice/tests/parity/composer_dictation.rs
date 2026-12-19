@@ -97,6 +97,26 @@ fn arrow_up_blocked_during_recording_and_transcribing_and_restored_after_empty_d
 }
 
 #[test]
+fn the_pill_names_a_slow_model_load_only_while_it_transcribes() {
+    let shown = |stage: DictationPillStage| {
+        let pill = DictationPillState { stage, loading_model: true, ..DictationPillState::default() };
+        let mut h = Harness::mount(
+            pill,
+            |pill: &DictationPillState, _| {
+                let (p, t) = test_look();
+                dictation_pill_view(pill, |_: &mut DictationPillState| {}, |_| {}, |_| {}, &p, &t)
+            },
+            (PILL_WIDTH, PILL_HEIGHT),
+            false,
+        );
+        h.settle();
+        h.elements().iter().any(|e| e.text.as_deref() == Some("Loading model…"))
+    };
+    assert!(shown(DictationPillStage::Transcribing));
+    assert!(!shown(DictationPillStage::Cleaning));
+}
+
+#[test]
 fn dictation_pill_renders_280x56_and_retry_dismiss_controls() {
     struct PillHost {
         pill: DictationPillState,

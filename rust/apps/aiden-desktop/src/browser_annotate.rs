@@ -389,14 +389,18 @@ pub fn submit(app: &mut App, tx: &mut Tx) {
     if !editor.can_submit() {
         return;
     }
-    // `browserAnnotationDelivery.capture(workspaceId)`: no composer, no submission.
-    if !crate::browser_grab::composer_available(app) {
-        app.browser.ui.error = Some(BROWSER_ANNOTATION_UNAVAILABLE.to_owned());
-        return;
-    }
     let (annotation, element_style_changes) = editor.submission();
     let snapshot = editor.snapshot.clone();
     let selected_text = editor.selected_text.clone();
+    // `browserAnnotationDelivery.capture(workspaceId)`: no composer, no submission.
+    let workspace_id = app.active_browser_workspace_id();
+    show_composer(app);
+    let Some(mut recipient) =
+        app.browser.composers.capture(&workspace_id, |_| crate::browser_grab::composer_available(app))
+    else {
+        app.browser.ui.error = Some(BROWSER_ANNOTATION_UNAVAILABLE.to_owned());
+        return;
+    };
     let (p, _, _) = crate::hosts::kit(app);
     let colors = AnnotationPaintColors { foreground: css(p.text), background: css(p.popover) };
     let prepared = match capture_browser_annotation(&annotation, &snapshot, &colors) {
@@ -407,6 +411,34 @@ pub fn submit(app: &mut App, tx: &mut Tx) {
         }
     };
     let extras = BrowserAnnotationExtras { selected_text, element_style_changes, ..Default::default() };
+    show_composer(app);
+    let composers = std::mem::take(&mut app.browser.composers);
+    let available = crate::browser_grab::composer_available(app);
+    let delivered = recipient.deliver(&composers, |_| available, || receive(app, &prepared, &extras));
+    app.browser.composers = composers;
+    if !delivered {
+        app.browser.ui.error = Some(BROWSER_ANNOTATION_UNAVAILABLE.to_owned());
+        return;
+    }
+    cancel(app, tx);
+    tx.focus(crate::view::COMPOSER_INPUT_KEY, false);
+}
+
+/// The window's composer, mounted for the chat it writes to.
+fn show_composer(app: &mut App) {
+    let composer = aiden_browser::composer_delivery::MountedComposer {
+        workspace_id: app.active_browser_workspace_id(),
+        chat_id: app.composer_chat_id(),
+    };
+    app.browser.composers.show_only(composer);
+}
+
+/// The composer's `receive`: adds the annotation to its draft.
+fn receive(
+    app: &mut App,
+    prepared: &aiden_browser::types::BrowserAnnotation,
+    extras: &BrowserAnnotationExtras,
+) -> bool {
     let inline_bytes: usize = app
         .composer
         .attachments
@@ -415,8 +447,8 @@ pub fn submit(app: &mut App, tx: &mut Tx) {
         .sum();
     let id = app.env.ids.uuid();
     let result = browser_annotation_attachments(
-        &prepared,
-        &extras,
+        prepared,
+        extras,
         app.composer.attachments.len(),
         inline_bytes,
         !crate::browser_grab::text_only_model(app),
@@ -426,7 +458,7 @@ pub fn submit(app: &mut App, tx: &mut Tx) {
     let fallback = if result.attachments.iter().any(|a| a.kind == "text") {
         String::new()
     } else {
-        browser_annotation_context(&prepared, &extras)
+        browser_annotation_context(prepared, extras)
     };
     let addition =
         [if comment.is_empty() { "Use this browser annotation as context.".to_owned() } else { comment }, fallback]
@@ -463,8 +495,7 @@ pub fn submit(app: &mut App, tx: &mut Tx) {
         }
         .to_owned(),
     );
-    cancel(app, tx);
-    tx.focus(crate::view::COMPOSER_INPUT_KEY, false);
+    true
 }
 
 /// "Retry" after a failed preview (`setPreviewRetry(n + 1)`).

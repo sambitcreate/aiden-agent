@@ -135,6 +135,24 @@ impl App {
         (self.agent_slider, self.agent_slider_unreadable) = load_agent_slider_state(&self.services.stores);
     }
 
+    /// `chats:setModel`: this chat's own model, refused while it is replying and for a chat another
+    /// Aiden feature owns. `thinking_level` absent keeps the level only while the model stays.
+    pub fn set_open_chat_model(
+        &self,
+        chat_id: &str,
+        provider_id: &str,
+        model: &str,
+        thinking_level: Option<Option<&str>>,
+    ) -> Result<(), String> {
+        // The window shows a reply as running before the generation service has admitted it.
+        if self.turns.live.contains_key(chat_id) {
+            return Err("Finish or stop the current response before changing this chat's model.".to_owned());
+        }
+        let options =
+            aiden_chats::application::ChatMutationOptions { reject_feature_owned: true, ..Default::default() };
+        self.chat_application().set_model_selection(chat_id, provider_id, model, &options, thinking_level).map(|_| ())
+    }
+
     /// `chatOwnsModel` (`chat-pane.tsx:634`): an open, non-draft, non-bot chat with at least one
     /// message owns its model selection rather than following the app's new-chat model.
     pub(crate) fn open_chat_owning_model(&self) -> Option<(String, ChatModel)> {
@@ -252,8 +270,8 @@ impl ModelsHost for App {
     }
     fn choose_model(&mut self, provider_id: &str, model: &str) {
         if let Some((chat_id, _)) = self.open_chat_owning_model() {
-            if let Err(err) = self.services.chats.set_chat_model_selection(&chat_id, provider_id, model, None, None) {
-                self.toast_error_now("This chat's model could not be changed.", Some(&err.to_string()));
+            if let Err(err) = self.set_open_chat_model(&chat_id, provider_id, model, None) {
+                self.toast_error_now("This chat's model could not be changed.", Some(&err));
                 return;
             }
             self.sync();
@@ -266,10 +284,8 @@ impl ModelsHost for App {
     }
     fn choose_stop(&mut self, provider_id: &str, model: &str, thinking_level: Option<&str>) {
         if let Some((chat_id, _)) = self.open_chat_owning_model() {
-            if let Err(err) =
-                self.services.chats.set_chat_model_selection(&chat_id, provider_id, model, None, Some(thinking_level))
-            {
-                self.toast_error_now("This chat's model could not be changed.", Some(&err.to_string()));
+            if let Err(err) = self.set_open_chat_model(&chat_id, provider_id, model, Some(thinking_level)) {
+                self.toast_error_now("This chat's model could not be changed.", Some(&err));
                 return;
             }
             self.sync();

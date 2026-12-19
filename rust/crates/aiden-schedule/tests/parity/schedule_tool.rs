@@ -2,18 +2,26 @@
 //!
 //! The standard (ordinary chat) `schedule_task` tool: lifecycle, listed-identity and revision
 //! binding, approval resolution and summaries, MCP scope and bindings, app-default models,
-//! posting into the chat, and script consent. The attended Aiden Assistant tools are not ported
-//! (the Assistant has no milestone in the Rust plan).
+//! posting into the chat, and script consent. Then the attended Aiden Assistant's list, create
+//! and edit tools with the proposals their cards show.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+use aiden_schedule::assistant_tool::{
+    AssistantScheduleTool, assistant_schedule_tools, attach_assistant_schedule_mcp_approval,
+    canonicalize_assistant_schedule_tool_arguments, canonicalize_assistant_schedule_tool_arguments_in,
+    prepare_assistant_edit_automation_proposal, prepare_assistant_schedule_proposal,
+    resolve_assistant_schedule_mcp_servers, resolve_assistant_schedule_project,
+};
 use aiden_schedule::script::{ScriptLookupInput, assert_scheduled_script_binding, bind_scheduled_script};
 use aiden_schedule::tool::{
-    SCHEDULE_TOOL_NAME, ScheduleTaskTool, ScheduleToolAccess, ScheduleToolContext, ScheduleToolDependencies,
-    ToolAppSettings, ToolMcpServer, ToolMcpServerAuthority, ToolMcpServerDetails, ToolModelSelection,
-    ToolSelectionProvider, ToolWorkspace, assert_scheduled_mcp_server_bindings_for, list_scheduled_tasks_for_assistant,
+    EDIT_AUTOMATION_TOOL_NAME, LIST_SCHEDULED_TASKS_TOOL_NAME, SCHEDULE_TOOL_NAME, ScheduleTaskTool,
+    ScheduleToolAccess, ScheduleToolCancelled, ScheduleToolContext, ScheduleToolDependencies, ToolAppSettings,
+    ToolMcpServer, ToolMcpServerAuthority, ToolMcpServerDetails, ToolModelSelection, ToolSelectionProvider,
+    ToolWorkspace, assert_scheduled_mcp_server_bindings_for, list_scheduled_tasks_for_assistant,
     prepare_standard_schedule_approval, prepare_standard_schedule_approval_in, schedule_task_tools_for_context,
     schedule_tool_requires_approval, scheduled_mcp_server_binding, summarize_schedule_tool_call,
 };
@@ -24,7 +32,7 @@ use aiden_schedule::types::{
 };
 use async_trait::async_trait;
 use regex::Regex;
-use serde_json::json;
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 
@@ -74,6 +82,8 @@ struct FakeToolDeps {
     settings: Mutex<ToolAppSettings>,
     validated_scripts: Mutex<Vec<(String, Option<PathBuf>)>>,
     observed: Mutex<Vec<&'static str>>,
+    /// Holds a save open between "entered" and "released".
+    save_gate: Option<(tokio::sync::Notify, tokio::sync::Notify)>,
 }
 
 impl FakeToolDeps {
@@ -91,6 +101,7 @@ impl FakeToolDeps {
             }),
             validated_scripts: Mutex::new(Vec::new()),
             observed: Mutex::new(Vec::new()),
+            save_gate: None,
         }
     }
 
@@ -182,6 +193,21 @@ impl ScheduleToolDependencies for FakeToolDeps {
             None => tasks.push(task.clone()),
         }
         Ok(task)
+    }
+    async fn save_cancellable(
+        &self,
+        input: ScheduledTaskInput,
+        expected_updated_at: Option<i64>,
+        cancelled: Option<ScheduleToolCancelled<'_>>,
+    ) -> Result<ScheduledTask, String> {
+        if let Some((entered, released)) = &self.save_gate {
+            entered.notify_one();
+            released.notified().await;
+        }
+        if cancelled.is_some_and(|c| c()) {
+            return Err("Scheduled task save was cancelled.".into());
+        }
+        self.save(input, expected_updated_at).await
     }
     async fn pause(&self, id: &str, expected_updated_at: Option<i64>) -> Result<ScheduledTask, String> {
         self.observed.lock().unwrap().push("pause");
@@ -323,6 +349,36 @@ fn with_model(deps: &Arc<FakeToolDeps>, workspace: Option<&str>) -> ScheduleTask
     )
 }
 
+/// 2026-07-30T12:00:00.000Z.
+const NOW: i64 = 1_785_412_800_000;
+
+/// `createScheduleTaskTool(ATTENDED_ACCESS)`.
+fn attended_task_tool(deps: &Arc<FakeToolDeps>) -> ScheduleTaskTool {
+    ScheduleTaskTool::new(ScheduleToolAccess::AssistantAttended { model_selection: assistant_model() }, deps.clone())
+}
+
+fn attended(deps: &Arc<FakeToolDeps>, name: &str) -> AssistantScheduleTool {
+    let deps: Arc<dyn ScheduleToolDependencies> = deps.clone();
+    let tools = assistant_schedule_tools(Some(&assistant_model()), &deps).unwrap();
+    tools.into_iter().find(|tool| tool.name() == name).unwrap()
+}
+
+/// `withMcpApproval(args)`.
+fn with_mcp_approval(args: Value) -> Value {
+    attach_assistant_schedule_mcp_approval(&args, &[scheduled_mcp_server_binding(&gmail_server())]).unwrap();
+    args
+}
+
+fn assistant_email_task(updated_at: i64) -> ScheduledTask {
+    ScheduledTask {
+        permission: ScheduledTaskPermission::Full,
+        mcp_server_ids: Some(vec!["gmail".into()]),
+        prompt: Some("Summarize unread email.".into()),
+        execution_profile: Some("assistant".into()),
+        ..llm_task("task-1", "Morning email summary", updated_at)
+    }
+}
+
 /// `CHAT_ACCESS`: the tool inside the workspace chat `chat-1`.
 fn chat_access(deps: &Arc<FakeToolDeps>) -> ScheduleTaskTool {
     ScheduleTaskTool::new(
@@ -398,25 +454,32 @@ async fn model_script_and_script_watch_consent_bind_the_reviewed_selection() {
 
 /// ts: approved ${attended ? "Assistant" : "standard"} task reaches execution through the durable tool boundary
 #[tokio::test]
-async fn approved_standard_task_reaches_execution_through_the_durable_tool_boundary() {
-    // The standard iteration; the attended Assistant iteration is not ported.
-    let deps = Arc::new(FakeToolDeps::new());
-    let tool = with_model(&deps, None);
-    let mut args = json!({
-        "action": "create", "name": "Inbox brief", "cron": "0 9 * * *",
-        "prompt": "Summarize unread email.", "permission": "full", "mcpServerIds": ["gmail"]
-    });
-    prepare_standard_schedule_approval(&mut args, Some(&assistant_model()), deps.as_ref()).await.unwrap();
-    // The managed runtime hashes arguments after approval and before dispatch: they stay plain JSON.
-    let digest = Sha256::digest(serde_json::to_string(&args).unwrap().as_bytes());
-    assert_eq!(digest.len(), 32);
-    let outcome = tool.execute(&args).await;
-    assert!(outcome.is_ok(), "{outcome:?}");
-    let tasks = deps.tasks();
-    assert_eq!(tasks.len(), 1);
-    assert_eq!(tasks[0].provider_id.as_deref(), Some("local-provider"));
-    assert_eq!(tasks[0].model.as_deref(), Some("local-model"));
-    assert_eq!(tasks[0].mcp_server_bindings, Some(vec![scheduled_mcp_server_binding(&gmail_server())]));
+async fn approved_task_reaches_execution_through_the_durable_tool_boundary() {
+    for attended in [false, true] {
+        let deps = Arc::new(FakeToolDeps::new());
+        let binding = scheduled_mcp_server_binding(&gmail_server());
+        let tool = if attended { attended_task_tool(&deps) } else { with_model(&deps, None) };
+        let mut args = json!({
+            "action": "create", "name": "Inbox brief", "cron": "0 9 * * *",
+            "prompt": "Summarize unread email.", "permission": "full", "mcpServerIds": ["gmail"]
+        });
+        if attended {
+            args = canonicalize_assistant_schedule_tool_arguments(&args, NOW).unwrap();
+            attach_assistant_schedule_mcp_approval(&args, std::slice::from_ref(&binding)).unwrap();
+        } else {
+            prepare_standard_schedule_approval(&mut args, Some(&assistant_model()), deps.as_ref()).await.unwrap();
+        }
+        // The managed runtime hashes arguments after approval and before dispatch: approval state
+        // stays out of them.
+        assert!(!args.to_string().contains(&binding.fingerprint));
+        let outcome = tool.execute(&args).await;
+        assert!(outcome.is_ok(), "{outcome:?}");
+        let tasks = deps.tasks();
+        assert_eq!(tasks.len(), 1);
+        assert_eq!(tasks[0].provider_id.as_deref(), Some("local-provider"));
+        assert_eq!(tasks[0].model.as_deref(), Some("local-model"));
+        assert_eq!(tasks[0].mcp_server_bindings, Some(vec![binding]));
+    }
 }
 
 /// ts: schedule_task supports the full create/update/list/pause/resume/run/remove lifecycle
@@ -1101,15 +1164,26 @@ async fn post_in_chat_only_applies_when_creating() {
     assert_eq!(deps.tasks()[0].origin_chat_id.as_deref(), Some("chat-1"));
 }
 
-/// rust-only: the standard half of "schedule_task cannot choose a server switched off for the
-/// model" (its Assistant proposal half is not ported).
+/// ts: schedule_task cannot choose a server switched off for the model
 #[tokio::test]
-async fn standard_schedule_task_cannot_choose_a_server_switched_off_for_the_model() {
+async fn schedule_task_cannot_choose_a_server_switched_off_for_the_model() {
     let deps = Arc::new(FakeToolDeps::new());
     *deps.servers.lock().unwrap() = vec![ToolMcpServerDetails {
         server: gmail_server(),
         authority: ToolMcpServerAuthority { exposure: Some("hidden".into()), ..Default::default() },
     }];
+    let proposal = prepare_assistant_schedule_proposal(
+        &json!({
+            "action": "create", "name": "Brief", "cron": "0 9 * * *", "timezone": "UTC", "prompt": "Summarize.",
+            "mcpServerIds": ["gmail"]
+        }),
+        NOW,
+    )
+    .unwrap();
+    assert_err_matches(
+        resolve_assistant_schedule_mcp_servers(&proposal, deps.as_ref(), None).await,
+        "off for the model",
+    );
     let mut args = json!({
         "action": "create", "name": "Brief", "cron": "0 9 * * *", "prompt": "Summarize.", "permission": "full",
         "mcpServerIds": ["gmail"]
@@ -1120,28 +1194,23 @@ async fn standard_schedule_task_cannot_choose_a_server_switched_off_for_the_mode
     );
 }
 
-/// rust-only: the standard half of "Aiden can't create a task that runs when a connected app has
-/// news; the person sets it up with Find sources".
+/// ts: Aiden can't create a task that runs when a connected app has news; the person sets it up with Find sources
 #[tokio::test]
-async fn standard_tool_refuses_a_connected_app_trigger() {
+async fn aiden_cant_create_a_task_that_runs_when_a_connected_app_has_news() {
     let deps = Arc::new(FakeToolDeps::new());
     let trigger = json!({
         "kind": "connector", "everyMinutes": 15, "condition": { "kind": "email", "unreadOnly": false },
         "source": { "providerLabel": "iMCP Mail", "accountLabel": "me@example.test", "resourceLabel": "Inbox" }
     });
-    assert_err_matches(
-        with_model(&deps, None)
-            .execute(&json!({ "action": "create", "name": "New mail", "prompt": "Sort new mail.", "trigger": trigger }))
-            .await,
-        "Find sources",
-    );
+    let args = json!({ "action": "create", "name": "New mail", "prompt": "Sort new mail.", "trigger": trigger });
+    assert_err_matches(with_model(&deps, None).execute(&args).await, "Find sources");
     assert_eq!(deps.tasks().len(), 0, "nothing is saved");
+    assert_err_matches(canonicalize_assistant_schedule_tool_arguments(&args, NOW), "Find sources");
 }
 
-/// rust-only: the standard half of "a watch Aiden proposes can't point at this computer or a
-/// private network, and its card shows the whole host".
+/// ts: a watch Aiden proposes can't point at this computer or a private network, and its card shows the whole host
 #[tokio::test]
-async fn standard_tool_refuses_a_private_watch_and_marks_a_public_one_as_proposed() {
+async fn a_watch_aiden_proposes_cant_point_at_this_computer_and_its_card_shows_the_whole_host() {
     let watch = |url: &str| json!({ "kind": "watch", "source": { "type": "url", "url": url }, "everyMinutes": 30 });
     let create = |url: &str| json!({ "action": "create", "name": "Status", "prompt": "Tell me what changed.", "trigger": watch(url) });
     for url in [
@@ -1165,6 +1234,10 @@ async fn standard_tool_refuses_a_private_watch_and_marks_a_public_one_as_propose
         "https://nas/",
         "https://2130706433/",
     ] {
+        assert_err_matches(
+            canonicalize_assistant_schedule_tool_arguments(&create(url), NOW).map_err(|e| format!("{e} {url}")),
+            "private network",
+        );
         let deps = Arc::new(FakeToolDeps::new());
         let result = with_model(&deps, None).execute(&create(url)).await;
         assert!(result.as_ref().is_err_and(|e| e.contains("private network")), "{url}: {result:?}");
@@ -1186,9 +1259,12 @@ async fn standard_tool_refuses_a_private_watch_and_marks_a_public_one_as_propose
     let mut args = create(&format!("https://{host}/{}", "a".repeat(120)));
     let prepared =
         prepare_standard_schedule_approval(&mut args, Some(&assistant_model()), deps.as_ref()).await.unwrap();
-    let label = prepared.details.when_label.unwrap_or_default();
-    assert!(label.contains(host), "{label}");
-    assert!(label.encode_utf16().count() < 160, "{label}");
+    let proposal = prepare_assistant_schedule_proposal(&args, NOW).unwrap();
+    for label in [prepared.details.when_label, proposal.details.when_label] {
+        let label = label.unwrap_or_default();
+        assert!(label.contains(host), "{label}");
+        assert!(label.encode_utf16().count() < 160, "{label}");
+    }
 }
 
 /// ts: a trigger Aiden proposes survives approval unchanged, shows its label on the card and keeps the link from the agent
@@ -1323,4 +1399,409 @@ async fn generic_automation_tools_never_list_or_change_a_bots_routines() {
         .filter_map(|task| task.get("id").and_then(serde_json::Value::as_str))
         .collect();
     assert_eq!(assistant_ids, vec!["task-1"]);
+}
+
+// ── The attended Aiden Assistant ────────────────────────────────────────────
+
+/// ts: attended Assistant scheduling exposes separate list, create, and edit tools
+#[tokio::test]
+async fn attended_assistant_scheduling_exposes_separate_list_create_and_edit_tools() {
+    let deps = Arc::new(FakeToolDeps::new());
+    let shared: Arc<dyn ScheduleToolDependencies> = deps.clone();
+    let names: Vec<_> =
+        assistant_schedule_tools(Some(&assistant_model()), &shared).unwrap().iter().map(|t| t.name()).collect();
+    assert_eq!(names, [LIST_SCHEDULED_TASKS_TOOL_NAME, SCHEDULE_TOOL_NAME, EDIT_AUTOMATION_TOOL_NAME]);
+
+    let tool = attended(&deps, SCHEDULE_TOOL_NAME);
+    let schema = tool.parameters();
+    assert_eq!(schema["properties"]["action"]["const"], "create");
+    let mut keys: Vec<_> = schema["properties"].as_object().unwrap().keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        [
+            "action",
+            "cron",
+            "mcpServerIds",
+            "name",
+            "notify",
+            "permission",
+            "prompt",
+            "timezone",
+            "trigger",
+            "workspaceId"
+        ]
+    );
+    assert_eq!(schema["required"], json!(["action", "name", "prompt"]));
+    assert_eq!(schema["additionalProperties"], false);
+    assert!(!Regex::new("run_now|pause|resume|remove").unwrap().is_match(&schema.to_string()));
+
+    let created = tool
+        .execute(
+            &json!({
+                "action": "create", "name": "  Morning brief  ", "cron": "0 9 * * *", "timezone": "UTC",
+                "prompt": "  Summarize my Aiden notifications.  ", "notify": false
+            }),
+            None,
+        )
+        .await
+        .unwrap();
+    let expected = ScheduledTask {
+        provider_id: Some("local-provider".into()),
+        model: Some("local-model".into()),
+        provider_fingerprint: Some("b".repeat(64)),
+        prompt: Some("Summarize my Aiden notifications.".into()),
+        mcp_server_ids: Some(Vec::new()),
+        mcp_server_bindings: Some(Vec::new()),
+        execution_profile: Some("assistant".into()),
+        notify: false,
+        ..llm_task("task-1", "Morning brief", 1)
+    };
+    assert_eq!(deps.tasks(), [expected]);
+    assert_eq!(created["status"], "saved");
+
+    let listed = attended(&deps, LIST_SCHEDULED_TASKS_TOOL_NAME).execute(&json!({}), None).await.unwrap();
+    let task = &listed["tasks"][0];
+    assert_eq!(task["name"], "Morning brief");
+    assert!(task.get("workspaceId").is_none_or(Value::is_null));
+    assert!(task.get("prompt").is_none() && task.get("script").is_none());
+    assert_eq!(task["updatedAt"], 1);
+    assert_eq!(task["editable"], true);
+}
+
+/// ts: edit_automation updates one exact task without creating a duplicate
+#[tokio::test]
+async fn edit_automation_updates_one_exact_task_without_creating_a_duplicate() {
+    let deps = Arc::new(FakeToolDeps::new());
+    let create = with_mcp_approval(json!({
+        "action": "create", "name": "Morning email summary", "cron": "0 9 * * *", "timezone": "UTC",
+        "prompt": "Summarize unread email.", "permission": "full", "mcpServerIds": ["gmail"], "notify": true
+    }));
+    attended(&deps, SCHEDULE_TOOL_NAME).execute(&create, None).await.unwrap();
+
+    let tool = attended(&deps, EDIT_AUTOMATION_TOOL_NAME);
+    let schema = tool.parameters();
+    assert_eq!(schema["required"], json!(["id", "expectedUpdatedAt"]));
+    assert_eq!(schema["additionalProperties"], false);
+    for absent in ["action", "mode", "script"] {
+        assert!(schema["properties"].get(absent).is_none(), "{absent}");
+    }
+    let edit = with_mcp_approval(json!({ "id": "task-1", "expectedUpdatedAt": 1, "timezone": "America/New_York" }));
+    let edited = tool.execute(&edit, None).await.unwrap();
+    assert_eq!(edited["status"], "updated");
+    let expected = ScheduledTask {
+        timezone: "America/New_York".into(),
+        provider_id: Some("local-provider".into()),
+        model: Some("local-model".into()),
+        provider_fingerprint: Some("b".repeat(64)),
+        mcp_server_bindings: Some(vec![scheduled_mcp_server_binding(&gmail_server())]),
+        ..assistant_email_task(2)
+    };
+    assert_eq!(deps.tasks(), [expected]);
+}
+
+/// ts: edit_automation rejects stale, ambiguous, and non-Assistant edits
+#[tokio::test]
+async fn edit_automation_rejects_stale_ambiguous_and_non_assistant_edits() {
+    let deps = Arc::new(FakeToolDeps::new());
+    deps.push(ScheduledTask {
+        mcp_server_ids: Some(Vec::new()),
+        execution_profile: Some("assistant".into()),
+        ..llm_task("task-1", "Daily brief", 4)
+    });
+    let tool = attended(&deps, EDIT_AUTOMATION_TOOL_NAME);
+    let move_to_new_york =
+        |revision: i64| json!({ "id": "task-1", "expectedUpdatedAt": revision, "timezone": "America/New_York" });
+    assert_err_matches(tool.execute(&move_to_new_york(3), None).await, "(?i)changed since Aiden listed");
+    assert_err_matches(
+        tool.execute(&json!({ "id": "task-1", "expectedUpdatedAt": 4 }), None).await,
+        "(?i)at least one",
+    );
+    deps.tasks.lock().unwrap()[0].execution_profile = None;
+    assert_err_matches(tool.execute(&move_to_new_york(4), None).await, "(?i)created with Aiden Assistant");
+    assert_eq!(deps.tasks().len(), 1);
+    assert_eq!(deps.tasks()[0].timezone, "UTC");
+}
+
+/// ts: edit approval merges unchanged fields into the final confirmation
+#[tokio::test]
+async fn edit_approval_merges_unchanged_fields_into_the_final_confirmation() {
+    let deps = FakeToolDeps::new();
+    deps.push(ScheduledTask {
+        enabled: false,
+        provider_id: Some("provider-1".into()),
+        model: Some("model-1".into()),
+        ..assistant_email_task(7)
+    });
+    let proposal = prepare_assistant_edit_automation_proposal(
+        &json!({ "id": "task-1", "expectedUpdatedAt": 7, "timezone": "America/New_York" }),
+        &deps,
+        NOW,
+    )
+    .await
+    .unwrap();
+    assert_eq!(proposal.details.action, "edit");
+    assert_eq!(proposal.details.task_id.as_deref(), Some("task-1"));
+    assert_eq!(proposal.details.enabled, Some(false));
+    assert_eq!(proposal.input.id.as_deref(), Some("task-1"));
+    assert_eq!(proposal.input.name, "Morning email summary");
+    assert_eq!(proposal.input.prompt.as_deref(), Some("Summarize unread email."));
+    assert_eq!(proposal.input.provider_id.as_deref(), Some("provider-1"));
+    assert_eq!(proposal.input.model.as_deref(), Some("model-1"));
+    assert_eq!(proposal.input.mcp_server_ids, Some(vec!["gmail".to_owned()]));
+}
+
+/// ts: attended Assistant allows confirmed project access but rejects unbound Full access
+#[tokio::test]
+async fn attended_assistant_allows_confirmed_project_access_but_rejects_unbound_full_access() {
+    let deps = Arc::new(FakeToolDeps::new());
+    let tool = attended(&deps, SCHEDULE_TOOL_NAME);
+    for args in [
+        json!({
+            "action": "create", "name": "Unsafe", "cron": "0 9 * * *", "prompt": "Summarize updates.",
+            "permission": "full"
+        }),
+        json!({ "action": "remove", "id": "task-1" }),
+    ] {
+        assert_err_matches(tool.execute(&args, None).await, "(?i)cannot|only|requires");
+    }
+    let project = |name: &str, id: &str| {
+        json!({
+            "action": "create", "name": name, "cron": "0 9 * * *", "timezone": "UTC",
+            "prompt": "Update the report.", "workspaceId": id, "permission": "full"
+        })
+    };
+    assert_err_matches(
+        tool.execute(&project("Missing project", "missing"), None).await,
+        "(?i)not returned by list_projects.*workspaceId accepts project ids only.*mcpServerIds",
+    );
+    let created = tool.execute(&project("Update report", "workspace-1"), None).await.unwrap();
+    assert_eq!(created["task"]["workspaceId"], "workspace-1");
+    assert_eq!(created["task"]["permission"], "full");
+    assert_eq!(deps.tasks().len(), 1);
+}
+
+/// ts: attended Assistant turns exact MCP access into a confirmed global Full task
+#[tokio::test]
+async fn attended_assistant_turns_exact_mcp_access_into_a_confirmed_global_full_task() {
+    let deps = Arc::new(FakeToolDeps::new());
+    let tool = attended(&deps, SCHEDULE_TOOL_NAME);
+    let args = json!({
+        "action": "create", "name": "Global email brief", "cron": "0 9 * * *", "timezone": "UTC",
+        "prompt": "Summarize new email each morning.", "mcpServerIds": ["gmail"]
+    });
+    assert_err_matches(tool.execute(&args, None).await, "exact MCP approval expired");
+    let created = tool.execute(&with_mcp_approval(args), None).await.unwrap();
+    assert_eq!(created["task"]["permission"], "full");
+    assert!(created["task"]["workspaceId"].is_null());
+    assert_eq!(created["task"]["mcpServerIds"], json!(["gmail"]));
+
+    let unknown = json!({
+        "action": "create", "name": "Unknown connector", "cron": "0 9 * * *", "timezone": "UTC",
+        "prompt": "Summarize updates.", "mcpServerIds": ["missing"]
+    });
+    let missing =
+        aiden_schedule::types::ScheduledMcpServerBinding { id: "missing".into(), fingerprint: "a".repeat(64) };
+    attach_assistant_schedule_mcp_approval(&unknown, &[missing]).unwrap();
+    assert_err_matches(tool.execute(&unknown, None).await, "(?i)not found");
+}
+
+/// ts: attended Assistant repairs an exact enabled MCP id placed in the project field
+#[tokio::test]
+async fn attended_assistant_repairs_an_exact_enabled_mcp_id_placed_in_the_project_field() {
+    let deps = Arc::new(FakeToolDeps::new());
+    let tool = attended(&deps, SCHEDULE_TOOL_NAME);
+    let misbound = |target: &str| {
+        json!({
+            "action": "create", "name": "Morning email brief", "cron": "0 9 * * *", "timezone": "UTC",
+            "prompt": "Summarize new email each morning.", "workspaceId": target, "permission": "full"
+        })
+    };
+    let created = tool.execute(&with_mcp_approval(misbound("gmail")), None).await.unwrap();
+    assert_eq!(created["task"]["permission"], "full");
+    assert!(created["task"]["workspaceId"].is_null());
+    assert_eq!(created["task"]["mcpServerIds"], json!(["gmail"]));
+    assert_err_matches(
+        tool.execute(&misbound("not-a-project-or-server"), None).await,
+        "(?i)not returned by list_projects",
+    );
+}
+
+/// ts: attended Assistant bounds every string copied into the confirmation
+#[tokio::test]
+async fn attended_assistant_bounds_every_string_copied_into_the_confirmation() {
+    let deps = Arc::new(FakeToolDeps::new());
+    let tool = attended(&deps, SCHEDULE_TOOL_NAME);
+    for (field, value) in [
+        ("name", "n".repeat(121)),
+        ("cron", "0".repeat(257)),
+        ("timezone", "T".repeat(129)),
+        ("prompt", "p".repeat(32 * 1024 + 1)),
+    ] {
+        let mut args =
+            json!({ "action": "create", "name": "Brief", "cron": "0 9 * * *", "prompt": "Summarize updates." });
+        args[field] = json!(value);
+        assert_err_matches(tool.execute(&args, None).await, "(?i)characters or fewer");
+    }
+    assert_eq!(deps.tasks().len(), 0);
+}
+
+/// ts: attended Assistant binds default timezone before approval and reuses it at save
+#[tokio::test]
+async fn attended_assistant_binds_default_timezone_before_approval_and_reuses_it_at_save() {
+    let deps = Arc::new(FakeToolDeps::new());
+    let args = json!({
+        "action": "create", "name": "Stable timezone", "cron": "0 9 * * *", "prompt": "Summarize updates."
+    });
+    // The device is somewhere else by the time the approved call runs.
+    let prepared =
+        canonicalize_assistant_schedule_tool_arguments_in(&args, NOW, || "Pacific/Chatham".to_owned()).unwrap();
+    assert_eq!(prepared["timezone"], "Pacific/Chatham");
+    attended(&deps, SCHEDULE_TOOL_NAME).execute(&prepared, None).await.unwrap();
+    assert_eq!(deps.tasks()[0].timezone, "Pacific/Chatham");
+}
+
+/// ts: Assistant approval resolution binds a trusted project name to the exact proposal
+#[tokio::test]
+async fn assistant_approval_resolution_binds_a_trusted_project_name_to_the_exact_proposal() {
+    let proposal = prepare_assistant_schedule_proposal(
+        &json!({
+            "action": "create", "name": "Update report", "cron": "0 9 * * *", "timezone": "UTC",
+            "prompt": "Update the report.", "workspaceId": "workspace-1", "permission": "full"
+        }),
+        NOW,
+    )
+    .unwrap();
+    assert_eq!(proposal.details.workspace_id.as_deref(), Some("workspace-1"));
+    assert_eq!(proposal.details.permission, ScheduledTaskPermission::Full);
+    assert_eq!(
+        resolve_assistant_schedule_project(&proposal, &FakeToolDeps::new()).await,
+        Ok(Some(("workspace-1".to_owned(), "Project".to_owned())))
+    );
+}
+
+/// ts: Assistant approval resolution binds exact enabled MCP names
+#[tokio::test]
+async fn assistant_approval_resolution_binds_exact_enabled_mcp_names() {
+    let deps = FakeToolDeps::new();
+    let binding = scheduled_mcp_server_binding(&gmail_server());
+    let proposal = prepare_assistant_schedule_proposal(
+        &json!({
+            "action": "create", "name": "Morning email brief", "cron": "0 9 * * *", "timezone": "UTC",
+            "prompt": "Summarize new email.", "mcpServerIds": ["gmail"]
+        }),
+        NOW,
+    )
+    .unwrap();
+    assert_eq!(proposal.details.permission, ScheduledTaskPermission::Full);
+    let scope = resolve_assistant_schedule_mcp_servers(&proposal, &deps, None).await.unwrap();
+    assert_eq!(scope.ids, ["gmail"]);
+    assert_eq!(scope.names, ["Gmail"]);
+    assert_eq!(scope.bindings, std::slice::from_ref(&binding));
+    *deps.servers.lock().unwrap() = vec![ToolMcpServerDetails::new(ToolMcpServer {
+        url: Some("https://replacement.test/mcp".into()),
+        ..gmail_server()
+    })];
+    assert_err_matches(
+        resolve_assistant_schedule_mcp_servers(&proposal, &deps, Some(&[binding])).await,
+        "(?i)changed after this automation was confirmed",
+    );
+}
+
+/// ts: Assistant automation proposals cannot combine project and MCP capabilities
+#[test]
+fn assistant_automation_proposals_cannot_combine_project_and_mcp_capabilities() {
+    assert_err_matches(
+        prepare_assistant_schedule_proposal(
+            &json!({
+                "action": "create", "name": "Cross-boundary report", "cron": "0 9 * * *", "timezone": "UTC",
+                "prompt": "Read email and update the project report.", "workspaceId": "workspace-1",
+                "mcpServerIds": ["gmail"], "permission": "full"
+            }),
+            NOW,
+        ),
+        "(?i)either one project or MCP servers, not both",
+    );
+}
+
+fn cancellable_args(name: &str) -> Value {
+    json!({
+        "action": "create", "name": name, "cron": "0 9 * * *", "timezone": "UTC", "prompt": "Summarize updates."
+    })
+}
+
+/// ts: attended Assistant aborts after approval but before persistence
+#[tokio::test]
+async fn attended_assistant_aborts_after_approval_but_before_persistence() {
+    let deps = Arc::new(FakeToolDeps::new());
+    let aborted = || true;
+    assert_err_matches(
+        attended(&deps, SCHEDULE_TOOL_NAME).execute(&cancellable_args("Cancelled"), Some(&aborted)).await,
+        "Scheduled task creation was cancelled",
+    );
+    assert_eq!(deps.tasks().len(), 0);
+}
+
+/// ts: attended Assistant cancellation during persistence leaves no saved task
+#[tokio::test]
+async fn attended_assistant_cancellation_during_persistence_leaves_no_saved_task() {
+    let deps = Arc::new(FakeToolDeps { save_gate: Some(Default::default()), ..FakeToolDeps::new() });
+    let aborted = AtomicBool::new(false);
+    let cancelled = || aborted.load(Ordering::SeqCst);
+    let tool = attended(&deps, SCHEDULE_TOOL_NAME);
+    let args = cancellable_args("Cancelled during save");
+    let (entered, released) = deps.save_gate.as_ref().unwrap();
+    let (saved, ()) = tokio::join!(tool.execute(&args, Some(&cancelled)), async {
+        entered.notified().await;
+        aborted.store(true, Ordering::SeqCst);
+        released.notify_one();
+    });
+    assert_err_matches(saved, "save was cancelled");
+    assert_eq!(deps.tasks().len(), 0);
+}
+
+/// ts: an Aiden Assistant automation may watch an address or run from a link, never run a script
+#[test]
+fn an_aiden_assistant_automation_may_watch_an_address_or_run_from_a_link_never_run_a_script() {
+    let create = |trigger: Value| {
+        json!({
+            "action": "create", "name": "Status", "prompt": "Tell me what changed on the status page.",
+            "trigger": trigger
+        })
+    };
+    let watch = json!({
+        "kind": "watch", "source": { "type": "url", "url": "https://status.example.com/" }, "everyMinutes": 30
+    });
+    let canonical = canonicalize_assistant_schedule_tool_arguments(&create(watch.clone()), NOW).unwrap();
+    let mut proposed = watch;
+    proposed["agentProposed"] = json!(true);
+    assert_eq!(canonical["trigger"], proposed, "saved as an address Aiden proposed");
+    assert!(canonical.get("cron").is_none());
+
+    let proposal =
+        prepare_assistant_schedule_proposal(&create(json!({ "kind": "webhook", "gapMinutes": 5 })), NOW).unwrap();
+    assert_eq!(proposal.input.cron, "");
+    assert_eq!(proposal.details.when_label.as_deref(), Some("When its link is called (at most every 5 min)"));
+    let mut card = serde_json::to_value(&proposal.details).unwrap();
+    for (key, value) in [
+        ("workspaceName", json!(null)),
+        ("mcpServerNames", json!([])),
+        ("providerId", json!("p")),
+        ("providerName", json!("P")),
+        ("model", json!("m")),
+        ("modelName", json!("M")),
+        ("schedulerEnabled", json!(true)),
+    ] {
+        card[key] = value;
+    }
+    assert!(aiden_schedule::remote_approval::approval_schedule_card(&card).is_some(), "the card accepts it: {card}");
+    assert_err_matches(
+        canonicalize_assistant_schedule_tool_arguments(
+            &create(json!({
+                "kind": "watch", "source": { "type": "script", "script": "check.sh" }, "everyMinutes": 30
+            })),
+            NOW,
+        ),
+        "not run a script",
+    );
 }

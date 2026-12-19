@@ -14,8 +14,9 @@
 //! - chat deletion refuses live work and then removes terminal and unknown records, and chat
 //!   reconciliation removes orphan history while keeping visible chats.
 //!
-//! Verification receipts and workflow evidence are later milestones (v0.3); the store never
-//! touches their files.
+//! Verification receipts ([`crate::verification`]) and workflow evidence
+//! ([`crate::workflow_evidence`]) hang off this store and follow its chat deletion and
+//! reconciliation; a failure there never fails the effect store.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
@@ -837,6 +838,7 @@ pub struct EffectStore {
     store: DataStore<EffectDatabase>,
     clock: Arc<dyn Clock>,
     verification: Arc<crate::verification::PiVerificationStore>,
+    workflow_evidence: Arc<crate::workflow_evidence::WorkflowEvidenceStore>,
     receipt_catch_up: Mutex<Option<std::thread::JoinHandle<()>>>,
     startup: Mutex<Startup>,
     wake: Condvar,
@@ -853,7 +855,12 @@ impl EffectStore {
     pub fn new(root: impl Into<PathBuf>, clock: Arc<dyn Clock>) -> Self {
         let root = root.into();
         let verification = Arc::new(crate::verification::PiVerificationStore::open(&root, clock.clone()));
-        Self::from_data_store_with_verification(effect_data_store(root, clock.clone(), None, None), clock, verification)
+        Self::from_data_store_with_verification(
+            effect_data_store(root.clone(), clock.clone(), None, None),
+            &root,
+            clock,
+            verification,
+        )
     }
 
     /// The app's store under `<userData>/rust-runs/` (plan D11).
@@ -866,18 +873,25 @@ impl EffectStore {
         let root =
             store.path().ok().and_then(|p| p.parent().map(Path::to_path_buf)).unwrap_or_else(|| PathBuf::from("."));
         let verification = Arc::new(crate::verification::PiVerificationStore::open(&root, clock.clone()));
-        Self::from_data_store_with_verification(store, clock, verification)
+        Self::from_data_store_with_verification(store, &root, clock, verification)
     }
 
     fn from_data_store_with_verification(
         store: DataStore<EffectDatabase>,
+        root: &Path,
         clock: Arc<dyn Clock>,
         verification: Arc<crate::verification::PiVerificationStore>,
     ) -> Self {
+        let workflow_evidence = Arc::new(crate::workflow_evidence::WorkflowEvidenceStore::open(
+            Arc::clone(&verification),
+            root,
+            clock.clone(),
+        ));
         Self {
             store,
             clock,
             verification,
+            workflow_evidence,
             receipt_catch_up: Mutex::new(None),
             startup: Mutex::new(Startup::new()),
             wake: Condvar::new(),
@@ -891,6 +905,12 @@ impl EffectStore {
     #[must_use]
     pub fn verification(&self) -> &Arc<crate::verification::PiVerificationStore> {
         &self.verification
+    }
+
+    /// Private workflow lessons backed by those receipts (`PiRuntimeEffectStore.workflowEvidence`).
+    #[must_use]
+    pub fn workflow_evidence(&self) -> &Arc<crate::workflow_evidence::WorkflowEvidenceStore> {
+        &self.workflow_evidence
     }
 
     /// Wait for any startup verification-receipt catch-up to finish; failures are absorbed.
@@ -1655,6 +1675,7 @@ impl EffectStore {
         })?;
         lock(&self.local_unknown).retain(|_, effect| effect.chat_id != chat_id);
         drop(self.verification.delete_by_chat(chat_id));
+        drop(self.workflow_evidence.delete_by_chat(chat_id));
         Ok(())
     }
 
@@ -1683,8 +1704,10 @@ impl EffectStore {
         })?;
         lock(&self.local_unknown).retain(|_, effect| valid.contains(&effect.chat_id));
         self.verification.revoke_chats(&orphan_chats);
+        self.workflow_evidence.revoke_chats(&orphan_chats);
         let valid_set: HashSet<String> = valid.into_iter().collect();
         drop(self.verification.reconcile_chats(&valid_set));
+        drop(self.workflow_evidence.reconcile_chats(&valid_set));
         Ok(())
     }
 }

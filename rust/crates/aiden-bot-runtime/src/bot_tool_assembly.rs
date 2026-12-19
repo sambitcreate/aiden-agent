@@ -1123,23 +1123,36 @@ impl AgentTool for InspectImageTool {
         if let Some(memoized) = self.results.lock().unwrap_or_else(|e| e.into_inner()).get(&key).cloned() {
             return Ok(memoized);
         }
-        if let Err(error) = (self.revalidate)().await {
-            return Err(ToolFailure(error));
+        // A failure is never the model's to read: it may name the provider or its connection. Only
+        // a stopped call fails as such.
+        let failed = || {
+            if signal.is_cancelled() {
+                Err(ToolFailure("Image inspection was cancelled.".to_owned()))
+            } else {
+                Ok(AgentToolResult::text(
+                    "Image inspection could not be completed. Check the Bot's image model and try again.",
+                ))
+            }
+        };
+        if (self.revalidate)().await.is_err() {
+            return failed();
         }
-        let runtime = (self.dependencies.resolve_runtime)(
+        let Ok(runtime) = (self.dependencies.resolve_runtime)(
             self.authority.provider_id.clone(),
             self.authority.model_id.clone(),
             Some(BotSignal::new()),
         )
         .await
-        .map_err(ToolFailure)?;
+        else {
+            return failed();
+        };
         if !runtime.supports_images {
             return Ok(AgentToolResult::text(
                 "Image inspection is unavailable because the saved companion no longer supports images.",
             ));
         }
-        if let Err(error) = (self.revalidate)().await {
-            return Err(ToolFailure(error));
+        if (self.revalidate)().await.is_err() {
+            return failed();
         }
         let prompt = [
             "Analyze the attached image and answer the question accurately.".to_owned(),
@@ -1173,7 +1186,7 @@ impl AgentTool for InspectImageTool {
             }
             Err(error) => {
                 (self.dependencies.record_usage)(json!({ "source": "vision", "status": "failed", "error": error }));
-                Err(ToolFailure(error))
+                failed()
             }
         }
     }

@@ -9,6 +9,7 @@ pub mod live_guard;
 pub mod live_preferences;
 pub mod live_ribbon;
 pub mod live_screen_source_picker;
+pub mod live_session;
 pub mod settings;
 
 pub use composer_live_button::{

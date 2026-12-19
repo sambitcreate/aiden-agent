@@ -15,16 +15,26 @@ use std::time::Duration;
 
 use aiden_core::{Clock, Platform};
 
+use crate::foreground::{
+    CloseCheck, ForegroundState, ForegroundTracker, SystemForegroundIo, program_a_close_would_stop,
+    read_foreground_state,
+};
 use crate::history::{
     HistoryLog, MAX_HISTORY_CHARS, MAX_HISTORY_LINES, incomplete_utf8_tail, read_history,
     sanitize_terminal_history_chunk,
 };
+use crate::sessions::{ShellExit, WorkspaceSessions};
 use crate::vt::VtScreen;
 
 /// Maximum length of a reported foreground command name (`MAX_COMMAND_NAME_CHARS`).
 const MAX_COMMAND_NAME_CHARS: usize = 64;
 /// How often the tab's foreground program is read (`FOREGROUND_POLL_MS`).
 pub const FOREGROUND_POLL_MS: u64 = 1_000;
+/// How long a hung-up shell has to exit before SIGKILL (`PTY_KILL_GRACE_MS`).
+pub const KILL_GRACE_MS: u64 = 2_000;
+/// How often a new session looks for the shell `script(1)` starts.
+const SHELL_LOOKUP_MS: u64 = 25;
+const SHELL_LOOKUP_TRIES: u32 = 80;
 
 /// Lifecycle phase of a local PTY session (`integrations.md` §3.3).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,9 +74,9 @@ struct SharedSession {
     /// Monotonic counter incremented on every visible change.
     revision: u64,
     /// The tab's foreground program, confirmed across two polls.
-    foreground: Option<String>,
-    /// The last poll's reading, waiting for its confirmation.
-    foreground_candidate: Option<String>,
+    foreground: ForegroundTracker,
+    /// The shell itself (`script(1)`'s child), which leads its own POSIX session.
+    shell_pid: Option<u32>,
     /// The PTY's terminal device (`/dev/ttys003`, `/dev/pts/3`), once found.
     tty: Option<String>,
     /// The last [`OUTPUT_TAIL_CHARS`] characters of decoded output, for the browser's
@@ -95,12 +105,17 @@ pub struct LocalPty {
     shared: Arc<Mutex<SharedSession>>,
     /// What starting the shell needs, until it starts.
     pending: Option<PendingStart>,
+    exit: Arc<ShellExit>,
+    sessions: Option<WorkspaceSessions>,
+    /// A successful start nobody has been told about yet.
+    opened: bool,
 }
 
 struct PendingStart {
     cwd: PathBuf,
     env: Option<Vec<(String, String)>>,
     original_shell: Option<String>,
+    candidates: Vec<String>,
     history_path: PathBuf,
     clock: Arc<dyn Clock>,
     on_wake: Arc<dyn Fn() + Send + Sync>,
@@ -120,20 +135,59 @@ impl std::fmt::Debug for LocalPty {
 }
 
 impl Drop for LocalPty {
+    /// Hangs the shell up, as closing a terminal window does, so it can save its history and end
+    /// its jobs. One that ignores the hang-up is killed after [`KILL_GRACE_MS`].
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
         self.stop_tx.take();
+        let Some(mut child) = self.child.take() else {
+            self.exit.settle();
+            return;
+        };
+        if matches!(child.try_wait(), Ok(Some(_))) {
+            self.exit.settle();
+            return;
+        }
+        if let Some(sessions) = &self.sessions {
+            sessions.exiting(&self.workspace_id, &self.exit);
+        }
+        let root_pid = child.id();
+        hang_up(root_pid);
         if let Ok(mut stdin) = self.stdin.lock() {
             stdin.take();
         }
-        if let Some(pid) = self.root_pid {
-            kill_process_tree(pid);
-        }
-        if let Some(mut child) = self.child.take() {
-            drop(child.kill());
-            drop(child.wait());
+        let exit = Arc::clone(&self.exit);
+        let shared = Arc::clone(&self.shared);
+        let finish = std::thread::Builder::new()
+            .name("aiden-terminal-close".to_owned())
+            .spawn(move || finish_close(child, &shared, &exit));
+        if finish.is_err() {
+            // No thread to wait on: end the shell now rather than leave it running.
+            signal_processes("-KILL", &descendants_of(root_pid));
+            self.exit.settle();
         }
     }
+}
+
+/// Reaps a hung-up shell, killing it once its grace is over.
+fn finish_close(mut child: Child, shared: &Mutex<SharedSession>, exit: &ShellExit) {
+    let clock = aiden_core::SystemClock::new();
+    let deadline = clock.monotonic() + Duration::from_millis(KILL_GRACE_MS);
+    while clock.monotonic() < deadline {
+        if !matches!(child.try_wait(), Ok(None)) {
+            exit.settle();
+            return;
+        }
+        std::thread::park_timeout(Duration::from_millis(10));
+    }
+    let shell = lock(shared).shell_pid.or_else(|| find_shell_pid(child.id()));
+    if let Some(shell) = shell.filter(|pid| descendants_of(child.id()).contains(&i64::from(*pid))) {
+        // The shell's own group; jobs it detached keep their normal Unix semantics.
+        signal_processes("-KILL", &[-i64::from(shell)]);
+    }
+    drop(child.kill());
+    drop(child.wait());
+    exit.settle();
 }
 
 fn lock(shared: &Mutex<SharedSession>) -> std::sync::MutexGuard<'_, SharedSession> {
@@ -156,6 +210,7 @@ impl LocalPty {
     /// `terminal:create`. Input or [`Self::ensure_started`] starts it at the current size.
     pub fn spawn_deferred(spec: PtySpec<'_>, clock: Arc<dyn Clock>, on_wake: Arc<dyn Fn() + Send + Sync>) -> Self {
         let PtySpec { id, workspace_id, cwd, platform, shell_env, env, cols, rows, history_path } = spec;
+        let candidates = default_shell_candidates(platform, shell_env);
         let (resolved_shell, preferred_shell_skipped) = resolve_shell(platform, shell_env);
         let mut screen = VtScreen::new(cols, rows);
         let restored = read_history(&history_path, MAX_HISTORY_LINES, MAX_HISTORY_CHARS);
@@ -171,8 +226,8 @@ impl LocalPty {
             screen,
             exited: false,
             revision: initial_revision,
-            foreground: None,
-            foreground_candidate: None,
+            foreground: ForegroundTracker::default(),
+            shell_pid: None,
             output_tail: String::new(),
             output_total: 0,
             tty: None,
@@ -198,11 +253,32 @@ impl LocalPty {
                 cwd: cwd.to_path_buf(),
                 env: env.map(<[(String, String)]>::to_vec),
                 original_shell,
+                candidates,
                 history_path,
                 clock,
                 on_wake,
             }),
+            exit: Arc::default(),
+            sessions: None,
+            opened: false,
         }
+    }
+
+    /// Records this session's shell with its workspace's, so a worktree removal can wait for it.
+    /// Call it before the shell starts.
+    pub fn track_in(&mut self, sessions: WorkspaceSessions) {
+        self.sessions = Some(sessions);
+    }
+
+    /// True once, after the shell started (`terminal_opened`).
+    pub fn take_opened(&mut self) -> bool {
+        std::mem::take(&mut self.opened)
+    }
+
+    /// The shell's pid, once found and until the session ends (`shellPids`).
+    pub fn shell_pid(&self) -> Option<u32> {
+        let guard = lock(&self.shared);
+        if guard.exited { None } else { guard.shell_pid }
     }
 
     /// Whether the shell process has been started (or failed to start).
@@ -212,9 +288,23 @@ impl LocalPty {
 
     /// Starts the shell at the screen's current size if it has not started yet.
     pub fn ensure_started(&mut self) {
-        let Some(PendingStart { cwd, env, original_shell, history_path, clock, on_wake }) = self.pending.take() else {
+        let Some(PendingStart { cwd, env, original_shell, candidates, history_path, clock, on_wake }) =
+            self.pending.take()
+        else {
             return;
         };
+        match choose_shell(&candidates, &is_executable, &mut launch_shell) {
+            Ok(shell) => {
+                self.preferred_shell_skipped = candidates.first().is_some_and(|first| *first != shell)
+                    && original_shell.as_deref() == candidates.first().map(String::as_str);
+                self.resolved_shell = shell;
+            }
+            Err(message) => {
+                self.fail_to_start(&message, clock.now_ms());
+                on_wake();
+                return;
+            }
+        }
         let (cols, rows) = self.with_screen(|vt| (vt.cols(), vt.rows()));
         let (stop_tx, stop_rx) = channel::<()>();
         self.stop_tx = Some(stop_tx);
@@ -254,20 +344,27 @@ impl LocalPty {
                     Arc::clone(&self.shared),
                     stop_rx,
                     Arc::clone(&on_wake),
+                    self.sessions.clone().map(|sessions| (sessions, self.workspace_id.clone())),
                 );
                 self.child = Some(child);
                 self.root_pid = Some(pid);
+                self.opened = true;
             }
             Err(err) => {
-                let mut guard = lock(&self.shared);
-                let msg = format!("Failed to start terminal: {err}\r\n");
-                guard.screen.write_bytes(msg.as_bytes(), clock.now_ms());
-                guard.exited = true;
-                guard.revision += 1;
-                drop(guard);
+                self.fail_to_start(&format!("Failed to start terminal: {err}"), clock.now_ms());
                 on_wake();
             }
         }
+    }
+
+    /// Shows why no shell runs here and ends the session.
+    fn fail_to_start(&mut self, message: &str, now_ms: i64) {
+        let mut guard = lock(&self.shared);
+        guard.screen.write_bytes(format!("{message}\r\n").as_bytes(), now_ms);
+        guard.exited = true;
+        guard.revision += 1;
+        drop(guard);
+        self.exit.settle();
     }
 
     /// Writes user input bytes to the PTY and marks the session as having received user input.
@@ -276,7 +373,9 @@ impl LocalPty {
             return;
         }
         self.ensure_started();
-        self.typed.store(true, Ordering::SeqCst);
+        if !crate::keys::is_terminal_report(bytes) {
+            self.typed.store(true, Ordering::SeqCst);
+        }
         write_to(&self.stdin, bytes);
     }
 
@@ -387,23 +486,60 @@ impl LocalPty {
 
     /// The tab's foreground program, confirmed across two polls (`terminal:activity`).
     pub fn foreground_command(&self) -> Option<String> {
-        lock(&self.shared).foreground.clone()
+        lock(&self.shared).foreground.shown().map(str::to_owned)
     }
 
     /// A fresh reading for confirming a close (`terminalApi.foregroundCommand`): the program a
-    /// close would stop, or `None` when nothing would be lost. Never reports the shell's own
-    /// startup work while nobody has typed.
+    /// close would stop, or `None` when nothing would be lost. Watches a shell that holds its own
+    /// terminal for [`crate::FOREGROUND_CONFIRM_MS`] once someone has typed in it.
     pub fn check_foreground_command_now(&mut self) -> Option<String> {
         let root_pid = self.root_pid?;
-        if !self.has_typed() || self.phase() == TerminalPhase::Exited {
+        if self.phase() == TerminalPhase::Exited {
             return None;
         }
-        query_foreground_command(root_pid, &self.resolved_shell, true)
+        let shell_pid = lock(&self.shared).shell_pid.or_else(|| find_shell_pid(root_pid))?;
+        let mut check = LiveCloseCheck { root_pid, shell_pid, shell: &self.resolved_shell, shared: &self.shared };
+        program_a_close_would_stop(&mut check, shell_pid, &command_base_name(&self.resolved_shell), self.has_typed())
     }
 
     /// [`Self::check_foreground_command_now`] under its older name.
     pub fn poll_foreground_command(&mut self) -> Option<String> {
         self.check_foreground_command_now()
+    }
+}
+
+/// A close check on a running session.
+struct LiveCloseCheck<'a> {
+    root_pid: u32,
+    shell_pid: u32,
+    shell: &'a str,
+    shared: &'a Mutex<SharedSession>,
+}
+
+impl CloseCheck for LiveCloseCheck<'_> {
+    fn foreground_name(&mut self) -> Option<String> {
+        query_foreground_command(self.root_pid, self.shell)
+    }
+
+    fn state(&mut self) -> Option<ForegroundState> {
+        read_foreground_state(self.shell_pid, &SystemForegroundIo)
+    }
+
+    fn wait(&mut self, duration: Duration) -> bool {
+        let clock = aiden_core::SystemClock::new();
+        let deadline = clock.monotonic() + duration;
+        while self.is_open() {
+            let left = deadline.saturating_sub(clock.monotonic());
+            if left.is_zero() {
+                return true;
+            }
+            std::thread::park_timeout(left.min(Duration::from_millis(10)));
+        }
+        false
+    }
+
+    fn is_open(&self) -> bool {
+        !lock(self.shared).exited
     }
 }
 
@@ -459,6 +595,56 @@ pub fn resolve_shell(platform: Platform, shell_env: Option<&str>) -> (String, bo
         }
     }
     ("/bin/sh".to_owned(), preferred.is_some_and(|p| p != "/bin/sh"))
+}
+
+/// The first candidate that launches (`trySpawnShell`). A shell that is missing or cannot be
+/// executed falls back to the next; any other failure surfaces at once instead of being masked.
+pub fn choose_shell(
+    candidates: &[String],
+    executable: &dyn Fn(&str) -> bool,
+    launch: &mut dyn FnMut(&str) -> std::io::Result<()>,
+) -> Result<String, String> {
+    let quoted = |shells: &[&String]| shells.iter().map(|shell| format!("{shell:?}")).collect::<Vec<_>>().join(", ");
+    let runnable: Vec<&String> = candidates.iter().filter(|shell| executable(shell)).collect();
+    let mut last_failure = None;
+    for shell in &runnable {
+        match launch(shell) {
+            Ok(()) => return Ok((*shell).clone()),
+            Err(error) if is_unlaunchable_shell(&error) => last_failure = Some(error),
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+    Err(match last_failure {
+        Some(error) => format!(
+            "Could not launch any shell (tried {}). Last failure: {error}. Set $SHELL to an installed executable shell.",
+            quoted(&runnable)
+        ),
+        None => format!(
+            "No executable shell found on this system (checked {}). Set $SHELL to an installed executable shell.",
+            quoted(&candidates.iter().collect::<Vec<_>>())
+        ),
+    })
+}
+
+/// Whether a launch failure means this file cannot run as a shell, not that launching is broken.
+fn is_unlaunchable_shell(error: &std::io::Error) -> bool {
+    const ENOEXEC: i32 = 8;
+    /// macOS `EBADARCH`: a binary for another processor.
+    const EBADARCH: i32 = 86;
+    matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied)
+        || error.raw_os_error() == Some(ENOEXEC)
+        || (cfg!(target_os = "macos") && error.raw_os_error() == Some(EBADARCH))
+}
+
+/// Proves the system can execute `shell`: `script(1)` starts it out of sight, where a failed
+/// `exec` would only show as a terminal that ends at once. The trial process is ended unread.
+fn launch_shell(shell: &str) -> std::io::Result<()> {
+    let mut cmd = Command::new(shell);
+    cmd.args(["-c", "exit 0"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    let mut child = aiden_core::spawn_lock::spawn(&mut cmd)?;
+    drop(child.kill());
+    drop(child.wait());
+    Ok(())
 }
 
 fn is_executable(path: &str) -> bool {
@@ -606,7 +792,7 @@ impl Reader {
             if primary {
                 let mut guard = lock(&shared);
                 guard.exited = true;
-                guard.foreground = None;
+                guard.foreground.clear();
                 guard.revision += 1;
             }
             on_wake();
@@ -623,26 +809,44 @@ fn spawn_foreground_monitor(
     shared: Arc<Mutex<SharedSession>>,
     stop: Receiver<()>,
     on_wake: Arc<dyn Fn() + Send + Sync>,
+    sessions: Option<(WorkspaceSessions, String)>,
 ) {
     drop(std::thread::Builder::new().name("aiden-terminal-foreground".to_owned()).spawn(move || {
-        loop {
-            match stop.recv_timeout(Duration::from_millis(FOREGROUND_POLL_MS)) {
-                Err(RecvTimeoutError::Timeout) => {}
-                Ok(()) | Err(RecvTimeoutError::Disconnected) => return,
+        // The shell's pid, while its parent still names it.
+        for _ in 0..SHELL_LOOKUP_TRIES {
+            if let Some(pid) = find_shell_pid(root_pid) {
+                lock(&shared).shell_pid = Some(pid);
+                if let Some((sessions, workspace_id)) = &sessions {
+                    sessions.track(workspace_id, pid);
+                }
+                break;
             }
             if lock(&shared).exited {
-                return;
+                break;
             }
-            let reading = query_foreground_command(root_pid, &shell, false);
+            match stop.recv_timeout(Duration::from_millis(SHELL_LOOKUP_MS)) {
+                Err(RecvTimeoutError::Timeout) => {}
+                Ok(()) | Err(RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        while let Err(RecvTimeoutError::Timeout) = stop.recv_timeout(Duration::from_millis(FOREGROUND_POLL_MS)) {
+            if lock(&shared).exited {
+                break;
+            }
+            let reading = query_foreground_command(root_pid, &shell);
             let mut guard = lock(&shared);
-            let settled = reading.is_none() || reading == guard.foreground_candidate;
-            guard.foreground_candidate = reading.clone();
-            if settled && reading != guard.foreground {
-                guard.foreground = reading;
+            if !guard.exited && guard.foreground.observe(reading) {
                 guard.revision += 1;
                 drop(guard);
                 on_wake();
             }
+        }
+        let (exited, shell_pid) = {
+            let guard = lock(&shared);
+            (guard.exited, guard.shell_pid)
+        };
+        if exited && let (Some((sessions, workspace_id)), Some(pid)) = (&sessions, shell_pid) {
+            sessions.forget_if_empty(workspace_id, pid);
         }
     }));
 }
@@ -799,65 +1003,77 @@ pub fn parse_foreground_command_from_ps(
     None
 }
 
-fn query_foreground_command(root_pid: u32, shell: &str, include_same_group: bool) -> Option<String> {
+fn query_foreground_command(root_pid: u32, shell: &str) -> Option<String> {
+    let text = run_ps(&["pid=", "ppid=", "pgid=", "tpgid=", "stat=", "comm="])?;
+    parse_foreground_command_from_ps(&text, root_pid, shell, false)
+}
+
+/// `ps -A` with these columns, or `None` when it failed. Separate `-o` flags: a comma list with
+/// `=` headers is not portable to BSD `ps`.
+pub(crate) fn run_ps(columns: &[&str]) -> Option<String> {
     let output = Command::new("ps")
-        .args(["-A", "-o", "pid=", "-o", "ppid=", "-o", "pgid=", "-o", "tpgid=", "-o", "stat=", "-o", "comm="])
+        .arg("-A")
+        .args(columns.iter().flat_map(|column| ["-o", column]))
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()
         .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let text = String::from_utf8_lossy(&output.stdout);
-    parse_foreground_command_from_ps(&text, root_pid, shell, include_same_group)
+    output.status.success().then(|| String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
-/// Kills any child processes spawned under `root_pid` (such as `sleep 60` inside `script(1)`).
-fn kill_process_tree(root_pid: u32) {
-    let Ok(output) = Command::new("ps")
-        .args(["-A", "-o", "pid=", "-o", "ppid="])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-    else {
-        return;
-    };
-    if !output.status.success() {
-        return;
-    }
-    let text = String::from_utf8_lossy(&output.stdout);
-    let pairs: Vec<(u32, u32)> = text
-        .lines()
+/// `(pid, ppid)` of every process.
+fn process_parents() -> Vec<(u32, u32)> {
+    let Some(text) = run_ps(&["pid=", "ppid="]) else { return Vec::new() };
+    text.lines()
         .filter_map(|line| {
             let mut it = line.split_whitespace();
-            let pid = it.next()?.parse::<u32>().ok()?;
-            let ppid = it.next()?.parse::<u32>().ok()?;
-            Some((pid, ppid))
+            Some((it.next()?.parse().ok()?, it.next()?.parse().ok()?))
         })
-        .collect();
+        .collect()
+}
+
+/// The shell `script(1)` started: its only child.
+fn find_shell_pid(root_pid: u32) -> Option<u32> {
+    process_parents().into_iter().find(|(_, ppid)| *ppid == root_pid).map(|(pid, _)| pid)
+}
+
+/// Every process under `root_pid`, parents first; never `root_pid` itself.
+fn descendants_of(root_pid: u32) -> Vec<i64> {
+    let pairs = process_parents();
     let mut stack = vec![root_pid];
-    let mut descendants = Vec::new();
+    let mut found: Vec<u32> = Vec::new();
     while let Some(parent) = stack.pop() {
         for &(pid, ppid) in &pairs {
-            if ppid == parent && !descendants.contains(&pid) {
-                descendants.push(pid);
+            if ppid == parent && pid != root_pid && !found.contains(&pid) {
+                found.push(pid);
                 stack.push(pid);
             }
         }
     }
-    // Only `root_pid`'s own descendants (never its parent or siblings) are killed, leaf first;
-    // the caller then kills `root_pid` itself through its `Child` handle.
-    for pid in descendants.into_iter().rev() {
-        drop(
-            Command::new("kill")
-                .args(["-9", &pid.to_string()])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status(),
-        );
+    found.into_iter().map(i64::from).collect()
+}
+
+/// Sends `SIGHUP` to what runs under `script(1)`, as its terminal going away does. `script`
+/// itself ends when the shell does.
+fn hang_up(root_pid: u32) {
+    signal_processes("-HUP", &descendants_of(root_pid));
+}
+
+/// Signals these pids (a negative one is a process group). A process may have exited meanwhile.
+fn signal_processes(signal: &str, pids: &[i64]) {
+    if pids.is_empty() {
+        return;
     }
+    drop(
+        Command::new("kill")
+            .arg(signal)
+            .arg("--")
+            .args(pids.iter().map(i64::to_string))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status(),
+    );
 }
 
 #[cfg(test)]

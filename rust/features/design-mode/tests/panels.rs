@@ -15,6 +15,7 @@ mod panels {
     pub mod design_side_panel_layers;
     pub mod design_toolbar;
     pub mod design_tweaks_panel;
+    pub mod reorder_draft;
     pub mod side_panel_tabs;
 
     pub fn pal() -> Pal {

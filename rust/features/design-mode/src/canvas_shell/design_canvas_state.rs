@@ -1408,6 +1408,20 @@ impl DesignCanvasShell {
         }
     }
 
+    /// While no canvas is mounted: the closed canvases' save retries still come due.
+    pub fn poll_closed(&mut self, now_ms: i64, tx: &mut Tx) {
+        let delta = self.last_poll_ms.map_or(0, |prev| now_ms.saturating_sub(prev).max(0));
+        self.last_poll_ms = Some(now_ms);
+        if let Ok(delta) = u64::try_from(delta)
+            && delta > 0
+        {
+            self.sync.tick(delta);
+        }
+        if let Some(due) = self.sync.next_timer_due_ms() {
+            tx.wake_after(std::time::Duration::from_millis(due.saturating_sub(self.sync.now_ms).max(1)));
+        }
+    }
+
     /// Host Rune poll entry point: advances and polls EVERY composed node (`app_nodes`,
     /// `component_nodes`, `styles_nodes`, `file_nodes`) at `now_ms`, arming `tx.wake_after`
     /// for any remaining node timers and draining side effects.

@@ -11,6 +11,7 @@
 //! Idle prompt-cache warmers are a later feature (agent.md: "cache warming ... later"), so the
 //! deleted chat's warmer release is the defaulted [`ChatApplicationDeps::release_chat_cache_warmer`].
 
+pub mod chat_workspace_gate;
 pub mod design;
 pub mod operations;
 pub mod scratch;

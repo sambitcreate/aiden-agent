@@ -203,16 +203,32 @@
     "area": "settings",
     "spec": "docs/plans/rust-rune-port/settings.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-settings-service/tests/parity/onboarding_reset_core.rs"
+    ],
+    "reason": "Every case runs against the shipping Rust code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "a83232981be1ec8549af470c4be70f387f533cfa57992fd431ae0e10cfd6fa77"
+    }
   },
   {
     "ts": "main/services/onboarding-reset-lifecycle.test.ts",
     "area": "settings",
     "spec": "docs/plans/rust-rune-port/settings.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-settings-service/tests/parity/onboarding_reset_lifecycle.rs"
+    ],
+    "reason": "Every case runs against the shipping Rust code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "2bdeffe3fe137ad9d55745b525b8d032107a749d30fa5effea6611cce78c4976"
+    }
   },
   {
     "ts": "main/services/process-diagnostics.test.ts",
@@ -229,32 +245,78 @@
     "area": "settings",
     "spec": "docs/plans/rust-rune-port/settings.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-settings-service/tests/parity/profile_share_core.rs"
+    ],
+    "reason": "Every case runs against the shipping Rust code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "1beb1cde5fb2066a4fe4c821825c6dc4f6baed706f29ade3f3a562f48011c333"
+    }
   },
   {
     "ts": "main/services/profile-share-files.test.ts",
     "area": "settings",
     "spec": "docs/plans/rust-rune-port/settings.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-settings-service/tests/parity/profile_share_files.rs"
+    ],
+    "reason": "Every case runs against the shipping Rust code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "65f5c2cf45ca51d4d45d7e7694b89463a3639fcca55e88c970962a4ee1ce707e"
+    }
   },
   {
     "ts": "main/services/profile-share.test.ts",
     "area": "settings",
     "spec": "docs/plans/rust-rune-port/settings.md",
     "kind": "source-contract",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "excludedCases": [
+      {
+        "title": "popup models Electron's ${fallback} fallback using membership independently of isDestroyed",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "Tests the spec's own JavaScript stand-in for Electron's window lookup; the Rust share takes its window from the running app."
+      },
+      {
+        "title": "popup models Electron's error when no live window is available",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "Tests the spec's own JavaScript stand-in for Electron's window lookup; the Rust share takes its window from the running app."
+      }
+    ],
+    "rust": [
+      "rust/crates/aiden-settings-service/tests/parity/profile_share.rs"
+    ],
+    "reason": "Every case with a Rust counterpart runs against the shipping code; the excluded ones say why.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "774ec2fd55abe62f9e486048c45fb919cc659e321ca363b634a6e3f7ebceadff"
+    }
   },
   {
     "ts": "main/services/renderer-crash-recovery.test.ts",
     "area": "settings",
     "spec": "docs/plans/rust-rune-port/settings.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-shell-core/tests/parity/renderer_crash_recovery.rs"
+    ],
+    "reason": "Every case runs against the shipping Rust code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "d06a5ab9b99df271f9f64dd0539c9a8ac022d47495f609dda879d281624b7b91"
+    }
   },
   {
     "ts": "main/services/scheduled-settings-core.test.ts",
@@ -339,8 +401,16 @@
     "area": "settings",
     "spec": "docs/plans/rust-rune-port/settings.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/features/onboarding/tests/parity/onboarding_feature_gallery.rs"
+    ],
+    "reason": "Every case runs against the shipping Rust code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "41f19dbb82e1347a76843826273a166126a9f6d622134c4d3db350ec7bfe0888"
+    }
   },
   {
     "ts": "renderer/components/settings/agent-slider-settings.test.tsx",
@@ -473,8 +543,16 @@
     "area": "settings",
     "spec": "docs/plans/rust-rune-port/settings.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/features/settings/tests/parity/connections_settings.rs"
+    ],
+    "reason": "Every case runs against the shipping Rust code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "0844df57c442b8645174881bade1a906b0315aa932291a76c86af91d64d75c64"
+    }
   },
   {
     "ts": "renderer/components/settings/diagnostics-settings.test.tsx",
@@ -575,8 +653,17 @@
     "area": "settings",
     "spec": "docs/plans/rust-rune-port/settings.md",
     "kind": "source-contract",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/features/providers/tests/parity/gemini_voice_setup.rs",
+      "rust/features/voice/tests/parity/gemini_voice_setup.rs"
+    ],
+    "reason": "Every case runs against the shipping Rust code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "0239e738ce36533727edfaf25cd93306ad02075f92987935f598fa5c1c396ca7"
+    }
   },
   {
     "ts": "renderer/components/settings/harness-runtime-section.test.tsx",
@@ -615,8 +702,15 @@
     "area": "settings",
     "spec": "docs/plans/rust-rune-port/settings.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/features/settings/tests/parity/image_generation_settings.rs"
+    ],
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "43094177baa3261f48b2954bf66bbd80316abab5c039acf76be6ffaccab02c6e"
+    }
   },
   {
     "ts": "renderer/components/settings/links-settings.test.tsx",
@@ -763,8 +857,25 @@
     "area": "settings",
     "spec": "docs/plans/rust-rune-port/settings.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "excludedCases": [
+      {
+        "title": "a main that refuses the badge report leaves the settings usable and is logged once",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "The badge is set by a direct call in the same process; there is no IPC report that main could refuse."
+      }
+    ],
+    "rust": [
+      "rust/apps/aiden-desktop/tests/parity/sidebar_view_picker.rs",
+      "rust/features/settings/tests/parity/sidebar_view_picker.rs"
+    ],
+    "reason": "Every case with a Rust counterpart runs against the shipping code; the excluded ones say why.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "479beb3c25748d4de6e4609db43706c73149f4c4a0a4e1c71ac1906209e36d7b"
+    }
   },
   {
     "ts": "renderer/components/settings/simulator-settings.test.tsx",
@@ -804,26 +915,23 @@
     "area": "settings",
     "spec": "docs/plans/rust-rune-port/settings.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "partial",
+    "milestone": "v0.7",
+    "status": "ported",
     "rust": [
+      "rust/crates/aiden-settings-core/tests/parity/skills_settings.rs",
       "rust/features/settings/tests/parity/skills_settings.rs"
     ],
-    "reason": "The six Settings > Skills view cases run against aiden_feature_settings::skills::page, which the desktop mounts (hosts/settings.rs, skills:save/remove via ConfigStore). The two excluded cases test main-process code the port has no counterpart for yet.",
+    "reason": "Every case with a Rust counterpart runs against the shipping code; the excluded ones say why.",
     "portedAgainst": {
-      "commit": "fef272760",
+      "commit": "2e21b8587",
       "sha256": "5ac8ffd9e249427af459cb18e38658fba3021ae545e7b816979947eb1d0e599b"
     },
     "excludedCases": [
       {
-        "title": "the settings boundary revokes cached skill authority before publishing the saved state, leaving running replies alone",
-        "milestone": "later",
-        "reason": "Tests createSettingsApplicationEffects (main/services/settings-application-effects-core.ts: Bot skill revocation, command refresh, idle unload, voice preload, cache warmers, computer use, Live); the port has no settings-application-effects module yet. The desktop only invalidates HostSkills on a skillsEnabled save (apps/aiden-desktop/src/hosts/settings.rs)."
-      },
-      {
         "title": "a skill attachment prepared before disabling is checked again before prompt injection",
-        "milestone": "later",
-        "reason": "A source grep of main/services/llm-client.ts. The desktop prepares the skill and hands it to the generation in one synchronous send (turns/mod.rs start_turn_with_skill), so no settings save can land in between; the recheck belongs with the generation-side skill initialization port."
+        "milestone": "n/a",
+        "naCategory": "electron-source-grep",
+        "reason": "A source grep of main/services/llm-client.ts. The recheck itself is ported: prepared_prompt_for_generation in apps/aiden-desktop/src/turns/skills.rs, covered by its unit test."
       }
     ]
   },
@@ -1020,8 +1128,16 @@
     "area": "settings",
     "spec": "docs/plans/rust-rune-port/settings.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-limits/tests/parity/profile_share_data.rs"
+    ],
+    "reason": "Every case runs against the shipping Rust code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "72fb462696986f8d60772c804ba1466b5739a58c0ee45ff1d424eb08499ac458"
+    }
   },
   {
     "ts": "renderer/lib/shortcut-settings-contract.test.ts",
@@ -1044,8 +1160,16 @@
     "area": "settings",
     "spec": "docs/plans/rust-rune-port/settings.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-limits/tests/parity/usage_profile_data.rs"
+    ],
+    "reason": "Every case runs against the shipping Rust code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "f9b8e16ddb75ef9ec01b4e4804bfcf7caacc2d46fd9ac58bbbb86f217775a4e3"
+    }
   },
   {
     "ts": "renderer/lib/workspace-settings-view.test.ts",
@@ -1131,8 +1255,10 @@
     "area": "settings",
     "spec": "docs/plans/rust-rune-port/tests.md",
     "kind": "policy",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "not-applicable",
+    "naCategory": "electron-only",
+    "reason": "Electron fuse values, node-pty spawn-helper modes inside the unpacked asar and the electron-builder afterPack hook. A Rust binary has no fuses, asar or node-pty helper. The Rust app's own packaging, signing and release checks are v1.0 work (plan section 10)."
   },
   {
     "ts": "scripts/e2e-shutdown-diagnostics.test.mjs",
@@ -1238,8 +1364,16 @@
     "area": "settings",
     "spec": "docs/plans/rust-rune-port/settings.md",
     "kind": "e2e",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/settings_model_picker.rs"
+    ],
+    "reason": "Every case runs against the shipping Rust code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "924bf19c4e2fad2988c5f9842eb6f0131a897659da78c1a670b904e3d22ed86e"
+    }
   },
   {
     "ts": "tests/e2e/settings-simulator-ssh-hosts.spec.ts",

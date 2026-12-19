@@ -3,6 +3,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test helpers fail loudly on malformed fixtures")]
 
 mod config_store_core;
+mod phase2_parse;
 mod portable_config_core;
 mod portable_config_core_roundtrip;
 mod portable_config_migration;

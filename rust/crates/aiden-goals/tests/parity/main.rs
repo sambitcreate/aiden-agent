@@ -8,6 +8,7 @@
     reason = "parity test harness"
 )]
 
+mod done_when;
 mod goal;
 mod goal_core;
 mod goal_loop;

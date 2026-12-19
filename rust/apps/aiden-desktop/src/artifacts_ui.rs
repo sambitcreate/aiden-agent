@@ -495,11 +495,7 @@ pub fn sync_artifacts(app: &mut App) {
         app.artifacts_tab.on_changed(&ev, views);
         if !was_open && app.artifacts_tab.tools_open && app.artifacts_tab.active_tab == "artifacts" {
             app.environment_ui.tools_open = true;
-            app.environment_ui.open_tabs.retain(|t| *t != EnvironmentTab::NewTab);
-            if !app.environment_ui.open_tabs.contains(&EnvironmentTab::Artifacts) {
-                app.environment_ui.open_tabs.push(EnvironmentTab::Artifacts);
-            }
-            app.environment_ui.active_tab = EnvironmentTab::Artifacts;
+            app.environment_ui.select_tab(EnvironmentTab::Artifacts);
         } else if !app.artifacts_tab.open_tabs.iter().any(|t| t == "artifacts") {
             app.environment_ui.open_tabs.retain(|t| *t != EnvironmentTab::Artifacts);
             if app.environment_ui.active_tab == EnvironmentTab::Artifacts {

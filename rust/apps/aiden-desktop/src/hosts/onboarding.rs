@@ -265,8 +265,8 @@ impl OnboardingHost for App {
         };
         let host_caps = aiden_profile::host_platform_capabilities(platform, arch);
         Some(aiden_feature_onboarding::provider::FeatureCapabilities {
-            design_mode: Some(false),
-            design_live: Some(false),
+            design_mode: Some(self.design_mode_enabled()),
+            design_live: Some(self.design_live_enabled()),
             ..aiden_feature_onboarding::provider::FeatureCapabilities::from_host_capabilities(&host_caps)
         })
     }

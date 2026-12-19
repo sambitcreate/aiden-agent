@@ -23,6 +23,9 @@ pub fn solid_image(width: u32, height: u32) -> rune::Image {
     cache.rgba(width, height, vec![255u8; (width * height * 4) as usize])
 }
 
+/// Draws one step's recording card from its key and the recording.
+pub type RecordingView = Rc<dyn Fn(&str, &aiden_protocol::Value) -> rune::El>;
+
 /// A host with no app behind it.
 #[derive(Default)]
 pub struct FakeHost {
@@ -108,6 +111,8 @@ pub struct FakeHost {
     pub guest_frames: std::cell::RefCell<Vec<crate::html_frame::HtmlGuestFrame>>,
     /// Follow-ups confirmed on HTML visuals `(text, media_id)` (`onGuestPrompt`).
     pub html_visual_prompts: Vec<(String, String)>,
+    /// Draws a step's recording card by `(key, recording)`, as a host with the browser feature does.
+    pub recording_view: Option<RecordingView>,
 }
 
 impl FakeHost {
@@ -313,6 +318,9 @@ impl TranscriptHost for FakeHost {
     }
     fn window_hidden(&self) -> bool {
         self.hidden
+    }
+    fn browser_recording_view(&self, key: &str, recording: &aiden_protocol::Value) -> Option<rune::El> {
+        self.recording_view.as_ref().map(|view| view(key, recording))
     }
     fn chrome_insets(&self) -> ChromeInsets {
         self.insets

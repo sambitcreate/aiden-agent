@@ -1345,7 +1345,9 @@ impl DesignCanvasRuntime {
         Self {
             ipc,
             now_ms: 0,
-            next_session_id: 1,
+            // A bridge that outlives its shells hands out fresh ranges, so sessions taken over from
+            // a replaced shell keep their numbers.
+            next_session_id: next_req_id,
             next_flush_id: 1,
             active_session: None,
             sessions: BTreeMap::new(),
@@ -1771,6 +1773,57 @@ impl DesignCanvasRuntime {
             self.start_get(id, false, false, 0);
         }
         id
+    }
+
+    /// Takes over the closed canvases of the shell this one replaces: their saves on the wire,
+    /// their retries and their refused edits belong to the window, not to one open canvas. The
+    /// canvas open here gets its workspace's refused edits back.
+    ///
+    /// Both runtimes must count from their own [`DesignCanvasIpc::first_request_id`] range.
+    pub fn take_over_closed(&mut self, previous: &mut Self) {
+        previous.unmount();
+        for (id, mut session) in std::mem::take(&mut previous.sessions) {
+            let held = previous.guard_states.contains_key(&id)
+                || session.timer_due_ms.is_some()
+                || previous.pending_saves.values().any(|save| save.session_id == id);
+            if !held || self.sessions.contains_key(&id) {
+                continue;
+            }
+            if let Some((due, _)) = session.timer_due_ms.as_mut() {
+                *due = self.now_ms.saturating_add(due.saturating_sub(previous.now_ms));
+            }
+            self.sessions.insert(id, session);
+        }
+        self.guard_states.append(&mut previous.guard_states);
+        self.pending_saves.append(&mut previous.pending_saves);
+        self.pending_gets.append(&mut previous.pending_gets);
+        for (workspace, mut sessions) in std::mem::take(&mut previous.refused_workspaces) {
+            self.refused_workspaces.entry(workspace).or_default().append(&mut sessions);
+        }
+        self.closed_refused.append(&mut previous.closed_refused);
+
+        let Some(active) = self.active_session else { return };
+        let Some(workspace) = self.sessions.get(&active).map(|session| session.workspace_id.clone()) else { return };
+        let Some(entry) = self.closed_refused.remove(&workspace) else { return };
+        if entry.bridge_id != self.bridge_id() {
+            self.release_closed_refusal_session(entry.session_id);
+            return;
+        }
+        let server_revision = entry.server.revision;
+        for get in self.pending_gets.values_mut().filter(|get| get.session_id == active) {
+            get.is_background_refused_check = true;
+            get.refused_server_revision = server_revision;
+        }
+        self.dispatch_session(
+            active,
+            DesignCanvasSyncEvent::RestoreRefused {
+                server: entry.server,
+                local: entry.local,
+                history: entry.history,
+                announced: entry.announced,
+            },
+        );
+        self.release_closed_refusal_session(entry.session_id);
     }
 
     /// Updates `onMoved` callback without restarting the active session.

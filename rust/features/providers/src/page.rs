@@ -67,6 +67,22 @@ pub fn provider_tile(provider: &Provider, p: &Pal) -> El {
     ))
 }
 
+/// [`provider_tile`] with the provider's own artwork when it has some.
+fn artwork_tile<H: ProvidersHost>(host: &H, provider: &Provider, size: (f32, f32), p: &Pal) -> El {
+    let (tile, mark) = size;
+    let pixels = provider.artwork.as_ref().and_then(|artwork| host.provider_artwork(artwork));
+    let mark = match &pixels {
+        Some(pixels) => aiden_ui::components::marks::custom_provider_artwork(pixels, mark),
+        None => provider_mark(&provider.id, &provider.label, mark, p),
+    };
+    el().size(tile, tile).radius(RADII.control).fill(p.control).items_center().justify_center().child(mark)
+}
+
+/// The editor's icon preview (`size-10`, mark `size-6`).
+pub(crate) fn editor_artwork_tile<H: ProvidersHost>(host: &H, provider: &Provider, p: &Pal) -> El {
+    artwork_tile(host, provider, (40.0, 24.0), p)
+}
+
 /// `ProviderIcon`: the provider's logo, else its initial (`MarkInitial`).
 pub fn provider_mark(id: &str, label: &str, size: f32, p: &Pal) -> El {
     resolve_provider_icon_slug(id, None)
@@ -92,14 +108,14 @@ fn status(provider: &Provider, p: &Pal, t: &Type) -> El {
     }
 }
 
-fn setup_row(provider: &Provider, subtitle: String, action: El, p: &Pal, t: &Type) -> El {
+fn setup_row<H: ProvidersHost>(host: &H, provider: &Provider, subtitle: String, action: El, p: &Pal, t: &Type) -> El {
     row()
         .key(format!("provider-row-{}", provider.id))
         .items_center()
         .gap(12.0)
         .px(16.0)
         .py(12.0)
-        .child(provider_tile(provider, p))
+        .child(artwork_tile(host, provider, (32.0, 18.0), p))
         .child(
             col()
                 .grow(1.0)
@@ -508,10 +524,10 @@ pub fn providers_page<H: ProvidersHost + 'static>(host: &H, look: &Look) -> El {
             let action = Button::new(button_key, if provider.has_key { "Manage" } else { "Reconnect" })
                 .size(Size::Small)
                 .on_press(move |s: &mut H, tx| {
-                    dialogs::open_builtin_setup_from(s, &target, None, Some(&opener_key), tx)
+                    crate::gemini_access::open_connection_setup(s, &target, None, Some(&opener_key), tx)
                 })
                 .build(p, t);
-            c = c.child(setup_row(provider, subtitle, action, p, t));
+            c = c.child(setup_row(host, provider, subtitle, action, p, t));
         }
         page = page.child(c);
     }
@@ -555,7 +571,7 @@ pub fn providers_page<H: ProvidersHost + 'static>(host: &H, look: &Look) -> El {
                         })
                         .build(p, t),
                 );
-            c = c.child(setup_row(provider, subtitle, actions, p, t));
+            c = c.child(setup_row(host, provider, subtitle, actions, p, t));
         }
         page = page.child(c);
     }

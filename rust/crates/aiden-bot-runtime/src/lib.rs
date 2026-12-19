@@ -73,6 +73,7 @@ pub mod bot_tool_policy;
 pub mod connector_calendar_policy;
 pub mod contracts;
 pub mod durable_harness;
+pub mod durable_jobs;
 pub mod electron_session;
 pub mod error;
 pub mod harness_host;

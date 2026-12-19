@@ -20,6 +20,7 @@ pub mod tools;
 pub mod window;
 
 pub use ipc::{DesignUiEvent, DesignWakeFn, DesktopDesignCanvasIpc};
+pub(crate) use runtime::trash_file_to_os_trash;
 pub use runtime::{
     DesignChatApplicationHooks, DesignChatRecord, DesignHostRequest, DesignRuntimeNotification,
     DesignStartupRecoveryReport, DesignWorkspaceRecord, DesktopConsentOwner, DesktopDesignFlushableModule,

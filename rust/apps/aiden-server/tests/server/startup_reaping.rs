@@ -41,6 +41,7 @@ async fn aiden_serve_ends_a_live_leftover_job_group_at_startup() {
         pid: group,
         process_start: aiden_chat_orchestration::follow_through::process_start_time(group),
         check: None,
+        design: false,
     };
     aiden_chat_orchestration::follow_through::save_running_jobs(&profile.user_data, &[entry]).unwrap();
     let _host = profile.open(Arc::new(FakeProbe { alive: Vec::new() }), true).await.unwrap();

@@ -1,11 +1,12 @@
 //! port-of: main/services/generation-messages.test.ts
 //!
 //! Excluded here (see the ledger): the stored-provenance parser (`pi-message-storage.ts`) belongs
-//! to the agent runtime, and grabbed browser elements arrive with computer use.
+//! to the agent runtime.
 
+use aiden_generation_core::image_references::ImageReferences;
 use aiden_generation_core::messages::{
-    NoGrabbedElements, PiModelRef, StartMessage, chat_message_to_pi_message, chat_user_text_with_attachments,
-    to_pi_messages,
+    NoGrabbedElements, PiModelRef, StandardGrabbedElements, StartMessage, chat_message_to_pi_message,
+    chat_user_text_with_attachments, to_pi_messages,
 };
 use aiden_json::{JsString, Value, json};
 use aiden_protocol::{Attachment, ChatMessage, ChatRole};
@@ -228,4 +229,222 @@ fn skill_message_text_is_rejected_before_aggregate_attachment_concatenation_exce
     let error =
         chat_user_text_with_attachments("tail", Some(&attachments()), 30.0, None, &NoGrabbedElements).unwrap_err();
     assert_eq!(error.code, SkillInvocationErrorCode::InstructionsTooLarge);
+}
+
+fn grabbed(id: &str) -> Value {
+    let source = json!({
+        "filePath": "src/components/LandingHeroClient.tsx", "line": 42, "column": 7, "symbolicated": true
+    });
+    json!({
+        "version": 1,
+        "id": id,
+        "label": "<LandingHeroClient />",
+        "framework": "react",
+        "componentName": "LandingHeroClient",
+        "componentStack": [
+            { "name": "LandingHeroClient", "environment": "client", "source": source },
+            { "name": "HomePage", "environment": "server" }
+        ],
+        "source": source,
+        "props": { "variant": "primary", "disabled": false },
+        "tagName": "section",
+        "selector": "main > section.hero",
+        "htmlSnippet": "<section class=\"hero\"><h1>Hello</h1></section>",
+        "boundingBox": { "x": 12, "y": 80, "width": 960, "height": 420 },
+        "pageUrl": "http://localhost:3000/",
+        "pageTitle": "Landing",
+        "thumbnailAttachmentId": thumb_id(id),
+        "capturedAt": 1_700_000_000_000_i64
+    })
+}
+
+fn thumb_id(id: &str) -> String {
+    aiden_shared::browser_element_grab::grabbed_element_thumbnail_id(id).unwrap()
+}
+
+fn with(mut element: Value, changes: &[(&str, Option<Value>)]) -> Value {
+    let object = element.as_object_mut().unwrap();
+    for (key, value) in changes {
+        match value {
+            Some(value) => {
+                object.insert(*key, value.clone());
+            }
+            None => {
+                object.remove(key);
+            }
+        }
+    }
+    element
+}
+
+fn image(id: &str, name: &str, data: &str) -> Value {
+    json!({ "id": id, "name": name, "mimeType": "image/png", "kind": "image", "size": 4, "data": data })
+}
+
+fn rehydrate_grab(message: Value, supports_images: bool, current: Option<&str>) -> Value {
+    let current = current.map(JsString::from);
+    let message = chat_message(message);
+    chat_message_to_pi_message(&message, &model(), supports_images, current.as_ref(), &StandardGrabbedElements)
+}
+
+fn parts(message: &Value, kind: &str, field: &str) -> Vec<String> {
+    content(message)
+        .iter()
+        .filter(|part| part.get("type").and_then(Value::as_str) == Some(kind))
+        .filter_map(|part| part.get(field).and_then(Value::as_str).map(str::to_owned))
+        .collect()
+}
+
+/// ts: grabbed elements serialize deterministically for vision and text-only models without noisy fallbacks
+#[test]
+fn grabbed_elements_serialize_deterministically_without_noisy_fallbacks() {
+    let message = |one: &str, two: &str, captured: i64| {
+        let first = with(
+            grabbed(one),
+            &[("label", Some(Value::from("<Hero />"))), ("capturedAt", Some(Value::from(captured)))],
+        );
+        let second = with(
+            grabbed(two),
+            &[
+                ("label", Some(Value::from("button.cta"))),
+                ("framework", Some(Value::from("dom"))),
+                ("componentName", None),
+                ("componentStack", None),
+                ("source", None),
+                ("props", None),
+                ("tagName", Some(Value::from("button"))),
+                ("selector", Some(Value::from("button.cta"))),
+                ("capturedAt", Some(Value::from(captured))),
+            ],
+        );
+        json!({
+            "id": "msg-grab",
+            "role": "user",
+            "content": "Tighten spacing",
+            "createdAt": 500,
+            "attachments": [
+                image(&thumb_id(two), "button.png", "THUMB_TWO"),
+                image("user-photo", "photo.png", "USER_PHOTO"),
+                image(&thumb_id(one), "hero.png", "THUMB_ONE")
+            ],
+            "grabbedElements": [first, second]
+        })
+    };
+    let first = message("el_one", "el_two", 1_700_000_000_000);
+
+    // Vision model: thumbnail notes, the regular image, then the #1..#N thumbnails.
+    let vision = rehydrate_grab(first.clone(), true, None);
+    assert_eq!(vision.get("role").and_then(Value::as_str), Some("user"));
+    let text = parts(&vision, "text", "text").join("\n");
+    assert!(text.contains("<attached-browser-elements>"));
+    assert!(text.contains("## Element 1: <Hero />"));
+    assert!(text.contains("## Element 2: button.cta"));
+    assert_eq!(text.matches("- Thumbnail: attached cropped screenshot").count(), 2);
+    assert!(!text.contains("1700000000000"), "capturedAt must never enter prompt");
+    assert!(!text.contains("el_one"), "random element id must never enter prompt");
+    assert_eq!(parts(&vision, "image", "data"), ["USER_PHOTO", "THUMB_ONE", "THUMB_TWO"]);
+
+    // Cache stability: new ids and capture times yield identical prompt text.
+    let reran = rehydrate_grab(message("el_one_v2", "el_two_v2", 9_999_999), true, None);
+    assert_eq!(parts(&reran, "text", "text").join("\n"), text);
+
+    // Text-only model: full metadata, no thumbnail notes, images or thumbnail fallback lines.
+    let text_only = rehydrate_grab(first, false, None);
+    assert!(!has_image(&text_only));
+    let body = parts(&text_only, "text", "text").join("\n");
+    assert!(body.contains("<attached-browser-elements>"));
+    assert!(body.contains("LandingHeroClient.tsx:42:7"));
+    assert!(body.contains("Attached image reference: image_user-photo (photo.png)"));
+    for noise in ["- Thumbnail:", "grab-thumb_", "hero.png", "button.png"] {
+        assert!(!body.contains(noise), "{noise}");
+    }
+}
+
+/// ts: grabbed elements without thumbnails still serialize with empty user text and omit unavailable-image noise
+#[test]
+fn grabbed_elements_without_thumbnails_still_serialize() {
+    let plain = with(grabbed("el_plain"), &[("thumbnailAttachmentId", None)]);
+    let message = rehydrate_grab(
+        json!({ "id": "msg-no-thumb", "role": "user", "content": "", "createdAt": 600, "grabbedElements": [plain] }),
+        true,
+        None,
+    );
+    let text = parts(&message, "text", "text").join("\n");
+    assert!(text.contains("<attached-browser-elements>"));
+    assert!(!text.contains("- Thumbnail:"));
+
+    let missing = rehydrate_grab(
+        json!({
+            "id": "msg-missing-thumb",
+            "role": "user",
+            "content": "Check this",
+            "createdAt": 601,
+            "grabbedElements": [grabbed("el_missing_thumb")],
+            "attachments": [{
+                "id": thumb_id("el_missing_thumb"), "name": "hero.png", "mimeType": "image/png", "kind": "image",
+                "size": 42, "sha256": "a".repeat(64)
+            }]
+        }),
+        true,
+        None,
+    );
+    let serialized = aiden_json::to_string(missing.get("content").unwrap());
+    assert!(!serialized.contains("Image unavailable"));
+    assert!(!serialized.contains("- Thumbnail:"));
+}
+
+/// ts: explicit skill invocation includes grabbed elements once and keeps thumbnails for vision models
+#[test]
+fn explicit_skill_invocation_includes_grabbed_elements_once() {
+    let element = grabbed("el_skill");
+    let thumb = image(&thumb_id("el_skill"), "hero.png", "SKILL_THUMB");
+    let attachments: Vec<Attachment> = aiden_json::from_value(json!([thumb])).unwrap();
+    let elements = [element.clone()];
+    let body = |text: &str, max: f64| {
+        chat_user_text_with_attachments(text, Some(&attachments), max, Some(&elements), &StandardGrabbedElements)
+    };
+    let text = body("Fix alignment", 100_000.0).unwrap();
+    assert!(text.contains("<attached-browser-elements>"));
+    assert!(!text.contains("- Thumbnail:"));
+    assert!(text.contains("Fix alignment"));
+    assert_eq!(body("Fix", 40.0).unwrap_err().code, SkillInvocationErrorCode::InstructionsTooLarge);
+
+    let wrapped = format!("<skill name=\"Polish\">Polish UI.</skill>\n\n{text}");
+    let persisted = json!({
+        "id": "msg-skill-grab", "role": "user", "content": "Fix alignment", "createdAt": 700,
+        "attachments": [thumb], "grabbedElements": [element]
+    });
+    let vision = rehydrate_grab(persisted.clone(), true, Some(&wrapped));
+    assert_eq!(parts(&vision, "text", "text").join("\n").matches("<attached-browser-elements>").count(), 1);
+    assert_eq!(parts(&vision, "image", "data"), ["SKILL_THUMB"]);
+
+    let text_only = rehydrate_grab(persisted, false, Some(&wrapped));
+    assert!(!has_image(&text_only));
+    assert!(!aiden_json::to_string(text_only.get("content").unwrap()).contains("Attached image reference"));
+}
+
+/// ts: model image references exclude grabbed-element thumbnails from list_image_references and resolve
+#[test]
+fn model_image_references_exclude_grabbed_element_thumbnails() {
+    let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScL2aQAAAABJRU5ErkJggg==";
+    let picture = |id: &str, name: &str| json!({ "id": id, "name": name, "mimeType": "image/png", "kind": "image", "size": 70, "data": png });
+    let thumbnail = thumb_id("el_1");
+    let images: Vec<Attachment> = aiden_json::from_value(json!([
+        picture("chat-photo", "photo.png"),
+        picture(&thumbnail, "LandingHeroClient.png")
+    ]))
+    .unwrap();
+
+    let references = ImageReferences::new(&images, &images, &[]);
+    let listed = references.list();
+    assert_eq!(listed.iter().map(|image| image.id.as_str()).collect::<Vec<_>>(), ["chat-photo"]);
+    assert_eq!((listed[0].name.as_str(), listed[0].bytes), ("photo.png", 70.0));
+    assert_eq!(references.resolve("chat-photo").unwrap().data, png);
+    assert!(references.resolve(&thumbnail).unwrap_err().contains("missing, changed, or does not belong"));
+
+    // An image edited or removed since the generation started is no longer its reference.
+    let mut edited = images.clone();
+    edited[0].data = Some("AAAA".to_owned());
+    assert!(ImageReferences::new(&images, &edited, &[]).list().is_empty());
+    assert!(ImageReferences::new(&images, &[], &[]).list().is_empty());
 }

@@ -79,4 +79,5 @@ mod chats_fixture;
 mod client;
 mod contract;
 mod raw_chat_uploads;
+mod spending_handlers;
 mod support;

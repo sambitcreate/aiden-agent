@@ -7,23 +7,34 @@
 //! `PeerHostStatusSync`. Its rows go through `remoteSidebarRows` + `combineSidebarRows` into the
 //! shared aiden-shell outline, which organizes them with this computer's rows.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use aiden_feature_peers::use_peer_host_sidebar::{
     PeerHostQueryCache, PeerHostSidebarData, PeerHostSidebarSync, PeerHostsApi,
 };
-use aiden_peer::hosts::host_chat_adapter::Unsubscribe;
+use aiden_peer::hosts::host_chat_adapter::{
+    HostAvailability, HostChatAdapter as _, HostChatCapability, HostChatRenameInput, Unsubscribe,
+};
 use aiden_peer::hosts::peer_host_feed_state::FrameScheduleFn;
+use aiden_peer::hosts::remote_host_adapter::{RemoteHostAdapter, remote_host_capabilities};
 use aiden_peer::hosts::sidebar_remote_groups::{
-    LocalSidebarProject, SidebarChatMember, SidebarMachineFilter, SidebarProjectMember, effective_machine_filter,
-    project_entry_machine_labels,
+    LocalSidebarProject, RemoteChatRowActionId, RemoteSidebarChat, SidebarChatMember, SidebarMachineFilter,
+    SidebarProjectGrouping, SidebarProjectMember, effective_machine_filter, project_entry_machine_labels,
+    remote_chat_row_actions,
 };
 use aiden_peer::manager::PeerHostManager;
 use aiden_peer::registry::PeerHostRegistry;
-use aiden_peer::types::{PeerHostFeedMessage, PeerHostFeedSnapshot, PeerHostStatus, PeerHostView};
-use aiden_shell::host::{SidebarChat, SidebarRemoteChatRef, SidebarRemoteProject, SidebarRemoteRows};
+use aiden_peer::types::{
+    PeerHostFeedMessage, PeerHostFeedSnapshot, PeerHostStatus, PeerHostView, PeerRepositoryIdentity,
+};
+use aiden_shell::host::{SidebarChat, SidebarMachines, SidebarRemoteChatRef, SidebarRemoteProject, SidebarRemoteRows};
+use aiden_shell::row_menus::{RemoteRowAction, RemoteRowActionId};
+use aiden_shell_core::inbox;
+use aiden_shell_core::sidebar::organize as shell_organize;
 
 use crate::app::App;
 use crate::peers::{FeedListenerList, PeerRoute, PeerTestFaults, StateListenerList, active_peer_route};
@@ -105,6 +116,30 @@ impl PeerHostsApi for DesktopPeerHostsApi {
     }
 }
 
+/// How long a local workspace's repository identity stays fresh (`staleTime: 60_000`).
+const REPOSITORY_IDENTITY_STALE_MS: i64 = 60_000;
+
+/// `useLocalRepositoryIdentities`: this computer's repository identity per workspace, read only
+/// while a cross-machine grouping asks for it. The Git status read runs off the window's thread;
+/// until it lands the workspace has no identity.
+#[derive(Default)]
+struct LocalRepositoryIdentities {
+    asked_at: BTreeMap<String, i64>,
+}
+
+impl LocalRepositoryIdentities {
+    /// The folders of `asked` whose identity is missing or stale, marked as asked at `now`.
+    fn due(&mut self, asked: Vec<(String, PathBuf)>, now: i64) -> Vec<PathBuf> {
+        self.asked_at.retain(|id, _| asked.iter().any(|(workspace_id, _)| workspace_id == id));
+        let is_due = |id: &String| {
+            self.asked_at.get(id).is_none_or(|at| now.saturating_sub(*at) >= REPOSITORY_IDENTITY_STALE_MS)
+        };
+        let due: Vec<(String, PathBuf)> = asked.into_iter().filter(|(id, _)| is_due(id)).collect();
+        self.asked_at.extend(due.iter().map(|(id, _)| (id.clone(), now)));
+        due.into_iter().map(|(_, folder)| folder).collect()
+    }
+}
+
 type FrameQueue = Arc<Mutex<Vec<(u64, Box<dyn FnOnce() + Send + Sync>)>>>;
 
 /// The sidebar store as the window keeps it: the query cache outlives a mount.
@@ -114,6 +149,8 @@ pub struct PeerSidebarStore {
     frames: FrameQueue,
     schedule: FrameScheduleFn,
     mounted: Option<PeerHostSidebarSync>,
+    identities: LocalRepositoryIdentities,
+    wake: Arc<dyn Fn() + Send + Sync>,
     /// The last render (`peerHosts`).
     pub data: PeerHostSidebarData,
     /// Paired computers' rows for the outline; `None` while no computer is paired.
@@ -127,6 +164,7 @@ impl PeerSidebarStore {
         // `animationFrame`: the callback runs on the window's next frame (`poll`).
         let schedule: FrameScheduleFn = {
             let frames = Arc::clone(&frames);
+            let wake = Arc::clone(&wake);
             Arc::new(move |callback| {
                 let id = next.fetch_add(1, Ordering::SeqCst);
                 guard(&frames).push((id, callback));
@@ -141,6 +179,8 @@ impl PeerSidebarStore {
             frames,
             schedule,
             mounted: None,
+            identities: LocalRepositoryIdentities::default(),
+            wake,
             data: PeerHostSidebarData::default(),
             rows: None,
         }
@@ -193,15 +233,226 @@ pub fn tick(s: &mut App) -> bool {
     }
     let data = s.peers.sidebar_store.data.clone();
     s.peers.sidebar.apply(&data);
-    let rows = remote_rows(s);
-    let rows_changed = rows != s.peers.sidebar_store.rows;
+    settle_triage(s);
+    refresh_rows(s) || changed
+}
+
+/// Projects the outline's remote half again. Returns whether it changed.
+pub fn refresh_rows(s: &mut App) -> bool {
+    let asked = RefCell::new(Vec::new());
+    let rows = remote_rows(s, &asked);
+    read_local_identities(s, asked.into_inner());
+    let changed = rows != s.peers.sidebar_store.rows;
     s.peers.sidebar_store.rows = rows;
-    changed || rows_changed
+    changed
+}
+
+/// Drops this device's optimistic triage once a computer reports the same entry or a newer one.
+fn settle_triage(s: &mut App) {
+    if s.inbox.ctrl.overlay.is_empty() {
+        return;
+    }
+    let reported = s
+        .peers
+        .sidebar
+        .remote_rows(None)
+        .into_iter()
+        .flat_map(|rows| rows.chats)
+        .filter_map(|chat| Some((chat.key, shell_triage(chat.triage.as_ref()?))))
+        .collect();
+    s.inbox.ctrl.settle_overlay(Some(&reported));
+}
+
+pub fn shell_triage(entry: &aiden_peer::hosts::sidebar_remote_groups::ChatTriageEntry) -> inbox::ChatTriageEntry {
+    inbox::ChatTriageEntry {
+        revision: entry.revision as f64,
+        updated_at: entry.updated_at as f64,
+        pinned_at: entry.pinned_at.map(|t| t as f64),
+        done_at: entry.done_at.map(|t| t as f64),
+        snoozed_until: entry.snoozed_until.map(|t| t as f64),
+    }
+}
+
+/// The outline's computer filter as the peer rows read it.
+pub fn peer_filter(filter: &shell_organize::SidebarMachineFilter) -> SidebarMachineFilter {
+    match filter {
+        shell_organize::SidebarMachineFilter::All => SidebarMachineFilter::All,
+        shell_organize::SidebarMachineFilter::Local => SidebarMachineFilter::Local,
+        shell_organize::SidebarMachineFilter::Host(key) => {
+            SidebarMachineFilter::Host(key.strip_prefix("host:").unwrap_or(key).to_owned())
+        }
+    }
+}
+
+pub fn peer_grouping(grouping: shell_organize::SidebarProjectGrouping) -> SidebarProjectGrouping {
+    match grouping {
+        shell_organize::SidebarProjectGrouping::Separate => SidebarProjectGrouping::Separate,
+        shell_organize::SidebarProjectGrouping::Repository => SidebarProjectGrouping::Repository,
+        shell_organize::SidebarProjectGrouping::RepositoryPath => SidebarProjectGrouping::RepositoryPath,
+    }
+}
+
+fn machines(s: &App, filter: &SidebarMachineFilter) -> SidebarMachines {
+    SidebarMachines {
+        hosts: s.peers.sidebar.hosts().into_iter().map(|h| (h.id, h.label)).collect(),
+        filter: match filter {
+            SidebarMachineFilter::All => shell_organize::SidebarMachineFilter::All,
+            SidebarMachineFilter::Local => shell_organize::SidebarMachineFilter::Local,
+            SidebarMachineFilter::Host(id) => shell_organize::SidebarMachineFilter::Host(format!("host:{id}")),
+        },
+        grouping: match s.peers.sidebar.grouping {
+            SidebarProjectGrouping::Separate => shell_organize::SidebarProjectGrouping::Separate,
+            SidebarProjectGrouping::Repository => shell_organize::SidebarProjectGrouping::Repository,
+            SidebarProjectGrouping::RepositoryPath => shell_organize::SidebarProjectGrouping::RepositoryPath,
+        },
+    }
+}
+
+/// A paired computer's chat as its last summary reported it.
+pub fn remote_chat(s: &App, host_id: &str, chat_id: &str) -> Option<RemoteSidebarChat> {
+    let open = match active_peer_route(s) {
+        Some(PeerRoute::Chat { host_id, chat_id }) => Some((host_id, chat_id)),
+        _ => None,
+    };
+    let rows = s.peers.sidebar.remote_rows(open.as_ref().map(|(h, c)| (h.as_str(), c.as_str())));
+    rows.into_iter().flat_map(|r| r.chats).find(|c| c.host_id == host_id && c.chat_id == chat_id)
+}
+
+/// A connection to a paired computer for one sidebar write, once its status is known; `None` when
+/// it is no longer paired.
+pub fn open_adapter(s: &App, host_id: &str) -> Option<Arc<RemoteHostAdapter>> {
+    let view = s.peers.sidebar.views.iter().find(|v| v.id == host_id)?.clone();
+    let peers = &s.peers;
+    Some(peers.run_async(async {
+        let adapter = peers.host_adapter(&view);
+        adapter.ready().await;
+        adapter
+    }))
+}
+
+pub const UNPAIRED: &str = "That computer is no longer paired with this one.";
+const MARK_READ_FAILED: &str = "Aiden could not mark that chat read.";
+
+/// `sendRemoteChatRead`: reads through the newest reply the row's summary reported.
+pub fn send_chat_read(s: &App, chat: &RemoteSidebarChat) -> Result<(), String> {
+    let adapter = open_adapter(s, &chat.host_id).ok_or(UNPAIRED)?;
+    let result = s.peers.run_async(adapter.mark_summary_read(
+        &chat.chat_id,
+        chat.last_assistant_message_id.as_deref(),
+        chat.revision.as_deref(),
+    ));
+    adapter.dispose();
+    result.map_err(|e| if e.message.is_empty() { MARK_READ_FAILED.to_owned() } else { e.message })
+}
+
+/// `markRemoteChatRead`: the row updates from the computer's feed.
+pub fn mark_chat_read(s: &mut App, host_id: &str, chat_id: &str) {
+    let Some(chat) = remote_chat(s, host_id, chat_id) else { return };
+    if let Err(message) = send_chat_read(s, &chat) {
+        s.toast_error_now(&message, None);
+    }
+}
+
+/// `commitRemoteRename`: the computer's feed broadcasts the new title. A chat that moved on since
+/// the row was read is tried once more against its newer row.
+pub fn rename_chat(s: &mut App, host_id: &str, chat_id: &str, title: &str) -> Result<(), String> {
+    let chat = remote_chat(s, host_id, chat_id);
+    let label = chat.as_ref().map_or_else(|| "that computer".to_owned(), |c| c.host_label.clone());
+    let Some(revision) = chat.and_then(|c| c.revision) else {
+        return Err(format!("That chat is no longer on {label}."));
+    };
+    let adapter = open_adapter(s, host_id).ok_or(UNPAIRED)?;
+    let send = |revision: String| {
+        let input = HostChatRenameInput { title: title.to_owned(), revision: Some(revision) };
+        s.peers.run_async(adapter.rename(chat_id, input)).map_err(Box::new)
+    };
+    let conflict = |code: Option<&str>| code == Some("revision_conflict");
+    let mut result = send(revision.clone());
+    if let Err(error) = &result
+        && conflict(error.remote_code.as_deref())
+        && let Some(newer) = remote_chat(s, host_id, chat_id).and_then(|c| c.revision).filter(|r| *r != revision)
+    {
+        result = send(newer);
+    }
+    adapter.dispose();
+    result.map_err(|error| {
+        if conflict(error.remote_code.as_deref()) {
+            format!("This chat changed on {label}. Try again.")
+        } else if error.message.is_empty() {
+            "Aiden could not rename that chat.".to_owned()
+        } else {
+            error.message
+        }
+    })
+}
+
+/// Every paired computer's chats and their computers, as the Inbox reads them: a chat's triage is
+/// this device's newer write while its computer has yet to report it.
+fn inbox_rows(s: &App, open: Option<(&str, &str)>) -> (Vec<inbox::InboxRemoteRows>, Vec<inbox::InboxHost>) {
+    let rows = s.peers.sidebar.remote_rows(open).into_iter().map(|rows| inbox::InboxRemoteRows {
+        projects: rows.projects.into_iter().map(|p| inbox::InboxRemoteProject { key: p.key, name: p.name }).collect(),
+        chats: rows.chats.into_iter().map(|chat| inbox_chat(s, chat)).collect(),
+    });
+    let hosts = s.peers.sidebar.hosts().into_iter().map(|h| inbox::InboxHost {
+        id: h.id,
+        label: h.label,
+        availability: match h.availability {
+            HostAvailability::Online => inbox::HostAvailability::Online,
+            HostAvailability::Blocked => inbox::HostAvailability::Blocked,
+            HostAvailability::Connecting | HostAvailability::Offline => inbox::HostAvailability::Offline,
+        },
+    });
+    (rows.collect(), hosts.collect())
+}
+
+fn inbox_chat(s: &App, chat: RemoteSidebarChat) -> inbox::InboxRemoteChat {
+    let ms = |t: Option<i64>| t.map(|t| t as f64);
+    inbox::InboxRemoteChat {
+        triage: s.inbox.ctrl.entry_for(&crate::dock_badge::remote_triage_row(&chat)),
+        key: chat.key,
+        chat_id: chat.chat_id,
+        host_id: chat.host_id,
+        host_label: chat.host_label,
+        project_key: chat.project_key,
+        title: chat.title,
+        row_state: chat.row_state,
+        unread: chat.unread,
+        last_run_failed: chat.last_run_failed,
+        stale: chat.stale,
+        created_at: ms(chat.created_at),
+        last_activity_at: ms(chat.last_activity_at),
+        attention_since: ms(chat.attention_since),
+        attention_summary: chat.attention_summary,
+        run_started_at: ms(chat.run_started_at),
+        last_assistant_at: ms(chat.last_assistant_at),
+        last_assistant_message_id: chat.last_assistant_message_id,
+    }
+}
+
+fn workspace_folder(s: &App, workspace_id: &str) -> Option<PathBuf> {
+    let workspace = s.sidebar.workspaces.iter().find(|w| w.id == workspace_id)?;
+    workspace.folder_path.as_deref().filter(|folder| !folder.is_empty()).map(PathBuf::from)
+}
+
+/// Reads the Git status of every asked folder that is due, then redraws with what it recorded.
+fn read_local_identities(s: &mut App, asked: Vec<(String, PathBuf)>) {
+    let due = s.peers.sidebar_store.identities.due(asked, s.now());
+    if due.is_empty() {
+        return;
+    }
+    let git = Arc::clone(&s.services.git);
+    let wake = Arc::clone(&s.peers.sidebar_store.wake);
+    std::thread::spawn(move || {
+        for folder in due {
+            git.info(&folder, None).ok();
+        }
+        wake();
+    });
 }
 
 /// `remoteSidebarRows` per host, then `combineSidebarRows` with this computer's projects, as the
 /// outline's remote half. `None` when no computer is paired (`hasHosts` false).
-fn remote_rows(s: &App) -> Option<SidebarRemoteRows> {
+fn remote_rows(s: &App, asked: &RefCell<Vec<(String, PathBuf)>>) -> Option<SidebarRemoteRows> {
     let hosts = s.peers.sidebar.hosts();
     if hosts.is_empty() {
         return None;
@@ -226,13 +477,28 @@ fn remote_rows(s: &App) -> Option<SidebarRemoteRows> {
         &local_projects,
         &[],
         open.as_ref().map(|(h, c)| (h.as_str(), c.as_str())),
-        // This computer's repository identity is read only for a cross-machine grouping.
-        |_| None,
+        // Asked only for a cross-machine grouping.
+        |project| {
+            let folder = workspace_folder(s, &project.workspace_id)?;
+            let identity = s.services.git.cached_repository_identity(&folder);
+            asked.borrow_mut().push((project.workspace_id.clone(), folder));
+            let identity = identity?;
+            Some(PeerRepositoryIdentity {
+                canonical_key: identity.canonical_key,
+                relative_path: identity.relative_path,
+            })
+        },
     );
     let filter = effective_machine_filter(&s.peers.sidebar.filter, &hosts);
     let platform = s.peers.platform_str();
+    let (inbox, inbox_hosts) = inbox_rows(s, open.as_ref().map(|(h, c)| (h.as_str(), c.as_str())));
+    let capabilities: BTreeMap<&str, _> =
+        s.peers.sidebar.views.iter().map(|v| (v.id.as_str(), remote_host_capabilities(v))).collect();
     let mut out = SidebarRemoteRows {
         show_local: matches!(filter, SidebarMachineFilter::All | SidebarMachineFilter::Local),
+        machines: machines(s, &filter),
+        inbox,
+        inbox_hosts,
         ..SidebarRemoteRows::default()
     };
     for entry in &combined.projects {
@@ -255,6 +521,7 @@ fn remote_rows(s: &App) -> Option<SidebarRemoteRows> {
         }
     }
     let mut keys = BTreeMap::new();
+    let none = std::collections::BTreeSet::new();
     for member in &combined.chats {
         let SidebarChatMember::Remote(chat) = member else { continue };
         let at = chat.created_at.unwrap_or(0) as f64;
@@ -263,11 +530,25 @@ fn remote_rows(s: &App) -> Option<SidebarRemoteRows> {
         row.state = chat.row_state;
         row.unread = chat.unread;
         row.failed = chat.last_run_failed;
+        let granted = capabilities.get(chat.host_id.as_str()).unwrap_or(&none);
         row.remote = Some(SidebarRemoteChatRef {
             host_id: chat.host_id.clone(),
             host_label: chat.host_label.clone(),
             chat_id: chat.chat_id.clone(),
             stale: chat.stale,
+            actions: remote_chat_row_actions(chat, granted)
+                .into_iter()
+                .map(|a| RemoteRowAction {
+                    id: match a.id {
+                        RemoteChatRowActionId::Open => RemoteRowActionId::Open,
+                        RemoteChatRowActionId::MarkRead => RemoteRowActionId::MarkRead,
+                        RemoteChatRowActionId::Rename => RemoteRowActionId::Rename,
+                    },
+                    disabled: a.disabled,
+                })
+                .collect(),
+            can_triage: granted.contains(&HostChatCapability::Triage),
+            can_mark_read: granted.contains(&HostChatCapability::MarkRead),
         });
         keys.insert((chat.host_id.clone(), chat.chat_id.clone()), chat.key.clone());
         out.chats.push(row);

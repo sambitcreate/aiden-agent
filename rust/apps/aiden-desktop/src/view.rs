@@ -76,6 +76,7 @@ fn draft_empty_state(s: &App) -> El {
     let workspace = snap.active_workspace_id.as_deref().and_then(|id| snap.workspaces.iter().find(|w| w.id == id));
     let headline = aiden_feature_composer::new_chat_headline::<App>(
         workspace,
+        &snap.workspaces,
         Some(aiden_feature_composer::open_picker::<App>),
         &p,
         &t,
@@ -143,7 +144,7 @@ fn composer_dock(s: &App, cx: &Cx<App>) -> El {
     let qv_inset = quick_view_chat_inset(s, cx);
     // Tailwind's `sm:` is the viewport width.
     let bottom = if s.viewport().0 >= 640.0 { 20.0 } else { 16.0 };
-    let mut column = col().key("chat-footer-column").pt(12.0).pb(bottom);
+    let mut column = col().key("chat-footer-column").shrink().min_h(0.0).pt(12.0).pb(bottom);
     if let Some(notice) = crate::workspace_folder::missing_folder_notice(s) {
         column = column.child(notice);
     }
@@ -241,13 +242,14 @@ fn composer_dock(s: &App, cx: &Cx<App>) -> El {
         crate::live::composer_with_primary(s, aiden_feature_composer::composer(s, &m, &p, &t), &p, &t),
     ));
     let avail_w = (pane_width - qv_inset).max(0.0);
-    let mut main = col().key("chat-footer-main").min_w(0.0).items_center().child(chat_column(s, column, avail_w));
+    let mut main =
+        col().key("chat-footer-main").min_w(0.0).min_h(0.0).items_center().child(chat_column(s, column, avail_w));
     if qv_inset > 0.0 {
         main = main.w(avail_w).max_w(avail_w);
     } else {
         main = main.w_full();
     }
-    let mut footer = row().key("chat-footer").w_full().child(main);
+    let mut footer = row().key("chat-footer").w_full().shrink().min_h(0.0).child(main);
     if qv_inset > 0.0 {
         footer = footer.child(el().key("qv-dock-spacer").w(qv_inset).min_w(qv_inset).max_w(qv_inset));
     }
@@ -379,15 +381,15 @@ fn ephemeral_chat_bar(s: &App) -> Option<El> {
         })
         .build(&p, &t);
     let attach_id = chat_id.to_owned();
-    let attach_blocked = s.open_chat_busy();
+    let attach_blocked = crate::attach_workspace::blocked_reason(s, chat_id).is_some();
     // `chat-pane.tsx:4551-4560`: "Attach…" (`aria-label="Attach to workspace"`) opens workspace picker.
     let attach_btn = Button::new("main-chat-attach-ephemeral", "Attach…")
         .variant(aiden_ui::components::button::Variant::Bar)
         .size(Size::Small)
         .disabled(attach_blocked)
         .reduced(m.reduced)
-        .on_press(move |s: &mut App, _| {
-            s.ephemeral_attach_dialog_chat = Some(attach_id.clone());
+        .on_press(move |s: &mut App, tx| {
+            crate::attach_workspace::open(s, &attach_id, tx);
         })
         .build(&p, &t)
         .label("Attach to workspace");
@@ -410,69 +412,6 @@ fn ephemeral_chat_bar(s: &App) -> Option<El> {
             )
             .child(save_btn)
             .child(attach_btn),
-    )
-}
-
-/// Main-window "Attach to workspace" dialog opened by the temporary chat bar's `Attach…` button.
-fn ephemeral_attach_dialog(s: &App) -> Option<El> {
-    let chat_id = s.ephemeral_attach_dialog_chat.as_ref()?;
-    let (p, t, m) = kit(s);
-    let mut ws_list = col().w_full().gap(4.0);
-    for ws in s.workspaces.iter().filter(|w| !w.no_workspace) {
-        let ws_id = ws.id.clone();
-        let ws_name = ws.name.clone();
-        let cid = chat_id.clone();
-        ws_list = ws_list.child(
-            Button::new(format!("main-chat-attach-ws-{}", ws.id), ws.name.clone())
-                .variant(aiden_ui::components::button::Variant::Transparent)
-                .size(Size::Small)
-                .reduced(m.reduced)
-                .on_press(move |s: &mut App, _| {
-                    match s.services.chats.move_to_workspace(&cid, &ws_id) {
-                        Ok(_) => {
-                            s.toast_now(aiden_ui::toast::ToastKind::Success, &format!("Attached to {ws_name}"), None)
-                        }
-                        Err(error) => s.toast_error_now(&error.to_string(), None),
-                    }
-                    s.ephemeral_attach_dialog_chat = None;
-                    s.reload_chats();
-                    s.sync();
-                })
-                .build(&p, &t),
-        );
-    }
-    let cancel_btn = Button::new("main-chat-attach-cancel", "Cancel")
-        .variant(aiden_ui::components::button::Variant::Transparent)
-        .size(Size::Small)
-        .reduced(m.reduced)
-        .on_press(|s: &mut App, _| {
-            s.ephemeral_attach_dialog_chat = None;
-        })
-        .build(&p, &t);
-    let mut dialog = col()
-        .key("main-chat-attach-dialog")
-        .role("dialog")
-        .label("Attach to workspace")
-        .w(360.0)
-        .fill(p.popover)
-        .radius(aiden_theme::generated::RADII.dialog)
-        .padding(16.0)
-        .gap(12.0)
-        .child(text("Attach to workspace").font(t.heading2).color(p.text))
-        .child(ws_list)
-        .child(row().w_full().justify_end().child(cancel_btn));
-    for sh in p.elevation.dialog {
-        dialog = dialog.box_shadow(aiden_ui::pal::to_shadow(sh));
-    }
-    Some(
-        col()
-            .key("main-chat-attach-scrim")
-            .w_full()
-            .h_full()
-            .items_center()
-            .justify_center()
-            .fill(p.scrim)
-            .child(dialog),
     )
 }
 
@@ -506,6 +445,7 @@ fn toasts(s: &App) -> Option<El> {
                 && !aiden_feature_settings::subagents::toast_action(s, action)
                 && !crate::browser_recording_ui::toast_action(s, action)
                 && !crate::live::toast_action(s, action)
+                && !crate::create_images::toast_action(s, action, tx)
             {
                 crate::image_actions::toast_action(s, action);
             }
@@ -1066,41 +1006,6 @@ fn design_logs_drawer_overlay(s: &App, p: &aiden_ui::Pal, t: &aiden_ui::Type) ->
     )
 }
 
-fn images_studio_view(s: &App, pathname: &str) -> El {
-    let (p, t, m) = kit(s);
-    let is_detail = pathname != "/images" && pathname.starts_with("/images/");
-    if is_detail {
-        return col()
-            .key("images-workflow-detail")
-            .role("main")
-            .w_full()
-            .h_full()
-            .items_center()
-            .justify_center()
-            .padding(24.0)
-            .child(text("This workflow could not be opened").font(t.strong).color(p.text).align(rune::Align::Center));
-    }
-    let starter = Button::<App>::new("images-new-from-starter", "New from Starter")
-        .variant(aiden_ui::components::button::Variant::Accent)
-        .size(Size::Small)
-        .reduced(m.reduced)
-        .on_press(|app: &mut App, _tx: &mut Tx| {
-            app.toast_now(aiden_ui::toast::ToastKind::Info, "Starter image workflow is ready.", None);
-        })
-        .build(&p, &t);
-    col()
-        .key("images-studio-home")
-        .role("main")
-        .w_full()
-        .h_full()
-        .items_center()
-        .justify_center()
-        .gap(12.0)
-        .padding(24.0)
-        .child(text("No image workflows yet").font(t.strong).color(p.text))
-        .child(starter)
-}
-
 fn wrap_chat_workspace(s: &App, cx: &Cx<App>, body: El) -> El {
     // The terminal drawer sits under the chat (`chat-pane.tsx`); its toggle lives in the top
     // bar's workspace tools, and Quick View is drawn by `environment_ui`.
@@ -1204,6 +1109,10 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
                 crate::hosts::scheduled::scheduled_view_look(s, l.p, l.t)
             }),
         ),
+        // NOTE V7-10: `/profile`; its header replaces the local top bar, as on the host routes.
+        Route::NotFound { pathname } if pathname == crate::profile_page::PROFILE_PATH => {
+            aiden_shell::split::chat_shell_with_top_bar(s, cx, |_local_top_bar| crate::profile_page::view(s))
+        }
         // NOTE G-peers: `/host/<hostId>/chat/<chatId>` and `/host/<hostId>/new` inside the chat shell.
         // NOTE O-peers2: the remote pane's header replaces the local top bar (React: the host
         // routes render `RemoteChatPane`/`RemoteNewChatView` with their own `ScrollArea` title).
@@ -1216,8 +1125,8 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         Route::NotFound { pathname } if crate::bots::ui::parse_bots_route(pathname).is_some() => {
             chat_shell(s, cx, crate::bots::ui::route_view(s, cx, pathname))
         }
-        Route::Studio { feature: aiden_keymap::StudioFeature::CreateImages, pathname } if s.create_images_enabled() => {
-            chat_shell(s, cx, images_studio_view(s, pathname))
+        Route::Studio { feature: aiden_keymap::StudioFeature::CreateImages, .. } if s.create_images_enabled() => {
+            chat_shell(s, cx, aiden_feature_images::views::view(s))
         }
         Route::NotFound { .. } | Route::Retired | Route::Studio { .. } => not_found(s),
     };
@@ -1284,6 +1193,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
             if focused {
                 let now = s.now();
                 s.git_queries.window_activated(now);
+                s.expired_cache_window_focused();
             }
         })
         .child(page);
@@ -1348,11 +1258,22 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     if let Some(p_dlg) = crate::command_palette::view(s) {
         root = root.child(layer(p_dlg));
     }
-    if let Some(d) = ephemeral_attach_dialog(s) {
+    if let Some(d) = crate::attach_workspace::view(s) {
+        root = root.child(layer(d));
+    }
+    // NOTE V7-2: the Images studio's dialogs, viewer and menu, then what a close or quit asks.
+    for d in aiden_feature_images::views::overlays(s) {
+        root = root.child(layer(d));
+    }
+    if let Some(d) = crate::create_images::close_dialog(s) {
         root = root.child(layer(d));
     }
     // NOTE R-git-wt: the sidebar's Delete worktree… confirmation (`chat-sidebar.tsx`).
     if let Some(d) = crate::worktree_delete::dialog(s) {
+        root = root.child(layer(d));
+    }
+    // The sidebar's Remove “name” confirmation.
+    if let Some(d) = crate::workspace_remove::dialog(s) {
         root = root.child(layer(d));
     }
     // NOTE R-git: Environment → Review's Commit and Push dialogs (`git-commit-dialog.tsx`,
@@ -1373,6 +1294,9 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     // Settings → Memory's permanent-delete confirmation (`memory-facts-section.tsx`).
     let settings_look = aiden_feature_settings::Look::applied(&s.applied, s.applied.reduce_motion);
     if let Some(d) = aiden_feature_settings::memory::delete_dialog(s, &settings_look) {
+        root = root.child(layer(d));
+    }
+    if let Some(d) = crate::profile_page::overlay(s) {
         root = root.child(layer(d));
     }
     // NOTE R-sched-A2: the Scheduled view's editor and delete confirmation, and Settings →

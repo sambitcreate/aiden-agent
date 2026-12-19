@@ -153,6 +153,10 @@ impl SkillRegistryDependencies for HostDeps {
     fn invocation_key(&self) -> &[u8] {
         &self.invocation_key
     }
+
+    fn on_invalidate(&self) {
+        crate::discovery::invalidate_skill_discovery_cache();
+    }
 }
 
 /// A gate that reads the live global Skills switch.

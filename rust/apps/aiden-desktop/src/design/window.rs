@@ -191,6 +191,7 @@ impl DesktopDesignPane {
             if was {
                 self.shell.unmount();
             }
+            self.shell.poll_closed(now_ms, tx);
             return was;
         };
         let mut changed = false;
@@ -255,6 +256,20 @@ impl DesktopDesignPane {
     /// Active stacked pane (`Chat` or `Canvas`) for `chat_id` when the window is narrower than 680 px.
     pub fn stacked_pane(&self, chat_id: &str) -> LayoutDesignPane {
         self.stacked_panes.get(chat_id).copied().unwrap_or(LayoutDesignPane::Chat)
+    }
+
+    /// `hasRefusedDesignCanvas(workspaceId)`: the workspace's canvas holds edits its store refused.
+    pub fn has_refused_canvas(&self, workspace_id: &str) -> bool {
+        self.shell.sync.has_refused_design_canvas(workspace_id) || self.runtime.refused_workspaces.has(workspace_id)
+    }
+
+    /// `discardRefusedDesignCanvas(workspaceId)`: gives those edits up, and their close guard.
+    pub fn discard_refused_canvas(&mut self, workspace_id: &str) {
+        self.shell.sync.discard_refused_design_canvas(workspace_id);
+        aiden_feature_design_mode::canvas_shell::ipc::DesignCanvasIpc::clear_refused(
+            &mut *self.ipc.borrow_mut(),
+            workspace_id,
+        );
     }
 
     /// Switches the stacked pane (`Chat` or `Canvas`) for `chat_id`.
@@ -392,13 +407,15 @@ impl DesktopDesignPane {
             .or_else(|| self.runtime.chat_record(chat_id).map(|c| c.title))
             .unwrap_or_else(|| "Chat".to_owned());
 
+        // Who owns the chat stays known: a Bot's or another feature's chat never runs an app.
+        let known = self.runtime.chat_record(chat_id);
         self.runtime.register_chat(DesignChatRecord {
             id: chat_id.to_owned(),
             title: title.clone(),
             workspace_id: ws_id.clone(),
             design_mode: existing_on,
-            bot_id: None,
-            owner: None,
+            bot_id: known.as_ref().and_then(|chat| chat.bot_id.clone()),
+            owner: known.and_then(|chat| chat.owner),
         });
 
         let mut chat_meta = ChatDesignMeta::project(chat_id, title, ws_id.clone());
@@ -440,6 +457,7 @@ impl DesktopDesignPane {
             self.element_chips.clone(),
         );
         shell.keep_window_feedback(&self.shell);
+        shell.sync.take_over_closed(&mut self.shell.sync);
         self.shell = shell;
         self.shared_stores = self.shell.stores.clone();
 

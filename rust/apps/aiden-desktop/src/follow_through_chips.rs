@@ -54,15 +54,7 @@ pub fn job_summary(job: &BackgroundJobView) -> BackgroundJobSummaryView {
         ended_at: job.ended_at.map(|at| at as f64),
         exit_code: job.exit_code,
         signal: job.signal.map(signal_name),
-        end_reason: job.end_reason.map(|reason| {
-            match reason {
-                // The person's Stop and the agent's stop both end as `stopped` here.
-                JobEndReason::Stopped => "person",
-                JobEndReason::ChatSettled => "chat-settled",
-                JobEndReason::OutputLimit => "output-limit",
-            }
-            .to_owned()
-        }),
+        end_reason: job.end_reason.map(|reason| reason.as_str().to_owned()),
         output_bytes: 0,
         ports: (!job.ports.is_empty()).then(|| job.ports.clone()),
         origin: job.origin.clone(),
@@ -151,6 +143,8 @@ fn read_output(app: &mut App, job_id: &str) {
         Err(_) => JobOutputView::Unavailable,
     };
     app.follow_through_chips.outputs.insert(job_id.to_owned(), view);
+    // The person is looking at the chat's jobs: its quiet window starts over.
+    app.goals.follow_through.settlement.person_active(&chat_id);
 }
 
 /// The poll hook: re-reads the follow-through once a second and shown outputs every 4 s.
@@ -229,7 +223,7 @@ impl FollowThroughChipsHost for App {
 
     fn stop_background_job(&mut self, job_id: &str, _tx: &mut Tx) {
         let Some(chat_id) = self.follow_through_chips.chat_id.clone() else { return };
-        if let Err(error) = self.services.background_jobs.stop(&chat_id, job_id, JobEndReason::Stopped) {
+        if let Err(error) = self.services.background_jobs.stop(&chat_id, job_id, JobEndReason::Person) {
             let message = if error.is_empty() { "The job could not be stopped." } else { error.as_str() };
             self.toast_error_now(message, None);
         }

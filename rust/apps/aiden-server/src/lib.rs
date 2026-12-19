@@ -20,4 +20,5 @@ pub mod serve_lifetime;
 pub mod serve_parity;
 pub mod serve_startup;
 pub mod service;
+pub mod step_recaps;
 pub mod turns;

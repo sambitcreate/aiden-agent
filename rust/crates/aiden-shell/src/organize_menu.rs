@@ -1,26 +1,33 @@
 //! The Organize sidebar menu (TS `sidebar-organize-menu.tsx`): each choice a labelled radio
-//! group; sort groups appear only for the views they affect. Machine choices exist only with
-//! paired hosts (M5), so v0.1 never shows them.
+//! group; sort groups appear only for the views they affect, and computer choices only with paired
+//! hosts.
 
 use aiden_icons::lucide;
+use aiden_shell_core::sidebar::organize::{SidebarMachineFilter, SidebarProjectGrouping, parse_sidebar_machine_filter};
 use aiden_shell_core::sidebar::{SidebarChatSort, SidebarProjectSort, SidebarView};
 use aiden_ui::components::overlay::{MenuEntry, MenuItem};
 
+use crate::host::SidebarMachines;
+
 /// What a choice changes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum OrganizeChoice {
     View(SidebarView),
     ChatSort(SidebarChatSort),
     ProjectSort(SidebarProjectSort),
+    Machines(SidebarMachineFilter),
+    Grouping(SidebarProjectGrouping),
 }
 
 impl OrganizeChoice {
     /// The menu item id.
-    pub fn id(self) -> String {
+    pub fn id(&self) -> String {
         match self {
             Self::View(v) => format!("view-{}", v.as_str()),
             Self::ChatSort(s) => format!("chat-sort-{}", s.as_str()),
             Self::ProjectSort(s) => format!("project-sort-{}", s.as_str()),
+            Self::Machines(f) => format!("machines-{}", f.as_str()),
+            Self::Grouping(g) => format!("grouping-{}", g.as_str()),
         }
     }
 
@@ -31,6 +38,12 @@ impl OrganizeChoice {
         }
         if let Some(v) = id.strip_prefix("chat-sort-") {
             return SidebarChatSort::parse(v).map(Self::ChatSort);
+        }
+        if let Some(v) = id.strip_prefix("machines-") {
+            return parse_sidebar_machine_filter(v).map(Self::Machines);
+        }
+        if let Some(v) = id.strip_prefix("grouping-") {
+            return SidebarProjectGrouping::parse(v).map(Self::Grouping);
         }
         id.strip_prefix("project-sort-").and_then(SidebarProjectSort::parse).map(Self::ProjectSort)
     }
@@ -86,6 +99,38 @@ pub fn organize_entries(
             (SidebarProjectSort::Manual, "Manual"),
         ] {
             e.push(radio(OrganizeChoice::ProjectSort(s), l, project_sort == s, None));
+        }
+    }
+    e
+}
+
+/// The computer choices (TS `SidebarOrganizeMenuItems` `machines`): which computers show and, for
+/// workspaces, how they group across them. Empty without paired hosts.
+pub fn machine_entries(view: SidebarView, machines: &SidebarMachines, local_label: &str) -> Vec<MenuEntry> {
+    if machines.hosts.is_empty() {
+        return Vec::new();
+    }
+    let filter = |f: SidebarMachineFilter, label: &str| {
+        let checked = machines.filter == f;
+        radio(OrganizeChoice::Machines(f), label, checked, None)
+    };
+    let mut e = vec![
+        MenuEntry::Separator,
+        MenuEntry::Label("Computers".to_owned()),
+        filter(SidebarMachineFilter::All, "All computers"),
+        filter(SidebarMachineFilter::Local, local_label),
+    ];
+    e.extend(machines.hosts.iter().map(|(id, label)| filter(SidebarMachineFilter::Host(format!("host:{id}")), label)));
+    // Grouping applies to workspaces only.
+    if view == SidebarView::Projects {
+        e.push(MenuEntry::Separator);
+        e.push(MenuEntry::Label("Group across computers".to_owned()));
+        for (g, l) in [
+            (SidebarProjectGrouping::Separate, "Keep separate"),
+            (SidebarProjectGrouping::Repository, "Same repository"),
+            (SidebarProjectGrouping::RepositoryPath, "Same repository and path"),
+        ] {
+            e.push(radio(OrganizeChoice::Grouping(g), l, machines.grouping == g, None));
         }
     }
     e

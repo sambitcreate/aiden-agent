@@ -31,6 +31,7 @@ pub mod ports;
 pub mod progress_events;
 pub mod recaps;
 pub mod revocation;
+pub mod scratch_workspace;
 pub mod state;
 pub mod streams;
 pub mod util;
@@ -38,10 +39,14 @@ pub mod visuals;
 pub mod workspace_application;
 pub mod workspace_files;
 pub mod workspace_intake;
+pub mod workspace_service;
 pub mod workspaces;
 
 /// The pinned-directory environment-file I/O both the host (clone writes) and the peer client
 /// (source reads) use (`main/services/peer-project-file-io.ts`).
 pub use aiden_worktrees::peer_project_file_io;
+
+/// The credential-free repository identity hosts share (`main/services/repository-identity.ts`).
+pub use aiden_git::repository_identity;
 
 pub use error::{HostError, HostResult, ServiceError};

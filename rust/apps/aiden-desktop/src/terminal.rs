@@ -19,13 +19,15 @@ pub use aiden_feature_terminal::{
 };
 use aiden_feature_terminal::{
     DEFAULT_CELL_H, DEFAULT_CELL_W, GridRowCache, GridSource, MENU_ADD_TO_CHAT, MENU_COPY, MENU_PASTE, MENU_SELECT_ALL,
-    TerminalColors, context_menu_entries,
+    TerminalColors, TerminalSelectDrag, context_menu_entries,
 };
 use aiden_shell::resize::{DragLens, ResizeDrag, ResizeEvent};
+use aiden_terminal::sessions::{WORKSPACE_EXIT_TIMEOUT, WorkspaceSessions};
 use aiden_terminal::{
-    CURSOR_BLINK_MS, LocalPty, PtySpec, TerminalFindState, TerminalLinkWithRange, is_terminal_link_pointer_gesture,
-    is_terminal_url, should_blink_terminal_cursor, terminal_context_filename, terminal_context_text,
-    terminal_link_at_viewport_position,
+    CURSOR_BLINK_MS, KeyPress, LocalPty, PtySpec, SelectionDrag, TerminalFindState, TerminalLinkWithRange,
+    TerminalPhase, admit_terminal_session, is_terminal_copy_shortcut, is_terminal_host_reserved_shortcut,
+    is_terminal_link_pointer_gesture, is_terminal_paste_shortcut, is_terminal_url, should_blink_terminal_cursor,
+    terminal_context_filename, terminal_context_text, terminal_link_at_viewport_position,
 };
 pub use aiden_terminal::{default_shell_candidates, history_file_path};
 use aiden_ui::components::overlay::{DialogState, MenuKey, MenuNav, MenuState};
@@ -61,6 +63,8 @@ pub struct TerminalState {
     pub height: f32,
     pub resize_drag: Option<ResizeDrag>,
     pub panes: Vec<LocalPty>,
+    /// The shells every workspace has run, for the audit before its worktree goes.
+    sessions: WorkspaceSessions,
     pub layout_ids: Vec<usize>,
     pub split_direction: SplitDirection,
     pub active_pane_id: Option<usize>,
@@ -85,6 +89,8 @@ pub struct TerminalState {
     /// Currently hovered activatable link `(pane_id, link)`.
     pub hovered_link: Option<(usize, TerminalLinkWithRange)>,
     hovered_link_epoch: u64,
+    /// The text selection being dragged, and its pane.
+    selection_drag: Option<(usize, SelectionDrag)>,
     next_id: usize,
     workspace_id: Option<String>,
     last_seen_revision: u64,
@@ -103,6 +109,48 @@ struct SpawnCtx {
     env: Vec<(String, String)>,
     user_data: PathBuf,
     wake: WakeSlot,
+}
+
+/// `terminalContextAttachment`: the selection as a text attachment, `None` when it is empty or the
+/// message has no room for it.
+pub fn terminal_context_attachment(
+    selection: &aiden_terminal::TerminalContextSelection,
+    existing: &[aiden_protocol::Attachment],
+    id: String,
+) -> Option<aiden_protocol::Attachment> {
+    use aiden_shared::attachment_contract::{
+        InlineAttachment, attachment_inline_bytes_remaining, attachment_slots_remaining,
+    };
+    let body = terminal_context_text(selection)?;
+    if attachment_slots_remaining(existing.len() as f64) == 0 {
+        return None;
+    }
+    let texts: Vec<Option<String>> = existing.iter().map(|a| a.text.as_ref().map(ToString::to_string)).collect();
+    let inlined: Vec<InlineAttachment<'_>> = existing
+        .iter()
+        .zip(&texts)
+        .map(|(attachment, text)| match attachment.kind {
+            aiden_protocol::AttachmentKind::Text => InlineAttachment::Text { text: text.as_deref() },
+            _ => InlineAttachment::Image { size: attachment.size },
+        })
+        .collect();
+    if body.len() as u64 > attachment_inline_bytes_remaining(&inlined) {
+        return None;
+    }
+    Some(aiden_protocol::Attachment {
+        id,
+        name: aiden_protocol::JsString::from(terminal_context_filename(selection).as_str()),
+        mime_type: "text/plain".to_owned(),
+        kind: aiden_protocol::AttachmentKind::Text,
+        size: body.len() as f64,
+        data: None,
+        sha256: None,
+        width: None,
+        height: None,
+        url: None,
+        text: Some(aiden_protocol::JsString::from(body)),
+        extra: Default::default(),
+    })
 }
 
 fn spawn_ctx(s: &App) -> Option<SpawnCtx> {
@@ -126,6 +174,10 @@ impl Default for TerminalState {
             height: DEFAULT_DRAWER_HEIGHT,
             resize_drag: None,
             panes: Vec::new(),
+            sessions: WorkspaceSessions::new(Arc::new(|shell_pid| {
+                aiden_worktrees::managed_worktree_session_has_members(i64::from(shell_pid))
+                    .map_err(|error| error.to_string())
+            })),
             layout_ids: Vec::new(),
             split_direction: SplitDirection::Single,
             active_pane_id: None,
@@ -143,6 +195,7 @@ impl Default for TerminalState {
             window_active: true,
             hovered_link: None,
             hovered_link_epoch: 0,
+            selection_drag: None,
             next_id: 1,
             workspace_id: None,
             last_seen_revision: 0,
@@ -197,6 +250,18 @@ impl TerminalState {
         }
     }
 
+    /// `closeForWorkspaceAndWait(id)`: ends the workspace's shells and waits for them, refusing
+    /// while one is still exiting or left a job behind.
+    pub fn close_workspace_and_wait(&mut self, workspace_id: &str) -> Result<(), String> {
+        self.close_workspace(workspace_id);
+        self.sessions.wait_for_workspace(workspace_id, WORKSPACE_EXIT_TIMEOUT)
+    }
+
+    /// Whether one more shell may start beside the ones still running.
+    fn admit_session(&self) -> Result<(), String> {
+        admit_terminal_session(self.panes.iter().filter(|pane| pane.phase() != TerminalPhase::Exited).count())
+    }
+
     fn reset_if_workspace_changed(&mut self, workspace_id: &str) {
         if self.workspace_id.as_deref() != Some(workspace_id) {
             self.panes.clear();
@@ -218,7 +283,7 @@ impl TerminalState {
         let wake = ctx.wake.clone();
         let on_wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || wake.wake());
         // The shell starts at the pane's first layout, at the size it is shown at.
-        let pty = LocalPty::spawn_deferred(
+        let mut pty = LocalPty::spawn_deferred(
             PtySpec {
                 id,
                 workspace_id: ctx.workspace_id.clone(),
@@ -233,6 +298,7 @@ impl TerminalState {
             clock,
             on_wake,
         );
+        pty.track_in(self.sessions.clone());
         self.panes.push(pty);
         self.active_pane_id = Some(id);
         id
@@ -417,12 +483,29 @@ pub fn can_activate_terminal_link(text: &str, workspace_folder: Option<&Path>) -
     resolve_terminal_file_link(text, workspace_folder).is_some()
 }
 
-/// Opens an explicitly clicked terminal link: web URLs go through `crate::links::open_external`,
-/// workspace files open in the Environment Files panel (TS `openInFiles`). Local paths never
+/// Opens an explicitly clicked terminal link: web URLs go through the app's link opener for the
+/// terminal's workspace (`linkOpener.openLink`), which keeps the saved link preference; workspace
+/// files open in the Environment Files panel (TS `openInFiles`). Local paths never
 /// reach the system opener. Never auto-called.
 pub fn open_terminal_link(s: &mut App, text: &str, tx: &mut Tx) -> Result<(), String> {
+    let mods = tx.mods();
+    open_terminal_link_with(s, text, mods, tx)
+}
+
+/// [`open_terminal_link`] for a click that held `mods`: the held key flips the saved link choice.
+pub fn open_terminal_link_with(s: &mut App, text: &str, mods: Mods, tx: &mut Tx) -> Result<(), String> {
     if is_terminal_url(text) {
-        return crate::links::open_external(s, text);
+        let options = aiden_browser::link_opener::OpenLinkOptions {
+            modifiers: aiden_browser::link_routing::LinkModifiers {
+                meta_key: mods.cmd || mods.logo,
+                ctrl_key: mods.ctrl,
+            },
+            workspace_id: active_workspace_info(s).map(|(id, _, _)| id),
+            ..Default::default()
+        };
+        return aiden_feature_transcript::link_open::open_link(s, text, options, tx)
+            .then_some(())
+            .ok_or_else(|| "Aiden only opens web and email links.".to_owned());
     }
     let folder = active_workspace_info(s).map(|(_, _, cwd)| cwd);
     let relative = resolve_terminal_file_link(text, folder.as_deref())
@@ -445,6 +528,12 @@ fn link_at_cell(s: &App, pane_id: usize, col: usize, row: usize) -> Option<Termi
     })
 }
 
+/// Whether `mods` ask a click to open the link under it.
+fn link_gesture(s: &App, mods: Mods) -> bool {
+    let mac = s.env.platform == Platform::MacOs;
+    is_terminal_link_pointer_gesture(mac, if mac { mods.cmd } else { mods.logo }, mods.ctrl)
+}
+
 fn active_cursor_should_blink(s: &App) -> bool {
     if !s.terminal.is_open()
         || s.terminal.is_closing()
@@ -463,13 +552,19 @@ fn active_cursor_should_blink(s: &App) -> bool {
 
 /// Returns how long until the next terminal cursor blink toggle (or `None` when steady/closed/reduced-motion).
 pub fn next_wake_delay(s: &App) -> Option<Duration> {
-    if !active_cursor_should_blink(s) {
-        return None;
-    }
     let now_ms = s.now();
+    let autoscroll = s
+        .terminal
+        .selection_drag
+        .and_then(|(_, drag)| drag.wake_in_ms(now_ms))
+        .map(|ms| Duration::from_millis(u64::try_from(ms).unwrap_or_default()));
+    if !active_cursor_should_blink(s) {
+        return autoscroll;
+    }
     let elapsed = (now_ms - s.terminal.cursor_blink_anchor_ms).max(0);
     let remaining = (CURSOR_BLINK_MS - (elapsed % CURSOR_BLINK_MS)).clamp(1, CURSOR_BLINK_MS);
-    Some(Duration::from_millis(remaining as u64))
+    let blink = Duration::from_millis(remaining as u64);
+    Some(autoscroll.map_or(blink, |scroll| scroll.min(blink)))
 }
 
 /// Syncs `s.terminal.find` when the find bar's `TextEdit` changed.
@@ -510,6 +605,35 @@ pub fn poll(s: &mut App) -> bool {
     {
         s.terminal.phase = DrawerPhase::Closed;
         changed = true;
+    }
+
+    let mut fallback_shells = Vec::new();
+    for pane in &mut s.terminal.panes {
+        if pane.take_opened() {
+            aiden_analytics::report::report_analytics_event("terminal_opened", None);
+            if pane.preferred_shell_skipped {
+                fallback_shells.push(pane.resolved_shell.clone());
+            }
+        }
+    }
+    for shell in fallback_shells {
+        let notice =
+            format!("Used {shell} because $SHELL was unavailable. Check your shell preference if this is unexpected.");
+        s.toast_now(crate::app::ToastKind::Info, &notice, None);
+        changed = true;
+    }
+
+    let now_ms = s.now();
+    if let Some((pane_id, mut drag)) = s.terminal.selection_drag
+        && drag.wake_in_ms(now_ms) == Some(0)
+    {
+        match s.terminal.pane_by_id_mut(pane_id) {
+            Some(pane) => {
+                changed |= pane.with_screen_mut(|vt| drag.tick(vt, now_ms));
+                s.terminal.selection_drag = Some((pane_id, drag));
+            }
+            None => s.terminal.selection_drag = None,
+        }
     }
 
     let real_now_ms = s.terminal.clock.now_ms();
@@ -645,21 +769,52 @@ pub fn reveal_in_side_panel(s: &mut App, tx: &mut Tx) {
     tx.focus(TERMINAL_INPUT_KEY, false);
 }
 
-/// The control byte a Ctrl+letter chord sends (`^A` = 0x01 … `^Z` = 0x1a).
-fn control_byte(c: char) -> Option<u8> {
-    c.is_ascii_alphabetic().then(|| (c.to_ascii_lowercase() as u8) & 0x1f)
+/// `ev` as the terminal's encoder takes it, or `None` for keys a terminal has no name for.
+/// `Mods::cmd` is the platform's primary modifier, so off macOS it only repeats Ctrl.
+fn key_press<'a>(ev: &'a KeyEvent, mac: bool, buf: &'a mut [u8; 4]) -> Option<KeyPress<'a>> {
+    let key = match &ev.key {
+        Key::Text(text) => text.as_str(),
+        Key::Command(c) => c.encode_utf8(buf),
+        Key::Enter => "Enter",
+        Key::Backspace => "Backspace",
+        Key::Delete => "Delete",
+        Key::Tab => "Tab",
+        Key::Escape => "Escape",
+        Key::Up => "ArrowUp",
+        Key::Down => "ArrowDown",
+        Key::Left => "ArrowLeft",
+        Key::Right => "ArrowRight",
+        Key::Home => "Home",
+        Key::End => "End",
+        Key::PageUp => "PageUp",
+        Key::PageDown => "PageDown",
+        Key::Insert => "Insert",
+        Key::Function(n) => FUNCTION_KEYS.get(usize::from(*n).checked_sub(1)?)?,
+        _ => return None,
+    };
+    let composed = matches!(ev.key, Key::Text(_)) && ev.mods.ctrl && ev.mods.alt && !mac;
+    Some(KeyPress {
+        key,
+        shift: ev.mods.shift,
+        // Ctrl+Alt with text is AltGr, which only chose the character.
+        ctrl: ev.mods.ctrl && !composed,
+        alt: ev.mods.alt && !composed,
+        meta: if mac { ev.mods.cmd || ev.mods.logo } else { ev.mods.logo },
+    })
 }
+
+const FUNCTION_KEYS: [&str; 12] = ["F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12"];
 
 fn handle_terminal_key(s: &mut App, ev: &KeyEvent, _tx: &mut Tx) -> bool {
     if !s.terminal.is_open() {
         return false;
     }
     // Area navigation (F6 / Shift+F6) runs before the terminal consumes a key.
-    if matches!(ev.key, Key::Function(_)) {
+    if matches!(ev.key, Key::Function(6)) && !ev.mods.ctrl && !ev.mods.alt && !ev.mods.cmd {
         return false;
     }
     let mac = s.env.platform == Platform::MacOs;
-    let primary_mod = if mac { ev.mods.cmd && !ev.mods.ctrl } else { ev.mods.ctrl && !ev.mods.cmd };
+    let primary_mod = if mac { ev.mods.cmd && !ev.mods.ctrl } else { ev.mods.ctrl && !ev.mods.logo };
 
     // Find shortcut (`Cmd+F` on macOS, `Ctrl+Shift+F` elsewhere) — opens find bar and focuses input.
     let is_find = match &ev.key {
@@ -695,7 +850,7 @@ fn handle_terminal_key(s: &mut App, ev: &KeyEvent, _tx: &mut Tx) -> bool {
     let is_prompt_nav = if mac {
         ev.mods.cmd && !ev.mods.ctrl && !ev.mods.alt && !ev.mods.shift
     } else {
-        ev.mods.ctrl && ev.mods.shift && !ev.mods.cmd && !ev.mods.alt
+        ev.mods.ctrl && ev.mods.shift && !ev.mods.logo && !ev.mods.alt
     } && matches!(ev.key, Key::Up | Key::Down);
     if is_prompt_nav && let Some(pane) = s.terminal.active_pane_mut() {
         let handled = pane.with_screen_mut(|vt| match ev.key {
@@ -736,8 +891,12 @@ fn handle_terminal_key(s: &mut App, ev: &KeyEvent, _tx: &mut Tx) -> bool {
     }
 
     // Scrollback keys (`Shift+PageUp/PageDown`, `Meta/Ctrl+Shift+Home/End`) — never sent to shell.
-    let page_history =
-        ev.mods.shift && !ev.mods.alt && !ev.mods.ctrl && !ev.mods.cmd && matches!(ev.key, Key::PageUp | Key::PageDown);
+    let page_history = ev.mods.shift
+        && !ev.mods.alt
+        && !ev.mods.ctrl
+        && !ev.mods.cmd
+        && !ev.mods.logo
+        && matches!(ev.key, Key::PageUp | Key::PageDown);
     let jump_history = ev.mods.shift && !ev.mods.alt && primary_mod && matches!(ev.key, Key::Home | Key::End);
     if (page_history || jump_history)
         && let Some(pane) = s.terminal.active_pane_mut()
@@ -771,53 +930,44 @@ fn handle_terminal_key(s: &mut App, ev: &KeyEvent, _tx: &mut Tx) -> bool {
         }
     }
 
-    // Paste: Cmd+V on macOS, Ctrl+Shift+V elsewhere (the shell keeps Ctrl+V).
-    let is_paste = match &ev.key {
-        Key::Command(c) if mac => c.eq_ignore_ascii_case(&'v') && !ev.mods.shift && !ev.mods.alt,
-        Key::Text(t) if !mac => t.eq_ignore_ascii_case("v") && ev.mods.ctrl && ev.mods.shift && !ev.mods.alt,
-        Key::Command(c) => c.eq_ignore_ascii_case(&'v') && ev.mods.shift && !ev.mods.alt,
-        _ => false,
-    };
-    if is_paste {
+    let mut typed = [0; 4];
+    let Some(press) = key_press(ev, mac, &mut typed) else { return false };
+    // Copy takes the selection; without one, Ctrl+C is the shell's interrupt and Cmd+C nothing.
+    if is_terminal_copy_shortcut(&press, s.env.platform)
+        && let Some(pane) = s.terminal.active_pane_mut()
+    {
+        let text = pane.with_screen(|vt| vt.selection_text());
+        if !text.is_empty() {
+            _tx.copy(text);
+            // Off macOS the next Ctrl+C must reach the shell; the Shift chord only ever copies.
+            if !mac && !press.shift {
+                pane.with_screen_mut(|vt| vt.clear_selection());
+            }
+            return true;
+        }
+    }
+    if is_terminal_paste_shortcut(&press, s.env.platform) {
         if let Some(pane_id) = s.terminal.active_pane_id {
             paste_clipboard_into(pane_id, _tx);
         }
         return true;
     }
-
-    let app_cursor = s.terminal.active_pane_mut().is_some_and(|p| p.with_screen(|vt| vt.is_application_cursor()));
-    let arrow = |code: u8| -> Vec<u8> { if app_cursor { vec![0x1b, b'O', code] } else { vec![0x1b, b'[', code] } };
-    let bytes: Vec<u8> = match &ev.key {
-        // `Command` is Cmd on macOS and Ctrl elsewhere. With no selection, Cmd+C still belongs
-        // to macOS and must not reach the shell as a literal "c"; other Cmd chords stay app
-        // shortcuts. Off macOS, Ctrl+letter is the terminal's control byte (Ctrl+C is SIGINT).
-        Key::Command(c) if mac => return *c == 'c',
-        Key::Command(c) => match control_byte(*c) {
-            Some(b) => vec![b],
-            None => return false,
-        },
-        _ if ev.mods.cmd || ev.mods.logo => return false,
-        Key::Text(t) if ev.mods.ctrl => match t.chars().next().and_then(control_byte) {
-            Some(b) => vec![b],
-            None => return false,
-        },
-        Key::Text(t) if !ev.mods.alt => t.as_bytes().to_vec(),
-        Key::Text(t) => [b"\x1b".as_slice(), t.as_bytes()].concat(),
-        Key::Enter => b"\r".to_vec(),
-        Key::Backspace => b"\x7f".to_vec(),
-        Key::Tab => b"\t".to_vec(),
-        Key::Escape => b"\x1b".to_vec(),
-        Key::Up => arrow(b'A'),
-        Key::Down => arrow(b'B'),
-        Key::Right => arrow(b'C'),
-        Key::Left => arrow(b'D'),
-        Key::Home => arrow(b'H'),
-        Key::End => arrow(b'F'),
-        Key::PageUp => b"\x1b[5~".to_vec(),
-        Key::PageDown => b"\x1b[6~".to_vec(),
-        Key::Delete => b"\x1b[3~".to_vec(),
-        _ => return false,
+    if is_terminal_host_reserved_shortcut(&press) {
+        // With nothing selected Cmd+C still belongs to the terminal; other chords stay the app's.
+        return mac && press.key == "c";
+    }
+    // A chord the app runs from inside the terminal (Ctrl+` hides it) is not the shell's.
+    if crate::commands::command_for_key(s, ev, _tx).is_some() {
+        return false;
+    }
+    let bytes = match &ev.key {
+        // An input method commits whole words, which are text and not a key.
+        Key::Text(text) if text.chars().nth(1).is_some() => text.as_bytes().to_vec(),
+        _ => s.terminal.active_pane_mut().map_or_else(Vec::new, |pane| pane.with_screen(|vt| vt.encode_key(&press))),
     };
+    if bytes.is_empty() {
+        return false;
+    }
     let now_ms = s.now();
     s.terminal.reset_cursor_blink(now_ms);
     let Some(pane) = s.terminal.active_pane_mut() else { return false };
@@ -859,12 +1009,21 @@ impl TerminalHost for App {
 
     fn terminal_new_tab(&mut self, tx: &mut Tx) {
         let Some(ctx) = spawn_ctx(self) else { return };
+        if let Err(error) = self.terminal.admit_session() {
+            self.toast_error_now(&error, None);
+            return;
+        }
         self.terminal.new_tab_pane(&ctx);
         self.terminal.phase = DrawerPhase::Open;
         tx.focus(TERMINAL_INPUT_KEY, false);
     }
 
     fn terminal_request_close_pane(&mut self, pane_id: usize, label: String, _tx: &mut Tx) {
+        // NOTE V7-6: another click while this tab's question is open neither asks again nor
+        // closes the tab under it (its program may have ended since).
+        if self.terminal.pending_close.as_ref().is_some_and(|pending| pending.pane_id == pane_id) {
+            return;
+        }
         let fg = self.terminal.pane_by_id_mut(pane_id).and_then(LocalPty::check_foreground_command_now);
         if let Some(command) = fg {
             self.terminal.pending_close = Some(PendingClose { pane_id, label, command });
@@ -891,6 +1050,10 @@ impl TerminalHost for App {
 
     fn terminal_split(&mut self, direction: SplitDirection, tx: &mut Tx) {
         let Some(ctx) = spawn_ctx(self) else { return };
+        if let Err(error) = self.terminal.admit_session() {
+            self.toast_error_now(&error, None);
+            return;
+        }
         self.terminal.split_pane(direction, &ctx);
         tx.focus(TERMINAL_INPUT_KEY, false);
     }
@@ -1017,29 +1180,12 @@ impl TerminalHost for App {
         else {
             return;
         };
-        let Some(body) = terminal_context_text(&sel) else {
+        let Some(attachment) = terminal_context_attachment(&sel, &self.composer.attachments, self.env.ids.uuid())
+        else {
+            self.toast_now(crate::app::ToastKind::Info, aiden_terminal::TERMINAL_CONTEXT_UNAVAILABLE, None);
             return;
         };
-        if self.composer.attachments.len() >= aiden_shared::attachment_contract::MAX_ATTACHMENTS_PER_MESSAGE {
-            return;
-        }
-        let name = terminal_context_filename(&sel);
-        let size = body.len() as f64;
-        let id = format!("term-att-{}-{}", pane_id, self.composer.attachments.len() + 1);
-        self.composer.attachments.push(aiden_protocol::Attachment {
-            id,
-            name: aiden_protocol::JsString::from(name.as_str()),
-            mime_type: "text/plain".to_owned(),
-            kind: aiden_protocol::AttachmentKind::Text,
-            size,
-            data: None,
-            sha256: None,
-            width: None,
-            height: None,
-            url: None,
-            text: Some(aiden_protocol::JsString::from(body)),
-            extra: Default::default(),
-        });
+        self.composer.attachments.push(attachment);
         if let Some(pane) = self.terminal.pane_by_id_mut(pane_id) {
             pane.with_screen_mut(|vt| vt.clear_selection());
         }
@@ -1107,20 +1253,48 @@ impl TerminalHost for App {
     }
 
     fn terminal_click_cell(&mut self, pane_id: usize, col: usize, row: usize, mods: Mods, tx: &mut Tx) {
-        let mac = self.env.platform == Platform::MacOs;
-        if !is_terminal_link_pointer_gesture(mac, mods.cmd, mods.ctrl) {
+        if !link_gesture(self, mods) {
             return;
         }
         if let Some(link) = link_at_cell(self, pane_id, col, row)
-            && let Err(err) = open_terminal_link(self, &link.text, tx)
+            && let Err(err) = open_terminal_link_with(self, &link.text, mods, tx)
         {
             self.toast_error_now(&err, None);
         }
     }
 
+    fn terminal_select_drag(&mut self, pane_id: usize, drag: TerminalSelectDrag, tx: &mut Tx) {
+        let now_ms = self.now();
+        match drag {
+            TerminalSelectDrag::Begin { pointer, clicks } => {
+                self.terminal.selection_drag = None;
+                if link_gesture(self, tx.mods()) {
+                    return;
+                }
+                let drag = self
+                    .terminal
+                    .pane_by_id_mut(pane_id)
+                    .map(|pane| pane.with_screen_mut(|vt| SelectionDrag::begin(vt, pointer, clicks)));
+                self.terminal.selection_drag = drag.map(|drag| (pane_id, drag));
+            }
+            TerminalSelectDrag::Move(pointer) => {
+                let Some((id, mut drag)) = self.terminal.selection_drag else { return };
+                if let Some(pane) = self.terminal.pane_by_id_mut(id) {
+                    pane.with_screen_mut(|vt| drag.move_to(vt, pointer, now_ms));
+                    self.terminal.selection_drag = Some((id, drag));
+                }
+            }
+            TerminalSelectDrag::End => {
+                let Some((id, drag)) = self.terminal.selection_drag.take() else { return };
+                if let Some(pane) = self.terminal.pane_by_id_mut(id) {
+                    pane.with_screen_mut(|vt| drag.end(vt));
+                }
+            }
+        }
+    }
+
     fn terminal_hover_cell(&mut self, pane_id: usize, cell: Option<(usize, usize)>, mods: Mods) {
-        let mac = self.env.platform == Platform::MacOs;
-        let next = if is_terminal_link_pointer_gesture(mac, mods.cmd, mods.ctrl)
+        let next = if link_gesture(self, mods)
             && let Some((col, row)) = cell
         {
             link_at_cell(self, pane_id, col, row).map(|link| (pane_id, link))

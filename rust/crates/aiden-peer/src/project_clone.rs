@@ -18,6 +18,8 @@ use crate::types::{
     PeerProjectFileInfo, PeerProjectSource, is_peer_project_environment_file,
 };
 
+pub use aiden_remote_host::repository_identity::primary_remote_url;
+
 pub use aiden_remote_host::peer_project_file_io::{
     PeerProjectFileIdentity, PeerProjectRootIdentity, assert_peer_project_root, capture_peer_project_root,
     read_peer_project_file,
@@ -81,32 +83,6 @@ impl PeerProjectGit for SystemPeerProjectGit {
         }
         String::from_utf8(output.stdout).map_err(|_| "git non-utf8 output".to_owned())
     }
-}
-
-/// Extracts the primary remote URL (`origin` preferred, else first alphabetically) from `git remote -v`.
-pub fn primary_remote_url(remote_v_output: &str) -> Option<String> {
-    let mut origin: Option<String> = None;
-    let mut others: Vec<(String, String)> = Vec::new();
-    for line in remote_v_output.lines() {
-        let mut parts = line.split_whitespace();
-        let (Some(name), Some(url)) = (parts.next(), parts.next()) else {
-            continue;
-        };
-        let kind = parts.next().unwrap_or("");
-        if kind == "(push)" {
-            continue;
-        }
-        if name == "origin" {
-            origin = Some(url.to_owned());
-            break;
-        }
-        others.push((name.to_owned(), url.to_owned()));
-    }
-    if origin.is_some() {
-        return origin;
-    }
-    others.sort_by(|a, b| a.0.cmp(&b.0));
-    others.into_iter().next().map(|(_, url)| url)
 }
 
 /// Extracts the repository leaf name from a validated clone URL.

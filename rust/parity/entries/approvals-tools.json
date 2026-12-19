@@ -139,8 +139,9 @@
     "excludedCases": [
       {
         "title": "foreground glob worker preserves Windows drive and UNC roots in expanded arms",
-        "reason": "Runs the TS glob worker under Windows path/parser semantics (drive letters, UNC roots); the Rust port targets macOS and Linux only and Windows is out of scope until v1.0 decides it (master plan).",
-        "milestone": "later"
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "Evaluates the TypeScript glob worker source in a Node vm with process.platform win32 and path.win32. The Rust port has no JavaScript worker and runs on macOS and Linux only, so drive and UNC roots never occur."
       }
     ],
     "portedAgainst": {

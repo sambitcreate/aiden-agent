@@ -770,7 +770,11 @@ async fn run_app_command(agent_dir: &Path, rest: &[String]) -> Result<serde_json
     let action = rest.first().map_or("help", String::as_str);
     if action == "help" {
         let query = if rest.len() > 1 { rest[1..].join(" ") } else { "overview".to_owned() };
-        return Ok(read_aiden_help(&query));
+        let help = read_aiden_help(&query);
+        return match help.get("error").and_then(serde_json::Value::as_str) {
+            Some(error) => Err(error.to_owned()),
+            None => Ok(help),
+        };
     }
     let controls = CliAppControls::new(agent_dir);
     if action == "status" && rest.len() == 1 {

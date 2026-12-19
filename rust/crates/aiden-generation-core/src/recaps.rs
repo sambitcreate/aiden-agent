@@ -5,7 +5,7 @@
 //! reader. Recaps whose parsers belong to other crates (an `ask_user_question` questionnaire, a
 //! `web_fetch` extraction, a `check_back` time) are injected through [`StepRecaps`].
 
-use std::sync::LazyLock;
+use std::sync::{LazyLock, OnceLock};
 
 use aiden_json::{Object, Value};
 use regex::Regex;
@@ -143,3 +143,33 @@ pub trait StepRecaps: Send + Sync {
 pub struct NoRecaps;
 
 impl StepRecaps for NoRecaps {}
+
+static INSTALLED: OnceLock<&'static dyn StepRecaps> = OnceLock::new();
+
+/// Gives this process its recap parsers, which crates above this one own. The desktop and
+/// `aiden serve` call it before they open a chat store; the first call wins.
+pub fn install_step_recaps(recaps: &'static dyn StepRecaps) {
+    INSTALLED.set(recaps).ok();
+}
+
+/// The parsers given to [`install_step_recaps`], or [`NoRecaps`] before that call.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct InstalledRecaps;
+
+impl InstalledRecaps {
+    fn get() -> &'static dyn StepRecaps {
+        INSTALLED.get().copied().unwrap_or(&NoRecaps)
+    }
+}
+
+impl StepRecaps for InstalledRecaps {
+    fn questionnaire(&self, value: &Value) -> Option<Value> {
+        Self::get().questionnaire(value)
+    }
+    fn extraction(&self, value: &Value) -> Option<Value> {
+        Self::get().extraction(value)
+    }
+    fn check_back_when(&self, fire_at: f64, now: f64) -> Option<String> {
+        Self::get().check_back_when(fire_at, now)
+    }
+}

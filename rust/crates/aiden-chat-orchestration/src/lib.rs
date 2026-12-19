@@ -28,13 +28,19 @@
 #![forbid(unsafe_code)]
 
 pub mod admission;
+pub mod answering_runs;
+pub mod attachment_ingestion;
 pub mod background_job_tool;
 pub mod background_jobs;
+pub mod chat_activity;
+pub mod chat_settlement;
 pub mod child_chats;
+pub mod context_lifecycle;
 pub mod first_message_commit;
 pub mod follow_through;
 pub mod fork_journal;
 pub mod fork_summary;
+pub mod foundation_models;
 pub mod generation;
 pub mod goal;
 pub mod history;
@@ -56,6 +62,7 @@ pub mod rules_file;
 pub mod run_approval;
 pub mod service;
 pub mod title;
+pub mod turn_prompt_cache;
 pub mod unattended_turn;
 pub mod usage;
 

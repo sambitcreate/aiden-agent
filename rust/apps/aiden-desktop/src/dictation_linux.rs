@@ -275,29 +275,65 @@ impl SharedLinuxPaster {
     }
 }
 
-/// Helper process handle for [`aiden_voice::portal::LinuxDictationPortal`].
+/// How long a closed helper gets to end its desktop session before it is killed.
+const PORTAL_STOP_GRACE: Duration = Duration::from_secs(1);
+
+/// The helper launch TS uses (`spawn(helper, ["bind"], { env: linuxDesktopBusEnvironment() })`):
+/// the explicit `bind` verb, and only the local desktop bus out of `environment`.
+fn portal_helper_command(helper: &std::path::Path, environment: &BTreeMap<String, String>) -> Command {
+    let mut command = Command::new(helper);
+    command
+        .arg("bind")
+        .env_clear()
+        .envs(aiden_bots::capability::linux_desktop_bus_environment::linux_desktop_bus_environment(environment))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    command
+}
+
+/// Reap a closed helper: it has [`PORTAL_STOP_GRACE`] to leave by itself, then it is killed.
+fn reap_portal_helper(mut child: std::process::Child) {
+    std::thread::spawn(move || {
+        // Nothing is ever sent: the timeout is the poll interval.
+        let (_keep, tick) = channel::<()>();
+        for _ in 0..PORTAL_STOP_GRACE.as_millis() / POLL.as_millis() {
+            if !matches!(child.try_wait(), Ok(None)) {
+                return;
+            }
+            tick.recv_timeout(POLL).ok();
+        }
+        child.kill().ok();
+        child.wait().ok();
+    });
+}
+
+/// Helper process handle for [`aiden_voice::portal::LinuxDictationPortal`]. The first kill ends
+/// its stdin, asks it to stop (SIGTERM, so it closes its desktop session) and hands it to a reaper
+/// that escalates to SIGKILL.
 pub struct SystemPortalChild {
-    child: std::process::Child,
-    exited: bool,
+    child: Option<std::process::Child>,
 }
 
 impl aiden_voice::portal::PortalChild for SystemPortalChild {
     fn kill(&mut self, signal: aiden_voice::portal::PortalKillSignal) {
-        if self.exited {
-            return;
-        }
+        let Some(mut child) = self.child.take() else { return };
+        drop(child.stdin.take());
         match signal {
-            aiden_voice::portal::PortalKillSignal::Default | aiden_voice::portal::PortalKillSignal::SigKill => {
-                drop(self.child.kill());
-                if self.child.try_wait().ok().flatten().is_some() {
-                    self.exited = true;
-                }
+            aiden_voice::portal::PortalKillSignal::Default => {
+                #[cfg(unix)]
+                rustix::process::kill_process(rustix::process::Pid::from_child(&child), rustix::process::Signal::TERM)
+                    .ok();
+            }
+            aiden_voice::portal::PortalKillSignal::SigKill => {
+                child.kill().ok();
             }
         }
+        reap_portal_helper(child);
     }
 
     fn has_exited(&self) -> bool {
-        self.exited
+        self.child.is_none()
     }
 }
 
@@ -350,6 +386,7 @@ impl LinuxPortalHost {
     ///
     /// # Errors
     /// Returns an error if the helper cannot be spawned or the portal does not bind.
+    #[allow(clippy::disallowed_methods, reason = "process.env: the helper needs the session's desktop bus address")]
     pub fn bind_sync(&self) -> Result<(), String> {
         if !cfg!(target_os = "linux") {
             return Ok(());
@@ -360,16 +397,18 @@ impl LinuxPortalHost {
         let Some(helper) = &self.helper_path else {
             return Err("Linux GlobalShortcuts portal helper is unavailable.".into());
         };
-        let mut child = Command::new(helper)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+        self.bind_helper(helper, &std::env::vars().collect())
+    }
+
+    /// Start `helper` and wait for its first answer.
+    fn bind_helper(&self, helper: &std::path::Path, environment: &BTreeMap<String, String>) -> Result<(), String> {
+        let mut child = portal_helper_command(helper, environment)
             .spawn()
             .map_err(|e| format!("Could not start Linux portal helper: {e}"))?;
         let stdout = child.stdout.take();
         let generation = {
             let mut portal = self.portal.lock().unwrap_or_else(PoisonError::into_inner);
-            portal.begin_bind(|| Ok(SystemPortalChild { child, exited: false }))
+            portal.begin_bind(|| Ok(SystemPortalChild { child: Some(child) }))
         };
         if let Some(stdout) = stdout {
             let portal = Arc::clone(&self.portal);
@@ -505,5 +544,110 @@ mod tests {
         let (_, (write, write_args)) = clipboard_commands(&x11, ClipboardKind::Clipboard, only_xsel).expect("xsel");
         assert_eq!((write.as_str(), write_args.join(" ")), ("xsel", "--clipboard --input".to_owned()));
         assert!(clipboard_commands(&x11, ClipboardKind::Clipboard, |_| false).is_none());
+    }
+
+    /// A stand-in for `aiden-global-shortcuts-portal` that keeps its command line: anything but
+    /// `bind` exits 6 in silence, like the real helper. `body` runs once it is started properly.
+    #[cfg(unix)]
+    fn portal_helper(dir: &std::path::Path, body: &str) -> std::path::PathBuf {
+        use std::os::unix::fs::PermissionsExt as _;
+        let helper = dir.join("aiden-global-shortcuts-portal");
+        let script =
+            format!("#!/bin/sh\n[ \"$#\" = 1 ] && [ \"$1\" = bind ] || exit 6\ncd '{}'\n{body}\n", dir.display());
+        std::fs::write(&helper, script).expect("write the helper");
+        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).expect("make it executable");
+        helper
+    }
+
+    #[cfg(unix)]
+    fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+        let (_keep, tick) = channel::<()>();
+        for _ in 0..1_000 {
+            if done() {
+                return;
+            }
+            tick.recv_timeout(POLL).ok();
+        }
+        panic!("{what} never happened");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_portal_helper_is_started_to_bind_with_only_the_desktop_bus() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let helper = portal_helper(
+            dir.path(),
+            "env > seen\necho '{\"type\":\"bound\",\"triggerDescription\":\"Ctrl+D\"}'\n\
+             echo '{\"type\":\"activated\"}'\necho '{\"type\":\"deactivated\"}'\nread -r _",
+        );
+        let environment = BTreeMap::from([
+            ("DBUS_SESSION_BUS_ADDRESS".to_owned(), "unix:path=/run/user/1000/bus".to_owned()),
+            ("OPENAI_API_KEY".to_owned(), "private".to_owned()),
+            ("LD_PRELOAD".to_owned(), "/tmp/hook.so".to_owned()),
+        ]);
+        let host = LinuxPortalHost::new(None, None);
+        assert_eq!(host.bind_helper(&helper, &environment), Ok(()));
+        assert!(host.active());
+
+        let seen = std::fs::read_to_string(dir.path().join("seen")).expect("the helper's environment");
+        assert!(seen.lines().any(|line| line == "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus"), "{seen}");
+        assert!(!seen.contains("OPENAI_API_KEY") && !seen.contains("LD_PRELOAD"), "{seen}");
+
+        let mut events = Vec::new();
+        wait_until("the press and release", || {
+            events.extend(host.drain_events());
+            events.len() == 2
+        });
+        assert_eq!(
+            events,
+            [aiden_voice::portal::PortalEvent::Activated, aiden_voice::portal::PortalEvent::Deactivated]
+        );
+        host.close();
+        assert!(!host.active());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_portal_helper_that_refuses_or_ends_leaves_no_shortcut() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let host = LinuxPortalHost::new(None, None);
+        // GNOME Shell, a rejected registration and a declined dialog all answer with an error.
+        let refused = portal_helper(dir.path(), "echo '{\"type\":\"error\",\"code\":\"cancelled\"}'\nexit 2");
+        assert!(host.bind_helper(&refused, &BTreeMap::new()).is_err());
+        assert!(!host.active());
+        assert!(host.drain_events().is_empty());
+
+        // The desktop ends a bound session: the shortcut is lost once.
+        let ended = portal_helper(
+            dir.path(),
+            "echo '{\"type\":\"bound\",\"triggerDescription\":\"\"}'\n\
+             while [ ! -e end ]; do sleep 0.05; done\necho '{\"type\":\"error\",\"code\":\"unavailable\"}'\nexit 2",
+        );
+        assert_eq!(host.bind_helper(&ended, &BTreeMap::new()), Ok(()));
+        std::fs::write(dir.path().join("end"), "").expect("end the session");
+        wait_until("the lost session", || !host.active());
+        assert_eq!(host.drain_events(), [aiden_voice::portal::PortalEvent::Lost]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn closing_the_portal_lets_the_helper_end_its_session_and_kills_one_that_does_not() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let host = LinuxPortalHost::new(None, None);
+        let bound = "echo $$ > pid\necho '{\"type\":\"bound\",\"triggerDescription\":\"\"}'";
+        let polite = portal_helper(
+            dir.path(),
+            &format!("trap 'echo closed > session; exit 0' TERM\n{bound}\nwhile :; do sleep 0.05; done"),
+        );
+        assert_eq!(host.bind_helper(&polite, &BTreeMap::new()), Ok(()));
+        host.close();
+        wait_until("the helper's own cleanup", || dir.path().join("session").exists());
+
+        let stubborn = portal_helper(dir.path(), &format!("trap '' TERM\n{bound}\nwhile :; do sleep 0.05; done"));
+        assert_eq!(host.bind_helper(&stubborn, &BTreeMap::new()), Ok(()));
+        let pid = std::fs::read_to_string(dir.path().join("pid")).expect("the helper's pid");
+        let pid = rustix::process::Pid::from_raw(pid.trim().parse().expect("a pid")).expect("a live pid");
+        host.close();
+        wait_until("the forced stop", || rustix::process::test_kill_process(pid).is_err());
     }
 }

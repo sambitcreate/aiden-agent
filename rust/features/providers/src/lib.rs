@@ -10,9 +10,11 @@
 
 pub mod dialogs;
 pub mod fake;
+pub mod gemini_access;
 pub mod harness_runtime;
 pub mod host;
 pub mod model_options;
+pub mod model_visibility;
 pub mod page;
 
 use aiden_provider_prefs::types::{Provider, ProviderModelMetadata};
@@ -49,7 +51,7 @@ pub fn available_chat_model<'a>(
     if provider.needs_key && !provider.has_key {
         return None;
     }
-    if provider.id == "google" && gemini_scope == Some("transcription_only") {
+    if !aiden_shared::gemini_usage_scope::can_use_gemini_chat_model(gemini_scope, &provider.id, false) {
         return None;
     }
     aiden_shared::model_visibility::first_visible_model_for_provider(

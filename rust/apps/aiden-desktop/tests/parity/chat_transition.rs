@@ -7,9 +7,10 @@
 //! Image recovery, append reconciliation, a detached stream's responding window, a late chat copy
 //! and the post-append send guards run against the real app; the copy and post-append races use
 //! pause seams whose release goes through the same production guard an unheld send or copy uses.
-//! React cache, remount and effect-ordering internals, races over awaits the synchronous Rune send
-//! path does not have, Remote, side questions, subagents and desktop handoff cases are excluded in
-//! the desktop ledger shard with their milestones.
+//! Cases the TS suite states through React remounts, effects or its query cache are ported for what
+//! the person sees: no frame carries the outgoing chat, and a chat opens with its messages shown.
+//! Races over awaits the synchronous Rune send path does not have, and unit checks of the React
+//! Query helpers themselves, are `n/a` in the desktop ledger shard with their reasons.
 
 use aiden_desktop::view::COMPOSER_INPUT_KEY;
 use aiden_e2e::{AppHarness, E2E_ASSISTANT_RESPONSE, Options};
@@ -46,6 +47,12 @@ fn queued(app: &AppHarness) -> Vec<String> {
 /// Live elements showing `text` exactly (exiting rows and inert subtrees excluded).
 fn live_texts(app: &AppHarness, text: &str) -> usize {
     app.h.elements().iter().filter(|e| !e.exiting && !e.inert && e.text.as_deref() == Some(text)).count()
+}
+
+/// [`live_texts`] in the conversation only: a chat named after its message shows it in its title too.
+fn transcript_texts(app: &AppHarness, text: &str) -> usize {
+    let shown = |e: &&rune::ElementInfo| !e.exiting && !e.inert && e.text.as_deref() == Some(text);
+    app.h.elements().iter().filter(shown).filter(|e| e.path.split('/').any(|s| s == "transcript-rows")).count()
 }
 
 /// `lastUserText(request)`: the prompt the fake provider saw.
@@ -1203,4 +1210,222 @@ fn leaving_a_chat_releases_its_environment_subagent_owner_before_paint() {
     assert!(owner_before_paint.lock().unwrap().is_none(), "subagent owner must be released synchronously before paint");
     assert!(expanded_before_paint.lock().unwrap().is_none(), "expanded helper must collapse before paint");
     assert!(!*pill_before_paint.lock().unwrap(), "pill tray must close before paint");
+}
+
+/// Opens a saved chat by clicking its sidebar row, and stops at the first frame after the click.
+fn click_chat(app: &mut AppHarness, id: &str) {
+    assert!(app.h.click(&format!("chat-{id}")), "chat {id} is listed");
+    assert_eq!(app.state().open_chat_id(), Some(id), "the click opened {id}");
+}
+
+/// Everything the window draws now, rows still leaving included.
+fn drawn(app: &AppHarness) -> String {
+    app.h.elements().iter().filter_map(|e| e.text.as_deref()).collect::<Vec<_>>().join("\n")
+}
+
+/// Where the window draws `text` now, for a failure message.
+fn drawn_at(app: &AppHarness, text: &str) -> Vec<(String, bool, f32)> {
+    let holds = |e: &rune::ElementInfo| e.text.as_deref().is_some_and(|t| t.contains(text));
+    app.h.elements().into_iter().filter(holds).map(|e| (e.path, e.exiting, e.opacity)).collect()
+}
+
+/// A settled chat holding `prompt`, left for a new draft.
+fn settled_chat(app: &mut AppHarness, prompt: &str) -> String {
+    app.send(prompt);
+    app.wait_for_reply(E2E_ASSISTANT_RESPONSE);
+    let id = app.state().open_chat_id().expect("the chat opened").to_owned();
+    app.click_button("New Agent");
+    app.wait_until("an empty draft", |a| a.state().open_chat_id().is_none());
+    id
+}
+
+/// ts: chat pane owns its own per-chat reset instead of relying on a remount
+#[test]
+fn chat_pane_owns_its_own_per_chat_reset_instead_of_relying_on_a_remount() {
+    let mut app = launched();
+    let settled = settled_chat(&mut app, "A settled chat");
+    let failed = settled_chat(&mut app, "A chat whose next send fails");
+    open_chat(&mut app, &failed);
+    app.h.update(|s, _| {
+        s.turns.test_seams.fail_next_generation_start = Some("Generation failed to start.".to_owned());
+    });
+    app.send("This one fails");
+    app.wait_until("the failure", |a| a.state().transcript.error.is_some());
+
+    // The failure, like a live reply and its Stop, belongs to its own chat.
+    open_chat(&mut app, &settled);
+    assert_eq!(app.state().transcript.error, None);
+    assert!(!app.has_text_containing("Generation failed to start."));
+    app.click_button("New Agent");
+    app.wait_until("an empty draft", |a| a.state().open_chat_id().is_none());
+    let (live, reply) = stream_into_new_chat(&mut app, "Stream while away", "Partial reply");
+    assert!(app.button(STOP).is_some());
+    open_chat(&mut app, &settled);
+    assert!(app.button(STOP).is_none(), "another chat's Stop is showing");
+    assert_eq!(app.state().transcript.streaming_text, None);
+    assert!(!app.has_text_containing("Partial reply"));
+
+    // Leaving did not stop it: the reply finishes in the background and is whole on return.
+    reply.push(" finished in the background");
+    reply.finish(false);
+    app.wait_until("the background reply to settle", |a| !a.state().turns.live.contains_key(&live));
+    assert!(!app.has_text_containing("finished in the background"));
+    open_chat(&mut app, &live);
+    app.wait_until("the whole reply", |a| a.has_text_containing("Partial reply finished in the background"));
+}
+
+/// ts: per-chat reset runs before paint so no frame carries the outgoing chat
+#[test]
+fn per_chat_reset_runs_before_paint_so_no_frame_carries_the_outgoing_chat() {
+    let mut app = launched();
+    let settled = settled_chat(&mut app, "The incoming chat");
+    let (_live, reply) = stream_into_new_chat(&mut app, "The outgoing chat", "Outgoing partial words");
+    click_chat(&mut app, &settled);
+    let frame = drawn(&app);
+    assert!(frame.contains("The incoming chat"), "{frame}");
+    let outgoing = drawn_at(&app, "Outgoing partial words");
+    assert!(outgoing.is_empty(), "the first frame still draws the outgoing reply: {outgoing:?}");
+    assert!(app.button(STOP).is_none(), "the first frame still offers the outgoing chat's Stop");
+    assert!(!app.state().transcript.messages.iter().any(|m| m.content.contains("The outgoing chat")));
+    reply.finish(false);
+    app.wait_until("the reply to settle", |a| a.state().turns.live.is_empty());
+}
+
+/// ts: chat-scoped transcript UI remounts so previews cannot cross navigation
+#[test]
+fn chat_scoped_transcript_ui_remounts_so_previews_cannot_cross_navigation() {
+    let mut app = launched();
+    let other = settled_chat(&mut app, "Another chat");
+    let icon = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../resources/app-icon.png");
+    let bytes = std::fs::read(icon).expect("the app icon");
+    app.h.update(move |s, _| aiden_feature_composer::ComposerHost::paste_image(s, &bytes));
+    app.wait_until("the pasted image", |a| a.button("Remove Pasted image.png").is_some());
+    app.send("Look at this picture");
+    app.wait_for_reply(E2E_ASSISTANT_RESPONSE);
+    let with_image = app.state().open_chat_id().expect("the chat with the picture").to_owned();
+
+    app.wait_until("the picture in the transcript", |a| a.button("Open Pasted image.png preview").is_some());
+    app.click_button("Open Pasted image.png preview");
+    app.wait_until("the full view", |a| a.role("dialog", "Pasted image.png").is_some());
+    // Opened while the preview shows (a shortcut or a notification does this).
+    open_chat(&mut app, &other);
+    assert!(app.role("dialog", "Pasted image.png").is_none(), "the preview followed the person to another chat");
+    open_chat(&mut app, &with_image);
+    assert!(app.role("dialog", "Pasted image.png").is_none(), "the preview came back by itself");
+}
+
+/// ts: first-message promotion seeds the real cache before releasing draft state without navigation
+#[test]
+fn first_message_promotion_seeds_the_real_cache_before_releasing_draft_state_without_navigation() {
+    let mut app = launched();
+    let chats = |app: &AppHarness| app.state().services.chats.list(None).expect("the chats").len();
+    let before = chats(&app);
+    let (history, index) = (app.state().history.len(), app.state().history_index);
+    app.provider.hold_completions();
+    app.fill(COMPOSER_INPUT_KEY, "The first message");
+    app.h.press("Enter");
+    // The frame that sends it already shows the saved chat, its message and an empty message box.
+    assert!(drawn(&app).contains("The first message"), "a blank frame between the draft and its chat");
+    assert_eq!(composer_text(&app), "");
+    app.wait_until("the request", |a| requests_with(a, "The first message") == 1);
+    let chat = app.state().open_chat_id().expect("the promoted chat").to_owned();
+    assert_eq!(chats(&app), before + 1, "one chat for one message");
+    assert_eq!(transcript_texts(&app, "The first message"), 1);
+    assert_eq!((app.state().history.len(), app.state().history_index), (history, index), "promotion is no navigation");
+    app.provider.release_completions();
+    app.wait_for_reply(E2E_ASSISTANT_RESPONSE);
+
+    // Leaving and revisiting reads the same saved chat.
+    app.click_button("New Agent");
+    app.wait_until("an empty draft", |a| a.state().open_chat_id().is_none());
+    open_chat(&mut app, &chat);
+    assert_eq!(transcript_texts(&app, "The first message"), 1);
+    assert!(app.has_text_containing(E2E_ASSISTANT_RESPONSE));
+    assert_eq!(requests_with(&app, "The first message"), 1, "revisiting sent the first message again");
+}
+
+/// ts: session navigation seeds caches, respects route intent, and restores destination focus
+///
+/// Navigation that happens while a copy is being made is
+/// [`a_completed_chat_copy_cannot_override_newer_navigation`].
+#[test]
+fn session_navigation_seeds_caches_respects_route_intent_and_restores_destination_focus() {
+    use aiden_desktop::environment_ui::NEW_WORKTREE_NAME_KEY;
+    let mut app = launched();
+    app.send("Copy this chat");
+    app.wait_for_reply(E2E_ASSISTANT_RESPONSE);
+    let source = app.state().open_chat_id().expect("the source").to_owned();
+
+    // The copy is listed and readable at once, and its message box takes focus.
+    app.click_button("Fork from here");
+    app.wait_until("the copy", |a| a.state().open_chat_id().is_some_and(|id| id != source));
+    let copy = app.state().open_chat_id().expect("the copy").to_owned();
+    assert!(app.h.by_key(&format!("chat-{copy}")).is_some(), "the copy is listed in the sidebar");
+    assert!(app.has_text("Copy this chat") && app.has_text_containing(E2E_ASSISTANT_RESPONSE));
+    assert_eq!(app.h.focused().as_deref(), Some(COMPOSER_INPUT_KEY));
+
+    // A worktree created from a started chat opens a new draft there, without saving a chat yet.
+    let folder = app.workspace_dir().to_path_buf();
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git").arg("-C").arg(&folder).args(args).output().expect("git");
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    };
+    git(&["init", "-b", "main"]);
+    git(&["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-m", "init"]);
+    app.h.update(|s, _| {
+        s.workspace_folder.cached_branch = None;
+        s.refresh_workspace_git_probe();
+        s.sync();
+    });
+    app.pump();
+    let files = chat_files(&app);
+    app.h.focus(COMPOSER_INPUT_KEY);
+    app.type_text("/worktree");
+    app.press("Enter");
+    app.press("Enter");
+    app.wait_until("the worktree form", |a| a.h.by_key(NEW_WORKTREE_NAME_KEY).is_some());
+    app.fill(NEW_WORKTREE_NAME_KEY, "feature/from-chat");
+    app.press("Enter");
+    app.wait_until("the new chat in the worktree", |a| {
+        let active = a.state().composer_snap.active_workspace_id.clone();
+        a.state().open_chat_id().is_none()
+            && a.state().workspaces.iter().any(|w| w.managed_worktree && Some(&w.id) == active.as_ref())
+    });
+    assert_eq!(chat_files(&app), files, "the new chat is a draft until its first message");
+    assert_eq!(app.h.focused().as_deref(), Some(COMPOSER_INPUT_KEY));
+    assert_eq!(composer_text(&app), "");
+    assert!(app.h.by_key(&format!("chat-{copy}")).is_some(), "the chat it came from stays");
+}
+
+/// ts: sidebar prefetches a chat before the click so the pane does not blank
+#[test]
+fn sidebar_prefetches_a_chat_before_the_click_so_the_pane_does_not_blank() {
+    let mut app = launched();
+    let first = settled_chat(&mut app, "Read this one first");
+    let second = settled_chat(&mut app, "Then this one");
+    for (id, prompt) in [(&first, "Read this one first"), (&second, "Then this one"), (&first, "Read this one first")] {
+        click_chat(&mut app, id);
+        // The frame the click draws, with nothing awaited.
+        let frame = drawn(&app);
+        assert!(frame.contains(prompt) && frame.contains(E2E_ASSISTANT_RESPONSE), "the pane blanked:\n{frame}");
+    }
+}
+
+/// ts: terminal chat snapshots reach cache before visual stream handoff awaits
+#[test]
+fn terminal_chat_snapshots_reach_cache_before_visual_stream_handoff_awaits() {
+    let mut app = launched();
+    let other = settled_chat(&mut app, "Somewhere to go");
+    let (chat, reply) = stream_into_new_chat(&mut app, "Finish while I move", "First half");
+    reply.push(" and second half");
+    reply.finish(false);
+    // Leave as soon as the reply ends, while its last words are still being revealed.
+    app.wait_until("the reply to end", |a| !a.state().turns.live.contains_key(&chat));
+    open_chat(&mut app, &other);
+    click_chat(&mut app, &chat);
+    let frame = drawn(&app);
+    assert!(frame.contains("First half and second half"), "the settled reply is missing:\n{frame}");
+    let replies = app.state().transcript.messages.iter().filter(|m| m.content.contains("First half")).count();
+    assert_eq!(replies, 1, "the settled reply is there once");
+    assert!(app.button(STOP).is_none());
 }

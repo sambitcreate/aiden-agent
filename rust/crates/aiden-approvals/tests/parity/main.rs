@@ -12,6 +12,7 @@ mod approval_judge_spend;
 mod approval_mode;
 mod approval_rules_host;
 mod approval_rules_page;
+mod automation_runtime_contract;
 mod decision_table;
 mod gate;
 mod gate_modes;

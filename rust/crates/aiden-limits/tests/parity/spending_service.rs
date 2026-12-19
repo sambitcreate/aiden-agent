@@ -178,3 +178,14 @@ fn a_restart_immediately_after_recording_restores_balances() {
     assert_eq!(reopened.status(ScopeKind::Bot, "ada").unwrap().unwrap().spent_usd, 1.0);
     assert_eq!(reopened.block(&SpendingOwner::bot_run("ada", "evening")).unwrap(), None);
 }
+
+/// The port a turn's background work asks (`SpendingPort::refusal`) reads the same ledger.
+#[test]
+fn the_port_refuses_a_chat_past_its_limit() {
+    use aiden_generation_core::contracts::{SpendingPort, UsageOwner};
+    let spending = service(r#"{"chatUsd":1}"#);
+    spending.record(&SpendingOwner::chat("over"), 1.5).unwrap();
+    let port: &dyn SpendingPort = &spending;
+    assert!(port.refusal(&UsageOwner::Chat("over".to_owned())).unwrap().is_some());
+    assert_eq!(port.refusal(&UsageOwner::Chat("under".to_owned())).unwrap(), None);
+}

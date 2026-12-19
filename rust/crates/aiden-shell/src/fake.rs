@@ -3,15 +3,19 @@
 
 use std::path::PathBuf;
 
+use aiden_shell_core::inbox::InboxTriageKind;
+use aiden_shell_core::sidebar::organize::{SidebarMachineFilter, SidebarProjectGrouping};
 use aiden_shell_core::sidebar::{GroupMenuItem, SidebarWorkspace};
 use aiden_ui::platform::Host;
 use rune::{KeyEvent, Tx};
 
 use crate::focus_regions::RegionSpec;
-use crate::host::{ChatTopBarHost, ShellUi, ShellUiAccess, SidebarChat, SidebarData, SidebarHost, TopBarData};
+use crate::host::{
+    ChatTopBarHost, ShellUi, ShellUiAccess, SidebarChat, SidebarData, SidebarHost, SidebarRemoteRows, TopBarData,
+};
 
 /// One recorded call.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Call {
     Open(String),
     NewChat(Option<String>),
@@ -27,6 +31,13 @@ pub enum Call {
     Persist(String, String),
     Traverse(i32),
     CopyTitle(String),
+    MarkRead(String),
+    Triage(String, aiden_shell_core::inbox::InboxTriageKind, Option<f64>),
+    /// A paired computer's chat, as `host/chat`.
+    OpenRemote(String),
+    MarkRemoteRead(String),
+    RenameRemote(String, String),
+    TriageRemote(String, aiden_shell_core::inbox::InboxTriageKind, Option<f64>),
 }
 
 /// A shell over in-memory data.
@@ -56,6 +67,10 @@ pub struct FakeShell {
     pub scope: Option<String>,
     /// All workspaces was chosen, so the scope is only offered back.
     pub scope_cleared: bool,
+    /// Paired computers' rows.
+    pub remote: Option<SidebarRemoteRows>,
+    /// The workspaces Aiden manages as Git worktrees.
+    pub managed_worktrees: Vec<String>,
 }
 
 impl FakeShell {
@@ -77,6 +92,8 @@ impl FakeShell {
             update_banner: false,
             scope: None,
             scope_cleared: false,
+            remote: None,
+            managed_worktrees: Vec::new(),
         }
     }
 
@@ -86,6 +103,7 @@ impl FakeShell {
             id: id.to_owned(),
             name: name.to_owned(),
             folder_path: Some(format!("/Users/me/{name}")),
+            worktree_branch: None,
             no_workspace: false,
             created_at: at,
             updated_at: at,
@@ -196,6 +214,48 @@ impl SidebarHost for FakeShell {
     }
     fn restore_sidebar_scope(&mut self, _tx: &mut Tx) {
         self.scope_cleared = false;
+    }
+    fn workspace_is_managed_worktree(&self, workspace_id: &str) -> bool {
+        self.managed_worktrees.iter().any(|id| id == workspace_id)
+    }
+    fn mark_chat_read(&mut self, id: &str, _tx: &mut Tx) {
+        self.calls.push(Call::MarkRead(id.to_owned()));
+    }
+    fn triage_chat(&mut self, id: &str, kind: InboxTriageKind, until: Option<f64>, _tx: &mut Tx) {
+        self.calls.push(Call::Triage(id.to_owned(), kind, until));
+    }
+    fn remote_sidebar(&self) -> Option<&SidebarRemoteRows> {
+        self.remote.as_ref()
+    }
+    fn open_remote_chat(&mut self, host_id: &str, chat_id: &str, _tx: &mut Tx) {
+        self.calls.push(Call::OpenRemote(format!("{host_id}/{chat_id}")));
+    }
+    fn mark_remote_chat_read(&mut self, host_id: &str, chat_id: &str, _tx: &mut Tx) {
+        self.calls.push(Call::MarkRemoteRead(format!("{host_id}/{chat_id}")));
+    }
+    fn rename_remote_chat(&mut self, host_id: &str, chat_id: &str, title: &str) -> Result<(), String> {
+        self.calls.push(Call::RenameRemote(format!("{host_id}/{chat_id}"), title.to_owned()));
+        Ok(())
+    }
+    fn triage_remote_chat(
+        &mut self,
+        host_id: &str,
+        chat_id: &str,
+        kind: InboxTriageKind,
+        until: Option<f64>,
+        _tx: &mut Tx,
+    ) {
+        self.calls.push(Call::TriageRemote(format!("{host_id}/{chat_id}"), kind, until));
+    }
+    fn set_machine_filter(&mut self, filter: SidebarMachineFilter) {
+        if let Some(remote) = &mut self.remote {
+            remote.machines.filter = filter;
+        }
+    }
+    fn set_project_grouping(&mut self, grouping: SidebarProjectGrouping) {
+        if let Some(remote) = &mut self.remote {
+            remote.machines.grouping = grouping;
+        }
     }
 }
 

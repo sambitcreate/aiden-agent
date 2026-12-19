@@ -9,7 +9,7 @@ use aiden_shell_core::focus::FocusRegion;
 use aiden_shell_core::split::{SIDEBAR_COLLAPSED_KEY, SIDEBAR_WIDTH_KEY};
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::shell::{SplitEffect, SplitEvent, SplitHandler};
-use rune::{Cx, El, Key, Tx, col, row};
+use rune::{Cx, El, Key, KeyEvent, Tx, col, row};
 
 use crate::dialogs::shell_dialog;
 use crate::focus_regions::{AreaGuards, RegionSpec, area_focus_key};
@@ -142,6 +142,27 @@ pub fn chat_shell<H: ShellHost>(h: &H, cx: &Cx<H>, page: El) -> El {
     shell_root(h, cx, &look, main)
 }
 
+/// The command bridge, then F6 area navigation.
+fn command_or_area_key<H: ShellHost>(s: &mut H, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    let overlay = s.ui().overlay_open();
+    if !overlay && s.command_key(ev, tx) {
+        return true;
+    }
+    let guards = AreaGuards { overlay_open: overlay, ..AreaGuards::default() };
+    let specs = regions(s);
+    area_focus_key(&specs, ev, guards, tx)
+}
+
+/// F6 and ⇧F6 for what the app mounts beside the shell (the Environment work surface, floating
+/// viewers): the web listens on the window, so area navigation, or the command saved on the key,
+/// works from there too. Keys inside the shell are its own root's.
+pub fn area_key_beside_shell<H: ShellHost>(s: &mut H, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    ev.key == Key::Function(6) && !tx.focus_within(SHELL_ROOT_KEY) && command_or_area_key(s, ev, tx)
+}
+
+/// The shell root's key, around the split view.
+pub const SHELL_ROOT_KEY: &str = "chat-shell";
+
 /// The shell root around the split view: command bridge, F6 areas, the leading cluster, the open
 /// menus and the dialog.
 fn shell_root<H: ShellHost>(h: &H, cx: &Cx<H>, look: &Look, main: El) -> El {
@@ -149,7 +170,7 @@ fn shell_root<H: ShellHost>(h: &H, cx: &Cx<H>, look: &Look, main: El) -> El {
     let on_event: SplitHandler<H> = std::rc::Rc::new(|s: &mut H, e: SplitEvent, tx: &mut Tx| split_event(s, e, tx));
     let split = ui.split.view(SHELL_KEY, sidebar(h, cx, look), main, on_event, &look.m, &look.p);
     let mut root = col()
-        .key("chat-shell")
+        .key(SHELL_ROOT_KEY)
         .w_full()
         .h_full()
         .fill(look.p.window_base)
@@ -162,13 +183,7 @@ fn shell_root<H: ShellHost>(h: &H, cx: &Cx<H>, look: &Look, main: El) -> El {
                 crate::sidebar::modifiers_changed(s, ev.mods, tx);
                 return false;
             }
-            let overlay = s.ui().overlay_open();
-            if !overlay && s.command_key(ev, tx) {
-                return true;
-            }
-            let guards = AreaGuards { overlay_open: overlay, ..AreaGuards::default() };
-            let specs = regions(s);
-            area_focus_key(&specs, ev, guards, tx)
+            command_or_area_key(s, ev, tx)
         })
         .on_key(|s: &mut H, ev, tx| {
             if ev.key == Key::Escape && s.ui().split.compact_open() && s.ui().dialog.is_none() && s.ui().menu.is_none()

@@ -932,10 +932,7 @@ fn select_field<H: SettingsHost + 'static>(
         let reduced = look.m.reduced;
         control = control.children(links_anchor_key(host).map(|anchor_key| {
             el().key(anchor_key).size(0.0, 0.0).a11y_hidden().on_mount(move |_: &mut H, tx: &mut Tx| {
-                if reduced {
-                    tx.instant();
-                }
-                tx.scroll_center(BROWSER_LINK_OPENING_KEY);
+                aiden_ui::scroll_into_view::glide_into_view(tx, BROWSER_LINK_OPENING_KEY, reduced);
             })
         }));
     }

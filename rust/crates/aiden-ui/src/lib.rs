@@ -10,6 +10,7 @@
 
 pub mod activity_mark;
 pub mod components;
+pub mod dialog_enter;
 pub mod focus;
 pub mod focus_return;
 pub mod info_hint;
@@ -19,6 +20,7 @@ pub mod motion;
 pub mod pal;
 pub mod platform;
 pub mod presence;
+pub mod scroll_into_view;
 pub mod shape;
 pub mod space;
 pub mod toast;

@@ -131,7 +131,7 @@ pub fn empty_key_pool_document() -> KeyPoolDocument {
     KeyPoolDocument::default()
 }
 
-fn is_entry_id(value: &str) -> bool {
+pub fn is_entry_id(value: &str) -> bool {
     (1..=64).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 

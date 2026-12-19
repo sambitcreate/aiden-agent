@@ -16,3 +16,10 @@ tempfile.workspace = true
 
 [lints]
 workspace = true
+
+# Opt-in (`cargo xtask test --profile manual -p aiden-voice-native`): it downloads speech models, so a
+# plain `cargo test` must not run it.
+[[test]]
+name = "manual"
+path = "tests/manual/main.rs"
+test = false

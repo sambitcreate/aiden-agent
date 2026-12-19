@@ -128,16 +128,18 @@ pub fn shows_list_price(entry: &ModelEntry) -> bool {
 }
 
 fn format_dollars(value: f64) -> String {
+    let trimmed = |digits: usize| {
+        let text = aiden_json::js_to_fixed(value, digits);
+        format!("${}", aiden_json::js_number_to_string(text.parse().unwrap_or(value)))
+    };
     if value > 0.0 && value < 0.01 {
-        let digits = (2 - value.log10().floor() as i32).max(0) as usize;
-        let rounded: f64 = format!("{value:.digits$}").parse().unwrap_or(value);
-        return format!("${}", aiden_json::js_number_to_string(rounded));
+        // `toPrecision(3)`.
+        trimmed((2 - value.log10().floor() as i32).clamp(0, 100) as usize)
+    } else if value < 1.0 {
+        format!("${}", aiden_json::js_to_fixed(value, 2))
+    } else {
+        trimmed(2)
     }
-    if value < 1.0 {
-        return format!("${value:.2}");
-    }
-    let rounded: f64 = format!("{value:.2}").parse().unwrap_or(value);
-    format!("${}", aiden_json::js_number_to_string(rounded))
 }
 
 /// `formatListPrice`: models.dev list price per 1M tokens.

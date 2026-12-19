@@ -10,9 +10,10 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use aiden_json::Value;
 use aiden_pi_ai::EventStream;
 use aiden_pi_ai::api::{HttpRequest, ProtocolStream};
-use aiden_pi_ai::transport::prepare;
+use aiden_pi_ai::transport::{PayloadFn, prepare};
 use aiden_pi_ai::types::{Context, Model, SimpleStreamOptions};
 
 use crate::pi_remote_catalog::additional_aiden_pi_apis;
@@ -93,16 +94,91 @@ pub fn with_provider_stream_overrides(
     ProviderWithStreamOverrides::wrap(provider, overrides)
 }
 
+const GOOGLE_XHIGH_FALLBACK_LEVELS: [&str; 4] = ["high", "medium", "low", "minimal"];
+/// The providers whose catalogs serve Gemini models.
+const GOOGLE_XHIGH_PROVIDER_IDS: [&str; 4] = ["google", "google-vertex", "opencode", "opencode-go"];
+
+fn is_google_xhigh_request(model: &Model, options: &RuntimeStreamOptions) -> bool {
+    options.options.reasoning.as_deref() == Some("xhigh")
+        && model.reasoning
+        && matches!(model.api.as_str(), "google-generative-ai" | "google-vertex")
+        && model
+            .thinking_map("xhigh")
+            .and_then(Value::as_str)
+            .is_some_and(|mapped| mapped.eq_ignore_ascii_case("xhigh"))
+}
+
+/// The closest level Pi's Google adapter maps that the model also offers.
+fn google_xhigh_fallback_level(model: &Model) -> &'static str {
+    GOOGLE_XHIGH_FALLBACK_LEVELS
+        .into_iter()
+        .find(|level| match model.thinking_map(level) {
+            None => true,
+            Some(mapped) => mapped
+                .as_str()
+                .is_some_and(|mapped| GOOGLE_XHIGH_FALLBACK_LEVELS.contains(&mapped.to_lowercase().as_str())),
+        })
+        .unwrap_or("high")
+}
+
+/// `patchGoogleXHighPayload`. Pi's SDK parameters carry `config.thinkingConfig`; the Rust
+/// transport's payload is the wire body, which carries it under `generationConfig`.
+fn patch_google_xhigh_payload(payload: &Value) -> Value {
+    let mut patched = payload.clone();
+    for section in ["config", "generationConfig"] {
+        let Some(thinking) = patched
+            .as_object_mut()
+            .and_then(|params| params.get_mut(section))
+            .and_then(Value::as_object_mut)
+            .and_then(|config| config.get_mut("thinkingConfig"))
+            .and_then(Value::as_object_mut)
+        else {
+            continue;
+        };
+        // A budget-based request never mixes in a level.
+        if thinking.contains_key("thinkingBudget") && !thinking.contains_key("thinkingLevel") {
+            continue;
+        }
+        thinking.insert("includeThoughts", Value::from(true));
+        thinking.insert("thinkingLevel", Value::from("XHIGH"));
+    }
+    patched
+}
+
+/// `adaptGoogleXHighStreamOptions`: Pi's Google adapters map only minimal/low/medium/high, while
+/// newer Gemini models declare `xhigh`. Ask for the closest mapped level and rewrite it on the
+/// outbound payload, before the caller's own hook sees it.
+pub fn adapt_google_xhigh_stream_options(model: &Model, options: &RuntimeStreamOptions) -> RuntimeStreamOptions {
+    if !is_google_xhigh_request(model, options) {
+        return options.clone();
+    }
+    let caller = options.on_payload.clone();
+    let on_payload: Arc<PayloadFn> = Arc::new(move |payload: &Value, target: &Model| {
+        let patched = patch_google_xhigh_payload(payload);
+        let replaced = caller.as_ref().and_then(|hook| hook(&patched, target));
+        Some(replaced.unwrap_or(patched))
+    });
+    let mut adapted = RuntimeStreamOptions { on_payload: Some(on_payload), ..options.clone() };
+    adapted.options.reasoning = Some(google_xhigh_fallback_level(model).to_owned());
+    adapted
+}
+
 /// `withAidenPiCompatibility`: add the reviewed transports `provider_id` needs over the pinned
 /// dispatcher. Rust's pinned transport already serves every Aiden API, so a reviewed API reuses
-/// the same implementation; the wrapper is the dispatch seam Pi's provider object exposes.
+/// the same implementation; the wrapper is the dispatch seam Pi's provider object exposes. The
+/// providers that serve Gemini models also get [`adapt_google_xhigh_stream_options`].
 pub fn with_aiden_pi_compatibility(provider_id: &str, stream: Arc<StreamSimple>) -> Arc<StreamSimple> {
     let mut overrides = ProviderStreamOverrides::new();
     for api in additional_aiden_pi_apis(provider_id) {
         overrides.insert(api.to_owned(), pinned_streams(Arc::clone(&stream)));
     }
     let wrapped = with_provider_stream_overrides(pinned_streams(stream), overrides);
-    Arc::new(move |model, context, options| wrapped.stream_simple(model, context, options))
+    if !GOOGLE_XHIGH_PROVIDER_IDS.contains(&provider_id) {
+        return Arc::new(move |model, context, options| wrapped.stream_simple(model, context, options));
+    }
+    Arc::new(move |model, context, options| {
+        wrapped.stream_simple(model, context, &adapt_google_xhigh_stream_options(model, options))
+    })
 }
 
 #[cfg(test)]

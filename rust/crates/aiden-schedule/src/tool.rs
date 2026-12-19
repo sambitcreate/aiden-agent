@@ -5,8 +5,7 @@
 //! Mirrors the standard (ordinary chat) half of `main/services/schedule-tool.ts`
 //! and `main/services/schedule-mcp-binding.ts`. The attended Aiden Assistant tools
 //! (`list_scheduled_tasks`, the create-only Assistant `schedule_task`,
-//! `edit_automation`) are not ported: the Assistant dock has no milestone in the
-//! Rust plan.
+//! `edit_automation`) are in [`crate::assistant_tool`].
 
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
@@ -39,14 +38,14 @@ pub const LIST_SCHEDULED_TASKS_TOOL_NAME: &str = "list_scheduled_tasks";
 pub const EDIT_AUTOMATION_TOOL_NAME: &str = "edit_automation";
 
 /// `ASSISTANT_AUTOMATION_*_LIMIT` (`renderer/shared/assistant.ts`), shared by the standard tool.
-const NAME_LIMIT: usize = 120;
-const PROMPT_LIMIT: usize = 32 * 1024;
-const CRON_LIMIT: usize = 256;
-const TIMEZONE_LIMIT: usize = 128;
-const TASK_ID_LIMIT: usize = 160;
-const WORKSPACE_ID_LIMIT: usize = 160;
-const WORKSPACE_NAME_LIMIT: usize = 120;
-const MCP_SERVER_ID_LIMIT: usize = 160;
+pub(crate) const NAME_LIMIT: usize = 120;
+pub(crate) const PROMPT_LIMIT: usize = 32 * 1024;
+pub(crate) const CRON_LIMIT: usize = 256;
+pub(crate) const TIMEZONE_LIMIT: usize = 128;
+pub(crate) const TASK_ID_LIMIT: usize = 160;
+pub(crate) const WORKSPACE_ID_LIMIT: usize = 160;
+pub(crate) const WORKSPACE_NAME_LIMIT: usize = 120;
+pub(crate) const MCP_SERVER_ID_LIMIT: usize = 160;
 const MCP_SERVER_NAME_LIMIT: usize = 120;
 const PROVIDER_ID_LIMIT: usize = 160;
 const PROVIDER_NAME_LIMIT: usize = 120;
@@ -345,6 +344,17 @@ pub trait ScheduleToolDependencies: Send + Sync {
     ) -> Result<ScheduledScriptBinding, String>;
     async fn is_scheduling_enabled(&self) -> bool;
 
+    /// `save(input, expectedUpdatedAt, signal)`: a call cancelled before the commit saves nothing.
+    async fn save_cancellable(
+        &self,
+        input: ScheduledTaskInput,
+        expected_updated_at: Option<i64>,
+        cancelled: Option<ScheduleToolCancelled<'_>>,
+    ) -> Result<ScheduledTask, String> {
+        throw_if_aborted(cancelled)?;
+        self.save(input, expected_updated_at).await
+    }
+
     /// Configured MCP servers with their full connection authority and exposure. The default
     /// knows only [`Self::list_mcp_servers`].
     async fn list_mcp_server_details(&self) -> Vec<ToolMcpServerDetails> {
@@ -411,14 +421,14 @@ fn js_len(value: &str) -> usize {
     value.encode_utf16().count()
 }
 
-fn bounded(value: String, label: &str, limit: usize) -> Result<String, String> {
+pub(crate) fn bounded(value: String, label: &str, limit: usize) -> Result<String, String> {
     if js_len(&value) > limit {
         return Err(format!("{label} must be {limit} characters or fewer."));
     }
     Ok(value)
 }
 
-fn assert_safe_display_text(value: &str, label: &str, multiline: bool) -> Result<(), String> {
+pub(crate) fn assert_safe_display_text(value: &str, label: &str, multiline: bool) -> Result<(), String> {
     for ch in value.chars() {
         let cp = ch as u32;
         let allowed_whitespace = multiline && (cp == 0x09 || cp == 0x0a || cp == 0x0d);
@@ -429,7 +439,7 @@ fn assert_safe_display_text(value: &str, label: &str, multiline: bool) -> Result
     Ok(())
 }
 
-fn required(value: Option<&str>, label: &str) -> Result<String, String> {
+pub(crate) fn required(value: Option<&str>, label: &str) -> Result<String, String> {
     value
         .map(str::trim)
         .filter(|v| !v.is_empty())
@@ -501,7 +511,7 @@ pub fn schedule_tool_requires_approval(args: &Value) -> bool {
 }
 
 /// `toolTrigger`: the trigger a create asks for, checked strictly.
-fn tool_trigger(value: Option<&Value>, assistant: bool) -> Result<Option<ScheduledTaskTrigger>, String> {
+pub(crate) fn tool_trigger(value: Option<&Value>, assistant: bool) -> Result<Option<ScheduledTaskTrigger>, String> {
     let Some(value) = value else {
         return Ok(None);
     };
@@ -628,7 +638,10 @@ pub fn summarize_schedule_tool_call(args: &Value) -> String {
 // ── Standard approval resolution ────────────────────────────────────────────
 
 /// `withoutBotRoutines`: a Bot's routines belong to it; the generic tool never sees them.
-async fn visible_task(deps: &dyn ScheduleToolDependencies, id: &str) -> Result<Option<ScheduledTask>, String> {
+pub(crate) async fn visible_task(
+    deps: &dyn ScheduleToolDependencies,
+    id: &str,
+) -> Result<Option<ScheduledTask>, String> {
     Ok(deps.get(id).await?.filter(|t| t.bot_id.is_none()))
 }
 
@@ -640,7 +653,7 @@ async fn workspace_for(deps: &dyn ScheduleToolDependencies, id: Option<&str>) ->
 }
 
 /// `selectedScheduleMcpServers`: the exact servers, each found, enabled and offered to the model.
-async fn selected_mcp_servers(
+pub(crate) async fn selected_mcp_servers(
     deps: &dyn ScheduleToolDependencies,
     ids: &[String],
 ) -> Result<Vec<(ToolMcpServerDetails, String)>, String> {
@@ -780,8 +793,8 @@ fn standard_default_selection(defaults: &StandardDefaultModel) -> ToolModelSelec
     }
 }
 
-/// `validateAssistantScheduleModelSelection` (bounds and safe text; a fingerprint is optional here).
-fn validate_model_selection(selection: &ToolModelSelection) -> Result<ToolModelSelection, String> {
+/// The shared half of `validateAssistantScheduleModelSelection`: bounds and safe text.
+pub(crate) fn validate_model_selection(selection: &ToolModelSelection) -> Result<ToolModelSelection, String> {
     let provider_id =
         bounded(required(Some(&selection.provider_id), "Provider ID")?, "Provider ID", PROVIDER_ID_LIMIT)?;
     let provider_name =
@@ -848,7 +861,7 @@ fn scheduled_task_script_name(input: &ScheduledTaskInput) -> Option<String> {
     }
 }
 
-fn same_string_list(left: Option<&[String]>, right: &[String]) -> bool {
+pub(crate) fn same_string_list(left: Option<&[String]>, right: &[String]) -> bool {
     left.unwrap_or_default() == right
 }
 
@@ -1470,7 +1483,7 @@ fn task_summary(task: &ScheduledTask) -> Value {
 }
 
 /// `assistantTaskSummary`: what `list_scheduled_tasks` hands the Aiden Assistant.
-fn assistant_task_summary(task: &ScheduledTask) -> Value {
+pub(crate) fn assistant_task_summary(task: &ScheduledTask) -> Value {
     let mut map = Map::new();
     map.insert("id".into(), json!(task.id));
     map.insert("name".into(), json!(task.name));
@@ -1545,8 +1558,13 @@ impl ScheduleTaskTool {
             ScheduleToolAccess::Standard { default_workspace_id, origin_chat_id, model_selection } => {
                 (default_workspace_id.as_deref(), origin_chat_id.as_deref(), model_selection.as_ref())
             }
-            ScheduleToolAccess::AssistantAttended { .. } => {
-                return Err("Aiden Assistant automations are not available here.".to_owned());
+            ScheduleToolAccess::AssistantAttended { model_selection } => {
+                let tools = crate::assistant_tool::assistant_schedule_tools(Some(model_selection), &self.deps)?;
+                let create = tools.iter().find(|tool| tool.name() == SCHEDULE_TOOL_NAME);
+                return match create {
+                    Some(tool) => tool.execute(args, cancelled).await,
+                    None => Err("Aiden Assistant automations are not available here.".to_owned()),
+                };
             }
         };
         let deps = self.deps.as_ref();
@@ -1593,7 +1611,7 @@ impl ScheduleTaskTool {
                 && param(args, "permission").is_none()
                 && recommended_scheduled_permission(prepared.input.prompt.as_deref().unwrap_or(""))
                     == ScheduledTaskPermission::Full;
-            let task = deps.save(prepared.input, prepared.expected_updated_at).await?;
+            let task = deps.save_cancellable(prepared.input, prepared.expected_updated_at, cancelled).await?;
             let mut result = Map::new();
             result.insert("task".into(), task_summary(&task));
             // A link task's link goes to the person from the task's details; the agent never sees it.

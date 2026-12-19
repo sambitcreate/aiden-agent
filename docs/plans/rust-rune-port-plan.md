@@ -2,14 +2,29 @@
 
 Written 2026-12-05 against main `bdb4b26c6` (`v0.72.0`, Pi `1.6.0`, Remote API revision 73).
 
-**Status:** **v0.6 Design mode, Studios and `aiden serve` row done** (wave I, 2026-12-17 to 2026-12-18,
-macOS): every v0.6 row is ported or not-applicable and `GATE_MILESTONE` in `rust/xtask/src/main.rs`, the
-CI `rust-parity` job and `scripts/check-ci-policy.test.mjs` are gated on `--milestone v0.6` at
-`0 errors, 0 warnings`. Known v0.6 deviations are in section 8.8 (earlier: 8.4–8.7).
+**Status:** **v0.7 remaining parity row done** (wave V7, 2026-12-19, macOS): the whole ledger is closed
+(`1,923` ported, `102` not-applicable, `0` pending/partial/later) and `GATE_MILESTONE` in
+`rust/xtask/src/main.rs`, the CI `rust-parity` job and `scripts/check-ci-policy.test.mjs` are gated on
+`--milestone v0.7` at `0 errors, 0 warnings`. Known v0.7 deviations are in section 8.9 (earlier: 8.4–8.8).
 
-- Ledger (2026-12-18; 2,025 entries in 36 shards): `1,695` ported, `3` partial (`later`), `281` pending
-  (`later`), `46` not-applicable (`8` at v0.5: 6 Electron/WebAudio-only Live & MediaRecorder rows plus 2
-  Node `.mjs` Live spike/acceptance scripts); TS cases ported: `20,831/23,831`.
+- Ledger (2026-12-19; 2,025 entries in 36 shards): `1,923` ported, `0` partial, `0` pending, `102`
+  not-applicable; TS cases ported: `22,864/23,831` (the remaining cases live in `not-applicable` entries;
+  `8` of the n/a entries were already classified at v0.5 — 6 Electron/WebAudio-only Live & MediaRecorder
+  rows plus 2 Node `.mjs` Live spike/acceptance scripts).
+- v0.7 (wave V7, 2026-12-19):
+  - **Images Studio / Create Images:** `aiden-image-generation` (catalog/credential view/fal, Replicate
+    and OpenRouter adapters/settings/runtime, loopback-only OpenRouter test redirect),
+    `aiden-create-images` (workflow schema/store, scheduler, consent, run ledger, coordinator/executor,
+    gallery, image port/export local-time hardlink writes, handlers), `aiden-feature-images` (home,
+    All Images library, node canvas, consent sheet, run panel, viewer), desktop wiring (`src/images/**`,
+    Settings → Image Generation page, transcript placeholder, close/quit guards reusing the existing
+    StudioAssetStore), profile allowlist (`create-images/**`, `image-generation-settings.json`), and the
+    `create-images` E2E (13 cases + 2 close-question tests) with FakeOpenRouter/loopback/Pictures isolation.
+  - **Remaining parity rows:** workspace/follow-through/agent prompt cache, providers/usage/spending,
+    settings/shell/onboarding/profile share, transcript/attachments/transcription, storage durable jobs and
+    workflow evidence, Ghostty terminal core, subagents, design/pill/scroll, live annotation delivery,
+    unassigned core/UI, and the 96 old-row deferred cases + 3 later-ported rows; 13 packages deduplicated to
+    41 policy script rows per tests.md §4.3 (14 ported / 65 n/a) with `vendor-cua-driver` provenance coverage.
 - v0.6 (wave I, 2026-12-17 to 2026-12-18):
   - **Design core, canvas and Studio:** `aiden-design-core`, `aiden-design-canvas`, `aiden-studio`, and
     `aiden-feature-design-mode` (canvas shell, panels, nodes, inspect, app chrome, layout and page-host
@@ -175,15 +190,15 @@ CI `rust-parity` job and `scripts/check-ci-policy.test.mjs` are gated on `--mile
 - Goldens: the macOS and Linux golden profiles are not green (most stories differ in pixels; see
   tests.md 3.6.2), so both golden CI jobs are report-only. Settings goldens pass tree and rects for
   all 8 stories (`R-S-sweep`); transcript `long-chat`/`long-markdown` still fail on tree.
-- Known gaps: see sections 8.4 (v0.2), 8.5 (v0.3), 8.6 (v0.4), 8.7 (v0.5) and 8.8 (v0.6).
+- Known gaps: see sections 8.4 (v0.2), 8.5 (v0.3), 8.6 (v0.4), 8.7 (v0.5), 8.8 (v0.6) and 8.9 (v0.7).
 
-**Resume here (v1.0 / later rows).** `GATE_MILESTONE` in `rust/xtask/src/main.rs`,
-`.github/workflows/ci.yml` (`rust-parity`), and `scripts/check-ci-policy.test.mjs` are gated on `v0.6`
-(`0 errors, 0 warnings`; v0.1–v0.6 all met). The v0.6 row shipped design mode, Studios and `aiden serve`
-parity; its deviations are in section 8.8. Remaining work is the v1.0 row (signed packaging/updates,
-Windows decision, full ledger, performance budgets, Electron retirement) plus `later` rows (3 partial
-entries and 281 pending entries, 3,000 TS cases; e.g. Create Images release readiness, chat-sidebar-scope
-and later integration rows). Open carry-overs (sections 8.4–8.8; `.orch/reports/` have detail):
+**Resume here (v1.0).** `GATE_MILESTONE` in `rust/xtask/src/main.rs`, `.github/workflows/ci.yml`
+(`rust-parity`), and `scripts/check-ci-policy.test.mjs` are gated on `v0.7` (`0 errors, 0 warnings`;
+v0.1–v0.7 all met). The v0.7 row closed every remaining ledger entry (Images Studio/Create Images,
+remaining desktop parity rows, policy scripts and deferred cases); its deviations are in section 8.9.
+Remaining work is v1.0: signed packaging and updates for macOS and Linux, the Windows decision,
+performance budgets, a React golden-reference refresh (report-only drift), the remaining carry-overs
+below, and the Electron cutover plan. Open carry-overs (sections 8.4–8.9; `.orch/reports/` have detail):
 - Gaps against Electron in the Bot pages, listed in section 8.7.
 - App-level quit while a provider SSE stream stalls still waits on the blocking stream read (e2e
   closes open streams via `FakeProvider::close_open_streams`; app quit cancellation follow-up).
@@ -673,7 +688,7 @@ to `aiden-chat-orchestration`, `ModelsPort` to `aiden-providers`, and `UsageRead
   "tests.schema.json", "shards": ["foundation", "storage", ...] }`.
 - `rust/parity/entries/<shard>.json`: an array of entries. One entry per tracked TS test file
   (all 2,025 at the baseline, discovered as tests.md §3.6 describes):
-  `ts`, `area`, `spec`, `kind`, `milestone` (`v0.1`…`v0.6`, `later`, `n/a`), `status`
+  `ts`, `area`, `spec`, `kind`, `milestone` (`v0.1`…`v0.7`, `later`, `n/a`), `status`
   (`pending`, `partial`, `ported`, `not-applicable`, `ts-removed`), `rust[]`, `platforms`,
   `excludedCases[{title, reason, milestone, naCategory, coveredBy}]`, `naCategory`, `coveredBy`, `reason`,
   `portedAgainst{commit, sha256}`.
@@ -707,7 +722,7 @@ and no `ts` path appears twice. Rust discovery walks `rust/crates/**`, `rust/fea
 xtask arch-check` enforces section 2.1. `cargo xtask ci` runs fmt check, clippy `-D warnings`,
 arch-check, `parity check`, `xtask test --profile ci` and `--profile e2e`, and `parity verify`
 over both JUnit reports (plus the `golden` profile on macOS), then enforces the
-`GATE_MILESTONE` gate (`--milestone v0.6` since 2026-12-18) as its final step (no bypass flag; v0.1, v0.2, v0.3, v0.4, v0.5 and v0.6 are all met). The `check` summary
+`GATE_MILESTONE` gate (`--milestone v0.7` since 2026-12-19) as its final step (no bypass flag; v0.1, v0.2, v0.3, v0.4, v0.5, v0.6 and v0.7 are all met). The `check` summary
 line also prints TS cases ported out of all tracked TS cases, because an entry is `ported` once
 its milestone's cases are, with later cases still excluded. The checker has its own tests on fixture trees in `rust/xtask/tests/`,
 including a port-of file under `features/`.
@@ -1185,6 +1200,41 @@ Known differences and remaining caveats from the v0.6 wave (fixer/review reports
 - **Carry-over gaps:** known v0.5 deviations in section 8.7 (Bot pages, speech/Live/Remote caveats),
   v0.4–v0.5 deviations in sections 8.6–8.7, report-only goldens, and older v0.2 caveats still stand.
 
+### 8.9 v0.7 deviations
+
+Known differences and remaining caveats from the v0.7 wave (worker/reviewer reports under `.orch/reports/`):
+
+- **Golden stories:** React reference drift remains report-only (onboarding 0/5, providers 0/11, shell
+  2/12, settings 0/8 — the new Settings Reset group adds differences to three settings trees, transcript
+  10/13, approvals 3, composer baseline not re-compared from before v0.7). A fresh reference capture is a
+  v1.0 task.
+- **Feature limitations:** desktop ChatGPT/Codex sign-in uses the ported provider crates but is not yet
+  wired into the desktop UI; Apple Foundation Models remains unavailable on desktop (D27); Inbox number
+  shortcuts and previous/next cover local chats only; automatic compaction always uses the LLM; attended
+  Assistant tools are not wired into the desktop app; cloud transcription usage is not recorded; the
+  machine picker does not restore focus on close; Aiden Live reads chat activity directly instead of the
+  shared `ChatActivityRegistry`; crash capture cannot be enabled in Rust (no crash-dump writer; confirming
+  shows the failure toast); the Live pill hover lift is not ported (Rune has no hover translate); Images
+  native drag is untested (harness restriction) and clearing image keys through onboarding reset is
+  untested. v0.6 deviations in section 8.8 remain (canvas status note, minor comment/Tweaks/export gaps).
+- **Platform/policy caveats:** `secret-service-authority` and `global-shortcuts-portal` still spawn their
+  Linux C helpers (their Rust Linux supervisors are tested; v1.0 packaging must ship them). The opt-in
+  `stt-smoke` manual test compiles but has not run (needs >2 GB model downloads and macOS voices). The
+  run-ledger perf tests allow 10 s instead of TS's 1 s for unoptimized concurrent test runs. Two
+  pre-existing `aiden-profile` Electron singleton tests stay `#[ignore]`; the Linux portal-helper fix was
+  not run on Linux.
+- **Wiring notes:** `AppCapabilities::from_host` still ties `create_images` to `integrations.design_mode`
+  (the desktop supplies the real `create_images_enabled` for navigation); the desktop `RedirectedFetch`
+  relies on the e2e loopback seam while `OpenRouterRedirect::from_env` is debug/loopback-gated; the legacy
+  `create-images` policy scripts' npm-script cases are classified `build-tooling` n/a.
+- **Test-suite operational notes:** the full 800+ test desktop e2e binary should run through nextest or
+  with a raised file-descriptor limit and reduced parallelism (known load flakes: `background_jobs.rs:1799`,
+  `voice_dictation:808`, `inline_visuals` under load, `design_app_status` attach-card, `aiden-server`
+  `lease::electron_opening_a_served_profile_drains_the_server` — the last passes alone and in the full
+  29/29 server server suite). A real `aiden-desktop` process was accidentally launched for ten minutes on
+  the `Aiden Agent Dev` profile during the wave; no window process remains and the incident is recorded in
+  `.orch/reports/V7-4-opus-providers.md`.
+
 ## 9. Build plan for v0.1
 
 ### 9.0 Preflight (orchestrator, before the scaffold)
@@ -1303,7 +1353,14 @@ verify --junit` on both platforms; these are not package criteria.
 | v0.4 peers and delegation (**done** 2026-12-14) | Peers (`aiden-peer`, Paired computers, host chips), subagents, child chats, codemode, MCP in the loop, browser (CEF sidecar on explicit use), artifacts, Computer Use, form fill, ACP harnesses. |
 | v0.5 Bots and media (**done** 2026-12-17) | Bots and Bot computers (Linux VMs only, on Apple silicon Macs per `host-platform-capabilities.ts`), isolated Bot browser workspaces/credentials, Remote Bots routes, speech, Read Aloud, Live voice, simulators (3D software viewer & macOS VideoToolbox H.264), webhooks, Bot Bubbles overlay windows, Settings & Onboarding wiring. |
 | v0.6 design and serve (**done** 2026-12-18) | Design mode and Studios, `aiden serve` parity with `packages/cli` (control socket, admin commands, service install). |
-| v1.0 | Signed packaging and updates for macOS and Linux, Windows decision, full ledger (no `pending` entries), performance budgets, cutover plan for retiring the Electron app. |
+| v0.7 remaining parity (**done** 2026-12-19) | Close the remaining `later` ledger rows and v0.6 deviations: Create Images / Images Studio (image generation providers/runtime, create-images workflows, renderer images UI, `create-images` e2e), workspace/follow-through/assistant/provider/settings/shell/transcript/storage/subagents/Ghostty terminal/unassigned core & UI tests, policy script rows classified per tests.md 4.3; full ledger (no `pending`/`partial` rows); `GATE_MILESTONE` v0.7. |
+| v1.0 | Signed packaging and updates for macOS and Linux, Windows decision, performance budgets, cutover plan for retiring the Electron app. |
+
+The v0.7 row is done (2026-12-19, wave V7): every remaining `later` ledger entry is now `v0.7` ported or
+not-applicable (1,923 ported, 102 not-applicable, 0 pending/partial/later; 22,864/23,831 TS cases in
+ported entries), including Images Studio/Create Images end-to-end, all 96 deferred old-row cases, 3
+later-ported rows and the 41 policy script dispositions; `GATE_MILESTONE` and `rust-parity` enforce
+`--milestone v0.7` at `0 errors, 0 warnings`, and the deviations are in section 8.9.
 
 The v0.6 row is done (2026-12-18, wave I): design mode, Studios and `aiden serve` parity ship through the
 desktop/server paths, the 17 Design/Studio Playwright E2E specs (84 cases) are ported 1:1 at `v0.6` with

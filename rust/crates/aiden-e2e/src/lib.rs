@@ -26,7 +26,7 @@ use aiden_rune_test::Harness;
 use aiden_testkit::TempRoot;
 
 pub use aiden_fake_provider::{
-    CutOffEnd, CutOffPart, E2E_ASSISTANT_RESPONSE, E2E_MODEL_DISPLAY_NAME, E2E_MODEL_ID, FakeProvider,
+    CutOffEnd, CutOffPart, E2E_ASSISTANT_RESPONSE, E2E_MODEL_DISPLAY_NAME, E2E_MODEL_ID, FakeOpenRouter, FakeProvider,
     LM_STUDIO_PROVIDER_ID, ScriptedCall, ToolScenario, ToolScenarioHandle, ToolScenarioState,
 };
 pub use aiden_rune_test::Node;
@@ -59,6 +59,10 @@ pub enum ConfigSeed {
     LmStudio,
 }
 
+/// The environment key image requests to OpenRouter use, and the fixture's fake value for it.
+const IMAGE_OPENROUTER_KEY_ENV: &str = "AIDEN_IMAGE_OPENROUTER_API_KEY";
+const FAKE_IMAGE_OPENROUTER_KEY: &str = "sk-or-v1-aiden-e2e-not-a-real-key";
+
 /// The fixture's options (`portableConfigSeed`, `workspaceSeed`, `lmStudioCatalog`).
 #[derive(Debug, Clone)]
 pub struct Options {
@@ -89,6 +93,8 @@ pub struct Options {
     /// with the same deterministic reply, so a first turn leaves the chat titled
     /// "Deterministic E2E response received". `AIDEN_E2E_DISABLE_CHAT_TITLES=1` turns it off.
     pub chat_titles: bool,
+    /// `fakeOpenRouter`: image requests go to a loopback OpenRouter, with a fake image key.
+    pub fake_openrouter: bool,
 }
 
 impl Default for Options {
@@ -105,6 +111,7 @@ impl Default for Options {
             workspace_permission: None,
             env_vars: Vec::new(),
             chat_titles: true,
+            fake_openrouter: false,
         }
     }
 }
@@ -150,6 +157,12 @@ impl Options {
     /// Overrides one environment variable in `LaunchEnv::env_snapshot` (TS `appEnvironment`).
     pub fn with_env(mut self, key: &str, value: &str) -> Self {
         self.env_vars.push((key.to_owned(), value.to_owned()));
+        self
+    }
+
+    /// Starts a loopback OpenRouter for image generation (`fakeOpenRouter: true`).
+    pub fn with_fake_openrouter(mut self) -> Self {
+        self.fake_openrouter = true;
         self
     }
 
@@ -397,6 +410,8 @@ pub struct AppHarness {
     pub quick_chat: Harness<aiden_desktop::quick_chat::QuickChatWindow>,
     /// The fake LM Studio.
     pub provider: Arc<FakeProvider>,
+    /// The fake OpenRouter, when the options ask for one. It outlives a relaunch.
+    open_router: Option<Arc<FakeOpenRouter>>,
     /// The fake clock the app reads.
     pub clock: Arc<FakeClock>,
     /// Links and folders the app asked to open.
@@ -423,8 +438,12 @@ impl AppHarness {
                 set_first_workspace_permission(&profile.paths.user_data, permission);
             }
         }
+        let open_router = options.fake_openrouter.then(|| match FakeOpenRouter::start() {
+            Ok(fake) => Arc::new(fake),
+            Err(e) => panic!("the fake OpenRouter could not start: {e}"),
+        });
         let clock = Arc::new(FakeClock::new(START_MS));
-        Self::start(provider, profile, options, clock)
+        Self::start(provider, open_router, profile, options, clock)
     }
 
     /// Launches the app in golden mode (`RENDER_SCALE` 2.0 + `RENDER_CONTRACT` base colour).
@@ -432,7 +451,13 @@ impl AppHarness {
         Self::launch(options.golden())
     }
 
-    fn start(provider: Arc<FakeProvider>, profile: Arc<Profile>, options: Options, clock: Arc<FakeClock>) -> Self {
+    fn start(
+        provider: Arc<FakeProvider>,
+        open_router: Option<Arc<FakeOpenRouter>>,
+        profile: Arc<Profile>,
+        options: Options,
+        clock: Arc<FakeClock>,
+    ) -> Self {
         // A launch installs process-global seams; wait for a test that holds them (`hold_process_seams`).
         let _seams = (!HOLDS_PROCESS_SEAMS.with(std::cell::Cell::get))
             .then(|| PROCESS_SEAMS.read().unwrap_or_else(PoisonError::into_inner));
@@ -472,6 +497,9 @@ impl AppHarness {
         } else {
             env_pairs.retain(|(key, _)| key != aiden_desktop::turns::titles::DISABLE_CHAT_TITLES_ENV);
         }
+        if open_router.is_some() {
+            env_pairs.push((IMAGE_OPENROUTER_KEY_ENV.to_owned(), FAKE_IMAGE_OPENROUTER_KEY.to_owned()));
+        }
         for (k, v) in &options.env_vars {
             if let Some(existing) = env_pairs.iter_mut().find(|(ek, _)| ek == k) {
                 existing.1 = v.clone();
@@ -502,6 +530,9 @@ impl AppHarness {
         let mut app = App::new(profile.paths.clone(), env);
         // Tests never probe or spawn real external editors on the host OS.
         app.external_editors.record_only = true;
+        app.create_images.open_router_redirect = open_router
+            .as_ref()
+            .map(|fake| OriginRedirect { from: "https://openrouter.ai".to_owned(), to: fake.origin() });
         let qc_bridge = Arc::clone(&app.quick_chat_bridge);
         let mut h = if options.golden {
             let contract = aiden_rune_test::golden::contract::contract();
@@ -529,8 +560,19 @@ impl AppHarness {
         let wake = signal.clone();
         h.update(move |s, _| s.start(Arc::new(move || wake.wake())));
         let closer = OpenStreamsCloser(Arc::clone(&provider));
-        let mut harness =
-            Self { closer, h, quick_chat, provider, clock, opener, profile, options, signal, lease: Some(lease) };
+        let mut harness = Self {
+            closer,
+            h,
+            quick_chat,
+            provider,
+            open_router,
+            clock,
+            opener,
+            profile,
+            options,
+            signal,
+            lease: Some(lease),
+        };
         harness.pump();
         if harness.options.golden {
             harness.h.settle();
@@ -545,7 +587,7 @@ impl AppHarness {
 
     /// Quits, runs `between` on the profile directory, and launches again (`aiden.relaunch(fn)`).
     pub fn relaunch_with(self, between: impl FnOnce(&Profile)) -> Self {
-        let Self { closer, h, quick_chat, provider, clock, profile, options, lease, .. } = self;
+        let Self { closer, h, quick_chat, provider, open_router, clock, profile, options, lease, .. } = self;
         // A relaunch quits with its replies still open (a reply cut short by the quit is the
         // point of many relaunch tests), so the old app goes first and only then are the
         // responses it left open ended.
@@ -556,7 +598,7 @@ impl AppHarness {
             drop(l.release());
         }
         between(&profile);
-        Self::start(provider, profile, options, clock)
+        Self::start(provider, open_router, profile, options, clock)
     }
 
     /// Quits and launches again with `env` as the only extra environment
@@ -573,7 +615,11 @@ impl AppHarness {
             s.goals.suppress_graceful_shutdown = true;
             s.suppress_graceful_shutdown.store(true, std::sync::atomic::Ordering::SeqCst);
         });
-        let Self { closer, h, quick_chat, provider, clock, profile, options, lease, .. } = self;
+        // A killed process writes nothing more. Here the old app winds down in this process and can
+        // still record a cut-off reply as ended, so the run journal goes back to what it was.
+        let journal = self.profile.paths.user_data.join("rust-runs").join("pi-runtime-effects.json");
+        let at_crash = std::fs::read(&journal).ok();
+        let Self { closer, h, quick_chat, provider, open_router, clock, profile, options, lease, .. } = self;
         // A relaunch quits with its replies still open (a reply cut short by the quit is the
         // point of many relaunch tests), so the old app goes first and only then are the
         // responses it left open ended.
@@ -583,8 +629,21 @@ impl AppHarness {
         if let Some(l) = lease {
             drop(l.release());
         }
+        if let Some(at_crash) = at_crash {
+            std::fs::write(&journal, at_crash)
+                .unwrap_or_else(|e| panic!("could not keep the run journal the crash left: {e}"));
+        }
         between(&profile);
-        Self::start(provider, profile, options, clock)
+        Self::start(provider, open_router, profile, options, clock)
+    }
+
+    /// The fake OpenRouter (`aiden.openRouter!`).
+    #[track_caller]
+    pub fn open_router(&self) -> &FakeOpenRouter {
+        match &self.open_router {
+            Some(fake) => fake,
+            None => panic!("launch with `Options::with_fake_openrouter`"),
+        }
     }
 
     /// The profile's paths.
@@ -610,6 +669,13 @@ impl AppHarness {
     /// The app state.
     pub fn state(&self) -> &App {
         self.h.state()
+    }
+
+    /// Runs `f` on the app, as an event handler would, and returns what it returned.
+    pub fn with_app<R>(&mut self, f: impl FnOnce(&mut App) -> R) -> R {
+        let mut out = None;
+        self.h.update(|s, _| out = Some(f(s)));
+        out.unwrap_or_else(|| panic!("the update did not run"))
     }
 
     /// Seeds installed external editors for tests (`workspaces:externalEditors`) without probing the OS.

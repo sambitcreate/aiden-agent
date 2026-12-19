@@ -28,6 +28,7 @@ pub mod parse;
 pub mod push;
 pub mod read_cache;
 pub mod redact;
+pub mod repository_identity;
 pub mod review;
 pub mod runner;
 pub mod service;

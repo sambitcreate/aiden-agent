@@ -162,6 +162,9 @@ pub struct TranscriptSnapshot {
     pub streaming_reasoning: Option<String>,
     /// Live image/file artifacts emitted during the current run (`streamingArtifacts`).
     pub streaming_artifacts: Vec<Attachment>,
+    /// Live image attachment id → the public id of the call that produced it
+    /// (`streamingArtifactPlacements`).
+    pub streaming_artifact_placements: BTreeMap<String, String>,
     /// `chat:done` arrived: the reveal shows everything now.
     pub stream_complete: bool,
     /// The saved message the live reply is handing over to.

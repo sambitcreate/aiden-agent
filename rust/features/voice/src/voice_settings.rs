@@ -464,7 +464,8 @@ pub fn voice_input_settings_view<S: 'static>(
             st.error = None;
             if choice == VoiceProviderChoice::Gemini {
                 // `openGeminiSetup`: the disclosure first; nothing is saved yet.
-                st.gemini_scope = default_gemini_usage_scope(saved_scope.as_deref(), google_has_key);
+                st.gemini_scope =
+                    aiden_tts::default_gemini_usage_scope(saved_scope.as_deref(), google_has_key).to_owned();
                 st.gemini_error = None;
                 st.gemini_disclosure_open = true;
                 return;
@@ -495,7 +496,9 @@ pub fn voice_input_settings_view<S: 'static>(
                         .size(Size::Small)
                         .on_press(move |s: &mut S, _tx| {
                             let st = access(s);
-                            st.gemini_scope = default_gemini_usage_scope(saved_scope.as_deref(), google_has_key);
+                            st.gemini_scope =
+                                aiden_tts::default_gemini_usage_scope(saved_scope.as_deref(), google_has_key)
+                                    .to_owned();
                             st.gemini_error = None;
                             st.gemini_disclosure_open = true;
                         })
@@ -681,14 +684,6 @@ fn choice_from_value(value: &str) -> VoiceProviderChoice {
         "openai" => VoiceProviderChoice::OpenAi,
         "gemini" => VoiceProviderChoice::Gemini,
         _ => VoiceProviderChoice::Auto,
-    }
-}
-
-/// `defaultGeminiUsageScope`: the saved scope, else transcription only.
-fn default_gemini_usage_scope(saved: Option<&str>, _has_key: bool) -> String {
-    match saved {
-        Some(MODELS_AND_TRANSCRIPTION) => MODELS_AND_TRANSCRIPTION.to_owned(),
-        _ => TRANSCRIPTION_ONLY.to_owned(),
     }
 }
 

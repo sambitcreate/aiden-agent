@@ -165,6 +165,11 @@ impl ProvidersHost for FakeProvidersHost {
         self.gemini_scope.as_deref()
     }
 
+    fn save_gemini_usage_scope(&mut self, scope: &str) -> Result<(), String> {
+        self.gemini_scope = Some(scope.to_owned());
+        Ok(())
+    }
+
     fn catalog_status(&self) -> CatalogStatus {
         self.catalog.clone()
     }

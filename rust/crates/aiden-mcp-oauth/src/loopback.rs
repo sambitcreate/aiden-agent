@@ -15,6 +15,8 @@ pub type RenderPage = Arc<dyn Fn(&McpOAuthCallbackPage) -> String + Send + Sync>
 
 use url::Url;
 
+pub use aiden_core::loopback_ports::{LoopbackPorts, PortRegistration, aiden_loopback_ports, register_listening_port};
+
 use crate::session::{CallbackResult, McpOAuthCallbackError};
 use crate::signal::{AbortReason, AbortSignal};
 
@@ -113,71 +115,6 @@ fn holders() -> &'static Mutex<HashMap<u16, String>> {
 /// `mcpOAuthLoopbackHolder`: the sign-in waiting on `port`, when one is.
 pub fn mcp_oauth_loopback_holder(port: u16) -> Option<String> {
     holders().lock().unwrap_or_else(PoisonError::into_inner).get(&port).cloned()
-}
-
-/// `aidenLoopbackPorts`: Aiden's own listening ports.
-#[derive(Debug, Default)]
-pub struct LoopbackPorts {
-    holders: Mutex<HashMap<u16, usize>>,
-}
-
-impl LoopbackPorts {
-    /// `add(port)`.
-    pub fn add(&self, port: u16) {
-        if port == 0 {
-            return;
-        }
-        *self.holders.lock().unwrap_or_else(PoisonError::into_inner).entry(port).or_insert(0) += 1;
-    }
-
-    /// `delete(port)`.
-    pub fn delete(&self, port: u16) {
-        let mut holders = self.holders.lock().unwrap_or_else(PoisonError::into_inner);
-        match holders.get(&port).copied() {
-            Some(count) if count > 1 => {
-                holders.insert(port, count - 1);
-            }
-            Some(_) => {
-                holders.remove(&port);
-            }
-            None => {}
-        }
-    }
-
-    /// Every held port (`[...aidenLoopbackPorts]`).
-    pub fn ports(&self) -> Vec<u16> {
-        self.holders.lock().unwrap_or_else(PoisonError::into_inner).keys().copied().collect()
-    }
-
-    /// `has(port)`.
-    pub fn has(&self, port: u16) -> bool {
-        self.holders.lock().unwrap_or_else(PoisonError::into_inner).contains_key(&port)
-    }
-}
-
-/// `aidenLoopbackPorts`: the process-wide registry.
-pub fn aiden_loopback_ports() -> &'static LoopbackPorts {
-    static PORTS: OnceLock<LoopbackPorts> = OnceLock::new();
-    PORTS.get_or_init(LoopbackPorts::default)
-}
-
-/// `registerListeningPort(port)`: registers the port and removes it once.
-#[must_use = "dropping the registration removes the port at once"]
-pub fn register_listening_port(port: u16) -> PortRegistration {
-    aiden_loopback_ports().add(port);
-    PortRegistration { port }
-}
-
-/// Removes its port from [`aiden_loopback_ports`] when dropped.
-#[derive(Debug)]
-pub struct PortRegistration {
-    port: u16,
-}
-
-impl Drop for PortRegistration {
-    fn drop(&mut self) {
-        aiden_loopback_ports().delete(self.port);
-    }
 }
 
 fn escape_html(value: &str) -> String {

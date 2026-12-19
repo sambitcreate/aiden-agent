@@ -184,6 +184,16 @@ pub enum ProfileFile {
     /// marker/pending pointer and corrupt copies) and its pre-v3 sibling backup folder
     /// `design-canvases-v2-backup/**`. Desktop only.
     DesignCanvases,
+    /// Create Images (v0.7): `create-images/**` (`index.json`, `workflows/<id>.json`, the run
+    /// ledger `runs-v1.sqlite` with its `-wal`/`-shm` sidecars, and the `.<name>.<uuid>.tmp`
+    /// staging files). Desktop only.
+    CreateImages,
+    /// `image-generation-settings.json` (Settings → Image Generation: enabled, fetched and custom
+    /// models; holds no key) and its `.image-generation-settings.json.<uuid>.tmp` publish
+    /// temporary; `main/services/image-generation/settings-store.ts`, v0.7. Desktop only.
+    ImageGenerationSettings,
+    /// `app-control-operations.json`: the settings changes made from chat (v0.7). Desktop only.
+    AppControlOperations,
     /// A workspace file changed by an approved tool call.
     WorkspaceFile,
 }
@@ -330,7 +340,11 @@ impl WriteAllowlist {
             | F::TelegramState
             // v0.6 desktop-only stores: Design Studio assets and the design canvas store.
             | F::StudioAssets
-            | F::DesignCanvases => {
+            | F::DesignCanvases
+            // v0.7 desktop-only stores: Create Images and the image-generation settings.
+            | F::CreateImages
+            | F::ImageGenerationSettings
+            | F::AppControlOperations => {
                 if desktop {
                     Allowed
                 } else {
@@ -489,6 +503,10 @@ pub fn classify(path: &Path, user_data: &Path, config_dir: &Path) -> Classified 
         }
         ["studio-assets", _, ..] => F::StudioAssets,
         ["design-canvases", _, ..] | ["design-canvases-v2-backup", _, ..] => F::DesignCanvases,
+        ["create-images", _, ..] => F::CreateImages,
+        ["image-generation-settings.json"] => F::ImageGenerationSettings,
+        ["app-control-operations.json"] => F::AppControlOperations,
+        [name] if is_image_generation_settings_temporary(name) => F::ImageGenerationSettings,
         [name] if is_prompt_section_key_name(name) => F::PromptSectionKey,
         _ => return Classified::UnknownProfileFile,
     };
@@ -500,6 +518,13 @@ fn is_pending_crash_temporary(name: &str) -> bool {
     name.strip_prefix("analytics-pending-crash.json.")
         .and_then(|rest| rest.strip_suffix(".tmp"))
         .is_some_and(|pid| !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// `.image-generation-settings.json.<uuid>.tmp` (the settings store's atomic-publish temporary).
+fn is_image_generation_settings_temporary(name: &str) -> bool {
+    name.strip_prefix(".image-generation-settings.json.")
+        .and_then(|rest| rest.strip_suffix(".tmp"))
+        .is_some_and(|id| id.len() == 36 && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-'))
 }
 
 /// `<name>.log` or a rotation `<name>.log.<n>` (the diagnostics journal rotates in place).
@@ -610,6 +635,10 @@ mod tests {
         // Plan 4.7 v0.6 desktop-only stores: Design Studio assets and design canvases.
         (F::StudioAssets, Allowed, Denied),
         (F::DesignCanvases, Allowed, Denied),
+        // Plan 4.7 v0.7 desktop-only stores: Create Images and image-generation settings.
+        (F::CreateImages, Allowed, Denied),
+        (F::ImageGenerationSettings, Allowed, Denied),
+        (F::AppControlOperations, Allowed, Denied),
         (F::WorkspaceFile, PerApproval, PerApproval),
     ];
 
@@ -661,6 +690,24 @@ mod tests {
             (ud.join("design-canvases/ws-1.json"), Classified::Known(F::DesignCanvases)),
             (ud.join("design-canvases-v2-backup/ws-1.json"), Classified::Known(F::DesignCanvases)),
             (cfg.join("design-canvases/ws-1.json"), Classified::UnknownProfileFile),
+            (ud.join("create-images/index.json"), Classified::Known(F::CreateImages)),
+            (ud.join("create-images/workflows/wf-1.json"), Classified::Known(F::CreateImages)),
+            (ud.join("create-images/runs-v1.sqlite-wal"), Classified::Known(F::CreateImages)),
+            (
+                ud.join("create-images/workflows/.wf-1.json.0b6f3c1e-5d2a-4c8e-9f10-123456789abc.tmp"),
+                Classified::Known(F::CreateImages),
+            ),
+            (ud.join("create-images"), Classified::UnknownProfileFile),
+            (cfg.join("create-images/index.json"), Classified::UnknownProfileFile),
+            (ud.join("image-generation-settings.json"), Classified::Known(F::ImageGenerationSettings)),
+            (
+                ud.join(".image-generation-settings.json.0b6f3c1e-5d2a-4c8e-9f10-123456789abc.tmp"),
+                Classified::Known(F::ImageGenerationSettings),
+            ),
+            (ud.join(".image-generation-settings.json.x.tmp"), Classified::UnknownProfileFile),
+            (ud.join("image-generation-settings.json.bak"), Classified::UnknownProfileFile),
+            (cfg.join("image-generation-settings.json"), Classified::UnknownProfileFile),
+            (ud.join("app-control-operations.json"), Classified::Known(F::AppControlOperations)),
             (cfg.join("schedules.json"), Classified::UnknownProfileFile),
             (ud.join("SingletonLock"), Classified::UnknownProfileFile),
             (ud.join("rust-runs/r1/log.jsonl"), Classified::Known(F::RustRuns)),

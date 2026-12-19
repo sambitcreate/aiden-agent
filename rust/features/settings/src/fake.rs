@@ -72,6 +72,9 @@ pub struct FakeSettingsHost {
     pub restarts: usize,
     pub opened: Vec<String>,
     pub reopened: usize,
+    /// How many times a reset was confirmed, and what the host answers.
+    pub resets: usize,
+    pub reset_answer: Result<bool, String>,
     pub fail_reopen: Option<String>,
     pub usage: Option<UsageDataStatus>,
     pub fail_usage_save: bool,
@@ -128,6 +131,14 @@ pub struct FakeSettingsHost {
     pub compaction_budget_saves: Vec<(String, Option<Object>)>,
     /// Whether Appearance → Sidebar offers Inbox (Beta) (the v0.2 desktop's `sidebar.caps.inbox`).
     pub sidebar_inbox: bool,
+    /// `dockBadge`: the app icon shows the Inbox count.
+    pub dock_badge: bool,
+    /// `remote:peersList`, its live statuses, and the Add device sheet's scan.
+    pub peers: Result<Vec<aiden_peer::types::PeerHostView>, String>,
+    pub peer_statuses: Vec<aiden_peer::types::PeerHostStatus>,
+    pub peer_discovery: aiden_peer::types::PeerDiscoveryState,
+    /// How often the paired computers were read again.
+    pub peer_refreshes: usize,
     /// Settings → Hooks overview (`None` while loading).
     pub hooks_overview: Option<aiden_hooks::HooksOverview>,
     /// Settings → Hooks run logs per hook id (`None` value means still loading).
@@ -186,6 +197,8 @@ pub struct FakeSettingsHost {
     pub bot_computers_status: Option<Result<aiden_bot_computers::shared::BotComputersStatus, String>>,
     pub bot_computers_status_reads: std::cell::Cell<usize>,
     pub bot_computers_calls: Vec<String>,
+    /// Every Image Generation call, in order, with its id.
+    pub image_generation_requests: Vec<(u64, crate::image_generation::ImageGenerationRequest)>,
     pub bot_computers_settings_patches: Vec<aiden_bot_computers::shared::BotComputersSettingsPatch>,
     pub bot_computers_settings_error: Option<String>,
     pub bot_computers_base_screen_retry_error: Option<String>,
@@ -255,6 +268,8 @@ impl FakeSettingsHost {
             restarts: 0,
             opened: Vec::new(),
             reopened: 0,
+            resets: 0,
+            reset_answer: Ok(true),
             fail_reopen: None,
             usage: Some(UsageDataStatus { enabled: true, env_disabled: false, has_key: true, notice_pending: false }),
             fail_usage_save: false,
@@ -287,6 +302,11 @@ impl FakeSettingsHost {
             held_limits_saves: Vec::new(),
             compaction_budget_saves: Vec::new(),
             sidebar_inbox: false,
+            dock_badge: true,
+            peers: Ok(Vec::new()),
+            peer_statuses: Vec::new(),
+            peer_discovery: aiden_peer::types::PeerDiscoveryState::default(),
+            peer_refreshes: 0,
             hooks_overview: None,
             hooks_run_logs: std::collections::BTreeMap::new(),
             hooks_pause_error: None,
@@ -317,6 +337,7 @@ impl FakeSettingsHost {
             bot_computers_status: None,
             bot_computers_status_reads: std::cell::Cell::new(0),
             bot_computers_calls: Vec::new(),
+            image_generation_requests: Vec::new(),
             bot_computers_settings_patches: Vec::new(),
             bot_computers_settings_error: None,
             bot_computers_base_screen_retry_error: None,
@@ -641,6 +662,24 @@ impl SettingsHost for FakeSettingsHost {
     fn set_sidebar_view(&mut self, view: SidebarView) {
         self.sidebar = view;
     }
+    fn inbox_dock_badge(&self) -> bool {
+        self.dock_badge
+    }
+    fn set_inbox_dock_badge(&mut self, enabled: bool) {
+        self.dock_badge = enabled;
+    }
+    fn peer_hosts_list(&self) -> Result<Vec<aiden_peer::types::PeerHostView>, String> {
+        self.peers.clone()
+    }
+    fn peer_hosts_statuses(&self) -> Vec<aiden_peer::types::PeerHostStatus> {
+        self.peer_statuses.clone()
+    }
+    fn peer_hosts_discovery(&self) -> aiden_peer::types::PeerDiscoveryState {
+        self.peer_discovery.clone()
+    }
+    fn peer_hosts_refresh(&mut self) {
+        self.peer_refreshes += 1;
+    }
 
     fn usable_model(&self) -> Option<bool> {
         self.usable
@@ -709,6 +748,11 @@ impl SettingsHost for FakeSettingsHost {
         }
         self.reopened += 1;
         Ok(())
+    }
+
+    fn reset_onboarding(&mut self, _tx: &mut rune::Tx) -> Result<bool, String> {
+        self.resets += 1;
+        self.reset_answer.clone()
     }
 
     fn usage_data_status(&self) -> Option<UsageDataStatus> {
@@ -1205,6 +1249,10 @@ impl SettingsHost for FakeSettingsHost {
         }
         self.subagent_watchdog_revocations.push(req);
         Ok(())
+    }
+
+    fn image_generation_request(&mut self, id: u64, request: crate::image_generation::ImageGenerationRequest) {
+        self.image_generation_requests.push((id, request));
     }
 
     fn bot_computers_supported(&self) -> bool {

@@ -5,6 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
+use aiden_keymap::overrides::{EffectiveBindings, Undefined, effective_bindings};
 use aiden_shared::chat_row_state::ChatRowState;
 use aiden_shell_core::sidebar::{
     DropPlacement, GroupMenuItem, SidebarChatSort, SidebarProjectSort, SidebarRowPullRequest, SidebarView,
@@ -16,8 +17,11 @@ use aiden_ui::layers::LayerStack;
 use aiden_ui::platform::Host;
 use rune::{KeyEvent, TextEdit, Tx};
 
+use aiden_shell_core::sidebar::organize::{SidebarMachineFilter, SidebarProjectGrouping};
+
 use crate::focus_recovery::FocusRecovery;
 use crate::focus_regions::RegionSpec;
+use crate::held_modifier_reveal::{HeldModifier, chat_jump_reveal_sets, keyboard_platform};
 use crate::resize::ResizeDrag;
 use crate::roving::RovingState;
 use crate::selection::RangeSelection;
@@ -39,8 +43,7 @@ pub struct SidebarChat {
     pub busy: bool,
     /// An unsent draft: “New chat” in italics, `Unsent draft`.
     pub draft: bool,
-    /// TS `startedByChatLabel`: the title of the chat that started this one, `Some("")` when that
-    /// chat was deleted.
+    /// [`started_by_label`] for the chat or Bot that started this one.
     pub started_by_chat: Option<String>,
     /// The source chat's label when this chat is a fork.
     pub forked_from: Option<String>,
@@ -72,6 +75,21 @@ pub struct SidebarRemoteChatRef {
     pub chat_id: String,
     /// The host is not connected: the row is last-known (TS `stale`).
     pub stale: bool,
+    /// What the row's menu offers (TS `remoteChatRowActions`).
+    pub actions: Vec<crate::row_menus::RemoteRowAction>,
+    /// The host takes Pin, Mark done and Snooze (`chat-triage-v1`).
+    pub can_triage: bool,
+    /// The host takes Mark read.
+    pub can_mark_read: bool,
+}
+
+/// The Organize menu's computer choices (TS `SidebarMachineMenuOptions`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SidebarMachines {
+    /// Paired hosts by id and label; without any, the menu offers no computer choices.
+    pub hosts: Vec<(String, String)>,
+    pub filter: SidebarMachineFilter,
+    pub grouping: SidebarProjectGrouping,
 }
 
 /// A workspace that lives on a paired computer (TS `RemoteSidebarProject`).
@@ -105,6 +123,11 @@ pub struct SidebarRemoteRows {
     pub machine_labels: BTreeMap<String, Vec<String>>,
     /// The open remote chat's host-qualified key.
     pub open_key: Option<String>,
+    /// The Organize menu's computer choices.
+    pub machines: SidebarMachines,
+    /// Every paired computer's chats as the Inbox reads them, before the computer filter.
+    pub inbox: Vec<aiden_shell_core::inbox::InboxRemoteRows>,
+    pub inbox_hosts: Vec<aiden_shell_core::inbox::InboxHost>,
 }
 
 impl SidebarChat {
@@ -139,6 +162,42 @@ impl SidebarChat {
 /// TS `startedByChatLabel`.
 pub fn started_by_chat_label(title: &str) -> String {
     if title.trim().is_empty() { "Started by a deleted chat".to_owned() } else { format!("Started by “{title}”") }
+}
+
+/// What started a chat, by the name it shows (TS `ChatStartedByV1` with `ChatLeadNames`); the
+/// name is `None` (or blank) once the lead is gone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChatLead<'a> {
+    Chat(Option<&'a str>),
+    Bot(Option<&'a str>),
+}
+
+fn lead_name(name: Option<&str>) -> Option<&str> {
+    name.map(str::trim).filter(|n| !n.is_empty())
+}
+
+/// TS `startedByLabel`: the header line and the sidebar row's description.
+#[must_use]
+pub fn started_by_label(lead: ChatLead<'_>) -> String {
+    match lead {
+        ChatLead::Chat(title) => started_by_chat_label(lead_name(title).unwrap_or_default()),
+        ChatLead::Bot(name) => {
+            lead_name(name).map_or_else(|| "Started by a deleted Bot".to_owned(), |n| format!("Started by {n}"))
+        }
+    }
+}
+
+/// TS `fromLeadLabel`: the label under a message the lead sent into the chat.
+#[must_use]
+pub fn from_lead_label(lead: ChatLead<'_>) -> String {
+    match lead {
+        ChatLead::Chat(title) => {
+            lead_name(title).map_or_else(|| "From the chat that started this one".to_owned(), |t| format!("From “{t}”"))
+        }
+        ChatLead::Bot(name) => {
+            lead_name(name).map_or_else(|| "From the Bot that started this one".to_owned(), |n| format!("From {n}"))
+        }
+    }
 }
 
 /// Which destinations and studio rows exist (`AppCapabilities` and the v0.1 cut).
@@ -278,6 +337,17 @@ pub struct WorkspaceChipMenuInfo {
     pub github_url: Option<String>,
     pub can_open_terminal: bool,
     pub has_own_settings: bool,
+    /// "Attach to workspace…" / "Move to workspace…" for a saved chat.
+    pub move_chat: Option<MoveChatItem>,
+}
+
+/// The chip menu's item that changes the chat's workspace.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MoveChatItem {
+    /// A No workspace chat attaches; any other chat moves.
+    pub attach: bool,
+    /// Why it can't run now is the dialog's to say; the item only waits.
+    pub disabled: bool,
 }
 
 /// Action selected from the workspace chip dropdown menu.
@@ -289,6 +359,8 @@ pub enum WorkspaceChipAction {
     CopyFolderPath,
     CopyBranchName,
     OpenWorkspaceSettings,
+    /// Opens the Attach / Move to workspace dialog.
+    MoveChat,
 }
 
 /// One tool tab offered by the chat top bar's workspace tool buttons.
@@ -432,6 +504,9 @@ pub struct ShellUi {
     pub notice: Option<String>,
     /// The person holds the shortcut modifier: rows show their ⌘-number hints.
     pub shortcuts_revealed: bool,
+    /// The modifier chords that reveal the hints (`chatShortcutRevealModifierSets`), from the
+    /// `chat.jump.N` bindings in force.
+    pub shortcut_reveal_sets: Vec<Vec<HeldModifier>>,
     /// Host clock (ms) when a held Command modifier will reveal `⌘1-9` hints.
     pub shortcut_reveal_due_ms: Option<f64>,
     /// Target key to restore focus to when closing the active menu (overrides the anchor when
@@ -484,6 +559,12 @@ pub struct ShellUi {
 }
 
 impl ShellUi {
+    /// Follow the `chat.jump.N` bindings now in force: the chord that runs them is the one that,
+    /// held, reveals their hints.
+    pub fn follow_chat_jump_bindings(&mut self, bindings: &EffectiveBindings) {
+        self.shortcut_reveal_sets = chat_jump_reveal_sets(bindings, keyboard_platform(self.host));
+    }
+
     /// A shell in a `viewport` window, sidebar open at the saved `width` unless `collapsed`.
     pub fn new(host: Host, viewport: (f32, f32), collapsed: bool, width: f32) -> Self {
         Self {
@@ -514,6 +595,7 @@ impl ShellUi {
             dialog_state: DialogState::new(),
             notice: None,
             shortcuts_revealed: false,
+            shortcut_reveal_sets: chat_jump_reveal_sets(&effective_bindings(Undefined, None), keyboard_platform(host)),
             shortcut_reveal_due_ms: None,
             menu_return: None,
             dragging_project: None,
@@ -613,6 +695,11 @@ pub trait SidebarHost: ShellUiAccess {
     fn navigate(&mut self, path: &str, tx: &mut Tx);
     fn rename_chat(&mut self, id: &str, title: &str) -> Result<(), String>;
     fn delete_chat(&mut self, id: &str) -> Result<(), String>;
+    /// `chatDeleteTaskNote`: the scheduled tasks that post into these chats and keep running in
+    /// their own. Empty when none do.
+    fn chat_delete_task_note(&self, _ids: &[String]) -> String {
+        String::new()
+    }
     /// Open folder as workspace… answered with a folder.
     fn add_workspace_folder(&mut self, path: PathBuf, tx: &mut Tx);
     fn new_empty_workspace(&mut self, tx: &mut Tx);
@@ -701,6 +788,26 @@ pub trait SidebarHost: ShellUiAccess {
     fn clear_sidebar_scope(&mut self, _tx: &mut Tx) {}
     /// "Show only <workspace>" was chosen (TS `onRestoreScope`).
     fn restore_sidebar_scope(&mut self, _tx: &mut Tx) {}
+    /// Mark read on a paired computer's chat (TS `markRemoteChatRead`).
+    fn mark_remote_chat_read(&mut self, _host_id: &str, _chat_id: &str, _tx: &mut Tx) {}
+    /// Saves a paired computer's chat name (TS `commitRemoteRename`).
+    fn rename_remote_chat(&mut self, _host_id: &str, _chat_id: &str, _title: &str) -> Result<(), String> {
+        Ok(())
+    }
+    /// Pin, Done or Snooze on a paired computer's chat.
+    fn triage_remote_chat(
+        &mut self,
+        _host_id: &str,
+        _chat_id: &str,
+        _kind: aiden_shell_core::inbox::InboxTriageKind,
+        _until: Option<f64>,
+        _tx: &mut Tx,
+    ) {
+    }
+    /// The Organize menu chose which computers show.
+    fn set_machine_filter(&mut self, _filter: SidebarMachineFilter) {}
+    /// The Organize menu chose how workspaces group across computers.
+    fn set_project_grouping(&mut self, _grouping: SidebarProjectGrouping) {}
     /// Opens a paired computer's chat (`/host/$hostId/chat/$chatId`).
     fn open_remote_chat(&mut self, _host_id: &str, _chat_id: &str, _tx: &mut Tx) {}
     /// New chat on a paired computer, in one of its workspaces (`/host/$hostId/new`).
@@ -751,12 +858,12 @@ pub trait ChatTopBarHost: ShellUiAccess {
     }
     /// Navigates back to the fork's source chat.
     fn open_fork_source(&mut self, _source_chat_id: &str, _tx: &mut Tx) {}
-    /// Started-by-chat lineage of the open chat: `(lead_chat_id, lead_title)`.
-    fn started_by_chat(&self) -> Option<(String, String)> {
+    /// The open chat's lead: its [`started_by_label`] and the lead's path, `None` once it is gone.
+    fn started_by_chat(&self) -> Option<(String, Option<String>)> {
         None
     }
-    /// Navigates back to the lead chat that started this one.
-    fn open_started_by_chat(&mut self, _lead_chat_id: &str, _tx: &mut Tx) {}
+    /// Navigates to the lead chat or Bot that started this one.
+    fn open_started_by_chat(&mut self, _lead_path: &str, _tx: &mut Tx) {}
     /// When `Some`, the workspace chip with a folder becomes an interactive menu button.
     fn workspace_chip_menu_info(&self) -> Option<WorkspaceChipMenuInfo> {
         None

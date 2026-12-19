@@ -4,6 +4,7 @@ use aiden_icons::lucide;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::pal::Tone;
 use aiden_ui::{FocusExt, Pal, ShapeExt, Type};
+use aiden_voice::paste::DictationCopiedReason;
 use rune::{El, col, el, icon, row, text};
 
 /// Exact floating dictation pill dimensions (`renderer/pill`).
@@ -33,6 +34,13 @@ pub enum DictationPillStage {
         /// Status label (e.g. `"Pasted"` or `"Copied"`).
         label: String,
     },
+    /// The transcript was left on the clipboard instead of being pasted.
+    Copied {
+        /// Why it was not pasted.
+        reason: Option<DictationCopiedReason>,
+        /// The delivery's own message, in place of the reason's default copy.
+        message: Option<String>,
+    },
     /// Error state (optionally retryable).
     Error {
         /// Error message.
@@ -51,6 +59,8 @@ pub struct DictationPillState {
     pub level_percent: u8,
     /// A failure History kept (`savedToHistory`): one line of reason plus "Saved to History".
     pub saved_to_history: bool,
+    /// The transcription waits for an on-device model that is slow to load.
+    pub loading_model: bool,
     /// The pointer is over Retry, or it has keyboard focus: its "Retry" label shows beside the
     /// icon (`group-hover` / `group-focus-visible` on `PillErrorNotice`'s Retry).
     pub retry_revealed: bool,
@@ -63,6 +73,41 @@ pub enum RetryReveal {
     Hover(bool),
     /// Retry gained (`true`) or lost (`false`) keyboard focus.
     Focus(bool),
+}
+
+const SECURE_INPUT_TITLE: &str = "Secure Input blocked paste";
+const SECURE_INPUT_EXPLANATION: &str = "macOS Secure Input is on — usually a password field or a terminal's Secure Keyboard Entry — so automatic paste would be blocked.";
+
+/// `copiedMessage`: what the pill says about a transcript left on the clipboard.
+fn copied_message(reason: Option<DictationCopiedReason>, message: Option<&str>) -> String {
+    if let Some(message) = message.filter(|message| !message.is_empty()) {
+        return message.to_owned();
+    }
+    match reason {
+        Some(DictationCopiedReason::AccessibilityRequired) => "Copied — allow Accessibility to paste",
+        Some(DictationCopiedReason::SecureInput) => "Transcript copied — press ⌘V to paste.",
+        Some(DictationCopiedReason::PasteUnavailable) | None => "Copied to clipboard",
+    }
+    .to_owned()
+}
+
+/// `PillCopiedNotice`: the transcript is safe on the clipboard. Secure Input, which the user can't
+/// see, is named and explained; any other copy keeps its plain message.
+fn copied_notice(reason: Option<DictationCopiedReason>, detail: String, p: &Pal, t: &Type) -> El {
+    let strong = rune::TextStyle { weight: aiden_ui::typo::weight::MEDIUM, ..t.small };
+    if reason == Some(DictationCopiedReason::SecureInput) {
+        return col()
+            .key("pill-copied-notice")
+            .role("group")
+            .label(format!("{SECURE_INPUT_TITLE}. {detail} {SECURE_INPUT_EXPLANATION}"))
+            .child(text(SECURE_INPUT_TITLE).font(strong).color(p.text).truncate())
+            .child(text(detail).font(t.mini).color(p.text2).truncate());
+    }
+    col()
+        .key("pill-copied-notice")
+        .role("group")
+        .label(detail.clone())
+        .child(text(detail).font(strong).color(p.text).max_lines(2).wrap())
 }
 
 /// Render the 280×56 floating dictation pill.
@@ -94,13 +139,22 @@ pub fn dictation_pill_view_with_reveal<S: 'static>(
         DictationPillStage::Listening { preview } => {
             (p.status(Tone::Red).ink, if preview.is_empty() { "Listening…".to_string() } else { preview.clone() })
         }
+        DictationPillStage::Transcribing if state.loading_model => (p.fill_accent.rest, "Loading model…".to_string()),
         DictationPillStage::Transcribing => (p.fill_accent.rest, "Transcribing…".to_string()),
         DictationPillStage::Cleaning => (p.fill_accent.rest, "Cleaning up…".to_string()),
         DictationPillStage::Done { label } => (p.status(Tone::Green).ink, label.clone()),
+        DictationPillStage::Copied { reason, message } => (p.text2, copied_message(*reason, message.as_deref())),
         DictationPillStage::Error { message, .. } => (p.status(Tone::Red).ink, message.clone()),
     };
 
-    let dot = el().key("pill-dot").size(8.0, 8.0).circle().fill(dot_color);
+    let dot = match &state.stage {
+        // A warning, not an error: the transcript is safe on the clipboard.
+        DictationPillStage::Copied { reason: Some(DictationCopiedReason::SecureInput), .. } => {
+            icon(&lucide::SHIELD_ALERT, 16.0).color(p.status(Tone::Warning).ink)
+        }
+        DictationPillStage::Copied { .. } => icon(&lucide::CLIPBOARD_COPY, 16.0).color(dot_color),
+        _ => el().key("pill-dot").size(8.0, 8.0).circle().fill(dot_color),
+    };
 
     let mut bar = row()
         .key("dictation-pill")
@@ -134,6 +188,15 @@ pub fn dictation_pill_view_with_reveal<S: 'static>(
             }
             notice
         }
+        DictationPillStage::Copied { reason, .. } => copied_notice(*reason, label, p, t),
+        // `LiveTranscriptTail`: the newest words stay in view, older ones slide off the start.
+        DictationPillStage::Listening { preview } if !preview.is_empty() => row()
+            .key("pill-live-words")
+            .role("group")
+            .label("Live transcription")
+            .justify_end()
+            .clip_rounded(0.0)
+            .child(text(label).font(t.small).color(p.text).nowrap()),
         _ => text(label).font(t.small).color(p.text).truncate(),
     };
     bar = bar.child(label_el.grow(1.0).min_w(0.0));
@@ -148,6 +211,10 @@ pub fn dictation_pill_view_with_reveal<S: 'static>(
                     .on_press(move |s: &mut S, _tx| on_stop(s))
                     .build(p, t),
             );
+            bar = bar.child(close_button("pill-cancel", "Cancel dictation", on_dismiss, p));
+        }
+        DictationPillStage::Starting | DictationPillStage::Transcribing | DictationPillStage::Cleaning => {
+            bar = bar.child(close_button("pill-cancel", "Cancel dictation", on_dismiss, p));
         }
         // React `PillErrorNotice`: Retry and Dismiss are offered only for a failure the pill can
         // re-run, as two 24 px pill icons (RotateCcw on the accent fill, a quiet X).
@@ -188,24 +255,33 @@ pub fn dictation_pill_view_with_reveal<S: 'static>(
                         .a11y_hidden(),
                 );
             }
-            let dismiss = row()
-                .key("pill-dismiss")
-                .role("button")
-                .label("Dismiss")
-                .focusable(true)
-                .size(24.0, 24.0)
-                .items_center()
-                .justify_center()
-                .circle()
-                .hover_fill(p.control)
-                .focus_default(p)
-                .color(p.text3)
-                .child(icon(&lucide::X, 14.0).color(p.text3))
-                .on_press(move |s: &mut S| on_dismiss(s));
+            let dismiss = close_button("pill-dismiss", "Dismiss", on_dismiss, p);
             bar = bar.child(row().key("pill-error-actions").items_center().gap(4.0).child(retry).child(dismiss));
         }
         _ => {}
     }
-
     bar
+}
+
+/// The pill's quiet X.
+fn close_button<S: 'static>(
+    key: &'static str,
+    label: &'static str,
+    on_press: impl Fn(&mut S) + 'static,
+    p: &Pal,
+) -> El {
+    row()
+        .key(key)
+        .role("button")
+        .label(label)
+        .focusable(true)
+        .size(24.0, 24.0)
+        .items_center()
+        .justify_center()
+        .circle()
+        .hover_fill(p.control)
+        .focus_default(p)
+        .color(p.text3)
+        .child(icon(&lucide::X, 14.0).color(p.text3))
+        .on_press(move |s: &mut S| on_press(s))
 }

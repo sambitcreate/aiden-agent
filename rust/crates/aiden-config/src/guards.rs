@@ -9,6 +9,7 @@
 
 use std::collections::HashSet;
 
+use aiden_json::guards::as_string;
 use aiden_json::{Object, Value};
 use aiden_shared::js;
 use aiden_shared::skill_provenance::normalize_safe_skill_text;
@@ -185,6 +186,31 @@ pub fn is_configured_skill(value: &Value) -> bool {
     }
     normalize_safe_skill_text(Some(name), "skill name", SAFE_NAME_CHARACTERS, false).is_ok()
         && normalize_safe_skill_text(Some(description), "skill description", SAFE_DESCRIPTION_CHARACTERS, true).is_ok()
+}
+
+/// `parseSkill` (`main/handlers/phase2-parse.ts`): a skill from the editor as the record to save,
+/// with its optional fields defaulted and unknown ones dropped.
+pub fn parse_skill(value: &Value) -> Result<Value, String> {
+    let Some(input) = value.as_object() else { return Err("Invalid skill payload.".to_owned()) };
+    let required = |key: &str| as_string(input.get(key), key).map_err(|error| error.to_string());
+    let id = required("id")?;
+    if js::trim(id).is_empty() {
+        return Err("Expected non-empty string for \"id\".".to_owned());
+    }
+    if js_len(id) > MAX_CONFIG_ID_LENGTH {
+        return Err(format!("Expected \"id\" to be at most {MAX_CONFIG_ID_LENGTH} characters."));
+    }
+    let skill = aiden_json::json!({
+        "id": id,
+        "name": required("name")?,
+        "description": str_of(input, "description").unwrap_or_default(),
+        "instructions": str_of(input, "instructions").unwrap_or_default(),
+        "enabled": input.get("enabled").and_then(Value::as_bool).unwrap_or(true)
+    });
+    if !is_configured_skill(&skill) {
+        return Err("Skill payload exceeds Aiden's configured-skill safety limits.".to_owned());
+    }
+    Ok(skill)
 }
 
 /// `isConfiguredSkillList`.

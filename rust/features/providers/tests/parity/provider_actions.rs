@@ -505,12 +505,23 @@ fn enter_in_an_editor_text_field_saves_and_escape_still_cancels() {
 
     // Return on a focused button is that button's; Cmd+Return saves from anywhere in the dialog.
     click(&mut h, manage);
-    let sent = h.state().requests.len();
     h.focus("provider-editor-discover");
     h.press("Enter");
     h.settle();
-    assert_eq!(h.state().requests.len(), sent, "plain Return on a button does not save");
+    assert!(
+        matches!(h.state().last_request(), Some((_, ProvidersRequest::Discover { .. }))),
+        "plain Return on a button presses it and does not save: {:?}",
+        h.state().last_request()
+    );
     assert!(dialog_open(&h));
+    h.update(|s, tx| {
+        s.respond(
+            ProvidersReply::Discovered(Ok(Discovery { models: vec!["qwen-coder".into()], ..Discovery::default() })),
+            tx,
+        )
+    });
+    h.settle();
+    let sent = h.state().requests.len();
     h.press("mod+Enter");
     h.settle();
     assert_eq!(h.state().requests.len(), sent + 1);

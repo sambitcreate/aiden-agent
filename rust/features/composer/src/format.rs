@@ -169,9 +169,13 @@ pub struct WorkspaceMenuList {
     pub all_count: usize,
 }
 
-/// `workspaceMenuList`. Typed paths are not offered in v0.1 (D10), so every query searches.
+/// `workspaceMenuList`: the recent few (all once expanded), a search over every workspace, or no
+/// row for a typed path, which its own row answers.
 pub fn workspace_menu_list(choices: &[WorkspaceChoice], query: &str, expanded: bool) -> WorkspaceMenuList {
     let search = query.trim();
+    if crate::workspace_menu::is_workspace_path_query(search) {
+        return WorkspaceMenuList { heading: "Matches", rows: Vec::new(), all_count: 0 };
+    }
     if !search.is_empty() {
         let mut scored: Vec<(usize, &WorkspaceChoice)> = choices
             .iter()

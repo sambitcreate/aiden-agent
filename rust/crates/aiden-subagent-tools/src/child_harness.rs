@@ -468,6 +468,9 @@ impl SubagentChildHarness {
             ids: spec.ids.clone(),
             on_event: None,
         })?
+        .with_local_compiler(aiden_compaction::vcc::local_compiler(
+            aiden_subagents::safe_text::sanitize_credential_text,
+        ))
         .with_summary_runtime(Arc::new(summary_runtime));
         // One child, one session: its ledger holds only its own last request and goes with it.
         let prefixes = SideCallPrefixLedger::new(SideCallPrefixLedgerSettings {
@@ -501,7 +504,7 @@ impl SubagentChildHarness {
             .as_ref()
             .map(|prefix| aiden_pi_ai::transcript::current_tools(&prefix.messages))
             .unwrap_or_default();
-        let tools: Vec<Arc<dyn AgentTool>> = spec
+        let mut tools: Vec<Arc<dyn AgentTool>> = spec
             .tools
             .into_iter()
             .map(|tool| {
@@ -513,6 +516,13 @@ impl SubagentChildHarness {
                 Arc::new(ChildTool { tool, parameters, constrained_sampling }) as Arc<dyn AgentTool>
             })
             .collect();
+        // A cached fork keeps the parent's exact declarations; any other child can recall its own history.
+        if spec.cached_fork_prefix.is_none() {
+            tools.push(Arc::new(aiden_compaction::vcc::RecallTool::new(
+                session.clone(),
+                aiden_subagents::safe_text::sanitize_credential_text,
+            )));
+        }
         // TS cached fork: the child extends the parent's request byte for byte, so the parent's
         // system head (its prompt and tool declarations) stays the child's head unchanged.
         let mut initial_messages = spec.initial_messages;

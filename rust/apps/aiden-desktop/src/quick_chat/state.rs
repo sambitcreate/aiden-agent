@@ -1465,11 +1465,33 @@ pub fn handle_attach_workspace<H: QuickChatHost>(host: &mut H, workspace_id: &st
         return;
     };
     host.qc_suppress_blur(10_000);
-    if let Ok(Some(attached)) = host.qc_attach_workspace(&chat.id, workspace_id) {
-        host.qc_state_mut().chat = Some(attached);
-        host.qc_state_mut().attach_dialog_open = false;
-        host.qc_state_mut().status_menu_open = false;
+    match host.qc_attach_workspace(&chat.id, workspace_id) {
+        Ok(Some(attached)) => {
+            host.qc_state_mut().chat = Some(attached);
+            host.qc_state_mut().attach_dialog_open = false;
+            host.qc_state_mut().status_menu_open = false;
+        }
+        Ok(None) => {}
+        Err(message) => host.qc_toast_error(&message),
     }
+}
+
+/// `chatsApi.attachToWorkspace`: the files in the chat's temporary folder come along, so nothing it
+/// made is lost; an existing file in the project is never overwritten.
+pub(crate) fn attach_quick_chat(
+    chats: &aiden_chats::application::ChatApplicationService<crate::chat_application::DesktopChatApplicationDeps>,
+    chat_id: &str,
+    workspace_id: &str,
+) -> Result<aiden_json::Object, String> {
+    use aiden_chats::application::{AttachFileAction, AttachOptions, AttachTarget, ChatMutationOptions};
+    let has_files = chats.inspect_attach_files(chat_id)?.has_files;
+    let options = AttachOptions {
+        mutation: ChatMutationOptions { reject_feature_owned: true, ..ChatMutationOptions::default() },
+        file_action: has_files.then_some(AttachFileAction::Copy),
+        owner: None,
+    };
+    let target = AttachTarget::Workspace(workspace_id.to_owned());
+    chats.attach_to_workspace(chat_id, &target, &options).map(|result| result.chat)
 }
 
 /// Discard active ephemeral chat and return to State 1 Starter.

@@ -31,7 +31,7 @@ pub struct ExcludedCase {
     pub title: String,
     /// Why.
     pub reason: String,
-    /// When it ports (`v0.2`...`later`), or `n/a` with an `naCategory`.
+    /// When it ports (`v0.1`...`v0.7`), or `n/a` with an `naCategory`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub milestone: Option<String>,
     /// `electron-source-grep` for cases that only grep Electron or TS source; `js-runtime-only`
@@ -68,7 +68,7 @@ pub struct Entry {
     pub spec: String,
     /// Test kind.
     pub kind: String,
-    /// `v0.1`...`v0.6`, `later`, `n/a`.
+    /// `v0.1`...`v0.7`, `later`, `n/a`.
     pub milestone: String,
     /// `pending`, `partial`, `ported`, `not-applicable`, `ts-removed`.
     pub status: String,
@@ -118,7 +118,7 @@ pub const AREAS: [&str; 17] = [
 /// Allowed `kind` values.
 pub const KINDS: [&str; 8] = ["unit", "integration", "contract", "view", "golden", "e2e", "source-contract", "policy"];
 /// Allowed `milestone` values.
-pub const MILESTONES: [&str; 8] = ["v0.1", "v0.2", "v0.3", "v0.4", "v0.5", "v0.6", "later", "n/a"];
+pub const MILESTONES: [&str; 9] = ["v0.1", "v0.2", "v0.3", "v0.4", "v0.5", "v0.6", "v0.7", "later", "n/a"];
 /// Allowed `status` values.
 pub const STATUSES: [&str; 5] = ["pending", "partial", "ported", "not-applicable", "ts-removed"];
 /// Allowed `naCategory` values.

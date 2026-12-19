@@ -6,14 +6,17 @@ use std::sync::Arc;
 
 use aiden_chats::triage::{ChatTriageStore, TriageEntry, TriagePatch, TriageResult};
 use aiden_core::Clock;
+use aiden_peer::hosts::host_chat_adapter::HostChatAdapter as _;
+use aiden_peer::hosts::remote_host_adapter::{self, RemoteHostAdapter};
+use aiden_peer::hosts::sidebar_remote_groups::RemoteSidebarChat;
 use aiden_shared::chat_row_state::ChatRowState;
 use aiden_shell_core::dock_badge::{
     InboxBadgeActivity, InboxBadgeDriver, InboxBadgeInput, InboxBadgeLocal, InboxBadgeLocalChat, inbox_badge_count,
 };
 use aiden_shell_core::dock_icon::{DockIconSurface, apply_dock_icon};
 use aiden_shell_core::inbox::{
-    ChatTriageEntry, ChatTriagePatch, ChatTriageResult, ClockFormat, InboxTriageController, InboxTriageKind,
-    InboxTriageRow, InboxTriageTarget, TriageWriteOutcome, inbox_shortcut_targets,
+    ChatTriageEntry, ChatTriagePatch, ChatTriageResult, ClockFormat, InboxReadBoundary, InboxTriageController,
+    InboxTriageKind, InboxTriageRow, InboxTriageTarget, PendingTriageWrite, TriageWriteOutcome, inbox_shortcut_targets,
 };
 use aiden_shell_core::route::Route;
 use aiden_shell_core::sidebar::organize::{LOCAL_SIDEBAR_HOST_ID, SidebarView, project_order_key};
@@ -286,24 +289,107 @@ fn triage_row(chat_id: &str) -> InboxTriageRow {
     }
 }
 
+/// A paired computer's chat for triage, with the entry its summary reports.
+pub fn remote_triage_row(chat: &RemoteSidebarChat) -> InboxTriageRow {
+    InboxTriageRow {
+        target: InboxTriageTarget {
+            key: chat.key.clone(),
+            host_id: chat.host_id.clone(),
+            chat_id: chat.chat_id.clone(),
+        },
+        reported: chat.triage.as_ref().map(crate::peer_sidebar::shell_triage),
+        read_through: Some(InboxReadBoundary {
+            last_assistant_at: chat.last_assistant_at.map(|t| t as f64),
+            last_assistant_message_id: chat.last_assistant_message_id.clone(),
+        }),
+    }
+}
+
+/// `sendWrites`: this computer's go to `chat-triage.json`, a paired computer's over one connection
+/// each. Outcomes keep the writes' order.
+fn send_writes(app: &App, writes: &[PendingTriageWrite]) -> Vec<TriageWriteOutcome> {
+    let mut adapters: HashMap<&str, Option<Arc<RemoteHostAdapter>>> = HashMap::new();
+    let mut outcomes = Vec::with_capacity(writes.len());
+    for w in writes {
+        let target = &w.row.target;
+        if target.host_id == LOCAL_SIDEBAR_HOST_ID {
+            let patch = to_store_patch(&w.patch);
+            outcomes.push(match app.inbox.triage_store.set(&target.chat_id, &patch, Some(w.if_revision)) {
+                Ok(res) => TriageWriteOutcome::Result(to_shell_result(res)),
+                Err(err) => TriageWriteOutcome::Error(err.to_string()),
+            });
+            continue;
+        }
+        let adapter =
+            adapters.entry(&target.host_id).or_insert_with(|| crate::peer_sidebar::open_adapter(app, &target.host_id));
+        let Some(adapter) = adapter else {
+            outcomes.push(TriageWriteOutcome::Error(crate::peer_sidebar::UNPAIRED.to_owned()));
+            continue;
+        };
+        let patch = remote_host_adapter::ChatTriagePatch {
+            pinned: w.patch.pinned,
+            done: w.patch.done,
+            restore_done_at: w.patch.restore_done_at.map(|t| t as i64),
+            snooze_until: w.patch.snooze_until.map(|until| until.map(|t| t as i64)),
+        };
+        let sent = app.peers.run_async(adapter.set_triage(&target.chat_id, patch, Some(w.if_revision as u64)));
+        outcomes.push(match sent {
+            Ok(remote_host_adapter::ChatTriageResult::Ok(entry)) => {
+                TriageWriteOutcome::Result(ChatTriageResult::Ok(crate::peer_sidebar::shell_triage(&entry)))
+            }
+            Ok(remote_host_adapter::ChatTriageResult::RevisionConflict { current_revision }) => {
+                TriageWriteOutcome::Result(ChatTriageResult::RevisionConflict {
+                    entry: None,
+                    current_revision: current_revision.map(|r| r as f64),
+                })
+            }
+            Err(err) => TriageWriteOutcome::Error(err.message),
+        });
+    }
+    for adapter in adapters.into_values().flatten() {
+        adapter.dispose();
+    }
+    outcomes
+}
+
 /// Apply an Inbox triage action (Pin/Unpin/Done/Undone/Snooze/Unsnooze), write to
 /// `chat-triage.json`, and show the Undo toast.
 pub fn apply_triage(app: &mut App, chat_id: &str, kind: InboxTriageKind, until: Option<f64>) {
+    let mut row = triage_row(chat_id);
+    let chat = app.sidebar.chats.iter().find(|c| c.id == chat_id);
+    row.read_through =
+        chat.map(|c| InboxReadBoundary { last_assistant_at: c.last_assistant_at, last_assistant_message_id: None });
+    let unseen_failure = chat.is_some_and(|c| c.failed && c.unread);
+    act(app, row, kind, until, unseen_failure);
+}
+
+/// [`apply_triage`] on a paired computer's chat.
+pub fn apply_remote_triage(app: &mut App, host_id: &str, chat_id: &str, kind: InboxTriageKind, until: Option<f64>) {
+    let Some(chat) = crate::peer_sidebar::remote_chat(app, host_id, chat_id) else { return };
+    act(app, remote_triage_row(&chat), kind, until, chat.last_run_failed && chat.unread);
+}
+
+/// `triage.act`. Done or Snooze on unseen failed output also marks it read once the triage landed,
+/// or the row would stay in Needs you; Undo doesn't reverse the read.
+fn act(app: &mut App, row: InboxTriageRow, kind: InboxTriageKind, until: Option<f64>, unseen_failure: bool) {
     let now = app.now() as f64;
     let utc_offset_ms = app.sidebar.utc_offset_ms;
-    let row = triage_row(chat_id);
-    let (token, writes) = app.inbox.ctrl.begin_act(kind, vec![row], until, false, now);
-    let mut outcomes = Vec::with_capacity(writes.len());
-    for w in &writes {
-        let patch = to_store_patch(&w.patch);
-        let outcome = match app.inbox.triage_store.set(&w.row.target.chat_id, &patch, Some(w.if_revision)) {
-            Ok(res) => TriageWriteOutcome::Result(to_shell_result(res)),
-            Err(err) => TriageWriteOutcome::Error(err.to_string()),
-        };
-        outcomes.push(outcome);
-    }
+    let mark_read = unseen_failure && matches!(kind, InboxTriageKind::Done | InboxTriageKind::Snooze);
+    let (token, writes) = app.inbox.ctrl.begin_act(kind, vec![row], until, mark_read, now);
+    let outcomes = send_writes(app, &writes);
     let clock = app.inbox.clock_format;
-    let effects = app.inbox.ctrl.finish_act(token, outcomes, now, utc_offset_ms, clock);
+    let mut effects = app.inbox.ctrl.finish_act(token, outcomes, now, utc_offset_ms, clock);
+    for row in &effects.rows_to_mark_read {
+        let target = &row.target;
+        if target.host_id == LOCAL_SIDEBAR_HOST_ID {
+            mark_chat_read(app, &target.chat_id);
+        } else if let Some(chat) = crate::peer_sidebar::remote_chat(app, &target.host_id, &target.chat_id)
+            && let Err(message) = crate::peer_sidebar::send_chat_read(app, &chat)
+        {
+            effects.error_toasts.push(app.inbox.ctrl.mark_read_failed(&target.key, &message));
+        }
+        app.inbox.ctrl.settle_reads(std::slice::from_ref(&target.key));
+    }
     app.inbox.reload_snapshot();
     for msg in effects.error_toasts {
         app.toast_error_now(&msg, None);
@@ -319,6 +405,7 @@ pub fn apply_triage(app: &mut App, chat_id: &str, kind: InboxTriageKind, until: 
         };
         app.toasts.push(spec, crate::app::toast_height(false), now);
     }
+    crate::peer_sidebar::refresh_rows(app);
     app.sync();
 }
 
@@ -328,20 +415,13 @@ pub fn undo_triage(app: &mut App) {
     let Some((token, writes)) = app.inbox.ctrl.begin_undo(now) else {
         return;
     };
-    let mut outcomes = Vec::with_capacity(writes.len());
-    for w in &writes {
-        let patch = to_store_patch(&w.patch);
-        let outcome = match app.inbox.triage_store.set(&w.row.target.chat_id, &patch, Some(w.if_revision)) {
-            Ok(res) => TriageWriteOutcome::Result(to_shell_result(res)),
-            Err(err) => TriageWriteOutcome::Error(err.to_string()),
-        };
-        outcomes.push(outcome);
-    }
+    let outcomes = send_writes(app, &writes);
     app.inbox.ctrl.finish_undo(token, outcomes);
     app.inbox.reload_snapshot();
     if let Some(toast) = app.inbox.ctrl.triage_toast.clone() {
         app.toast_now(if toast.is_error { ToastKind::Error } else { ToastKind::Normal }, &toast.title, None);
     }
+    crate::peer_sidebar::refresh_rows(app);
     app.sync();
 }
 

@@ -170,6 +170,13 @@ pub fn match_text(text: &str, query: &str) -> Option<TextMatch> {
     letter_ranges(&haystack, &letters).map(|ranges| TextMatch { score: LETTERS, ranges })
 }
 
+/// `titleRanges`: the ranges to mark in a title whose row was ranked elsewhere: only a whole,
+/// word-start or initials match, never scattered letters.
+#[must_use]
+pub fn title_ranges(title: &str, query: &str) -> Vec<MatchRange> {
+    match_text(title, query).filter(|m| m.score >= INITIALS).map(|m| m.ranges).unwrap_or_default()
+}
+
 fn keyword_score(keyword: &str, needle: &[char]) -> u32 {
     let original: Vec<char> = keyword.chars().collect();
     let haystack = fold(keyword);

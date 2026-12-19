@@ -1,6 +1,7 @@
 //! `MessageAttachments` (`renderer/components/message-attachments.tsx`): images inline, other
 //! files as cards; a visual's snapshot never shows beside the visual it stands for.
 
+use aiden_chats::image_dimensions::image_pixel_size;
 use aiden_markdown::MarkdownTheme;
 use aiden_protocol::{Attachment, AttachmentKind, ChatMessage};
 use aiden_transcript_core::effects::{ImageAction, TranscriptEffect};
@@ -161,6 +162,35 @@ fn caption_action<H: TranscriptHost + 'static>(
         .group_opacity(0.0, 1.0)
 }
 
+/// The caption under an assistant image: its name and size; the actions follow them.
+fn caption_row(item_key: &str, attachment: &Attachment, theme: &MarkdownTheme) -> El {
+    row()
+        .key(format!("{item_key}-caption"))
+        .w_full()
+        .items_center()
+        .gap(2.0)
+        .pl(4.0)
+        .mt(4.0)
+        // `size="small"`: the height its icon buttons give the row.
+        .min_h(28.0)
+        .child(
+            text(format!("{} · {}", attachment.name.as_str(), file_size(attachment.size)))
+                .font(theme.ty.mini)
+                .color(theme.pal.text3)
+                .truncate()
+                .grow(1.0)
+                .min_w(0.0),
+        )
+}
+
+/// An image's natural shape within the box its message gives it: 22.5rem by 20rem for an
+/// assistant image, 10rem tall for one the person sent. It is never upscaled.
+fn inline_box(width: f32, height: f32, user: bool) -> (f32, f32) {
+    let (width, height) = (width.max(1.0), height.max(1.0));
+    let scale = if user { 160.0 / height } else { (360.0 / width).min(320.0 / height) }.min(1.0);
+    (width * scale, height * scale)
+}
+
 /// The attachments of one message, keyed `{key}-attachments`; `None` when none show.
 /// `image_chat` is the chat of a settled assistant response whose images are stored in it
 /// (`MessageImageActions`): its images get Copy and Save under them.
@@ -186,6 +216,11 @@ pub fn view<H: TranscriptHost + 'static>(
     for a in visible {
         let item_key = format!("{key}-attachment-{}", a.id);
         let picture = if shows_inline(a) { Some(host.attachment_image(a)) } else { None };
+        // The box is reserved from the header, so a long history never shifts as images decode.
+        let reserved = || {
+            let (w, h) = a.data.as_deref().and_then(|data| image_pixel_size(&a.mime_type, data))?;
+            Some(inline_box(w as f32, h as f32, user))
+        };
         match picture {
             Some(AttachmentImage::Ready(image)) => {
                 let mut e = rune::el()
@@ -194,11 +229,9 @@ pub fn view<H: TranscriptHost + 'static>(
                     .label(a.name.as_str().to_owned())
                     .squircle(aiden_theme::generated::RADII.card)
                     .pixels(image.pixels());
-                if let Some([w, h]) = image.size() {
-                    let max_h = if user { 160.0 } else { 512.0 };
-                    let (w, h) = (w as f32, (h as f32).max(1.0));
-                    let scale = (max_h / h).min(1.0);
-                    e = e.w(w * scale).h(h * scale);
+                let size = image.size().map(|[w, h]| inline_box(w as f32, h as f32, user));
+                if let Some((w, h)) = reserved().or(size) {
+                    e = e.w(w).h(h);
                 }
                 let preview_key = format!("{item_key}-preview");
                 let full_view = ExpandedImage {
@@ -241,7 +274,6 @@ pub fn view<H: TranscriptHost + 'static>(
                 // Copy and Save only for a chat this computer stores (`imageActions`).
                 match (!user).then_some(image_chat) {
                     Some(chat_id) => {
-                        let t = &theme.ty;
                         let expand_view = full_view.clone();
                         let expand_btn = Button::<H>::new(format!("{item_key}-expand"), "Expand")
                             .variant(Variant::Transparent)
@@ -253,21 +285,7 @@ pub fn view<H: TranscriptHost + 'static>(
                             .build(&theme.pal, &theme.ty)
                             .help("Expand")
                             .group_opacity(0.0, 1.0);
-                        let caption = row()
-                            .key(format!("{item_key}-caption"))
-                            .w_full()
-                            .items_center()
-                            .gap(2.0)
-                            .pl(4.0)
-                            .mt(4.0)
-                            .child(
-                                text(format!("{} · {}", a.name.as_str(), file_size(a.size)))
-                                    .font(t.mini)
-                                    .color(p.text3)
-                                    .truncate()
-                                    .grow(1.0)
-                                    .min_w(0.0),
-                            )
+                        let caption = caption_row(&item_key, a, theme)
                             .child(expand_btn)
                             .children(chat_id.map(|chat_id| {
                                 caption_action::<H>(
@@ -307,16 +325,25 @@ pub fn view<H: TranscriptHost + 'static>(
                 any_image = true;
             }
             Some(AttachmentImage::Pending) => {
-                images = images.child(
-                    rune::el()
-                        .key(item_key)
-                        .role("image")
-                        .label(a.name.as_str().to_owned())
-                        .w(160.0)
-                        .h(120.0)
-                        .squircle(aiden_theme::generated::RADII.card)
-                        .fill(p.control),
-                );
+                let (w, h) = reserved().unwrap_or((160.0, 120.0));
+                let placeholder = rune::el()
+                    .key(item_key.clone())
+                    .role("image")
+                    .label(a.name.as_str().to_owned())
+                    .w(w)
+                    .h(h)
+                    .squircle(aiden_theme::generated::RADII.card)
+                    .fill(p.control);
+                images = images.child(if user {
+                    placeholder
+                } else {
+                    // The caption row keeps its place too.
+                    col()
+                        .key(format!("{item_key}-figure"))
+                        .min_w(144.0)
+                        .child(placeholder)
+                        .child(caption_row(&item_key, a, theme))
+                });
                 any_image = true;
             }
             Some(AttachmentImage::Failed) | None => {

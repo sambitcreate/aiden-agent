@@ -84,6 +84,7 @@ fn fixture_host(story: &str, size: (f32, f32), dark: bool, active: Option<&str>)
             id: text(w, "id"),
             name: text(w, "name"),
             folder_path: w.get("folderPath").and_then(Value::as_str).map(str::to_owned),
+            worktree_branch: None,
             no_workspace: w.get("noWorkspace").and_then(Value::as_bool).unwrap_or(false),
             created_at: number(w, "createdAt"),
             updated_at: number(w, "updatedAt"),

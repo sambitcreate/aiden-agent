@@ -89,6 +89,49 @@ pub fn spending_notice<H: ComposerHost + 'static>(status: &SpendingStatus, allow
     }
 }
 
+/// The "Compact first?" offer: returning to a large chat whose prompt cache expired, while the
+/// model writes the summaries (`composer.tsx`, `expiredCacheReturn.offer`).
+pub fn expired_cache_offer<H: ComposerHost + 'static>(tokens: f64, p: &Pal, t: &Type) -> El {
+    let tokens = aiden_composer_core::context_pressure::format_context_token_count(tokens);
+    row()
+        .key("composer-expired-cache-offer")
+        .flex_wrap()
+        .items_center()
+        .justify_between()
+        .gap(8.0)
+        .px(6.0)
+        .pb(4.0)
+        .child(
+            text(format!("The prompt cache expired, so the next message resends ~{tokens} tokens."))
+                .font(t.small)
+                .color(p.text3)
+                .wrap()
+                .min_w(0.0)
+                .shrink(),
+        )
+        .child(
+            row()
+                .items_center()
+                .gap(4.0)
+                .child(
+                    Button::<H>::new("composer-compact-first", "Compact first?")
+                        .variant(Variant::Muted)
+                        .size(Size::Small)
+                        .on_press(|h: &mut H, _| h.accept_expired_cache_offer())
+                        .build(p, t),
+                )
+                .child(
+                    Button::<H>::new("composer-dismiss-compaction-offer", "Dismiss compaction suggestion")
+                        .variant(Variant::Transparent)
+                        .size(Size::Small)
+                        .icon(&lucide::X)
+                        .icon_only()
+                        .on_press(|h: &mut H, _| h.dismiss_expired_cache_offer())
+                        .build(p, t),
+                ),
+        )
+}
+
 trait CircleFill {
     fn circle_fill(self, c: rune::Color) -> Self;
 }

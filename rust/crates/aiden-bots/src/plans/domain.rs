@@ -7,7 +7,7 @@
 //! authority logic reads, so Wave H2 can adapt its runtime admission to them.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
@@ -854,15 +854,7 @@ impl BotAccessTargetDeps {
     }
 }
 
-/// `isPathInside`: `candidate` is `root` or a descendant of it (lexical, component-wise).
-pub fn is_path_inside(root: &Path, candidate: &Path) -> bool {
-    let root_components: Vec<Component<'_>> = root.components().collect();
-    let candidate_components: Vec<Component<'_>> = candidate.components().collect();
-    if candidate_components.len() < root_components.len() {
-        return false;
-    }
-    candidate_components.iter().zip(root_components.iter()).all(|(a, b)| a == b)
-}
+pub use aiden_fs::path_containment::is_path_inside;
 
 fn lexical_absolute(path: &Path) -> PathBuf {
     if path.is_absolute() {

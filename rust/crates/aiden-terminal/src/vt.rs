@@ -25,6 +25,13 @@ pub const CURSOR_BLINK_MS: i64 = 500;
 pub const WIDE_CONTINUATION: char = '\u{0}';
 /// Most CSI parameters kept per sequence; the rest are dropped (no unbounded growth).
 const MAX_CSI_PARAMS: usize = 32;
+/// Most bytes of combining marks one cell keeps, so output cannot grow a single cell forever.
+const MAX_CLUSTER_BYTES: usize = 1024 * 1024;
+/// Most keyboard-flag levels a program can push (`CSI > flags u`); the oldest goes first.
+const MAX_KITTY_STACK: usize = 8;
+/// Kitty keyboard flags this terminal honours: disambiguate (1), alternate keys (4), report all
+/// keys (8) and associated text (16). Event types (2) are left out: only presses arrive here.
+const SUPPORTED_KITTY_FLAGS: u8 = 0b1_1101;
 /// Maximum bytes buffered for one OSC sequence (OSC 8 URIs / OSC 133 marks).
 const MAX_OSC_BYTES: usize = 4_096;
 
@@ -233,20 +240,75 @@ pub struct ScreenLine {
     pub wrapped: bool,
     /// Explicit OSC 8 hyperlink spans `(start_col, end_col_exclusive, uri)`.
     pub hyperlinks: Vec<(u16, u16, Arc<str>)>,
+    /// Combining marks written after a cell's character, `(column, marks)` by column.
+    pub combining: Vec<(u16, String)>,
 }
 
 impl ScreenLine {
     fn blank(cols: usize) -> Self {
-        Self { cells: vec![Cell::default(); cols], wrapped: false, hyperlinks: Vec::new() }
+        Self { cells: vec![Cell::default(); cols], wrapped: false, hyperlinks: Vec::new(), combining: Vec::new() }
     }
 
     /// Plain text of the line with trailing spaces trimmed (`surface.ts:1995`).
     pub fn text(&self) -> String {
-        let mut s: String = self.cells.iter().map(|c| c.ch).filter(|&ch| ch != WIDE_CONTINUATION).collect();
+        let mut s = self.slice_text(0, self.cells.len());
         while s.ends_with(' ') {
             s.pop();
         }
         s
+    }
+
+    /// The combining marks on the character at `col`.
+    pub fn marks_at(&self, col: usize) -> Option<&str> {
+        let col = u16::try_from(col).ok()?;
+        let at = self.combining.binary_search_by_key(&col, |(c, _)| *c).ok()?;
+        self.combining.get(at).map(|(_, marks)| marks.as_str())
+    }
+
+    /// The whole grapheme cluster of the cell at `col`: its character and every combining mark
+    /// on it (`ghosttyCellText`). Empty for a cell that holds no character of its own.
+    pub fn cell_text(&self, col: usize) -> String {
+        self.slice_text(col, col.saturating_add(1))
+    }
+
+    /// The text of columns `start..end`, spaces kept.
+    fn slice_text(&self, start: usize, end: usize) -> String {
+        let mut out = String::new();
+        for (col, cell) in self.cells.iter().enumerate().take(end).skip(start) {
+            if cell.ch == WIDE_CONTINUATION {
+                continue;
+            }
+            out.push(cell.ch);
+            if !self.combining.is_empty()
+                && let Some(marks) = self.marks_at(col)
+            {
+                out.push_str(marks);
+            }
+        }
+        out
+    }
+
+    fn push_mark(&mut self, col: usize, mark: char) {
+        let Ok(col) = u16::try_from(col) else { return };
+        match self.combining.binary_search_by_key(&col, |(c, _)| *c) {
+            Ok(at) => {
+                if let Some((_, marks)) = self.combining.get_mut(at)
+                    && marks.len() + mark.len_utf8() <= MAX_CLUSTER_BYTES
+                {
+                    marks.push(mark);
+                }
+            }
+            Err(at) => self.combining.insert(at, (col, mark.to_string())),
+        }
+    }
+
+    fn drop_marks(&mut self, start: usize, end: usize) {
+        self.combining.retain(|(c, _)| usize::from(*c) < start || usize::from(*c) >= end);
+    }
+
+    fn set_cols(&mut self, cols: usize) {
+        self.cells.resize(cols, Cell::default());
+        self.drop_marks(cols, usize::MAX);
     }
 
     /// Returns the explicit OSC 8 hyperlink URI at `col`, if any.
@@ -297,6 +359,7 @@ impl ScreenLine {
         for cell in &mut self.cells[s..e] {
             *cell = Cell { ch: ' ', style };
         }
+        self.drop_marks(s, e);
         if !self.hyperlinks.is_empty() && s < e {
             let s16 = s as u16;
             let e16 = e as u16;
@@ -330,6 +393,17 @@ pub struct CellPoint {
 pub struct SelectionRange {
     pub start: CellPoint,
     pub end: CellPoint,
+}
+
+/// Where the viewport sits in the whole buffer, in rows (`scrollbarState`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScrollbarState {
+    /// Scrollback and screen rows together.
+    pub total: usize,
+    /// The first visible row.
+    pub offset: usize,
+    /// Visible rows.
+    pub len: usize,
 }
 
 #[derive(Clone, Debug)]
@@ -405,6 +479,8 @@ pub struct VtScreen {
     sync_paint_deadline_ms: Option<i64>,
     /// Deadline for the currently open synchronized group.
     sync_group_deadline_ms: Option<i64>,
+    /// Whether this write closed a synchronized group (`onSynchronizedOutputEnd`).
+    sync_group_closed: bool,
     /// Frozen frame shown while DEC 2026 synchronized output is active.
     presented_frame: Option<PresentedFrame>,
     /// DEC mouse reporting modes (1000, 1002, 1003, 1006).
@@ -421,6 +497,10 @@ pub struct VtScreen {
     responses: Vec<u8>,
     /// DECCKM (`CSI ? 1 h`): arrow keys send `ESC O x` instead of `ESC [ x`.
     application_cursor: bool,
+    /// Kitty keyboard flags pushed by the program on this screen, the last one in force.
+    kitty_flags: Vec<u8>,
+    /// The other screen's kitty flags (main and alternate keep their own).
+    kitty_flags_other: Vec<u8>,
     /// Bracketed paste (`CSI ? 2004 h`).
     bracketed_paste: bool,
     /// Active OSC 8 hyperlink URI applied to newly written cells.
@@ -456,6 +536,7 @@ impl VtScreen {
             synchronized_output: false,
             sync_paint_deadline_ms: None,
             sync_group_deadline_ms: None,
+            sync_group_closed: false,
             presented_frame: None,
             mouse_mode_1000: false,
             mouse_mode_1002: false,
@@ -465,6 +546,8 @@ impl VtScreen {
             utf8_pending: Vec::new(),
             responses: Vec::new(),
             application_cursor: false,
+            kitty_flags: Vec::new(),
+            kitty_flags_other: Vec::new(),
             bracketed_paste: false,
             active_hyperlink: None,
             prompt_marks: Vec::new(),
@@ -577,6 +660,23 @@ impl VtScreen {
         self.application_cursor
     }
 
+    /// The kitty keyboard flags in force (0 = the legacy encoding).
+    pub fn kitty_keyboard_flags(&self) -> u8 {
+        self.kitty_flags.last().copied().unwrap_or(0)
+    }
+
+    /// Encodes a key press for the program as its modes ask (`encodeKey`). Empty when the key
+    /// sends nothing.
+    pub fn encode_key(&self, key: &crate::keys::KeyPress<'_>) -> Vec<u8> {
+        crate::keys::encode_key(
+            key,
+            crate::keys::KeyModes {
+                application_cursor: self.application_cursor,
+                kitty_flags: self.kitty_keyboard_flags(),
+            },
+        )
+    }
+
     /// Whether the program asked for bracketed paste (mode 2004).
     pub fn is_bracketed_paste(&self) -> bool {
         self.bracketed_paste
@@ -608,6 +708,16 @@ impl VtScreen {
 
     pub fn viewport_offset(&self) -> usize {
         self.viewport_offset
+    }
+
+    /// The viewport's place in the buffer.
+    pub fn scrollbar_state(&self) -> ScrollbarState {
+        let history = self.scrollback_len();
+        ScrollbarState {
+            total: history + usize::from(self.rows),
+            offset: history.saturating_sub(self.viewport_offset),
+            len: usize::from(self.rows),
+        }
     }
 
     pub fn scrollback_len(&self) -> usize {
@@ -678,6 +788,66 @@ impl VtScreen {
         Some(range)
     }
 
+    /// The buffer point shown at viewport cell `(col, row)`, clamped into the viewport. The right
+    /// half of a wide character means its head.
+    pub fn viewport_point(&self, col: usize, row: usize) -> CellPoint {
+        let row = row.min(usize::from(self.rows).saturating_sub(1));
+        let col = col.min(usize::from(self.cols).saturating_sub(1));
+        let top = self.scrollback_len().saturating_sub(self.viewport_offset);
+        CellPoint { row: top + row, col }
+    }
+
+    /// Selects from `anchor` to `head`, whichever comes first, covering whole wide characters.
+    /// A drag calls this on every move; [`Self::settle_selection`] ends it.
+    pub fn select_between(&mut self, anchor: CellPoint, head: CellPoint) {
+        let (mut start, mut end) = if anchor <= head { (anchor, head) } else { (head, anchor) };
+        let continues = |p: CellPoint| {
+            self.line_at(p.row).and_then(|l| l.cells.get(p.col)).is_some_and(|c| c.ch == WIDE_CONTINUATION)
+        };
+        if continues(start) {
+            start.col = start.col.saturating_sub(1);
+        }
+        if continues(CellPoint { row: end.row, col: end.col + 1 }) {
+            end.col += 1;
+        }
+        self.selection = Some(SelectionRange { start, end });
+        self.selection_action_visible = false;
+    }
+
+    /// The word at `point` (`selectWord`): the run of non-blank, or of blank, cells around it.
+    pub fn word_at(&self, point: CellPoint) -> SelectionRange {
+        let Some(line) = self.line_at(point.row) else { return SelectionRange { start: point, end: point } };
+        let blank = |col: usize| line.cells.get(col).is_none_or(|c| c.ch == ' ');
+        let kind = blank(point.col);
+        let mut start = point.col;
+        while start > 0 && blank(start - 1) == kind {
+            start -= 1;
+        }
+        let mut end = point.col;
+        while end + 1 < line.cells.len() && blank(end + 1) == kind {
+            end += 1;
+        }
+        SelectionRange { start: CellPoint { row: point.row, col: start }, end: CellPoint { row: point.row, col: end } }
+    }
+
+    /// The whole row at `point` (`selectLine`).
+    pub fn row_at(&self, point: CellPoint) -> SelectionRange {
+        SelectionRange {
+            start: CellPoint { row: point.row, col: 0 },
+            end: CellPoint { row: point.row, col: usize::from(self.cols).saturating_sub(1) },
+        }
+    }
+
+    /// Ends a drag: the floating action shows when the selection holds text (`onSelectionSettled`).
+    pub fn settle_selection(&mut self) {
+        self.selection_action_visible = !self.selection_text().is_empty();
+    }
+
+    /// The selected text (`selectionText`), empty without a selection.
+    pub fn selection_text(&self) -> String {
+        self.selected_context("").map_or_else(String::new, |selected| selected.text)
+    }
+
     /// Extracts the currently selected text and 1-based line numbers for composer attachment.
     pub fn selected_context(&self, label: &str) -> Option<TerminalContextSelection> {
         let range = self.selection?;
@@ -689,14 +859,9 @@ impl VtScreen {
         let end_row = end.row.min(total.saturating_sub(1));
         let mut lines = Vec::with_capacity(end_row - start.row + 1);
         for r in start.row..=end_row {
-            let cells: &[Cell] = self.line_at(r).map_or(&[], |line| line.cells.as_slice());
-            let col_start = if r == start.row { start.col.min(cells.len()) } else { 0 };
-            let col_end = if r == end_row { (end.col + 1).min(cells.len()) } else { cells.len() };
-            let mut slice: String = cells[col_start..col_end.max(col_start)]
-                .iter()
-                .map(|c| c.ch)
-                .filter(|&ch| ch != WIDE_CONTINUATION)
-                .collect();
+            let col_start = if r == start.row { start.col } else { 0 };
+            let col_end = if r == end.row { end.col + 1 } else { usize::MAX };
+            let mut slice = self.line_at(r).map_or_else(String::new, |line| line.slice_text(col_start, col_end));
             while slice.ends_with(' ') {
                 slice.pop();
             }
@@ -791,14 +956,16 @@ impl VtScreen {
             return;
         }
         self.selection_action_visible = false;
+        // The program redraws for the new size; a frame frozen at the old one would show wrong.
+        self.end_synchronized_output();
         for line in &mut self.grid {
-            line.cells.resize(cols as usize, Cell::default());
+            line.set_cols(cols as usize);
         }
         // The main screen saved under the alternate one follows the new size too, so leaving the
         // alternate screen restores a grid of the current dimensions.
         if let Some(saved) = self.saved_main.as_mut() {
             for line in &mut saved.grid {
-                line.cells.resize(cols as usize, Cell::default());
+                line.set_cols(cols as usize);
             }
             let rows_now = rows as usize;
             if saved.grid.len() > rows_now {
@@ -858,9 +1025,17 @@ impl VtScreen {
     /// Feeds raw PTY bytes into the VT parser at timestamp `now_ms`.
     /// New output retires the floating selection action (`terminal-drawer.tsx:282`).
     pub fn write_bytes(&mut self, bytes: &[u8], now_ms: i64) {
+        self.write_reporting_sync_end(bytes, now_ms);
+    }
+
+    /// [`Self::write_bytes`], returning whether the synchronized group open before the write was
+    /// closed by it, also when the same bytes open another one.
+    pub fn write_reporting_sync_end(&mut self, bytes: &[u8], now_ms: i64) -> bool {
         if bytes.is_empty() {
-            return;
+            return false;
         }
+        let was_synchronized = self.synchronized_output;
+        self.sync_group_closed = false;
         self.selection_action_visible = false;
         let mut combined;
         let slice = if self.utf8_pending.is_empty() {
@@ -916,6 +1091,15 @@ impl VtScreen {
             self.sync_paint_deadline_ms = None;
             self.sync_group_deadline_ms = None;
         }
+        was_synchronized && self.sync_group_closed
+    }
+
+    /// Ends an open synchronized group from the host's side and shows what it drew so far.
+    pub fn end_synchronized_output(&mut self) {
+        self.synchronized_output = false;
+        self.presented_frame = None;
+        self.sync_group_deadline_ms = None;
+        self.sync_paint_deadline_ms = None;
     }
 
     /// When an open synchronized redraw times out, so the owner can wake to call [`Self::tick`].
@@ -927,10 +1111,7 @@ impl VtScreen {
     /// Returns `true` if an unterminated synchronized redraw was forced open.
     pub fn tick(&mut self, now_ms: i64) -> bool {
         if self.synchronized_output && self.sync_group_deadline_ms.is_some_and(|deadline| now_ms >= deadline) {
-            self.synchronized_output = false;
-            self.presented_frame = None;
-            self.sync_group_deadline_ms = None;
-            self.sync_paint_deadline_ms = None;
+            self.end_synchronized_output();
             return true;
         }
         false
@@ -971,7 +1152,9 @@ impl VtScreen {
         joined.trim_end().to_owned()
     }
 
-    fn live_visible_rows(&self) -> Vec<ScreenLine> {
+    /// The rows the program has drawn at the viewport, including an unfinished synchronized frame
+    /// that [`Self::visible_rows`] still holds back.
+    pub fn live_visible_rows(&self) -> Vec<ScreenLine> {
         let rows = self.rows as usize;
         if self.is_alternate_screen() || self.viewport_offset == 0 {
             return self.grid.clone();
@@ -1168,6 +1351,15 @@ impl VtScreen {
                     _ => {}
                 }
             }
+            // DECRQM (`CSI [?] Pm $ p`): whether a mode is set.
+            if inter == b'$' && final_byte == b'p' && matches!(prefix, 0 | b'?') {
+                let (marker, state) = if prefix == b'?' { ("?", self.dec_private_mode_state(p0)) } else { ("", 0) };
+                self.responses.extend_from_slice(format!("\x1b[{marker}{p0};{state}$y").as_bytes());
+            }
+            return;
+        }
+        if final_byte == b'u' && prefix != 0 {
+            self.kitty_keyboard(prefix, params);
             return;
         }
         match prefix {
@@ -1194,6 +1386,11 @@ impl VtScreen {
                     for &mode in params {
                         self.set_dec_private_mode(mode, false, now_ms);
                     }
+                }
+                // DECXCPR, the cursor report that cannot be mistaken for a key.
+                b'n' if p0 == 6 => {
+                    let report = format!("\x1b[?{};{}R", self.cursor_row + 1, self.cursor_col + 1);
+                    self.responses.extend_from_slice(report.as_bytes());
                 }
                 _ => {}
             }
@@ -1297,6 +1494,11 @@ impl VtScreen {
                 }
                 _ => {}
             },
+            // The screen's size in characters (`CSI 18 t`); pixel sizes are not this layer's to know.
+            b't' if p0 == 18 => {
+                let report = format!("\x1b[8;{};{}t", self.rows, self.cols);
+                self.responses.extend_from_slice(report.as_bytes());
+            }
             b's' => {
                 self.saved_cursor = Some((self.cursor_col, self.cursor_row, self.style));
             }
@@ -1349,6 +1551,55 @@ impl VtScreen {
         }
     }
 
+    /// DECRPM's answer for a private mode: 1 set, 2 reset, 0 not recognised.
+    fn dec_private_mode_state(&self, mode: u16) -> u8 {
+        let on = match mode {
+            1 => self.application_cursor,
+            12 => self.cursor_blinking,
+            25 => self.cursor_visible,
+            47 | 1047 | 1049 => self.is_alternate_screen(),
+            1000 => self.mouse_mode_1000,
+            1002 => self.mouse_mode_1002,
+            1003 => self.mouse_mode_1003,
+            1006 => self.mouse_mode_sgr,
+            2004 => self.bracketed_paste,
+            2026 => self.synchronized_output,
+            _ => return 0,
+        };
+        if on { 1 } else { 2 }
+    }
+
+    /// The kitty keyboard protocol's query, push, pop and set (`CSI ? u`, `> f u`, `< n u`, `= f ; m u`).
+    fn kitty_keyboard(&mut self, prefix: u8, params: &[u16]) {
+        let first = params.first().copied();
+        let flags = first.unwrap_or(0).to_le_bytes()[0] & SUPPORTED_KITTY_FLAGS;
+        match prefix {
+            b'?' => {
+                let report = format!("\x1b[?{}u", self.kitty_keyboard_flags());
+                self.responses.extend_from_slice(report.as_bytes());
+            }
+            b'>' => {
+                if self.kitty_flags.len() >= MAX_KITTY_STACK {
+                    self.kitty_flags.remove(0);
+                }
+                self.kitty_flags.push(flags);
+            }
+            b'<' => {
+                let keep = self.kitty_flags.len().saturating_sub(usize::from(first.unwrap_or(1).max(1)));
+                self.kitty_flags.truncate(keep);
+            }
+            b'=' => {
+                let current = self.kitty_flags.pop().unwrap_or(0);
+                self.kitty_flags.push(match params.get(1).copied().unwrap_or(1) {
+                    2 => current | flags,
+                    3 => current & !flags,
+                    _ => flags,
+                });
+            }
+            _ => {}
+        }
+    }
+
     fn set_dec_private_mode(&mut self, mode: u16, enabled: bool, now_ms: i64) {
         match mode {
             1 => self.application_cursor = enabled,
@@ -1380,6 +1631,7 @@ impl VtScreen {
                     }
                 } else if self.synchronized_output {
                     self.synchronized_output = false;
+                    self.sync_group_closed = true;
                     self.sync_group_deadline_ms = None;
                     // `onSynchronizedOutputEnd`: if back-to-back groups have passed the shared
                     // paint deadline, flush this complete frame into `presented_frame` now so
@@ -1409,6 +1661,7 @@ impl VtScreen {
             scroll_bottom: self.scroll_bottom,
             pending_wrap: self.pending_wrap,
         });
+        std::mem::swap(&mut self.kitty_flags, &mut self.kitty_flags_other);
         self.cursor_col = 0;
         self.cursor_row = 0;
         self.scroll_top = 0;
@@ -1421,6 +1674,8 @@ impl VtScreen {
     fn leave_alt_screen(&mut self) {
         if let Some(saved) = self.saved_main.take() {
             self.grid = saved.grid;
+            // A full-screen program that died leaves its own flags behind with its screen.
+            self.kitty_flags = std::mem::take(&mut self.kitty_flags_other);
             self.cursor_col = saved.cursor_col.min(self.cols.saturating_sub(1));
             self.cursor_row = saved.cursor_row.min(self.rows.saturating_sub(1));
             self.scroll_top = saved.scroll_top.min(self.rows.saturating_sub(1));
@@ -1449,7 +1704,9 @@ impl VtScreen {
             && let Some(head) = col.checked_sub(1).and_then(|c| line.cells.get_mut(c))
         {
             head.ch = ' ';
+            line.drop_marks(col - 1, col);
         }
+        line.drop_marks(col, col + 1);
         if line.cells.get(col + 1).is_some_and(|c| c.ch == WIDE_CONTINUATION)
             && line.cells.get(col).is_some_and(|c| char_width(c.ch) == 2)
             && let Some(tail) = line.cells.get_mut(col + 1)
@@ -1465,7 +1722,12 @@ impl VtScreen {
     fn put_char(&mut self, ch: char) {
         let width = char_width(ch);
         if width == 0 {
-            // Combining marks and zero-width format characters take no cell of their own.
+            // Combining marks join the character before them; zero-width format characters
+            // (joiners aside) show nothing and are dropped.
+            if !matches!(ch, '\u{200B}'..='\u{200C}' | '\u{200E}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{2064}' | '\u{FEFF}')
+            {
+                self.join_to_previous(ch);
+            }
             return;
         }
         if self.pending_wrap {
@@ -1502,6 +1764,19 @@ impl VtScreen {
         } else {
             self.cursor_col += 1;
         }
+    }
+
+    /// Adds a combining mark to the character just left of the cursor, if there is one on this row.
+    fn join_to_previous(&mut self, mark: char) {
+        let after = usize::from(self.cursor_col);
+        let previous = if self.pending_wrap { Some(after) } else { after.checked_sub(1) };
+        let Some(mut col) = previous else { return };
+        let Some(line) = self.grid.get_mut(usize::from(self.cursor_row)) else { return };
+        if line.cells.get(col).is_some_and(|c| c.ch == WIDE_CONTINUATION) {
+            let Some(head) = col.checked_sub(1) else { return };
+            col = head;
+        }
+        line.push_mark(col, mark);
     }
 
     fn line_feed(&mut self) {
@@ -1609,6 +1884,10 @@ impl VtScreen {
                 line.cells.pop();
                 line.cells.insert(col, Cell { ch: ' ', style: self.style });
             }
+            for (at, _) in line.combining.iter_mut().filter(|(at, _)| usize::from(*at) >= col) {
+                *at = at.saturating_add(n as u16);
+            }
+            line.drop_marks(cols, usize::MAX);
         }
     }
 
@@ -1621,6 +1900,10 @@ impl VtScreen {
             for _ in 0..n {
                 line.cells.remove(col);
                 line.cells.push(Cell { ch: ' ', style: self.style });
+            }
+            line.drop_marks(col, col + n);
+            for (at, _) in line.combining.iter_mut().filter(|(at, _)| usize::from(*at) >= col) {
+                *at = at.saturating_sub(n as u16);
             }
         }
     }
@@ -1656,8 +1939,17 @@ impl VtScreen {
                 }
             }
             3 => {
+                let removed = self.scrollback.len();
                 self.scrollback.clear();
                 self.viewport_offset = 0;
+                // Marks and the selection name buffer rows; the ones left moved up by what went.
+                self.prompt_marks.retain(|m| m.abs_row >= removed);
+                for mark in &mut self.prompt_marks {
+                    mark.abs_row -= removed;
+                }
+                if removed > 0 && !self.is_alternate_screen() {
+                    self.clear_selection();
+                }
             }
             _ => {}
         }

@@ -69,15 +69,16 @@ pub fn host_skills(services: &crate::app::Services, env: &crate::app::LaunchEnv)
     host_skills_from_stores(&services.config, &services.stores, env)
 }
 
-/// `skills:save` backed by `ConfigStore::save_skill` + registry invalidation, bracketed by
+/// `skills:save`: `parseSkill`'s checks, then `ConfigStore::save_skill` + registry invalidation, bracketed by
 /// `PortableCredentialSnapshot::mutate_and_sync` (`mutatePortableConfigAndSync`).
 pub fn save_skill(app: &mut crate::app::App, skill: &Value) -> Result<Value, String> {
+    let skill = aiden_config::guards::parse_skill(skill)?;
     let config = Arc::clone(&app.services.config);
     let saved = app
         .services
         .credential_snapshot
         .mutate_and_sync(|| {
-            config.save_skill(skill).map_err(|e| crate::credential_snapshot::SnapshotMutErr(e.to_string()))
+            config.save_skill(&skill).map_err(|e| crate::credential_snapshot::SnapshotMutErr(e.to_string()))
         })
         .map_err(|e| e.0)?;
     if let Some(skills) = &app.services.skills {
@@ -100,6 +101,32 @@ pub fn remove_skill(app: &mut crate::app::App, id: &str) -> Result<(), String> {
         skills.invalidate(None);
     }
     Ok(())
+}
+
+/// `notifyWorkspaceFilesTouched`: once tools in a workspace pause, its skills are read again and the
+/// window hears that its files may have changed.
+pub fn workspace_files_notifier(
+    skills: Option<Arc<HostSkills>>,
+    ui: crate::app::UiSender,
+    timers: tokio::runtime::Handle,
+) -> aiden_skills::workspace_files_touched::WorkspaceFilesTouched {
+    aiden_skills::workspace_files_touched::WorkspaceFilesTouched::new(
+        move |workspace_id| {
+            if let Some(skills) = &skills {
+                skills.invalidate(Some(workspace_id));
+            }
+        },
+        move |workspace_id| {
+            let workspace_id = workspace_id.to_owned();
+            ui.try_send(crate::app::UiEvent::App(crate::app::AppEvent::WorkspaceFilesTouched { workspace_id }));
+        },
+        move |delay, notify| {
+            timers.spawn(async move {
+                tokio::time::sleep(delay).await;
+                notify();
+            });
+        },
+    )
 }
 
 /// Projects the workspace's skill catalog into `aiden_slash`'s composer entry shape.
@@ -211,6 +238,18 @@ fn block_on_local<F: Future>(future: F) -> F::Output {
     }
 }
 
+/// The prompt a prepared skill puts in front of the model. Skills may have been switched off since
+/// the message was prepared, so the saved switch is read again right before it is used.
+pub(crate) fn prepared_prompt_for_generation(
+    stores: &PortableConfigStores,
+    prepared: &PreparedSkillInvocation,
+) -> Result<String, String> {
+    if !skills_enabled_from_settings(stores.settings.load().ok().as_ref()) {
+        return Err("Skills are disabled in Settings → Skills.".to_owned());
+    }
+    Ok(prepared.formatted_prompt.clone())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -264,6 +303,25 @@ mod tests {
         assert_eq!(prepared.workspace_id, "ws-private-1");
         assert!(prepared.formatted_prompt.contains("HANDOFF_MARKER: Follow the checklist."));
         assert!(prepared.formatted_prompt.contains("Run the checklist"));
+
+        // Switched off after it was prepared, the skill no longer reaches the model.
+        let temp = tempfile::tempdir().expect("temp dir");
+        let dir = |name: &str| {
+            let path = temp.path().join(name);
+            std::fs::create_dir_all(&path).expect("profile dir");
+            path
+        };
+        let roots = aiden_config::ConfigRoots { portable: dir("aiden"), user_data: dir("userData"), home: dir("home") };
+        let stores = PortableConfigStores::new(roots, aiden_config::StoreHooks::default());
+        assert_eq!(stores.ensure_migrated(), aiden_config::Migration::Complete);
+        assert_eq!(prepared_prompt_for_generation(&stores, &prepared).as_ref(), Ok(&prepared.formatted_prompt));
+        let mut patch = aiden_json::Object::new();
+        patch.insert("skillsEnabled", Value::Bool(false));
+        stores.patch_settings(patch).expect("settings saved");
+        assert_eq!(
+            prepared_prompt_for_generation(&stores, &prepared),
+            Err("Skills are disabled in Settings → Skills.".to_owned())
+        );
 
         let admission = ChatTurnAdmission::new(ChatTurnAdmissionOptions::default());
         let lease = admission.try_begin("chat-1", "msg-1", "doc-1", false).expect("lease");

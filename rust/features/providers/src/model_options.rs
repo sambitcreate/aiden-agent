@@ -456,6 +456,8 @@ fn model_card<H: ProvidersHost + 'static>(e: &EditorUi, model_id: &str, disabled
                 }
             })
             .build(p, t)
+            .has_popup(rune::HasPopup::Menu)
+            .expanded(levels_open)
             .w_full()
             .min_w(0.0);
 

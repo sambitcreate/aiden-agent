@@ -538,3 +538,32 @@ fn badge_compact_size_status_error_text_scale_variants_and_tooltip_content_rende
     let tip = h.by_role("tooltip", "Shortcut hint").expect("tooltip");
     assert_eq!(tip.key(), "tooltip-content");
 }
+
+/// A focused button presses on Return and on Space, as a `<button>` does; a disabled one never.
+#[test]
+fn a_focused_button_presses_on_return_and_space() {
+    let mut h = Harness::mount(
+        0_u32,
+        |_: &u32, _| {
+            let (p, t) = kit();
+            root(vec![
+                Button::<u32>::new("run", "Run").on_press(|count: &mut u32, _| *count += 1).build(&p, &t),
+                Button::<u32>::new("off", "Off")
+                    .disabled(true)
+                    .on_press(|count: &mut u32, _| *count += 100)
+                    .build(&p, &t),
+            ])
+        },
+        (300.0, 200.0),
+        false,
+    );
+    h.focus("run");
+    h.press("Enter");
+    assert_eq!(*h.state(), 1);
+    h.type_text(" ");
+    assert_eq!(*h.state(), 2);
+    h.focus("off");
+    assert_ne!(h.focused().as_deref(), Some("off"), "a disabled button takes no focus");
+    h.click("off");
+    assert_eq!(*h.state(), 2);
+}

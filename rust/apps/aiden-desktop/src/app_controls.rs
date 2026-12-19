@@ -1,25 +1,40 @@
 //! App-control tools (`aiden_help`, `aiden_get_state`, `aiden_show_controls`, `aiden_set_preference`,
 //! `aiden_open`) and inert in-chat settings cards (`tests/e2e/app-controls.spec.ts`).
 
+use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::RecvTimeoutError;
+use std::time::Duration;
 
 use aiden_config::PortableConfigStores;
-use aiden_core::Platform;
+use aiden_core::{Clock, Platform};
+use aiden_fs::{DataStore, DataStoreOptions};
 use aiden_json::{Object, Value, json};
+use aiden_settings_service::app_controls::AppControlOperation;
+use aiden_settings_service::app_controls_service::{
+    AppControlContext, AppControlHost, AppControlReceipt, AppControlSnapshot, AppControlState, AppControlsService,
+    CommitNote, ModelProvider, NewChatModels, ReceiptStatus, StoredAppOperation, new_chat_model_choices,
+    operations_to_value, parse_operations,
+};
+use aiden_settings_service::app_tools::{AidenAppTools, AppToolChat, AppToolTurn, aiden_app_tool_declarations};
+use aiden_theme::generated::RADII;
 use aiden_theme::{AppearanceMode, PresetId, ThemeSelection};
 use aiden_tools::seam::{ExecutionMode, ReplayPolicy, ToolError, ToolResult, ToolSpec};
 use aiden_ui::components::button::{Button, Size, Variant};
-use aiden_ui::components::controls;
+use aiden_ui::components::field::{SelectSize, select_trigger};
 use aiden_ui::components::overlay::{DialogFrame, DialogLayer, DialogSize, DialogState, dialog};
-use rune::{El, col, row, text};
+use aiden_ui::components::{DISABLED_OPACITY, controls};
+use aiden_ui::{Pal, Type};
+use rune::{El, col, el, row, text};
 
 use crate::app::{App, AppEvent, UiEvent, UiSender};
 use crate::hosts::kit;
 
-pub const AIDEN_APP_TOOL_NAMES: &[&str] =
-    &["aiden_help", "aiden_get_state", "aiden_show_controls", "aiden_open", "aiden_set_preference"];
+pub use aiden_settings_service::app_tools::AIDEN_APP_TOOL_NAMES;
 
 pub fn is_app_control_tool(name: &str) -> bool {
     AIDEN_APP_TOOL_NAMES.contains(&name)
@@ -32,17 +47,44 @@ pub struct AppControlPanel {
     pub workspace_id: Option<String>,
 }
 
-#[derive(Clone, Debug, Default)]
+/// A change a card asked for.
+#[derive(Clone, Debug)]
+pub struct CardChange {
+    panel: AppControlPanel,
+    label: String,
+    scope: String,
+    /// `AppControlOperation`.
+    operation: Value,
+}
+
+#[derive(Debug, Default)]
 pub struct AppControlsUi {
+    /// The service behind the cards and the agent's tools, opened when first needed.
+    service: OnceCell<Arc<DesktopAppControls>>,
     /// Chat id -> panels shown in that chat (loaded from `<userData>/app-control-panels.json`).
     pub panels_by_chat: HashMap<String, Vec<AppControlPanel>>,
     /// Per-panel status text (`"Saved."`).
     pub status_by_panel: HashMap<String, String>,
-    /// Which panel's Color mode select is open.
-    pub open_mode_select: Option<String>,
-    /// Pending confirmation dialog `(panel_id, control_id, label, target_value)`.
-    pub confirmation: Option<(String, String, String, Value)>,
+    /// The card and row whose choices are open.
+    pub open_select: Option<(String, String)>,
+    /// A change waiting for "Apply change".
+    pub confirmation: Option<CardChange>,
     pub confirmation_dialog: DialogState,
+    /// Changes that were not confirmed, by panel ("Check change").
+    retry: HashMap<String, CardChange>,
+    /// Raised when a card should read its settings again.
+    pub generation: u64,
+    snapshots: RefCell<HashMap<String, ReadSnapshot>>,
+}
+
+/// The [`AppControlsUi::generation`] a card read its settings at, and what it read.
+type ReadSnapshot = (u64, Result<AppControlSnapshot, String>);
+
+impl AppControlsUi {
+    /// The panels saved under `user_data`, with nothing open or waiting.
+    pub fn with_saved_panels(user_data: &std::path::Path) -> Self {
+        Self { panels_by_chat: load_panels(user_data), ..Self::default() }
+    }
 }
 
 /// `appControlRevision(state, control)` over the runtime projection of a settings document
@@ -58,36 +100,6 @@ pub fn app_control_revision(settings_doc: &Value, control: &str, workspace_id: O
         workspace
     });
     aiden_settings_service::app_controls::app_control_revision(&state, workspace.as_ref(), control)
-}
-
-/// `AppControlService.apply` with `humanGesture: false` (`aiden_set_preference`): the policy
-/// Settings → Approvals → Controls in chat sets. A disabled policy refuses every change; Ask every
-/// time, turning a feature on, and Workspace memory need the person's foreground choice on a
-/// card; and picking a preset over custom theme colors (which chat cannot undo) needs one too.
-///
-/// # Errors
-/// The TS refusal message for the first rule the change breaks.
-pub fn agent_operation_gate(settings_doc: &Value, control: &str, value: &Value) -> Result<(), String> {
-    let empty = Object::new();
-    let settings =
-        settings_doc.get("settings").and_then(Value::as_object).or_else(|| settings_doc.as_object()).unwrap_or(&empty);
-    let state = aiden_settings_service::runtime_settings_from(settings);
-    let policy = aiden_settings_service::app_controls::app_control_policy(&state);
-    if policy == "disabled" {
-        return Err("This control is not authorized.".to_owned());
-    }
-    if policy == "ask" || *value == Value::Bool(true) || control == "memory.workspace" {
-        return Err("Show this control for an explicit foreground confirmation.".to_owned());
-    }
-    if control == "appearance.theme"
-        && aiden_settings_service::app_controls::app_control_value(&state, None, "appearance.theme").as_str()
-            == Some("custom")
-    {
-        return Err(
-            "Show this control for an explicit foreground confirmation: it replaces custom theme colors.".to_owned()
-        );
-    }
-    Ok(())
 }
 
 fn panels_file(user_data: &Path) -> PathBuf {
@@ -150,209 +162,359 @@ pub fn persist_panel(user_data: &Path, chat_id: &str, panel: &AppControlPanel) {
     drop(std::fs::write(panels_file(user_data), format!("{text}\n")));
 }
 
-/// Applies one preference change through `ConfigStore::update_app_control`, so the revision
-/// check and the nested appearance merge run inside the settings lease exactly as Settings
-/// saves them. `expected_revision` is the card's or tool call's revision; `None` uses the current
-/// one (a card click acts on what it shows).
-fn apply_operation(
-    stores: &Arc<PortableConfigStores>,
-    control: &str,
-    value: &Value,
-    expected_revision: Option<&str>,
-    operation_id: &str,
-) -> Result<&'static str, String> {
-    let config = aiden_settings_service::ConfigStore::new_shared(
-        Arc::clone(stores),
-        Arc::new(aiden_settings_service::NoSecrets),
-    );
-    let expected = match expected_revision {
-        Some(revision) => revision.to_owned(),
-        None => {
-            let current = stores.settings.load().map_err(|error| error.to_string())?;
-            app_control_revision(&current, control, None)
-        }
-    };
-    let operation = json!({
-        "control": control,
-        "value": value.clone(),
-        "expectedRevision": expected,
-        "operationId": operation_id,
-    });
-    config.update_app_control(&operation, &|| true, false, None).map_err(|error| error.to_string())?;
-    let effective = if control.starts_with("appearance.") || control == "models.newChat" { "now" } else { "next_turn" };
-    Ok(effective)
-}
+/// `app-control-operations.json`: every change written down before it runs.
+const OPERATIONS_FILE: &str = "app-control-operations.json";
+/// A reply shows at most this many cards.
+const MAX_PANELS_PER_REPLY: usize = 4;
 
-/// Applies one preference change the way an in-chat card does.
-///
-/// # Errors
-/// An unsupported control or value, a disabled policy, or the store's write error.
-pub fn apply_preference_to_store(
-    stores: &Arc<PortableConfigStores>,
-    control: &str,
-    value: &Value,
-) -> Result<&'static str, String> {
-    apply_operation(stores, control, value, None, "card")
-}
-
-/// Whether `value` (`<providerId>::<model>`) names a model a configured provider lists
-/// (`newChatModels.selectable` in `app-controls-core.ts`).
-fn new_chat_model_selectable(stores: &PortableConfigStores, value: &Value) -> bool {
-    let Some((provider_id, model)) = value.as_str().and_then(|raw| raw.split_once("::")) else {
-        return false;
-    };
-    crate::providers::load_providers(stores, &|_| true)
-        .is_ok_and(|providers| providers.iter().any(|p| p.id == provider_id && p.models.iter().any(|m| m == model)))
-}
-
-/// Builds the 5 Aiden app-control [`ToolSpec`]s for a chat turn.
-pub fn build_app_control_tools(
-    chat_id: String,
-    workspace_id: Option<String>,
+/// What [`AppControlsService`] reads and writes through in the app (`app-controls-main.ts`).
+pub struct DesktopAppControlHost {
     stores: Arc<PortableConfigStores>,
+    config: aiden_settings_service::ConfigStore,
+    workspaces: Arc<aiden_remote_host::workspace_service::WorkspaceService>,
+    providers: crate::providers::services::ProviderServices,
+    operations: DataStore<Value>,
+    rollout: aiden_web::search::rollout::WebSearchRolloutPolicy,
+    /// Settings → Appearance has an edit it has not saved yet (`appearancePreview.pending`).
+    appearance_pending: AtomicBool,
+    clock: Arc<dyn Clock>,
+    ui: UiSender,
+}
+
+impl DesktopAppControlHost {
+    fn settings(&self) -> Result<Object, String> {
+        let document = self.stores.settings.load().map_err(|error| error.to_string())?;
+        let empty = Object::new();
+        Ok(aiden_settings_service::runtime_settings_from(
+            document.get("settings").and_then(Value::as_object).unwrap_or(&empty),
+        ))
+    }
+
+    fn workspace(&self, workspace_id: &str) -> Result<Option<Object>, String> {
+        let document = self.stores.local.load().map_err(|error| error.to_string())?;
+        let workspaces = document.get("workspaces").and_then(Value::as_array).into_iter().flatten();
+        Ok(workspaces
+            .filter_map(Value::as_object)
+            .find(|workspace| workspace.get("id").and_then(Value::as_str) == Some(workspace_id))
+            .cloned())
+    }
+
+    fn new_chat_models(&self, settings: &Object) -> Result<NewChatModels, String> {
+        let providers = crate::providers::load_providers(&self.stores, &|p| self.providers.has_stored_key(p))?;
+        let providers: Vec<ModelProvider> = providers
+            .into_iter()
+            .map(|provider| {
+                let metadata = provider.model_metadata.unwrap_or_default();
+                let kind = |model: &str| metadata.get(model)?.model_type.clone();
+                ModelProvider {
+                    models: provider.models.iter().map(|model| (model.clone(), kind(model))).collect(),
+                    id: provider.id,
+                    label: provider.label,
+                    has_key: provider.has_key,
+                    needs_key: provider.needs_key,
+                }
+            })
+            .collect();
+        Ok(new_chat_model_choices(&providers, settings))
+    }
+
+    fn commit_workspace_memory(
+        &self,
+        operation: &AppControlOperation,
+        context: &AppControlContext<'_>,
+    ) -> Result<(), String> {
+        let settings = self.settings()?;
+        let revision = |settings: &Object, workspace: &Object| {
+            aiden_settings_service::app_controls::app_control_revision(settings, Some(workspace), &operation.control)
+        };
+        let before_save = |workspace: Option<&Object>| -> Result<(), String> {
+            context.authorize.map_or(Ok(()), |authorize| authorize())?;
+            let current = self.settings()?;
+            let same = workspace.is_some_and(|workspace| revision(&current, workspace) == operation.expected_revision);
+            let remote_allowed = !context.remote || current.get("remoteAppControlsEnabled") == Some(&Value::Bool(true));
+            let enabled = aiden_settings_service::app_controls::app_control_policy(&current) != "disabled";
+            if same && remote_allowed && enabled && (context.is_current)() {
+                Ok(())
+            } else {
+                Err("Workspace control authority changed. Refresh this control.".to_owned())
+            }
+        };
+        let assert_current = |workspace: &Object| -> Result<(), String> {
+            if (context.is_current)() && revision(&settings, workspace) == operation.expected_revision {
+                Ok(())
+            } else {
+                Err("Workspace settings changed. Refresh this control.".to_owned())
+            }
+        };
+        let options = aiden_remote_host::workspace_service::MutationOptions {
+            assert_current: Some(&assert_current),
+            before_save: Some(&before_save),
+        };
+        let id = context.workspace_id.ok_or("Select an existing workspace first.")?;
+        self.workspaces.update(id, &json!({ "memoryEnabled": operation.value.clone() }), options).map(|_| ())
+    }
+}
+
+impl AppControlHost for DesktopAppControlHost {
+    fn read(&self, workspace_id: Option<&str>) -> Result<AppControlState, String> {
+        let settings = self.settings()?;
+        let new_chat_models = Some(self.new_chat_models(&settings)?);
+        let workspace = workspace_id.map_or(Ok(None), |id| self.workspace(id))?;
+        Ok(AppControlState { settings, workspace, new_chat_models })
+    }
+
+    fn commit(
+        &self,
+        operation: &AppControlOperation,
+        context: &AppControlContext<'_>,
+    ) -> Result<Option<CommitNote>, String> {
+        if operation.control == "webSearch.enabled" {
+            aiden_web::search::rollout::assert_web_search_rollout_mutation_allowed(
+                aiden_web::search::rollout::WebSearchRolloutMutation::SetEnabled,
+                None,
+                self.rollout,
+            )?;
+        }
+        if operation.control == "memory.workspace" {
+            self.commit_workspace_memory(operation, context)?;
+        } else {
+            let input = json!({
+                "control": operation.control.as_str(),
+                "value": operation.value.clone(),
+                "expectedRevision": operation.expected_revision.as_str(),
+                "operationId": operation.operation_id.as_str(),
+            });
+            self.config
+                .update_app_control(&input, context.is_current, context.remote, context.authorize)
+                .map_err(|error| error.to_string())?;
+        }
+        self.ui.send(UiEvent::App(AppEvent::AppControlChanged {
+            control: operation.control.clone(),
+            value: operation.value.clone(),
+        }));
+        let previewing =
+            operation.control.starts_with("appearance.") && self.appearance_pending.load(Ordering::Relaxed);
+        Ok(previewing.then(|| CommitNote {
+            effective: "after_preview".to_owned(),
+            warning: Some(
+                "Saved. An Appearance preview is still active; this preference applies when that preview ends."
+                    .to_owned(),
+            ),
+        }))
+    }
+
+    fn load_operations(&self) -> Result<Vec<StoredAppOperation>, String> {
+        let stored = self.operations.load().map_err(|error| error.to_string())?;
+        Ok(parse_operations(&stored).unwrap_or_default())
+    }
+
+    fn save_operations(&self, operations: &[StoredAppOperation]) -> Result<(), String> {
+        self.operations.save(operations_to_value(operations), &|| true).map_err(|error| error.to_string())
+    }
+
+    fn changed(&self) {
+        // Open cards read the change with the window's own copy of the settings (`commit`).
+    }
+
+    // Settings → Appearance saves its whole edited look shortly after each change, so a change made
+    // now would be overwritten by that save.
+    fn admit(&self, operation: &AppControlOperation) -> Result<(), String> {
+        if operation.control.starts_with("appearance.") && self.appearance_pending.load(Ordering::Relaxed) {
+            return Err(
+                "Settings → Appearance has changes that are still being saved. Try again in a moment, or change it there."
+                    .to_owned(),
+            );
+        }
+        Ok(())
+    }
+
+    fn now(&self) -> i64 {
+        self.clock.now_ms()
+    }
+}
+
+/// `appControlsService`: one for the app, shared by its cards and every chat's tools.
+pub struct DesktopAppControls {
+    service: AppControlsService<DesktopAppControlHost>,
+    ids: Arc<dyn aiden_core::IdSource>,
+    target: String,
     user_data: PathBuf,
+}
+
+impl std::fmt::Debug for DesktopAppControls {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DesktopAppControls").finish_non_exhaustive()
+    }
+}
+
+impl DesktopAppControls {
+    fn open(app: &App) -> Self {
+        let operations = DataStore::at(
+            OPERATIONS_FILE,
+            Value::Array(Vec::new()),
+            app.paths.user_data.clone(),
+            DataStoreOptions {
+                max_bytes: Some(1_024 * 1_024),
+                file_mode: Some(0o600),
+                normalize: Some(Arc::new(|value: &Value| {
+                    if parse_operations(value).is_some() { value.clone() } else { Value::Array(Vec::new()) }
+                })),
+                is_safe: Some(Arc::new(|value: &Value| parse_operations(value).is_some())),
+                preserve_corrupt_file: true,
+                reload_before_write: true,
+                reject_corrupt_write: true,
+                reject_unsafe_write: true,
+                reject_external_changes: true,
+                ..DataStoreOptions::default()
+            },
+        );
+        let stores = Arc::clone(&app.services.stores);
+        let host = DesktopAppControlHost {
+            config: aiden_settings_service::ConfigStore::new_shared(
+                Arc::clone(&stores),
+                Arc::new(aiden_settings_service::NoSecrets),
+            ),
+            stores,
+            workspaces: Arc::clone(&app.workspace_changes.service),
+            providers: app.services.provider_services.clone(),
+            operations,
+            rollout: app.services.web_tools.rollout(),
+            appearance_pending: AtomicBool::new(false),
+            clock: Arc::clone(&app.env.clock),
+            ui: app.services.ui.clone(),
+        };
+        let platform = if app.env.platform == Platform::MacOs { "darwin" } else { "linux" };
+        Self {
+            service: AppControlsService::new(host),
+            ids: Arc::clone(&app.env.ids),
+            target: aiden_shared::bots::computer_noun::this_computer_label(Some(platform)),
+            user_data: app.paths.user_data.clone(),
+        }
+    }
+}
+
+/// What a chat's turn gives its settings tools.
+pub struct AppToolTurnContext {
+    pub chat_id: String,
+    pub workspace_id: Option<String>,
+    /// Someone at this computer's own window asked; a paired device did otherwise.
+    pub on_this_computer: bool,
+    pub workspace_permission: Option<String>,
+    /// The turn's other tools, as `aiden_get_state` reports them.
+    pub available_tools: Vec<String>,
+}
+
+/// One turn's side of the tools: its cards and its window.
+struct TurnChat {
+    controls: Arc<DesktopAppControls>,
+    turn: AppToolTurnContext,
+    ui: UiSender,
+    shown: AtomicUsize,
+}
+
+/// One call, which can be stopped.
+struct CallChat<'a> {
+    chat: &'a TurnChat,
+    stopped: &'a dyn Fn() -> bool,
+}
+
+impl AppToolChat for CallChat<'_> {
+    fn present(&self, panel: aiden_settings_service::app_tools::AppControlPanel) -> Result<(), String> {
+        if self.chat.shown.fetch_add(1, Ordering::Relaxed) >= MAX_PANELS_PER_REPLY {
+            return Err("This response already has four settings panels.".to_owned());
+        }
+        let panel = AppControlPanel { id: panel.id, topic: panel.topic, workspace_id: panel.workspace_id };
+        persist_panel(&self.chat.controls.user_data, &self.chat.turn.chat_id, &panel);
+        self.chat
+            .ui
+            .send(UiEvent::App(AppEvent::AppControlPanelShown { chat_id: self.chat.turn.chat_id.clone(), panel }));
+        Ok(())
+    }
+
+    fn open(&self, destination: &str) -> Result<Value, String> {
+        let (reply, opened) = std::sync::mpsc::channel();
+        self.chat
+            .ui
+            .send(UiEvent::App(AppEvent::AppControlOpen { destination: destination.to_owned(), reply: Some(reply) }));
+        // The window answers once it has gone there, or says what keeps it.
+        let mut left = Duration::from_millis(aiden_shell_core::app_navigation::NAVIGATION_TIMEOUT_MS);
+        let step = Duration::from_millis(50);
+        let status = loop {
+            match opened.recv_timeout(step) {
+                Ok(status) => break status,
+                Err(RecvTimeoutError::Timeout) if left > step && !(self.stopped)() => left -= step,
+                Err(_) => break "unavailable",
+            }
+        };
+        Ok(json!({ "status": status, "destination": destination }))
+    }
+
+    fn runtime(&self) -> Option<Value> {
+        let turn = &self.chat.turn;
+        let mut runtime = Object::new();
+        runtime.insert("interaction", "attended-workspace".into());
+        if let Some(permission) = &turn.workspace_permission {
+            runtime.insert("workspacePermission", permission.as_str().into());
+        }
+        let tools: Vec<Value> = turn.available_tools.iter().map(|name| Value::from(name.as_str())).collect();
+        runtime.insert("availableTools", Value::from(tools));
+        Some(Value::Object(runtime))
+    }
+}
+
+/// Builds the five Aiden settings [`ToolSpec`]s for a chat turn (`createAidenAppTools`).
+pub fn build_app_control_tools(
+    controls: &Arc<DesktopAppControls>,
+    turn: AppToolTurnContext,
     ui: UiSender,
 ) -> Vec<Arc<ToolSpec>> {
-    let mut help = ToolSpec::new(
-        "aiden_help",
-        Arc::new(|call, _signal| {
-            let query = call.arguments.get("query").and_then(Value::as_str).unwrap_or("");
-            Ok(ToolResult::text(aiden_json::to_string(&json!({
-                "query": query,
-                "answer": "Aiden settings and memory can be configured in Settings or via in-chat controls. Turning memory off keeps saved facts."
-            }))))
-        }),
-    );
-    help.description = "Read bounded offline installed product documentation.".to_owned();
-    help.parameters = json!({
-        "type": "object",
-        "properties": { "query": { "type": "string" } },
-        "required": ["query"]
-    });
-    help.execution_mode = Some(ExecutionMode::Parallel);
-    help.replay = Some(ReplayPolicy::Safe);
-
-    let show_stores = Arc::clone(&stores);
-    let show_chat = chat_id;
-    let show_ws = workspace_id.clone();
-    let show_ui = ui.clone();
-    let show_ud = user_data;
-    let mut show_controls = ToolSpec::new(
-        "aiden_show_controls",
-        Arc::new(move |call, _signal| {
-            let topic = call
-                .arguments
-                .get("topic")
-                .and_then(Value::as_str)
-                .ok_or_else(|| ToolError::new("Unknown settings topic."))?;
-            let panel = AppControlPanel {
-                id: format!("panel-{topic}"),
-                topic: topic.to_owned(),
-                workspace_id: show_ws.clone(),
-            };
-            persist_panel(&show_ud, &show_chat, &panel);
-            show_ui.send(UiEvent::App(AppEvent::AppControlPanelShown {
-                chat_id: show_chat.clone(),
-                panel: panel.clone(),
-            }));
-            drop(show_stores.settings.load());
-            Ok(ToolResult::text(aiden_json::to_string(&json!({ "panelShown": true, "topic": topic }))))
-        }),
-    );
-    show_controls.description = "Show real interactive settings in chat.".to_owned();
-    show_controls.parameters = json!({
-        "type": "object",
-        "properties": { "topic": { "type": "string" } },
-        "required": ["topic"]
-    });
-    show_controls.execution_mode = Some(ExecutionMode::Sequential);
-
-    let set_stores = stores;
-    let set_ws = workspace_id;
-    let set_ui = ui.clone();
-    let mut set_preference = ToolSpec::new(
-        "aiden_set_preference",
-        Arc::new(move |call, _signal| {
-            let control = call
-                .arguments
-                .get("control")
-                .and_then(Value::as_str)
-                .ok_or_else(|| ToolError::new("Invalid control operation."))?;
-            let value =
-                call.arguments.get("value").cloned().ok_or_else(|| ToolError::new("Invalid control operation."))?;
-            let expected_rev = call
-                .arguments
-                .get("expectedRevision")
-                .and_then(Value::as_str)
-                .ok_or_else(|| ToolError::new("Invalid control operation."))?;
-            let op_id = call
-                .arguments
-                .get("operationId")
-                .and_then(Value::as_str)
-                .ok_or_else(|| ToolError::new("Invalid control operation."))?;
-            let current_doc = set_stores.settings.load().unwrap_or_else(|_| json!({ "settings": {} }));
-            agent_operation_gate(&current_doc, control, &value).map_err(ToolError::new)?;
-            let actual_rev = app_control_revision(&current_doc, control, set_ws.as_deref());
-            if expected_rev != actual_rev {
-                return Err(ToolError::new("Settings changed. Refresh this control before trying again."));
+    let chat = Arc::new(TurnChat { controls: Arc::clone(controls), turn, ui, shown: AtomicUsize::new(0) });
+    aiden_app_tool_declarations()
+        .into_iter()
+        .map(|declaration| {
+            let chat = Arc::clone(&chat);
+            let mut spec = ToolSpec::new(
+                declaration.name,
+                Arc::new(move |call, signal| {
+                    let stopped = || signal.is_some_and(aiden_approvals::coordinator::AbortSignal::aborted);
+                    let turn = &chat.turn;
+                    let tools = AidenAppTools {
+                        service: &chat.controls.service,
+                        context: AppControlContext {
+                            actor: &format!("agent:{}", turn.chat_id),
+                            workspace_id: turn.workspace_id.as_deref(),
+                            target: if turn.on_this_computer { &chat.controls.target } else { "Paired computer" },
+                            human_gesture: false,
+                            allowed_controls: None,
+                            remote: false,
+                            is_current: &|| !stopped(),
+                            authorize: None,
+                        },
+                        turn: AppToolTurn { live_state: turn.on_this_computer, can_open: turn.on_this_computer },
+                        chat: &CallChat { chat: &chat, stopped: &stopped },
+                        ids: &*chat.controls.ids,
+                    };
+                    let result = tools.execute(declaration.name, &call.arguments).map_err(ToolError::new)?;
+                    Ok(ToolResult::text(aiden_json::to_string(&result)))
+                }),
+            );
+            spec.label = declaration.label.to_owned();
+            spec.description = declaration.description.to_owned();
+            spec.parameters = declaration.parameters;
+            spec.execution_mode =
+                Some(if declaration.replay_safe { ExecutionMode::Parallel } else { ExecutionMode::Sequential });
+            if declaration.replay_safe {
+                spec.replay = Some(ReplayPolicy::Safe);
             }
-            if control == "models.newChat" && !new_chat_model_selectable(&set_stores, &value) {
-                // `app-controls-core.ts`: only a model a configured provider lists may be chosen.
-                return Err(ToolError::new("That model is not available for new chats. Check Settings → Providers."));
-            }
-            let effective =
-                apply_operation(&set_stores, control, &value, Some(expected_rev), op_id).map_err(ToolError::new)?;
-            set_ui
-                .send(UiEvent::App(AppEvent::AppControlChanged { control: control.to_owned(), value: value.clone() }));
-            Ok(ToolResult::text(aiden_json::to_string(&json!({
-                "status": "applied",
-                "operationId": op_id,
-                "control": control,
-                "value": value,
-                "effective": effective
-            }))))
-        }),
-    );
-    set_preference.description = "Set one exact preference after an explicit user request.".to_owned();
-    set_preference.parameters = json!({
-        "type": "object",
-        "properties": {
-            "control": { "type": "string" },
-            "value": {},
-            "expectedRevision": { "type": "string" },
-            "operationId": { "type": "string" }
-        },
-        "required": ["control", "value", "expectedRevision", "operationId"]
-    });
-    set_preference.execution_mode = Some(ExecutionMode::Sequential);
-
-    let open_ui = ui;
-    let mut open = ToolSpec::new(
-        "aiden_open",
-        Arc::new(move |call, _signal| {
-            let dest = call
-                .arguments
-                .get("destination")
-                .and_then(Value::as_str)
-                .ok_or_else(|| ToolError::new("Unknown destination."))?;
-            open_ui.send(UiEvent::App(AppEvent::AppControlOpen { destination: dest.to_owned() }));
-            Ok(ToolResult::text(aiden_json::to_string(&json!({ "status": "opened", "destination": dest }))))
-        }),
-    );
-    open.description = "Open a supported Settings section.".to_owned();
-    open.parameters = json!({
-        "type": "object",
-        "properties": { "destination": { "type": "string" } },
-        "required": ["destination"]
-    });
-    open.execution_mode = Some(ExecutionMode::Sequential);
-
-    vec![Arc::new(help), Arc::new(show_controls), Arc::new(set_preference), Arc::new(open)]
+            Arc::new(spec)
+        })
+        .collect()
 }
 
 impl App {
     /// Applies a live `AppControlChanged` event on the UI thread without interrupting any turn.
     pub fn apply_app_control_change(&mut self, control: &str, value: &Value) {
+        self.app_controls.generation += 1;
         self.reload_settings();
         match control {
             "appearance.mode" => {
@@ -376,153 +538,329 @@ impl App {
                     crate::ui_state::persist(self, "aiden-agent.provider", provider_id);
                 }
             }
+            "memory.workspace" => self.reload_workspaces(),
+            "skills.enabled" => {
+                if let Some(skills) = &self.services.skills {
+                    skills.invalidate(None);
+                }
+            }
             _ => {}
         }
         self.sync();
     }
 
-    fn apply_card_control(&mut self, panel_id: &str, control: &str, value: Value) {
-        if apply_preference_to_store(&self.services.stores, control, &value).is_ok() {
-            self.apply_app_control_change(control, &value);
-            self.app_controls.status_by_panel.insert(panel_id.to_owned(), "Saved.".to_owned());
+    /// The app's one settings-in-chat service.
+    pub fn app_controls_service(&self) -> Arc<DesktopAppControls> {
+        Arc::clone(self.app_controls.service.get_or_init(|| Arc::new(DesktopAppControls::open(self))))
+    }
+
+    fn card_snapshot(&self, panel: &AppControlPanel) -> Result<AppControlSnapshot, String> {
+        let generation = self.app_controls.generation;
+        if let Some((read_at, snapshot)) = self.app_controls.snapshots.borrow().get(&panel.id)
+            && *read_at == generation
+        {
+            return snapshot.clone();
         }
+        let controls = self.app_controls_service();
+        let snapshot = controls.service.snapshot(&panel.topic, &card_context(&controls, panel));
+        self.app_controls.snapshots.borrow_mut().insert(panel.id.clone(), (generation, snapshot.clone()));
+        snapshot
+    }
+
+    /// `change`: a click on a card. Turning something on, and everything under Ask, asks first.
+    fn change_card_control(&mut self, panel: &AppControlPanel, control: &str, value: Value) {
+        let Ok(snapshot) = self.card_snapshot(panel) else { return };
+        let Some(row) = snapshot.rows.iter().find(|row| row.id == control) else { return };
+        if row.value == value || row.disabled_reason.is_some() {
+            return;
+        }
+        let change = CardChange {
+            panel: panel.clone(),
+            label: row.label.to_owned(),
+            scope: row.scope.clone(),
+            operation: json!({
+                "control": control,
+                "value": value.clone(),
+                "expectedRevision": row.revision.as_str(),
+                "operationId": self.env.ids.uuid(),
+            }),
+        };
+        if snapshot.policy == "ask" || value == Value::Bool(true) {
+            self.app_controls.confirmation = Some(change);
+            self.app_controls.confirmation_dialog = DialogState::new();
+            self.app_controls.confirmation_dialog.open(&mut self.shell.layers, None);
+        } else {
+            self.apply_card_change(change);
+        }
+    }
+
+    /// `apply`: the same operation may be checked again; it never runs twice.
+    fn apply_card_change(&mut self, change: CardChange) {
+        let controls = self.app_controls_service();
+        controls
+            .service
+            .host()
+            .appearance_pending
+            .store(self.settings_ui.appearance.pending_save.is_some(), Ordering::Relaxed);
+        let panel_id = change.panel.id.clone();
+        let result = controls.service.apply(&change.operation, &card_context(&controls, &change.panel));
+        if result.as_ref().is_ok_and(|receipt| receipt.status == ReceiptStatus::Applied) {
+            let field = |key: &str| change.operation.get(key).cloned().unwrap_or(Value::Null);
+            self.apply_app_control_change(field("control").as_str().unwrap_or_default(), &field("value"));
+        }
+        let (message, settled) = card_message(result);
+        if settled {
+            self.app_controls.retry.remove(&panel_id);
+        } else {
+            self.app_controls.retry.insert(panel_id.clone(), change);
+        }
+        self.app_controls.status_by_panel.insert(panel_id, message);
+        self.app_controls.generation += 1;
+        self.sync();
+    }
+
+    fn close_card_confirmation(&mut self) -> Option<CardChange> {
+        self.app_controls.confirmation_dialog.close(&mut self.shell.layers);
+        self.app_controls.confirmation.take()
     }
 }
 
-fn scope_label(platform: Platform) -> &'static str {
-    if platform == Platform::MacOs { "This Mac" } else { "This computer" }
+/// A click on `panel`.
+fn card_context<'a>(controls: &'a DesktopAppControls, panel: &'a AppControlPanel) -> AppControlContext<'a> {
+    AppControlContext {
+        actor: "desktop",
+        workspace_id: panel.workspace_id.as_deref(),
+        target: &controls.target,
+        human_gesture: true,
+        allowed_controls: None,
+        remote: false,
+        is_current: &|| true,
+        authorize: None,
+    }
 }
 
-/// Renders inert in-chat settings cards for the currently open chat, plus any confirmation dialog.
+/// What a card says after a change, and whether the change is settled.
+fn card_message(result: Result<AppControlReceipt, String>) -> (String, bool) {
+    match result {
+        Ok(receipt) if receipt.status == ReceiptStatus::OutcomeUnknown => (
+            "This change could not be confirmed. Refresh its current value; checking the change will not repeat it."
+                .to_owned(),
+            false,
+        ),
+        Ok(receipt) => {
+            let saved = if receipt.effective == "now" { "Saved." } else { "Saved. Applies to subsequent agent work." };
+            (receipt.warning.unwrap_or_else(|| saved.to_owned()), true)
+        }
+        Err(error) => (error, false),
+    }
+}
+
+/// Changes a row to a value.
+pub type ChangeRow<S> = Rc<dyn Fn(&mut S, &str, Value)>;
+/// Acts on a row.
+pub type ActOnRow<S> = Rc<dyn Fn(&mut S, &str)>;
+
+/// What the rows of a card do.
+pub struct AppControlsHandlers<S> {
+    /// A row's id and its new value.
+    pub change: ChangeRow<S>,
+    /// Opens or closes a row's choices.
+    pub toggle_select: ActOnRow<S>,
+}
+
+impl<S> Clone for AppControlsHandlers<S> {
+    fn clone(&self) -> Self {
+        Self { change: Rc::clone(&self.change), toggle_select: Rc::clone(&self.toggle_select) }
+    }
+}
+
+/// `AppControlsView`: one row per preference. `key` tells two cards' rows apart.
+pub fn app_controls_view<S: 'static>(
+    key: &str,
+    snapshot: &AppControlSnapshot,
+    open_select: Option<&str>,
+    handlers: &AppControlsHandlers<S>,
+    p: &Pal,
+    t: &Type,
+) -> El {
+    let mut rows = col().key(format!("{key}-rows")).w_full();
+    for (index, item) in snapshot.rows.iter().enumerate() {
+        if index > 0 {
+            rows = rows.child(el().w_full().h(1.0).fill(p.separator));
+        }
+        let row_key = format!("{key}-{}", item.id);
+        let mut words = col()
+            .grow(1.0)
+            .min_w(0.0)
+            .child(text(item.label).font(t.small_strong).color(p.text))
+            .child(text(item.description).font(t.mini).color(p.text2))
+            .child(text(item.scope.clone()).font(t.mini).color(p.text3));
+        if let Some(reason) = item.disabled_reason {
+            words = words.child(text(reason).font(t.mini).color(p.text2));
+        }
+        let name = format!("{} \u{2014} {}", item.label, item.scope);
+        let disabled = item.disabled_reason.is_some();
+        let id = item.id;
+        let open = open_select == Some(id) && !disabled;
+        let (toggle, change) = (Rc::clone(&handlers.toggle_select), Rc::clone(&handlers.change));
+        let control = if let Some(options) = &item.options {
+            let current = item.value.as_str().unwrap_or_default();
+            let shown = options.iter().find(|option| option.value == current).map_or("", |option| &option.label);
+            let width = if item.id == "models.newChat" { 240.0 } else { 144.0 };
+            let trigger = select_trigger(
+                &row_key,
+                &name,
+                shown,
+                open,
+                (SelectSize::Small, disabled),
+                move |s: &mut S| toggle(s, id),
+                p,
+                t,
+            );
+            el().max_w(width).child(trigger)
+        } else {
+            let on = item.value == Value::Bool(true);
+            if disabled {
+                // Rune still runs a disabled element's press handler, so it gets none.
+                controls::switch(&row_key, &name, on, |_: &mut S| {}, p).opacity(DISABLED_OPACITY).disabled(true)
+            } else {
+                controls::switch(&row_key, &name, on, move |s: &mut S| change(s, id, (!on).into()), p)
+            }
+        };
+        rows =
+            rows.child(row().w_full().items_center().justify_between().gap(16.0).py(12.0).child(words).child(control));
+        if let Some(options) = item.options.as_ref().filter(|_| open) {
+            let mut list = col()
+                .key(format!("{row_key}-options"))
+                .role("listbox")
+                .label(item.label)
+                .w_full()
+                .max_h(288.0)
+                .scroll(rune::ScrollSpec::default())
+                .gap(2.0)
+                .padding(4.0)
+                .radius(RADII.menu)
+                .fill(p.popover);
+            for option in options {
+                let change = Rc::clone(&handlers.change);
+                let value = option.value.clone();
+                list = list.child(
+                    row()
+                        .key(format!("{row_key}-option-{}", option.value))
+                        .role("option")
+                        .label(option.label.clone())
+                        .focus_selected(item.value.as_str() == Some(option.value.as_str()))
+                        .px(8.0)
+                        .py(6.0)
+                        .radius(RADII.control)
+                        .hover_fill(p.control)
+                        .on_press(move |s: &mut S| change(s, id, Value::from(value.as_str())))
+                        .child(text(option.label.clone()).font(t.small).color(p.text).truncate()),
+                );
+            }
+            rows = rows.child(list);
+        }
+    }
+    rows
+}
+
+/// `AppControlsPanel`: one card.
+fn app_control_card(s: &App, panel: &AppControlPanel, p: &Pal, t: &Type) -> El {
+    let snapshot = s.card_snapshot(panel).ok();
+    let key = format!("app-control-card-{}", panel.id);
+    let title = snapshot.as_ref().map_or("Aiden settings", |snapshot| snapshot.title);
+    let target = snapshot.as_ref().map_or("Current settings", |snapshot| &snapshot.target);
+    let mut heading = row().w_full().items_center().gap(8.0);
+    if panel.topic == "memory" {
+        heading = heading.child(rune::icon(&aiden_icons::MEMORY_CARD, 16.0).color(p.text));
+    }
+    heading = heading
+        .child(text(title).role("heading").font(t.small_strong).color(p.text))
+        .child(el().grow(1.0))
+        .child(text(target.to_owned()).font(t.mini).color(p.text2));
+    let mut card = col()
+        .key(key.clone())
+        .role("region")
+        .label(format!("{} controls", panel.topic))
+        .w_full()
+        .radius(RADII.card)
+        .fill(p.well)
+        .px(16.0)
+        .pt(16.0)
+        .pb(12.0)
+        .child(heading);
+    let failed = snapshot.is_none();
+    if let Some(snapshot) = &snapshot {
+        let (changed, toggled) = (panel.clone(), panel.id.clone());
+        let handlers = AppControlsHandlers {
+            change: Rc::new(move |s: &mut App, control: &str, value| {
+                s.app_controls.open_select = None;
+                s.change_card_control(&changed, control, value);
+            }),
+            toggle_select: Rc::new(move |s: &mut App, control: &str| {
+                let this = (toggled.clone(), control.to_owned());
+                s.app_controls.open_select = (s.app_controls.open_select.as_ref() != Some(&this)).then_some(this);
+            }),
+        };
+        let open = s.app_controls.open_select.as_ref().filter(|(id, _)| *id == panel.id);
+        card =
+            card.child(app_controls_view(&key, snapshot, open.map(|(_, control)| control.as_str()), &handlers, p, t));
+    } else {
+        card = card.child(el().py(12.0).child(
+            text("Ask Aiden about these settings or use the app's Settings page.").font(t.small).color(p.text2),
+        ));
+    }
+    let status = match s.app_controls.status_by_panel.get(&panel.id) {
+        Some(status) => status.as_str(),
+        None if failed => "Current settings are unavailable. Refresh when the computer is connected.",
+        None => "",
+    };
+    let mut foot = row()
+        .w_full()
+        .items_center()
+        .gap(8.0)
+        .child(text(status.to_owned()).role("status").font(t.mini).color(p.text2).grow(1.0).min_w(0.0));
+    if let Some(change) = s.app_controls.retry.get(&panel.id).cloned() {
+        foot = foot.child(
+            Button::<App>::new(format!("{key}-check"), "Check change")
+                .variant(Variant::Muted)
+                .size(Size::Small)
+                .on_press(move |s: &mut App, _| s.apply_card_change(change.clone()))
+                .build(p, t),
+        );
+    }
+    foot = foot.child(
+        Button::<App>::new(format!("{key}-refresh"), "Refresh")
+            .variant(Variant::Transparent)
+            .size(Size::Small)
+            .on_press(|s: &mut App, _| s.app_controls.generation += 1)
+            .build(p, t),
+    );
+    card.child(foot)
+}
+
+/// Renders the settings cards of the open chat, and the question a card asks.
 pub fn app_controls_overlay(s: &App) -> Option<El> {
+    if let Some(controls) = s.app_controls.service.get() {
+        // The agent's tools run off the window's thread and need to know (`admit`).
+        let pending = s.settings_ui.appearance.pending_save.is_some();
+        controls.service.host().appearance_pending.store(pending, Ordering::Relaxed);
+    }
     if !matches!(s.route(), aiden_shell_core::route::Route::Home | aiden_shell_core::route::Route::Chat { .. }) {
         return None;
     }
     let chat_id = s.composer_chat_id();
-    let panels = s.app_controls.panels_by_chat.get(&chat_id)?;
-    if panels.is_empty() {
-        return None;
-    }
+    let panels = s.app_controls.panels_by_chat.get(&chat_id).filter(|panels| !panels.is_empty())?;
     let (p, t, m) = kit(s);
-    let scope = scope_label(s.env.platform);
-    let settings_doc = s.services.stores.settings.load().unwrap_or_else(|_| json!({ "settings": {} }));
-    let empty = Object::new();
-    let settings_obj = settings_doc.get("settings").and_then(Value::as_object).unwrap_or(&empty);
     let mut stack =
         col().key("app-controls-cards").pin(Some(64.0), None, Some(24.0), None).w(360.0).gap(8.0).paint_order(45);
-
     for panel in panels {
-        let status = s.app_controls.status_by_panel.get(&panel.id).cloned().unwrap_or_default();
-        let mut card = col()
-            .key(format!("app-control-card-{}", panel.id))
-            .role("region")
-            .label(format!("{} controls", panel.topic))
-            .w_full()
-            .radius(aiden_theme::generated::RADII.card)
-            .fill(p.well)
-            .padding(12.0)
-            .gap(8.0);
-        if panel.topic == "memory" {
-            let mem_on = aiden_settings_service::app_controls::app_control_value(settings_obj, None, "memory.enabled")
-                .as_bool()
-                .unwrap_or(true);
-            let pid = panel.id.clone();
-            let switch_label = format!("Memory \u{2014} {scope}");
-            card = card.child(
-                row()
-                    .w_full()
-                    .items_center()
-                    .justify_between()
-                    .child(text("Memory").font(t.small_strong).color(p.text))
-                    .child(controls::switch(
-                        &format!("app-control-memory-{}", panel.id),
-                        &switch_label,
-                        mem_on,
-                        move |s: &mut App| {
-                            if mem_on {
-                                // Turning off saves immediately without confirmation.
-                                s.apply_card_control(&pid, "memory.enabled", Value::Bool(false));
-                            } else {
-                                // Turning on requires explicit confirmation dialog.
-                                s.app_controls.confirmation = Some((
-                                    pid.clone(),
-                                    "memory.enabled".to_owned(),
-                                    "Memory".to_owned(),
-                                    Value::Bool(true),
-                                ));
-                                s.app_controls.confirmation_dialog = DialogState::new();
-                                s.app_controls.confirmation_dialog.open(&mut s.shell.layers, None);
-                            }
-                        },
-                        &p,
-                    )),
-            );
-        } else if panel.topic == "appearance" {
-            let mode = aiden_settings_service::app_controls::app_control_value(settings_obj, None, "appearance.mode")
-                .as_str()
-                .unwrap_or("system")
-                .to_owned();
-            let mode_label = match mode.as_str() {
-                "light" => "Light",
-                "dark" => "Dark",
-                _ => "System",
-            };
-            let pid = panel.id.clone();
-            let select_open = s.app_controls.open_mode_select.as_deref() == Some(panel.id.as_str());
-            card = card.child(
-                row()
-                    .w_full()
-                    .items_center()
-                    .justify_between()
-                    .child(text("Color mode").font(t.small_strong).color(p.text))
-                    .child(
-                        Button::<App>::new(format!("app-control-mode-{}", panel.id), mode_label)
-                            .variant(Variant::Muted)
-                            .size(Size::Small)
-                            .aria_label(format!("Color mode \u{2014} {scope}"))
-                            .on_press(move |s: &mut App, _| {
-                                s.app_controls.open_mode_select = if select_open { None } else { Some(pid.clone()) };
-                            })
-                            .build(&p, &t)
-                            .role("combobox")
-                            .expanded(select_open),
-                    ),
-            );
-            if select_open {
-                let mut opts = col()
-                    .role("listbox")
-                    .label("Color mode")
-                    .gap(2.0)
-                    .padding(4.0)
-                    .radius(aiden_theme::generated::RADII.menu)
-                    .fill(p.popover);
-                for (val, label) in [("system", "System"), ("light", "Light"), ("dark", "Dark")] {
-                    let pid = panel.id.clone();
-                    opts = opts.child(
-                        row()
-                            .key(format!("app-control-mode-opt-{val}"))
-                            .role("option")
-                            .label(label)
-                            .px(8.0)
-                            .py(6.0)
-                            .radius(aiden_theme::generated::RADII.control)
-                            .hover_fill(p.control)
-                            .on_press(move |s: &mut App| {
-                                s.app_controls.open_mode_select = None;
-                                s.apply_card_control(&pid, "appearance.mode", Value::from(val));
-                            })
-                            .child(text(label).font(t.small).color(p.text)),
-                    );
-                }
-                card = card.child(opts);
-            }
-        }
-        card = card.child(text(status).role("status").font(t.mini).color(p.text2));
-        stack = stack.child(card);
+        stack = stack.child(app_control_card(s, panel, &p, &t));
     }
 
-    if let Some((pid, control_id, label, target_val)) = s.app_controls.confirmation.clone() {
-        let title = format!("Change {label}?");
+    if let Some(change) = &s.app_controls.confirmation {
+        let title = format!("Change {}?", change.label);
+        let description = format!("This changes {}. Existing permissions and setup still apply.", change.scope);
         let footer = row()
             .w_full()
             .justify_end()
@@ -531,19 +869,16 @@ pub fn app_controls_overlay(s: &App) -> Option<El> {
                 Button::<App>::new("app-control-confirm-cancel", "Cancel")
                     .variant(Variant::Muted)
                     .size(Size::Small)
-                    .on_press(|s: &mut App, _| {
-                        s.app_controls.confirmation = None;
-                        s.app_controls.confirmation_dialog.close(&mut s.shell.layers);
-                    })
+                    .on_press(|s: &mut App, _| drop(s.close_card_confirmation()))
                     .build(&p, &t),
             )
             .child(
                 Button::<App>::new("app-control-confirm-apply", "Apply change")
                     .size(Size::Small)
-                    .on_press(move |s: &mut App, _| {
-                        s.app_controls.confirmation = None;
-                        s.app_controls.confirmation_dialog.close(&mut s.shell.layers);
-                        s.apply_card_control(&pid, &control_id, target_val.clone());
+                    .on_press(|s: &mut App, _| {
+                        if let Some(change) = s.close_card_confirmation() {
+                            s.apply_card_change(change);
+                        }
                     })
                     .build(&p, &t),
             );
@@ -551,7 +886,7 @@ pub fn app_controls_overlay(s: &App) -> Option<El> {
             DialogFrame {
                 key: "app-control-confirmation",
                 title: &title,
-                description: None,
+                description: Some(&description),
                 size: DialogSize::Default,
                 layer: DialogLayer::Modal,
                 viewport: s.viewport(),
@@ -559,10 +894,7 @@ pub fn app_controls_overlay(s: &App) -> Option<El> {
             &s.app_controls.confirmation_dialog,
             col(),
             Some(footer),
-            |s: &mut App, _| {
-                s.app_controls.confirmation = None;
-                s.app_controls.confirmation_dialog.close(&mut s.shell.layers);
-            },
+            |s: &mut App, _| drop(s.close_card_confirmation()),
             &m,
             &p,
             &t,
@@ -573,8 +905,32 @@ pub fn app_controls_overlay(s: &App) -> Option<El> {
 
 #[cfg(test)]
 mod tests {
-    use super::agent_operation_gate;
-    use aiden_json::{Value, json};
+    use super::{AppControlContext, AppControlState, Object, Value, json};
+    use aiden_settings_service::app_controls_service::authorize_operation;
+
+    /// What the agent hears when it asks for `control` under the settings in `document`.
+    fn agent_operation_gate(document: &Value, control: &str, value: &Value) -> Result<(), String> {
+        let settings = document.get("settings").and_then(Value::as_object).cloned().unwrap_or_else(Object::new);
+        let settings = aiden_settings_service::runtime_settings_from(&settings);
+        let state = AppControlState { settings, ..AppControlState::default() };
+        let operation = aiden_settings_service::app_controls::AppControlOperation {
+            control: control.to_owned(),
+            value: value.clone(),
+            expected_revision: "revision".to_owned(),
+            operation_id: "operation".to_owned(),
+        };
+        let context = AppControlContext {
+            actor: "agent:chat",
+            workspace_id: None,
+            target: "This Mac",
+            human_gesture: false,
+            allowed_controls: None,
+            remote: false,
+            is_current: &|| true,
+            authorize: None,
+        };
+        authorize_operation(&state, &operation, &context)
+    }
 
     const FOREGROUND: &str = "Show this control for an explicit foreground confirmation.";
 

@@ -15,45 +15,48 @@ use aiden_json::{Object, Value};
 use aiden_shell::host::{GitInfo, TopBarToolTab, TopBarTools, WorkspaceChipAction, WorkspaceChipMenuInfo};
 use aiden_shell::look::HEADER_BAND;
 use aiden_shell::top_bar::{ENVIRONMENT_TOGGLE_KEY, QUICK_VIEW_TOGGLE_KEY};
+use aiden_shell::workbench::{
+    StripKeys, WorkbenchLook, WorkbenchPanel, WorkbenchResize, WorkbenchState, WorkbenchStrip, WorkbenchTab,
+    WorkbenchUi, WorkbenchView, WorkbenchWidth, workbench_panel,
+};
+use aiden_shell_core::environment_layout;
+use aiden_shell_core::environment_panel::{
+    EnvironmentNavigationStorage, EnvironmentPanelTab, EnvironmentReviewMode, environment_navigation_owner,
+    parse_environment_panel_tab, restore_environment_chat_navigation, reveal_browser_for_chat,
+    save_environment_chat_tabs, save_environment_review_mode,
+};
 use aiden_shell_core::history::BlockerId;
 use aiden_shell_core::route::Route;
 use aiden_theme::generated::RADII;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::overlay::{DialogFrame, DialogLayer, DialogSize, DialogState, dialog};
 use aiden_ui::{Pal, Type};
-use rune::{El, Key, Orientation, TextEdit, Tx, col, el, row, text, text_input};
+use rune::{El, Key, TextEdit, Tx, col, el, row, text, text_input};
 
 use crate::app::App;
 use crate::hosts::kit;
 use crate::ui_state;
 
 /// Default width when side-by-side (`DEFAULT_PANEL_WIDTH`).
-pub const DEFAULT_PANEL_WIDTH: f32 = 560.0;
+pub const DEFAULT_PANEL_WIDTH: f32 = environment_layout::DEFAULT_PANEL_WIDTH as f32;
 /// Minimum width (`MIN_PANEL_WIDTH`).
-pub const MIN_PANEL_WIDTH: f32 = 480.0;
+pub const MIN_PANEL_WIDTH: f32 = environment_layout::MIN_PANEL_WIDTH as f32;
 /// Maximum width (`MAX_PANEL_WIDTH`).
-pub const MAX_PANEL_WIDTH: f32 = 720.0;
+pub const MAX_PANEL_WIDTH: f32 = environment_layout::MAX_PANEL_WIDTH as f32;
 /// Minimum conversation column kept beside an inline panel (`MIN_CONVERSATION_WIDTH`).
-pub const MIN_CONVERSATION_WIDTH: f32 = 560.0;
-/// The floating panel's top edge, below the top bar (`top-14`).
-pub const FLOATING_PANEL_TOP: f32 = 56.0;
-/// The floating panel's right and bottom inset (`right-3 bottom-3`).
-pub const FLOATING_PANEL_EDGE: f32 = 12.0;
+pub const MIN_CONVERSATION_WIDTH: f32 = environment_layout::MIN_CONVERSATION_WIDTH as f32;
 /// Edge gutter when floating (`PANEL_EDGE_GUTTER`).
-pub const PANEL_EDGE_GUTTER: f32 = 44.0;
-/// Keyboard resize step (`ArrowLeft` / `ArrowRight`).
-pub const RESIZE_STEP: f32 = 16.0;
+pub const PANEL_EDGE_GUTTER: f32 = environment_layout::PANEL_EDGE_GUTTER as f32;
 /// Quick View nominal width (`QUICK_VIEW_WIDTH`).
-pub const QUICK_VIEW_WIDTH: f32 = 380.0;
+pub const QUICK_VIEW_WIDTH: f32 = environment_layout::QUICK_VIEW_WIDTH as f32;
 /// Gap between docked surfaces (`SURFACE_GAP`).
-pub const SURFACE_GAP: f32 = 12.0;
+pub const SURFACE_GAP: f32 = environment_layout::SURFACE_GAP as f32;
 /// Below this column width the chat stops making room and Quick View floats over it (`MIN_DOCKED_CHAT_COLUMN_WIDTH`).
-pub const MIN_DOCKED_CHAT_COLUMN_WIDTH: f32 = 560.0;
+pub const MIN_DOCKED_CHAT_COLUMN_WIDTH: f32 = environment_layout::MIN_DOCKED_CHAT_COLUMN_WIDTH as f32;
 
 pub const ENVIRONMENT_OPEN_STORAGE_KEY: &str = "aiden-agent.environment.open";
 pub const ENVIRONMENT_WIDTH_STORAGE_KEY: &str = "aiden-agent.environment.width";
-pub const ENVIRONMENT_TABS_STORAGE_KEY: &str = "aiden-agent.environment.open-tabs-v1";
-pub const ENVIRONMENT_TAB_STORAGE_KEY: &str = "aiden-agent.environment.tab";
+pub use aiden_shell_core::environment_panel::{ENVIRONMENT_TAB_STORAGE_KEY, ENVIRONMENT_TABS_STORAGE_KEY};
 
 use aiden_feature_design_mode::panels::layout::SAVED_WORKBENCH_STORAGE_KEY;
 
@@ -171,6 +174,24 @@ impl EnvironmentTab {
         }
     }
 
+    pub const fn from_panel(tab: EnvironmentPanelTab) -> Self {
+        match tab {
+            EnvironmentPanelTab::NewTab => Self::NewTab,
+            EnvironmentPanelTab::Files => Self::Files,
+            EnvironmentPanelTab::Review => Self::Review,
+            EnvironmentPanelTab::Browser => Self::Browser,
+            EnvironmentPanelTab::Context => Self::Context,
+            EnvironmentPanelTab::Terminal => Self::Terminal,
+            EnvironmentPanelTab::Subagents => Self::Subagents,
+            EnvironmentPanelTab::Artifacts => Self::Artifacts,
+            EnvironmentPanelTab::Devices => Self::Devices,
+        }
+    }
+
+    fn to_panel(self) -> Option<EnvironmentPanelTab> {
+        parse_environment_panel_tab(Some(self.id()))
+    }
+
     pub const fn from_top_bar(tab: TopBarToolTab) -> Self {
         match tab {
             TopBarToolTab::Files => Self::Files,
@@ -232,24 +253,18 @@ pub fn resolve_panel_layout_within(
     min_width: f32,
     max_width: f32,
 ) -> PanelLayout {
-    let available = (container_width - PANEL_EDGE_GUTTER).max(0.0);
-    let min_panel = if available > 0.0 { min_width.min(available) } else { min_width };
-    let can_inline = container_width - min_panel >= MIN_CONVERSATION_WIDTH;
-    let max_cap = if can_inline {
-        max_width.min((container_width - MIN_CONVERSATION_WIDTH).max(0.0))
-    } else if available > 0.0 {
-        max_width.min(available)
-    } else {
-        max_width
+    let bounds = environment_layout::PanelWidthBounds {
+        min: f64::from(min_width),
+        max: f64::from(max_width),
+        default: f64::from(min_width),
     };
-    let min = min_width.min(max_cap);
-    let width = preferred_width.clamp(min, max_cap);
-    PanelLayout { width, inline: can_inline, min, max: max_cap }
+    let container = f64::from(container_width);
+    let layout = environment_layout::resolve_environment_panel_layout(f64::from(preferred_width), container, bounds);
+    let (min, max) = environment_layout::resolve_environment_panel_resize_bounds(container, layout.inline, bounds);
+    PanelLayout { width: layout.width as f32, inline: layout.inline, min: min as f32, max: max as f32 }
 }
 
-/// `resolveChatCardInset` (`environment-panel-layout.ts`): how far the centered chat column must
-/// yield on the right so Quick View docks beside it on a narrower window, or 0 when the card fits
-/// beside the centered column or when docking would leave less than `min_column_width`.
+/// `resolveChatCardInset`: see [`environment_layout::resolve_chat_card_inset`].
 pub fn resolve_chat_card_inset(
     chat_width: f32,
     max_column_width: f32,
@@ -258,17 +273,14 @@ pub fn resolve_chat_card_inset(
     gap: f32,
     min_column_width: f32,
 ) -> f32 {
-    if chat_width <= 0.0 || card_inset <= 0.0 {
-        return 0.0;
-    }
-    let limit = chat_width - card_inset - gap + content_gutter;
-    let centered_right = (chat_width + max_column_width.min(chat_width)) / 2.0;
-    if centered_right <= limit {
-        return 0.0;
-    }
-    let inset = (chat_width + max_column_width - 2.0 * limit).min(chat_width - limit).max(0.0);
-    let column = max_column_width.min(chat_width - inset);
-    if column < min_column_width { 0.0 } else { inset.ceil() }
+    environment_layout::resolve_chat_card_inset(environment_layout::ChatCardInset {
+        chat_width: f64::from(chat_width),
+        max_column_width: f64::from(max_column_width),
+        card_inset: f64::from(card_inset),
+        content_gutter: f64::from(content_gutter),
+        gap: f64::from(gap),
+        min_column_width: f64::from(min_column_width),
+    }) as f32
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -344,6 +356,16 @@ impl WorkspaceGitProbe {
     }
 }
 
+/// A failed save of the open file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileSaveError {
+    /// The file changed since it was opened, so only reloading it can help.
+    pub changed_on_disk: bool,
+    pub message: String,
+    /// Reload was pressed: the edits go only once that is confirmed.
+    pub confirming_reload: bool,
+}
+
 /// All Environment / Quick View / Files editor / Context / Workspace settings UI state owned by [`App`].
 #[derive(Clone, Debug)]
 pub struct EnvironmentUi {
@@ -353,6 +375,15 @@ pub struct EnvironmentUi {
     pub open_tabs: Vec<EnvironmentTab>,
     pub active_tab: EnvironmentTab,
     pub review_subtab: ReviewSubtab,
+    /// The chat whose tabs these are, and the key they are saved under.
+    pub navigation_chat: Option<String>,
+    pub navigation_owner: Option<String>,
+    /// `navigation_chat` is the new chat being written on `/`, not sent yet.
+    pub navigation_draft: bool,
+    /// The tabs and the selected tab as last saved for `navigation_owner`.
+    pub saved_navigation: Option<(Vec<EnvironmentTab>, EnvironmentTab)>,
+    /// The tab strip's Open tabs list and the divider's drag.
+    pub workbench: WorkbenchUi,
     pub front_surface: FrontSurface,
     pub terminal_open: bool,
     pub quick_view_expanded: BTreeSet<String>,
@@ -397,6 +428,10 @@ pub struct EnvironmentUi {
     pub file_editor: TextEdit,
     pub file_saved_content: String,
     pub file_load_error: Option<String>,
+    /// The version of the file the editor opened or last saved: a save never replaces another one.
+    pub file_version: String,
+    /// Why the last save failed (`saveError`).
+    pub file_save_error: Option<FileSaveError>,
     pub file_dirty: bool,
     pub file_saved_notice: bool,
     pub unsaved_nav_warning: bool,
@@ -423,6 +458,11 @@ impl Default for EnvironmentUi {
             open_tabs: vec![EnvironmentTab::NewTab],
             active_tab: EnvironmentTab::NewTab,
             review_subtab: ReviewSubtab::default(),
+            navigation_chat: None,
+            navigation_owner: None,
+            navigation_draft: false,
+            saved_navigation: None,
+            workbench: WorkbenchUi::default(),
             front_surface: FrontSurface::default(),
             terminal_open: false,
             quick_view_expanded: BTreeSet::new(),
@@ -451,6 +491,8 @@ impl Default for EnvironmentUi {
             file_editor: TextEdit::default(),
             file_saved_content: String::new(),
             file_load_error: None,
+            file_version: String::new(),
+            file_save_error: None,
             file_dirty: false,
             file_saved_notice: false,
             unsaved_nav_warning: false,
@@ -467,7 +509,51 @@ impl Default for EnvironmentUi {
     }
 }
 
+/// The saved layout preferences as the panel's navigation storage.
+struct SavedUi<'a>(&'a mut Object);
+
+impl EnvironmentNavigationStorage for SavedUi<'_> {
+    fn get_item(&self, key: &str) -> Option<String> {
+        self.0.get(key).and_then(Value::as_str).map(str::to_owned)
+    }
+    fn set_item(&mut self, key: &str, value: &str) {
+        self.0.insert(key, Value::from(value));
+    }
+    fn remove_item(&mut self, key: &str) {
+        self.0.remove(key);
+    }
+}
+
 impl EnvironmentUi {
+    /// Writes the open chat's tabs into `saved`; a page that is not a chat writes none.
+    fn save_navigation(&mut self, saved: &mut Object) {
+        let Some(owner) = &self.navigation_owner else { return };
+        let mut tabs: Vec<EnvironmentPanelTab> = self.open_tabs.iter().filter_map(|tab| tab.to_panel()).collect();
+        // Browser pages are the strip's own tabs, so the open tool list may not name Browser.
+        if self.active_tab == EnvironmentTab::Browser && !tabs.contains(&EnvironmentPanelTab::Browser) {
+            tabs.push(EnvironmentPanelTab::Browser);
+        }
+        if let Some(tab) = self.active_tab.to_panel() {
+            save_environment_chat_tabs(&mut SavedUi(saved), owner, tab, &tabs);
+        }
+        self.saved_navigation = Some((self.open_tabs.clone(), self.active_tab));
+    }
+
+    /// Opens `tab` in the strip and selects it (`openEnvironmentTab`): it takes the launcher's place.
+    pub fn select_tab(&mut self, tab: EnvironmentTab) {
+        let launcher = self.open_tabs.iter().position(|open| *open == EnvironmentTab::NewTab);
+        if tab == EnvironmentTab::Browser {
+            // Its pages are the tabs.
+            self.open_tabs.retain(|open| *open != EnvironmentTab::NewTab);
+        } else if !self.open_tabs.contains(&tab) {
+            match launcher {
+                Some(index) => self.open_tabs[index] = tab,
+                None => self.open_tabs.push(tab),
+            }
+        }
+        self.active_tab = tab;
+    }
+
     /// Restores persisted Environment and Quick View open/width/tab state from `rust-ui-state.json`.
     pub fn restore(saved: &Object) -> Self {
         let mut state =
@@ -475,14 +561,11 @@ impl EnvironmentUi {
         if let Some(open) = saved.get(ENVIRONMENT_OPEN_STORAGE_KEY).and_then(Value::as_str) {
             state.tools_open = open == "1";
         }
-        if let Some(width) = saved
-            .get(ENVIRONMENT_WIDTH_STORAGE_KEY)
-            .and_then(Value::as_str)
-            .and_then(|s| s.parse::<f32>().ok())
-            .filter(|w| w.is_finite() && *w >= 200.0 && *w <= 1200.0)
-        {
-            state.width = width;
-        }
+        state.width = WorkbenchWidth::restore(
+            saved.get(ENVIRONMENT_WIDTH_STORAGE_KEY).and_then(Value::as_str),
+            environment_layout::ENVIRONMENT_PANEL_WIDTH_BOUNDS,
+        )
+        .preferred as f32;
         if let Some(tabs_raw) = saved.get(ENVIRONMENT_TABS_STORAGE_KEY).and_then(Value::as_str) {
             let mut parsed: Vec<EnvironmentTab> = Vec::new();
             for part in tabs_raw.split(',') {
@@ -572,20 +655,23 @@ pub fn github_url_from_remote(remote: &str) -> Option<String> {
         .or_else(|| trimmed.strip_prefix("git@github.com:"))
         .or_else(|| trimmed.strip_prefix("ssh://git@github.com/"))?;
     let rest = rest.strip_suffix(".git").unwrap_or(rest).trim_end_matches('/');
-    let mut parts = rest.split('/');
-    let owner = parts.next()?;
-    let name = parts.next()?;
-    if parts.next().is_some()
-        || owner.is_empty()
-        || name.is_empty()
+    github_repository_url(&format!("github.com/{rest}"))
+}
+
+/// `githubRepositoryUrl`: the github.com page for a repository's canonical key
+/// (`host/owner/name`), `None` when it is hosted elsewhere or is not a plain owner/name pair.
+pub fn github_repository_url(canonical_key: &str) -> Option<String> {
+    let mut parts = canonical_key.split('/');
+    let (host, owner, name) = (parts.next()?, parts.next()?, parts.next()?);
+    let segment =
+        |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
+    if host != "github.com"
+        || parts.next().is_some()
+        || !segment(owner)
+        || !segment(name)
         || owner.starts_with('.')
-        || name == "."
-        || name == ".."
+        || matches!(name, "." | "..")
     {
-        return None;
-    }
-    let valid_seg = |s: &str| s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
-    if !valid_seg(owner) || !valid_seg(name) {
         return None;
     }
     Some(format!("https://github.com/{owner}/{name}"))
@@ -725,32 +811,6 @@ fn list_workspace_files(folder: &Path) -> Vec<String> {
     names
 }
 
-/// Writes one workspace's `permission` into `<userData>/config.json` (TS `saveWorkspace`).
-fn save_workspace_permission_in(
-    stores: &aiden_config::PortableConfigStores,
-    workspace_id: &str,
-    permission: &str,
-) -> Result<(), String> {
-    let ws_id = workspace_id.to_owned();
-    let perm = permission.to_owned();
-    stores
-        .local
-        .mutate(move |doc| {
-            if let Some(list) = doc.as_object_mut().and_then(|o| o.get_mut("workspaces")).and_then(Value::as_array_mut)
-            {
-                for entry in list {
-                    if entry.get("id").and_then(Value::as_str) == Some(ws_id.as_str())
-                        && let Some(obj) = entry.as_object_mut()
-                    {
-                        obj.insert("permission", Value::from(perm.as_str()));
-                    }
-                }
-            }
-            Ok(())
-        })
-        .map_err(|error| error.to_string())
-}
-
 /// What was open before design mode took the panel's room (`SavedWorkbench`), kept across a
 /// relaunch in `aiden-agent.design.saved-workbench`.
 #[derive(Debug, Clone, PartialEq)]
@@ -828,10 +888,7 @@ impl App {
             self.environment_ui.width = saved.width;
             let same_owner = saved.tab_owner.is_none() || open_chat.is_none() || saved.tab_owner == open_chat;
             if same_owner {
-                if !self.environment_ui.open_tabs.contains(&saved.tab) {
-                    self.environment_ui.open_tabs.push(saved.tab);
-                }
-                self.environment_ui.active_tab = saved.tab;
+                self.environment_ui.select_tab(saved.tab);
             }
             self.environment_ui.tools_open = saved.tools_open;
             self.environment_ui.quick_view_open = saved.quick_view_open;
@@ -840,15 +897,102 @@ impl App {
         self.persist_environment_state();
     }
 
+    /// Saves the panel's open state and width, and the open chat's tabs. A page that is not a chat
+    /// has no tabs of its own to save.
     fn persist_environment_state(&mut self) {
+        let mut saved = ui_state::load(self);
         let open = if self.environment_ui.tools_open { "1" } else { "0" };
-        let width = format!("{}", self.environment_ui.width.round() as i32);
-        let tabs = self.environment_ui.open_tabs.iter().map(|t| t.id()).collect::<Vec<_>>().join(",");
-        let active = self.environment_ui.active_tab.id().to_owned();
-        ui_state::persist(self, ENVIRONMENT_OPEN_STORAGE_KEY, open);
-        ui_state::persist(self, ENVIRONMENT_WIDTH_STORAGE_KEY, &width);
-        ui_state::persist(self, ENVIRONMENT_TABS_STORAGE_KEY, &tabs);
-        ui_state::persist(self, ENVIRONMENT_TAB_STORAGE_KEY, &active);
+        saved.insert(ENVIRONMENT_OPEN_STORAGE_KEY, Value::from(open));
+        saved.insert(ENVIRONMENT_WIDTH_STORAGE_KEY, Value::from(format!("{}", self.environment_ui.width.round())));
+        self.environment_ui.save_navigation(&mut saved);
+        ui_state::replace(self, saved);
+    }
+
+    /// Gives the open chat its own tabs (`restoreEnvironmentChatNavigation`), after saving what the
+    /// chat it left had open. While the same chat stays open, saves tabs that changed. The new chat
+    /// on `/` owns its tabs like any other and keeps them once it is sent.
+    pub(crate) fn sync_environment_navigation(&mut self) {
+        let draft = matches!(self.route(), Route::Home);
+        if draft && !self.ready {
+            // Launch may still replace `/` with the latest chat.
+            return;
+        }
+        let chat = if draft { Some(self.draft_id.clone()) } else { self.open_chat_id().map(str::to_owned) };
+        let same = chat == self.environment_ui.navigation_chat;
+        let sent = same && !draft && self.environment_ui.navigation_draft;
+        let draft_owner = draft.then(|| {
+            let workspace = crate::workspaces::effective_composer_workspace_id(self);
+            environment_navigation_owner(
+                workspace.as_deref().or(Some(aiden_chats::DEFAULT_WORKSPACE_ID)),
+                &self.draft_id,
+            )
+        });
+        self.environment_ui.navigation_draft = draft;
+        if sent && let Some(chat) = &chat {
+            // Sending may have given the chat a folder of its own; its tabs go with it.
+            let owner = self.environment_owner_of(chat);
+            if self.environment_ui.navigation_owner.as_ref() != Some(&owner) {
+                self.environment_ui.navigation_owner = Some(owner);
+                self.environment_ui.saved_navigation = None;
+            }
+        }
+        if same && (draft_owner.is_none() || draft_owner == self.environment_ui.navigation_owner) {
+            let ui = &self.environment_ui;
+            if ui.navigation_owner.is_some()
+                && ui.saved_navigation.as_ref().is_none_or(|(tabs, tab)| *tabs != ui.open_tabs || *tab != ui.active_tab)
+            {
+                let mut saved = ui_state::load(self);
+                self.environment_ui.save_navigation(&mut saved);
+                ui_state::replace(self, saved);
+            }
+            return;
+        }
+        let owner = draft_owner.or_else(|| chat.as_deref().map(|chat| self.environment_owner_of(chat)));
+        let side =
+            self.terminal.placement == aiden_feature_terminal::TerminalPlacement::Side && self.terminal.is_open();
+        let mut saved = ui_state::load(self);
+        self.environment_ui.save_navigation(&mut saved);
+        let restored = restore_environment_chat_navigation(&mut SavedUi(&mut saved), owner.as_deref(), side);
+        let ui = &mut self.environment_ui;
+        ui.open_tabs = restored.open_tabs.into_iter().map(EnvironmentTab::from_panel).collect();
+        ui.active_tab = EnvironmentTab::from_panel(restored.tools_tab);
+        ui.review_subtab = match restored.review_mode {
+            EnvironmentReviewMode::Changes => ReviewSubtab::Changes,
+            EnvironmentReviewMode::Compare => ReviewSubtab::Compare,
+        };
+        ui.navigation_chat = chat;
+        ui.navigation_owner = owner;
+        ui.saved_navigation = None;
+        ui.workbench.dismiss_menu();
+        ui.save_navigation(&mut saved);
+        ui_state::replace(self, saved);
+    }
+
+    fn environment_owner_of(&self, chat_id: &str) -> String {
+        let meta = self.services.chats.get_meta(chat_id).ok().flatten();
+        let workspace = meta.as_ref().and_then(|meta| meta.get("workspaceId")).and_then(Value::as_str);
+        environment_navigation_owner(workspace.or(Some(aiden_chats::DEFAULT_WORKSPACE_ID)), chat_id)
+    }
+
+    /// An agent showed a page in a chat that is not in front (`browser:event` "show"): that chat
+    /// opens on Browser when it returns.
+    pub(crate) fn reveal_browser_in_background(&mut self, workspace_id: &str, chat_id: &str) {
+        let mut saved = ui_state::load(self);
+        reveal_browser_for_chat(&mut SavedUi(&mut saved), &environment_navigation_owner(Some(workspace_id), chat_id));
+        ui_state::replace(self, saved);
+    }
+
+    /// Chooses Review's mode, for this chat.
+    pub fn set_review_mode(&mut self, mode: ReviewSubtab) {
+        self.environment_ui.review_subtab = mode;
+        let Some(owner) = self.environment_ui.navigation_owner.clone() else { return };
+        let mut saved = ui_state::load(self);
+        let mode = match mode {
+            ReviewSubtab::Changes => EnvironmentReviewMode::Changes,
+            ReviewSubtab::Compare => EnvironmentReviewMode::Compare,
+        };
+        save_environment_review_mode(&mut SavedUi(&mut saved), &owner, mode);
+        ui_state::replace(self, saved);
     }
 
     pub(crate) fn active_environment_folder(&self) -> Option<PathBuf> {
@@ -883,85 +1027,12 @@ impl App {
             .unwrap_or_else(|| "ask".to_owned())
     }
 
-    /// Updates the workspace permission in `<userData>/config.json` and refreshes state.
-    ///
-    /// TS `workspace-application-service.ts` `update` when the authority changed: the workspace's
-    /// scheduled runs are cancelled before the save, and restored afterwards unless the workspace
-    /// lost access (`withWorkspaceScheduleRestoration`).
+    /// Changes a workspace's folder access. What runs there stops first, and its scheduled tasks
+    /// come back unless it lost access (`workspaceApplicationService.update`).
     pub fn set_workspace_permission(&mut self, workspace_id: &str, permission: &str) {
-        let previous = self.workspace_permission_for(workspace_id);
-        let authority_changed = previous != permission;
-        if !authority_changed {
-            self.save_workspace_permission(workspace_id, permission);
-            return;
+        if let Err(error) = self.update_workspace_permission(workspace_id, permission) {
+            self.toast_error_now("Couldn't change this workspace's access.", Some(&error));
         }
-        // NOTE O-browser13: `deps.browserService?.closeForWorkspace(existing.id)`: a changed authority
-        // closes the workspace's browser tabs, agent file acquisitions and preview listeners before
-        // the save; the workspace's files stay as they are.
-        self.services.browser.close_for_workspace(workspace_id);
-        if self.active_browser_workspace_id() == workspace_id {
-            let state = self.services.browser.get_state(workspace_id);
-            self.browser_hide_native_pages();
-            self.accept_browser_snapshot(state);
-        }
-        let scheduler = self.scheduled.runtime.scheduler.clone();
-        let Some(scheduler) = scheduler else {
-            self.save_workspace_permission(workspace_id, permission);
-            return;
-        };
-        let core = std::sync::Arc::clone(&scheduler.core);
-        let stores = std::sync::Arc::clone(&self.services.stores);
-        let id = workspace_id.to_owned();
-        let perm = permission.to_owned();
-        let restore_on_exit = previous != "none";
-        let outcome = crate::schedule_runtime::block_on(&scheduler.handle, {
-            let id = id.clone();
-            let perm = perm.clone();
-            async move {
-                aiden_schedule::with_workspace_schedule_restoration(
-                    restore_on_exit,
-                    || {
-                        let core = std::sync::Arc::clone(&core);
-                        let id = id.clone();
-                        async move { core.resume_workspace(&id).await }
-                    },
-                    |error: String| {
-                        eprintln!("aiden: could not restore scheduled tasks after workspace update failed: {error}");
-                    },
-                    |control| {
-                        let core = std::sync::Arc::clone(&core);
-                        let stores = std::sync::Arc::clone(&stores);
-                        let id = id.clone();
-                        let perm = perm.clone();
-                        async move {
-                            core.cancel_workspace(&id).await?;
-                            save_workspace_permission_in(&stores, &id, &perm)?;
-                            if perm != "none" {
-                                control.ensure_resumed_on_exit();
-                                core.resume_workspace(&id).await?;
-                            }
-                            control.keep_paused();
-                            Ok::<(), String>(())
-                        }
-                    },
-                )
-                .await
-            }
-        });
-        if let Err(error) = outcome {
-            self.toast_error_now(&error, None);
-        }
-        self.workspace_access_changed(workspace_id, permission);
-        self.reload_workspaces();
-        self.sync();
-    }
-
-    fn save_workspace_permission(&mut self, workspace_id: &str, permission: &str) {
-        let stores = std::sync::Arc::clone(&self.services.stores);
-        drop(save_workspace_permission_in(&stores, workspace_id, permission));
-        self.workspace_access_changed(workspace_id, permission);
-        self.reload_workspaces();
-        self.sync();
     }
 
     /// Refreshes the cached Git probe for the active workspace folder.
@@ -1114,6 +1185,10 @@ impl App {
             github_url,
             can_open_terminal: access && ws.folder_path.is_some() && !ws.no_workspace,
             has_own_settings: !ws.no_workspace,
+            move_chat: self.open_chat_id().map(|chat_id| aiden_shell::host::MoveChatItem {
+                attach: ws.no_workspace,
+                disabled: crate::attach_workspace::blocked_reason(self, chat_id).is_some(),
+            }),
         })
     }
 
@@ -1192,6 +1267,11 @@ impl App {
             }
             WorkspaceChipAction::OpenWorkspaceSettings => {
                 self.open_workspace_settings_for(&ws.id, Some("workspace-chip"));
+            }
+            WorkspaceChipAction::MoveChat => {
+                if let Some(chat_id) = self.open_chat_id().map(str::to_owned) {
+                    crate::attach_workspace::open(self, &chat_id, tx);
+                }
             }
         }
     }
@@ -1281,13 +1361,9 @@ impl App {
             self.browser_hide_native_pages();
         }
         self.environment_ui.tools_open = true;
-        self.environment_ui.open_tabs.retain(|t| *t != EnvironmentTab::NewTab);
-        if env_tab != EnvironmentTab::Browser && !self.environment_ui.open_tabs.contains(&env_tab) {
-            self.environment_ui.open_tabs.push(env_tab);
-        }
-        self.environment_ui.active_tab = env_tab;
+        self.environment_ui.select_tab(env_tab);
         if let Some(sub) = review_subtab {
-            self.environment_ui.review_subtab = sub;
+            self.set_review_mode(sub);
         }
         self.environment_ui.front_surface = FrontSurface::Tools;
         if opener.is_some() {
@@ -1329,11 +1405,7 @@ impl App {
             self.bump_browser_nav_intent();
             self.browser_hide_native_pages();
             self.environment_ui.tools_open = true;
-            self.environment_ui.open_tabs.retain(|t| *t != EnvironmentTab::NewTab);
-            if !self.environment_ui.open_tabs.contains(&tab) {
-                self.environment_ui.open_tabs.push(tab);
-            }
-            self.environment_ui.active_tab = tab;
+            self.environment_ui.select_tab(tab);
             self.environment_ui.front_surface = FrontSurface::Tools;
             self.shell.docked_right_panel = self.environment_ui.is_docked(self.environment_container_width());
             self.persist_environment_state();
@@ -1348,10 +1420,7 @@ impl App {
                 self.browser.launcher_url = TextEdit::new("");
                 self.browser.launcher_error = None;
                 self.environment_ui.tools_open = true;
-                self.environment_ui.active_tab = EnvironmentTab::NewTab;
-                if !self.environment_ui.open_tabs.contains(&EnvironmentTab::NewTab) {
-                    self.environment_ui.open_tabs.push(EnvironmentTab::NewTab);
-                }
+                self.environment_ui.select_tab(EnvironmentTab::NewTab);
                 self.environment_ui.front_surface = FrontSurface::Tools;
                 self.shell.docked_right_panel = self.environment_ui.is_docked(self.environment_container_width());
                 self.persist_environment_state();
@@ -1363,11 +1432,7 @@ impl App {
     /// Opens and selects the Environment panel's Terminal tab (used when docking terminal to side).
     pub fn open_environment_terminal_tab(&mut self, _tx: &mut Tx) {
         self.environment_ui.tools_open = true;
-        self.environment_ui.open_tabs.retain(|t| *t != EnvironmentTab::NewTab);
-        if !self.environment_ui.open_tabs.contains(&EnvironmentTab::Terminal) {
-            self.environment_ui.open_tabs.push(EnvironmentTab::Terminal);
-        }
-        self.environment_ui.active_tab = EnvironmentTab::Terminal;
+        self.environment_ui.select_tab(EnvironmentTab::Terminal);
         self.environment_ui.front_surface = FrontSurface::Tools;
         self.shell.docked_right_panel = self.environment_ui.is_docked(self.environment_container_width());
         self.persist_environment_state();
@@ -1390,22 +1455,29 @@ impl App {
         if self.environment_ui.git_busy {
             return;
         }
-        self.environment_ui.open_tabs.retain(|t| *t != tab);
-        if self.environment_ui.open_tabs.is_empty() {
-            self.environment_ui.open_tabs.push(EnvironmentTab::NewTab);
-            self.environment_ui.active_tab = EnvironmentTab::NewTab;
-        } else if self.environment_ui.active_tab == tab {
-            self.environment_ui.active_tab = *self.environment_ui.open_tabs.last().unwrap_or(&EnvironmentTab::NewTab);
+        let ui = &mut self.environment_ui;
+        let closed = ui.open_tabs.iter().position(|open| *open == tab).unwrap_or(0);
+        ui.open_tabs.retain(|open| *open != tab);
+        if ui.open_tabs.is_empty() {
+            ui.open_tabs.push(EnvironmentTab::NewTab);
+        }
+        if ui.active_tab == tab {
+            // The tab before it, or the one that took its place.
+            ui.active_tab = ui.open_tabs.get(closed.saturating_sub(1)).copied().unwrap_or(EnvironmentTab::NewTab);
         }
         self.persist_environment_state();
     }
 
-    /// Adjusts the Environment panel width by `delta` pixels (clamped to resize bounds) and persists it.
-    pub fn resize_environment_by(&mut self, delta: f32) {
-        let layout = resolve_panel_layout(self.environment_ui.width, self.viewport().0);
-        let next = (layout.width + delta).clamp(layout.min, layout.max);
-        self.environment_ui.width = next;
-        self.persist_environment_state();
+    /// What the panel's divider asks: a drag shows its width at once, and a settled one is saved.
+    fn resize_environment(&mut self, change: WorkbenchResize) {
+        match change {
+            WorkbenchResize::Resizing(_) => {}
+            WorkbenchResize::Live(width) => self.environment_ui.width = width as f32,
+            WorkbenchResize::Commit(width) => {
+                self.environment_ui.width = width as f32;
+                self.persist_environment_state();
+            }
+        }
     }
 
     pub fn close_environment_panel(&mut self, tx: &mut Tx) {
@@ -1413,6 +1485,7 @@ impl App {
             return;
         }
         self.environment_ui.tools_open = false;
+        self.environment_ui.workbench.dismiss_menu();
         self.browser_hide_native_pages();
         self.shell.docked_right_panel = false;
         if self.environment_ui.quick_view_open {
@@ -1447,6 +1520,7 @@ impl App {
             self.environment_ui.files_expanded.clear();
             self.environment_ui.open_file = None;
             self.environment_ui.file_load_error = None;
+            self.environment_ui.file_save_error = None;
             self.environment_ui.file_dirty = false;
             self.environment_ui.file_saved_notice = false;
             self.environment_ui.unsaved_nav_warning = false;
@@ -1455,15 +1529,17 @@ impl App {
         }
         if !self.environment_ui.file_dirty
             && let Some(selected) = self.environment_ui.open_file.clone()
+            && let Ok(document) =
+                aiden_remote_host::workspace_files::read_workspace_file(&folder, &selected, None, None)
         {
-            let full = folder.join(&selected);
-            if let Ok(content) = std::fs::read_to_string(&full)
-                && (self.environment_ui.file_load_error.is_some() || self.environment_ui.file_editor.text != content)
-            {
-                self.environment_ui.file_saved_content = content.clone();
+            let content = document.content;
+            if self.environment_ui.file_load_error.is_some() || self.environment_ui.file_editor.text != content {
                 self.environment_ui.file_editor = TextEdit::new(&content);
                 self.environment_ui.file_load_error = None;
             }
+            self.environment_ui.file_saved_content = content;
+            self.environment_ui.file_version = document.version;
+            self.environment_ui.file_save_error = None;
         }
     }
 
@@ -1504,11 +1580,12 @@ impl App {
         self.environment_ui.file_saved_notice = false;
         self.environment_ui.unsaved_nav_warning = false;
         self.update_file_nav_blocker(false);
-        let path = folder.join(name);
-        match std::fs::read_to_string(&path) {
-            Ok(content) => {
-                self.environment_ui.file_saved_content = content.clone();
-                self.environment_ui.file_editor = TextEdit::new(&content);
+        self.environment_ui.file_save_error = None;
+        match aiden_remote_host::workspace_files::read_workspace_file(&folder, name, None, None) {
+            Ok(document) => {
+                self.environment_ui.file_editor = TextEdit::new(&document.content);
+                self.environment_ui.file_saved_content = document.content;
+                self.environment_ui.file_version = document.version;
                 self.environment_ui.file_load_error = None;
                 tx.focus(FILE_EDITOR_KEY, false);
             }
@@ -1523,14 +1600,37 @@ impl App {
         let Some(folder) = self.active_environment_folder() else {
             return;
         };
-        let content = self.environment_ui.file_editor.text.clone();
-        if std::fs::write(folder.join(&name), &content).is_ok() {
-            self.environment_ui.file_saved_content = content;
-            self.environment_ui.file_load_error = None;
-            self.environment_ui.file_dirty = false;
-            self.environment_ui.file_saved_notice = true;
-            self.environment_ui.unsaved_nav_warning = false;
-            self.update_file_nav_blocker(false);
+        let written = aiden_remote_host::workspace_files::write_workspace_file_installing(
+            &folder,
+            &name,
+            &self.environment_ui.file_editor.text,
+            &self.environment_ui.file_version,
+            None,
+            None,
+        );
+        match written {
+            Ok((document, _)) => {
+                self.environment_ui.file_saved_content = document.content;
+                self.environment_ui.file_version = document.version;
+                self.environment_ui.file_load_error = None;
+                self.environment_ui.file_save_error = None;
+                self.environment_ui.file_dirty = false;
+                self.environment_ui.file_saved_notice = true;
+                self.environment_ui.unsaved_nav_warning = false;
+                self.update_file_nav_blocker(false);
+                if let Some(warning) = document.warning {
+                    self.toast_now(crate::app::ToastKind::Warning, &warning, None);
+                }
+            }
+            Err(error) => {
+                self.environment_ui.file_saved_notice = false;
+                self.environment_ui.file_save_error = Some(FileSaveError {
+                    changed_on_disk: error.code
+                        == aiden_remote_host::workspace_files::WorkspaceFileErrorCode::ChangedOnDisk,
+                    message: error.message,
+                    confirming_reload: false,
+                });
+            }
         }
     }
 
@@ -1615,9 +1715,22 @@ impl App {
                 return false;
             }
         };
+        // `createGitWorktree`'s refusals: work that leaving this checkout would interrupt or lose.
+        let started = self.open_chat_id().map(str::to_owned);
+        let blocked = if started.as_deref().is_some_and(|chat| self.turns.live.contains_key(chat)) {
+            Some("Stop the current response before changing Git workspaces.")
+        } else if self.environment_ui.file_dirty {
+            Some("Save or discard the open file's edits before changing Git workspaces.")
+        } else {
+            None
+        };
+        if let Some(reason) = blocked {
+            self.toast_error_now(reason, None);
+            return false;
+        }
         let result = crate::worktree_delete::create_managed_worktree(self, &parsed.workspace_id, &parsed.branch);
         match result {
-            Ok(_workspace) => {
+            Ok(workspace) => {
                 self.environment_ui.create_worktree_open = false;
                 self.environment_ui.create_branch_open = false;
                 self.environment_ui.branch_picker_open = false;
@@ -1628,6 +1741,15 @@ impl App {
                 self.reload_workspaces();
                 if let Some(source) = self.top_bar_workspace_entry().map(|ws| ws.id.clone()) {
                     self.git_changed(&source);
+                }
+                // A started chat stays where it is and a new one opens in the worktree; a new chat
+                // moves to the worktree itself (`moveNewChatToWorkspace`).
+                if let Some(id) = workspace.get("id").and_then(Value::as_str) {
+                    if started.is_some() {
+                        self.new_chat(Some(id));
+                    } else {
+                        aiden_feature_composer::ComposerHost::select_workspace(self, id);
+                    }
                 }
                 self.refresh_workspace_git_probe();
                 self.sync();
@@ -1723,6 +1845,7 @@ impl App {
 
     /// Syncs `ShellUi::docked_right_panel` and `TopBarData` Git/access info.
     pub fn sync_environment_ui(&mut self) {
+        self.sync_environment_navigation();
         let cw = self.environment_container_width();
         self.shell.docked_right_panel = self.environment_ui.is_docked(cw);
         if let Some(ws) = self.top_bar_workspace_entry().cloned() {
@@ -1838,7 +1961,7 @@ struct StripTab {
 
 /// The strip's tabs, in order: browser pages, then one per open tool and per open device.
 fn strip_tabs(s: &App) -> Vec<StripTab> {
-    let active = s.environment_ui.active_tab;
+    let active = presented_environment_tab(s);
     let browser = s.visible_browser_state();
     let mut tabs: Vec<StripTab> = browser
         .tabs
@@ -1898,79 +2021,76 @@ fn select_strip_tab(s: &mut App, tab: &StripTab, tx: &mut Tx) {
     }
 }
 
-/// One tab of the strip with its close button.
-fn strip_tab(s: &App, tab: &StripTab, index: usize, nav: &Rc<[StripTab]>, p: &Pal, t: &Type, reduced: bool) -> El {
-    let (pressed, nav) = (tab.clone(), Rc::clone(nav));
-    let (wrap, close) = match &tab.target {
-        StripTarget::Browser(_) => ("env-browser-wrap", "env-browser-close"),
-        _ => ("env-tab-wrap", "env-close"),
+/// `workspaceToolIcon`.
+fn tool_icon(tab: EnvironmentTab) -> &'static rune::Icon {
+    match tab {
+        EnvironmentTab::NewTab => &lucide::PLUS,
+        EnvironmentTab::Files => &lucide::FOLDER,
+        EnvironmentTab::Review => &lucide::FILE_DIFF,
+        EnvironmentTab::Browser => &lucide::GLOBE,
+        EnvironmentTab::Context => &lucide::APP_WINDOW,
+        EnvironmentTab::Terminal => &lucide::TERMINAL,
+        EnvironmentTab::Subagents => &lucide::BOT,
+        EnvironmentTab::Artifacts => &lucide::LAYERS,
+        EnvironmentTab::Devices => &lucide::SMARTPHONE,
+    }
+}
+
+/// `tab` as the workbench strip draws it.
+fn workbench_tab(s: &App, tab: &StripTab, p: &Pal, t: &Type) -> WorkbenchTab {
+    let (wrap, close, kind) = match &tab.target {
+        StripTarget::Browser(_) => ("env-browser-wrap", "env-browser-close", EnvironmentTab::Browser),
+        StripTarget::Tool(tool) => ("env-tab-wrap", "env-close", *tool),
+        StripTarget::Device(_) => ("env-tab-wrap", "env-close", EnvironmentTab::Devices),
     };
-    let wrapper = row()
-        .key(format!("{wrap}-{}", tab.id))
-        .items_center()
-        .gap(2.0)
-        .radius(RADII.control)
-        .fill(if tab.selected { p.list_hover } else { rune::Color::TRANSPARENT })
-        .px(6.0)
-        .h(26.0);
-    let device = match &tab.target {
-        StripTarget::Device(Some(key)) => Some(key.clone()),
-        _ => None,
-    };
-    if device.is_some() && s.devices.tab_rename == device {
-        return wrapper.child(device_tab_rename_field(s, p, t));
+    let mut out = WorkbenchTab::new(&tab.key, kind.id(), &tab.label, tab.selected);
+    out.keys = Some([tab.key.clone(), format!("{wrap}-{}", tab.id), format!("{close}-{}", tab.id)]);
+    out.icon = Some(tool_icon(kind));
+    out.closable = kind != EnvironmentTab::NewTab;
+    let StripTarget::Device(Some(device)) = &tab.target else { return out };
+    out.renameable = true;
+    out.title = Some(format!("{} \u{2014} double-click to rename", tab.label));
+    if s.devices.tab_rename.as_ref() == Some(device) {
+        out.editor = Some(device_tab_rename_field(s, p, t));
     }
-    let mut button = el()
-        .key(tab.key.clone())
-        .role("tab")
-        .label(tab.label.clone())
-        .focus_selected(tab.selected)
-        .focusable(true)
-        .on_press_tx(move |s: &mut App, tx| select_strip_tab(s, &pressed, tx))
-        .on_key(move |s: &mut App, ev, tx| {
-            let next = match ev.key {
-                Key::Right => (index + 1) % nav.len(),
-                Key::Left => (index + nav.len() - 1) % nav.len(),
-                Key::Home => 0,
-                Key::End => nav.len() - 1,
-                _ => return false,
-            };
-            let Some(tab) = nav.get(next) else { return false };
-            select_strip_tab(s, tab, tx);
-            if !matches!(tab.target, StripTarget::Browser(_)) {
-                tx.focus(tab.key.clone(), false);
-            }
-            true
-        })
-        .child(text(tab.label.clone()).font(t.small).color(p.text).truncate());
-    if let Some(key) = &device {
-        let (renamed, menu_key) = (key.clone(), key.clone());
-        button = button
-            .on_double_press_tx(move |s: &mut App, tx| s.devices.begin_tab_rename(&renamed, tx))
-            .on_secondary_press(move |s: &mut App, _, _| s.devices.tab_menu = Some((menu_key.clone(), None)));
+    let device = device.clone();
+    out.wrap = Some(Box::new(move |button| {
+        button.on_secondary_press(move |s: &mut App, _, _| s.devices.tab_menu = Some((device.clone(), None)))
+    }));
+    out
+}
+
+/// The open device tab menu. The tab list scrolls and clips what it holds, so the panel draws it.
+fn open_device_tab_menu(s: &App, p: &Pal, t: &Type) -> Option<El> {
+    let (device, highlighted) = s.devices.tab_menu.as_ref()?;
+    let tabs = strip_tabs(s);
+    let tab = tabs.iter().find(|tab| matches!(&tab.target, StripTarget::Device(Some(key)) if key == device))?;
+    Some(device_tab_menu(s, tab, device, *highlighted, p, t))
+}
+
+/// The strip tab with element key `key`.
+fn strip_tab_by_key(s: &App, key: &str) -> Option<StripTab> {
+    strip_tabs(s).into_iter().find(|tab| tab.key == key)
+}
+
+/// Closes a strip tab and puts focus on the one now selected (`focusStripTabNextFrame`).
+fn close_strip_tab(s: &mut App, key: &str, tx: &mut Tx) {
+    let Some(tab) = strip_tab_by_key(s, key) else { return };
+    match &tab.target {
+        StripTarget::Browser(id) => s.browser_close_strip_tab(id),
+        StripTarget::Tool(tool) => s.close_environment_tab(*tool),
+        StripTarget::Device(key) => s.close_device_tab(key.as_deref(), tx),
     }
-    let mut wrapper = wrapper.child(button);
-    if let Some((_, highlighted)) = s.devices.tab_menu.as_ref().filter(|(key, _)| Some(key) == device.as_ref()) {
-        wrapper = wrapper.child(device_tab_menu(s, tab, device.as_deref().unwrap_or_default(), *highlighted, p, t));
+    tx.focus(selected_strip_key(s), tx.focus_visible());
+}
+
+/// The worktree form's submit: the new chat it opens takes focus in its message box
+/// (`requestChatDraftComposerFocus`).
+fn create_worktree_and_focus(s: &mut App, name: &str, tx: &mut Tx) {
+    let started = s.open_chat_id().is_some();
+    if s.create_worktree_from_branch(name) && started {
+        tx.focus(aiden_feature_composer::COMPOSER_INPUT_KEY, false);
     }
-    if tab.target == StripTarget::Tool(EnvironmentTab::NewTab) {
-        return wrapper;
-    }
-    let target = tab.target.clone();
-    wrapper.child(
-        Button::new(format!("{close}-{}", tab.id), format!("Close {} tab", tab.label))
-            .variant(Variant::Transparent)
-            .size(Size::Small)
-            .icon(&lucide::X)
-            .icon_only()
-            .reduced(reduced)
-            .on_press(move |s: &mut App, tx| match &target {
-                StripTarget::Browser(id) => s.browser_close_strip_tab(id),
-                StripTarget::Tool(tool) => s.close_environment_tab(*tool),
-                StripTarget::Device(key) => s.close_device_tab(key.as_deref(), tx),
-            })
-            .build(p, t),
-    )
 }
 
 /// The inline name field of a device tab (`DeviceTabRenameInput`). Enter or blur saves; Escape keeps
@@ -2107,14 +2227,14 @@ fn launcher_view(s: &App, p: &Pal, t: &Type, reduced: bool) -> El {
     panel.child(text("Open a tool").font(t.small_strong).color(p.text2)).child(tool_row)
 }
 
-/// `normalizeEnvironmentPanelTab(panel.tab, subagentsEnabled)`: a stored destination whose
-/// capability is off is presented as Changes (Review) without erasing it.
+/// The tab the panel shows: a stored one whose capability is off gives way to the last tab that is
+/// available, or the launcher, and stays stored.
 pub fn presented_environment_tab(s: &App) -> EnvironmentTab {
-    if environment_tab_available(s, s.environment_ui.active_tab) {
-        s.environment_ui.active_tab
-    } else {
-        EnvironmentTab::Review
+    let ui = &s.environment_ui;
+    if environment_tab_available(s, ui.active_tab) {
+        return ui.active_tab;
     }
+    ui.open_tabs.iter().rev().copied().find(|tab| environment_tab_available(s, *tab)).unwrap_or_default()
 }
 
 /// `availableEnvironmentPanelTabs(subagentsEnabled)` membership.
@@ -2134,216 +2254,105 @@ fn environment_tab_available(s: &App, tab: EnvironmentTab) -> bool {
 
 fn tools_surface(s: &App, vw: f32, docked: bool) -> El {
     let (p, t, m) = kit(s);
-    let layout = resolve_panel_layout(s.environment_ui.width, vw);
-    let inert = s.environment_ui.tools_inert(vw);
     let active = presented_environment_tab(s);
-    let right_pad = if docked {
-        12.0 + aiden_shell::look::window_controls_inset(s.window_chrome, s.shell_cores.window.full_screen)
+    let state = if s.environment_ui.tools_inert(vw) { WorkbenchState::Covered } else { WorkbenchState::Open };
+    let trailing_clearance = if docked {
+        aiden_shell::look::window_controls_inset(s.window_chrome, s.shell_cores.window.full_screen)
     } else {
-        12.0
+        0.0
     };
-
-    let resize_handle = el()
-        .key(ENVIRONMENT_RESIZE_KEY)
-        .role("separator")
-        .label("Resize environment panel")
-        .orientation(Orientation::Vertical)
-        .range_value(f64::from(layout.width.round()), f64::from(layout.min.round()), f64::from(layout.max.round()))
-        .focusable(true)
-        .w(6.0)
-        .h_full()
-        .fill(rune::Color::TRANSPARENT)
-        .on_key(|s: &mut App, ev, _| match ev.key {
-            Key::Right => {
-                s.resize_environment_by(-RESIZE_STEP);
-                true
+    let shortcut = s.bindings().get(aiden_keymap::CommandId::EnvironmentToggle).map(str::to_owned);
+    let keyboard = aiden_keymap::accelerator::KeyboardPlatform::from_host(s.env.platform);
+    let mut keys = StripKeys::new("environment");
+    keys.header = TOOLS_HEADER_KEY.to_owned();
+    keys.tablist = "environment-views-tablist".to_owned();
+    keys.menu_button = crate::browser::OPEN_TABS_BTN_KEY.to_owned();
+    keys.menu = crate::browser::OPEN_TABS_MENU_KEY.to_owned();
+    keys.new_tab = "env-new-tab-btn".to_owned();
+    keys.close = CLOSE_ENV_KEY.to_owned();
+    let open_launcher: aiden_shell::workbench::PressHandler<App> =
+        Rc::new(|s, tx| s.open_environment_tab(EnvironmentTab::NewTab, tx));
+    let strip = WorkbenchStrip {
+        tabs: strip_tabs(s).iter().map(|tab| workbench_tab(s, tab, &p, &t)).collect(),
+        prefix: "environment".to_owned(),
+        keys,
+        label: "Environment views".to_owned(),
+        busy: s.environment_ui.git_busy,
+        on_select: Rc::new(|s: &mut App, key: &str, tx: &mut Tx| {
+            if let Some(tab) = strip_tab_by_key(s, key) {
+                select_strip_tab(s, &tab, tx);
             }
-            Key::Left => {
-                s.resize_environment_by(RESIZE_STEP);
-                true
+        }),
+        on_close_tab: Rc::new(|s: &mut App, key: &str, tx: &mut Tx| close_strip_tab(s, key, tx)),
+        on_rename: Rc::new(|s: &mut App, key: &str, tx: &mut Tx| {
+            if let Some(StripTab { target: StripTarget::Device(Some(device)), .. }) = strip_tab_by_key(s, key) {
+                s.devices.begin_tab_rename(&device, tx);
             }
-            _ => false,
-        });
-
-    let mut tablist = row()
-        .key("environment-views-tablist")
-        .role("tablist")
-        .label("Environment views")
-        .items_center()
-        .gap(4.0)
-        .grow(1.0)
-        .min_w(0.0);
-
-    let visible_browser = s.visible_browser_state();
-    let strip = strip_tabs(s);
-    let nav: Rc<[StripTab]> = strip.clone().into();
-    for (index, tab) in strip.iter().enumerate() {
-        tablist = tablist.child(strip_tab(s, tab, index, &nav, &p, &t, m.reduced));
+        }),
+        new_tab: Some(("New workspace tab".to_owned(), open_launcher)),
+        tab_menu: true,
+        close_label: "Close environment panel".to_owned(),
+        close_title: "Close workspace panel".to_owned(),
+        shortcut: (
+            aiden_keymap::accelerator::pretty_accelerator_for_platform(shortcut.as_deref(), keyboard),
+            aiden_keymap::accelerator::aria_key_shortcut_for_platform(shortcut.as_deref(), keyboard),
+        ),
+        on_close: Rc::new(|s: &mut App, tx: &mut Tx| s.close_environment_panel(tx)),
+        trailing_clearance,
+    };
+    let standby = s.subagents_enabled() && active != EnvironmentTab::Subagents;
+    let body = environment_view(s, active, &p, &t, m.reduced).grow(1.0).min_h(0.0);
+    let mut view = col().key("environment-panel-content").w_full().grow(1.0).min_h(0.0).child(body);
+    if standby {
+        view = view.child(crate::subagents_ui::subagents_panel_standby());
     }
+    let panel = WorkbenchPanel {
+        key: TOOLS_SURFACE_KEY.to_owned(),
+        resize_key: ENVIRONMENT_RESIZE_KEY.to_owned(),
+        label: "Environment work surface".to_owned(),
+        resize_label: "Resize environment panel".to_owned(),
+        state,
+        preferred_width: f64::from(s.environment_ui.width),
+        container_width: f64::from(vw),
+        floating: !docked,
+        bounds: environment_layout::ENVIRONMENT_PANEL_WIDTH_BOUNDS,
+        on_resize: Rc::new(|s: &mut App, change| s.resize_environment(change)),
+        strip,
+        notice: None,
+        view: WorkbenchView { id: active.id().to_owned(), label: None, draw: Box::new(move |_| view) },
+    };
+    let look = WorkbenchLook {
+        ui: |s: &mut App| &mut s.environment_ui.workbench,
+        drag: |s| &mut s.environment_ui.workbench.drag,
+        state: &s.environment_ui.workbench,
+        m: &m,
+        p: &p,
+        t: &t,
+    };
+    workbench_panel(panel, &look).children(open_device_tab_menu(s, &p, &t)).on_key(|s: &mut App, ev, tx| {
+        if ev.key == Key::Escape {
+            s.close_environment_panel(tx);
+            return true;
+        }
+        false
+    })
+}
 
-    let open_tabs_btn = (!visible_browser.tabs.is_empty()).then(|| {
-        Button::<App>::new(crate::browser::OPEN_TABS_BTN_KEY, "Open tabs")
-            .variant(Variant::Bar)
-            .size(Size::Small)
-            .icon(&lucide::CHEVRON_DOWN)
-            .icon_only()
-            .reduced(m.reduced)
-            .on_press(|s: &mut App, _| {
-                s.browser.open_tabs_menu_open = !s.browser.open_tabs_menu_open;
-            })
-            .build(&p, &t)
-            // NOTE O-browser12: `BrowserMenuButton` (aria-haspopup, aria-expanded, ArrowDown opens).
-            .has_popup(rune::HasPopup::Menu)
-            .expanded(s.browser.open_tabs_menu_open)
-            .on_key(|s: &mut App, ev: &rune::KeyEvent, _| {
-                if ev.key != rune::Key::Down {
-                    return false;
-                }
-                s.browser.open_tabs_menu_open = true;
-                true
-            })
-    });
-
-    let new_tab_btn = Button::<App>::new("env-new-tab-btn", "New workspace tab")
-        .variant(Variant::Bar)
-        .size(Size::Small)
-        .icon(&lucide::PLUS)
-        .icon_only()
-        .reduced(m.reduced)
-        .on_press(|s: &mut App, tx| s.open_environment_tab(EnvironmentTab::NewTab, tx))
-        .build(&p, &t);
-
-    let close_btn = Button::<App>::new(CLOSE_ENV_KEY, "Close environment panel")
-        .variant(Variant::Bar)
-        .size(Size::Small)
-        .icon(&lucide::X)
-        .icon_only()
-        .reduced(m.reduced)
-        .on_press(|s: &mut App, tx| s.close_environment_panel(tx))
-        .build(&p, &t);
-
-    let mut header = row()
-        .key(TOOLS_HEADER_KEY)
-        .w_full()
-        .h(HEADER_BAND)
-        .items_center()
-        .justify_between()
-        .gap(4.0)
-        .pl(12.0)
-        .pr(right_pad)
-        .child(tablist);
-    if let Some(btn) = open_tabs_btn {
-        header = header.child(btn);
-    }
-    header = header.child(new_tab_btn).child(close_btn);
-
-    let body = match active {
-        EnvironmentTab::NewTab => launcher_view(s, &p, &t, m.reduced),
+/// The selected tab's view; only it is built.
+fn environment_view(s: &App, active: EnvironmentTab, p: &Pal, t: &Type, reduced: bool) -> El {
+    let tabpanel = |key: &'static str| col().key(key).w_full().grow(1.0).min_h(0.0);
+    match active {
+        EnvironmentTab::NewTab => launcher_view(s, p, t, reduced),
         EnvironmentTab::Files => files_tab_body(s),
         EnvironmentTab::Review => review_tab_body(s),
-        EnvironmentTab::Browser => col()
-            .key("environment-browser-panel")
-            .role("tabpanel")
-            .label("Browser")
-            .w_full()
-            .grow(1.0)
-            .min_h(0.0)
-            .child(aiden_feature_browser::browser_panel(s)),
-        EnvironmentTab::Context => context_tab_body(s, &p, &t),
-        EnvironmentTab::Terminal => col()
-            .key("environment-terminal-panel")
-            .role("tabpanel")
-            .label("Terminal")
-            .w_full()
-            .grow(1.0)
-            .min_h(0.0)
+        EnvironmentTab::Browser => tabpanel("environment-browser-panel").child(aiden_feature_browser::browser_panel(s)),
+        EnvironmentTab::Context => context_tab_body(s, p, t),
+        EnvironmentTab::Terminal => tabpanel("environment-terminal-panel")
             .children(crate::terminal::side_drawer(s).into_iter().collect::<Vec<_>>()),
         EnvironmentTab::Subagents => crate::subagents_ui::subagents_panel(s),
         EnvironmentTab::Artifacts => crate::artifacts_ui::artifacts_panel(s),
         EnvironmentTab::Devices => crate::devices::devices_tab_view(s),
-    };
-
-    let mut content = col()
-        .key("environment-panel-content")
-        .grow(1.0)
-        .min_w(0.0)
-        .h_full()
-        .fill(if docked { p.window_base } else { p.popover })
-        .child(header)
-        .child(el().h(1.0).w_full().fill(p.separator))
-        .child(body.grow(1.0).min_h(0.0));
-    if s.subagents_enabled() && active != EnvironmentTab::Subagents {
-        content = content.child(crate::subagents_ui::subagents_panel_standby());
     }
-
-    if s.browser.open_tabs_menu_open && !visible_browser.tabs.is_empty() {
-        let entries: Vec<aiden_ui::components::overlay::MenuEntry> = visible_browser
-            .tabs
-            .iter()
-            .map(|bt| {
-                let lbl = if bt.title.is_empty() { "New tab" } else { bt.title.as_str() };
-                aiden_ui::components::overlay::MenuEntry::Item(aiden_ui::components::overlay::MenuItem::new(
-                    &bt.id, lbl,
-                ))
-            })
-            .collect();
-        content = content.child(aiden_ui::components::overlay::menu::<App>(
-            crate::browser::OPEN_TABS_MENU_KEY,
-            crate::browser::OPEN_TABS_BTN_KEY,
-            &entries,
-            s.browser.open_tabs_menu_highlighted,
-            aiden_ui::components::overlay::MenuHandlers {
-                select: std::rc::Rc::new(|s: &mut App, id: &str, tx: &mut Tx| {
-                    s.browser.open_tabs_menu_open = false;
-                    s.browser_select_strip_tab(id, true, tx);
-                }),
-                highlight: std::rc::Rc::new(|s: &mut App, idx| {
-                    s.browser.open_tabs_menu_highlighted = idx;
-                }),
-                dismiss: Box::new(|s: &mut App, _| {
-                    s.browser.open_tabs_menu_open = false;
-                }),
-            },
-            &m,
-            &p,
-            &t,
-        ));
-    }
-
-    let mut panel = row()
-        .key(TOOLS_SURFACE_KEY)
-        .role("complementary")
-        .label("Environment work surface")
-        .w(layout.width)
-        .on_key(|s: &mut App, ev, tx| {
-            if ev.key == Key::Escape {
-                s.close_environment_panel(tx);
-                return true;
-            }
-            false
-        })
-        .child(resize_handle)
-        .child(el().w(1.0).h_full().fill(p.separator))
-        .child(content);
-
-    if docked {
-        panel = panel.h_full();
-    } else {
-        // `tools-floating` (workbench-panel.tsx): a card floating over the chat below the top bar
-        // so its tool buttons stay reachable, `top-14 right-3 bottom-3 rounded-sheet shadow-dialog`.
-        panel = panel
-            .pin(None, Some(FLOATING_PANEL_TOP), Some(FLOATING_PANEL_EDGE), Some(FLOATING_PANEL_EDGE))
-            .radius(RADII.sheet)
-            .clip_rounded(RADII.sheet)
-            .paint_order(55);
-        for shadow in aiden_ui::Pal::shadows(p.elevation.dialog) {
-            panel = panel.box_shadow(shadow);
-        }
-    }
-    if inert {
-        panel = panel.inert();
-    }
-    panel
 }
 
 fn files_tab_body(s: &App) -> El {
@@ -2446,16 +2455,22 @@ fn files_tab_body(s: &App) -> El {
                     "Open in Browser"
                 })
         });
-        if s.environment_ui.file_load_error.is_some() {
+        if let Some(error) = &s.environment_ui.file_load_error {
             let retry_name = open_name.clone();
-            editor_pane =
-                editor_pane.child(text(format!("Could not open {open_name}.")).font(t.small).color(p.text2)).child(
+            let presentation = aiden_feature_bots::bot_panel::workspace_file_open_error_presentation(error);
+            editor_pane = editor_pane
+                .child(text("File unavailable").font(t.small_strong).color(p.text))
+                .child(text(error.clone()).key("env-file-open-error").font(t.small).color(p.text2).wrap())
+                .children(presentation.guidance.map(|guidance| text(guidance).font(t.small).color(p.text3).wrap()));
+            if presentation.retryable {
+                editor_pane = editor_pane.child(
                     Button::<App>::new("env-file-retry", "Try again")
                         .size(Size::Small)
                         .reduced(m.reduced)
                         .on_press(move |s: &mut App, tx| s.open_workspace_file(&retry_name, tx))
                         .build(&p, &t),
                 );
+            }
             editor_pane = editor_pane.children(open_in_browser);
         } else {
             let editor = text_input(&s.environment_ui.file_editor, t.code)
@@ -2477,6 +2492,9 @@ fn files_tab_body(s: &App) -> El {
                 .build(&p, &t);
             editor_pane =
                 editor_pane.child(editor).child(row().items_center().gap(8.0).child(save).children(open_in_browser));
+            if let Some(error) = &s.environment_ui.file_save_error {
+                editor_pane = editor_pane.child(file_save_error(error, open_name, m.reduced, &p, &t));
+            }
             if s.environment_ui.file_saved_notice {
                 editor_pane = editor_pane.child(text("Saved").font(t.small).color(p.text2));
             }
@@ -2499,6 +2517,46 @@ fn files_tab_body(s: &App) -> El {
         .child(tree)
         .child(el().w(1.0).h_full().fill(p.separator))
         .child(editor_pane)
+}
+
+/// The failed save: Retry, or for a file that changed on disk Reload, which asks before it drops
+/// the edits.
+fn file_save_error(error: &FileSaveError, name: &str, reduced: bool, p: &Pal, t: &Type) -> El {
+    let button = |key: &str, label: &str| {
+        Button::<App>::new(key, label).variant(Variant::Transparent).size(Size::Small).reduced(reduced)
+    };
+    let message = if error.confirming_reload {
+        "Reload from disk? Reloading replaces the unsaved editor contents with the current file on disk.".to_owned()
+    } else {
+        error.message.clone()
+    };
+    let confirming = |confirming: bool| {
+        move |s: &mut App, _: &mut Tx| {
+            if let Some(error) = &mut s.environment_ui.file_save_error {
+                error.confirming_reload = confirming;
+            }
+        }
+    };
+    let actions = if !error.changed_on_disk {
+        vec![button("env-file-save-retry", "Retry").on_press(|s: &mut App, _| s.save_open_workspace_file())]
+    } else if error.confirming_reload {
+        let name = name.to_owned();
+        vec![
+            button("env-file-reload-cancel", "Cancel").on_press(confirming(false)),
+            button("env-file-reload-confirm", "Reload file")
+                .on_press(move |s: &mut App, tx| s.open_workspace_file(&name, tx)),
+        ]
+    } else {
+        vec![button("env-file-reload", "Reload").on_press(confirming(true))]
+    };
+    row()
+        .key("env-file-save-error")
+        .role("alert")
+        .label(message.clone())
+        .items_center()
+        .gap(8.0)
+        .child(text(message).font(t.small).color(p.support[1].fill).wrap().grow(1.0).min_w(0.0))
+        .children(actions.into_iter().map(|action| action.build(p, t)))
 }
 
 fn context_tab_body(s: &App, p: &Pal, t: &Type) -> El {
@@ -2537,14 +2595,14 @@ fn review_tab_body(s: &App) -> El {
     let changes = Button::<App>::new("review-subtab-changes", "Changes")
         .variant(Variant::Bar)
         .size(Size::Small)
-        .on_press(|s: &mut App, _| s.environment_ui.review_subtab = ReviewSubtab::Changes)
+        .on_press(|s: &mut App, _| s.set_review_mode(ReviewSubtab::Changes))
         .build(&p, &t)
         .role("tab")
         .focus_selected(sub == ReviewSubtab::Changes);
     let compare = Button::<App>::new("review-subtab-compare", "Compare")
         .variant(Variant::Bar)
         .size(Size::Small)
-        .on_press(|s: &mut App, _| s.environment_ui.review_subtab = ReviewSubtab::Compare)
+        .on_press(|s: &mut App, _| s.set_review_mode(ReviewSubtab::Compare))
         .build(&p, &t)
         .role("tab")
         .focus_selected(sub == ReviewSubtab::Compare);
@@ -2592,9 +2650,7 @@ fn quick_view_surface(s: &App, cx: &rune::Cx<App>, vw: f32) -> El {
             }
             false
         });
-    if let Some(cards) = crate::quick_view::cards(s, cx) {
-        panel = panel.child(cards);
-    }
+    panel = panel.child(crate::quick_view::cards(s, cx));
     panel
 }
 
@@ -2709,7 +2765,7 @@ fn branch_picker_popover(s: &App) -> El {
             })
             .autofocus();
         if !busy {
-            field = field.on_submit(move |s: &mut App, _| {
+            field = field.on_submit(move |s: &mut App, tx| {
                 if s.environment_ui.git_busy || s.environment_ui.git_probe.unborn {
                     return;
                 }
@@ -2718,7 +2774,7 @@ fn branch_picker_popover(s: &App) -> El {
                     return;
                 }
                 if is_worktree {
-                    s.create_worktree_from_branch(&name);
+                    create_worktree_and_focus(s, &name, tx);
                 } else {
                     s.create_and_checkout_branch(&name);
                 }
@@ -2763,10 +2819,10 @@ fn branch_picker_popover(s: &App) -> El {
                         .size(Size::Small)
                         .disabled(submit_disabled)
                         .reduced(m.reduced)
-                        .on_press(move |s: &mut App, _| {
+                        .on_press(move |s: &mut App, tx| {
                             let name = s.environment_ui.new_branch_name.text.clone();
                             if is_worktree {
-                                s.create_worktree_from_branch(&name);
+                                create_worktree_and_focus(s, &name, tx);
                             } else {
                                 s.create_and_checkout_branch(&name);
                             }
@@ -2952,74 +3008,28 @@ impl aiden_feature_settings::approvals::WorkspaceApprovalHost for App {
     }
 
     /// `workspacesApi.update`'s approval fields: the workspace keeps following Settings until the
-    /// person chooses a mode, and a revoked Mac grant is dropped from its stored set. The change
-    /// applies to the record as stored inside the store's transaction
-    /// (`applyWorkspaceApprovalChange`), so a grant saved meanwhile is never written over, and a
-    /// mode or grant set going back to "follow Settings"/"none" deletes its key as TS does.
+    /// person chooses a mode, and a revoked Mac grant is dropped from its stored set. A grant saved
+    /// meanwhile is never written over, and Full access becomes Never ask with its access unchanged.
     fn patch_workspace(&mut self, patch: aiden_json::Value) {
+        use aiden_approvals::approval_mode::parse_workspace_approval_change;
         let Some(id) = self.workspace_settings_target_id() else { return };
-        let change = match aiden_approvals::approval_mode::parse_workspace_approval_change(&patch) {
-            Ok(Some(change)) => change,
+        // The approvals panel changes approvals only: any other field (`permission`) is dropped, so a
+        // patch that holds no approval change never widens the workspace's reach.
+        let saved = match parse_workspace_approval_change(&patch) {
             Ok(None) => return,
-            Err(err) => {
-                self.toast_error_now("This workspace's approvals could not be saved.", Some(&err));
-                return;
+            Ok(Some(_)) => {
+                let fields = patch.as_object().into_iter().flat_map(|patch| {
+                    ["approvalMode", "clearMacGrants", "revokeMacGrant"]
+                        .into_iter()
+                        .filter_map(|key| patch.get(key).map(|value| (key.to_owned(), value.clone())))
+                });
+                self.update_workspace(&id, &aiden_json::Value::Object(fields.collect())).map(drop)
             }
+            Err(err) => Err(err),
         };
-        let updated_at = self.now() as f64;
-        let saved = self.services.stores.local.mutate(move |config| {
-            let Some(list) = config.get("workspaces").and_then(aiden_json::Value::as_array).cloned() else {
-                return Err(aiden_fs::StoreError::other("This workspace's approvals could not be saved."));
-            };
-            let mut next = Vec::with_capacity(list.len());
-            let mut found = false;
-            for workspace in list {
-                let Some(mut record) = workspace.as_object().cloned() else {
-                    next.push(workspace);
-                    continue;
-                };
-                if record.get("id").and_then(aiden_json::Value::as_str) != Some(id.as_str()) {
-                    next.push(aiden_json::Value::Object(record));
-                    continue;
-                }
-                found = true;
-                let current = aiden_json::Value::Object(record.clone());
-                let applied = aiden_approvals::approval_mode::workspace_approval_patch(&current, change);
-                record.insert("updatedAt".to_owned(), aiden_json::Value::Number(updated_at));
-                if let Some(permission) = applied.permission {
-                    record.insert("permission".to_owned(), aiden_json::Value::from(permission));
-                }
-                match applied.approval_mode {
-                    Some(mode) => {
-                        record.insert("approvalMode".to_owned(), aiden_json::Value::from(mode.as_str()));
-                    }
-                    None => {
-                        record.remove("approvalMode");
-                    }
-                }
-                match &applied.mac_grants {
-                    Some(grants) => {
-                        record.insert("macGrants".to_owned(), aiden_approvals::approval_mode::mac_grants_value(grants));
-                    }
-                    None => {
-                        record.remove("macGrants");
-                    }
-                }
-                next.push(aiden_json::Value::Object(record));
-            }
-            if !found {
-                return Err(aiden_fs::StoreError::other("This workspace's approvals could not be saved."));
-            }
-            if let Some(object) = config.as_object_mut() {
-                object.insert("workspaces".to_owned(), aiden_json::Value::Array(next));
-            }
-            Ok(())
-        });
         if let Err(err) = saved {
-            self.toast_error_now("This workspace's approvals could not be saved.", Some(&err.to_string()));
+            self.toast_error_now("This workspace's approvals could not be saved.", Some(&err));
         }
-        self.reload_workspaces();
-        self.sync();
     }
 
     fn approvals_choice_open(&self) -> bool {
@@ -3090,24 +3100,9 @@ impl App {
     /// `failure` as TS's `toast.error`. Returns the saved workspace id.
     fn save_workspace_field(&mut self, key: &str, value: Option<Value>, failure: &str) -> Option<String> {
         let ws_id = self.workspace_settings_target_id()?;
-        let saved = match self.services.stores.get_workspace(&ws_id) {
-            Ok(Some(existing)) => {
-                let mut next = existing.as_object().cloned().unwrap_or_default();
-                match value {
-                    Some(value) => {
-                        next.insert(key, value);
-                    }
-                    None => {
-                        next.remove(key);
-                    }
-                }
-                self.services.stores.save_workspace(&Value::Object(next), None).map(drop).map_err(|e| e.to_string())
-            }
-            Ok(None) => Err(format!("Workspace {ws_id} not found.")),
-            Err(err) => Err(err.to_string()),
-        };
-        self.reload_workspaces();
-        self.sync();
+        let mut patch = Object::new();
+        patch.insert(key, value.unwrap_or(Value::Null));
+        let saved = self.update_workspace(&ws_id, &Value::Object(patch)).map(drop);
         match saved {
             Ok(()) => Some(ws_id),
             Err(err) => {

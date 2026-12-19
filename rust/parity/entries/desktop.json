@@ -113,63 +113,42 @@
     "excludedCases": [
       {
         "title": "a recently promoted draft skips its immediate mount chats:get while leaving and revisiting still re-reads",
-        "milestone": "later",
-        "reason": "React query-cache, remount and effect-ordering internals; the Rune app keeps chat state in one owned model with no client cache, so the case has no Rune equivalent until the shell-view port revisits it."
-      },
-      {
-        "title": "chat pane owns its own per-chat reset instead of relying on a remount",
-        "milestone": "later",
-        "reason": "React query-cache, remount and effect-ordering internals; the Rune app keeps chat state in one owned model with no client cache, so the case has no Rune equivalent until the shell-view port revisits it."
-      },
-      {
-        "title": "chat-scoped transcript UI remounts so previews cannot cross navigation",
-        "milestone": "later",
-        "reason": "React query-cache, remount and effect-ordering internals; the Rune app keeps chat state in one owned model with no client cache, so the case has no Rune equivalent until the shell-view port revisits it."
-      },
-      {
-        "title": "first-message promotion seeds the real cache before releasing draft state without navigation",
-        "milestone": "later",
-        "reason": "React query-cache, remount and effect-ordering internals; the Rune app keeps chat state in one owned model with no client cache, so the case has no Rune equivalent until the shell-view port revisits it."
-      },
-      {
-        "title": "per-chat reset runs before paint so no frame carries the outgoing chat",
-        "milestone": "later",
-        "reason": "React query-cache, remount and effect-ordering internals; the Rune app keeps chat state in one owned model with no client cache, so the case has no Rune equivalent until the shell-view port revisits it."
-      },
-      {
-        "title": "session navigation seeds caches, respects route intent, and restores destination focus",
-        "milestone": "later",
-        "reason": "React query-cache, remount and effect-ordering internals; the Rune app keeps chat state in one owned model with no client cache, so the case has no Rune equivalent until the shell-view port revisits it."
-      },
-      {
-        "title": "sidebar prefetches a chat before the click so the pane does not blank",
-        "milestone": "later",
-        "reason": "React query-cache, remount and effect-ordering internals; the Rune app keeps chat state in one owned model with no client cache, so the case has no Rune equivalent until the shell-view port revisits it."
-      },
-      {
-        "title": "terminal chat snapshots reach cache before visual stream handoff awaits",
-        "milestone": "later",
-        "reason": "React query-cache, remount and effect-ordering internals; the Rune app keeps chat state in one owned model with no client cache, so the case has no Rune equivalent until the shell-view port revisits it."
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "Counts React Query chats:get reads around a one-shot promotion marker. The Rust app keeps one owned chat model with no client query cache or mount fetch to skip; what the person sees (the promoted chat stays shown, and leaving and revisiting shows the saved chat once) is covered.",
+        "coveredBy": [
+          "aiden_desktop::first_message_promotion_seeds_the_real_cache_before_releasing_draft_state_without_navigation"
+        ]
       },
       {
         "title": "upsertCreatedWorkspaceInCache patches hydrated idle lists and falls back to invalidation when unhydrated or fetching",
-        "milestone": "later",
-        "reason": "React query-cache, remount and effect-ordering internals; the Rune app keeps chat state in one owned model with no client cache, so the case has no Rune equivalent until the shell-view port revisits it."
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "Unit test of a QueryClient cache-patch helper (hydrated, unhydrated and in-flight query states). The Rust app reloads its one workspace list synchronously after a worktree is created; the created workspace being listed and opened is covered.",
+        "coveredBy": [
+          "aiden_desktop::session_navigation_seeds_caches_respects_route_intent_and_restores_destination_focus"
+        ]
       },
       {
         "title": "a pre-append assistant read cannot hide controls for the newer user turn",
-        "milestone": "later",
-        "reason": "Rune has no await between these steps: send (folder check, append, generation start), chat copy and transcript reads run synchronously on the UI thread, so no navigation or newer append can interleave and the TS guard has no Rune equivalent; revisit if any of them becomes asynchronous."
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "Races an in-flight React Query chats:get promise against the appended snapshot. Rust reads and appends the transcript synchronously on the UI thread, so there is no in-flight read that could resolve late."
       },
       {
         "title": "a send waiting on its folder check sends nothing once the person moves to another chat",
-        "milestone": "later",
-        "reason": "Rune has no await between these steps: send (folder check, append, generation start), chat copy and transcript reads run synchronously on the UI thread, so no navigation or newer append can interleave and the TS guard has no Rune equivalent; revisit if any of them becomes asynchronous."
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "Navigates while the workspaces:folderPresence IPC promise is pending. The Rust send checks the folder, appends and starts in one synchronous UI-thread step, so no navigation can happen in between."
       },
       {
         "title": "root recovery reconciles missed detached terminals against authoritative activity",
-        "milestone": "later",
-        "reason": "The Rune app runs generations in-process and receives every terminal on its own event channel; there is no renderer remount or reload that can miss a chats:done, so no activity-snapshot reconciliation exists to port. Revisit with Aiden Remote desktop handoff (v0.3) if a detached owner can outlive its event stream."
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "Source check of the renderer recovering a chats:done it missed across a remount or reload. The Rust app has no renderer document that reloads: generations and the UI share a process and one event channel. A detached reply being followed and settled on return is covered.",
+        "coveredBy": [
+          "aiden_desktop::a_revisited_detached_stream_restores_the_responding_window_from_its_last_text_delta"
+        ]
       }
     ]
   },
@@ -235,18 +214,6 @@
       "commit": "54f5f0efa",
       "sha256": "a88d69ac1f039de1714fa6e101ed7dce9d4820bdce6c77e9eaff52977d6276ad"
     },
-    "excludedCases": [
-      {
-        "title": "compaction commands keep cancellation available for every engine",
-        "milestone": "later",
-        "reason": "Custom compaction engines and slash-command cancellation UI ship after v0.1."
-      },
-      {
-        "title": "Find in chat brings each match into view, even far apart in one tall code block",
-        "milestone": "later",
-        "reason": "Find-in-chat bar (chat-find-bar) ships after v0.1."
-      }
-    ],
     "reason": "All 19 v0.1 interactive chat-shell cases are ported through AppHarness in tests/e2e/chat_shell_interactions.rs (plus two rust-only tests covering TitleReveal feed/expiry, live-run delete rejection and composer scrollport overlay); within the F6/arrows test the Command+F find-in-chat half stays deferred to later with chat-find-bar, and the 17 Inbox, Find-in-chat, compaction-engine and Command+K command-palette cases stay excluded to v0.2/later."
   },
   {
@@ -325,14 +292,7 @@
     "portedAgainst": {
       "commit": "bdb4b26c6",
       "sha256": "a7fb985b39bc8a521e00272a4d70030fdee2483223b17b4d3b1451b0bb69e7ef"
-    },
-    "excludedCases": [
-      {
-        "title": "the feature tour explains Calendar watches on supported desktop hosts",
-        "milestone": "later",
-        "reason": "Review-H2B 2026-12-15: the case checks the tile's drawn art (\"Calendar · Team events\", \"Next 2 hours\"), and the code-drawn onboarding art is not ported (renderer/components/onboarding-feature-gallery.test.tsx). The tile's copy is covered by a Rust-only e2e in onboarding_lmstudio.rs."
-      }
-    ]
+    }
   },
   {
     "ts": "tests/e2e/provider-failure-actions.spec.ts",

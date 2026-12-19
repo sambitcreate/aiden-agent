@@ -7,6 +7,7 @@ publish.workspace = true
 description = "Settings shell and the ported pages (Appearance, Approvals, Keyboard shortcuts, About); `SettingsHost`."
 
 [dependencies]
+aiden-image-generation.workspace = true
 rune.workspace = true
 aiden-ui.workspace = true
 aiden-icons.workspace = true

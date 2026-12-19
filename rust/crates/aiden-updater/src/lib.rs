@@ -24,7 +24,7 @@ pub use crate::controller::{
 };
 pub use crate::service::{
     AppUpdateService, AppUpdateServiceDeps, CancellationToken, DOWNLOAD_STALL_TIMEOUT_MS, LoopbackPortRelease,
-    ProgressListener, UpdaterBackend, UpdaterDialog, run_protected_update_shutdown,
+    ProgressListener, UpdaterBackend, UpdaterDialog, register_feed_proxy_port, run_protected_update_shutdown,
 };
 use aiden_core::Platform;
 use aiden_json::{Object, Value};

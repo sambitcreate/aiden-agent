@@ -2,3 +2,4 @@
 
 mod bounded_json;
 mod guards;
+mod plain_record;

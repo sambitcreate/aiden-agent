@@ -1,7 +1,7 @@
 //! LLM compaction (`pi-compaction-core.ts` and the frozen legacy harness engine): threshold,
 //! overflow-retry and manual `/compact` with byte-identical prompts, token estimation and
 //! budgets, memory-fact exclusion, closed diagnostics, and pi-ai's overflow and retry
-//! classifiers. The VCC engine is v0.3.
+//! classifiers, plus the local VCC compiler ([`vcc`]).
 //!
 //! ## Desktop and server API
 //!
@@ -27,7 +27,8 @@
 //! - **Optional hooks**: [`Coordinator::with_summary_instructions`] (PreCompact text; a failing
 //!   source never fails compaction), [`Coordinator::with_approved_memory_facts`] and
 //!   [`Coordinator::with_journal_memory_facts`] (fact lines never reach or stay in a summary),
-//!   [`Coordinator::with_host_failure_consumer`], [`Coordinator::with_summary_retry`].
+//!   [`Coordinator::with_host_failure_consumer`], [`Coordinator::with_summary_retry`],
+//!   [`Coordinator::with_local_compiler`] (shrinks a summary request that does not fit the window).
 //! - **Transport**: [`Coordinator::with_summary_runtime`] with [`AccountedSummaryRuntime`] awaits
 //!   one accounting record per summary request (success, error, abort or transport failure) before
 //!   the reply is published. [`apply_summary_cache_breakpoints`] gives a summary payload the chat
@@ -77,12 +78,15 @@ pub mod fork_summary_journal;
 pub mod legacy_session;
 pub mod migration;
 pub mod pi_sessions;
+pub mod precompute;
 pub mod prompts;
 pub mod session_migration;
 pub mod session_store;
 pub mod store;
 pub mod summary_runtime;
+pub mod vcc;
 pub mod visible_projection;
+pub mod workspace_attached;
 
 pub use classify::{is_context_overflow, is_retryable_assistant_error, is_usage_limit_error, mark_usage_limit_failure};
 pub use coordinator::{
@@ -116,6 +120,7 @@ pub use session_migration::{
 };
 
 pub use pi_sessions::{PI_COMPACTION_SESSIONS_DIR, PersistentSessions, RUST_RUNS_MIGRATED_SUFFIX};
+pub use session_store::PiCompactionSessionStore;
 pub use store::CompactionSessionStore;
 pub use summary_runtime::{
     AccountedSummaryRuntime, CacheRetention, ModelRuntimeSummary, SharedSummaryCall, SummaryAccounting, SummaryRefusal,

@@ -799,6 +799,13 @@ impl GitService {
         crate::read_cache::info(&self.read, &self.runner, cwd, cancel)
     }
 
+    /// `cachedRepositoryIdentity`: the repository identity of a folder whose status was read
+    /// earlier. Never runs Git and never walks the filesystem: an unread folder has none yet.
+    #[must_use]
+    pub fn cached_repository_identity(&self, folder: &Path) -> Option<crate::repository_identity::RepositoryIdentity> {
+        self.read.cached_repository_identity(folder)
+    }
+
     /// A raw (uncached) status read for callers already inside a mutation.
     pub(crate) fn raw_status(&self, repo: &RepositoryPaths, cancel: Option<&CancelToken>) -> Result<GitInfo, GitError> {
         let raw = self.run(

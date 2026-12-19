@@ -6,13 +6,11 @@ use std::fs::DirBuilder;
 use std::io::ErrorKind;
 #[cfg(unix)]
 use std::os::unix::fs::DirBuilderExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use aiden_chats::NewChat;
 use aiden_chats::store::ChatStoreError;
-use aiden_config::workspaces::AssertCurrent;
 use aiden_feature_composer::WorkspaceEntry;
-use aiden_fs::StoreError;
 use aiden_json::{Object, Value};
 use aiden_shell_core::route::Route;
 
@@ -24,14 +22,6 @@ pub const DEFAULT_WORKSPACE_ID: &str = aiden_config::workspaces::DEFAULT_WORKSPA
 pub const NO_WORKSPACE_NAME: &str = "No workspace";
 /// Folder under `<userData>` that holds per-chat private directories (`chat-folders`).
 pub const CHAT_FOLDERS_DIR: &str = "chat-folders";
-
-const MAX_SCRATCH_SLUG_ATTEMPTS: usize = 64;
-const LEADS: [&str; 12] =
-    ["day", "calm", "kind", "blue", "fair", "keen", "mild", "neat", "bold", "cozy", "warm", "cool"];
-const NOUNS: [&str; 12] =
-    ["game", "code", "bird", "dune", "fern", "moon", "star", "tree", "wave", "path", "pond", "rain"];
-const VERBS: [&str; 12] =
-    ["run", "make", "grow", "roam", "sail", "spin", "jump", "play", "read", "draw", "hike", "glow"];
 
 /// A newly allocated private no-workspace record reserved while a draft's first send runs.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -46,26 +36,37 @@ fn id_of(saved: &Value) -> Result<String, String> {
 
 /// "New empty workspace": a workspace named `name` with no folder (or on `folder`); returns its id.
 pub fn create(s: &mut App, name: &str, folder: Option<&Path>) -> Result<String, String> {
-    let id = s.env.ids.uuid();
-    let stores = &s.services.stores;
+    let service = &s.workspace_changes.service;
     let saved = match folder {
-        Some(folder) => stores.add_folder_workspace(&id, folder, Some(name), "ask"),
-        None => stores.create_workspace(&id, Some(name), Some("ask")),
-    }
-    .map_err(|e| e.to_string())?;
-    id_of(&saved)
+        Some(folder) => service.create_from_folder(&folder.to_string_lossy(), Some(name), Default::default()),
+        None => service.create(&aiden_json::json!({ "name": name, "permission": "ask" })),
+    }?;
+    id_of(&Value::Object(saved))
+}
+
+/// "Scratch": a workspace on a fresh private folder under `~/aiden`; returns its id.
+pub fn create_scratch(s: &mut App) -> Result<String, String> {
+    id_of(&Value::Object(s.workspace_changes.service.create_scratch()?))
 }
 
 /// Open folder as workspace: reuses a workspace already on `folder`, else adds one named after it.
 pub fn add_folder(s: &mut App, folder: &Path) -> Result<String, String> {
+    add_folder_from(s, folder, false)
+}
+
+/// [`add_folder`] for a typed path or a finished clone, which usage data tells apart.
+pub fn add_folder_by_path(s: &mut App, folder: &Path) -> Result<String, String> {
+    add_folder_from(s, folder, true)
+}
+
+fn add_folder_from(s: &mut App, folder: &Path, from_path: bool) -> Result<String, String> {
     let canonical = std::fs::canonicalize(folder).map_err(|e| e.to_string())?;
     let text = canonical.to_string_lossy().into_owned();
     if let Some(existing) = s.workspaces.iter().find(|w| w.folder_path.as_deref() == Some(text.as_str())) {
         return Ok(existing.id.clone());
     }
-    let id = s.env.ids.uuid();
-    let saved = s.services.stores.add_folder_workspace(&id, &canonical, None, "ask").map_err(|e| e.to_string())?;
-    id_of(&saved)
+    let options = aiden_remote_host::workspace_service::FolderCreationOptions { from_path, assert_current: None };
+    id_of(&Value::Object(s.workspace_changes.service.create_from_folder(&text, None, options)?))
 }
 
 /// Creates a persisted ordinary chat (`chats:create`), initializing `<userData>/chats` on demand.
@@ -96,14 +97,19 @@ pub fn no_workspace_home(workspaces: &[WorkspaceEntry]) -> Option<&WorkspaceEntr
     home
 }
 
-/// Maps a hidden no-workspace id onto the shared `Chats` group's id; other ids pass through.
-pub fn sidebar_group_id(s: &App, workspace_id: &str) -> String {
-    let Some(home) = no_workspace_home(&s.workspaces) else { return workspace_id.to_owned() };
-    if s.workspaces.iter().any(|w| w.id == workspace_id && w.no_workspace) {
-        home.id.clone()
-    } else {
-        workspace_id.to_owned()
+/// `sidebarGroupWorkspaceId`: maps a hidden no-workspace id onto the shared `Chats` group's id; other
+/// ids pass through. A repeated id means its first record.
+pub fn group_workspace_id(workspace_id: &str, workspaces: &[WorkspaceEntry]) -> String {
+    let hidden = workspaces.iter().find(|w| w.id == workspace_id).is_some_and(|w| w.no_workspace);
+    match no_workspace_home(workspaces) {
+        Some(home) if hidden => home.id.clone(),
+        _ => workspace_id.to_owned(),
     }
+}
+
+/// [`group_workspace_id`] over the app's workspaces.
+pub fn sidebar_group_id(s: &App, workspace_id: &str) -> String {
+    group_workspace_id(workspace_id, &s.workspaces)
 }
 
 /// Returns `chat_id`'s workspace id from the sidebar list or chat metadata on disk.
@@ -117,6 +123,18 @@ pub fn chat_workspace_id(s: &App, chat_id: &str) -> Option<String> {
         .ok()
         .flatten()
         .and_then(|m| m.get("workspaceId").and_then(Value::as_str).map(str::to_owned))
+}
+
+/// What a delete or a removal says when refused canvas edits go with it.
+pub const REFUSED_DESIGN_NOTE: &str = "Unsaved Design canvas edits that couldn't be saved will be discarded.";
+
+/// `workspaceHiddenWithoutRemainingChats`: a hidden (or already gone) workspace that keeps no chat
+/// beyond `excluding`, so nothing could show its canvas again.
+pub fn hidden_without_remaining_chats(s: &App, workspace_id: &str, excluding: &[String]) -> bool {
+    if s.workspaces.iter().any(|w| w.id == workspace_id && !w.no_workspace) {
+        return false;
+    }
+    !s.sidebar.chats.iter().any(|c| !c.draft && c.workspace_id == workspace_id && !excluding.contains(&c.id))
 }
 
 /// Returns the currently open persisted chat's workspace id, if a chat route is open.
@@ -137,68 +155,6 @@ fn ensure_private_dir_0700(path: &Path, recursive: bool) -> std::io::Result<()> 
     builder.create(path)
 }
 
-fn create_no_workspace_directory(s: &App) -> Result<PathBuf, String> {
-    let root = s.paths.user_data.join(CHAT_FOLDERS_DIR);
-    aiden_fs::ensure_private_directory(&root, aiden_fs::Existing::Harden, &s.paths.home, &s.paths.user_data)
-        .map_err(|e| e.to_string())?;
-    for attempt in 0..MAX_SCRATCH_SLUG_ATTEMPTS {
-        let seed = format!("{}:{attempt}", s.env.ids.uuid());
-        let bytes = aiden_fs::sha256::sha256(seed.as_bytes());
-        let slug = format!(
-            "{}-{}-{}",
-            LEADS[usize::from(bytes[0]) % LEADS.len()],
-            NOUNS[usize::from(bytes[1]) % NOUNS.len()],
-            VERBS[usize::from(bytes[2]) % VERBS.len()],
-        );
-        let candidate = root.join(slug);
-        match ensure_private_dir_0700(&candidate, false) {
-            Ok(()) => return Ok(candidate),
-            Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(e.to_string()),
-        }
-    }
-    Err("Could not create a private folder for this chat.".to_owned())
-}
-
-fn remove_empty_or_log(path: &Path, context: &str) {
-    match std::fs::remove_dir(path) {
-        Ok(()) => {}
-        Err(e) if e.kind() == ErrorKind::NotFound => {}
-        Err(e) => eprintln!("aiden: {context} ({}): {e}", path.display()),
-    }
-}
-
-fn is_direct_chat_folder_child(user_data: &Path, folder: &Path) -> bool {
-    let chat_folders_root = user_data.join(CHAT_FOLDERS_DIR);
-    if folder.parent() != Some(chat_folders_root.as_path()) {
-        return false;
-    }
-    let Some(name) = folder.file_name().and_then(|n| n.to_str()) else {
-        return false;
-    };
-    if name.is_empty() || name == "." || name == ".." {
-        return false;
-    }
-    std::fs::symlink_metadata(folder).is_ok_and(|meta| meta.file_type().is_dir() && !meta.file_type().is_symlink())
-}
-
-fn release_no_workspace_folder(user_data: &Path, folder: &Path) {
-    match std::fs::remove_dir(folder) {
-        Ok(()) => return,
-        Err(e) if e.kind() == ErrorKind::NotFound => return,
-        Err(_) if is_direct_chat_folder_child(user_data, folder) => {}
-        Err(e) => {
-            eprintln!("aiden: could not move a released No workspace folder away ({}): {e}", folder.display());
-            return;
-        }
-    }
-    if let Err(e) = std::fs::remove_dir_all(folder)
-        && e.kind() != ErrorKind::NotFound
-    {
-        eprintln!("aiden: could not remove a non-empty released No workspace folder ({}): {e}", folder.display());
-    }
-}
-
 fn list_chat_metas_safe(s: &App, workspace_id: Option<&str>) -> Result<Vec<Object>, String> {
     match s.services.chats.list(workspace_id) {
         Ok(list) => Ok(list),
@@ -217,61 +173,17 @@ fn workspace_is_no_workspace(record: &Value) -> bool {
     record.get("noWorkspace").and_then(Value::as_bool) == Some(true)
 }
 
-fn release_no_workspace(s: &App, workspace: &Value) {
-    let Some(id) = workspace.get("id").and_then(Value::as_str) else { return };
-    if id == DEFAULT_WORKSPACE_ID || !workspace_is_no_workspace(workspace) {
-        return;
-    }
-    // TS `releaseNoWorkspace` goes through `remove`: its scheduled tasks stop with it.
-    let stores = &s.services.stores;
-    let permission = workspace.get("permission").and_then(Value::as_str);
-    if let Err(err) = crate::schedule_runtime::remove_workspace_with_schedules(stores, id, permission, || {
-        stores.remove_workspace(id).map_err(|error| error.to_string())
-    }) {
-        eprintln!("aiden: could not release no-workspace record {id}: {err}");
-        return;
-    }
-    // `remove`: the workspace's artifacts go with it; a failure there does not undo the removal.
-    crate::artifacts_ui::remove_workspace_artifacts(&s.paths.user_data, id);
-    if let Err(err) = s.services.rules.forget_workspace(id) {
-        eprintln!("aiden: could not clear remembered tool approval rules for {id}: {err}");
-    }
-    if let Some(folder) = workspace.get("folderPath").and_then(Value::as_str).filter(|p| !p.is_empty()) {
-        release_no_workspace_folder(&s.paths.user_data, Path::new(folder));
-    }
-}
-
+/// `releaseNoWorkspaceAfterChat(workspaceId)`: the record goes, then its private folder (to the
+/// Trash when something is left in it), once no chat uses it.
 pub(crate) fn release_no_workspace_by_id(s: &App, workspace_id: &str) {
-    if workspace_id == DEFAULT_WORKSPACE_ID {
-        return;
-    }
-    if let Ok(Some(workspace)) = s.services.stores.get_workspace(workspace_id) {
-        release_no_workspace(s, &workspace);
+    if let Err(err) = s.workspace_changes.service.release_no_workspace_after_chat(workspace_id) {
+        eprintln!("aiden: could not release no-workspace record {workspace_id}: {err}");
     }
 }
 
 /// Allocates a fresh hidden `<userData>/chat-folders/<slug>` workspace record (`createNoWorkspace`).
 pub fn create_no_workspace(s: &App) -> Result<Value, String> {
-    let folder_path = create_no_workspace_directory(s)?;
-    let folder_text = folder_path.to_string_lossy().into_owned();
-    let id = s.env.ids.uuid();
-    let now = s.now() as f64;
-    let workspace = aiden_json::json!({
-        "id": id,
-        "name": NO_WORKSPACE_NAME,
-        "folderPath": folder_text,
-        "permission": "ask",
-        "noWorkspace": true,
-        "createdAt": now,
-        "updatedAt": now,
-    });
-    match s.services.stores.save_workspace(&workspace, None) {
-        Ok(saved) => Ok(saved),
-        Err(err) => {
-            remove_empty_or_log(&folder_path, "could not remove unused no-workspace directory");
-            Err(err.to_string())
-        }
-    }
+    s.workspace_changes.service.create_no_workspace().map(Value::Object)
 }
 
 /// Ensures an existing hidden `noWorkspace` folder on `workspace_id` exists on disk before use
@@ -314,49 +226,11 @@ pub fn prepare_no_workspace_chats(s: &App) {
     if !s.services.stores.writable() {
         return;
     }
-    let Ok(workspaces) = s.services.stores.list_workspaces() else { return };
-    if let Some(legacy) = workspaces.iter().find(|w| w.get("id").and_then(Value::as_str) == Some(DEFAULT_WORKSPACE_ID))
-    {
-        let has_folder = legacy.get("folderPath").and_then(Value::as_str).is_some_and(|p| !p.is_empty());
-        let has_worktree = legacy.get("managedWorktree").is_some();
-        if !workspace_is_no_workspace(legacy) && !has_folder && !has_worktree {
-            if let Ok(folder_path) = create_no_workspace_directory(s) {
-                let mut updated: Object = legacy.as_object().cloned().unwrap_or_default();
-                updated.insert("name", Value::from(NO_WORKSPACE_NAME));
-                updated.insert("folderPath", Value::from(folder_path.to_string_lossy().into_owned()));
-                updated.insert("noWorkspace", Value::Bool(true));
-                let check: AssertCurrent<'_> = &|current| {
-                    let Some(c) = current else {
-                        return Err(StoreError::other("The default workspace changed while Aiden was preparing it."));
-                    };
-                    let has_folder = c.get("folderPath").and_then(Value::as_str).is_some_and(|p| !p.is_empty());
-                    if has_folder || workspace_is_no_workspace(c) {
-                        return Err(StoreError::other("The default workspace changed while Aiden was preparing it."));
-                    }
-                    Ok(())
-                };
-                if let Err(err) = s.services.stores.save_workspace(&Value::Object(updated), Some(check)) {
-                    remove_empty_or_log(&folder_path, "could not remove unused migrated no-workspace folder");
-                    eprintln!("aiden: could not migrate default workspace: {err}");
-                }
-            }
-        } else if workspace_is_no_workspace(legacy)
-            && let Err(err) = restore_no_workspace_folder(s, DEFAULT_WORKSPACE_ID)
-        {
-            eprintln!("aiden: could not restore default no-workspace folder: {err}");
-        }
+    if let Err(err) = restore_no_workspace_folder(s, DEFAULT_WORKSPACE_ID) {
+        eprintln!("aiden: could not restore default no-workspace folder: {err}");
     }
-
-    let Ok(metas) = list_chat_metas_safe(s, None) else { return };
-    let used: HashSet<String> =
-        metas.iter().filter_map(|m| m.get("workspaceId").and_then(Value::as_str).map(str::to_owned)).collect();
-    let Ok(latest) = s.services.stores.list_workspaces() else { return };
-    for workspace in latest {
-        let Some(id) = workspace.get("id").and_then(Value::as_str) else { continue };
-        if !workspace_is_no_workspace(&workspace) || id == DEFAULT_WORKSPACE_ID || used.contains(id) {
-            continue;
-        }
-        release_no_workspace(s, &workspace);
+    if let Err(err) = s.workspace_changes.service.prepare_no_workspace_chats() {
+        eprintln!("aiden: could not prepare no-workspace chats: {err}");
     }
 }
 
@@ -459,13 +333,8 @@ pub fn prepare_no_workspace_for_draft_mutation(s: &mut App, current_id: &str) ->
 /// Releases an unused non-`default` no-workspace record and its empty directory after its chat is
 /// deleted (`releaseNoWorkspaceAfterChat`), then rehomes any stranded drafts back to the Chats home.
 pub fn after_chat_deleted(s: &mut App, deleted_workspace_id: Option<&str>) {
-    if let Some(ws_id) = deleted_workspace_id
-        && ws_id != DEFAULT_WORKSPACE_ID
-        && let Ok(Some(ws)) = s.services.stores.get_workspace(ws_id)
-        && workspace_is_no_workspace(&ws)
-        && has_chats_in_workspace(s, ws_id) == Ok(false)
-    {
-        release_no_workspace(s, &ws);
+    if let Some(ws_id) = deleted_workspace_id {
+        release_no_workspace_by_id(s, ws_id);
     }
     s.reload_workspaces();
     rehome_stranded_drafts(s);
@@ -474,13 +343,16 @@ pub fn after_chat_deleted(s: &mut App, deleted_workspace_id: Option<&str>) {
 /// Rehomes open or background drafts whose target workspace was deleted (`rehomeStrandedNoWorkspaceDrafts`).
 pub fn rehome_stranded_drafts(s: &mut App) {
     let known: HashSet<String> = s.workspaces.iter().map(|w| w.id.clone()).collect();
+    // A draft whose first message is being saved keeps the folder it is saved in.
+    let sending = |id: &str| s.shell_cores.drafts.get(id).is_some_and(|draft| draft.sending);
     let stranded_keys: Vec<String> = s
         .draft_workspaces
         .iter()
-        .filter(|(_, ws)| !ws.is_empty() && !known.contains(ws.as_str()))
+        .filter(|(id, ws)| !ws.is_empty() && !known.contains(ws.as_str()) && !sending(id))
         .map(|(id, _)| id.clone())
         .collect();
-    let active_stranded = s.composer_snap.active_workspace_id.as_deref().is_some_and(|id| !known.contains(id));
+    let active_stranded =
+        !sending(&s.draft_id) && s.composer_snap.active_workspace_id.as_deref().is_some_and(|id| !known.contains(id));
     if stranded_keys.is_empty() && !active_stranded {
         return;
     }
@@ -550,6 +422,7 @@ mod tests {
     use super::*;
     use crate::launch::{bootstrap, launch_env, test_profile};
     use aiden_core::{EnvSnapshot, Platform};
+    use std::path::PathBuf;
 
     fn test_app(root: &Path) -> App {
         let paths = test_profile(root);
@@ -640,11 +513,28 @@ mod tests {
         assert!(app.services.stores.get_workspace(&extra_id).expect("read extra").is_none());
         assert!(!extra_folder.exists(), "non-empty private chat folder is removed on release");
 
+        let kept = app.paths.home.join(".Trash").join(extra_folder.file_name().expect("folder name"));
+        #[cfg(target_os = "macos")]
+        assert_eq!(std::fs::read_to_string(kept.join("scratch.txt")).expect("in the Trash"), "hello");
+        #[cfg(not(target_os = "macos"))]
+        let _ = kept;
+
         let outside = dir.path().join("outside-folder");
         std::fs::create_dir_all(&outside).expect("create outside");
         std::fs::write(outside.join("keep.txt"), "precious").expect("write outside file");
-        release_no_workspace_folder(&app.paths.user_data, &outside);
-        assert!(outside.join("keep.txt").is_file(), "paths outside chat-folders are never recursively deleted");
+        let strayed = aiden_json::json!({
+            "id": "strayed",
+            "name": NO_WORKSPACE_NAME,
+            "folderPath": outside.to_string_lossy(),
+            "permission": "ask",
+            "noWorkspace": true,
+            "createdAt": 1.0,
+            "updatedAt": 1.0,
+        });
+        app.services.stores.save_workspace(&strayed, None).expect("save strayed record");
+        after_chat_deleted(&mut app, Some("strayed"));
+        assert!(app.services.stores.get_workspace("strayed").expect("read strayed").is_none());
+        assert!(outside.join("keep.txt").is_file(), "paths outside chat-folders are never thrown away");
     }
 
     #[test]

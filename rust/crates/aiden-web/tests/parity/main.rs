@@ -6,6 +6,7 @@
 mod support;
 mod web_search_adapters_support;
 
+mod bounded_body;
 mod public_only_fetch;
 mod transcript_image_fetch;
 mod web_fetch_transport;

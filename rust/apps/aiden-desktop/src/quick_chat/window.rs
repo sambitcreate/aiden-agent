@@ -11,10 +11,6 @@
 //!   and the single desktop turn runner `App::turns.live`) through [`QuickChatBridge`].
 
 use std::collections::{BTreeMap, VecDeque};
-use std::fs::DirBuilder;
-use std::io::ErrorKind;
-#[cfg(unix)]
-use std::os::unix::fs::DirBuilderExt;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use aiden_chats::store::{AppendMeta, ChatStore, FirstMessageChat};
@@ -97,6 +93,10 @@ pub struct QuickChatRuntime {
     pub paths: AppPaths,
     pub ids: Arc<dyn IdSource>,
     pub clock: Arc<dyn Clock>,
+    pub workspaces: Arc<aiden_remote_host::workspace_service::WorkspaceService>,
+    /// `chatApplicationService`: attaching goes through the same move the main window makes.
+    pub chat_application:
+        aiden_chats::application::ChatApplicationService<crate::chat_application::DesktopChatApplicationDeps>,
 }
 
 /// Commands sent from the Quick Chat window to the main `App`.
@@ -182,6 +182,7 @@ impl Default for BridgeInner {
 #[derive(Default)]
 pub struct QuickChatBridge {
     inner: Mutex<BridgeInner>,
+    attachment_admission: aiden_chat_orchestration::attachment_ingestion::AttachmentIngestionAdmission,
 }
 
 impl QuickChatBridge {
@@ -189,6 +190,13 @@ impl QuickChatBridge {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The room both windows share for reading attached files.
+    pub fn attachment_admission(
+        &self,
+    ) -> &aiden_chat_orchestration::attachment_ingestion::AttachmentIngestionAdmission {
+        &self.attachment_admission
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, BridgeInner> {
@@ -999,31 +1007,7 @@ impl QuickChatHost for QuickChatWindow {
 
     fn qc_create_no_workspace(&mut self) -> Result<QuickChatWorkspace, String> {
         let rt = self.bridge.runtime().ok_or_else(|| "Aiden is still starting.".to_owned())?;
-        let root = rt.paths.user_data.join(crate::workspaces::CHAT_FOLDERS_DIR);
-        aiden_fs::ensure_private_directory(&root, aiden_fs::Existing::Harden, &rt.paths.home, &rt.paths.user_data)
-            .map_err(|e| e.to_string())?;
-        let id = rt.ids.uuid();
-        let folder_path = root.join(format!("qc-{id}"));
-        let mut builder = DirBuilder::new();
-        #[cfg(unix)]
-        builder.mode(0o700);
-        match builder.create(&folder_path) {
-            Ok(()) => {}
-            Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(e.to_string()),
-        }
-        let folder_text = folder_path.to_string_lossy().into_owned();
-        let now = rt.clock.now_ms() as f64;
-        let workspace = json!({
-            "id": id,
-            "name": crate::workspaces::NO_WORKSPACE_NAME,
-            "folderPath": folder_text,
-            "permission": "ask",
-            "noWorkspace": true,
-            "createdAt": now,
-            "updatedAt": now,
-        });
-        let saved = rt.stores.save_workspace(&workspace, None).map_err(|e| e.to_string())?;
+        let saved = rt.workspaces.create_no_workspace()?;
         self.bridge.send_to_main(QuickChatMainCommand::ReloadWorkspaces, false);
         let saved_id = saved.get("id").and_then(Value::as_str).unwrap_or("default").to_owned();
         let name = saved.get("name").and_then(Value::as_str).unwrap_or(crate::workspaces::NO_WORKSPACE_NAME).to_owned();
@@ -1103,9 +1087,10 @@ impl QuickChatHost for QuickChatWindow {
 
     fn qc_attach_workspace(&mut self, chat_id: &str, workspace_id: &str) -> Result<Option<QuickChatChat>, String> {
         let rt = self.bridge.runtime().ok_or_else(|| "Aiden is still starting.".to_owned())?;
-        let moved = rt.chats.move_to_workspace(chat_id, workspace_id).map_err(|e| e.to_string())?;
+        let attached = super::state::attach_quick_chat(&rt.chat_application, chat_id, workspace_id)?;
+        self.bridge.send_to_main(QuickChatMainCommand::ReloadWorkspaces, false);
         self.bridge.send_to_main(QuickChatMainCommand::ReloadChats, false);
-        Ok(moved.as_ref().map(chat_from_store_object))
+        Ok(Some(chat_from_store_object(&attached)))
     }
 
     fn qc_remove_chat(&mut self, chat_id: &str) -> Result<(), String> {
@@ -1248,27 +1233,25 @@ impl QuickChatHost for QuickChatWindow {
     }
 
     fn qc_open_attachment_picker(&mut self, tx: &mut Tx) -> bool {
+        let pick = match crate::attachment_intake::admit_quick_chat_pick(&self.bridge, &self.state.attachments) {
+            Ok(pick) => pick,
+            Err(error) => {
+                self.push_toast(aiden_ui::toast::ToastKind::Error, &error);
+                return true;
+            }
+        };
         tx.open_files(
             rune::FileDialogOptions { title: "Attach files".to_owned(), ..rune::FileDialogOptions::default() },
-            |qc: &mut QuickChatWindow, result: rune::FileDialogFilesResult, _tx: &mut Tx| {
+            move |qc: &mut QuickChatWindow, result: rune::FileDialogFilesResult, _tx: &mut Tx| {
                 let Ok(Some(paths)) = result else { return };
-                for path in &paths {
-                    match crate::hosts::composer::read_attachment(path) {
-                        Ok(att) => qc.state.attachments.push(QuickChatAttachment {
-                            id: att.id,
-                            name: att.name.to_string(),
-                            mime_type: att.mime_type,
-                            size: att.size as u64,
-                            text: att.text.map(|t| t.to_string()),
-                            kind: if matches!(att.kind, aiden_protocol::AttachmentKind::Image) {
-                                "image".to_owned()
-                            } else {
-                                "text".to_owned()
-                            },
-                            data: att.data,
-                        }),
-                        Err(error) => qc.push_toast(aiden_ui::toast::ToastKind::Error, &error),
+                match crate::attachment_intake::read_quick_chat_pick(&pick, &paths) {
+                    Ok((attachments, notice)) => {
+                        qc.state.attachments.extend(attachments);
+                        if let Some(notice) = notice {
+                            qc.push_toast(aiden_ui::toast::ToastKind::Normal, &notice);
+                        }
                     }
+                    Err(error) => qc.push_toast(aiden_ui::toast::ToastKind::Error, &error),
                 }
             },
         );

@@ -6,6 +6,7 @@
 //! - [`Platform`], [`HostCapabilities`], [`HostIntegrations`]: what this build can do (D10).
 //! - [`Utf16Index`]: UTF-16 offsets (what TS stores on disk and on the wire) to byte offsets.
 //! - [`EnvSnapshot`]: the immutable environment values Aiden reads, built only by apps.
+//! - [`loopback_ports`]: the ports Aiden's own services listen on.
 //! - [`Opener`]: every external open (URL, reveal) goes through it, so tests record instead.
 
 #![forbid(unsafe_code)]
@@ -14,6 +15,7 @@ mod capabilities;
 mod clock;
 mod env;
 mod ids;
+pub mod loopback_ports;
 mod opener;
 mod platform;
 pub mod spawn_lock;

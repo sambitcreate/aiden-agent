@@ -192,7 +192,7 @@ pub fn desktop_analytics(
         super_properties,
         app_roots: app_root.into_iter().map(|path| path.to_string_lossy().into_owned()).collect(),
         run_directory: run,
-        is_builtin_provider: Box::new(|id: &str| aiden_pi_ai::catalog::provider(id).is_some()),
+        is_builtin_provider: Box::new(crate::providers::services::is_builtin),
         clock: Arc::clone(&clock),
         ids,
         local_offset_ms: None,

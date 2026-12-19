@@ -6,26 +6,36 @@
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use aiden_core::{Clock, IdSource};
+use aiden_generation_core::compaction::CompactionEngine;
 use aiden_pi_ai::{AssistantMessage, Model, StopReason};
 use async_trait::async_trait;
 use futures_util::future::BoxFuture;
+use sha2::{Digest, Sha256};
 
 use aiden_agent_core::{AgentError, AgentMessage, CancelSignal};
 use aiden_agent_runtime::retry::{
     MODEL_CALL_RETRY_POLICY, MODEL_CALL_TIMEOUT_MAX_RETRIES, RetryPolicy, is_model_call_timeout, retry_delay_ms,
 };
 use aiden_agent_runtime::session::{EntryKind, SessionEntry, SessionPort};
+use aiden_agent_runtime::side_call_prefix::{SideCallPrefix, prefix_continues_context, side_call_model_key};
 use aiden_agent_runtime::{CompactionAppend, CompactionCheck, CompactionFailure, CompactionPort, ModelRuntimePort};
 
+use crate::cached_prefix::{CachedPrefixSummaryRequest, CachedSummaryAborted, summary_on_cached_prefix};
 use crate::classify::{is_context_overflow, is_retryable_assistant_error, is_usage_limit_error};
 use crate::diagnostics::HostFailure;
 use crate::engine::{
-    CompactionSettings, Preparation, SUMMARY_ABORTED, SummaryRequestContext, SummaryRetryCallbacks, SummaryRetryPolicy,
-    anchored_estimate_tokens, calculate_context_tokens, compact_with_budget_recovery, estimate_context_tokens,
-    prepare_compaction, retained_system_tokens_after, should_compact, transcript_estimate_tokens,
+    CompactionError, CompactionResult, CompactionSettings, Preparation, SUMMARY_ABORTED, SUMMARY_LOCAL_COMPILER,
+    SummaryRequestContext, SummaryRetryCallbacks, SummaryRetryPolicy, anchored_estimate_tokens,
+    calculate_context_tokens, compact_with_budget_recovery, compaction_message, compaction_summary_message,
+    estimate_context_tokens, estimate_tokens, prepare_compaction, retained_system_tokens_after,
+    retained_tail_system_tokens, should_compact, transcript_estimate_tokens,
 };
-use crate::facts::{memory_fact_lines_in_branch, without_memory_facts, without_stated_memory_facts};
-use crate::summary_runtime::{ModelRuntimeSummary, SummaryRuntimePort};
+use crate::facts::{
+    memory_fact_lines_in_branch, without_memory_facts, without_memory_facts_branch, without_stated_memory_facts,
+};
+use crate::precompute::{PrecomputeOptions, PrecomputeSnapshot};
+use crate::summary_runtime::{SummaryRuntimePort, owned_summary_runtime};
+use crate::vcc::{LocalCompileInput, LocalCompiler, VccFailureCode};
 
 /// Text when the one overflow recovery already ran.
 pub const OVERFLOW_EXHAUSTED: &str = "Context overflow recovery failed after one compact-and-retry attempt. Try reducing context or switching to a larger-context model.";
@@ -104,11 +114,14 @@ pub struct CheckOptions<'a> {
     pub allow_provider_retry: bool,
     /// Current in-memory live messages (may omit durable failed attempts).
     pub live: &'a [AgentMessage],
+    /// False at a turn boundary: a summary started there would cover a branch the new turn moves
+    /// past.
+    pub starts_background_summary: bool,
 }
 
 impl<'a> Default for CheckOptions<'a> {
     fn default() -> Self {
-        Self { include_aborted: false, allow_provider_retry: true, live: &[] }
+        Self { include_aborted: false, allow_provider_retry: true, live: &[], starts_background_summary: true }
     }
 }
 
@@ -216,10 +229,14 @@ struct CoordinatorHooks {
     summary_retry: SummaryRetryPolicy,
     summary_retry_callbacks: SummaryRetryCallbacks,
     summary_instructions: Option<SummaryInstructionsHook>,
+    has_summary_instructions: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
     approved_memory_facts: Option<MemoryFactsHook>,
     journal_memory_facts: Option<MemoryFactsHook>,
     consume_host_failure: Option<HostFailureConsumer>,
     cached_prefix: Option<CachedPrefixHook>,
+    engine: CompactionEngine,
+    local_compiler: Option<LocalCompiler>,
+    precompute: Option<PrecomputeOptions>,
 }
 
 /// The coordinator.
@@ -270,6 +287,12 @@ fn session_failed_check() -> CompactionCheck {
     }
 }
 
+/// Hash of what a summary depends on, as JSON.
+fn hash_of<T: serde::Serialize + ?Sized>(value: &T) -> String {
+    let json = aiden_json::to_value(value).map(|value| aiden_json::to_string(&value)).unwrap_or_default();
+    Sha256::digest(json.as_bytes()).iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
 impl Coordinator {
     /// A coordinator; fails when the window cannot fit the budgets.
     pub fn new(options: CoordinatorOptions) -> Result<Self, String> {
@@ -310,6 +333,15 @@ impl Coordinator {
         self
     }
 
+    /// `hasSummaryInstructions`: whether the instructions hook would say anything now. A chat
+    /// whose hook speaks at compaction time writes no background summary; without this answer an
+    /// attached hook counts as one that speaks.
+    #[must_use]
+    pub fn with_summary_instructions_present(mut self, present: Arc<dyn Fn() -> bool + Send + Sync>) -> Self {
+        self.hooks.has_summary_instructions = Some(present);
+        self
+    }
+
     /// Attach an `approvedMemoryFacts` source whose lines must never appear in stored summaries.
     pub fn with_approved_memory_facts(mut self, hook: MemoryFactsHook) -> Self {
         self.hooks.approved_memory_facts = Some(hook);
@@ -336,57 +368,267 @@ impl Coordinator {
         self
     }
 
+    /// `precompute`: background summaries for an attended chat whose turn ends close to its
+    /// trigger. A coordinator with summary instructions writes none: those speak when compaction
+    /// is due.
+    pub fn with_precompute(mut self, options: PrecomputeOptions) -> Self {
+        self.hooks.precompute = Some(options);
+        self
+    }
+
+    /// `engine`: how this coordinator writes a checkpoint. `Vcc` needs a compiler from
+    /// [`with_local_compiler`](Self::with_local_compiler) and never asks a model.
+    pub fn with_engine(mut self, engine: CompactionEngine) -> Self {
+        self.hooks.engine = engine;
+        self
+    }
+
+    /// `compileVcc`: the local compiler (see [`crate::vcc::local_compiler`]). With the `Llm`
+    /// engine it shrinks a summary request that does not fit the model's window.
+    pub fn with_local_compiler(mut self, compiler: LocalCompiler) -> Self {
+        self.hooks.local_compiler = Some(compiler);
+        self
+    }
+
+    /// `compileLocal()`: the checkpoint the local compiler writes. The compiler matches the tail
+    /// against the branch, so both lose the same memory lines; the stored tail keeps its own.
+    async fn compile_local(
+        &self,
+        branch: &[SessionEntry],
+        summary_preparation: &Preparation,
+        signal: &CancelSignal,
+    ) -> Result<CompactionResult, CompactionError> {
+        let input = LocalCompileInput {
+            branch: without_memory_facts_branch(branch),
+            preparation: Preparation {
+                retained_tail: without_memory_facts(&summary_preparation.retained_tail),
+                ..summary_preparation.clone()
+            },
+            context_window: self.options.model.context_window,
+        };
+        let compiled = match &self.hooks.local_compiler {
+            Some(compiler) => compiler(input, signal.clone()).await,
+            None => Err(VccFailureCode::WorkerFailed),
+        };
+        match compiled {
+            Ok(local) => Ok(CompactionResult { retained_tail: summary_preparation.retained_tail.clone(), ..local }),
+            Err(code) => Err(CompactionError {
+                code: if code == VccFailureCode::Cancelled { SUMMARY_ABORTED } else { SUMMARY_LOCAL_COMPILER },
+                message: code.message().to_owned(),
+            }),
+        }
+    }
+
     /// `usablePrefix()`: the chat's cached prefix when a summary can continue it: the same
     /// model, and the journal's context still ends at the prefix's reply, so the continuation
     /// covers everything the next request would send.
-    async fn usable_prefix(&self) -> Option<aiden_agent_runtime::side_call_prefix::SideCallPrefix> {
-        let hook = self.hooks.cached_prefix.as_ref()?;
-        let prefix = hook().await?;
-        if prefix.model_key != aiden_agent_runtime::side_call_prefix::side_call_model_key(&self.options.model) {
+    async fn usable_prefix(&self) -> Option<SideCallPrefix> {
+        self.hooks.cached_prefix.as_ref()?;
+        let context = self.options.session.build_context().await.ok()?;
+        self.usable_prefix_for(&context.messages).await
+    }
+
+    /// [`usable_prefix`](Self::usable_prefix) for a context already read.
+    async fn usable_prefix_for(&self, messages: &[AgentMessage]) -> Option<SideCallPrefix> {
+        let prefix = self.hooks.cached_prefix.as_ref()?().await?;
+        if prefix.model_key != side_call_model_key(&self.options.model) {
             return None;
         }
-        let context = self.options.session.build_context().await.ok()?;
-        let tail = match context.messages.last() {
+        let tail = match messages.last() {
             Some(AgentMessage::Assistant(tail)) => Some(tail),
             _ => None,
         };
-        aiden_agent_runtime::side_call_prefix::prefix_continues_context(&prefix, &self.options.model, tail)
-            .then_some(prefix)
+        prefix_continues_context(&prefix, &self.options.model, tail).then_some(prefix)
     }
 
-    /// `cachedSummary(prefix, preparation, signal, customInstructions)`.
-    async fn cached_summary(
+    fn summary_runtime(&self) -> Arc<dyn SummaryRuntimePort> {
+        self.hooks.summary_runtime.clone().unwrap_or_else(|| owned_summary_runtime(Arc::clone(&self.options.runtime)))
+    }
+
+    /// `cachedSummary(prefix, preparation, signal, customInstructions)`. It borrows nothing, so a
+    /// background summary outlives the turn that started it.
+    fn cached_summary(
         &self,
-        prefix: &aiden_agent_runtime::side_call_prefix::SideCallPrefix,
+        prefix: SideCallPrefix,
         preparation: &Preparation,
-        signal: &CancelSignal,
-        custom_instructions: Option<&str>,
-        runtime: &dyn SummaryRuntimePort,
-    ) -> Result<Option<crate::engine::CompactionResult>, crate::cached_prefix::CachedSummaryAborted> {
+        signal: CancelSignal,
+        custom_instructions: Option<String>,
+    ) -> BoxFuture<'static, Result<Option<CompactionResult>, CachedSummaryAborted>> {
         let approved = self.hooks.approved_memory_facts.clone().or_else(|| prefix.approved_memory_facts.clone());
-        let Some(result) =
-            crate::cached_prefix::summary_on_cached_prefix(crate::cached_prefix::CachedPrefixSummaryRequest {
-                prefix,
-                model: &self.options.model,
-                file_ops: &preparation.file_ops,
-                reserve_tokens: self.settings.reserve_tokens,
-                signal,
-                custom_instructions,
+        let runtime = self.summary_runtime();
+        let model = self.options.model.clone();
+        let file_ops = preparation.file_ops.clone();
+        let (tokens_before, retained_tail) = (preparation.tokens_before, preparation.retained_tail.clone());
+        let reserve_tokens = self.settings.reserve_tokens;
+        let now = self.options.clock.now_ms() as f64;
+        Box::pin(async move {
+            let summary = summary_on_cached_prefix(CachedPrefixSummaryRequest {
+                prefix: &prefix,
+                model: &model,
+                file_ops: &file_ops,
+                reserve_tokens,
+                signal: &signal,
+                custom_instructions: custom_instructions.as_deref(),
                 approved_memory_facts: approved.as_ref(),
-                now: self.options.clock.now_ms() as f64,
-                runtime,
+                now,
+                runtime: runtime.as_ref(),
             })
-            .await?
-        else {
-            return Ok(None);
+            .await?;
+            Ok(summary.map(|result| CompactionResult {
+                summary: result.summary,
+                tokens_before,
+                usage: result.usage,
+                retained_tail,
+                details: aiden_json::json!({ "readFiles": result.read_files, "modifiedFiles": result.modified_files }),
+            }))
+        })
+    }
+
+    /// Hash of the approved memory fact lines; `None` when the store cannot be read.
+    async fn memory_key(&self) -> Option<String> {
+        let mut lines = match &self.hooks.approved_memory_facts {
+            Some(hook) => hook().await.ok()?,
+            None => Vec::new(),
         };
-        Ok(Some(crate::engine::CompactionResult {
-            summary: result.summary,
-            tokens_before: preparation.tokens_before,
-            usage: result.usage,
-            retained_tail: preparation.retained_tail.clone(),
-            details: aiden_json::json!({ "readFiles": result.read_files, "modifiedFiles": result.modified_files }),
-        }))
+        lines.sort();
+        Some(hash_of(&lines))
+    }
+
+    /// `appendedSince(snapshot, branch, messages)`: whether the chat has only been appended to
+    /// since `snapshot`.
+    async fn appended_since(
+        &self,
+        snapshot: &PrecomputeSnapshot,
+        branch: &[SessionEntry],
+        messages: &[AgentMessage],
+    ) -> bool {
+        let covered = snapshot.branch_ids.len();
+        snapshot.model_key == side_call_model_key(&self.options.model)
+            && branch.len() >= covered
+            && branch.iter().zip(&snapshot.branch_ids).all(|(entry, id)| entry.id == *id)
+            && latest_compaction(&branch[covered..]).is_none()
+            && messages.len() >= snapshot.context_length
+            && hash_of(&messages[..snapshot.context_length]) == snapshot.context_key
+            && self.memory_key().await.as_ref() == Some(&snapshot.memory_key)
+    }
+
+    /// `precomputes()`: the options of a chat that may write or use a background summary at all.
+    fn precompute(&self) -> Option<&PrecomputeOptions> {
+        let hooks = &self.hooks;
+        let instructed = hooks.summary_instructions.is_some()
+            && hooks.has_summary_instructions.as_ref().is_none_or(|present| present());
+        let applies = self.settings.enabled && !instructed && hooks.engine != CompactionEngine::Vcc;
+        hooks.precompute.as_ref().filter(|_| applies)
+    }
+
+    /// The trigger, and the share of it past which a background summary starts.
+    fn precompute_thresholds(&self, options: &PrecomputeOptions) -> (f64, f64) {
+        let trigger = self.options.model.context_window - self.settings.reserve_tokens;
+        (trigger, trigger * options.fraction)
+    }
+
+    /// `startPrecompute(contextTokens)`: after a turn ends close to the trigger, starts its
+    /// summary in the background. A chat whose summary is still usable keeps it. `None` when
+    /// nothing starts; the next boundary then compacts as before.
+    async fn start_precompute(&self, context_tokens: f64) -> Option<()> {
+        let options = self.precompute()?;
+        if context_tokens < self.precompute_thresholds(options).1 || !(options.allowed)().await {
+            return None;
+        }
+        let branch = self.options.session.branch().await.ok()?;
+        let preparation = prepare_compaction(&branch, self.settings)?;
+        let mut summarized = preparation.messages_to_summarize.iter().chain(&preparation.turn_prefix_messages);
+        if summarized.all(|message| matches!(message, AgentMessage::System(_))) {
+            return None;
+        }
+        let messages = self.options.session.build_context().await.ok()?.messages;
+        if let Some(existing) = options.registry.current(&options.chat_key)
+            && self.appended_since(&existing, &branch, &messages).await
+        {
+            return None;
+        }
+        let prefix = self.usable_prefix_for(&messages).await?;
+        let memory_key = self.memory_key().await?;
+        if !(options.allowed)().await {
+            return None;
+        }
+        let snapshot = PrecomputeSnapshot {
+            branch_ids: branch.into_iter().map(|entry| entry.id).collect(),
+            context_key: hash_of(&messages[..]),
+            context_length: messages.len(),
+            model_key: prefix.model_key.clone(),
+            memory_key,
+            overhead_tokens: self.request_overhead_tokens(&prefix),
+        };
+        options.registry.start(&options.chat_key, snapshot, |signal| {
+            let summary = self.cached_summary(prefix, &preparation, signal, None);
+            Box::pin(async move { summary.await.ok().flatten() })
+        });
+        Some(())
+    }
+
+    /// `discardStalePrecompute()`: at a turn boundary, drops a background summary the chat moved
+    /// away from. A follow-up only appends, so it keeps the summary.
+    async fn discard_stale_precompute(&self) {
+        let Some(options) = &self.hooks.precompute else { return };
+        let Some(snapshot) = options.registry.current(&options.chat_key) else { return };
+        let usable = match (self.precompute(), self.options.session.branch().await) {
+            (Some(_), Ok(branch)) => match self.options.session.build_context().await {
+                Ok(context) => self.appended_since(&snapshot, &branch, &context.messages).await,
+                Err(_) => false,
+            },
+            _ => false,
+        };
+        if !usable && options.registry.current(&options.chat_key).as_ref() == Some(&snapshot) {
+            options.registry.discard(&options.chat_key);
+        }
+    }
+
+    /// `requestOverheadTokens(prefix)`: the prefix request's tokens besides its messages, as the
+    /// provider's count less the estimate of the messages.
+    fn request_overhead_tokens(&self, prefix: &SideCallPrefix) -> f64 {
+        let mut messages: Vec<AgentMessage> = prefix.messages.iter().cloned().map(AgentMessage::from).collect();
+        messages.push(AgentMessage::Assistant(prefix.response.clone()));
+        (calculate_context_tokens(&prefix.response.usage) - self.message_tokens(&messages)).max(0.0)
+    }
+
+    fn message_tokens(&self, messages: &[AgentMessage]) -> f64 {
+        messages.iter().map(estimate_tokens).sum::<f64>() + retained_tail_system_tokens(&self.options.model, messages)
+    }
+
+    /// `takePrecomputed(branch, preparation)`: when compaction is due, the chat's finished
+    /// background summary if the chat has only been appended to since, with everything after it in
+    /// its kept tail. It is used only when that tail stays within twice the keep budget and the
+    /// compacted request lands below the share that starts a background summary, so the chat does
+    /// not compact again straight away. Anything else is dropped without a word.
+    async fn take_precomputed(
+        &self,
+        branch: &[SessionEntry],
+        tokens_before: f64,
+        facts: &[String],
+    ) -> Option<CompactionResult> {
+        let hooked = self.hooks.precompute.as_ref()?;
+        let taken = hooked.registry.take(&hooked.chat_key);
+        let options = self.precompute()?;
+        let (snapshot, mut result) = taken?;
+        let messages = self.options.session.build_context().await.ok()?.messages;
+        if !self.appended_since(&snapshot, branch, &messages).await {
+            return None;
+        }
+        result.retained_tail.extend(branch[snapshot.branch_ids.len()..].iter().filter_map(compaction_message));
+        result.tokens_before = tokens_before;
+        let (trigger, start) = self.precompute_thresholds(options);
+        let keep = self.settings.keep_recent_tokens;
+        let tail_tokens = self.message_tokens(&result.retained_tail);
+        if tail_tokens > keep + keep.min((trigger - start).max(0.0)) {
+            return None;
+        }
+        let summary_tokens = estimate_tokens(&compaction_summary_message(&result.summary, tokens_before, 0.0));
+        if snapshot.overhead_tokens + summary_tokens + tail_tokens >= start {
+            return None;
+        }
+        let kept = without_stated_memory_facts(&result.summary, facts);
+        (!kept.restated && !kept.text.trim().is_empty()).then(|| CompactionResult { summary: kept.text, ..result })
     }
 
     /// Cancel an in-flight compaction run (if any).
@@ -483,9 +725,13 @@ impl Coordinator {
         let Some(preparation) = prepare_compaction(&branch, self.settings) else {
             return Ok(CompactionCheck::default());
         };
+        let local = self.hooks.engine == CompactionEngine::Vcc;
+        // A summary request leaves system messages out, so a system-only history has nothing to
+        // send; the local compiler still replaces it.
+        let effective = |m: &AgentMessage| local || !matches!(m, AgentMessage::System(_));
         if require_effective_input
-            && !preparation.messages_to_summarize.iter().any(|m| !matches!(m, AgentMessage::System(_)))
-            && !preparation.turn_prefix_messages.iter().any(|m| !matches!(m, AgentMessage::System(_)))
+            && !preparation.messages_to_summarize.iter().any(effective)
+            && !preparation.turn_prefix_messages.iter().any(effective)
         {
             return Ok(CompactionCheck::default());
         }
@@ -497,7 +743,16 @@ impl Coordinator {
         self.emit(&CompactionEvent::Start { reason });
 
         let facts = self.collect_memory_facts(&branch).await;
-        let resolved_instructions = self.resolve_custom_instructions(reason, custom_instructions, &signal).await;
+        // A background summary that no longer fits, or states a fact, is dropped without a word, and
+        // this compaction runs as usual.
+        let precomputed = match reason {
+            CompactionReason::Threshold => self.take_precomputed(&branch, preparation.tokens_before, &facts).await,
+            _ => None,
+        };
+        let resolved_instructions = match &precomputed {
+            Some(_) => None,
+            None => self.resolve_custom_instructions(reason, custom_instructions, &signal).await,
+        };
         let summary_preparation = Preparation {
             messages_to_summarize: without_memory_facts(&preparation.messages_to_summarize),
             turn_prefix_messages: without_memory_facts(&preparation.turn_prefix_messages),
@@ -505,28 +760,22 @@ impl Coordinator {
         };
 
         let now = self.options.clock.now_ms() as f64;
-        let fallback_runtime = ModelRuntimeSummary(self.options.runtime.as_ref());
-        let summary_runtime: &dyn SummaryRuntimePort = match &self.hooks.summary_runtime {
-            Some(rt) => rt.as_ref(),
-            None => &fallback_runtime,
-        };
+        let summary_runtime = self.summary_runtime();
         // Overflow recovery keeps Pi's isolated request: the prefix it would continue is the one
         // that no longer fits.
-        let prefix = if reason == CompactionReason::Overflow { None } else { self.usable_prefix().await };
-        let cached = match &prefix {
+        let prefix = if precomputed.is_some() || local || reason == CompactionReason::Overflow {
+            None
+        } else {
+            self.usable_prefix().await
+        };
+        let cached = match prefix {
             Some(prefix) => {
                 match self
-                    .cached_summary(
-                        prefix,
-                        &summary_preparation,
-                        &signal,
-                        resolved_instructions.as_deref(),
-                        summary_runtime,
-                    )
+                    .cached_summary(prefix, &summary_preparation, signal.clone(), resolved_instructions.clone())
                     .await
                 {
                     Ok(cached) => cached,
-                    Err(crate::cached_prefix::CachedSummaryAborted) => {
+                    Err(CachedSummaryAborted) => {
                         self.emit(&CompactionEvent::End {
                             reason,
                             usage: None,
@@ -541,13 +790,15 @@ impl Coordinator {
             }
             None => None,
         };
-        let compact_result = if let Some(cached) = cached {
+        let compact_result = if let Some(cached) = precomputed.or(cached) {
             Ok((cached, None))
+        } else if local {
+            self.compile_local(&branch, &summary_preparation, &signal).await.map(|result| (result, None))
         } else {
             compact_with_budget_recovery(
                 &summary_preparation,
                 SummaryRequestContext {
-                    runtime: summary_runtime,
+                    runtime: summary_runtime.as_ref(),
                     ids: self.options.ids.as_ref(),
                     retry: &self.hooks.summary_retry,
                     callbacks: &self.hooks.summary_retry_callbacks,
@@ -556,6 +807,7 @@ impl Coordinator {
                     thinking_level: self.options.thinking_level.as_deref(),
                     signal: &signal,
                     now,
+                    local_compiler: self.hooks.local_compiler.as_ref(),
                 },
             )
             .await
@@ -634,6 +886,10 @@ impl Coordinator {
             });
         }
         result.summary = kept.text;
+        if let aiden_json::Value::Object(details) = &mut result.details {
+            details.insert("engine", self.hooks.engine.as_str().into());
+            details.insert("version", 1.into());
+        }
 
         if signal.is_cancelled() {
             self.emit(&CompactionEvent::End {
@@ -712,6 +968,10 @@ impl Coordinator {
             }
         };
 
+        // A background summary covers messages this checkpoint replaced.
+        if let Some(precompute) = &self.hooks.precompute {
+            precompute.registry.discard(&precompute.chat_key);
+        }
         if signal.is_cancelled() {
             if self.restore_prior_leaf(prior_leaf_id.as_deref(), &actual_checkpoint_id).await.is_err() {
                 self.emit(&CompactionEvent::End {
@@ -757,10 +1017,10 @@ impl Coordinator {
         self.run_internal(CompactionReason::Manual, false, custom_instructions, false).await
     }
 
-    /// Emergency compaction (`compact({ localOnly })`): non-VCC LLM coordinators ignore
-    /// `local_only = true` without invoking a summary model.
+    /// Emergency compaction (`compact({ localOnly })`): with `local_only`, only the local engine
+    /// compacts; a coordinator that would ask a model does nothing.
     pub async fn compact_emergency(&self, local_only: bool) -> Result<CompactionCheck, AgentError> {
-        if local_only {
+        if local_only && self.hooks.engine != CompactionEngine::Vcc {
             return Ok(CompactionCheck::default());
         }
         self.compact_now(None).await
@@ -960,10 +1220,12 @@ impl Coordinator {
             direct
         };
         if window > 0.0 && should_compact(tokens, window, &self.settings) {
-            self.run_internal(CompactionReason::Threshold, false, None, false).await
-        } else {
-            Ok(CompactionCheck::default())
+            return self.run_internal(CompactionReason::Threshold, false, None, false).await;
         }
+        if options.starts_background_summary && assistant.stop_reason == StopReason::Stop {
+            self.start_precompute(tokens).await;
+        }
+        Ok(CompactionCheck::default())
     }
 
     /// `checkContextPressure(projected?)`: check the reconstructed journal before provider I/O.
@@ -1041,6 +1303,7 @@ impl CompactionPort for Coordinator {
     }
 
     async fn prepare_for_prompt(&self, _live: &[AgentMessage]) -> Result<CompactionCheck, AgentError> {
+        self.discard_stale_precompute().await;
         let Ok(context) = self.options.session.build_context().await else {
             return Ok(session_failed_check());
         };
@@ -1050,7 +1313,12 @@ impl CompactionPort for Coordinator {
         let mut repaired = self
             .check_with_options(
                 &previous_assistant,
-                CheckOptions { include_aborted: true, allow_provider_retry: false, live: &[] },
+                CheckOptions {
+                    include_aborted: true,
+                    allow_provider_retry: false,
+                    live: &[],
+                    starts_background_summary: false,
+                },
             )
             .await?;
         repaired.should_retry = false;

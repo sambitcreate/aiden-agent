@@ -7,7 +7,7 @@ use aiden_terminal::{
 };
 use aiden_theme::statics::Cascade;
 use aiden_ui::pal::{CLEAR, to_color};
-use rune::{Color, GridRow, Span, TextStyle};
+use rune::{Color, GridRow, Shape, Span, TextStyle};
 
 /// Default monospace cell width in points for 12 px code font.
 pub const DEFAULT_CELL_W: f32 = 7.2;
@@ -86,7 +86,7 @@ fn resolve_color(color: CellColor, default: Color, colors: &TerminalColors) -> C
 
 /// The xterm 256-colour palette above the theme's 16: the 6×6×6 cube and the grey ramp are the
 /// standard's fixed values, which the program chose by number.
-fn indexed_color(idx: u8, colors: &TerminalColors) -> Color {
+pub fn indexed_color(idx: u8, colors: &TerminalColors) -> Color {
     if idx < 16 {
         return colors.ansi[usize::from(idx)];
     }
@@ -260,6 +260,31 @@ pub fn build_grid_rows(
         .collect()
 }
 
+/// A solid powerline separator (U+E0B0 points right, U+E0B2 left) as the triangle that fills the
+/// cell at `left`: a font's own glyph is a hair short of the cell and leaves seams between runs.
+/// `None` for every other character, which the font draws.
+fn powerline_triangle(ch: char, left: f32) -> Option<[[f32; 2]; 3]> {
+    let (base, tip) = match ch {
+        '\u{E0B0}' => (left, left + DEFAULT_CELL_W),
+        '\u{E0B2}' => (left + DEFAULT_CELL_W, left),
+        _ => return None,
+    };
+    Some([[base, 0.0], [tip, DEFAULT_CELL_H / 2.0], [base, DEFAULT_CELL_H]])
+}
+
+/// What one row draws, before it becomes a [`GridRow`].
+#[derive(Debug, Default)]
+pub struct RowPlan {
+    /// The line's text, a space for every cell drawn another way.
+    pub text: String,
+    spans: Vec<Span>,
+    backgrounds: Vec<(u16, u16, Color)>,
+    /// Characters pinned to their own cells: `(column, columns, text, colour)`.
+    pub pinned: Vec<(u16, u16, String, Color)>,
+    /// Filled triangles, in the row's points.
+    pub triangles: Vec<([[f32; 2]; 3], Color)>,
+}
+
 fn build_row(
     line: &ScreenLine,
     selected: Option<(u16, u16)>,
@@ -269,17 +294,46 @@ fn build_row(
     code_style: TextStyle,
     colors: &TerminalColors,
 ) -> GridRow {
+    let plan = plan_row(line, cursor_col, hovered_link, colors);
+    let mut row = GridRow::new(plan.text, plan.spans, code_style).wraps(line.wrapped);
+    for (start, end, color) in plan.backgrounds {
+        row = row.fill(start, end, color);
+    }
+    for &(start, end, is_active) in find_runs {
+        let color = if is_active { colors.cursor } else { colors.selection };
+        row = row.fill(start, end, color);
+    }
+    if let Some((start, end)) = selected {
+        row = row.fill(start, end, colors.selection);
+    }
+    for (col, width, text, fg) in plan.pinned {
+        row = row.cell(col, width, text, code_style, fg);
+    }
+    let shape = plan.triangles.into_iter().fold(Shape::new(), |shape, (points, fg)| shape.fill(points, fg));
+    row.shape(shape)
+}
+
+/// Lays out one line's text, colours, backgrounds and separately drawn cells.
+pub fn plan_row(
+    line: &ScreenLine,
+    cursor_col: Option<usize>,
+    hovered_link: Option<(u16, u16)>,
+    colors: &TerminalColors,
+) -> RowPlan {
     let default_fg = colors.foreground;
     let default_bg = colors.background;
     let mut text = String::with_capacity(line.cells.len());
     let mut spans: Vec<Span> = Vec::new();
     let mut bg_runs: Vec<(u16, u16, Color)> = Vec::new();
-    let mut wide: Vec<(u16, char, Color)> = Vec::new();
+    let mut pinned: Vec<(u16, u16, String, Color)> = Vec::new();
+    let mut triangles = Vec::new();
     for (col_idx, cell) in line.cells.iter().enumerate() {
         let byte_start = text.len();
         let is_wide = char_width(cell.ch) == 2;
-        // Wide characters sit pinned on their two columns; the line holds spaces there.
-        if cell.ch == WIDE_CONTINUATION || is_wide {
+        let has_marks = !line.combining.is_empty() && line.marks_at(col_idx).is_some();
+        let triangle = powerline_triangle(cell.ch, col_idx as f32 * DEFAULT_CELL_W);
+        // Wide characters and clusters sit pinned on their columns; the line holds spaces there.
+        if cell.ch == WIDE_CONTINUATION || is_wide || has_marks || triangle.is_some() {
             text.push(' ');
         } else {
             text.push(cell.ch);
@@ -302,8 +356,10 @@ fn build_row(
             fg = default_bg;
             bg = colors.cursor;
         }
-        if is_wide {
-            wide.push((col_idx as u16, cell.ch, fg));
+        if let Some(points) = triangle {
+            triangles.push((points, fg));
+        } else if is_wide || has_marks {
+            pinned.push((col_idx as u16, if is_wide { 2 } else { 1 }, line.cell_text(col_idx), fg));
         }
 
         let is_link_col = hovered_link.is_some_and(|(s, e)| (col_idx as u16) >= s && (col_idx as u16) < e);
@@ -335,21 +391,7 @@ fn build_row(
         }
     }
 
-    let mut row = GridRow::new(text, spans, code_style).wraps(line.wrapped);
-    for (start, end, color) in bg_runs {
-        row = row.fill(start, end, color);
-    }
-    for &(start, end, is_active) in find_runs {
-        let color = if is_active { colors.cursor } else { colors.selection };
-        row = row.fill(start, end, color);
-    }
-    if let Some((start, end)) = selected {
-        row = row.fill(start, end, colors.selection);
-    }
-    for (col, ch, fg) in wide {
-        row = row.cell(col, 2, ch.to_string(), code_style, fg);
-    }
-    row
+    RowPlan { text, spans, backgrounds: bg_runs, pinned, triangles }
 }
 
 #[cfg(test)]

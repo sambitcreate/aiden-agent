@@ -41,11 +41,14 @@ pub fn new_chat_targets(workspaces: &[super::SidebarWorkspace]) -> Vec<NewChatTa
     if let Some(home) = super::no_workspace_home(workspaces) {
         out.push(NewChatTarget { workspace_id: home.id.clone(), label: super::NO_WORKSPACE_LABEL.to_owned() });
     }
-    out.extend(
-        super::workspace_choices(workspaces)
-            .into_iter()
-            .map(|w| NewChatTarget { workspace_id: w.id.clone(), label: w.name.clone() }),
-    );
+    out.extend(super::workspace_choices(workspaces).into_iter().map(|w| NewChatTarget {
+        workspace_id: w.id.clone(),
+        label: aiden_shared::workspace_name::workspace_display_name(
+            &w.id,
+            &w.name,
+            workspaces.iter().map(|peer| (peer.id.as_str(), peer.name.as_str())),
+        ),
+    }));
     out
 }
 

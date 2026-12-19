@@ -115,16 +115,34 @@
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "contract",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "not-applicable",
+    "naCategory": "electron-only",
+    "reason": "Reads the Electron source for webSearch: IPC channel names, the preload allowlist and the handler text. The Rust app has no IPC or preload; the settings, key and rollout behaviour behind those channels is ported with the web search rows (aiden-web and the desktop web search host)."
   },
   {
     "ts": "main/handlers/web-search-key-pool.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "excludedCases": [
+      {
+        "title": "every key-pool channel is registered once",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "Counts ipcMain.handle registrations; the Rust app has no IPC channels."
+      }
+    ],
+    "rust": [
+      "rust/apps/aiden-desktop/tests/parity/web_search_key_pool.rs"
+    ],
+    "reason": "Ported 1:1 against the production Rust code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "b45f8d30f40ea2cb01eff3fc5d5930fa4722f95e4844beb13450325e29a859d0"
+    }
   },
   {
     "ts": "main/handlers/workspace-artifacts.test.ts",
@@ -404,8 +422,16 @@
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-chat-orchestration/tests/parity/assistant_system_prompt.rs"
+    ],
+    "reason": "Ported 1:1 against the production Rust code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "8cc81c195e2ef748f0cbede7899e63ffe37bbefd88849b8a5037a54b001676fa"
+    }
   },
   {
     "ts": "main/services/assistant/tool-loop-guard.test.ts",
@@ -428,8 +454,26 @@
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "source-contract",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "excludedCases": [
+      {
+        "title": "parseAttachToWorkspaceRequest accepts valid inputs and rejects malformed fields",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "Validates an untyped IPC payload; the Rust request is a typed value that cannot be malformed."
+      }
+    ],
+    "rust": [
+      "rust/crates/aiden-compaction/tests/parity/chat_attach_workspace.rs",
+      "rust/crates/aiden-design-canvas/tests/parity/chat_attach_workspace.rs",
+      "rust/crates/aiden-remote-host/tests/parity/chat_attach_workspace.rs"
+    ],
+    "reason": "Ported 1:1 against the production Rust code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "fff58bcb353b46108db8fb42abe18c81759050c7e081d6876f880cf74313d537"
+    }
   },
   {
     "ts": "main/services/chat-orchestration/audience.test.ts",
@@ -530,8 +574,16 @@
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-chat-orchestration/tests/parity/chat_owed_turn_prompts.rs"
+    ],
+    "reason": "Ported 1:1 against the production Rust code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "18ef4e3f5f56624663314638983086e4cec014c41fe2fe479530b98a1b6b3dd7"
+    }
   },
   {
     "ts": "main/services/chat-turn-tool-policy.test.ts",
@@ -554,48 +606,131 @@
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "source-contract",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "excludedCases": [
+      {
+        "title": "generation uses the persisted Assistant mode for handoff, tools, and prompts",
+        "milestone": "n/a",
+        "naCategory": "electron-source-grep",
+        "reason": "Matches the source text of llm-client.ts."
+      },
+      {
+        "title": "generation initialization persists terminal outcomes before releasing ownership",
+        "milestone": "n/a",
+        "naCategory": "electron-source-grep",
+        "reason": "Matches the source text of llm-client.ts."
+      }
+    ],
+    "rust": [
+      "rust/crates/aiden-generation-core/tests/parity/chat_workspace_authority.rs"
+    ],
+    "reason": "Ported 1:1 against the production Rust code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "8c33cd0e7e90f0a4f73bfbbc4a7e88e234ce5f32eb30aed131a84dc8bf95e215"
+    }
   },
   {
     "ts": "main/services/chat-workspace-mutation-gate.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-chats/tests/parity/chat_workspace_mutation_gate.rs"
+    ],
+    "reason": "Ported 1:1 against the production Rust code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "8653f93537193e7db10afd50124da8d9fc38f0c1df9d9af73291db21a761d817"
+    }
   },
   {
     "ts": "main/services/close-guard-prompt.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-shell-core/tests/parity/close_guard_prompt.rs"
+    ],
+    "reason": "Ported 1:1 against the production Rust code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "0e06d51cecfe66b38b26a916e380fe92d5d8b28d5fd0d6a83ef3a1af765bf21c"
+    }
   },
   {
     "ts": "main/services/compaction-cached-prefix.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-chat-orchestration/tests/parity/compaction_cached_prefix.rs"
+    ],
+    "reason": "Ported 1:1 against the production Rust code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "1d4d717dfee0e543e0279aedc3f0c5a0e609efba4dc88e6033bcfa6009384dca"
+    }
   },
   {
     "ts": "main/services/context-lifecycle-service.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-chat-orchestration/tests/parity/context_lifecycle_service.rs"
+    ],
+    "reason": "Ported 1:1 against the production Rust code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "ccd82441ed81c636522af7894ecaa9fe0f4d1a9d9510ec6dbe351102e43d7299"
+    }
   },
   {
     "ts": "main/services/context-lifecycle-surface-matrix.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "contract",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "excludedCases": [
+      {
+        "title": "conversation surface matrix converges every authorized turn on the managed lifecycle",
+        "milestone": "n/a",
+        "naCategory": "electron-source-grep",
+        "reason": "Matches the text of the Electron handlers and services to see which of them import the lifecycle."
+      },
+      {
+        "title": "mobile clients render lifecycle state but cannot author checkpoint or memory payloads",
+        "milestone": "n/a",
+        "naCategory": "electron-source-grep",
+        "reason": "Matches the Swift and Kotlin client sources, which this port does not change."
+      },
+      {
+        "title": "production scheduled and remote adapters enter the admitted generation boundary",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "Checks the argument lists two JS adapter objects pass to injected begin and start callbacks. The Rust app has no such objects: scheduled and phone turns call the admission directly, which apps/aiden-server tests/server/turn_admission.rs exercises for phones."
+      }
+    ],
+    "rust": [
+      "rust/crates/aiden-chat-orchestration/tests/parity/context_lifecycle_surface_matrix.rs",
+      "rust/crates/aiden-telegram/tests/parity/context_lifecycle_surface_matrix.rs"
+    ],
+    "reason": "Ported 1:1 against the production Rust code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "2638450fb502e974aa5f23f94244c544510cefb10676500833653cae2ab8593b"
+    }
   },
   {
     "ts": "main/services/context-pressure-tools.test.ts",
@@ -635,8 +770,16 @@
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-chat-orchestration/tests/parity/answering_runs.rs"
+    ],
+    "reason": "Ported 1:1 against the production Rust code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "f323b3fca624048e918374f7ed52b5f845eeb14b3f2d82ea25c6417da1e68608"
+    }
   },
   {
     "ts": "main/services/follow-through/background-job-tool.test.ts",
@@ -659,16 +802,33 @@
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-chat-orchestration/tests/parity/background_jobs.rs",
+      "rust/crates/aiden-design-canvas/tests/app_server_b/background_jobs.rs"
+    ],
+    "reason": "Ported 1:1 against the production Rust code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "5d94c85899521347cd595560555d0d4e4a53e23368b048400824028990b04d58"
+    }
   },
   {
     "ts": "main/services/follow-through/chat-settlement.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-chat-orchestration/tests/parity/chat_settlement.rs"
+    ],
+    "reason": "Ported 1:1 against the production Rust code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "6466f569dfdb1778eb226acd4f284a3a960536a89888da3bcb95d99115a71f7c"
+    }
   },
   {
     "ts": "main/services/follow-through/check-backs.test.ts",
@@ -691,8 +851,16 @@
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-goals/tests/parity/done_when.rs"
+    ],
+    "reason": "Ported 1:1 against the production Rust code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "85204d4b7e9dd3dc1e9bc9db0f9208b13928e138ced506a6c0b5473ebdbf84e2"
+    }
   },
   {
     "ts": "main/services/follow-through/listening-ports.test.ts",
@@ -715,8 +883,16 @@
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-chat-orchestration/tests/parity/notice_delivery.rs"
+    ],
+    "reason": "Ported 1:1 against the production Rust code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "4d24802047bc368364555348d4ab1415e133326be21b12a53731727c07553579"
+    }
   },
   {
     "ts": "main/services/follow-through/pull-request-follow-github.test.ts",
@@ -1309,8 +1485,16 @@
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-mcp/tests/parity/mcp_connector_client_boundary.rs"
+    ],
+    "reason": "Ported 1:1 against the production Rust code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "7710578ef71b2f2228ebeabf1b5979390805ca42d189617601c5c74c655acebc"
+    }
   },
   {
     "ts": "main/services/mcp-dependents.test.ts",
@@ -1754,16 +1938,33 @@
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-agent-runtime/tests/parity/pi_cache_telemetry.rs"
+    ],
+    "reason": "Ported 1:1 against the production Rust code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "aaceb2159ac6cbd7889ba42c06bb997a709398620452f55a5870e937b60794ef"
+    }
   },
   {
     "ts": "main/services/pi-cache-warming.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-agent-runtime/tests/parity/pi_cache_warming.rs",
+      "rust/crates/aiden-chat-orchestration/tests/parity/pi_cache_warming.rs"
+    ],
+    "reason": "Ported 1:1 against the production Rust code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "5df060053796686065eb7493750dc2b2264fe7597fb28c680d26b4c64731de78"
+    }
   },
   {
     "ts": "main/services/pi-codemode.test.ts",
@@ -1801,16 +2002,40 @@
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-providers/tests/parity/pi_local_classifier.rs"
+    ],
+    "reason": "Ported 1:1 against the production Rust code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "38b45ccf259354c9fdf4e5d8b20c9a0c1ec074b0864439df6da9d12121503a99"
+    }
   },
   {
     "ts": "main/services/pi-session-v4-upgrade.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "excludedCases": [
+      {
+        "title": "a failed ownership write releases the created journal and session claim",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "Replaces a method on the Pi JS session object at run time to fail one write; the Rust store has no such seam."
+      }
+    ],
+    "rust": [
+      "rust/crates/aiden-compaction/tests/parity/pi_session_v4_upgrade.rs"
+    ],
+    "reason": "Ported 1:1 against the production Rust code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "2d3abd1c40c281554c647710564220759236d83d08733693b2ffa57023417875"
+    }
   },
   {
     "ts": "main/services/pi-tool-discovery.test.ts",
@@ -1833,32 +2058,66 @@
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "source-contract",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "not-applicable",
+    "naCategory": "out-of-scope",
+    "reason": "The Pi upgrade replay scorecard, rollout receipts and installed-application identity decide when an Electron build may turn its own new Pi runtime on. The Rust app has one runtime, no rollout store and no receipt."
   },
   {
     "ts": "main/services/pi-vcc/vcc.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "excludedCases": [
+      {
+        "title": "synthetic replay clamps sub-millisecond or coarse clock measurements to a positive integer millisecond",
+        "milestone": "n/a",
+        "naCategory": "build-tooling",
+        "reason": "Tests the replay script that measures the upgrade scorecard, not the app."
+      }
+    ],
+    "rust": [
+      "rust/crates/aiden-chat-orchestration/tests/parity/vcc.rs"
+    ],
+    "reason": "Ported 1:1 against the production Rust code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "1a8bd227f5b9587808a953b99d2327ee919f78851f8d09f29457e613a285aee4"
+    }
   },
   {
     "ts": "main/services/pi-verification-store.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-agent-runtime/tests/parity/pi_verification_store.rs"
+    ],
+    "reason": "Ported 1:1 against the production Rust code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "b2ad680e9ed5cc6bc73441c6aa9dbb43262b19fe200c9e2af1eedae8ba5b6183"
+    }
   },
   {
     "ts": "main/services/prompt-cache-lifetimes.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-agent-runtime/tests/parity/prompt_cache_lifetimes.rs"
+    ],
+    "reason": "Ported 1:1 against the production Rust code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "97ca7da6bb2b3c500d97d87591ce0ea9fff5f5cf6a39f8c8b77a65a59b145de8"
+    }
   },
   {
     "ts": "main/services/rpiv-btw/context.test.ts",
@@ -2072,8 +2331,16 @@
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-remote-host/tests/parity/scratch_workspace.rs"
+    ],
+    "reason": "Ported 1:1 against the production Rust code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "4ef6f472dfedc5cf44ee3744e78dd32dac250c513339030165b8f7c122883375"
+    }
   },
   {
     "ts": "main/services/skill-invocation-turn.test.ts",
@@ -2288,8 +2555,17 @@
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/parity/workspace_application_service.rs",
+      "rust/crates/aiden-remote-host/tests/parity/workspace_application_service.rs"
+    ],
+    "reason": "Ported 1:1 against the production Rust code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "7c132829b1b794b035d411a04e5219fca36acfd92ee22ec28bf10f4f11820d84"
+    }
   },
   {
     "ts": "main/services/workspace-artifacts/argv-runner.test.ts",
@@ -2447,35 +2723,67 @@
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-remote-host/tests/parity/workspace_environment_application_service.rs"
+    ],
+    "reason": "Ported 1:1 against the production Rust code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "32159f6e4d64df79ed7cfea6d7b8af17a6448ff35bf0d789f706a4b2038296f5"
+    }
   },
   {
     "ts": "main/services/workspace-files-touched.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-skills/tests/parity/workspace_files_touched.rs"
+    ],
+    "reason": "Ported 1:1 against the production Rust code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "8472c52941fe18ad2fee87883c753333f26491806e76b57b207dcdbbd382b330"
+    }
   },
   {
     "ts": "main/services/workspace-files.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending",
+    "milestone": "v0.7",
+    "status": "ported",
     "platforms": [
       "macos"
-    ]
+    ],
+    "rust": [
+      "rust/crates/aiden-remote-host/tests/parity/workspace_files.rs"
+    ],
+    "reason": "Ported 1:1 against the production Rust code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "236b6d323e611fb876d1b17e13f47a081683cde7e2ea17838b7d3d6f958cb1e5"
+    }
   },
   {
     "ts": "main/services/workspace-folder-presence.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/parity/workspace_folder_presence.rs"
+    ],
+    "reason": "Ported 1:1 against the production Rust code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "408c0f372410ffd1419a5519f8d8afcf32a17bafef95d4a249d61ead38a2b2d4"
+    }
   },
   {
     "ts": "main/services/workspace-intake.test.ts",
@@ -2497,24 +2805,48 @@
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-skills/tests/parity/workspace_mutation_gate.rs"
+    ],
+    "reason": "Ported 1:1 against the production Rust code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "19efd64bc44a7d2e54497922339f37c415efd2ad248f782616c5dbcd5f2f46d2"
+    }
   },
   {
     "ts": "main/services/workspace-operation-registry.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-chats/tests/parity/workspace_operation_registry.rs"
+    ],
+    "reason": "Ported 1:1 against the production Rust code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "448c79d5d0525487770c5b15d366803ab888355ad1f77729efa74289fe032ef6"
+    }
   },
   {
     "ts": "main/services/workspace-record-removal.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-remote-host/tests/parity/workspace_record_removal.rs"
+    ],
+    "reason": "Ported 1:1 against the production Rust code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "53b9ea453b4b1bff38ee1493988d736a8b8b5ecc195cee784e438c9059a397a0"
+    }
   },
   {
     "ts": "main/services/workspace-schedule-restoration.test.ts",
@@ -2556,8 +2888,16 @@
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/parity/attach_workspace_dialog.rs"
+    ],
+    "reason": "Ported 1:1 against the production Rust code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "0ce0246bdaf37d0401699d7d153b80cd7a699d96f970b887f1b3dd9b8dbbb0ec"
+    }
   },
   {
     "ts": "renderer/components/btw-card.test.tsx",
@@ -2643,16 +2983,40 @@
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "excludedCases": [
+      {
+        "title": "while the new chat is being made, every action waits",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "Holds a promise open between two React renders; the Rust window makes the chat within one event."
+      },
+      {
+        "title": "while the folder is being changed, every action waits",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "Holds a promise open between two React renders; the Rust window changes the folder within one event."
+      }
+    ],
+    "rust": [
+      "rust/apps/aiden-desktop/tests/parity/workspace_folder_missing_notice.rs"
+    ],
+    "reason": "Ported 1:1 against the production Rust code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "174f6f03cb0fd74c110b4edfbef9cdf88335d27d7b9aa7410eb3d87f392d4b63"
+    }
   },
   {
     "ts": "renderer/lib/chat-prompt-bridge.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "not-applicable",
+    "naCategory": "electron-only",
+    "reason": "A registry that lets one React tree call a handler another mounted tree registered, and its unmount order. The Rust window has one state: a page's prompt goes to the open chat directly, so there is nothing to register or release."
   },
   {
     "ts": "renderer/lib/compaction-command-admission.test.ts",
@@ -2675,16 +3039,26 @@
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/parity/draft_git_menu.rs"
+    ],
+    "reason": "Ported 1:1 against the production Rust code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "0a1fe2aad34be1f67ead95fd5354dfee7971c663024c995ca2b7d2ca5ec0a909"
+    }
   },
   {
     "ts": "renderer/lib/draft-workspace-menu.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "not-applicable",
+    "naCategory": "electron-only",
+    "reason": "A registry that holds a menu request until a draft's React pane mounts, with its expiry and late unregister. The Rust window opens the draft and its menu in one state change, so no request ever waits for a pane."
   },
   {
     "ts": "renderer/lib/draft-worktree-send.test.ts",
@@ -2708,8 +3082,16 @@
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-composer-core/tests/parity/expired_cache_return.rs"
+    ],
+    "reason": "Ported 1:1 against the production Rust code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "fa39693a17aa8ccfce5cd2a3c1f6eab3274462c4753482f4de8af30e31bf3200"
+    }
   },
   {
     "ts": "renderer/lib/git-query-sync.test.ts",
@@ -2809,24 +3191,57 @@
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/parity/new_chat_workspaces.rs",
+      "rust/features/composer/tests/parity/new_chat_workspaces.rs"
+    ],
+    "reason": "Ported 1:1 against the production Rust code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "17f4c3a051fb67a0c7bd9615c9d19bddda65baae33a047373d321f46a3465319"
+    }
   },
   {
     "ts": "renderer/lib/no-workspace-send.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "excludedCases": [
+      {
+        "title": "a draft moved to a project while its new Chats folder is being made keeps the project",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "Races two promises in one renderer; the Rust window makes the folder and the move in one state change."
+      }
+    ],
+    "rust": [
+      "rust/apps/aiden-desktop/tests/parity/no_workspace_send.rs"
+    ],
+    "reason": "Ported 1:1 against the production Rust code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "8c10e50b9e79e483c8aea4d0ddb29aaa2c5549e3a448d885d9a0ce4c27ea2341"
+    }
   },
   {
     "ts": "renderer/lib/terminal-context.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/parity/terminal_context.rs"
+    ],
+    "reason": "Ported 1:1 against the production Rust code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "9d8b17348fca97932bb638ff828b746916a98f2d24743152d67d102665e7261b"
+    }
   },
   {
     "ts": "renderer/lib/workspace-artifacts-view.test.ts",
@@ -2848,40 +3263,81 @@
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/parity/workspace_chip.rs"
+    ],
+    "reason": "Ported 1:1 against the production Rust code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "0033e3cb6684773889944281766dca824eea0aeebc5e0704b43f8f8c471a73c1"
+    }
   },
   {
     "ts": "renderer/lib/workspace-file-open-error.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/parity/workspace_file_open_error.rs"
+    ],
+    "reason": "Ported 1:1 against the production Rust code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "141c8cf62f9b47c32b5abeb94ff8fb61914897687200a1f8fd0f07000527ac84"
+    }
   },
   {
     "ts": "renderer/lib/workspace-files-sync.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/parity/workspace_files_sync.rs"
+    ],
+    "reason": "Ported 1:1 against the production Rust code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "926b8d741ce551dd2e7f2c84f9dba791ed1021abc12295d3278decd00357e99f"
+    }
   },
   {
     "ts": "renderer/lib/workspace-menu.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/parity/workspace_menu.rs",
+      "rust/features/composer/tests/parity/workspace_menu.rs"
+    ],
+    "reason": "Ported 1:1 against the production Rust code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "0952a90388d63b53ea60e0a1811c9f816f8550b864bb4748d3660e6122966cca"
+    }
   },
   {
     "ts": "renderer/lib/workspace-path-display.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/parity/workspace_path_display.rs"
+    ],
+    "reason": "Ported 1:1 against the production Rust code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "3c383d59c78f1ea1a7589bed340b651e26c29c3b13a29eb8b7cd463e69d20b7c"
+    }
   },
   {
     "ts": "renderer/shared/advisor.test.ts",
@@ -3026,8 +3482,10 @@
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/tests.md",
     "kind": "policy",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "not-applicable",
+    "naCategory": "build-tooling",
+    "reason": "Tests publish-github-release.sh against a fake gh (retries, notes, refusing an existing tag, staged checksums). The Rust app's own packaging, signing and release checks are v1.0 work (plan section 10). The Linux update feed it checks is ported in aiden-updater (linux_update_feed.rs)."
   },
   {
     "ts": "scripts/worktree-file-io.test.mjs",

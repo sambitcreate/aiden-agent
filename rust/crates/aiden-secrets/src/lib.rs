@@ -11,6 +11,8 @@
 //! - [`secret_map`] ports `main/services/secret-map-core.ts`.
 //! - [`provider_keys`]: `main/services/secrets.ts` (`provider-keys.json`, endpoint bindings,
 //!   quarantine slots, stat-stamp parse cache, one writer at a time).
+//! - [`provider_key_policy`] and [`provider_credential_rotation`]: which connection a stored key
+//!   belongs to, and the journaled provider save/remove that keeps the two in step.
 //! - [`pi_store`]: `main/services/pi-credential-store-core.ts` and the production wiring of
 //!   `main/services/pi-credential-store.ts` (`pi-provider-credentials.json`).
 //! - [`migration`] ports `main/services/legacy-pi-credential-migration-core.ts`.
@@ -26,6 +28,8 @@ pub mod keyring;
 pub mod migration;
 pub mod node_base64;
 pub mod pi_store;
+pub mod provider_credential_rotation;
+pub mod provider_key_policy;
 pub mod provider_keys;
 pub mod safe_storage;
 pub mod secret_map;

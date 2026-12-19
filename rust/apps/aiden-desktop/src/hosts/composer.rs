@@ -4,7 +4,6 @@ use std::path::{Path, PathBuf};
 
 use aiden_composer_core::ask_user_question::AskUserQuestionResponse;
 use aiden_composer_core::history::{HistoryEntry, composer_history_from_messages};
-use aiden_composer_core::mentions::{MentionCandidate, MentionKind};
 use aiden_composer_core::queue::{QueueError, QueuedChatMessage, RunInputRejectionReason, steer_rejection_message};
 use aiden_composer_core::submission::BusySendMode;
 use aiden_feature_composer::{
@@ -12,13 +11,37 @@ use aiden_feature_composer::{
     WorkspaceApprovals,
 };
 use aiden_json::Value;
-use aiden_kernel::AppFeedback;
 use aiden_shell_core::route::Route;
 use aiden_ui::{Motion, Pal, Type};
 use rune::{El, Tx};
 
 use crate::app::App;
 use crate::turns::queue;
+
+/// `contextChips.tasks` (`ChatTaskChip`): the scheduled tasks that post into a started chat whose
+/// workspace has a readable folder.
+fn chat_task_chip(app: &App, p: &Pal, t: &Type) -> Option<El> {
+    use aiden_feature_scheduled::chat_task_chips;
+    let chat_id = app.open_chat_id()?;
+    let workspace = app.top_bar_workspace_entry()?;
+    let has_folder = workspace.folder_path.as_deref().is_some_and(|path| !path.is_empty()) && !workspace.no_workspace;
+    if !has_folder || app.workspace_permission_for(&workspace.id) == "none" {
+        return None;
+    }
+    chat_task_chips::chat_task_chip(
+        &chat_task_chips::tasks_posting_in_chat(&app.scheduled.view_state.tasks, chat_id),
+        app.now(),
+        &aiden_schedule::system_timezone(),
+        |app: &mut App, task, _| {
+            crate::hosts::scheduled::open_scheduled_view(app);
+            if task.is_some() {
+                aiden_feature_scheduled::ScheduledViewHost::scheduled_select_task(app, task);
+            }
+        },
+        p,
+        t,
+    )
+}
 
 impl ComposerHost for App {
     fn appearance(&self) -> Option<&aiden_theme::AppliedAppearance> {
@@ -168,14 +191,7 @@ impl ComposerHost for App {
         self.sync();
     }
     fn pick_files(&mut self, tx: &mut Tx) {
-        // `Attach files or images`: one Rune file dialog, then the staged files become chips.
-        tx.open_files(
-            rune::FileDialogOptions { title: "Attach files".to_owned(), ..rune::FileDialogOptions::default() },
-            |h: &mut App, result: rune::FileDialogFilesResult, _tx: &mut Tx| {
-                let Ok(Some(paths)) = result else { return };
-                ComposerHost::attach_paths(h, &paths);
-            },
-        );
+        self.pick_composer_files(tx);
     }
     fn select_workspace(&mut self, id: &str) {
         crate::workspaces::set_active_draft_workspace(self, id);
@@ -188,7 +204,7 @@ impl ComposerHost for App {
         self.sync();
     }
     fn create_scratch_workspace(&mut self) {
-        match crate::workspaces::create(self, "Scratch", None) {
+        match crate::workspaces::create_scratch(self) {
             Ok(id) => {
                 self.reload_workspaces();
                 ComposerHost::select_workspace(self, &id);
@@ -280,6 +296,9 @@ impl ComposerHost for App {
         if let Some(chips) = aiden_feature_composer::follow_through_chips(self, p, t) {
             items.push(chips);
         }
+        if let Some(chip) = chat_task_chip(self, p, t) {
+            items.push(chip);
+        }
         if items.is_empty() {
             return None;
         }
@@ -325,13 +344,34 @@ impl ComposerHost for App {
         self.composer.question.submitting = false;
         self.sync();
     }
+    fn accept_expired_cache_offer(&mut self) {
+        App::accept_expired_cache_offer(self);
+    }
+    fn dismiss_expired_cache_offer(&mut self) {
+        let chat_id = self.composer_chat_id();
+        self.settle_expired_cache(&chat_id);
+    }
+    fn cancel_compaction(&mut self) {
+        let chat_id = self.composer_chat_id();
+        self.cancel_manual_compaction(&chat_id);
+    }
     fn run_slash_command(&mut self, name: &str, argument: &str) {
         match name {
             "new" => App::new_chat(self, None),
             "settings" => App::navigate(self, Route::Settings { section: None }),
-            "compact" => {
+            "compact" | "compact-LLM" | "compact-VCC" => {
+                use aiden_generation_core::compaction::CompactionEngine;
+                let engine = match name {
+                    "compact-LLM" => Some(CompactionEngine::Llm),
+                    "compact-VCC" => Some(CompactionEngine::Vcc),
+                    _ => None,
+                };
                 let chat_id = self.composer_chat_id();
-                if let Err(error) = self.compact_chat(&chat_id) {
+                if self.turns.manual_compacting.contains_key(&chat_id) {
+                    // `claimCompactionCommand`: the running compaction keeps its hold.
+                    return;
+                }
+                if let Err(error) = self.compact_chat(&chat_id, engine) {
                     self.toast_error_now(&error, None);
                 }
             }
@@ -509,7 +549,9 @@ impl ComposerHost for App {
                 .any(|m| m.role == aiden_protocol::ChatRole::Assistant && !m.content.trim().is_empty()),
             has_authenticated_provider: self.providers.list.iter().any(|p| p.needs_key && p.has_key),
             has_workspace: crate::workspaces::effective_composer_workspace_id(self).is_some(),
-            idle: !self.open_chat_busy(),
+            // A running `/compact` holds the queue, not the palette: a second one is taken and
+            // does nothing, rather than being queued as a message (`chat-message-queue.spec.ts`).
+            idle: !self.open_chat_busy() || self.turns.manual_compacting.contains_key(&self.composer_chat_id()),
             // `/worktree`: a draft in a repository can make one; the composer's own branch state
             // says why not when it cannot (`slashCommandAvailability`'s worktree context).
             // React: `workspace?.folderPath && gitBranch && onCreateGitWorktree && !gitUnborn`, on
@@ -561,8 +603,37 @@ impl ComposerHost for App {
         let target = (!section.is_empty()).then(|| section.to_owned());
         App::navigate(self, Route::Settings { section: target });
     }
+    /// "Allow $X more" raises this chat's limit only while it still is the one shown.
+    fn allow_more_spending(&mut self) {
+        let chat_id = self.composer_snap.chat_id.clone();
+        let requests = aiden_limits::spending_requests::SpendingRequests(&self.services.limits.spending);
+        let answer = match (&self.composer_snap.spending, requests.status("chat", &chat_id)) {
+            (Some(shown), Ok(Some(mut view))) => {
+                view.period.clone_from(&shown.period);
+                view.limit_usd = shown.limit_usd;
+                view.extra_usd = shown.extra_usd;
+                requests.allow_more("chat", &chat_id, &view).map(|_| ())
+            }
+            (_, Err(error)) => Err(error),
+            _ => Ok(()),
+        };
+        self.composer.spending_allowing = false;
+        if answer.is_err() {
+            self.toast_error_now("The limit could not be raised. Please try again.", None);
+        }
+        self.sync();
+    }
+    fn open_spending_settings(&mut self) {
+        ComposerHost::open_settings_section(self, "limits");
+    }
     fn live_chat_access(&self) -> bool {
         self.live.settings.chat_access
+    }
+    fn live_send_slot(&self, p: &Pal, t: &Type) -> Option<El> {
+        crate::live::composer_slot_button(self, p, t)
+    }
+    fn composer_window_height(&self) -> Option<f32> {
+        Some(self.viewport().1).filter(|height| *height > 0.0)
     }
     // NOTE R-voice: the composer mic records through the dictation runtime and inserts at the caret.
     fn voice_input(&self) -> Option<aiden_feature_composer::ComposerVoiceInput> {
@@ -570,6 +641,7 @@ impl ComposerHost for App {
         Some(aiden_feature_composer::ComposerVoiceInput {
             recording: self.composer_dictation.phase == ComposerDictationPhase::Recording,
             transcribing: self.composer_dictation.phase == ComposerDictationPhase::Transcribing,
+            loading_model: self.dictation.loading_model(),
             mic_busy: !aiden_feature_live::composer_live_button::composer_dictation_enabled(self.live.session_active()),
             previewing: self.composer_dictation.is_textbox_readonly()
                 && !self.composer_dictation.live_preview.is_empty(),
@@ -695,8 +767,9 @@ impl ComposerHost for App {
         let machine = crate::peers::new_chat_machine_picker(self);
         // NOTE Gate-rest2: `contextChips.followThrough` (`FollowThroughChips`) after the started chats.
         let follow_through = aiden_feature_composer::follow_through_chips(self, p, t);
+        let tasks = chat_task_chip(self, p, t);
         let mut items: Vec<El> =
-            [machine, branch, pr_chip, started_chip, follow_through].into_iter().flatten().collect();
+            [machine, branch, pr_chip, started_chip, follow_through, tasks].into_iter().flatten().collect();
         match items.len() {
             0 => None,
             1 => items.pop(),
@@ -874,45 +947,23 @@ impl ComposerHost for App {
             || self.composer_dictation.phase != aiden_feature_voice::composer_dictation::ComposerDictationPhase::Idle
     }
 
-    fn workspace_files(&self) -> Vec<MentionCandidate> {
-        let Some(workspace) = self.active_workspace() else { return Vec::new() };
-        if workspace.no_workspace || workspace.permission == Some("none".to_owned()) {
-            return Vec::new();
+    fn mention_files(&self) -> aiden_feature_composer::MentionFiles {
+        match self.active_workspace() {
+            Some(ActiveWorkspace { folder_path: Some(root), no_workspace: false, permission })
+                if permission.as_deref() != Some("none") =>
+            {
+                self.composer_mention_files(Path::new(&root))
+            }
+            _ => aiden_feature_composer::MentionFiles::Unavailable,
         }
-        let Some(root) = workspace.folder_path else { return Vec::new() };
-        mention_candidates(Path::new(&root), 20, 4_000)
     }
 
     fn paste_image(&mut self, png_bytes: &[u8]) {
-        if png_bytes.is_empty() {
-            return;
-        }
-        let attachment = queue::pasted_image(self, png_bytes);
-        let chat_id = self.composer_chat_id();
-        // Through the one mounted composer (`ComposerImageAttachRegistry` +
-        // `deliver_composer_images`), the same path a screenshot handed to the chat uses.
-        if !queue::deliver_images(self, &chat_id, &[attachment]) {
-            self.toast("This message has reached the attachment data limit.", None);
-        }
-        self.sync();
+        self.read_pasted_image(png_bytes);
     }
 
     fn attach_paths(&mut self, paths: &[PathBuf]) {
-        let mut attachments = Vec::new();
-        for path in paths {
-            match read_attachment(path) {
-                Ok(attachment) => attachments.push(attachment),
-                Err(error) => self.toast(&error, None),
-            }
-        }
-        if attachments.is_empty() {
-            return;
-        }
-        let accepted = aiden_feature_composer::accept_attachments(self, &attachments, true);
-        if accepted == 0 {
-            self.toast("This message has reached the attachment data limit.", None);
-        }
-        self.sync();
+        self.read_dropped_files(paths);
     }
 
     // NOTE G-hooksgoals: `/until` goal check wiring on ComposerHost.
@@ -1051,72 +1102,6 @@ fn attach_design_element_chips(app: &App, chat_id: &str, draft: &mut SubmittedDr
     Ok(true)
 }
 
-/// Reads one dropped or picked file as an attachment (`main/services/attachments.ts`): images as
-/// base64 within the inline image budget, text truncated to 100,000 characters.
-pub(crate) fn read_attachment(path: &Path) -> Result<aiden_protocol::Attachment, String> {
-    use base64::Engine as _;
-    let metadata = std::fs::metadata(path).map_err(|_| format!("{} could not be read.", path.display()))?;
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let extension = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
-    let id = format!("att-{}", path.to_string_lossy());
-    let mime = match extension.as_str() {
-        "png" => Some("image/png"),
-        "jpg" | "jpeg" => Some("image/jpeg"),
-        "gif" => Some("image/gif"),
-        "webp" => Some("image/webp"),
-        "bmp" => Some("image/bmp"),
-        "heic" => Some("image/heic"),
-        "heif" => Some("image/heif"),
-        _ => None,
-    };
-    if let Some(mime) = mime {
-        if metadata.len() > aiden_shared::attachment_contract::MAX_INLINE_IMAGE_BYTES {
-            return Err(format!("{name} is too large to attach."));
-        }
-        let bytes = std::fs::read(path).map_err(|_| format!("{name} could not be read."))?;
-        return Ok(aiden_protocol::Attachment {
-            id,
-            name: aiden_protocol::JsString::from(name.as_str()),
-            mime_type: mime.to_owned(),
-            kind: aiden_protocol::AttachmentKind::Image,
-            size: bytes.len() as f64,
-            data: Some(base64::engine::general_purpose::STANDARD.encode(&bytes)),
-            sha256: None,
-            width: None,
-            height: None,
-            url: None,
-            text: None,
-            extra: Default::default(),
-        });
-    }
-    const MAX_TEXT_CHARS: usize = 100_000;
-    const SUFFIX: &str = "\n… [truncated]";
-    let bytes = std::fs::read(path).map_err(|_| format!("{name} could not be read."))?;
-    let text = String::from_utf8_lossy(&bytes);
-    let body = if text.chars().count() > MAX_TEXT_CHARS {
-        let keep = MAX_TEXT_CHARS.saturating_sub(SUFFIX.chars().count());
-        let mut out: String = text.chars().take(keep).collect();
-        out.push_str(SUFFIX);
-        out
-    } else {
-        text.into_owned()
-    };
-    Ok(aiden_protocol::Attachment {
-        id,
-        name: aiden_protocol::JsString::from(name.as_str()),
-        mime_type: "text/plain".to_owned(),
-        kind: aiden_protocol::AttachmentKind::Text,
-        size: bytes.len() as f64,
-        data: None,
-        sha256: None,
-        width: None,
-        height: None,
-        url: None,
-        text: Some(aiden_protocol::JsString::from(body)),
-        extra: Default::default(),
-    })
-}
-
 /// Queues a draft (text and/or attachments) behind the running reply, with the TS validation copies.
 fn queue_draft(app: &mut App, draft: SubmittedDraft) -> Result<(), String> {
     let chat_id = app.composer_chat_id();
@@ -1139,44 +1124,6 @@ fn queue_draft(app: &mut App, draft: SubmittedDraft) -> Result<(), String> {
 
 fn queue_error_message(error: QueueError) -> String {
     error.to_string()
-}
-
-/// Bounded `@` mention candidates: workspace-relative paths, `.git`/build output skipped, at
-/// most `MAX_INDEX_ENTRIES` paths 20 deep (the Files index's bounds).
-fn mention_candidates(root: &Path, _limit: usize, max_entries: usize) -> Vec<MentionCandidate> {
-    const SKIP: [&str; 10] =
-        [".git", ".cache", ".build", ".next", ".turbo", "build", "coverage", "dist", "node_modules", "release"];
-    let mut out = Vec::new();
-    let mut stack = vec![(root.to_path_buf(), 0usize)];
-    while let Some((dir, depth)) = stack.pop() {
-        if out.len() >= max_entries || depth > 20 {
-            break;
-        }
-        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
-        for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if name.starts_with('.') && name != ".env.example" {
-                continue;
-            }
-            let Ok(kind) = entry.file_type() else { continue };
-            let path = entry.path();
-            let relative = path.strip_prefix(root).unwrap_or(&path).to_string_lossy().replace('\\', "/");
-            if kind.is_dir() {
-                if SKIP.contains(&name.as_str()) {
-                    continue;
-                }
-                out.push(MentionCandidate { path: relative.clone(), name: name.clone(), kind: MentionKind::Directory });
-                stack.push((path, depth + 1));
-            } else if kind.is_file() {
-                out.push(MentionCandidate { path: relative, name, kind: MentionKind::File });
-            }
-            if out.len() >= max_entries {
-                break;
-            }
-        }
-    }
-    out.sort_by(|a, b| a.path.cmp(&b.path));
-    out
 }
 
 /// The approval fields of a workspace record, from the local `config.json` store.

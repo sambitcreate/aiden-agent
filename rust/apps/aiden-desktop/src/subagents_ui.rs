@@ -131,6 +131,11 @@ pub enum SubagentsEvent {
     DetailRead(Box<crate::subagent_detail_reads::SavedDetailAnswer>),
     /// A helper chat action (Steer, Detach, Run again, Discard, View diff) settled.
     HelperSettled(HelperSettled),
+    /// The person clicked a background helper's notification.
+    OpenRun {
+        chat_id: String,
+        run_id: String,
+    },
 }
 
 /// A helper chat's async action came back, for the surface that asked.
@@ -189,6 +194,8 @@ pub struct SubagentsUi {
     pub pill_ui: SubagentPillUiState,
     /// Selected run in `#environment-subagents-panel`.
     pub selected_run_id: Option<String>,
+    /// A run to open once its chat is in front (`pendingSubagentDeepLinkRef`): chat and run id.
+    pub pending_link: Option<(String, String)>,
     /// In narrow panels, whether the user drilled into a run detail (shows "Back to subagents").
     pub compact_detail: bool,
     /// Runs with a Stop request in flight.
@@ -333,6 +340,20 @@ impl SubagentsUi {
         })
     }
 
+    /// `(run id, chat id)` of every background run still working.
+    pub fn active_background_runs(&self) -> Vec<(String, String)> {
+        self.live_runs
+            .iter()
+            .flat_map(|(chat_id, runs)| runs.iter().map(move |snap| (chat_id, snap)))
+            .filter(|(_, snap)| {
+                matches!(snap, SubagentRunSnapshot::V2(v2) if v2.execution == SubagentExecutionModeV2::Background)
+            })
+            .map(|(chat_id, snap)| (chat_id, snapshot_fields(snap)))
+            .filter(|(_, fields)| fields.state.is_active())
+            .map(|(chat_id, fields)| (fields.run_id.to_string(), chat_id.clone()))
+            .collect()
+    }
+
     /// Returns live snapshots for `chat_id` (empty slice if none).
     pub fn live_for_chat(&self, chat_id: &str) -> &[SubagentRunSnapshot] {
         self.live_runs.get(chat_id).map_or(&[], Vec::as_slice)
@@ -423,6 +444,7 @@ impl DesktopSubagentRuntime {
         subagent_tools: Arc<DesktopSubagentTools>,
     ) -> Self {
         let notifications_chats = Arc::clone(&chats);
+        let notifications_ui = ui.clone();
         Self {
             ui,
             chats,
@@ -445,9 +467,10 @@ impl DesktopSubagentRuntime {
             runtime_registry: OnceLock::new(),
             escalations: OnceLock::new(),
             model_policies: Arc::default(),
-            notifications: Arc::new(crate::subagent_notifications::DesktopSubagentNotifications::new(
-                notifications_chats,
-            )),
+            notifications: Arc::new(
+                crate::subagent_notifications::DesktopSubagentNotifications::new(notifications_chats)
+                    .with_opener(notifications_ui),
+            ),
         }
     }
 
@@ -1041,8 +1064,11 @@ impl DesktopSubagentRuntime {
                 run.chat_id == saved_id
                     && run.workspace_id == workspace_id
                     && run.finished_at.is_some()
-                    && (persisted_chat_references_subagent_run(messages, &run.run_id, &run.generation_id)
-                        || (run.generation_id == generation_id && tracked.contains(&run.run_id)))
+                    && (aiden_generation_core::workspace_authority::persisted_chat_references_subagent_run(
+                        messages,
+                        &run.run_id,
+                        &run.generation_id,
+                    ) || (run.generation_id == generation_id && tracked.contains(&run.run_id)))
             })
             .collect();
         eligible.sort_by_key(|a| std::cmp::Reverse(a.started_at));
@@ -1344,31 +1370,6 @@ struct DesktopSubagentTool {
     /// The built declaration: `list` answers from its live inventories
     /// (`subagentToolInventory`).
     declaration: aiden_subagents::subagent_tool::SubagentToolDeclaration,
-}
-
-/// TS `persistedChatReferencesSubagentRun`: historical child state is visible only through its
-/// exact persisted assistant-message reference.
-fn persisted_chat_references_subagent_run(messages: &[Value], run_id: &str, generation_id: &str) -> bool {
-    messages.iter().any(|message| {
-        if message.get("role").and_then(Value::as_str) != Some("assistant") {
-            return false;
-        }
-        let Some(subagents) = message.get("subagents").and_then(Value::as_object) else {
-            return false;
-        };
-        let version_ok = subagents.get("version").and_then(Value::as_i64) == Some(1)
-            || subagents.get("version").and_then(Value::as_f64) == Some(1.0);
-        if !version_ok {
-            return false;
-        }
-        if subagents.get("generationId").and_then(Value::as_str) != Some(generation_id) {
-            return false;
-        }
-        subagents
-            .get("runIds")
-            .and_then(Value::as_array)
-            .is_some_and(|ids| ids.iter().any(|id| id.as_str() == Some(run_id)))
-    })
 }
 
 fn parse_role(raw: Option<&str>) -> SubagentRole {
@@ -2473,6 +2474,7 @@ impl App {
                 self.reload_chats();
                 self.sync_sidebar_working_for_chat(&chat_id);
             }
+            SubagentsEvent::OpenRun { chat_id, run_id } => self.open_subagent_for_chat(&chat_id, &run_id),
             SubagentsEvent::PanelResume(event) => crate::subagent_panel_resume::handle(self, event),
             SubagentsEvent::DetailRead(answer) => crate::subagent_detail_reads::answer(self, *answer),
             SubagentsEvent::HelperSettled(settled) => match settled {
@@ -2552,6 +2554,30 @@ impl App {
                 .and_then(|m| m.get("workspaceId").and_then(Value::as_str).map(str::to_owned))
                 .unwrap_or_else(|| aiden_chats::DEFAULT_WORKSPACE_ID.to_owned());
             self.subagents_ui.claim_owner(&chat_id, &next_ws_id);
+            self.follow_subagent_link(&chat_id);
+        }
+    }
+
+    /// Opens `run_id` in its own chat (`openSubagentForChat`): a notification can name a run in a
+    /// chat that is not in front, and a run whose saved state is not read yet.
+    pub fn open_subagent_for_chat(&mut self, chat_id: &str, run_id: &str) {
+        if !self.subagents_enabled() {
+            return;
+        }
+        self.subagents_ui.pending_link = Some((chat_id.to_owned(), run_id.to_owned()));
+        if self.open_chat_id() == Some(chat_id) {
+            self.follow_subagent_link(chat_id);
+        } else {
+            self.navigate(aiden_shell_core::route::Route::Chat { chat_id: chat_id.to_owned() });
+        }
+    }
+
+    /// `chat_id` came to the front: its pending run opens, and one for another chat is dropped.
+    fn follow_subagent_link(&mut self, chat_id: &str) {
+        if let Some((chat, run_id)) = self.subagents_ui.pending_link.take()
+            && chat == chat_id
+        {
+            self.present_subagents_panel(Some(&run_id), None);
         }
     }
 
@@ -2627,9 +2653,13 @@ impl App {
 
     /// Opens `#environment-subagents-panel` and focuses `run_id` (if given).
     pub fn open_subagents_panel(&mut self, run_id: Option<&str>, opener: Option<String>, tx: &mut Tx) {
-        if !self.subagents_enabled() {
-            return;
+        if self.subagents_enabled() {
+            self.present_subagents_panel(run_id, opener);
+            tx.focus(ENVIRONMENT_SUBAGENTS_PANEL_KEY, false);
         }
+    }
+
+    fn present_subagents_panel(&mut self, run_id: Option<&str>, opener: Option<String>) {
         if let Some(id) = run_id {
             self.subagents_ui.selected_run_id = Some(id.to_owned());
             self.subagents_ui.compact_detail = true;
@@ -2643,17 +2673,12 @@ impl App {
             self.subagents_ui.compact_detail = false;
         }
         self.environment_ui.tools_open = true;
-        self.environment_ui.open_tabs.retain(|t| *t != EnvironmentTab::NewTab);
-        if !self.environment_ui.open_tabs.contains(&EnvironmentTab::Subagents) {
-            self.environment_ui.open_tabs.push(EnvironmentTab::Subagents);
-        }
-        self.environment_ui.active_tab = EnvironmentTab::Subagents;
+        self.environment_ui.select_tab(EnvironmentTab::Subagents);
         self.environment_ui.front_surface = crate::environment_ui::FrontSurface::Tools;
         if opener.is_some() {
             self.environment_ui.tools_opener = opener;
         }
         self.shell.docked_right_panel = self.environment_ui.is_docked(self.environment_container_width());
-        tx.focus(ENVIRONMENT_SUBAGENTS_PANEL_KEY, false);
     }
 
     /// Inserts `"Follow up with <label> (<run_id>): "` into the open chat's composer and focuses it.

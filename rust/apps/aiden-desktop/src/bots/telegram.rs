@@ -17,7 +17,6 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use aiden_agent_core::{AgentTool, AgentToolResult, CancelSignal, ToolFailure, ToolUpdates};
-use aiden_agent_runtime::EntryKind;
 use aiden_bot_runtime::bot_pause_steps::{LegacyChatStream, LegacyChatWorkHost};
 use aiden_bot_runtime::bot_session_service::{
     BotInputAttachment, BotReplyOutcome as SessionReplyOutcome, BotSendInput, BotSessionErrorReason, BotSessionService,
@@ -31,17 +30,17 @@ use aiden_bots::inbound_attachment::{BotInboundAttachmentHomePorts, resolve_bot_
 use aiden_bots::inbound_attachment_inbox::{BotInboxHomeLease, write_bot_inbound_attachment};
 use aiden_bots::managed_workspace::BotManagedWorkspaceResolution;
 use aiden_bots::scheduled_routines::BOT_ROUTINE_FAILED_PREVIEW;
+use aiden_chat_orchestration::context_lifecycle::{CompactChatClosedReason, ContextLifecycleAudience};
 use aiden_chat_orchestration::generation::remote_start::{RemoteGenerationStart, persist_remote_start_failure};
 use aiden_chat_orchestration::generation::start::{ChatGenerationStartParams, start_generation_and_maybe_title};
 use aiden_chat_orchestration::title::ChatTitleService;
 use aiden_chat_orchestration::{
     ChatRunInputAdmissionRequest, ChatRunInputMode, ChatTurnAdmission, ChatTurnLease, CommandSender, GenerationService,
-    ModelCatalog, RunInputRejectionReason, SessionFactory as _,
+    RunInputRejectionReason,
 };
 use aiden_chats::ChatStore;
-use aiden_compaction::{Coordinator, CoordinatorOptions, DEFAULT_COMPACTION_SETTINGS, ProviderRetry};
 use aiden_config::PortableConfigStores;
-use aiden_core::{Clock, IdSource};
+use aiden_core::Clock;
 use aiden_feature_settings::telegram::{
     TelegramAction, TelegramProfileSummary, TelegramProviderView, TelegramSettingsStatus,
 };
@@ -114,7 +113,6 @@ pub(crate) struct DesktopTelegramChatEngine {
     pub(crate) commands: CommandSender,
     pub(crate) admission: ChatTurnAdmission,
     pub(crate) clock: Arc<dyn Clock>,
-    pub(crate) ids: Arc<dyn IdSource>,
     pub(crate) extensions: Arc<crate::turns::extensions::DesktopExtensions>,
     pub(crate) titles: Option<ChatTitleService>,
     pub(crate) tool_folders: Arc<Mutex<HashMap<String, PathBuf>>>,
@@ -123,6 +121,7 @@ pub(crate) struct DesktopTelegramChatEngine {
     pub(crate) legacy_chat_work: Arc<LegacyChatWorkHost>,
     pub(crate) providers: ProviderBook,
     pub(crate) skills: Option<Arc<HostSkills>>,
+    pub(crate) context_lifecycle: Arc<crate::turns::context_lifecycle::DesktopContextLifecycle>,
 }
 
 /// Installs the app's real desktop chat engine into the app's Telegram service (once the
@@ -141,7 +140,6 @@ pub(crate) fn connect_desktop_chat_engine(app: &App) {
         commands: background.commands.clone(),
         admission: app.services.admission.clone(),
         clock: app.env.clock.clone(),
-        ids: app.env.ids.clone(),
         extensions: Arc::clone(&app.services.extensions),
         titles: app.services.titles.get().cloned(),
         tool_folders: Arc::clone(&app.services.tool_folders),
@@ -150,6 +148,7 @@ pub(crate) fn connect_desktop_chat_engine(app: &App) {
         legacy_chat_work: Arc::clone(&app.services.bots.runtime.legacy_chat_work),
         providers: app.services.providers.clone(),
         skills: app.services.skills.clone(),
+        context_lifecycle: Arc::clone(&background.context_lifecycle),
     };
     app.services.bots.telegram.install_chat_engine(engine);
 }
@@ -606,139 +605,50 @@ fn chat_obj_to_record(obj: &Object) -> TelegramChatRecord {
     }
 }
 
-/// Desktop `ContextLifecyclePort`: manual `/compact` over the desktop's real compaction
-/// coordinator and Pi journal (`telegram-session.ts`'s shared lifecycle result).
+/// Desktop `ContextLifecyclePort`: Telegram's `/compact` through the app's one context lifecycle.
 struct DesktopTelegramContextLifecycle {
     turn_runtime: Arc<DesktopTelegramTurnRuntime>,
-    compactions: Mutex<HashMap<String, CancelSignal>>,
 }
 
-impl DesktopTelegramContextLifecycle {
-    async fn run_compaction(
-        &self,
-        engine: &Arc<DesktopTelegramChatEngine>,
-        chat_id: &str,
-        signal: &CancelSignal,
-    ) -> CompactChatResult {
-        let chat = match engine.chats.get(chat_id) {
-            Ok(Some(chat)) => chat,
-            Ok(None) | Err(_) => return failed(CompactChatFailureReason::Archived),
-        };
-        // A chat another feature owns (a Design project's hidden chat) is unavailable to
-        // operator compaction, matching `chatSurface(chat) === "feature"`.
-        if chat.get("owner").is_some() {
-            return failed(CompactChatFailureReason::Archived);
-        }
-        let Some(provider_id) =
-            chat.get("providerId").and_then(Value::as_str).filter(|id| !id.is_empty()).map(str::to_owned)
-        else {
-            return failed(CompactChatFailureReason::ContextMetadataInvalid);
-        };
-        let Some(model_id) = chat.get("model").and_then(Value::as_str).filter(|id| !id.is_empty()).map(str::to_owned)
-        else {
-            return failed(CompactChatFailureReason::ContextMetadataInvalid);
-        };
-        let Some((model, _)) = ModelCatalog::resolve(&engine.providers, &provider_id, &model_id) else {
-            return failed(CompactChatFailureReason::ProviderUnavailable);
-        };
-        if model.provider != provider_id || model.id != model_id {
-            return failed(CompactChatFailureReason::ContextMetadataInvalid);
-        }
-        let history = chat.get("messages").and_then(Value::as_array).cloned().unwrap_or_default();
-        engine.sessions.record_visible_history(chat_id, &history);
-        let Ok(session) = engine.sessions.open(chat_id) else {
-            return failed(CompactChatFailureReason::CompactionFailed);
-        };
-        let pi_model = aiden_chat_orchestration::generation::pi_turn::model_ref(&model);
-        if aiden_chat_orchestration::generation::pi_turn::sync_saved_chat(
-            session.as_ref(),
-            engine.chats.as_ref(),
-            chat_id,
-            &pi_model,
-        )
-        .await
-        .is_err()
-        {
-            return failed(CompactChatFailureReason::CompactionFailed);
-        }
-        let thinking_level = chat.get("thinkingLevel").and_then(Value::as_str).map(str::to_owned);
-        let coordinator = match Coordinator::new(CoordinatorOptions {
-            session: Arc::clone(&session),
-            runtime: engine.service.runtime_port(),
-            model: model.clone(),
-            thinking_level,
-            settings: DEFAULT_COMPACTION_SETTINGS,
-            provider_retry: ProviderRetry::default(),
-            clock: Arc::clone(&engine.clock),
-            ids: Arc::clone(&engine.ids),
-            on_event: None,
-        }) {
-            Ok(coordinator) => coordinator.with_signal(signal.clone()),
-            Err(_) => return failed(CompactChatFailureReason::ContextMetadataInvalid),
-        };
-        if signal.is_cancelled() {
-            return failed(CompactChatFailureReason::Cancelled);
-        }
-        let check = match coordinator.compact_now(None).await {
-            Ok(check) => check,
-            Err(_) => return failed(CompactChatFailureReason::CompactionFailed),
-        };
-        if signal.is_cancelled() {
-            return failed(CompactChatFailureReason::Cancelled);
-        }
-        if check.error_message.is_some() {
-            return failed(CompactChatFailureReason::CompactionFailed);
-        }
-        if !check.compacted {
-            return failed(CompactChatFailureReason::AlreadyCompact);
-        }
-        let tokens_before = session
-            .branch()
-            .await
-            .ok()
-            .and_then(|branch| {
-                branch.iter().rev().find_map(|entry| match &entry.kind {
-                    EntryKind::Compaction { tokens_before, .. } => Some(tokens_before.round().max(0.0) as u64),
-                    _ => None,
-                })
-            })
-            .unwrap_or(0);
-        let estimated_tokens_after = check
-            .messages
-            .as_ref()
-            .map(|messages| aiden_compaction::transcript_estimate_tokens(&model, messages).round().max(0.0) as u64)
-            .unwrap_or(0);
-        CompactChatResult::Compacted { tokens_before, estimated_tokens_after }
+/// `telegram:<profile>`: who a Telegram compaction belongs to.
+fn lifecycle_owner(profile: &str) -> String {
+    format!("telegram:{profile}")
+}
+
+const fn closed_reason(reason: CompactChatClosedReason) -> CompactChatFailureReason {
+    match reason {
+        CompactChatClosedReason::AlreadyCompact => CompactChatFailureReason::AlreadyCompact,
+        CompactChatClosedReason::Busy => CompactChatFailureReason::Busy,
+        CompactChatClosedReason::Archived => CompactChatFailureReason::Archived,
+        CompactChatClosedReason::NotCanonical => CompactChatFailureReason::NotCanonical,
+        CompactChatClosedReason::ProviderUnavailable => CompactChatFailureReason::ProviderUnavailable,
+        CompactChatClosedReason::ContextMetadataInvalid => CompactChatFailureReason::ContextMetadataInvalid,
+        CompactChatClosedReason::Cancelled => CompactChatFailureReason::Cancelled,
+        CompactChatClosedReason::CompactionFailed => CompactChatFailureReason::CompactionFailed,
     }
 }
 
 #[async_trait]
 impl ContextLifecyclePort for DesktopTelegramContextLifecycle {
-    async fn compact_chat(&self, chat_id: &str, _profile: &str) -> CompactChatResult {
+    async fn compact_chat(&self, chat_id: &str, profile: &str) -> CompactChatResult {
         let Some(engine) = self.turn_runtime.engine() else {
             return failed(CompactChatFailureReason::CompactionFailed);
         };
-        let service_busy = engine.service.is_busy(chat_id);
-        if engine.admission.is_admitted(chat_id) || service_busy {
-            return failed(CompactChatFailureReason::Busy);
+        let audience =
+            ContextLifecycleAudience::Telegram { profile: profile.to_owned(), owner_id: lifecycle_owner(profile) };
+        let tokens = |count: Option<f64>| count.unwrap_or(0.0).round().max(0.0) as u64;
+        match engine.context_lifecycle.compact(chat_id, &audience, None, None).await {
+            Ok(compacted) => CompactChatResult::Compacted {
+                tokens_before: tokens(compacted.tokens_before),
+                estimated_tokens_after: tokens(compacted.estimated_tokens_after),
+            },
+            Err(closed) => failed(closed_reason(closed.reason)),
         }
-        let turn_id = format!("context-compaction:{}", engine.ids.uuid());
-        let owner_id = format!("telegram-compaction:{chat_id}");
-        let Some(lease) = engine.admission.try_begin(chat_id, &turn_id, &owner_id, service_busy) else {
-            return failed(CompactChatFailureReason::Busy);
-        };
-        drop(lease.settle_async_work(false));
-        let signal = CancelSignal::new();
-        locked(&self.compactions).insert(chat_id.to_owned(), signal.clone());
-        let outcome = self.run_compaction(&engine, chat_id, &signal).await;
-        drop(locked(&self.compactions).remove(chat_id));
-        drop(lease.release());
-        outcome
     }
 
-    async fn cancel_chat(&self, chat_id: &str, _profile: &str) {
-        if let Some(signal) = locked(&self.compactions).remove(chat_id) {
-            signal.cancel();
+    async fn cancel_chat(&self, chat_id: &str, profile: &str) {
+        if let Some(engine) = self.turn_runtime.engine() {
+            engine.context_lifecycle.cancel(chat_id, &lifecycle_owner(profile));
         }
     }
 }
@@ -1419,10 +1329,7 @@ impl DesktopTelegram {
             Arc::new(UnavailableTelegramBotBindingStore)
         };
         let turn_runtime = DesktopTelegramTurnRuntime::new(Arc::clone(&runtime.legacy_chat_work));
-        let lifecycle = Arc::new(DesktopTelegramContextLifecycle {
-            turn_runtime: Arc::clone(&turn_runtime),
-            compactions: Mutex::new(HashMap::new()),
-        });
+        let lifecycle = Arc::new(DesktopTelegramContextLifecycle { turn_runtime: Arc::clone(&turn_runtime) });
         let bot_deps: Option<Arc<dyn TelegramServiceBotDeps>> = if bots_supported {
             let sessions = runtime.sessions.clone();
             let session_port: Arc<dyn BotSessionPort> =
@@ -1853,7 +1760,6 @@ mod tests {
         std::fs::create_dir_all(&paths.home).expect("home");
         crate::launch::bootstrap(&paths).expect("bootstrap");
         let clock = Arc::new(FakeClock::new(1_767_225_600_000));
-        let ids = Arc::new(SequentialIds::new(1, 1));
         let stores = PortableConfigStores::new(
             ConfigRoots {
                 portable: paths.config_dir.clone(),
@@ -1910,7 +1816,7 @@ mod tests {
             platform,
             env_snapshot: aiden_core::EnvSnapshot::default(),
             clock,
-            ids,
+            ids: Arc::new(SequentialIds::new(1, 1)),
             child_env: Vec::new(),
             dark: false,
             viewport: (1280.0, 800.0),
@@ -2153,7 +2059,6 @@ mod tests {
             .expect("assistant message");
         let lifecycle = Arc::new(DesktopTelegramContextLifecycle {
             turn_runtime: Arc::clone(&app.services.bots.telegram.turn_runtime),
-            compactions: Mutex::new(HashMap::new()),
         });
         let adapter = TelegramLifecycleAdapter::new(lifecycle, "default");
         let handle = app.services.background.as_ref().expect("background").runtime.handle().clone();

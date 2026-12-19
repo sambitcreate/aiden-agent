@@ -50,8 +50,16 @@ pub struct WorkspaceCloneProgress {
 /// Outcome of a clone operation (`workspaces:clone`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WorkspaceCloneOutcome {
-    Ok { workspace: crate::WorkspaceEntry, destination: String },
-    Err { code: String, reason: String },
+    Ok {
+        workspace: crate::WorkspaceEntry,
+        destination: String,
+    },
+    /// `destination` is set when the repository is on disk but could not be registered.
+    Err {
+        code: String,
+        reason: String,
+        destination: Option<String>,
+    },
 }
 
 /// Which view the workspace picker popover shows.
@@ -93,8 +101,6 @@ pub struct PickerState {
     pub clone_preview: Option<WorkspaceClonePreview>,
     /// Active clone id while a clone is running.
     pub clone_id: Option<String>,
-    /// Monotonic counter for generating clone ids.
-    pub clone_seq: u64,
     /// Latest progress `(phase, percent)` for the active clone.
     pub clone_progress: Option<(String, Option<u8>)>,
     /// Inline failure message from the last clone attempt.
@@ -335,6 +341,10 @@ pub struct ComposerState {
     pub history_palette_suppress: Option<String>,
     /// Staged `@` workspace mention chips.
     pub mentions: Vec<aiden_composer_core::mentions::ComposerMention>,
+    /// The workspace [`Self::mentions`] point into; another workspace drops them.
+    pub mentions_workspace: Option<String>,
+    /// Polite screen-reader announcement after a mention chip is added or removed.
+    pub mention_announcement: String,
     /// Highlighted path in the `@` mention picker.
     pub mention_selected: Option<String>,
     /// Trigger start offset where `@` mention picker was dismissed via Escape.

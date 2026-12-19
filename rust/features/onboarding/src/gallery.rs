@@ -752,6 +752,12 @@ fn feature_art(feature: &GalleryFeature, platform: Platform, look: &Look) -> El 
     if feature.id == "botWatches" {
         return bot_watches_art(look);
     }
+    if feature.id == "designMode" {
+        return design_mode_art(look);
+    }
+    if let Some(art) = crate::art::feature_vignette(feature.id, platform, look) {
+        return art;
+    }
     let mut box_el = row()
         .key(art_key(feature.id))
         .a11y_hidden()
@@ -890,4 +896,131 @@ fn bot_watches_art(look: &Look) -> El {
                         .child(text("Next 2 hours").font(t.mini).color(p.text2)),
                 ),
         )
+}
+
+/// The Design Mode art's running-app pill ("Running app status").
+pub const DESIGN_ART_STATUS_KEY: &str = "onboarding-art-design-status";
+/// The Design Mode art's second frame ("Live direction frame /pricing-v2").
+pub const DESIGN_ART_DIRECTION_KEY: &str = "onboarding-art-design-direction";
+/// The Design Mode art's element popover ("Element inspector popover").
+pub const DESIGN_ART_INSPECTOR_KEY: &str = "onboarding-art-design-inspector";
+
+/// A placeholder text line (`Bar`): `share` of its column wide.
+fn art_bar(share: f32, height: f32, color: rune::Color) -> El {
+    el().w_frac(share).h(height).radius(RADII.pill).fill(color)
+}
+
+/// `DesignModeArt` (`renderer/components/onboarding-art/create-art.tsx`): the canvas toolbar and
+/// the running app's address over two live route frames, with the element inspector open.
+fn design_mode_art(look: &Look) -> El {
+    use aiden_icons::lucide;
+    let (p, t) = (&look.p, &look.t);
+    let tiny = rune::TextStyle { size: 7.0, ..t.mini }.lh(9.0);
+    let label = |s: &'static str| text(s).font(tiny.mono()).color(p.text2);
+    let raised = |mut surface: El| {
+        for shadow in p.elevation.control {
+            surface = surface.box_shadow(to_shadow(shadow));
+        }
+        surface
+    };
+    let mut toolbar = row().padding(2.0).gap(1.0).radius(RADII.pill).fill(p.popover);
+    for (index, icon) in [&lucide::MOUSE_POINTER_2, &lucide::SCAN_SEARCH, &lucide::MESSAGE_CIRCLE, &lucide::SQUARE]
+        .into_iter()
+        .enumerate()
+    {
+        let mut tool = el().w(12.0).h(12.0).radius(RADII.pill).items_center().justify_center();
+        if index == 1 {
+            tool = tool.fill(p.control);
+        }
+        toolbar = toolbar.child(tool.child(rune::icon(icon, 8.0).color(p.text2)));
+    }
+    let status = row()
+        .key(DESIGN_ART_STATUS_KEY)
+        .h(16.0)
+        .px(4.0)
+        .gap(2.5)
+        .items_center()
+        .radius(RADII.pill)
+        .fill(p.popover)
+        .child(el().w(5.0).h(5.0).radius(RADII.pill).fill(p.status(aiden_ui::pal::Tone::Green).ink))
+        .child(label("Vite · :5173"));
+    let page = col()
+        .w(57.0)
+        .h(64.0)
+        .radius(6.0)
+        .fill(p.popover)
+        .px(7.0)
+        .py(6.0)
+        .gap(5.0)
+        .child(art_bar(0.62, 6.0, p.text2))
+        .child(
+            col()
+                .w_full()
+                .px(6.0)
+                .py(5.0)
+                .gap(4.0)
+                .radius(4.0)
+                .fill(p.accent.alpha(0.16))
+                .child(art_bar(0.78, 4.0, p.control))
+                .child(el().w(28.0).h(8.0).radius(4.0).fill(p.fill_accent.rest)),
+        );
+    let column = |first: f32, second: f32| {
+        col()
+            .w(23.5)
+            .px(3.0)
+            .py(2.0)
+            .gap(3.0)
+            .radius(3.0)
+            .fill(p.background)
+            .child(art_bar(first, 3.5, p.text2))
+            .child(art_bar(second, 3.5, p.control))
+    };
+    let direction = row()
+        .key(DESIGN_ART_DIRECTION_KEY)
+        .w(64.0)
+        .h(24.0)
+        .radius(6.0)
+        .fill(p.popover)
+        .px(6.0)
+        .py(4.0)
+        .gap(5.0)
+        .child(column(0.72, 0.9))
+        .child(column(0.64, 0.84));
+    let token =
+        |lead: El, share: f32| row().w_full().items_center().gap(4.0).child(lead).child(art_bar(share, 3.5, p.control));
+    let inspector = col()
+        .key(DESIGN_ART_INSPECTOR_KEY)
+        .w(64.0)
+        .px(5.0)
+        .py(4.0)
+        .gap(3.0)
+        .radius(RADII.control)
+        .fill(p.popover)
+        .child(text("PlanCard").font(tiny.mono()).color(p.text))
+        .child(token(el().w(7.0).h(7.0).radius(2.0).fill(p.fill_accent.rest), 0.54))
+        .child(token(art_bar(0.22, 3.5, p.text2), 0.46))
+        .child(
+            row().w_full().justify_end().child(
+                row()
+                    .h(13.0)
+                    .px(5.0)
+                    .items_center()
+                    .radius(RADII.pill)
+                    .fill(p.fill_accent.rest)
+                    .child(text("Ask Aiden").font(tiny).color(p.accent_foreground)),
+            ),
+        );
+    col()
+        .key(art_key("designMode"))
+        .a11y_hidden()
+        .w_full()
+        .radius(RADII.control)
+        .clip_rounded(RADII.control)
+        .fill(p.well)
+        .padding(4.0)
+        .gap(3.0)
+        .child(row().gap(4.0).items_center().child(raised(toolbar)).child(raised(status)))
+        .child(row().gap(4.0).items_start().child(col().gap(1.0).child(label("/pricing")).child(raised(page))).child(
+            col().gap(1.0).child(label("/pricing-v2")).child(raised(direction)).child(raised(inspector).mt(5.0)),
+        ))
 }

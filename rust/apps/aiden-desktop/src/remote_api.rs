@@ -71,6 +71,10 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 /// with the window.
 #[derive(Clone)]
 pub struct DesktopRemoteDeps {
+    /// The window's workspace service: a phone's change stops the same things the window's does.
+    pub workspaces: Arc<aiden_remote_host::workspace_service::WorkspaceService>,
+    /// `workspaceMutationGate`, the one the window's workspace changes hold.
+    pub workspace_mutations: Arc<aiden_skills::workspace_gate::WorkspaceMutationGate>,
     /// The desktop's chat store (the same files the window reads and writes).
     pub chats: Arc<ChatStore>,
     /// The configured providers, re-read for every `/models`.
@@ -99,6 +103,8 @@ pub struct DesktopRemoteDeps {
     pub home: PathBuf,
     /// Where `chat-read-markers.json` and `chat-triage.json` live.
     pub user_data: PathBuf,
+    /// The window's Git service: the host feed reads repository identities from its status cache.
+    pub git: Arc<aiden_git::GitService>,
     /// The host family (Git's executable/protocol family for workspace summaries).
     pub platform: Platform,
     /// The window's event loop, woken when a phone turn saves its reply.
@@ -365,6 +371,8 @@ impl DesktopRemoteRuntime {
             runtime,
             Some(cache),
             crate::remote_workspaces::DesktopWorkspaceHooks {
+                workspaces: Some(Arc::clone(&self.deps.workspaces)),
+                chats: Some(Arc::clone(&self.deps.chats)),
                 // TS `notifyChanged: () => broadcast("workspaces:changed")`: the host feed
                 // re-reads its workspaces and the window reloads its sidebar and chat list
                 // (`renderer/main/root-view.tsx` invalidates both queries).
@@ -399,6 +407,8 @@ impl DesktopRemoteRuntime {
             created = true;
             let runtime = Arc::downgrade(self);
             let stores = self.deps.stores.clone();
+            let git = Arc::clone(&self.deps.git);
+            let chat_store = Arc::clone(&self.deps.chats);
             let source = aiden_remote_host::workspace_application::ClosureHostFeedSource::new(Arc::new(move || {
                 let chats = runtime
                     .upgrade()
@@ -409,12 +419,30 @@ impl DesktopRemoteRuntime {
                     None => (Vec::new(), std::collections::HashSet::new()),
                 };
                 let approval = crate::remote_workspaces::desktop_approval_mode(&stores);
-                let workspaces = stores
+                let all: Vec<aiden_json::Object> = stores
                     .list_workspaces()
                     .map_err(|error| HostError::msg(error.to_string()))?
                     .into_iter()
                     .filter_map(|workspace| workspace.as_object().cloned())
-                    .map(|workspace| aiden_remote_host::workspaces::project_workspace(&workspace, approval, None))
+                    .collect();
+                let workspaces = crate::remote_workspaces::remote_visible_workspaces(&chat_store, &all)
+                    .into_iter()
+                    .map(|workspace| {
+                        let mut row = aiden_remote_host::workspaces::project_workspace(&workspace, approval, None);
+                        // `repositoryIdentity: gitCachedRepositoryIdentity`.
+                        let identity = workspace
+                            .get("folderPath")
+                            .and_then(Value::as_str)
+                            .filter(|folder| !folder.is_empty())
+                            .and_then(|folder| git.cached_repository_identity(std::path::Path::new(folder)));
+                        if let (Some(identity), Some(row)) = (identity, row.as_object_mut()) {
+                            let mut repository = aiden_json::Object::new();
+                            repository.insert("canonicalKey", identity.canonical_key.into());
+                            repository.insert("relativePath", identity.relative_path.into());
+                            row.insert("repository", Value::Object(repository));
+                        }
+                        row
+                    })
                     .collect();
                 Ok(HostFeedState { summaries, bot_chat_ids, workspaces, bots: Vec::new(), handoff_bots: None })
             }));
@@ -1119,7 +1147,11 @@ impl DesktopRemoteRuntime {
             service = service.with_bots(bots.clone());
         }
         if let Some(skills) = &self.deps.skills {
-            service = service.with_skills(chat_skills(Arc::clone(skills), Arc::clone(registry)));
+            service = service.with_skills(chat_skills(
+                Arc::clone(skills),
+                Arc::clone(registry),
+                Arc::clone(&self.deps.workspace_mutations),
+            ));
         }
         // `deviceSupportsQuestionPrompts`: a live device that negotiated `questions:respond`
         // gets the turn's `ask_user_question` prompts; any other has the call refused.
@@ -1203,7 +1235,11 @@ fn remote_models(deps: &DesktopRemoteDeps) -> RemoteModels {
 
 /// `chat-skills-v1`: the desktop registry's catalog, fresh resolver and the device's negotiated
 /// `skills:invoke` grant.
-fn chat_skills(skills: Arc<HostSkills>, registry: Arc<StateRegistry>) -> ChatSkills {
+fn chat_skills(
+    skills: Arc<HostSkills>,
+    registry: Arc<StateRegistry>,
+    gate: Arc<aiden_skills::workspace_gate::WorkspaceMutationGate>,
+) -> ChatSkills {
     let catalog = Arc::clone(&skills);
     let grant = Arc::clone(&registry);
     ChatSkills {
@@ -1220,7 +1256,7 @@ fn chat_skills(skills: Arc<HostSkills>, registry: Arc<StateRegistry>) -> ChatSki
         })),
         bot_catalog: None,
         resolve: Some(skills.resolver()),
-        gate: aiden_skills::workspace_mutation_gate(),
+        gate,
     }
 }
 

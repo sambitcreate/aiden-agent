@@ -116,10 +116,6 @@ fn unattended_fallback_provider_id(last_provider_id: Option<&str>) -> Option<&st
     last_provider_id.filter(|id| !id.is_empty() && !is_acp_harness_provider(id))
 }
 
-fn can_use_gemini_chat_model(scope: Option<&str>, provider_id: &str) -> bool {
-    provider_id != "google" || scope != Some("transcription_only")
-}
-
 fn collapse_and_truncate(text: &str, max_chars: usize) -> String {
     WHITESPACE_COLLAPSE_RE.replace_all(text, " ").chars().take(max_chars).collect()
 }
@@ -453,10 +449,9 @@ pub async fn read_workspace_attachment(
     let root = fs::canonicalize(folder_path).map_err(|e| e.to_string())?;
     let requested = Path::new(requested_path);
     let candidate = if requested.is_absolute() { requested.to_path_buf() } else { root.join(requested) };
-    let resolved = fs::canonicalize(&candidate).map_err(|e| e.to_string())?;
-    if !resolved.starts_with(&root) {
-        return Err("Attachments must stay inside the selected workspace.".to_owned());
-    }
+    let resolved = aiden_fs::path_containment::resolve_real_path_inside(&root, &candidate)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "Attachments must stay inside the selected workspace.".to_owned())?;
     let metadata = fs::metadata(&resolved).map_err(|e| e.to_string())?;
     if !metadata.is_file() {
         return Err("The attachment is not a regular file.".to_owned());
@@ -574,7 +569,11 @@ async fn resolve_provider(
     let Some(provider) = deps.get_provider(&provider_id).await? else {
         return Ok(None);
     };
-    if !can_use_gemini_chat_model(full_settings.gemini_usage_scope.as_deref(), &provider_id) {
+    if !aiden_shared::gemini_usage_scope::can_use_gemini_chat_model(
+        full_settings.gemini_usage_scope.as_deref(),
+        &provider_id,
+        false,
+    ) {
         return Ok(None);
     }
     // Telegram turns run unattended; agent harnesses need approvals answered here.

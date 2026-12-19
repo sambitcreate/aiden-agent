@@ -17,7 +17,7 @@ use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
 use aiden_markdown::MarkdownTheme;
-use aiden_protocol::{AgentStep, Attachment, ChatMessage, ChatRole, GenerationTimeline};
+use aiden_protocol::{AgentStep, Attachment, AttachmentKind, ChatMessage, ChatRole, GenerationTimeline};
 use aiden_shared::provider_failure::parse_provider_failure_v1;
 use aiden_transcript_core::effects::ForkPosition;
 use aiden_transcript_core::presentation::{
@@ -40,6 +40,7 @@ use crate::bubble::{self, ForkOffer};
 use crate::callouts;
 use crate::follow::ScrollPadding;
 use crate::host::{AttachmentImage, TranscriptHost, TranscriptSnapshot, TranscriptSource};
+use crate::image_generation::ImageGenerationSlot;
 use crate::reasoning::{self, ReasoningProps};
 use crate::recap;
 use crate::reveal::reveal_source;
@@ -297,27 +298,55 @@ fn text_doc_key(row_key: &str, part: &str) -> String {
 }
 
 /// `imagePlacements` on a saved reply (`parseChatImagePlacements`, as the mapper and store write
-/// it): the first call per attachment.
+/// it): the first call per attachment. Replies saved before every image recorded its call pair
+/// them only when the pairing is unambiguous (`withInferredImagePlacements`).
 fn image_placements(message: &ChatMessage) -> BTreeMap<String, String> {
-    let mut out = BTreeMap::new();
+    let mut saved: Vec<(String, String)> = Vec::new();
     for entry in message.extra.get("imagePlacements").and_then(|v| v.as_array()).into_iter().flatten() {
         if let (Some(attachment), Some(call)) =
             (entry.get("attachmentId").and_then(|v| v.as_str()), entry.get("toolCallId").and_then(|v| v.as_str()))
+            && !saved.iter().any(|(id, _)| id == attachment)
         {
-            out.entry(attachment.to_owned()).or_insert_with(|| call.to_owned());
+            saved.push((attachment.to_owned(), call.to_owned()));
         }
     }
-    out
+    let attachments = message.attachments.as_deref().unwrap_or(&[]);
+    let unplaced = |a: &Attachment| a.kind == AttachmentKind::Image && !saved.iter().any(|(id, _)| *id == a.id);
+    // Most replies have every image placed: only an unplaced one is worth the conversion.
+    if message.timeline.is_some()
+        && attachments.iter().any(unplaced)
+        && let Some(timeline) = message.timeline.as_ref().and_then(|t| aiden_json::to_value(t).ok())
+    {
+        let images: Vec<aiden_json::Value> = attachments
+            .iter()
+            .filter(|a| a.kind == AttachmentKind::Image)
+            .map(|a| {
+                let mut image = aiden_json::Object::new();
+                image.insert("id", a.id.as_str().into());
+                image.insert("kind", "image".into());
+                aiden_json::Value::Object(image)
+            })
+            .collect();
+        saved = aiden_chats::with_inferred_image_placements(Some(&timeline), &images, &saved);
+    }
+    saved.into_iter().collect()
 }
 
-/// `imageGenerationRowSlots` for saved images: each image placed at the activity row holding
-/// the call that produced it, the rest trailing the reply. (The generate_image placeholders are
-/// the image-generation-placeholder row.)
+/// The media of one place in a reply: `generate_image` placeholders, then images.
+#[derive(Default)]
+struct ReplyMedia {
+    placeholders: Vec<ImageGenerationSlot>,
+    images: Vec<Attachment>,
+}
+
+/// `imageGenerationRowSlots`: each placeholder and image placed at the activity row holding the
+/// call that produced it, the rest trailing the reply.
 fn image_row_slots(
     rows: Option<&[PresentationRow]>,
+    slots: Vec<ImageGenerationSlot>,
     attachments: &[Attachment],
     placements: &BTreeMap<String, String>,
-) -> (BTreeMap<String, Vec<Attachment>>, Vec<Attachment>) {
+) -> (BTreeMap<String, ReplyMedia>, ReplyMedia) {
     let mut row_key_by_call: BTreeMap<&str, &str> = BTreeMap::new();
     for row in rows.unwrap_or_default() {
         if let PresentationRow::Activity { key, steps, .. } = row {
@@ -328,12 +357,18 @@ fn image_row_slots(
             }
         }
     }
-    let mut by_row_key: BTreeMap<String, Vec<Attachment>> = BTreeMap::new();
-    let mut trailing = Vec::new();
+    let mut by_row_key: BTreeMap<String, ReplyMedia> = BTreeMap::new();
+    let mut trailing = ReplyMedia::default();
+    for slot in slots {
+        match row_key_by_call.get(slot.tool_call_id.as_str()) {
+            Some(row_key) => by_row_key.entry((*row_key).to_owned()).or_default().placeholders.push(slot),
+            None => trailing.placeholders.push(slot),
+        }
+    }
     for attachment in attachments {
         match placements.get(&attachment.id).and_then(|call| row_key_by_call.get(call.as_str())) {
-            Some(row_key) => by_row_key.entry((*row_key).to_owned()).or_default().push(attachment.clone()),
-            None => trailing.push(attachment.clone()),
+            Some(row_key) => by_row_key.entry((*row_key).to_owned()).or_default().images.push(attachment.clone()),
+            None => trailing.images.push(attachment.clone()),
         }
     }
     (by_row_key, trailing)
@@ -413,9 +448,35 @@ fn reply_view<H: TranscriptHost + 'static>(
     let image_chat = (!streaming && host.image_actions_offered())
         .then(|| host.transcript().chat_id.as_str())
         .filter(|id| !id.is_empty());
-    let (row_images, trailing_images) = match (rows.as_deref(), reply.timeline) {
-        (Some(rows), Some(_)) => image_row_slots(Some(rows), reply.attachments, &reply.image_placements),
-        _ => (BTreeMap::new(), reply.attachments.to_vec()),
+    // Only a live reply shows placeholders; an image one is revealing is not in the grid too.
+    let generating = if streaming {
+        crate::image_generation::reconcile(
+            &ui.image_slots,
+            crate::image_generation::SlotsInput {
+                timeline: reply.timeline,
+                attachments: reply.attachments,
+                placements: &reply.image_placements,
+                now: host.now_ms(),
+            },
+        )
+    } else {
+        crate::image_generation::Slots::default()
+    };
+    let shown: Vec<Attachment> =
+        reply.attachments.iter().filter(|a| !generating.hidden_attachment_ids.contains(&a.id)).cloned().collect();
+    let (row_media, trailing_media) =
+        image_row_slots(reply.timeline.and(rows.as_deref()), generating.slots, &shown, &reply.image_placements);
+    let media_at = |key: &str, media: &ReplyMedia| -> Vec<El> {
+        let mut views: Vec<El> = media
+            .placeholders
+            .iter()
+            .map(|slot| crate::image_generation::view(host, row_key, slot, paused, theme))
+            .collect();
+        views.extend(
+            crate::attachments::view(host, key, &media.images, false, image_chat, theme)
+                .map(|images| crate::chat_find_bar::painted(find, images)),
+        );
+        views
     };
     let render_subagents = |slot_id: &str| -> Option<El> {
         let sub = reply.subagents.as_ref()?;
@@ -489,17 +550,8 @@ fn reply_view<H: TranscriptHost + 'static>(
                             }
                         }
                         // Images sit at their producing call's row (`imageGenerationRowSlots`).
-                        if let Some(images) = row_images.get(key)
-                            && let Some(media) = crate::attachments::view(
-                                host,
-                                &format!("{row_key}-{key}"),
-                                images,
-                                false,
-                                image_chat,
-                                theme,
-                            )
-                        {
-                            out.push(crate::chat_find_bar::painted(find, media));
+                        if let Some(media) = row_media.get(key) {
+                            out.extend(media_at(&format!("{row_key}-{key}"), media));
                         }
                         if let Some(visuals) = ui_slots.by_row_key.get(key) {
                             for visual in visuals {
@@ -617,9 +669,7 @@ fn reply_view<H: TranscriptHost + 'static>(
             theme,
         ));
     }
-    if let Some(media) = crate::attachments::view(host, row_key, &trailing_images, false, image_chat, theme) {
-        out.push(crate::chat_find_bar::painted(find, media));
-    }
+    out.extend(media_at(row_key, &trailing_media));
     let actions_key = format!("{row_key}-actions");
     let copied = ui.copied.as_ref().is_some_and(|(k, _)| *k == format!("{actions_key}-copy"));
     let fork = if streaming { None } else { reply.fork.as_ref() };
@@ -837,7 +887,7 @@ fn live_row<H: TranscriptHost + 'static>(
         html_placements: &snap.streaming_html_placements,
         html_wide: &snap.streaming_wide_visuals,
         html_drafts: &snap.streaming_html_drafts,
-        image_placements: BTreeMap::new(),
+        image_placements: snap.streaming_artifact_placements.clone(),
         footer: None,
         fork: None,
         retain: snap.retain_latest_work_details && settling_index.is_none_or(|i| i >= plan.latest_exchange_start),
@@ -1813,6 +1863,16 @@ pub fn sync_with_tx<H: TranscriptHost + 'static>(host: &mut H, mut tx: Option<&m
                 }
             }
         }
+    }
+    // The live reply's `generate_image` placeholders (`useImageGenerationSlots`).
+    let generating = plan.live_visible.then(|| crate::image_generation::SlotsInput {
+        timeline: live_tl.as_ref(),
+        attachments: &snap.streaming_artifacts,
+        placements: &snap.streaming_artifact_placements,
+        now,
+    });
+    if let Some(due) = crate::image_generation::sync(&mut host.transcript_ui_mut().image_slots, generating, reduced) {
+        next = Some(next.map_or(due, |n| n.min(due)));
     }
     // `HtmlArtifactFrame` mounts, preview fetches, settle timers and theme pushes.
     if let Some(due) = crate::html_frame::sync(host) {

@@ -17,6 +17,12 @@ pub fn is_gemini_usage_scope(value: Option<&str>) -> bool {
     matches!(value, Some("transcription_only" | "models_and_transcription"))
 }
 
+/// `defaultGeminiUsageScope`: existing configured users keep the chat-model access they had before
+/// scopes existed.
+pub fn default_gemini_usage_scope(stored: Option<&str>, has_key: bool) -> &str {
+    stored.unwrap_or(if has_key { "models_and_transcription" } else { "transcription_only" })
+}
+
 pub trait VoiceProviderResolverDeps {
     fn settings(&self) -> VoiceProviderSettings;
     fn installed_models(&self) -> Result<Vec<String>, String>;

@@ -838,6 +838,9 @@ pub struct AssistantLiveDependencies {
     pub open_settings: Option<OpenSettingsFn>,
 }
 
+/// The permissions [`AssistantLiveView::computer_use_permissions`] carries.
+pub use aiden_computer_use::platform::ComputerUsePermissions;
+
 /// The window's view of the controller (`AssistantLiveController`).
 #[derive(Clone, Debug)]
 pub struct AssistantLiveView {

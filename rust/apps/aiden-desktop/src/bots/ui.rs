@@ -1095,20 +1095,16 @@ fn bot_chat_pane_route_view(s: &App) -> El {
     container
 }
 
-/// `BOT_PANEL_WIDTH_BOUNDS` (`environment-panel-layout.ts`): lists and a plain text viewer need less
-/// room than the workspace panel.
-const BOT_PANEL_MIN_WIDTH: f32 = 400.0;
-const BOT_PANEL_DEFAULT_WIDTH: f32 = 440.0;
-
 /// Where the Bot panel goes: beside the chat while the chat keeps a usable column, else over it.
 fn bot_panel_layout(s: &App) -> crate::environment_ui::PanelLayout {
     // Below the split view's breakpoint the sidebar is a sheet over the page and takes no room.
     let container = if s.shell.split.state().compact() { s.viewport().0 } else { s.environment_container_width() };
+    let bounds = aiden_shell_core::environment_layout::BOT_PANEL_WIDTH_BOUNDS;
     crate::environment_ui::resolve_panel_layout_within(
-        BOT_PANEL_DEFAULT_WIDTH,
+        bounds.default as f32,
         container,
-        BOT_PANEL_MIN_WIDTH,
-        crate::environment_ui::MAX_PANEL_WIDTH,
+        bounds.min as f32,
+        bounds.max as f32,
     )
 }
 
@@ -3754,7 +3750,7 @@ fn text_files_body(attachments: &[BotChatAttachment]) -> Result<String, String> 
         .iter()
         .filter(|attachment| !attachment.mime_type.starts_with("image/"))
         .map(|attachment| match &attachment.path {
-            Some(path) => crate::hosts::composer::read_attachment(std::path::Path::new(path)),
+            Some(path) => crate::attachment_intake::read_attachment(std::path::Path::new(path)),
             None => Err(format!("Couldn’t read {}.", attachment.name)),
         })
         .collect::<Result<Vec<_>, _>>()?;
@@ -3817,7 +3813,7 @@ pub(super) fn attach_bot_files(app: &mut App, bot_id: &str, paths: &[PathBuf]) {
         return;
     }
     for path in paths {
-        match crate::hosts::composer::read_attachment(path) {
+        match crate::attachment_intake::read_attachment(path) {
             Ok(file) => {
                 let id = format!("attachment-{}", app.env.ids.uuid());
                 app.bots_ui.chat_pane.add_attachment(BotChatAttachment {

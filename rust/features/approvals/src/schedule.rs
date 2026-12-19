@@ -68,7 +68,7 @@ fn unsafe_approval_code_point(cp: u32, multiline: bool) -> bool {
 }
 
 /// `safeApprovalText`: a non-empty, untrimmed-free string within `limit` UTF-16 units.
-fn safe_approval_text(value: Option<&Value>, limit: usize, multiline: bool) -> bool {
+pub(crate) fn safe_approval_text(value: Option<&Value>, limit: usize, multiline: bool) -> bool {
     let Some(s) = value.and_then(Value::as_str) else { return false };
     !s.is_empty()
         && s.encode_utf16().count() <= limit
@@ -471,6 +471,9 @@ pub fn schedule_approval_view(
         .label("Task details")
         .focusable(true)
         .tab_index(0)
+        .shrink()
+        .min_h(0.0)
+        .scroll(rune::ScrollSpec::default())
         .gap(8.0)
         .child(summary_well);
 

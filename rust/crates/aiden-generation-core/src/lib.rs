@@ -10,9 +10,11 @@
 //! | [`coalescer`] | `main/services/generation-delta-coalescer.ts` |
 //! | [`settlement`] | `main/services/generation-settlement.ts` |
 //! | [`messages`] | `main/services/generation-messages.ts` |
+//! | [`image_references`] | `main/services/pi-model-image-references.ts` |
 //! | [`compaction`] | `renderer/shared/compaction.ts` |
 //! | [`prompt_cache`] | `main/services/prompt-cache-breakpoints.ts` |
 //! | [`thinking_reconcile`] | `main/services/chat-thinking-level-reconcile.ts` |
+//! | [`workspace_authority`] | `main/services/chat-workspace-authority.ts` |
 //! | [`managed_run`] | `main/services/pi-managed-run-state.ts` |
 //! | [`runtime_events`] | `main/services/pi-runtime-events.ts` |
 //! | [`channels`] | `renderer/preload-channels.ts` (notification channels) |
@@ -26,6 +28,7 @@ pub mod coalescer;
 pub mod compaction;
 pub mod context;
 pub mod contracts;
+pub mod image_references;
 pub mod managed_run;
 pub mod messages;
 pub mod private_failure;
@@ -35,3 +38,4 @@ pub mod runtime_events;
 pub mod settlement;
 pub mod thinking_reconcile;
 pub mod timeline;
+pub mod workspace_authority;

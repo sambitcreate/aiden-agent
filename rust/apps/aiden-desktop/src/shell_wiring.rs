@@ -121,6 +121,47 @@ impl SafeDocumentOwner {
     }
 }
 
+impl SafeDocumentOwner {
+    /// Whether the document has gone.
+    pub(crate) fn destroyed(&self) -> bool {
+        self.registry.destroyed.load(Ordering::SeqCst)
+    }
+
+    /// Adds a listener, or calls it at once when the document has gone. The result removes it.
+    fn listen(&self, listener: Box<dyn Fn() + Send + Sync>) -> impl FnOnce() + Send + Sync + use<> {
+        let id = if self.destroyed() {
+            listener();
+            None
+        } else {
+            let id = self.registry.next_listener.fetch_add(1, Ordering::SeqCst);
+            self.registry.listeners.lock().unwrap_or_else(PoisonError::into_inner).push((id, listener));
+            Some(id)
+        };
+        let registry = Arc::clone(&self.registry);
+        move || {
+            registry.listeners.lock().unwrap_or_else(PoisonError::into_inner).retain(|(kept, _)| Some(*kept) != id);
+        }
+    }
+}
+
+impl aiden_studio::StudioAssetGrantOwner for SafeDocumentOwner {
+    fn id(&self) -> u64 {
+        self.id
+    }
+
+    fn document_id(&self) -> &str {
+        &self.document_id
+    }
+
+    fn is_destroyed(&self) -> bool {
+        self.destroyed()
+    }
+
+    fn on_invalidated(&self, listener: Box<dyn Fn() + Send + Sync>) -> aiden_studio::InvalidationUnsubscribe {
+        Box::new(self.listen(listener))
+    }
+}
+
 impl DocumentOwner for SafeDocumentOwner {
     fn id(&self) -> u64 {
         self.id
@@ -135,16 +176,7 @@ impl DocumentOwner for SafeDocumentOwner {
     }
 
     fn on_invalidated(&self, listener: Box<dyn Fn() + Send + Sync>) -> Unsubscribe {
-        if self.is_destroyed() {
-            listener();
-            return Box::new(|| {});
-        }
-        let id = self.registry.next_listener.fetch_add(1, Ordering::SeqCst);
-        self.registry.listeners.lock().unwrap_or_else(PoisonError::into_inner).push((id, listener));
-        let registry = Arc::clone(&self.registry);
-        Box::new(move || {
-            registry.listeners.lock().unwrap_or_else(PoisonError::into_inner).retain(|(existing, _)| *existing != id);
-        })
+        Box::new(self.listen(listener))
     }
 }
 
@@ -363,6 +395,15 @@ impl App {
     /// Routes window close requests through `aiden_shell_core::lifecycle` (`CloseFlow`,
     /// `LifecycleCheck`, `should_quit_after_all_windows_close`).
     pub fn handle_close_request(&mut self, tx: &mut rune::Tx) -> rune::CloseResponse {
+        // NOTE V7-2: unsaved Images edits and image requests on the wire ask first.
+        if !crate::create_images::may_close(self, crate::create_images::CloseRequest::Window, tx) {
+            return rune::CloseResponse::Defer;
+        }
+        self.finish_close_request(tx)
+    }
+
+    /// The close itself, once nothing holds it.
+    pub(crate) fn finish_close_request(&mut self, tx: &mut rune::Tx) -> rune::CloseResponse {
         if self.shell_cores.window.destroyed || !self.shell_cores.lifecycle_check.try_begin() {
             return rune::CloseResponse::Defer;
         }
@@ -411,6 +452,7 @@ impl App {
     pub fn invalidate_document_owners(&mut self) {
         self.shell_cores.app_navigation.invalidate(self.shell_cores.document_id_num, &self.shell_cores.document_id);
         self.shell_cores.document_owner.invalidate();
+        self.create_images.invalidate_document();
     }
 
     /// Handles an `app:window:*` control command via `aiden_shell_core::window_controls`.
@@ -584,6 +626,18 @@ impl App {
         self.history.truncate(self.history_index + 1);
         self.history.push(route);
         self.history_index = self.history.len() - 1;
+    }
+
+    /// Shows the chat a draft became. The web's draft already sits at its chat's own address, so the
+    /// first send is no navigation: the draft's entry becomes the chat's, with no step for Back.
+    pub(crate) fn enter_promoted_chat(&mut self, chat_id: &str) {
+        let route = Route::Chat { chat_id: chat_id.to_owned() };
+        if matches!(self.route(), Route::Home) {
+            self.sync_guarded_history_to_vec();
+            self.replace_route_in_history(route);
+        } else {
+            self.push_route_to_history(route);
+        }
     }
 
     /// Replaces the current route in both `self.history` and `GuardedHistory`.

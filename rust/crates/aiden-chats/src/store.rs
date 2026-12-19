@@ -1419,15 +1419,15 @@ impl ChatStore {
                             Err(_) => node_base64_decode(data),
                         };
                         let sha256 = self.images.put(&bytes)?;
+                        let size = as_str(a, "mimeType")
+                            .and_then(|mime| crate::image_dimensions::image_pixel_size(mime, data));
                         a.remove("data");
                         a.remove("url");
                         a.insert("sha256", sha256.clone().into());
                         // `imagePixelSize`: stored once so every reader draws the same box.
-                        if let Some(mime) = as_str(a, "mimeType")
-                            && let Some((width, height)) = crate::chat_artifacts::display_image_dimensions(&bytes, mime)
-                        {
-                            a.insert("width", (width as f64).into());
-                            a.insert("height", (height as f64).into());
+                        if let Some((width, height)) = size {
+                            a.insert("width", f64::from(width).into());
+                            a.insert("height", f64::from(height).into());
                         }
                         self.sweeper.note_reference(&sha256);
                     } else {

@@ -17,6 +17,7 @@ mod background_subagent_coordinator_v2;
 mod background_subagent_notices_and_actions;
 mod background_subagent_runtime;
 mod capability_profile;
+mod chat_activity;
 mod eligibility_harness;
 mod forked_context;
 mod forked_context_cached;

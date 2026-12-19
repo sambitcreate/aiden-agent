@@ -117,6 +117,8 @@ pub struct TranscriptUi {
     /// External images: (scope, exact source).
     pub images: BTreeMap<(String, String), ImageEntry>,
     pub reveal: BTreeMap<String, RevealUi>,
+    /// The live reply's `generate_image` placeholders (`useImageGenerationSlots`).
+    pub image_slots: crate::image_generation::ImageSlotsUi,
     /// The transcript stands far from its end: the jump button shows.
     pub far: bool,
     /// When `far` turned on (the button shows after [`JUMP_BUTTON_SHOW_DELAY_MS`]).
@@ -287,6 +289,7 @@ impl Default for TranscriptUi {
             code_previews: BTreeSet::new(),
             images: BTreeMap::new(),
             reveal: BTreeMap::new(),
+            image_slots: crate::image_generation::ImageSlotsUi::default(),
             far: false,
             far_since: None,
             handed_off: BTreeMap::new(),

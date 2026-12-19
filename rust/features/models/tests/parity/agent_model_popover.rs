@@ -99,6 +99,17 @@ fn other_models_opens_the_full_list_and_a_model_from_it_changes_the_model_only()
     assert!(h.state().stops.is_empty());
 }
 
+/// Return presses the popover's buttons, as it does any `<button>`.
+#[test]
+fn return_opens_other_models_with_the_filter_focused() {
+    let mut h = open_popover(Some(slider()));
+    let other = button(&h, "Other models").key().to_owned();
+    h.focus(&other);
+    h.press("Enter");
+    h.settle();
+    assert!(h.by_role("combobox", "Chat model").expect("the filter").info.focused);
+}
+
 /// ts: Back from the list returns to the slider
 #[test]
 fn back_from_the_list_returns_to_the_slider() {

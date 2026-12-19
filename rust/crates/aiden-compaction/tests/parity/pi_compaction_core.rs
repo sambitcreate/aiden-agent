@@ -11,13 +11,17 @@ use aiden_agent_runtime::{CompactionFailure, CompactionPort, CompletionRequest, 
 use aiden_agent_testkit::{FauxModel, TEST_EPOCH_MS, clock, ids, llm_text, memory_session, reply};
 use aiden_compaction::diagnostics::{CompactionCause, CompactionSummaryBudgetError, HostFailure, RecoveryStage};
 use aiden_compaction::facts::{state_update_message, state_update_text};
+use aiden_compaction::session_store::PiCompactionSessionStore;
+use aiden_compaction::vcc::{LocalCompileInput, LocalCompiler, VccFailureCode, local_compiler};
 use aiden_compaction::{
     AccountedSummaryRuntime, CacheRetention, CompactionEvent, CompactionReason, CompactionSettings, Coordinator,
     CoordinatorOptions, DEFAULT_COMPACTION_SETTINGS, ProjectedPressure, ProviderRetry, SummaryRequestMeta,
     SummaryRetryCallbacks, SummaryRetryPolicy, SummaryRuntimePort, WithoutForgottenFactsSession,
     apply_summary_cache_breakpoints, compaction_failure_diagnostic_fields, mark_usage_limit_failure,
 };
-use aiden_generation_core::compaction::{DEFAULT_COMPACTION_KEEP_RECENT_TOKENS, DEFAULT_COMPACTION_RESERVE_TOKENS};
+use aiden_generation_core::compaction::{
+    CompactionEngine, DEFAULT_COMPACTION_KEEP_RECENT_TOKENS, DEFAULT_COMPACTION_RESERVE_TOKENS,
+};
 use aiden_generation_core::prompt_cache::{StableHeadRegistry, anthropic_cache_breakpoints};
 use aiden_json::{Value, json};
 use aiden_pi_ai::faux::faux_model;
@@ -2178,7 +2182,7 @@ async fn switching_a_long_chat_from_a_million_token_model_to_a_272k_model_compac
     }
     let before = session.entries().await.unwrap();
     let built =
-        coordinator(&session, &faux, &current_model, DEFAULT_COMPACTION_SETTINGS, ProviderRetry::default()).unwrap();
+        with_compiler(&session, &faux, &current_model, DEFAULT_COMPACTION_SETTINGS, local_compiler(str::to_owned));
 
     let result = built
         .coordinator
@@ -2467,4 +2471,479 @@ async fn proactive_llm_compaction_still_summarizes_a_genuine_active_turn_prefix_
             .iter()
             .any(|m| matches!(m, AgentMessage::ToolResult(t) if t.tool_call_id == "active-99"))
     );
+}
+
+/// A coordinator whose local compiler is `compiler`.
+fn with_compiler(
+    session: &Arc<MemorySession>,
+    faux: &FauxModel,
+    model: &Model,
+    settings: CompactionSettings,
+    compiler: LocalCompiler,
+) -> Built {
+    let built = coordinator(session, faux, model, settings, ProviderRetry::default()).unwrap();
+    Built { coordinator: built.coordinator.with_local_compiler(compiler), events: built.events }
+}
+
+fn small_model() -> Model {
+    Model { context_window: 8_192.0, ..fixture_model() }
+}
+
+fn says(text: &str) -> AssistantMessage {
+    reply(&structured_summary(text), StopReason::Stop)
+}
+
+async fn append(session: &dyn SessionPort, messages: Vec<AgentMessage>) {
+    for message in messages {
+        session.append_message(&message).await.unwrap();
+    }
+}
+
+fn said(model: &Model, timestamp: f64) -> AgentMessage {
+    AgentMessage::Assistant(assistant(model, Reply { timestamp, ..Reply::default() }))
+}
+
+async fn checkpoints(session: &dyn SessionPort) -> Vec<(String, Vec<AgentMessage>)> {
+    let entries = session.entries().await.unwrap();
+    entries
+        .into_iter()
+        .filter_map(|entry| match entry.kind {
+            EntryKind::Compaction { summary, retained_tail, .. } => Some((summary, retained_tail)),
+            _ => None,
+        })
+        .collect()
+}
+
+const RECOVERY: CompactionSettings =
+    CompactionSettings { enabled: true, reserve_tokens: 1_000.0, keep_recent_tokens: 200.0 };
+
+/// `channelReducer(seen, { fill })`: shrinks only channels carrying the oversized marker. With
+/// `fill`, it returns the largest summary the real compiler accepts for the window it was given.
+fn channel_reducer(seen: &Arc<Mutex<Vec<LocalCompileInput>>>, fill: bool) -> LocalCompiler {
+    let seen = seen.clone();
+    Arc::new(move |input, _signal| {
+        let oversized = to_json_string(&input.preparation.messages_to_summarize).contains("OVERSIZED_HISTORY");
+        let spare = input.context_window - input.preparation.settings.reserve_tokens - 64.0 - 16.0;
+        let filler = if fill { "r".repeat(spare.max(0.0) as usize * 4) } else { String::new() };
+        let result = local_result(&input, &format!("REDUCED_HISTORY_CANARY {filler}"), Vec::new());
+        seen.lock().unwrap().push(input);
+        Box::pin(async move { if oversized { Ok(result) } else { Err(VccFailureCode::InsufficientReduction) } })
+    })
+}
+
+fn local_result(
+    input: &LocalCompileInput,
+    summary: &str,
+    retained_tail: Vec<AgentMessage>,
+) -> aiden_compaction::engine::CompactionResult {
+    aiden_compaction::engine::CompactionResult {
+        summary: summary.to_owned(),
+        tokens_before: input.preparation.tokens_before,
+        usage: None,
+        retained_tail,
+        details: json!({ "engine": "vcc", "version": 1 }),
+    }
+}
+
+/// ts: a local compaction keeps a retained tail whose state update carries a memory fact
+#[tokio::test(start_paused = true)]
+async fn a_local_compaction_keeps_a_retained_tail_whose_state_update_carries_a_memory_fact() {
+    let model = fixture_model();
+    let faux = FauxModel::with_model(model.clone(), Vec::new());
+    let session = memory_session("memory-facts-local");
+    let last = history_with_memory_updates(session.as_ref(), &model).await;
+    let built = with_compiler(&session, &faux, &model, TIGHT, local_compiler(str::to_owned));
+    let coordinator = built.coordinator.with_engine(CompactionEngine::Vcc);
+
+    let result = coordinator.check(&last, &[]).await.unwrap();
+
+    assert!(result.compacted, "{:?}", result.error_message);
+    assert!(faux.completions().is_empty());
+    let (summary, tail) = checkpoints(session.as_ref()).await.pop().unwrap();
+    assert!(summary.contains("[Session Goal]") || summary.contains("[user]"), "a compiled summary: {summary}");
+    assert!(!summary.contains("REMOVED_FACT_CANARY") && !summary.contains("KEPT_FACT_CANARY"));
+    assert!(to_json_string(&tail).contains("KEPT_FACT_CANARY"));
+}
+
+/// ts: ${mode} small-model compaction reduces retained content and survives restart
+#[tokio::test(start_paused = true)]
+async fn small_model_compaction_reduces_retained_content_and_survives_restart() {
+    for mode in ["manual", "automatic"] {
+        let root = TempRoot::new();
+        let store = || PiCompactionSessionStore::new(root.path(), clock(), ids());
+        let model = small_model();
+        let faux = FauxModel::with_model(model.clone(), Vec::new());
+        faux.set_summaries((0..10).map(|_| says("small model")).collect());
+        let session = store().open_chat("small-budget").await.unwrap();
+        let at = |input: f64, timestamp: f64| assistant(&model, Reply { input, timestamp, ..Reply::default() });
+        let last = at(7_000.0, 40.0);
+        append(
+            session.as_ref(),
+            vec![
+                user(&format!("OLD_PAYLOAD {}", "x".repeat(8_000)), 10.0),
+                AgentMessage::Assistant(at(2_000.0, 15.0)),
+                user(&format!("middle context {}", "y".repeat(16_000)), 20.0),
+                AgentMessage::Assistant(at(6_000.0, 25.0)),
+                user("recent request", 30.0),
+                AgentMessage::Assistant(last.clone()),
+            ],
+        )
+        .await;
+        let build = |session: Arc<dyn SessionPort>| {
+            coordinator_for_port(session, &faux, &model, DEFAULT_COMPACTION_SETTINGS, ProviderRetry::default())
+                .unwrap()
+                .coordinator
+                .with_local_compiler(local_compiler(str::to_owned))
+        };
+        let coordinator = build(session.clone());
+        let result = if mode == "manual" {
+            coordinator.compact_now(None).await.unwrap()
+        } else {
+            coordinator.check(&last, &[]).await.unwrap()
+        };
+        assert_eq!(result.error_message, None, "{mode}");
+        assert!(result.compacted && !result.should_retry, "{mode}");
+
+        let reopened = store().open_chat("small-budget").await.unwrap();
+        let messages = to_json_string(&reopened.build_context().await.unwrap().messages);
+        assert!(!messages.contains("OLD_PAYLOAD"), "{mode}");
+        assert!(messages.contains("recent request"), "{mode}");
+        // The next turn comes after the checkpoint.
+        let later = TEST_EPOCH_MS as f64 * 2.0;
+        let next = at(300.0, later + 1.0);
+        append(reopened.as_ref(), vec![user("next request", later), AgentMessage::Assistant(next.clone())]).await;
+        assert!(!build(reopened.clone()).check(&next, &[]).await.unwrap().compacted, "{mode}");
+        assert_eq!(checkpoints(reopened.as_ref()).await.len(), 1, "{mode}");
+    }
+}
+
+/// ts: ${mode} long-history small-model summary recovers through bounded local preparation
+#[tokio::test(start_paused = true)]
+async fn long_history_small_model_summary_recovers_through_bounded_local_preparation() {
+    for mode in ["manual", "automatic"] {
+        let model = small_model();
+        let faux = FauxModel::with_model(model.clone(), Vec::new());
+        faux.set_summaries(vec![says("bounded-recovery")]);
+        let session = memory_session("long-history");
+        let at = |timestamp: f64| assistant(&model, Reply { input: 7_000.0, timestamp, ..Reply::default() });
+        for turn in 0..10 {
+            let turn = f64::from(turn) * 2.0;
+            let old = user(&format!("old context {}", "x".repeat(8_000)), turn);
+            append(session.as_ref(), vec![old, AgentMessage::Assistant(at(turn + 1.0))]).await;
+        }
+        let last = at(31.0);
+        append(session.as_ref(), vec![user("recent request", 30.0), AgentMessage::Assistant(last.clone())]).await;
+        let before = session.entries().await.unwrap();
+        let built = with_compiler(&session, &faux, &model, DEFAULT_COMPACTION_SETTINGS, local_compiler(str::to_owned));
+
+        let result = if mode == "manual" {
+            built.coordinator.compact_now(None).await.unwrap()
+        } else {
+            built.coordinator.check(&last, &[]).await.unwrap()
+        };
+
+        assert!(result.compacted && !result.should_retry, "{mode}: {:?}", result.error_message);
+        let requests = faux.completions();
+        assert_eq!(requests.len(), 1, "{mode}");
+        assert!(request_json(&requests[0]).len() < 20_000, "the provider receives the reduced summary");
+        assert_eq!(session.entries().await.unwrap()[..before.len()], before[..], "{mode}");
+        assert_eq!(compaction_count(&session).await, 1, "{mode}");
+        assert!(to_json_string(&result.messages).contains("bounded-recovery"), "{mode}");
+    }
+}
+
+/// ts: summary preflight includes output reserve and fails closed when no channel can shrink
+#[tokio::test(start_paused = true)]
+async fn summary_preflight_includes_output_reserve_and_fails_closed_when_no_channel_can_shrink() {
+    let model = Model { max_tokens: 1_000.0, ..fixture_model() };
+    let faux = FauxModel::with_model(model.clone(), Vec::new());
+    faux.set_summaries(vec![says("must not be requested")]);
+    let session = memory_session("no-channel");
+    append(session.as_ref(), vec![user("short old request", 10.0), said(&model, 20.0)]).await;
+    let compiles = Arc::new(AtomicUsize::new(0));
+    let retries = Arc::new(AtomicUsize::new(0));
+    let counted = compiles.clone();
+    let built = with_compiler(
+        &session,
+        &faux,
+        &model,
+        CompactionSettings { enabled: true, reserve_tokens: 900.0, keep_recent_tokens: 100.0 },
+        Arc::new(move |_input, _signal| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Err(VccFailureCode::WorkerFailed) })
+        }),
+    );
+    let bump = |retries: &Arc<AtomicUsize>| {
+        let retries = retries.clone();
+        move || {
+            retries.fetch_add(1, Ordering::SeqCst);
+        }
+    };
+    let (scheduled, started, finished) = (bump(&retries), bump(&retries), bump(&retries));
+    let coordinator = built.coordinator.with_summary_retry_callbacks(SummaryRetryCallbacks {
+        on_retry_scheduled: Some(Arc::new(move |_, _, _, _| scheduled())),
+        on_retry_attempt_start: Some(Arc::new(started)),
+        on_retry_finished: Some(Arc::new(move |_, _, _| finished())),
+    });
+
+    let result = coordinator.compact_now(None).await.unwrap();
+
+    assert_eq!(result.failure_code, Some(CompactionFailure::CompactionFailed));
+    // Everything is kept, so there is no history to reduce: the output reserve alone overflows.
+    assert!(result.error_message.unwrap_or_default().contains("summary exceeds"));
+    assert_eq!(compiles.load(Ordering::SeqCst), 0);
+    assert!(faux.completions().is_empty());
+    assert_eq!(retries.load(Ordering::SeqCst), 0);
+    let events = built.events.lock().unwrap().clone();
+    assert!(matches!(events.as_slice(), [CompactionEvent::Start { .. }, CompactionEvent::End { .. }]));
+    assert_eq!(compaction_count(&session).await, 0);
+}
+
+/// ts: oversized recovery keeps the journal intact when local reduction fails
+#[tokio::test(start_paused = true)]
+async fn oversized_recovery_keeps_the_journal_intact_when_local_reduction_fails() {
+    let model = small_model();
+    let faux = FauxModel::with_model(model.clone(), Vec::new());
+    faux.set_summaries(vec![says("must not be requested")]);
+    let session = memory_session("failed-reduction");
+    append(
+        session.as_ref(),
+        vec![
+            user(&format!("old {}", "x".repeat(40_000)), 10.0),
+            said(&model, 11.0),
+            user(&format!("latest {}", "l".repeat(1_200)), 20.0),
+            said(&model, 21.0),
+        ],
+    )
+    .await;
+    let before = session.entries().await.unwrap();
+    let failing: LocalCompiler = Arc::new(|_input, _signal| Box::pin(async { Err(VccFailureCode::WorkerFailed) }));
+    let built = with_compiler(&session, &faux, &model, RECOVERY, failing);
+
+    let result = built.coordinator.compact_now(None).await.unwrap();
+
+    assert_eq!(result.failure_code, Some(CompactionFailure::CompactionFailed));
+    assert_eq!(result.error_message.as_deref(), Some(VccFailureCode::WorkerFailed.message()));
+    assert!(faux.completions().is_empty());
+    assert_eq!(session.entries().await.unwrap(), before);
+}
+
+/// ts: summary preflight reduces high-density Unicode before the provider call
+#[tokio::test(start_paused = true)]
+async fn summary_preflight_reduces_high_density_unicode_before_the_provider_call() {
+    let model = small_model();
+    let faux = FauxModel::with_model(model.clone(), Vec::new());
+    faux.set_summaries(vec![says("unicode-recovery")]);
+    let session = memory_session("dense-unicode");
+    append(
+        session.as_ref(),
+        vec![
+            user(&"漢".repeat(20_000), 10.0),
+            said(&model, 20.0),
+            user(&format!("retained suffix {}", "x".repeat(16_000)), 30.0),
+            said(&model, 40.0),
+        ],
+    )
+    .await;
+    let built = with_compiler(&session, &faux, &model, DEFAULT_COMPACTION_SETTINGS, local_compiler(str::to_owned));
+
+    let result = built.coordinator.compact_now(None).await.unwrap();
+
+    assert!(result.compacted, "{:?}", result.error_message);
+    let requests = faux.completions();
+    assert_eq!(requests.len(), 1);
+    assert!(request_json(&requests[0]).encode_utf16().count() < 20_000);
+    assert_eq!(compaction_count(&session).await, 1);
+}
+
+/// ts: oversized recovery keeps the split-turn prefix in its own Pi summary channel
+#[tokio::test(start_paused = true)]
+async fn oversized_recovery_keeps_the_split_turn_prefix_in_its_own_pi_summary_channel() {
+    let model = small_model();
+    let faux = FauxModel::with_model(model.clone(), Vec::new());
+    faux.set_summaries(vec![says("history-half"), reply(&split_summary("prefix-half"), StopReason::Stop)]);
+    let session = memory_session("oversized-split-turn");
+    let progress = |text: &str, timestamp: f64| {
+        AgentMessage::Assistant(assistant(&model, Reply { text, timestamp, ..Reply::default() }))
+    };
+    append(
+        session.as_ref(),
+        vec![
+            user(&format!("OVERSIZED_HISTORY {}", "x".repeat(40_000)), 10.0),
+            said(&model, 11.0),
+            user("PREFIX_REQUEST_CANARY please continue the work", 20.0),
+            progress(&format!("prefix progress {}", "p".repeat(1_600)), 21.0),
+            progress(&format!("retained suffix {}", "s".repeat(2_400)), 22.0),
+        ],
+    )
+    .await;
+    let seen = Arc::default();
+    let settings = CompactionSettings { keep_recent_tokens: 500.0, ..RECOVERY };
+    let built = with_compiler(&session, &faux, &model, settings, channel_reducer(&seen, false));
+
+    let result = built.coordinator.compact_now(None).await.unwrap();
+
+    assert!(result.compacted, "{:?}", result.error_message);
+    // Only the oversized history is reduced; the prefix request fits and stays raw.
+    let seen = std::mem::take(&mut *seen.lock().unwrap());
+    assert_eq!(seen.len(), 1);
+    assert!(!seen[0].preparation.is_split_turn);
+    assert_eq!(seen[0].preparation.previous_summary, None);
+    let reduced = to_json_string(&seen[0].preparation.messages_to_summarize);
+    assert!(reduced.contains("OVERSIZED_HISTORY") && !reduced.contains("PREFIX_REQUEST_CANARY"));
+    let requests: Vec<String> = faux.completions().iter().map(request_json).collect();
+    assert_eq!(requests.len(), 2);
+    assert!(requests[0].contains("REDUCED_HISTORY_CANARY") && !requests[0].contains("PREFIX_REQUEST_CANARY"));
+    assert!(requests[1].contains("PREFIX of a turn") && requests[1].contains("PREFIX_REQUEST_CANARY"));
+    let (summary, _) = checkpoints(session.as_ref()).await.pop().unwrap();
+    for part in ["history-half", "Turn Context (split turn)", "prefix-half"] {
+        assert!(summary.contains(part), "{part}");
+    }
+}
+
+/// A chat with one checkpoint whose next compaction has an oversized history.
+async fn oversized_after_checkpoint(
+    prior: &str,
+    updated: &str,
+    fill: bool,
+) -> (Arc<MemorySession>, Vec<String>, Vec<LocalCompileInput>) {
+    let model = small_model();
+    let faux = FauxModel::with_model(model.clone(), Vec::new());
+    faux.set_summaries(vec![says(prior), says(updated)]);
+    let session = memory_session("oversized-previous-summary");
+    append(
+        session.as_ref(),
+        vec![
+            user(&format!("first goal {}", "a".repeat(2_000)), 10.0),
+            said(&model, 11.0),
+            user("first follow-up", 12.0),
+            said(&model, 13.0),
+        ],
+    )
+    .await;
+    let seen = Arc::default();
+    let built = with_compiler(&session, &faux, &model, RECOVERY, channel_reducer(&seen, fill));
+    assert!(built.coordinator.compact_now(None).await.unwrap().compacted);
+    assert!(seen.lock().unwrap().is_empty(), "a fitting summary does not enter recovery");
+    append(
+        session.as_ref(),
+        vec![
+            user(&format!("OVERSIZED_HISTORY {}", "x".repeat(40_000)), 20.0),
+            said(&model, 21.0),
+            user(&format!("latest request {}", "l".repeat(1_200)), 22.0),
+            said(&model, 23.0),
+        ],
+    )
+    .await;
+    let result = built.coordinator.compact_now(None).await.unwrap();
+    assert!(result.compacted, "{:?}", result.error_message);
+    let requests = faux.completions()[1..].iter().map(request_json).collect();
+    let seen = seen.lock().unwrap().clone();
+    (session, requests, seen)
+}
+
+/// Whether the request carries `text` inside its previous-summary block.
+fn carries_previous_summary(request: &str, text: &str) -> bool {
+    request.split_once("<previous-summary>").is_some_and(|(_, rest)| rest.contains(text))
+}
+
+/// ts: oversized recovery merges the prior checkpoint through Pi's previous-summary update
+#[tokio::test(start_paused = true)]
+async fn oversized_recovery_merges_the_prior_checkpoint_through_pis_previous_summary_update() {
+    let (session, requests, seen) =
+        oversized_after_checkpoint("PRIOR_GOAL_CANARY", "updated-after-recovery", false).await;
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].preparation.previous_summary, None, "the reducer never re-embeds the prior checkpoint");
+    assert_eq!(requests.len(), 1);
+    assert!(requests[0].contains("REDUCED_HISTORY_CANARY"));
+    assert!(carries_previous_summary(&requests[0], "PRIOR_GOAL_CANARY"));
+    let written = checkpoints(session.as_ref()).await;
+    assert_eq!(written.len(), 2);
+    assert!(written[1].0.contains("updated-after-recovery"));
+}
+
+/// ts: oversized recovery budgets the reduction against the prior checkpoint and final request reserves
+#[tokio::test(start_paused = true)]
+async fn oversized_recovery_budgets_the_reduction_against_the_prior_checkpoint_and_final_request_reserves() {
+    // The structured summary states its label twice, as in TS: a large prior checkpoint that the
+    // update request must carry again.
+    let prior = format!("PRIOR_GOAL_CANARY {}", "g".repeat(14_000));
+    let (session, requests, seen) = oversized_after_checkpoint(&prior, "fits-after-budgeted-reduction", true).await;
+    assert_eq!(seen.len(), 1, "the first budgeted reduction already fits");
+    assert!(seen[0].context_window - RECOVERY.reserve_tokens < 4_500.0, "budget {}", seen[0].context_window);
+    assert_eq!(requests.len(), 1);
+    assert!(carries_previous_summary(&requests[0], "PRIOR_GOAL_CANARY"));
+    assert!(requests[0].contains("REDUCED_HISTORY_CANARY"));
+    assert_eq!(checkpoints(session.as_ref()).await.len(), 2);
+}
+
+/// ts: oversized recovery fails closed as a local-compiler cause when no reduction fits
+#[tokio::test(start_paused = true)]
+async fn oversized_recovery_fails_closed_as_a_local_compiler_cause_when_no_reduction_fits() {
+    let model = small_model();
+    let faux = FauxModel::with_model(model.clone(), Vec::new());
+    faux.set_summaries(vec![says("must not be requested")]);
+    let session = memory_session("oversized-no-fit");
+    append(
+        session.as_ref(),
+        vec![
+            user(&format!("OVERSIZED_HISTORY {}", "x".repeat(40_000)), 10.0),
+            said(&model, 11.0),
+            user(&format!("latest {}", "l".repeat(1_200)), 20.0),
+            said(&model, 21.0),
+        ],
+    )
+    .await;
+    let before = session.entries().await.unwrap();
+    let compiles = Arc::new(AtomicUsize::new(0));
+    let counted = compiles.clone();
+    // Ignores the window it is given, as a pathological estimate mismatch would.
+    let oversized: LocalCompiler = Arc::new(move |input, _signal| {
+        counted.fetch_add(1, Ordering::SeqCst);
+        let result = local_result(&input, &"漢".repeat(8_000), Vec::new());
+        Box::pin(async move { Ok(result) })
+    });
+    let built = with_compiler(&session, &faux, &model, RECOVERY, oversized);
+
+    let result = built.coordinator.compact_now(None).await.unwrap();
+
+    assert!(!result.compacted);
+    assert_eq!(result.error_message.as_deref(), Some(VccFailureCode::InsufficientReduction.message()));
+    assert!((1..=3).contains(&compiles.load(Ordering::SeqCst)));
+    assert!(faux.completions().is_empty());
+    assert_eq!(session.entries().await.unwrap(), before);
+}
+
+/// ts: system-only proactive input retains local VCC compaction behavior
+#[tokio::test(start_paused = true)]
+async fn system_only_proactive_input_retains_local_vcc_compaction_behavior() {
+    let model = fixture_model();
+    let faux = FauxModel::with_model(model.clone(), Vec::new());
+    let session = memory_session("system-only-vcc");
+    let current = user("Current request", 2.0);
+    append(session.as_ref(), vec![sys_msg("Required policy", None, 1.0), current.clone()]).await;
+    let compiles = Arc::new(AtomicUsize::new(0));
+    let (counted, tail) = (compiles.clone(), current.clone());
+    let compiler: LocalCompiler = Arc::new(move |input, _signal| {
+        counted.fetch_add(1, Ordering::SeqCst);
+        let result = local_result(&input, "LOCAL_POLICY_STATE", vec![tail.clone()]);
+        Box::pin(async move { Ok(result) })
+    });
+    let built = with_compiler(&session, &faux, &model, TIGHT, compiler);
+
+    let result = built
+        .coordinator
+        .with_engine(CompactionEngine::Vcc)
+        .check_context_pressure_projected(Some(ProjectedPressure {
+            context_tokens: 950.0,
+            compressible_history_messages: 1,
+            should_compact: true,
+        }))
+        .await
+        .unwrap();
+
+    assert!(result.compacted, "{:?}", result.error_message);
+    assert_eq!(compiles.load(Ordering::SeqCst), 1);
+    assert!(faux.completions().is_empty());
+    assert!(session.build_context().await.unwrap().messages.contains(&current));
 }

@@ -11,6 +11,7 @@ workspace = true
 [dependencies]
 aiden-agent-core.workspace = true
 aiden-agent-runtime.workspace = true
+aiden-approvals.workspace = true
 aiden-artifacts.workspace = true
 aiden-chats.workspace = true
 aiden-composer-core.workspace = true
@@ -18,6 +19,7 @@ aiden-core.workspace = true
 aiden-fs.workspace = true
 aiden-generation-core.workspace = true
 aiden-genui-core.workspace = true
+aiden-image-generation.workspace = true
 aiden-json.workspace = true
 aiden-pi-ai.workspace = true
 aiden-shared.workspace = true

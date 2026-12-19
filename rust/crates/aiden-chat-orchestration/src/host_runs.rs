@@ -295,6 +295,12 @@ impl HostRunRegistry {
         }
     }
 
+    /// `maxRuns`: how many runs are kept before the oldest is dropped.
+    pub fn with_max_runs(mut self, max_runs: usize) -> Self {
+        self.max_runs = max_runs.max(1);
+        self
+    }
+
     fn now(&self) -> f64 {
         (self.now)()
     }
@@ -584,11 +590,13 @@ impl HostRunRegistry {
         self.prune_resolutions();
     }
 
+    /// The least recently changed ended run, else the least recently changed live one.
     fn oldest_evictable(&self) -> Option<String> {
         let runs = lock(&self.runs);
+        let any_terminal = runs.values().any(|run| run.state.is_terminal());
         runs.values()
-            .filter(|run| run.state.is_terminal())
-            .min_by(|left, right| left.started_at.partial_cmp(&right.started_at).unwrap_or(std::cmp::Ordering::Equal))
+            .filter(|run| !any_terminal || run.state.is_terminal())
+            .min_by(|left, right| left.updated_at.partial_cmp(&right.updated_at).unwrap_or(std::cmp::Ordering::Equal))
             .map(|run| run.summary_ids.run_id.clone())
     }
 
@@ -608,7 +616,9 @@ impl HostRunRegistry {
                 HostRunState::Working
             };
         }
-        let state_changed = run.state != previous;
+        // `publish` and `settle` set a terminal state before this runs, once per run, so a
+        // terminal run here has just ended and its listeners must hear it.
+        let state_changed = run.state != previous || run.state.is_terminal();
         drop(runs);
         if attention_changed || state_changed {
             self.notify(run_id, false);

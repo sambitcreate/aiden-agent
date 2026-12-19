@@ -48,10 +48,9 @@ pub enum NoticeOp {
     WaitIdle(String, oneshot::Sender<()>),
 }
 
-/// The window's notice delivery and the waits for chats to go idle.
+/// The waits for chats to go idle.
 #[derive(Default)]
 pub struct DesktopNotices {
-    delivery: Option<Arc<NoticeDelivery>>,
     idle_waiters: Vec<(String, oneshot::Sender<()>)>,
 }
 
@@ -64,6 +63,8 @@ impl std::fmt::Debug for DesktopNotices {
 struct DesktopNoticeDeps {
     ui: UiSender,
     clock: Arc<dyn Fn() -> u64 + Send + Sync>,
+    /// This app's own keep-going loop: the shared hooks look through every app in the process.
+    goal_loop: std::sync::Weak<aiden_goals::GoalLoop>,
 }
 
 impl DesktopNoticeDeps {
@@ -115,7 +116,8 @@ impl NoticeDeliveryDeps for DesktopNoticeDeps {
             // A notice the card cannot read starts no round; it wakes the chat as usual.
             return Ok(None);
         }
-        let round = aiden_goals::goal_turn_hooks().notice_round(chat_id, notice).await;
+        let Some(goal_loop) = self.goal_loop.upgrade() else { return Ok(None) };
+        let round = goal_loop.notice_round(chat_id, notice).await;
         Ok(round.map(|round| match round {
             aiden_goals::StartTurnResult::Started { stream_id, message_id } => {
                 StartTurnResult::Started { stream_id, message_id }
@@ -149,16 +151,19 @@ impl NoticeDeliveryDeps for DesktopNoticeDeps {
 }
 
 fn delivery(app: &mut App) -> Arc<NoticeDelivery> {
-    if let Some(delivery) = &app.notice_delivery.delivery {
+    let slot = Arc::clone(&app.goals.follow_through.notices);
+    let mut slot = slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(delivery) = slot.as_ref() {
         return Arc::clone(delivery);
     }
     let clock = Arc::clone(&app.env.clock);
     let deps = DesktopNoticeDeps {
         ui: app.services.ui.clone(),
         clock: Arc::new(move || u64::try_from(clock.now_ms()).unwrap_or(0)),
+        goal_loop: Arc::downgrade(&app.goals.engine.goal_loop),
     };
     let delivery = Arc::new(NoticeDelivery::new(Arc::new(deps)));
-    app.notice_delivery.delivery = Some(Arc::clone(&delivery));
+    *slot = Some(Arc::clone(&delivery));
     delivery
 }
 

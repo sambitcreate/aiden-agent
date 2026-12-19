@@ -119,6 +119,9 @@ members = [
     "crates/aiden-design-core",
     "crates/aiden-studio",
     "crates/aiden-design-canvas",
+    # v0.7 (Images)
+    "crates/aiden-image-generation",
+    "crates/aiden-create-images",
     # Tier 2: Rune feature crates (no cross-feature dependencies).
     "features/transcript",
     "features/composer",
@@ -139,6 +142,7 @@ members = [
     "features/bots-pages",
     "features/bot-bubbles",
     "features/design-mode",
+    "features/images",
     # Tier 4: apps.
     "apps/aiden-desktop",
     "apps/aiden-server",
@@ -236,6 +240,8 @@ default-members = [
     "crates/aiden-design-core",
     "crates/aiden-studio",
     "crates/aiden-design-canvas",
+    "crates/aiden-image-generation",
+    "crates/aiden-create-images",
     "features/transcript",
     "features/composer",
     "features/approvals",
@@ -255,6 +261,7 @@ default-members = [
     "features/bots-pages",
     "features/bot-bubbles",
     "features/design-mode",
+    "features/images",
     "apps/aiden-desktop",
     "apps/aiden-server",
     "apps/aiden-sink",
@@ -361,6 +368,8 @@ aiden-bot-handlers = { path = "crates/aiden-bot-handlers" }
 aiden-design-core = { path = "crates/aiden-design-core" }
 aiden-studio = { path = "crates/aiden-studio" }
 aiden-design-canvas = { path = "crates/aiden-design-canvas" }
+aiden-image-generation = { path = "crates/aiden-image-generation" }
+aiden-create-images = { path = "crates/aiden-create-images" }
 aiden-feature-transcript = { path = "features/transcript" }
 aiden-feature-composer = { path = "features/composer" }
 aiden-feature-approvals = { path = "features/approvals" }
@@ -380,6 +389,7 @@ aiden-feature-bots = { path = "features/bots" }
 aiden-feature-bots-pages = { path = "features/bots-pages" }
 aiden-feature-bot-bubbles = { path = "features/bot-bubbles" }
 aiden-feature-design-mode = { path = "features/design-mode" }
+aiden-feature-images = { path = "features/images" }
 aiden-desktop = { path = "apps/aiden-desktop" }
 
 # Serialization. serde_json keeps object keys in insertion order, as JavaScript does.

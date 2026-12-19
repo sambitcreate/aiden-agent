@@ -144,6 +144,10 @@ impl SpendingPort for SpendingService {
     fn has_dispatch_receipt(&self, dispatch_id: &str) -> bool {
         self.dispatch_receipt(dispatch_id).ok().flatten().is_some()
     }
+
+    fn refusal(&self, owner: &UsageOwner) -> Result<Option<String>, PortError> {
+        SpendingService::refusal(self, &spending_owner(owner), None).map_err(port_error)
+    }
 }
 
 /// Turn admission: a reached spending limit first, then a provider usage limit this owner waits

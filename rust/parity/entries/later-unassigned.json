@@ -49,8 +49,16 @@
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-settings-service/tests/parity/assistant_parse.rs"
+    ],
+    "reason": "3 of 3 cases run against the Rust code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "14d061af97b108455868f4ffbf0e2eb4dc8d8f30d9c8ae694ca6238442c59b23"
+    }
   },
   {
     "ts": "main/handlers/bots.contract.test.ts",
@@ -72,8 +80,16 @@
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-chat-orchestration/tests/parity/chat_create_params.rs"
+    ],
+    "reason": "2 of 2 cases run against the Rust code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "e1f1c5bdbc0594fbdeb66a873ad9a2f0a0057e9fefbb2602168f624a7f73c5a4"
+    }
   },
   {
     "ts": "main/handlers/chat-pending-attention.test.ts",
@@ -96,16 +112,41 @@
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/chat_renderer_mutations.rs",
+      "rust/crates/aiden-chat-orchestration/tests/parity/chat_renderer_mutations.rs"
+    ],
+    "reason": "17 of 18 cases run against the Rust code; 1 excluded, each with its reason.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "d81e877d284217197d1eeaa1995266074dec61d21f92acf8c077f4b59ebbea6e"
+    },
+    "excludedCases": [
+      {
+        "title": "assertChatAccess blocks unauthorized remove and appendMessage and onChatRemoved fires on authorized delete",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "The Rust desktop is one process: the window calls its own services, so there is no renderer document, IPC call, detached-stream registry or renderer chat cache. This case drives the IPC handlers' injected access callback; the same refusals and the delete follow-up run through App in the other cases of this file."
+      }
+    ]
   },
   {
     "ts": "main/handlers/chat-session-params.test.ts",
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-chat-orchestration/tests/parity/chat_session_params.rs"
+    ],
+    "reason": "3 of 3 cases run against the Rust code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "a108f8617dac3b9d0e89c79086eb9c84013b23de7dd62ce7f0075f6647f905e8"
+    }
   },
   {
     "ts": "main/handlers/design-app.test.ts",
@@ -128,24 +169,37 @@
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "contract",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "not-applicable",
+    "naCategory": "electron-only",
+    "reason": "Checks Electron's preload and ipcMain channel contract and its sender guards; the Rust app is one process with no IPC bridge."
   },
   {
     "ts": "main/handlers/local-runs.test.ts",
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "not-applicable",
+    "naCategory": "electron-only",
+    "reason": "Checks the IPC subscription a renderer document opens to watch a phone's run in main (cursors, frame batches, document release, sender guards). The Rust window owns that run itself, so there is no subscription; a phone's turn reaching the open chat is ported in apps/aiden-desktop/tests/e2e/observed_local_run.rs."
   },
   {
     "ts": "main/handlers/phase2-parse.test.ts",
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-config/tests/parity/phase2_parse.rs",
+      "rust/crates/aiden-mcp/tests/parity/phase2_parse.rs"
+    ],
+    "reason": "15 of 15 cases run against the Rust code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "9415108df29ea0ec8caf0d31ab8742ca81d690d91c25da353651c5c2e4d70d4e"
+    }
   },
   {
     "ts": "main/handlers/scheduled-tasks-parse.test.ts",
@@ -187,16 +241,44 @@
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "contract",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/automation_runtime_contract.rs",
+      "rust/crates/aiden-approvals/tests/parity/automation_runtime_contract.rs",
+      "rust/crates/aiden-chat-orchestration/tests/parity/automation_runtime_contract.rs",
+      "rust/crates/aiden-schedule/tests/parity/automation_runtime_contract.rs",
+      "rust/crates/aiden-tools/tests/parity/automation_runtime_contract.rs"
+    ],
+    "reason": "14 of 15 cases run against the Rust code; 1 excluded, each with its reason.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "9f305446bbb26b17808c205bdab60a7b4dab6e3f626e5e93043368f175886fd0"
+    },
+    "excludedCases": [
+      {
+        "title": "attended Assistant sees project and MCP identities but never ambient tools",
+        "milestone": "n/a",
+        "naCategory": "removed-feature",
+        "reason": "The attended Assistant dock is not in the Rust app, so no attended-Assistant tool set is ever assembled; the unattended (automation) tool sets it contrasts with are ported here."
+      }
+    ]
   },
   {
     "ts": "main/services/assistant/project-tool.test.ts",
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-schedule/tests/parity/project_tool.rs"
+    ],
+    "reason": "1 of 1 cases run against the Rust code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "f348ee9d0966cc734eb34dfd64e54416a4912b4b86c9aad4027dd117f736ccf1"
+    }
   },
   {
     "ts": "main/services/chat-append-commit.test.ts",
@@ -221,13 +303,6 @@
     "kind": "integration",
     "milestone": "v0.2",
     "status": "ported",
-    "excludedCases": [
-      {
-        "title": "deleting a chat from any surface stops its idle cache warmer, and a failed delete leaves it running",
-        "milestone": "later",
-        "reason": "Idle prompt-cache warmers are not ported yet: agent.md schedules them later (\"core in v0.1; codemode, classifier, cache warming, image output later\"); the service keeps a defaulted release_chat_cache_warmer hook for them."
-      }
-    ],
     "rust": [
       "rust/crates/aiden-chats/tests/parity/chat_application_service.rs",
       "rust/crates/aiden-remote-host/tests/parity/chat_application_attachments.rs"
@@ -340,8 +415,16 @@
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-artifacts/tests/parity/check_report.rs"
+    ],
+    "reason": "4 of 4 cases run against the Rust code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "260386203af96d07a8b970f190cfb5fdce3a0a83541d8053ce4a47f4e8e8f6e2"
+    }
   },
   {
     "ts": "main/services/composio-service-tool.test.ts",
@@ -364,40 +447,103 @@
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "not-applicable",
+    "naCategory": "electron-only",
+    "reason": "Checks the privileges Electron registers for the app's custom schemes; the Rust app serves its own images natively, and only its browser engine registers a scheme (aiden-design)."
   },
   {
     "ts": "main/services/default-session-permissions.test.ts",
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "not-applicable",
+    "naCategory": "electron-only",
+    "reason": "Decides Electron default-session permission prompts for the app's own web renderer; the Rust UI is native and has no such session."
   },
   {
     "ts": "main/services/default-session-web-request.test.ts",
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "not-applicable",
+    "naCategory": "electron-only",
+    "reason": "Filters the app renderer's webRequest traffic in Electron's default session; the Rust UI is native and loads no page there."
   },
   {
     "ts": "main/services/desktop-stream-handoff.test.ts",
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-chat-orchestration/tests/parity/desktop_stream_handoff.rs",
+      "rust/crates/aiden-shell-core/tests/parity/desktop_stream_handoff.rs"
+    ],
+    "reason": "6 of 11 cases run against the Rust code; 5 excluded, each with its reason.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "69815e3936ba1de6e3fa7f96537fd5efea52526661f840adea8c8d7bd034186d"
+    },
+    "excludedCases": [
+      {
+        "title": "parseClaimHandoffRequest accepts chatId or ticketId and rejects empty or unknown fields",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "The Rust desktop is one process: the window calls its own services, so there is no renderer document, IPC call, detached-stream registry or renderer chat cache. This case parses the chat:claimHandoff IPC request; the Rust windows hand a chat over by calling the shared handoff directly."
+      },
+      {
+        "title": "DesktopLiveStreamAccumulator retains >32 KiB text, reasoning, resets, and full approval previews",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "The Rust desktop is one process: the window calls its own services, so there is no renderer document, IPC call, detached-stream registry or renderer chat cache. The accumulator keeps a copy of the stream in main for the next renderer; Rust windows read the one live turn (`LiveTurn`), so no second copy is kept."
+      },
+      {
+        "title": "DesktopLiveStreamAccumulator tracks workspaceId and clears uiVisuals on reset",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "The Rust desktop is one process: the window calls its own services, so there is no renderer document, IPC call, detached-stream registry or renderer chat cache. The accumulator keeps a copy of the stream in main for the next renderer; Rust windows read the one live turn (`LiveTurn`), so no second copy is kept."
+      },
+      {
+        "title": "SubagentControlMainV2.rebindChatOwner transfers subagent stop authority to new window",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "The Rust desktop is one process: the window calls its own services, so there is no renderer document, IPC call, detached-stream registry or renderer chat cache. Stop authority over helpers belongs to the process, not to a renderer document, so there is no owner to rebind."
+      },
+      {
+        "title": "chat-handoff-bridge delivers pending chat handoffs to mounted and later-mounted panes",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "The Rust desktop is one process: the window calls its own services, so there is no renderer document, IPC call, detached-stream registry or renderer chat cache. The bridge queues a handoff until a React pane mounts; the Rust window opens the chat in the same call."
+      }
+    ]
   },
   {
     "ts": "main/services/dev-log.test.ts",
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-analytics/tests/parity/dev_log.rs"
+    ],
+    "reason": "6 of 7 cases run against the Rust code; 1 excluded, each with its reason.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "5a36b4c77bf163f9d13a210bb8a36a8c0562414352244bd158c50533fc1ccb2b"
+    },
+    "excludedCases": [
+      {
+        "title": "writeDevLog is a no-op before initDevLog",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "Guards a module-level singleton that JavaScript code may call before it is initialised; the Rust log is a value that exists only once it is open."
+      }
+    ]
   },
   {
     "ts": "main/services/diagnostic-health.test.ts",
@@ -436,8 +582,16 @@
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/parity/external_editors.rs"
+    ],
+    "reason": "16 of 16 cases run against the Rust code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "4458059846bcb608de1e2ba10cd5f3c18164e9fa5894dcec82f4456de4af9ee6"
+    }
   },
   {
     "ts": "main/services/fork-summary-service.test.ts",
@@ -476,24 +630,49 @@
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-core/tests/parity/loopback_ports.rs"
+    ],
+    "reason": "4 of 4 cases run against the Rust code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "b592f460639b021b4e77ff17aa147a28a9dc5d91874681cdce75073dfeb63027"
+    }
   },
   {
     "ts": "main/services/node-toolchain.test.ts",
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-design-canvas/tests/parity/node_toolchain.rs",
+      "rust/crates/aiden-devices/tests/parity/node_toolchain.rs"
+    ],
+    "reason": "12 of 12 cases run against the Rust code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "436ef901e1095ab32902afda125a220f61266fde0375a066c77fb8247830f059"
+    }
   },
   {
     "ts": "main/services/opencode-session-attribution.test.ts",
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-providers/tests/parity/opencode_session_attribution.rs"
+    ],
+    "reason": "15 of 15 cases run against the Rust code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "75aaafc83f7c9375932eb2377d480138c335f28c09029a9f25d710885f4bc466"
+    }
   },
   {
     "ts": "main/services/pull-request-create-reconciliation.test.ts",
@@ -532,8 +711,10 @@
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "not-applicable",
+    "naCategory": "electron-only",
+    "reason": "Races promises against Electron's before-quit and BrowserWindow close events; the Rust app ends its services in order on its own exit path, each with its own time budget."
   },
   {
     "ts": "main/services/recent-chat-cache.test.ts",
@@ -588,24 +769,42 @@
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "not-applicable",
+    "naCategory": "electron-only",
+    "reason": "Tracks which Electron WebContents document owns a resource; the Rust window is not a document and cannot be reloaded."
   },
   {
     "ts": "main/services/repository-identity.test.ts",
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-git/tests/parity/repository_identity.rs"
+    ],
+    "reason": "5 of 5 cases run against the Rust code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "19f25d4bc173aed60081e17a690bb8d2ad5b7999668ff876dc185c5d59594ccc"
+    }
   },
   {
     "ts": "main/services/run-event-projection.test.ts",
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-remote-host/tests/parity/run_event_projection.rs"
+    ],
+    "reason": "15 of 15 cases run against the Rust code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "80bd9ee8a26fbdd15c97401de4930f0459c489aa549234c1688eccf7a5bdf31e"
+    }
   },
   {
     "ts": "main/services/schedule-chat-delivery.test.ts",
@@ -700,99 +899,7 @@
     "portedAgainst": {
       "commit": "c72afd766",
       "sha256": "f70f3a631d92a21a26331a30fc40faf62b83d52db9406d3a1a0c583373e2ae43"
-    },
-    "excludedCases": [
-      {
-        "title": "Aiden can't create a task that runs when a connected app has news; the person sets it up with Find sources",
-        "milestone": "later",
-        "reason": "Aiden Assistant attended automations (assistant-attended schedule_task / list_scheduled_tasks / edit_automation) are not in plan §10 (integrations.md: \"Not assigned to any planner ... Assistant automations\"; renderer/lib/assistant-dock.test.ts is later). Standard-tool halves of mixed cases are rust-only tests in schedule_tool.rs."
-      },
-      {
-        "title": "Assistant approval resolution binds a trusted project name to the exact proposal",
-        "milestone": "later",
-        "reason": "Aiden Assistant attended automations (assistant-attended schedule_task / list_scheduled_tasks / edit_automation) are not in plan §10 (integrations.md: \"Not assigned to any planner ... Assistant automations\"; renderer/lib/assistant-dock.test.ts is later). Standard-tool halves of mixed cases are rust-only tests in schedule_tool.rs."
-      },
-      {
-        "title": "Assistant approval resolution binds exact enabled MCP names",
-        "milestone": "later",
-        "reason": "Aiden Assistant attended automations (assistant-attended schedule_task / list_scheduled_tasks / edit_automation) are not in plan §10 (integrations.md: \"Not assigned to any planner ... Assistant automations\"; renderer/lib/assistant-dock.test.ts is later). Standard-tool halves of mixed cases are rust-only tests in schedule_tool.rs."
-      },
-      {
-        "title": "Assistant automation proposals cannot combine project and MCP capabilities",
-        "milestone": "later",
-        "reason": "Aiden Assistant attended automations (assistant-attended schedule_task / list_scheduled_tasks / edit_automation) are not in plan §10 (integrations.md: \"Not assigned to any planner ... Assistant automations\"; renderer/lib/assistant-dock.test.ts is later). Standard-tool halves of mixed cases are rust-only tests in schedule_tool.rs."
-      },
-      {
-        "title": "a watch Aiden proposes can't point at this computer or a private network, and its card shows the whole host",
-        "milestone": "later",
-        "reason": "Aiden Assistant attended automations (assistant-attended schedule_task / list_scheduled_tasks / edit_automation) are not in plan §10 (integrations.md: \"Not assigned to any planner ... Assistant automations\"; renderer/lib/assistant-dock.test.ts is later). Standard-tool halves of mixed cases are rust-only tests in schedule_tool.rs."
-      },
-      {
-        "title": "an Aiden Assistant automation may watch an address or run from a link, never run a script",
-        "milestone": "later",
-        "reason": "Aiden Assistant attended automations (assistant-attended schedule_task / list_scheduled_tasks / edit_automation) are not in plan §10 (integrations.md: \"Not assigned to any planner ... Assistant automations\"; renderer/lib/assistant-dock.test.ts is later). Standard-tool halves of mixed cases are rust-only tests in schedule_tool.rs."
-      },
-      {
-        "title": "attended Assistant aborts after approval but before persistence",
-        "milestone": "later",
-        "reason": "Aiden Assistant attended automations (assistant-attended schedule_task / list_scheduled_tasks / edit_automation) are not in plan §10 (integrations.md: \"Not assigned to any planner ... Assistant automations\"; renderer/lib/assistant-dock.test.ts is later). Standard-tool halves of mixed cases are rust-only tests in schedule_tool.rs."
-      },
-      {
-        "title": "attended Assistant allows confirmed project access but rejects unbound Full access",
-        "milestone": "later",
-        "reason": "Aiden Assistant attended automations (assistant-attended schedule_task / list_scheduled_tasks / edit_automation) are not in plan §10 (integrations.md: \"Not assigned to any planner ... Assistant automations\"; renderer/lib/assistant-dock.test.ts is later). Standard-tool halves of mixed cases are rust-only tests in schedule_tool.rs."
-      },
-      {
-        "title": "attended Assistant binds default timezone before approval and reuses it at save",
-        "milestone": "later",
-        "reason": "Aiden Assistant attended automations (assistant-attended schedule_task / list_scheduled_tasks / edit_automation) are not in plan §10 (integrations.md: \"Not assigned to any planner ... Assistant automations\"; renderer/lib/assistant-dock.test.ts is later). Standard-tool halves of mixed cases are rust-only tests in schedule_tool.rs."
-      },
-      {
-        "title": "attended Assistant bounds every string copied into the confirmation",
-        "milestone": "later",
-        "reason": "Aiden Assistant attended automations (assistant-attended schedule_task / list_scheduled_tasks / edit_automation) are not in plan §10 (integrations.md: \"Not assigned to any planner ... Assistant automations\"; renderer/lib/assistant-dock.test.ts is later). Standard-tool halves of mixed cases are rust-only tests in schedule_tool.rs."
-      },
-      {
-        "title": "attended Assistant cancellation during persistence leaves no saved task",
-        "milestone": "later",
-        "reason": "Aiden Assistant attended automations (assistant-attended schedule_task / list_scheduled_tasks / edit_automation) are not in plan §10 (integrations.md: \"Not assigned to any planner ... Assistant automations\"; renderer/lib/assistant-dock.test.ts is later). Standard-tool halves of mixed cases are rust-only tests in schedule_tool.rs."
-      },
-      {
-        "title": "attended Assistant repairs an exact enabled MCP id placed in the project field",
-        "milestone": "later",
-        "reason": "Aiden Assistant attended automations (assistant-attended schedule_task / list_scheduled_tasks / edit_automation) are not in plan §10 (integrations.md: \"Not assigned to any planner ... Assistant automations\"; renderer/lib/assistant-dock.test.ts is later). Standard-tool halves of mixed cases are rust-only tests in schedule_tool.rs."
-      },
-      {
-        "title": "attended Assistant scheduling exposes separate list, create, and edit tools",
-        "milestone": "later",
-        "reason": "Aiden Assistant attended automations (assistant-attended schedule_task / list_scheduled_tasks / edit_automation) are not in plan §10 (integrations.md: \"Not assigned to any planner ... Assistant automations\"; renderer/lib/assistant-dock.test.ts is later). Standard-tool halves of mixed cases are rust-only tests in schedule_tool.rs."
-      },
-      {
-        "title": "attended Assistant turns exact MCP access into a confirmed global Full task",
-        "milestone": "later",
-        "reason": "Aiden Assistant attended automations (assistant-attended schedule_task / list_scheduled_tasks / edit_automation) are not in plan §10 (integrations.md: \"Not assigned to any planner ... Assistant automations\"; renderer/lib/assistant-dock.test.ts is later). Standard-tool halves of mixed cases are rust-only tests in schedule_tool.rs."
-      },
-      {
-        "title": "edit approval merges unchanged fields into the final confirmation",
-        "milestone": "later",
-        "reason": "Aiden Assistant attended automations (assistant-attended schedule_task / list_scheduled_tasks / edit_automation) are not in plan §10 (integrations.md: \"Not assigned to any planner ... Assistant automations\"; renderer/lib/assistant-dock.test.ts is later). Standard-tool halves of mixed cases are rust-only tests in schedule_tool.rs."
-      },
-      {
-        "title": "edit_automation rejects stale, ambiguous, and non-Assistant edits",
-        "milestone": "later",
-        "reason": "Aiden Assistant attended automations (assistant-attended schedule_task / list_scheduled_tasks / edit_automation) are not in plan §10 (integrations.md: \"Not assigned to any planner ... Assistant automations\"; renderer/lib/assistant-dock.test.ts is later). Standard-tool halves of mixed cases are rust-only tests in schedule_tool.rs."
-      },
-      {
-        "title": "edit_automation updates one exact task without creating a duplicate",
-        "milestone": "later",
-        "reason": "Aiden Assistant attended automations (assistant-attended schedule_task / list_scheduled_tasks / edit_automation) are not in plan §10 (integrations.md: \"Not assigned to any planner ... Assistant automations\"; renderer/lib/assistant-dock.test.ts is later). Standard-tool halves of mixed cases are rust-only tests in schedule_tool.rs."
-      },
-      {
-        "title": "schedule_task cannot choose a server switched off for the model",
-        "milestone": "later",
-        "reason": "Aiden Assistant attended automations (assistant-attended schedule_task / list_scheduled_tasks / edit_automation) are not in plan §10 (integrations.md: \"Not assigned to any planner ... Assistant automations\"; renderer/lib/assistant-dock.test.ts is later). Standard-tool halves of mixed cases are rust-only tests in schedule_tool.rs."
-      }
-    ]
+    }
   },
   {
     "ts": "main/services/scheduled-chat-creation.test.ts",
@@ -847,8 +954,16 @@
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-chat-orchestration/tests/parity/screenshot_trimming.rs"
+    ],
+    "reason": "4 of 4 cases run against the Rust code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "ca52239c58408a61fc7a3942fc41bf5dca0eca46e8f276b19aa41b063f3b675e"
+    }
   },
   {
     "ts": "main/services/side-call-prefix.test.ts",
@@ -935,35 +1050,180 @@
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "source-contract",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "not-applicable",
+    "naCategory": "electron-only",
+    "reason": "Serialises competing BrowserWindow renderer loads; the Rust window loads no page."
   },
   {
     "ts": "main/services/task-quality-adapter.test.ts",
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "contract",
-    "milestone": "later",
-    "status": "pending",
+    "milestone": "v0.7",
+    "status": "not-applicable",
     "platforms": [
       "macos"
-    ]
+    ],
+    "naCategory": "build-tooling",
+    "reason": "Tests the adapter of the repository's offline task-quality evaluation, which no app ships."
   },
   {
     "ts": "main/services/terminal.test.ts",
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/terminal_sessions.rs",
+      "rust/crates/aiden-terminal/tests/parity/terminal.rs"
+    ],
+    "reason": "39 of 58 cases run against the Rust code; 19 excluded, each with its reason.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "b9b0ac5c46e6a1e1f667d88ce4ac52d346a8660404af54702d77c3c35de63b58"
+    },
+    "excludedCases": [
+      {
+        "title": "a non-executable spawn-helper is chmod'd and verified before spawn",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "node-pty's `spawn-helper` (its execute bit, prebuild folders and ASAR paths) has no counterpart: the Rust terminal starts shells through `script(1)`."
+      },
+      {
+        "title": "a missing prebuilds directory is a no-op (node-pty picks its own path)",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "node-pty's `spawn-helper` (its execute bit, prebuild folders and ASAR paths) has no counterpart: the Rust terminal starts shells through `script(1)`."
+      },
+      {
+        "title": "packaged spawn-helper checks target the unpacked filesystem path",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "node-pty's `spawn-helper` (its execute bit, prebuild folders and ASAR paths) has no counterpart: the Rust terminal starts shells through `script(1)`."
+      },
+      {
+        "title": "production spawn-helper discovery reads only the unpacked ASAR directory",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "node-pty's `spawn-helper` (its execute bit, prebuild folders and ASAR paths) has no counterpart: the Rust terminal starts shells through `script(1)`."
+      },
+      {
+        "title": "spawn-helper discovery handles node_modules.asar and absent prebuilds",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "node-pty's `spawn-helper` (its execute bit, prebuild folders and ASAR paths) has no counterpart: the Rust terminal starts shells through `script(1)`."
+      },
+      {
+        "title": "a spawn-helper that is already executable is left untouched",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "node-pty's `spawn-helper` (its execute bit, prebuild folders and ASAR paths) has no counterpart: the Rust terminal starts shells through `script(1)`."
+      },
+      {
+        "title": "renderer destruction during terminal revalidation prevents spawn",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "A Rust terminal belongs to the window's own state, not to a renderer document that can reload or be destroyed while main starts its shell."
+      },
+      {
+        "title": "renderer destruction at the synchronous spawn boundary kills the new PTY",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "A Rust terminal belongs to the window's own state, not to a renderer document that can reload or be destroyed while main starts its shell."
+      },
+      {
+        "title": "synchronous owner invalidation during terminal subscription still permits a later drain",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "A Rust terminal belongs to the window's own state, not to a renderer document that can reload or be destroyed while main starts its shell."
+      },
+      {
+        "title": "renderer reload invalidates a pending terminal before helper preparation can spawn",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "A Rust terminal belongs to the window's own state, not to a renderer document that can reload or be destroyed while main starts its shell."
+      },
+      {
+        "title": "a replacement renderer document cannot inherit an existing terminal",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "A Rust terminal belongs to the window's own state, not to a renderer document that can reload or be destroyed while main starts its shell."
+      },
+      {
+        "title": "a throwing PTY kill cannot escape renderer-document teardown",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "A Rust terminal belongs to the window's own state, not to a renderer document that can reload or be destroyed while main starts its shell."
+      },
+      {
+        "title": "a history read failure cannot leak an unowned shell",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "History is read before the shell starts in one synchronous step, so there is no awaited read for a failure or a close to interrupt."
+      },
+      {
+        "title": "terminal cancellation during history restore prevents shell startup",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "History is read before the shell starts in one synchronous step, so there is no awaited read for a failure or a close to interrupt."
+      },
+      {
+        "title": "history flush falls back to one flush per active workspace",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "The history store is not injected: each Rust session always writes its own log, so neither a missing store nor a store without flush-all exists."
+      },
+      {
+        "title": "history flush is a no-op before a history store is installed",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "The history store is not injected: each Rust session always writes its own log, so neither a missing store nor a store without flush-all exists."
+      },
+      {
+        "title": "a close check waits for keystrokes sent before it, so Enter then Close asks",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "Keystrokes are written to the PTY in the call that handles the key, so no write can be queued, refused or overtaken by a later one."
+      },
+      {
+        "title": "a write refused before it reached the shell does not count as typing for a close check",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "Keystrokes are written to the PTY in the call that handles the key, so no write can be queued, refused or overtaken by a later one."
+      },
+      {
+        "title": "a session's input is written in the order it arrived, even when an earlier write's check finishes last",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "Keystrokes are written to the PTY in the call that handles the key, so no write can be queued, refused or overtaken by a later one."
+      }
+    ]
   },
   {
     "ts": "main/services/vision-analysis-tool.test.ts",
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bot-runtime/tests/parity/vision_analysis_tool.rs"
+    ],
+    "reason": "2 of 3 cases run against the Rust code; 1 excluded, each with its reason.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "658c8f8781758b275603fca92e78ee888d089f7f7cfa7185d14ab513edf78a9a"
+    },
+    "excludedCases": [
+      {
+        "title": "a successful image inspection survives local usage-store failure",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "The Rust tool's usage port returns nothing (`record_usage: Fn(Value)`), so a failing usage store has no rejection to reach the tool with."
+      }
+    ]
   },
   {
     "ts": "main/services/web-extract-core.test.ts",
@@ -986,64 +1246,150 @@
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-web/tests/parity/bounded_body.rs"
+    ],
+    "reason": "5 of 6 cases run against the Rust code; 1 excluded, each with its reason.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "20eb186921d09b1d42ecc059861793e5bd893e25c95a86541e8cc1da263d4fee"
+    },
+    "excludedCases": [
+      {
+        "title": "a missing body is an error only when the caller requires one",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "A fetch Response may have a null body; a reqwest response always has one, possibly empty."
+      }
+    ]
   },
   {
     "ts": "main/shared/path-containment.test.ts",
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-fs/tests/parity/path_containment.rs"
+    ],
+    "reason": "6 of 6 cases run against the Rust code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "bb1f16e282c6cf22e14e53707dc1a36b07cbc6fa88c8d4356fe5561a2b5e5ed5"
+    }
   },
   {
     "ts": "main/shared/plain-record.test.ts",
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-json/tests/parity/plain_record.rs"
+    ],
+    "reason": "2 of 2 cases run against the Rust code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "3568fcf7a365b2fe8c0282fa0e25abd1b8cf20407702a1054483fed4bb58fa00"
+    }
   },
   {
     "ts": "main/shared/process-group.test.ts",
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-mcp/tests/parity/process_group.rs",
+      "rust/crates/aiden-tools/tests/parity/process_group.rs"
+    ],
+    "reason": "15 of 17 cases run against the Rust code; 2 excluded, each with its reason.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "ec04c1deab37ba0a046fc086d27a1643f952bfe52604a68d805e4cddc71b62af"
+    },
+    "excludedCases": [
+      {
+        "title": "a probe that never answers cannot stretch the wait after SIGKILL",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "The probe is an injected promise that never settles; the Rust probe is a synchronous signal to the group that always answers."
+      },
+      {
+        "title": "Linux ss and lsof socketpair parsers match only anonymous connected peer inodes",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "Parses the peers of Node's anonymous stdio socketpairs, which libuv creates for child stdio; Rust children get pipes."
+      }
+    ]
   },
   {
     "ts": "main/shared/redaction.test.ts",
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-shared/tests/parity/redaction.rs"
+    ],
+    "reason": "3 of 3 cases run against the Rust code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "deb3384a739ebf1e02791e83bd8596df6269c702ca97d8e4c482592e24953ad2"
+    }
   },
   {
     "ts": "main/shared/strict-json.test.ts",
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-remote-proto/tests/parity/strict_json.rs"
+    ],
+    "reason": "7 of 7 cases run against the Rust code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "4f1907179c6f81804494998653180c3aefbaccd1077acf880ab1302df7e93d6b"
+    }
   },
   {
     "ts": "renderer/component-sink/component-sink.test.tsx",
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-sink/tests/parity/component_sink.rs"
+    ],
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "f33164ea134415f1a9700225bd2dd6b38b63ee216849d25ae84c42b2d4c4d7a2"
+    }
   },
   {
     "ts": "renderer/components/assistant/assistant-ui.test.tsx",
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/features/live/tests/parity/assistant_ui.rs",
+      "rust/crates/aiden-live/tests/parity/assistant_ui.rs"
+    ],
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "8105e4c7344fc2e193f9d2722520ad8992f49a1b5aeac6520821582ca526a5a7"
+    }
   },
   {
     "ts": "renderer/components/assistant/live-ribbon.test.tsx",
@@ -1112,8 +1458,15 @@
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/features/scheduled/tests/parity/chat_task_chips.rs"
+    ],
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "2cf6e78e16c483658d421c72c5d7388331975e93036d4fb539999de677acc370"
+    }
   },
   {
     "ts": "renderer/components/device-features.test.tsx",
@@ -1151,8 +1504,15 @@
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/environment_overview.rs"
+    ],
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "19655b3258df9672d001d3ba5431b9ad8a1ae63f21d95488d52ba4eaaa87204e"
+    }
   },
   {
     "ts": "renderer/components/fork-summary-card.test.tsx",
@@ -1206,16 +1566,30 @@
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/quick_view_component_cards.rs"
+    ],
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "88bdc5cfdc6d7ec65f12de69667258df8415b9a9e2c69b4198ef8b1de0bc243e"
+    }
   },
   {
     "ts": "renderer/components/quick-view-section.test.tsx",
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/quick_view_section.rs"
+    ],
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "16c8ee9fdf5ae76254bd2d250bf8e461e6621de36b45cd63a04fd50d63db0895"
+    }
   },
   {
     "ts": "renderer/components/scheduled-task-connector-fields.test.tsx",
@@ -1268,16 +1642,30 @@
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/terminal_drawer.rs"
+    ],
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "358753a804104708a1793955873a8713ce64458f69f5a1697651e5cea4580dd1"
+    }
   },
   {
     "ts": "renderer/components/usage/profile-share-card.test.tsx",
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/features/settings/tests/parity/profile_share_card.rs"
+    ],
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "7512600237fc45daa52fa50c2136c700c629f38f0d049bf4a9cc613e56b5e291"
+    }
   },
   {
     "ts": "renderer/lib/accessibility-permission-core.test.ts",
@@ -1332,16 +1720,196 @@
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/chat_terminal_sync.rs"
+    ],
+    "reason": "3 of 31 cases run against the Rust code; 28 excluded, each with its reason.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "49f029c0a8d8720808f0c11a92b1c521b105d57c104ddcf86776fc9b01bc25a5"
+    },
+    "excludedCases": [
+      {
+        "title": "an observed run shows as the chat's live projection until it is cleared",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "The Rust desktop is one process: the window calls its own services, so there is no renderer document, IPC call, detached-stream registry or renderer chat cache. This case mirrors a phone's run into the renderer; a phone's turn on this Mac runs as the window's own live turn, covered by tests/e2e/observed_local_run.rs."
+      },
+      {
+        "title": "a run this document started is never mirrored over its own detached projection",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "The Rust desktop is one process: the window calls its own services, so there is no renderer document, IPC call, detached-stream registry or renderer chat cache. This case mirrors a phone's run into the renderer; a phone's turn on this Mac runs as the window's own live turn, covered by tests/e2e/observed_local_run.rs."
+      },
+      {
+        "title": "a run this document started is not mirrored back after its own terminal settles",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "The Rust desktop is one process: the window calls its own services, so there is no renderer document, IPC call, detached-stream registry or renderer chat cache. This case mirrors a phone's run into the renderer; a phone's turn on this Mac runs as the window's own live turn, covered by tests/e2e/observed_local_run.rs."
+      },
+      {
+        "title": "a run this document started without detaching is never mirrored",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "The Rust desktop is one process: the window calls its own services, so there is no renderer document, IPC call, detached-stream registry or renderer chat cache. This case mirrors a phone's run into the renderer; a phone's turn on this Mac runs as the window's own live turn, covered by tests/e2e/observed_local_run.rs."
+      },
+      {
+        "title": "a saved reply hides an own run, but a mirrored run only by its own reply",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "The Rust desktop is one process: the window calls its own services, so there is no renderer document, IPC call, detached-stream registry or renderer chat cache. This case mirrors a phone's run into the renderer; a phone's turn on this Mac runs as the window's own live turn, covered by tests/e2e/observed_local_run.rs."
+      },
+      {
+        "title": "a mirrored run's growing text notifies once a frame; its end notifies at once",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "The Rust desktop is one process: the window calls its own services, so there is no renderer document, IPC call, detached-stream registry or renderer chat cache. This case mirrors a phone's run into the renderer; a phone's turn on this Mac runs as the window's own live turn, covered by tests/e2e/observed_local_run.rs."
+      },
+      {
+        "title": "a settled detached stream stops draining while the phone's newer turn keeps the chat busy",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "The Rust desktop is one process: the window calls its own services, so there is no renderer document, IPC call, detached-stream registry or renderer chat cache. This case mirrors a phone's run into the renderer; a phone's turn on this Mac runs as the window's own live turn, covered by tests/e2e/observed_local_run.rs."
+      },
+      {
+        "title": "a detached stream's tokens notify subscribers once a frame, structural changes at once",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "The Rust desktop is one process: the window calls its own services, so there is no renderer document, IPC call, detached-stream registry or renderer chat cache. This case batches React subscriber notifications per animation frame; the Rust window redraws once per frame from its state."
+      },
+      {
+        "title": "terminal cache sync ignores attached, malformed, and replayed payloads",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "The Rust desktop is one process: the window calls its own services, so there is no renderer document, IPC call, detached-stream registry or renderer chat cache. This case reconciles a detached stream's terminal event, saved id, ownership or settlement with that cache; here the turn ends and its reply is saved in one step, which the ported cases show."
+      },
+      {
+        "title": "a detached saved UUID accepts only its own terminal transcript",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "The Rust desktop is one process: the window calls its own services, so there is no renderer document, IPC call, detached-stream registry or renderer chat cache. This case reconciles a detached stream's terminal event, saved id, ownership or settlement with that cache; here the turn ends and its reply is saved in one step, which the ported cases show."
+      },
+      {
+        "title": "terminal-free start rejection routes a detached stream through fallback",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "The Rust desktop is one process: the window calls its own services, so there is no renderer document, IPC call, detached-stream registry or renderer chat cache. This case reconciles a detached stream's terminal event, saved id, ownership or settlement with that cache; here the turn ends and its reply is saved in one step, which the ported cases show."
+      },
+      {
+        "title": "detached terminal reconciliation validates chat and workspace ownership",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "The Rust desktop is one process: the window calls its own services, so there is no renderer document, IPC call, detached-stream registry or renderer chat cache. This case reconciles a detached stream's terminal event, saved id, ownership or settlement with that cache; here the turn ends and its reply is saved in one step, which the ported cases show."
+      },
+      {
+        "title": "the 65th detached stream stays draining until its fallback refetch settles",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "The Rust desktop is one process: the window calls its own services, so there is no renderer document, IPC call, detached-stream registry or renderer chat cache. This case reconciles a detached stream's terminal event, saved id, ownership or settlement with that cache; here the turn ends and its reply is saved in one step, which the ported cases show."
+      },
+      {
+        "title": "out-of-order detached completions cannot roll chat history backward",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "The Rust desktop is one process: the window calls its own services, so there is no renderer document, IPC call, detached-stream registry or renderer chat cache. This case reconciles a detached stream's terminal event, saved id, ownership or settlement with that cache; here the turn ends and its reply is saved in one step, which the ported cases show."
+      },
+      {
+        "title": "fallback settlement retries timeout and rejection until main reports idle",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "The Rust desktop is one process: the window calls its own services, so there is no renderer document, IPC call, detached-stream registry or renderer chat cache. This case reconciles a detached stream's terminal event, saved id, ownership or settlement with that cache; here the turn ends and its reply is saved in one step, which the ported cases show."
+      },
+      {
+        "title": "a rejected fallback listener keeps the chat draining until retry succeeds",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "The Rust desktop is one process: the window calls its own services, so there is no renderer document, IPC call, detached-stream registry or renderer chat cache. This case reconciles a detached stream's terminal event, saved id, ownership or settlement with that cache; here the turn ends and its reply is saved in one step, which the ported cases show."
+      },
+      {
+        "title": "settlement notifications expose only validated bounded ownership",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "The Rust desktop is one process: the window calls its own services, so there is no renderer document, IPC call, detached-stream registry or renderer chat cache. This case reconciles a detached stream's terminal event, saved id, ownership or settlement with that cache; here the turn ends and its reply is saved in one step, which the ported cases show."
+      },
+      {
+        "title": "detached lifecycle ownership rejects unsafe renderer identifiers",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "The Rust desktop is one process: the window calls its own services, so there is no renderer document, IPC call, detached-stream registry or renderer chat cache. This case reconciles a detached stream's terminal event, saved id, ownership or settlement with that cache; here the turn ends and its reply is saved in one step, which the ported cases show."
+      },
+      {
+        "title": "a replacement renderer refetches after delayed main-process settlement",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "The Rust desktop is one process: the window calls its own services, so there is no renderer document, IPC call, detached-stream registry or renderer chat cache. This case reconciles a detached stream's terminal event, saved id, ownership or settlement with that cache; here the turn ends and its reply is saved in one step, which the ported cases show."
+      },
+      {
+        "title": "a provisional stale read survives a missed settlement event until authoritative refetch",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "The Rust desktop is one process: the window calls its own services, so there is no renderer document, IPC call, detached-stream registry or renderer chat cache. This case reconciles a detached stream's terminal event, saved id, ownership or settlement with that cache; here the turn ends and its reply is saved in one step, which the ported cases show."
+      },
+      {
+        "title": "an inactive snapshot repairs a missed terminal without clearing active work",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "The Rust desktop is one process: the window calls its own services, so there is no renderer document, IPC call, detached-stream registry or renderer chat cache. This case reconciles a detached stream's terminal event, saved id, ownership or settlement with that cache; here the turn ends and its reply is saved in one step, which the ported cases show."
+      },
+      {
+        "title": "authoritative recovery is stream-exact when newer work starts in the same chat",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "The Rust desktop is one process: the window calls its own services, so there is no renderer document, IPC call, detached-stream registry or renderer chat cache. This case reconciles a detached stream's terminal event, saved id, ownership or settlement with that cache; here the turn ends and its reply is saved in one step, which the ported cases show."
+      },
+      {
+        "title": "chat read reconciliation metadata is bounded, content-free, and owner-bound",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "The Rust desktop is one process: the window calls its own services, so there is no renderer document, IPC call, detached-stream registry or renderer chat cache. This case reconciles a detached stream's terminal event, saved id, ownership or settlement with that cache; here the turn ends and its reply is saved in one step, which the ported cases show."
+      },
+      {
+        "title": "only an exact requested read accepts a saved UUID rejected by the child privacy filter",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "The Rust desktop is one process: the window calls its own services, so there is no renderer document, IPC call, detached-stream registry or renderer chat cache. This case reconciles a detached stream's terminal event, saved id, ownership or settlement with that cache; here the turn ends and its reply is saved in one step, which the ported cases show."
+      },
+      {
+        "title": "authoritative reconciliation stops without refetching after a deletion tombstone",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "The Rust desktop is one process: the window calls its own services, so there is no renderer document, IPC call, detached-stream registry or renderer chat cache. This case reconciles a detached stream's terminal event, saved id, ownership or settlement with that cache; here the turn ends and its reply is saved in one step, which the ported cases show."
+      },
+      {
+        "title": "a settled stream's release survives a competing read cancelling its refresh",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "The Rust desktop is one process: the window calls its own services, so there is no renderer document, IPC call, detached-stream registry or renderer chat cache. This case reconciles a detached stream's terminal event, saved id, ownership or settlement with that cache; here the turn ends and its reply is saved in one step, which the ported cases show."
+      },
+      {
+        "title": "a chat read that keeps failing backs off and gives up instead of polling every 100 ms",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "The Rust desktop is one process: the window calls its own services, so there is no renderer document, IPC call, detached-stream registry or renderer chat cache. This case reconciles a detached stream's terminal event, saved id, ownership or settlement with that cache; here the turn ends and its reply is saved in one step, which the ported cases show."
+      },
+      {
+        "title": "settlement waits keep waiting while main reports busy but give up when the wait keeps failing",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "The Rust desktop is one process: the window calls its own services, so there is no renderer document, IPC call, detached-stream registry or renderer chat cache. This case reconciles a detached stream's terminal event, saved id, ownership or settlement with that cache; here the turn ends and its reply is saved in one step, which the ported cases show."
+      }
+    ]
   },
   {
     "ts": "renderer/lib/dev-log.test.ts",
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "not-applicable",
+    "naCategory": "electron-only",
+    "reason": "Throttles and redacts renderer reports before they cross IPC; the Rust app has no renderer process and reports through its own rate limiter and parser (apps/aiden-desktop/src/diagnostics.rs, tests/e2e/read_marks_and_ui_errors.rs, crash_reporting.rs)."
   },
   {
     "ts": "renderer/lib/device-3d/android-fold-scene.test.ts",
@@ -1596,32 +2164,115 @@
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-ui/tests/parity/dialog_enter.rs"
+    ],
+    "reason": "3 of 3 cases run against the Rust code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "419faef41d7c637edae3a29e34f19683835631646d10a465ee281a33b0bba30a"
+    }
   },
   {
     "ts": "renderer/lib/editor-preference.test.ts",
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/editor_preference.rs"
+    ],
+    "reason": "3 of 3 cases run against the Rust code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "1ea0b499b20c136c28173f8c5a1a489fe7eec70de382bfafd2b26d79d1e9d47d"
+    }
   },
   {
     "ts": "renderer/lib/held-modifier-reveal.test.ts",
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-shell/tests/parity/held_modifier_reveal.rs"
+    ],
+    "reason": "5 of 5 cases run against the Rust code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "6316b31e4671002f09fd057801ccbf352886e7daf45d1161e153b8a82d160c37"
+    }
   },
   {
     "ts": "renderer/lib/ipc-stream.test.ts",
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/ipc_stream.rs",
+      "rust/apps/aiden-desktop/tests/parity/ipc_stream.rs"
+    ],
+    "reason": "14 of 22 cases run against the Rust code; 8 excluded, each with its reason.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "46a4a2221ff058e5f8124dff69cc9fd7b9d0391b507c30e72ab0a964367db2d3"
+    },
+    "excludedCases": [
+      {
+        "title": "lifecycle detachment releases subscriptions and notifies main exactly once",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "The Rust desktop is one process: the window calls its own services, so there is no renderer document, IPC call, detached-stream registry or renderer chat cache. Leaving a chat releases no listeners and sends no cancel: the window keeps the same live turn."
+      },
+      {
+        "title": "lifecycle detachment carries reasoning, timeline, artifacts and subagents into the detached chat",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "The Rust desktop is one process: the window calls its own services, so there is no renderer document, IPC call, detached-stream registry or renderer chat cache. The live turn keeps its text, reasoning, timeline, visuals and helpers when the chat is left, as 'a revisited chat retains and advances…' in tests/e2e/chat_terminal_sync.rs shows."
+      },
+      {
+        "title": "generation exposes a non-rejecting authoritative start result",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "The Rust desktop is one process: the window calls its own services, so there is no renderer document, IPC call, detached-stream registry or renderer chat cache. This case checks the shape, rejection or fallback of an IPC call."
+      },
+      {
+        "title": "subagent management sends no renderer-constructed authority tuple",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "The Rust desktop is one process: the window calls its own services, so there is no renderer document, IPC call, detached-stream registry or renderer chat cache. This case checks the shape, rejection or fallback of an IPC call."
+      },
+      {
+        "title": "a lifecycle-detached start ${label} clears through authoritative fallback",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "The Rust desktop is one process: the window calls its own services, so there is no renderer document, IPC call, detached-stream registry or renderer chat cache. This case checks the shape, rejection or fallback of an IPC call."
+      },
+      {
+        "title": "PR linking sends source in the handler input object",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "The Rust desktop is one process: the window calls its own services, so there is no renderer document, IPC call, detached-stream registry or renderer chat cache. This case checks the shape, rejection or fallback of an IPC call."
+      },
+      {
+        "title": "IPC failures reach callers without Electron's remote-method wrapper",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "The Rust desktop is one process: the window calls its own services, so there is no renderer document, IPC call, detached-stream registry or renderer chat cache. This case checks the shape, rejection or fallback of an IPC call."
+      },
+      {
+        "title": "detachHandoffStream and claimChatHandoff forward the expected IPC payloads",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "The Rust desktop is one process: the window calls its own services, so there is no renderer document, IPC call, detached-stream registry or renderer chat cache. This case checks the shape, rejection or fallback of an IPC call."
+      }
+    ]
   },
   {
     "ts": "renderer/lib/link-opener.test.tsx",
@@ -1752,40 +2403,74 @@
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "not-applicable",
+    "naCategory": "electron-only",
+    "reason": "Configures the renderer's TanStack Query cache over IPC; the Rust window reads its services directly."
   },
   {
     "ts": "renderer/lib/range-selection.test.ts",
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-shell/tests/parity/range_selection.rs"
+    ],
+    "reason": "6 of 6 cases run against the Rust code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "908e73fb8e8c88751ec327171cf9ac4f4473c85b584a1018166f4cde66ded842"
+    }
   },
   {
     "ts": "renderer/lib/relative-time.test.ts",
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/features/composer/tests/parity/relative_time.rs"
+    ],
+    "reason": "2 of 2 cases run against the Rust code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "acc8237b2e309227a866603068ea64fa0231b7e42a2f79f3b814cf5a14d1469f"
+    }
   },
   {
     "ts": "renderer/lib/reorder-draft.test.tsx",
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/features/design-mode/tests/panels/reorder_draft.rs"
+    ],
+    "reason": "6 of 6 cases run against the Rust code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "924ea80207917cdc2440d5d3fbcb9112d22c3644ebed5ef8e8e078fd99a4238f"
+    }
   },
   {
     "ts": "renderer/lib/reveal-in-list.test.ts",
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/features/composer/tests/parity/reveal_in_list.rs"
+    ],
+    "reason": "2 of 2 cases run against the Rust code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "03e2337e2bae534ac87c706b009c52e9dd1e3b9c8ea3e70bc5d9de34ca70db32"
+    }
   },
   {
     "ts": "renderer/lib/scheduled-task-view.test.ts",
@@ -1807,32 +2492,97 @@
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/switch_to_auto.rs",
+      "rust/features/approvals/tests/parity/switch_to_auto.rs"
+    ],
+    "reason": "3 of 3 cases run against the Rust code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "fda416e2278dbfad79b517752ac4425ad2d1921e9885a66703b3a26beb78583f"
+    }
   },
   {
     "ts": "renderer/lib/terminal-close-request.test.tsx",
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/terminal_close_request.rs"
+    ],
+    "reason": "3 of 8 cases run against the Rust code; 5 excluded, each with its reason.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "7b2b0077bca1fecd83f1917ebb738ced0e4a2854046cc75d83beb1ed72cbc1a0"
+    },
+    "excludedCases": [
+      {
+        "title": "a slow check for one terminal never takes over the question about another",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "The Rust close check answers within the click that asked for it, so no later click, closed drawer or ended shell can overtake it."
+      },
+      {
+        "title": "a superseded check that finds nothing running does not close its terminal",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "The Rust close check answers within the click that asked for it, so no later click, closed drawer or ended shell can overtake it."
+      },
+      {
+        "title": "a check that finishes after its terminal ended is ignored",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "The Rust close check answers within the click that asked for it, so no later click, closed drawer or ended shell can overtake it."
+      },
+      {
+        "title": "a check still running when the drawer goes away closes nothing and asks nothing",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "The Rust close check answers within the click that asked for it, so no later click, closed drawer or ended shell can overtake it."
+      },
+      {
+        "title": "clicking a tab again after a newer click superseded its check starts a fresh check",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "The Rust close check answers within the click that asked for it, so no later click, closed drawer or ended shell can overtake it."
+      }
+    ]
   },
   {
     "ts": "renderer/lib/text-match.test.ts",
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-shared/tests/parity/text_match.rs"
+    ],
+    "reason": "13 of 13 cases run against the Rust code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "f6b8a2dca6d02d07cbd381abd9a5cbbf7af15d91779fa2b6c03a24791f4eae23"
+    }
   },
   {
     "ts": "renderer/lib/truncate-path.test.ts",
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-shell/tests/parity/truncate_path.rs"
+    ],
+    "reason": "6 of 6 cases run against the Rust code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "9f942dd8ebd6c7547ec46ab42a515daf388c79a07e9cd045b9d83cb3b5153117"
+    }
   },
   {
     "ts": "renderer/lib/use-mark-chat-read.test.ts",
@@ -1901,30 +2651,56 @@
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-remote-host/tests/parity/assistant.rs",
+      "rust/features/approvals/tests/parity/assistant.rs"
+    ],
+    "reason": "9 of 9 cases run against the Rust code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "db5e2c0d6fa5bb6ded2fbb407b123a5515269d72006f80b737431ebe283e50e7"
+    }
   },
   {
     "ts": "renderer/shared/chat-input-source.test.ts",
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-chat-orchestration/tests/parity/chat_input_source.rs",
+      "rust/crates/aiden-remote-host/tests/parity/chat_input_source.rs"
+    ],
+    "reason": "2 of 3 cases run against the Rust code; 1 excluded, each with its reason.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "004e474641f16d685744c1b21bc2be2220205ddb535384063b1bb20a6bd2b2d4"
+    },
+    "excludedCases": [
+      {
+        "title": "desktop run input carries the voice marker for Live's steer and refuses other values",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "The desktop:runInput IPC payload has no Rust counterpart: the window queues the typed message, with its source as an enum, on its own run."
+      }
+    ]
   },
   {
     "ts": "renderer/shared/chat-metadata-update.test.ts",
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "partial",
-    "reason": "Reducer ported and tested in aiden-chats::chat_metadata_update. The main window keeps no renderer chat cache (it re-reads the store), so applyChatMetaListUpdate has no Rust consumer by design; Quick Chat (apps/aiden-desktop/src/quick_chat/state.rs) has its own typed apply_chat_metadata_update with the same transitions. R-D-memory asked R-G-quickchat to delegate to the shared reducer so this row can be ported.",
+    "milestone": "v0.7",
+    "status": "ported",
+    "reason": "2 of 2 cases run against the Rust code.",
     "rust": [
       "rust/crates/aiden-chats/tests/parity/chat_metadata_update.rs"
     ],
     "portedAgainst": {
-      "commit": "fef272760",
+      "commit": "2e21b8587",
       "sha256": "d0794d9ac37695c2e0543ed75287e6e62b1fe20ee31433d3fd8f8c25377800a0"
     }
   },
@@ -1965,8 +2741,24 @@
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-shared/tests/parity/computer_noun.rs"
+    ],
+    "reason": "1 of 2 cases run against the Rust code; 1 excluded, each with its reason.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "d5917e6895c8cefc00e21d4b67d4fbcb96e3151b26eb4b5df8c8e0aed4343509"
+    },
+    "excludedCases": [
+      {
+        "title": "runtimeComputerPlatform prefers process.platform and otherwise reads navigator.userAgentData.platform with userAgent fallback",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "Reads process.platform and navigator.userAgentData; the Rust app knows its platform at build time (`Platform::current`)."
+      }
+    ]
   },
   {
     "ts": "renderer/shared/design-app.test.ts",
@@ -2018,8 +2810,16 @@
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-chats/tests/parity/image_dimensions.rs"
+    ],
+    "reason": "2 of 2 cases run against the Rust code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "1683d2a0211df2cf41ea406f51f275f04153c079612c09da6c5d24fd2241ec8f"
+    }
   },
   {
     "ts": "renderer/shared/image-placements.test.ts",
@@ -2042,8 +2842,15 @@
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port/tests.md",
     "kind": "e2e",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/assistant_scheduled_profile.rs"
+    ],
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "6ffbb5adcf439e9fd613183b0cbebfbd3afb69e0afd0b2d2767d317ac6a9f260"
+    }
   },
   {
     "ts": "tests/e2e/axe-gate.test.ts",
@@ -2355,23 +3162,6 @@
     "kind": "e2e",
     "milestone": "v0.2",
     "status": "ported",
-    "excludedCases": [
-      {
-        "title": "feature gallery reveals complete descriptions through keyboard focus at narrow widths",
-        "milestone": "later",
-        "reason": "The onboarding feature gallery and its code-drawn art (onboarding-feature-gallery.tsx, onboarding-art/*) port with the later row renderer/components/onboarding-feature-gallery.test.tsx; the Rust tour keeps that disclosure empty until then."
-      },
-      {
-        "title": "Model Freedom renders platform-accurate providers and classifier disclosures on ${platform}",
-        "milestone": "later",
-        "reason": "Rendered on the onboarding feature gallery tile, which ports with the later row renderer/components/onboarding-feature-gallery.test.tsx."
-      },
-      {
-        "title": "feature tour explains image and classifier disclosure on rendered cards",
-        "milestone": "later",
-        "reason": "Rendered on the onboarding feature gallery tiles, which port with the later row renderer/components/onboarding-feature-gallery.test.tsx."
-      }
-    ],
     "rust": [
       "rust/apps/aiden-desktop/tests/e2e/guided_setup.rs"
     ],

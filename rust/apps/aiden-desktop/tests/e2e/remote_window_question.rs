@@ -50,7 +50,7 @@ fn get(port: u32, path: &str, credential: &str) -> (u16, Value) {
 }
 
 /// An authenticated JSON POST with an idempotency key.
-fn post(port: u32, path: &str, credential: &str, key: &str, body: &Value) -> (u16, Value) {
+pub(crate) fn post(port: u32, path: &str, credential: &str, key: &str, body: &Value) -> (u16, Value) {
     let (status, text) = request(
         &format!("https://127.0.0.1:{port}{API}{path}"),
         "POST",
@@ -66,7 +66,7 @@ fn post(port: u32, path: &str, credential: &str, key: &str, body: &Value) -> (u1
 }
 
 /// Reads the event stream until its terminal event and returns everything it saw.
-fn stream_until_end(port: u32, stream: &str, credential: &str) -> String {
+pub(crate) fn stream_until_end(port: u32, stream: &str, credential: &str) -> String {
     let mut child = Command::new("curl")
         .args([
             "-s",
@@ -109,7 +109,7 @@ fn text<'a>(value: &'a Value, key: &str) -> &'a str {
 
 /// The desktop with one workspace, onboarded, Remote Access on (loopback only) and a phone paired
 /// through a real pairing window. Returns `(port, credential, device id)`.
-fn launch_and_pair(accepts_progress: bool) -> (AppHarness, u32, String, String) {
+pub(crate) fn launch_and_pair(accepts_progress: bool) -> (AppHarness, u32, String, String) {
     let mut app = AppHarness::launch(
         Options::default()
             .with_workspace("Aiden E2E workspace")
@@ -154,7 +154,7 @@ fn launch_and_pair(accepts_progress: bool) -> (AppHarness, u32, String, String) 
 }
 
 /// A phone-created chat in the seeded workspace.
-fn create_chat(port: u32, credential: &str) -> String {
+pub(crate) fn create_chat(port: u32, credential: &str) -> String {
     let (status, workspaces) = get(port, "/workspaces", credential);
     assert_eq!(status, 200, "workspaces: {workspaces:?}");
     let workspace_id = workspaces

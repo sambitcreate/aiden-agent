@@ -193,7 +193,7 @@ cancelling CI never cancels a release. Runner capacity can still cause queueing.
   `docs/plans/rust-rune-port/tests.md` 3.8), selected only by `rust/**` except
   for the cheap parity job:
   - `rust-parity` (`ubuntu-24.04`, minutes) builds `aiden-xtask` and runs
-    `cargo xtask parity check --strict --milestone v0.6` (matching
+    `cargo xtask parity check --strict --milestone v0.7` (matching
     `rust/xtask/src/main.rs` `GATE_MILESTONE` and `scripts/check-ci-policy.test.mjs`).
     It also runs for a TS test-file change through the `rust-parity`
     decision, so a renamed or new TS test fails the PR before the port goes stale.

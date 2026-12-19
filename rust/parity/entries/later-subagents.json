@@ -921,16 +921,34 @@
     "area": "subagents",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "not-applicable",
+    "naCategory": "build-tooling",
+    "reason": "The in-app half of the packaged Electron soak harness (private control file, fixed UI actions, aggregate receipts), like scripts/subagent-packaged-soak.test.mjs. The Rust app has no packaged soak driver; its packaging and release checks are v1.0 work (plan section 10)."
   },
   {
     "ts": "main/services/subagents/subagent-packaged-soak-main.test.ts",
     "area": "subagents",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-chat-orchestration/tests/parity/subagent_packaged_soak_main.rs"
+    ],
+    "reason": "V7-9: GenerationService::shutdown, which the desktop calls on quit with the child's 5 s cancellation grace plus 1 s.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "faf9ba2622f3c7e926624fa990e4af7960cb6258ad51c596fd9172a1aad2d433"
+    },
+    "excludedCases": [
+      {
+        "title": "the packaged soak has fixed UI actions, aggregate receipt timing, and no IPC surface",
+        "reason": "Greps Electron main/index.ts for the packaged-app soak driver, which the Rust app does not have (see subagent-packaged-soak-core).",
+        "milestone": "n/a",
+        "naCategory": "electron-source-grep"
+      }
+    ]
   },
   {
     "ts": "main/services/subagents/subagent-phase3-contract.test.ts",
@@ -1835,24 +1853,34 @@
     "area": "subagents",
     "spec": "docs/plans/rust-rune-port/tests.md",
     "kind": "policy",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "not-applicable",
+    "naCategory": "electron-only",
+    "reason": "Starts Electron on the built subagent-inference-worker.js and its runtime chunk. The Rust app has no bundled JS worker: it runs subagent inference in process (aiden-subagents inference_in_process.rs)."
   },
   {
     "ts": "scripts/subagent-packaged-soak.test.mjs",
     "area": "subagents",
     "spec": "docs/plans/rust-rune-port/tests.md",
     "kind": "policy",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "not-applicable",
+    "naCategory": "build-tooling",
+    "reason": "Tests the script that soaks a packaged Electron app (arguments, exact-bundle process ownership, receipts, loopback fixture model). The harness has no Rust counterpart yet. The Rust app's own packaging, signing and release checks are v1.0 work (plan section 10)."
   },
   {
     "ts": "scripts/subagent-run-store-packaged-acceptance.test.mjs",
     "area": "subagents",
     "spec": "docs/plans/rust-rune-port/tests.md",
     "kind": "policy",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "not-applicable",
+    "naCategory": "replaced",
+    "reason": "Checks the fixture of the packaged Electron reboot acceptance: unchanged v1 bytes with a stale native generation in the committed v2 file. The coveredBy tests run the Rust migration on that state; the packaged run itself is v1.0 work.",
+    "coveredBy": [
+      "aiden_subagents::committed_migration_survives_filesystem_generation_changes_when_v1_bytes_identical",
+      "aiden_subagents::prepared_migration_commits_across_filesystem_generation_changes_when_v1_bytes_identical"
+    ]
   },
   {
     "ts": "scripts/subagent-run-store.test.mjs",

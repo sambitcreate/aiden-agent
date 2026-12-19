@@ -10,11 +10,11 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use aiden_chat_orchestration::follow_through::{
-    RunningJobEntry, load_running_jobs, process_start_time, recover_running_jobs, save_running_jobs,
+    ProcessLookups, ReapedJobs, RunningJobEntry, process_start_time, reap_running_jobs, update_running_jobs,
 };
 use aiden_core::{Clock, SystemClock, spawn_lock};
 use aiden_fs::open_no_follow;
@@ -484,6 +484,9 @@ pub async fn pid_alive_async(pid: u32) -> bool {
     }
 }
 
+/// How long launch waits for a crashed run's server to end politely before forcing it.
+const RECOVERY_GRACE_MS: u64 = 500;
+
 // ── RealBackgroundJobs ──────────────────────────────────────────────────────
 
 type JobChangeListener = Arc<dyn Fn(DesignJobView) + Send + Sync>;
@@ -551,7 +554,17 @@ pub struct RealBackgroundJobs {
     state: Arc<Mutex<JobsState>>,
     listeners: Arc<Mutex<Vec<(u64, JobChangeListener)>>>,
     next_listener_id: Arc<Mutex<u64>>,
+    max_running: usize,
+    job_sockets: JobSocketsLook,
+    other_groups: OnceLock<RunningGroups>,
 }
+
+/// The process groups of the profile's other running jobs.
+pub type RunningGroups = Arc<dyn Fn() -> Vec<u32> + Send + Sync>;
+
+/// `jobSockets`: every job's and attach root's listening sockets, from one look for all of them.
+pub type JobSocketsLook =
+    Arc<dyn Fn(&BTreeMap<String, u32>, Option<&BTreeMap<String, u32>>) -> BTreeMap<String, JobSockets> + Send + Sync>;
 
 impl RealBackgroundJobs {
     /// Creates a new `RealBackgroundJobs` manager rooted at `options.app_data_dir`.
@@ -567,13 +580,70 @@ impl RealBackgroundJobs {
             state: Arc::new(Mutex::new(JobsState { closed: false, jobs: IndexMap::new() })),
             listeners: Arc::new(Mutex::new(Vec::new())),
             next_listener_id: Arc::new(Mutex::new(1)),
+            max_running: MAX_RUNNING_DESIGN_JOBS,
+            job_sockets: Arc::new(|groups, roots| read_job_sockets(groups, &default_socket_reader_deps(), roots)),
+            other_groups: OnceLock::new(),
         }
     }
 
-    /// Reaps any surviving design/background jobs recorded in `<app_data_dir>/background-jobs/running.json`
-    /// from a previous crashed run.
+    /// `maxRunningDesign`.
+    pub fn with_max_running(mut self, max_running: usize) -> Self {
+        self.max_running = max_running;
+        self
+    }
+
+    /// `jobSockets`.
+    pub fn with_job_sockets(mut self, job_sockets: JobSocketsLook) -> Self {
+        self.job_sockets = job_sockets;
+        self
+    }
+
+    /// Reaps the design jobs a crashed run left in `<app_data_dir>/background-jobs/running.json`,
+    /// wherever their processes are now; returns the entries whose end could not be confirmed. Chat
+    /// jobs and checks in the same ledger are their own registry's to reap.
     pub fn recover(&self) -> Vec<RunningJobEntry> {
-        recover_running_jobs(&self.app_data_dir)
+        self.reap().survivors
+    }
+
+    /// [`Self::recover`], as how many jobs were stopped (`reapPreviousLaunch`).
+    pub fn reap_previous_launch(&self) -> usize {
+        self.reap().stopped
+    }
+
+    fn reap(&self) -> ReapedJobs {
+        let own: HashSet<String> =
+            self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).jobs.keys().cloned().collect();
+        let grace = Duration::from_millis(self.stop_grace_ms.min(RECOVERY_GRACE_MS));
+        reap_running_jobs(&self.app_data_dir, &ProcessLookups::default(), grace, |entry| {
+            entry.design && !own.contains(&entry.id)
+        })
+    }
+
+    /// `stopWorkspace`: stops every design job serving the workspace's folder.
+    pub async fn stop_workspace(&self, workspace_id: &str) -> Result<(), String> {
+        self.stop_all(|view| view.workspace_id == workspace_id).await;
+        if self.list_design(workspace_id).iter().any(|view| view.state == DesignJobState::Running) {
+            return Err("Could not confirm the workspace’s background jobs stopped. Try again.".to_owned());
+        }
+        Ok(())
+    }
+
+    /// Stops the running jobs `pick` accepts, all at once.
+    async fn stop_all(&self, pick: impl Fn(&DesignJobView) -> bool) {
+        let running: Vec<String> = {
+            let guard = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard
+                .jobs
+                .values()
+                .filter(|j| j.view.state == DesignJobState::Running && pick(&j.view))
+                .map(|j| j.view.id.clone())
+                .collect()
+        };
+        let mut stopping = tokio::task::JoinSet::new();
+        for id in &running {
+            stopping.spawn(self.stop_design(id));
+        }
+        while stopping.join_next().await.is_some() {}
     }
 
     /// Registers a job-change listener; returns an unsubscribe closure.
@@ -608,31 +678,26 @@ impl RealBackgroundJobs {
         list.into_iter().map(|(_, v)| v).collect()
     }
 
-    /// Every process currently owned by a running design job (for `RealDesignAppAttach`).
+    /// Counts the chat's running jobs as Aiden's own in [`Self::owned_pids`].
+    pub fn own_groups_of(&self, groups: RunningGroups) {
+        let _ = self.other_groups.set(groups).ok();
+    }
+
+    /// `ownedPids`: every process in a running job's tree, design, chat and adopted alike, from
+    /// rows the caller already read (for `RealDesignAppAttach`).
     pub fn owned_pids(&self, rows: &[ProcessRow]) -> HashSet<u32> {
-        let running_pids: Vec<u32> = {
+        let mut groups: Vec<u32> = {
             let guard = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             guard.jobs.values().filter(|j| j.view.state == DesignJobState::Running).filter_map(|j| j.live_pid).collect()
         };
-        let mut owned = HashSet::new();
-        for group in running_pids {
-            for pid in job_process_tree(rows, group) {
-                owned.insert(pid);
-            }
-        }
-        owned
+        groups.extend(self.other_groups.get().map(|others| others()).unwrap_or_default());
+        groups.into_iter().flat_map(|group| job_process_tree(rows, group)).collect()
     }
 
     /// Marks the manager closed (refusing new starts) and stops all running design jobs.
     pub async fn shutdown(&self) {
-        let running: Vec<String> = {
-            let mut guard = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            guard.closed = true;
-            guard.jobs.values().filter(|j| j.view.state == DesignJobState::Running).map(|j| j.view.id.clone()).collect()
-        };
-        for id in running {
-            let _ = self.stop_design(&id).await;
-        }
+        self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).closed = true;
+        self.stop_all(|_| true).await;
     }
 
     fn emit_change(listeners: &Arc<Mutex<Vec<(u64, JobChangeListener)>>>, view: DesignJobView) {
@@ -648,37 +713,44 @@ impl RealBackgroundJobs {
     }
 
     fn persist_running_record(app_data_dir: &Path, state: &JobsState) {
-        let mut entries = load_running_jobs(app_data_dir);
-        // Remove all entries belonging to jobs tracked by this manager, then re-add running ones.
-        entries.retain(|e| !state.jobs.contains_key(&e.id));
-        for job in state.jobs.values() {
-            if job.view.state == DesignJobState::Running
-                && let Some(pid) = job.live_pid
-            {
-                entries.push(RunningJobEntry {
-                    id: job.view.id.clone(),
-                    pid,
-                    process_start: job.process_start.clone(),
-                    check: None,
-                });
-            }
-        }
-        let _ = save_running_jobs(app_data_dir, &entries).ok();
+        let written = update_running_jobs(app_data_dir, |entries| {
+            // Remove all entries belonging to jobs tracked by this manager, then re-add running ones.
+            entries.retain(|e| !state.jobs.contains_key(&e.id));
+            entries.extend(state.jobs.values().filter(|job| job.view.state == DesignJobState::Running).filter_map(
+                |job| {
+                    Some(RunningJobEntry {
+                        id: job.view.id.clone(),
+                        pid: job.live_pid?,
+                        process_start: job.process_start.clone(),
+                        check: None,
+                        design: true,
+                    })
+                },
+            ));
+        });
+        let _ = written.ok();
     }
 
-    fn prune_finished(state: &mut JobsState) {
-        let finished_ids: Vec<String> = state
+    /// Forgets the oldest finished jobs past [`MAX_FINISHED_DESIGN_JOBS`], with their logs; design
+    /// mode hears about each.
+    fn prune_finished(state: &mut JobsState) -> Vec<DesignJobView> {
+        let mut finished: Vec<(i64, String)> = state
             .jobs
             .values()
             .filter(|j| j.view.state != DesignJobState::Running)
-            .map(|j| j.view.id.clone())
+            .map(|j| (j.view.ended_at.unwrap_or_default(), j.view.id.clone()))
             .collect();
-        if finished_ids.len() > MAX_FINISHED_DESIGN_JOBS {
-            let remove_count = finished_ids.len() - MAX_FINISHED_DESIGN_JOBS;
-            for id in finished_ids.into_iter().take(remove_count) {
-                state.jobs.shift_remove(&id);
+        finished.sort_by_key(|(ended_at, _)| *ended_at);
+        let extra = finished.len().saturating_sub(MAX_FINISHED_DESIGN_JOBS);
+        let mut forgotten = Vec::new();
+        for (_, id) in finished.into_iter().take(extra) {
+            if let Some(job) = state.jobs.shift_remove(&id) {
+                let _ = std::fs::remove_file(&job.log_current).ok();
+                let _ = std::fs::remove_file(&job.log_prev).ok();
+                forgotten.push(job.view);
             }
         }
+        forgotten
     }
 
     fn append_output(state_arc: &Arc<Mutex<JobsState>>, rotate_bytes: usize, job_id: &str, chunk: &[u8]) {
@@ -753,7 +825,7 @@ impl DesignAppJobs for RealBackgroundJobs {
                 ));
             }
             let running = guard.jobs.values().filter(|j| j.view.state == DesignJobState::Running).count();
-            if running >= MAX_RUNNING_DESIGN_JOBS {
+            if running >= self.max_running {
                 return Err(StartDesignJobError::JobLimit);
             }
             let placeholder_view = DesignJobView {
@@ -953,7 +1025,7 @@ impl DesignAppJobs for RealBackgroundJobs {
                     }
                 }
 
-                let updated_view = {
+                let (updated_view, forgotten) = {
                     let mut guard = state_arc.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                     let updated = if let Some(job) = guard.jobs.get_mut(&id_w) {
                         job.log_file = None;
@@ -984,11 +1056,10 @@ impl DesignAppJobs for RealBackgroundJobs {
                         None
                     };
                     RealBackgroundJobs::persist_running_record(&app_data_dir, &guard);
-                    RealBackgroundJobs::prune_finished(&mut guard);
-                    updated
+                    (updated, RealBackgroundJobs::prune_finished(&mut guard))
                 };
                 exited.notify_waiters();
-                if let Some(v) = updated_view {
+                for v in updated_view.into_iter().chain(forgotten) {
                     RealBackgroundJobs::emit_change(&listeners_arc, v);
                 }
             });
@@ -1132,7 +1203,7 @@ impl DesignAppJobs for RealBackgroundJobs {
                 .ok();
             }
 
-            let final_view = {
+            let (final_view, forgotten) = {
                 let mut guard = state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                 let updated = if let Some(job) = guard.jobs.get_mut(&id) {
                     if job.view.state == DesignJobState::Running {
@@ -1148,11 +1219,10 @@ impl DesignAppJobs for RealBackgroundJobs {
                     None
                 };
                 RealBackgroundJobs::persist_running_record(&app_data_dir, &guard);
-                RealBackgroundJobs::prune_finished(&mut guard);
-                updated
+                (updated, RealBackgroundJobs::prune_finished(&mut guard))
             };
-            if let Some(ref v) = final_view {
-                RealBackgroundJobs::emit_change(&listeners, v.clone());
+            for v in final_view.iter().cloned().chain(forgotten) {
+                RealBackgroundJobs::emit_change(&listeners, v);
             }
             final_view
         })
@@ -1190,6 +1260,7 @@ impl DesignAppJobs for RealBackgroundJobs {
         roots: BTreeMap<String, u32>,
     ) -> BoxFuture<'static, BTreeMap<String, JobSockets>> {
         let state = Arc::clone(&self.state);
+        let look = Arc::clone(&self.job_sockets);
         Box::pin(async move {
             let mut results: BTreeMap<String, JobSockets> = BTreeMap::new();
             let mut groups: BTreeMap<String, u32> = BTreeMap::new();
@@ -1222,8 +1293,7 @@ impl DesignAppJobs for RealBackgroundJobs {
                 let groups_read = groups.clone();
                 let roots_read = roots.clone();
                 let read = tokio::task::spawn_blocking(move || {
-                    let deps = default_socket_reader_deps();
-                    read_job_sockets(&groups_read, &deps, (!roots_read.is_empty()).then_some(&roots_read))
+                    look(&groups_read, (!roots_read.is_empty()).then_some(&roots_read))
                 })
                 .await
                 .unwrap_or_default();

@@ -314,6 +314,8 @@ pub fn with_opencode_session_attribution(model: &mut aiden_pi_ai::types::Model, 
         return;
     }
     let mut headers = model.headers.clone().unwrap_or_default();
+    // Header names are case-insensitive, so a caller's variant would otherwise be sent next to ours.
+    headers.retain(|name, _| !name.eq_ignore_ascii_case(OPENCODE_SESSION_HEADER));
     headers.insert(OPENCODE_SESSION_HEADER, Value::from(conversation_id));
     model.headers = Some(headers);
 }

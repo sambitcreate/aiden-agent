@@ -264,21 +264,36 @@ fn cloud_call<A: VoiceTranscriptionApi + 'static>(
 }
 
 /// The most chunk requests in flight at once (`CLOUD_CHUNK_CONCURRENCY`).
-const CLOUD_CHUNK_CONCURRENCY: usize = 3;
+pub const CLOUD_CHUNK_CONCURRENCY: usize = 3;
 
-/// `transcribeCloudChunks`: every chunk with at most three requests in flight and one retry per
+/// `ChunkRunOptions`.
+#[derive(Debug, Clone, Copy)]
+pub struct ChunkRunOptions<'a> {
+    /// The caller's cancellation.
+    pub aborted: Option<&'a Arc<AtomicBool>>,
+    /// Requests in flight at once.
+    pub concurrency: usize,
+}
+
+impl Default for ChunkRunOptions<'_> {
+    fn default() -> Self {
+        Self { aborted: None, concurrency: CLOUD_CHUNK_CONCURRENCY }
+    }
+}
+
+/// `transcribeCloudChunks`: every chunk with a few requests in flight and one retry per
 /// chunk on a rate limit, server error or network failure; the texts join in order. The first
 /// final failure stops the rest and is the one reported.
-fn transcribe_cloud_chunks(
+pub fn transcribe_cloud_chunks(
     count: usize,
-    aborted: Option<&Arc<AtomicBool>>,
+    options: ChunkRunOptions<'_>,
     transcribe_one: impl Fn(usize, usize, &dyn Fn() -> bool) -> Result<String, TranscribeError> + Sync,
 ) -> Result<String, TranscribeError> {
     let next = AtomicUsize::new(0);
     let failure: Mutex<Option<TranscribeError>> = Mutex::new(None);
     let texts = Mutex::new(vec![String::new(); count]);
     let is_aborted = || {
-        aborted.is_some_and(|flag| flag.load(Ordering::SeqCst))
+        options.aborted.is_some_and(|flag| flag.load(Ordering::SeqCst))
             || failure.lock().unwrap_or_else(|e| e.into_inner()).is_some()
     };
     let run_one = |index: usize| {
@@ -315,7 +330,7 @@ fn transcribe_cloud_chunks(
         }
     };
     std::thread::scope(|scope| {
-        for _ in 0..CLOUD_CHUNK_CONCURRENCY.min(count) {
+        for _ in 0..options.concurrency.min(count).max(1) {
             scope.spawn(worker);
         }
     });
@@ -410,7 +425,8 @@ pub fn transcribe_blob<A: VoiceTranscriptionApi + 'static>(
                         options.model.clone()
                     };
                     let aborted = options.aborted.clone();
-                    return transcribe_cloud_chunks(chunks.len(), aborted.as_ref(), |index, attempt, is_aborted| {
+                    let run = ChunkRunOptions { aborted: aborted.as_ref(), ..ChunkRunOptions::default() };
+                    return transcribe_cloud_chunks(chunks.len(), run, |index, attempt, is_aborted| {
                         let span = &chunks[index];
                         let wav = encode_mono_pcm16_wav(&samples[span.start..span.end], CLOUD_CHUNK_SAMPLE_RATE);
                         let audio = BASE64.encode(&wav);

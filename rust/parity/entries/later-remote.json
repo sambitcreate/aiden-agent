@@ -1119,7 +1119,7 @@
     "milestone": "n/a",
     "status": "not-applicable",
     "naCategory": "build-tooling",
-    "reason": "X (docs/plans/rust-rune-port/remote.md)."
+    "reason": "TS CLI bundle assertions (exact pi pins, rebranded dist/app/package.json, no vendored source copies) are build-tooling for the TS npm bundle; Rust checks the same desktop Pi pin line and self-contained CLI bundle contract in its own manifest/bundle tests."
   },
   {
     "ts": "packages/cli/tests/daemon-turns.test.mjs",
@@ -2007,10 +2007,12 @@
   {
     "ts": "scripts/docs-contract.test.mjs",
     "area": "remote",
-    "spec": "docs/plans/rust-rune-port/remote.md",
+    "spec": "docs/plans/rust-rune-port/tests.md",
     "kind": "policy",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "not-applicable",
+    "naCategory": "build-tooling",
+    "reason": "Checks the .memory index, the docs/plans index and header, and that the docs give the verification command for each attested CI artifact. Repository docs policy that stays in the TS CI, like the other CI scripts of tests.md section 4.3."
   },
   {
     "ts": "tests/e2e/bot-peers.spec.ts",

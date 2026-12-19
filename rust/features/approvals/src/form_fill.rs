@@ -55,106 +55,135 @@ pub enum FormFillApprovalState {
     Malformed,
 }
 
-fn non_empty_str<'a>(obj: &'a aiden_json::Object, key: &str) -> Option<&'a str> {
-    obj.get(key).and_then(Value::as_str).filter(|s| !s.is_empty())
+/// Most rows, and most skipped rows, one review lists.
+const MAX_ROWS: usize = 64;
+/// The largest integer a JavaScript number holds exactly.
+const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
+
+fn has_exact_keys(record: &aiden_json::Object, keys: &[&str]) -> bool {
+    record.len() == keys.len() && record.keys().all(|key| keys.contains(&key.as_str()))
 }
 
-fn non_neg_usize(obj: &aiden_json::Object, key: &str) -> Option<usize> {
-    let n = obj.get(key).and_then(Value::as_f64)?;
-    if !n.is_finite() || n < 0.0 || n.fract() != 0.0 {
+/// `safeApprovalText`: what the card may show as written, or `None`.
+fn safe_text(record: &aiden_json::Object, key: &str, limit: usize, multiline: bool) -> Option<String> {
+    let value = record.get(key);
+    crate::schedule::safe_approval_text(value, limit, multiline).then(|| value?.as_str().map(str::to_owned))?
+}
+
+fn safe_count(record: &aiden_json::Object, key: &str, least: usize) -> Option<usize> {
+    let n = record.get(key)?.as_f64()?;
+    let whole = n.fract() == 0.0 && (0.0..=MAX_SAFE_INTEGER).contains(&n);
+    whole.then_some(n as usize).filter(|n| *n >= least)
+}
+
+/// Unicode `Cf`: characters that change how a value reads, or hide in it, without showing.
+fn is_format_char(ch: char) -> bool {
+    matches!(
+        ch as u32,
+        0xAD | 0x600..=0x605
+            | 0x61C
+            | 0x6DD
+            | 0x70F
+            | 0x890..=0x891
+            | 0x8E2
+            | 0x180E
+            | 0x200B..=0x200F
+            | 0x202A..=0x202E
+            | 0x2060..=0x2064
+            | 0x2066..=0x206F
+            | 0xFEFF
+            | 0xFFF9..=0xFFFB
+            | 0x110BD
+            | 0x110CD
+            | 0x13430..=0x1343F
+            | 0x1BCA0..=0x1BCA3
+            | 0x1D173..=0x1D17A
+            | 0xE0001
+            | 0xE0020..=0xE007F
+    )
+}
+
+fn parse_row(value: &Value) -> Option<FormFillApprovalRow> {
+    let row = value.as_object()?;
+    if !has_exact_keys(row, &["order", "elementIndex", "label", "value", "sourceLabel", "sourceLine"]) {
         return None;
     }
-    Some(n as usize)
+    Some(FormFillApprovalRow {
+        order: safe_count(row, "order", 0)?,
+        element_index: safe_count(row, "elementIndex", 0)?,
+        label: safe_text(row, "label", 256, false)?,
+        value: safe_text(row, "value", 2_048, true).filter(|value| !value.chars().any(is_format_char))?,
+        source_label: safe_text(row, "sourceLabel", 256, false)?,
+        source_line: safe_count(row, "sourceLine", 1)?,
+    })
 }
 
-/// Parses and validates `form-fill-batch` approval details (matching TS `isFormFillBatchApprovalDetails`).
-pub fn inspect_form_fill_approval(pending: &PendingApproval) -> FormFillApprovalState {
-    let details = pending.details.as_ref().and_then(Value::as_object);
-    let claimed = details.and_then(|d| d.get("kind")).and_then(Value::as_str) == Some("form-fill-batch");
-    if !claimed {
-        return FormFillApprovalState::NotFormFill;
+fn parse_skipped_row(value: &Value) -> Option<FormFillSkippedRow> {
+    let row = value.as_object()?;
+    if !has_exact_keys(row, &["label", "reason"]) {
+        return None;
     }
-    let Some(d) = details else {
-        return FormFillApprovalState::Malformed;
-    };
-    let (Some(plan_id), Some(source_document), Some(source_hash_prefix), Some(target_app)) = (
-        non_empty_str(d, "planId"),
-        non_empty_str(d, "sourceDocument"),
-        non_empty_str(d, "sourceHashPrefix"),
-        non_empty_str(d, "targetApp"),
-    ) else {
-        return FormFillApprovalState::Malformed;
-    };
-    let Some(target_title) = d.get("targetTitle").and_then(Value::as_str) else {
-        return FormFillApprovalState::Malformed;
-    };
-    let Some(raw_rows) = d.get("rows").and_then(Value::as_array) else {
-        return FormFillApprovalState::Malformed;
-    };
-    let Some(raw_skipped) = d.get("skippedRows").and_then(Value::as_array) else {
-        return FormFillApprovalState::Malformed;
-    };
-    let (Some(fill_count), Some(review_count), Some(submit_excluded)) = (
-        non_neg_usize(d, "fillCount"),
-        non_neg_usize(d, "reviewCount"),
-        d.get("submitExcluded").and_then(Value::as_bool),
-    ) else {
-        return FormFillApprovalState::Malformed;
-    };
-    if !submit_excluded {
-        return FormFillApprovalState::Malformed;
-    }
+    Some(FormFillSkippedRow {
+        label: safe_text(row, "label", 256, false)?,
+        reason: safe_text(row, "reason", 256, false)?,
+    })
+}
 
-    let mut rows = Vec::with_capacity(raw_rows.len());
-    for item in raw_rows {
-        let Some(r) = item.as_object() else {
-            return FormFillApprovalState::Malformed;
-        };
-        let (Some(order), Some(element_index), Some(label), Some(value), Some(source_label), Some(source_line)) = (
-            non_neg_usize(r, "order"),
-            non_neg_usize(r, "elementIndex"),
-            r.get("label").and_then(Value::as_str),
-            r.get("value").and_then(Value::as_str),
-            r.get("sourceLabel").and_then(Value::as_str),
-            non_neg_usize(r, "sourceLine"),
-        ) else {
-            return FormFillApprovalState::Malformed;
-        };
-        rows.push(FormFillApprovalRow {
-            order,
-            element_index,
-            label: label.to_owned(),
-            value: value.to_owned(),
-            source_label: source_label.to_owned(),
-            source_line,
-        });
-    }
+fn bounded_rows<'a>(record: &'a aiden_json::Object, key: &str) -> Option<&'a [Value]> {
+    let rows = record.get(key)?.as_array()?;
+    (rows.len() <= MAX_ROWS).then_some(rows.as_slice())
+}
 
-    let mut skipped_rows = Vec::with_capacity(raw_skipped.len());
-    for item in raw_skipped {
-        let Some(r) = item.as_object() else {
-            return FormFillApprovalState::Malformed;
-        };
-        let (Some(label), Some(reason)) =
-            (r.get("label").and_then(Value::as_str), r.get("reason").and_then(Value::as_str))
-        else {
-            return FormFillApprovalState::Malformed;
-        };
-        skipped_rows.push(FormFillSkippedRow { label: label.to_owned(), reason: reason.to_owned() });
+fn parse_details(record: &aiden_json::Object) -> Option<FormFillBatchDetails> {
+    const KEYS: [&str; 11] = [
+        "kind",
+        "planId",
+        "sourceDocument",
+        "sourceHashPrefix",
+        "targetApp",
+        "targetTitle",
+        "rows",
+        "skippedRows",
+        "fillCount",
+        "reviewCount",
+        "submitExcluded",
+    ];
+    if !has_exact_keys(record, &KEYS) || record.get("submitExcluded").and_then(Value::as_bool) != Some(true) {
+        return None;
     }
-
-    FormFillApprovalState::Valid(FormFillBatchDetails {
-        plan_id: plan_id.to_owned(),
-        source_document: source_document.to_owned(),
+    let rows = bounded_rows(record, "rows")?.iter().map(parse_row).collect::<Option<Vec<_>>>()?;
+    let skipped_rows =
+        bounded_rows(record, "skippedRows")?.iter().map(parse_skipped_row).collect::<Option<Vec<_>>>()?;
+    let source_hash_prefix = record.get("sourceHashPrefix")?.as_str()?;
+    let is_hash = source_hash_prefix.len() == 12
+        && source_hash_prefix.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+    if !is_hash {
+        return None;
+    }
+    Some(FormFillBatchDetails {
+        plan_id: safe_text(record, "planId", 64, false)?,
+        source_document: safe_text(record, "sourceDocument", 260, false)?,
         source_hash_prefix: source_hash_prefix.to_owned(),
-        target_app: target_app.to_owned(),
-        target_title: target_title.to_owned(),
+        target_app: safe_text(record, "targetApp", 256, false)?,
+        target_title: safe_text(record, "targetTitle", 256, false)?,
+        fill_count: safe_count(record, "fillCount", 0).filter(|count| *count <= rows.len())?,
+        review_count: safe_count(record, "reviewCount", 0)?,
         rows,
         skipped_rows,
-        fill_count,
-        review_count,
-        submit_excluded,
+        submit_excluded: true,
     })
+}
+
+/// Parses `form-fill-batch` approval details, refusing anything but exact provenance and safe
+/// text (`isFormFillBatchApprovalDetails`).
+pub fn inspect_form_fill_approval(pending: &PendingApproval) -> FormFillApprovalState {
+    let Some(details) = pending.details.as_ref().and_then(Value::as_object) else {
+        return FormFillApprovalState::NotFormFill;
+    };
+    if details.get("kind").and_then(Value::as_str) != Some("form-fill-batch") {
+        return FormFillApprovalState::NotFormFill;
+    }
+    parse_details(details).map_or(FormFillApprovalState::Malformed, FormFillApprovalState::Valid)
 }
 
 /// Allow button label for a Form Fill review card (`Fill 1 field` / `Fill N fields`).
@@ -224,6 +253,7 @@ pub fn form_fill_approval_view<H: ApprovalsHost + 'static>(
             .label("Fields to fill")
             .w_full()
             .max_h(208.0)
+            .scroll(rune::ScrollSpec::default())
             .gap(6.0)
             .px(12.0)
             .py(8.0)
@@ -307,6 +337,7 @@ pub fn form_fill_approval_view<H: ApprovalsHost + 'static>(
             .label("Fields left unchanged")
             .w_full()
             .max_h(128.0)
+            .scroll(rune::ScrollSpec::default())
             .gap(4.0)
             .px(12.0)
             .py(8.0)

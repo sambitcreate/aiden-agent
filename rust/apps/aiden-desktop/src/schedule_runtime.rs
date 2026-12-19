@@ -117,60 +117,57 @@ pub(crate) fn block_on<F: std::future::Future>(handle: &tokio::runtime::Handle, 
     }
 }
 
-/// TS `workspaceApplicationService.remove`'s schedule half: the workspace's scheduled tasks are
-/// cancelled (their jobs stopped and runs settled) before `remove` deletes the record, and resumed
-/// again if the removal fails, unless the workspace had no local access (`permission: none`, whose
-/// tasks never run). With no scheduler running yet there is nothing to cancel.
-pub(crate) fn remove_workspace_with_schedules(
-    stores: &PortableConfigStores,
-    workspace_id: &str,
-    permission: Option<&str>,
-    remove: impl FnOnce() -> Result<(), String> + Send,
-) -> Result<(), String> {
-    let Some(scheduler) = scheduler_for(stores) else { return remove() };
-    let core = Arc::clone(&scheduler.core);
-    let restore_on_exit = permission != Some("none");
-    let operation = async {
-        aiden_schedule::with_workspace_schedule_restoration(
-            restore_on_exit,
-            || {
-                let core = Arc::clone(&core);
-                async move { core.resume_workspace(workspace_id).await }
-            },
-            |error: String| {
-                eprintln!("aiden: could not restore scheduled tasks after workspace removal failed: {error}");
-            },
-            |control| {
-                let core = Arc::clone(&core);
-                async move {
-                    core.cancel_workspace(workspace_id).await?;
-                    remove()?;
-                    control.keep_paused();
-                    Ok::<(), String>(())
-                }
-            },
-        )
-        .await
-    };
-    // Off any runtime's worker (a Remote request may arrive on one), like `McpManager`'s calls.
-    std::thread::scope(|scope| {
-        scope
-            .spawn(|| scheduler.handle.block_on(operation))
-            .join()
-            .unwrap_or_else(|_| Err("Could not remove the workspace.".to_owned()))
-    })
-}
-
 /// The scheduled tool policy of `chat_id`'s live scheduled turn, if one is running.
 pub(crate) fn turn_policy(chat_id: &str) -> Option<ScheduledGenerationToolPolicy> {
     lock(&TURN_POLICIES).get(chat_id).cloned()
 }
 
-/// `excludeToolNames`: drops the tools the chat's live scheduled turn withholds.
+/// `scheduledGenerationSurface(...)`: what a scheduled run's turn is started with. Nobody attends it
+/// (`usageSource: "scheduled"`), and an automation the Assistant made runs in its own mode.
+pub(crate) fn with_run_options(chat_id: &str, mut extra: aiden_json::Object) -> aiden_json::Object {
+    if let Some(policy) = turn_policy(chat_id) {
+        extra.insert("usageSource", "scheduled".into());
+        extra.insert("scheduledRun", JsonValue::Bool(true));
+        if let Some(mode) = policy.mode {
+            extra.insert("mode", mode.into());
+        }
+    }
+    extra
+}
+
+/// Drops the built-in tools the chat's live scheduled turn may not have.
 pub(crate) fn apply_turn_tool_policy(chat_id: &str, tools: &mut Vec<Arc<dyn aiden_agent_core::AgentTool>>) {
     if let Some(policy) = turn_policy(chat_id) {
-        tools.retain(|tool| !policy.exclude_tool_names.contains(tool.name()));
+        tools.retain(|tool| policy.offers_tool(tool.name()));
     }
+}
+
+/// `createAssistantProjectTool`: the projects an automation may be bound to, names and ids only.
+pub(crate) fn list_projects_tool(stores: &Arc<PortableConfigStores>) -> aiden_tools::seam::ToolSpec {
+    use aiden_schedule::project_tool as project;
+    let stores = Arc::clone(stores);
+    let mut spec = aiden_tools::seam::ToolSpec::new(
+        project::LIST_PROJECTS_TOOL_NAME,
+        Arc::new(move |call, signal| {
+            let cancelled = || signal.is_some_and(aiden_approvals::coordinator::AbortSignal::aborted);
+            if cancelled() {
+                return Err(aiden_tools::seam::ToolError::new("Project listing was cancelled."));
+            }
+            let local = stores.local.load().map_err(|error| aiden_tools::seam::ToolError::new(error.to_string()))?;
+            let workspaces: Vec<Value> = local
+                .get("workspaces")
+                .and_then(JsonValue::as_array)
+                .map(|all| all.iter().map(to_serde).collect())
+                .unwrap_or_default();
+            project::list_projects(&workspaces, &to_serde(&call.arguments))
+                .map(|listed| aiden_tools::seam::ToolResult::text(listed.to_string()))
+                .map_err(aiden_tools::seam::ToolError::new)
+        }),
+    );
+    spec.label = project::LIST_PROJECTS_TOOL_LABEL.to_owned();
+    spec.description = project::LIST_PROJECTS_TOOL_DESCRIPTION.to_owned();
+    spec.parameters = aiden_json::json!({ "type": "object", "properties": {} });
+    spec
 }
 
 // ── UI-thread events ─────────────────────────────────────────────────────────────────────────
@@ -1271,6 +1268,29 @@ fn start_turn(
 ) -> Result<bool, String> {
     if task.prompt.as_deref().is_none_or(|p| p.trim().is_empty()) {
         return Err("The scheduled task prompt is empty.".to_owned());
+    }
+    policy.assert_scopes()?;
+    // `assertScheduledGenerationProvider`: an Assistant automation never runs on a provider whose
+    // connection changed after the person approved it.
+    if policy.mode.is_some() {
+        let id = task.provider_id.as_deref().unwrap_or_default();
+        let provider = crate::providers::load_providers(&app.services.stores, &|_| false)?
+            .into_iter()
+            .find(|provider| provider.id == id)
+            .ok_or_else(|| "The scheduled task's provider is no longer available.".to_owned())?;
+        aiden_schedule::assert_scheduled_generation_provider(
+            policy.mode,
+            &aiden_schedule::ProviderBindingInput {
+                id: &provider.id,
+                kind: &provider.kind,
+                label: &provider.label,
+                base_url: &provider.base_url,
+                needs_key: provider.needs_key,
+                deployment: provider.deployment.as_deref(),
+                is_builtin: provider.is_builtin.unwrap_or(false),
+            },
+            policy.provider_fingerprint.as_deref(),
+        )?;
     }
     // NOTE S-final2: `assertScheduledMcpServerBindings(servers, ctx.mcpServerBindings)`: a run
     // whose approved MCP servers changed since the task was confirmed fails before it starts.

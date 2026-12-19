@@ -165,20 +165,20 @@ fn workspace_chat(
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct WireSegment {
-    kind: &'static str,
+pub(super) struct WireSegment {
+    pub(super) kind: &'static str,
     hash: String,
 }
 
 #[derive(Debug, Clone)]
-struct RecordedRequest {
+pub(super) struct RecordedRequest {
     payload_json: String,
-    wire: Vec<WireSegment>,
+    pub(super) wire: Vec<WireSegment>,
     messages: Vec<Message>,
 }
 
 impl RecordedRequest {
-    fn carries(&self, needle: &str) -> bool {
+    pub(super) fn carries(&self, needle: &str) -> bool {
         let escaped = aiden_json::to_string(&Value::from(needle));
         let inner = &escaped[1..escaped.len() - 1];
         self.payload_json.contains(inner)
@@ -296,7 +296,10 @@ fn prompt_wire_segments(payload: &Value) -> Vec<WireSegment> {
     segments
 }
 
-fn first_wire_mismatch(previous: &RecordedRequest, current: &RecordedRequest) -> Option<(usize, &'static str)> {
+pub(super) fn first_wire_mismatch(
+    previous: &RecordedRequest,
+    current: &RecordedRequest,
+) -> Option<(usize, &'static str)> {
     for (idx, prev_seg) in previous.wire.iter().enumerate() {
         let Some(curr_seg) = current.wire.get(idx) else {
             break;
@@ -306,6 +309,48 @@ fn first_wire_mismatch(previous: &RecordedRequest, current: &RecordedRequest) ->
         }
     }
     None
+}
+
+/// `record(context, at)`: a request as `wire_api` sends it.
+fn render_request(
+    wire_api: &str,
+    mid_conversation_system: bool,
+    stable_head: Option<&str>,
+    model: &Model,
+    messages: &[Message],
+) -> RecordedRequest {
+    let mut model = model.clone();
+    model.api = wire_api.to_owned();
+    model.reasoning = true;
+    let mut compat = Object::new();
+    compat.insert("supportsMidConvoSystemMessages", Value::Bool(mid_conversation_system));
+    if wire_api == API_OPENAI_RESPONSES {
+        compat.insert("supportsAdditionalTools", Value::Bool(mid_conversation_system));
+    } else {
+        compat.insert("supportsMidConvoToolChanges", Value::Bool(mid_conversation_system));
+    }
+    model.compat = Some(compat);
+
+    let ctx = Context { system_prompt: None, messages: messages.to_vec(), tools: None };
+    let opts = SimpleStreamOptions {
+        api_key: Some("offline-noncredential".to_owned()),
+        cache_retention: Some(CacheRetention::Short),
+        ..SimpleStreamOptions::default()
+    };
+    let http = match wire_api {
+        API_OPENAI_RESPONSES => openai_responses::build_request(&model, &ctx, &opts).unwrap(),
+        API_GOOGLE_GENERATIVE_AI => google_generative_ai::build_request(&model, &ctx, &opts).unwrap(),
+        _ => anthropic_messages::build_request(&model, &ctx, &opts).unwrap(),
+    };
+    let mut payload: Value = aiden_json::parse(&http.body).unwrap();
+    if wire_api == API_ANTHROPIC_MESSAGES
+        && let Some(rewritten) = with_stable_head_breakpoint(&payload, stable_head)
+    {
+        payload = rewritten;
+    }
+    let payload_json = aiden_json::to_string(&payload);
+    let wire = prompt_wire_segments(&payload);
+    RecordedRequest { payload_json, wire, messages: messages.to_vec() }
 }
 
 struct RecordingStream {
@@ -319,38 +364,14 @@ struct RecordingStream {
 #[async_trait]
 impl StreamFn for RecordingStream {
     async fn stream(&self, request: StreamRequest) -> Result<AssistantEventStream, AgentError> {
-        let mut model = request.model.clone();
-        model.api = self.wire_api.to_owned();
-        model.reasoning = true;
-        let mut compat = Object::new();
-        compat.insert("supportsMidConvoSystemMessages", Value::Bool(self.mid_conversation_system));
-        if self.wire_api == API_OPENAI_RESPONSES {
-            compat.insert("supportsAdditionalTools", Value::Bool(self.mid_conversation_system));
-        } else {
-            compat.insert("supportsMidConvoToolChanges", Value::Bool(self.mid_conversation_system));
-        }
-        model.compat = Some(compat);
-
-        let ctx = Context { system_prompt: None, messages: request.messages.clone(), tools: None };
-        let opts = SimpleStreamOptions {
-            api_key: Some("offline-noncredential".to_owned()),
-            cache_retention: Some(CacheRetention::Short),
-            ..SimpleStreamOptions::default()
-        };
-        let http = match self.wire_api {
-            API_OPENAI_RESPONSES => openai_responses::build_request(&model, &ctx, &opts).unwrap(),
-            API_GOOGLE_GENERATIVE_AI => google_generative_ai::build_request(&model, &ctx, &opts).unwrap(),
-            _ => anthropic_messages::build_request(&model, &ctx, &opts).unwrap(),
-        };
-        let mut payload: Value = aiden_json::parse(&http.body).unwrap();
-        if self.wire_api == API_ANTHROPIC_MESSAGES
-            && let Some(rewritten) = with_stable_head_breakpoint(&payload, self.stable_head.as_deref())
-        {
-            payload = rewritten;
-        }
-        let payload_json = aiden_json::to_string(&payload);
-        let wire = prompt_wire_segments(&payload);
-        self.recorded.lock().unwrap().push(RecordedRequest { payload_json, wire, messages: request.messages.clone() });
+        let recorded = render_request(
+            self.wire_api,
+            self.mid_conversation_system,
+            self.stable_head.as_deref(),
+            &request.model,
+            &request.messages,
+        );
+        self.recorded.lock().unwrap().push(recorded);
         self.inner.stream(request).await
     }
 }
@@ -450,10 +471,10 @@ impl AppendMessages for SyncUserAndState {
     }
 }
 
-struct PromptPrefixHarness {
+pub(super) struct PromptPrefixHarness {
     wire_api: &'static str,
     mid_conversation_system: bool,
-    session: Arc<aiden_agent_runtime::MemorySession>,
+    pub(super) session: Arc<aiden_agent_runtime::MemorySession>,
     requests: Vec<RecordedRequest>,
     turn_number: usize,
     last_prompt: Option<(String, String, f64)>,
@@ -467,7 +488,18 @@ struct PromptPrefixHarness {
     late_mcp: Option<LateMcp>,
     /// The turn's runtime once it exists (`runtime`), for `callable_tools` / nested calls.
     runtime: Arc<Mutex<Option<RuntimeHarness>>>,
+    /// `wrapStream`: what the chat's stream passes through before the model.
+    pub(super) wrap_stream: Option<WrapStream>,
+    /// `compaction()`: builds the turn's coordinator from the harness's own options.
+    pub(super) compaction: Option<BuildCoordinator>,
+    /// The clock every turn reads; a fresh fixed one per turn when unset.
+    pub(super) clock: Option<Arc<dyn Clock>>,
 }
+
+/// `wrapStream(streamFn)`.
+pub(super) type WrapStream = Arc<dyn Fn(Arc<dyn StreamFn>) -> Arc<dyn StreamFn> + Send + Sync>;
+/// `compaction()`.
+pub(super) type BuildCoordinator = Arc<dyn Fn(CoordinatorOptions) -> Coordinator + Send + Sync>;
 
 /// `lateMcp: { tools(), pending() }`.
 #[derive(Clone)]
@@ -492,7 +524,7 @@ fn discoverable(tool: &dyn AgentTool) -> DiscoverableTool {
 }
 
 impl PromptPrefixHarness {
-    fn new(wire_api: &'static str, mid_conversation_system: bool) -> Self {
+    pub(super) fn new(wire_api: &'static str, mid_conversation_system: bool) -> Self {
         Self {
             wire_api,
             mid_conversation_system,
@@ -505,6 +537,9 @@ impl PromptPrefixHarness {
             heads: StableHeadRegistry::new(),
             late_mcp: None,
             runtime: Arc::new(Mutex::new(None)),
+            wrap_stream: None,
+            compaction: None,
+            clock: None,
         }
     }
 
@@ -517,7 +552,7 @@ impl PromptPrefixHarness {
         self.turn_inner(prompt, false, Some(assembly), None, None, None, responses).await
     }
 
-    async fn turn_with_system(
+    pub(super) async fn turn_with_system(
         &mut self,
         prompt: &str,
         system_prompt: &str,
@@ -527,7 +562,7 @@ impl PromptPrefixHarness {
         self.turn_inner(prompt, false, None, Some((system_prompt.to_owned(), tools)), None, None, responses).await
     }
 
-    async fn turn_with_state(
+    pub(super) async fn turn_with_state(
         &mut self,
         prompt: &str,
         retry: bool,
@@ -559,8 +594,25 @@ impl PromptPrefixHarness {
         extra_following: Option<Vec<AgentMessage>>,
         responses: Vec<FauxStep>,
     ) -> Vec<RecordedRequest> {
+        self.try_turn(prompt, retry, explicit_assembly, raw_head, chat_state, extra_following, responses)
+            .await
+            .unwrap_or_else(|failure| panic!("{failure}"))
+    }
+
+    /// One turn; `Err` says how it ended when it did not complete.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn try_turn(
+        &mut self,
+        prompt: &str,
+        retry: bool,
+        explicit_assembly: Option<&ChatPromptAssembly>,
+        raw_head: Option<(String, Vec<AdmittedTool>)>,
+        chat_state: Option<(Option<String>, ChatSystemPromptPermission, Vec<PromptExtension>)>,
+        extra_following: Option<Vec<AgentMessage>>,
+        responses: Vec<FauxStep>,
+    ) -> Result<Vec<RecordedRequest>, String> {
         self.turn_number += 1;
-        let ts_clock = clock();
+        let ts_clock: Arc<dyn Clock> = self.clock.clone().unwrap_or_else(|| clock());
         let now = ts_clock.now_ms() as f64 + self.turn_number as f64 * 100.0;
         let (prompt_id, prompt_content, prompt_ts) = if retry {
             self.last_prompt.clone().expect("earlier prompt required for retry")
@@ -746,7 +798,12 @@ impl PromptPrefixHarness {
             section.lock().await.record(self.session.as_ref()).await.unwrap();
         }
 
-        let faux = Arc::new(FauxModel::new(responses));
+        let mut faux = FauxModel::new(responses);
+        if let Some(clock) = &self.clock {
+            // A scripted reply is dated when its turn's script is written, as in TS.
+            faux = faux.with_clock(Arc::new(aiden_core::FakeClock::new(clock.now_ms())));
+        }
+        let faux = Arc::new(faux);
         let recorded_this_turn = Arc::new(Mutex::new(Vec::new()));
         let stream: Arc<dyn StreamFn> = Arc::new(RecordingStream {
             wire_api: self.wire_api,
@@ -755,8 +812,12 @@ impl PromptPrefixHarness {
             inner: faux.clone(),
             recorded: recorded_this_turn.clone(),
         });
+        let stream = match &self.wrap_stream {
+            Some(wrap) => wrap(stream),
+            None => stream,
+        };
         let model = Model { api: self.wire_api.to_owned(), ..faux.model() };
-        let coordinator = Coordinator::new(CoordinatorOptions {
+        let options = CoordinatorOptions {
             session: session_port.clone(),
             runtime: faux.clone(),
             model: model.clone(),
@@ -766,8 +827,11 @@ impl PromptPrefixHarness {
             clock: ts_clock.clone(),
             ids: ids(),
             on_event: None,
-        })
-        .unwrap();
+        };
+        let coordinator = match &self.compaction {
+            Some(build) => build(options),
+            None => Coordinator::new(options).unwrap(),
+        };
         let hooks =
             Arc::new(HarnessHooks { prepare: prepare_box, transform: Arc::new(Mutex::new(transform_fn)), next_turn });
         let tool_arcs: Vec<Arc<dyn AgentTool>> = tools.into_iter().map(|t| Arc::new(t) as Arc<dyn AgentTool>).collect();
@@ -836,21 +900,24 @@ impl PromptPrefixHarness {
                     max_stop_continuations: 0,
                 },
             )
-            .await
-            .unwrap();
-        assert_eq!(
-            outcome.kind,
-            OutcomeKind::Completed,
-            "turn {} (retry={}) recorded={} outcome={:?} faults={:?}",
-            self.turn_number,
-            retry,
-            recorded_this_turn.lock().unwrap().len(),
-            outcome,
-            faults.lock().unwrap()
-        );
-        let out = recorded_this_turn.lock().unwrap().clone();
-        self.requests.extend(out.iter().cloned());
-        out
+            .await;
+        let recorded = recorded_this_turn.lock().unwrap().clone();
+        if !outcome.as_ref().is_ok_and(|outcome| outcome.kind == OutcomeKind::Completed) {
+            return Err(format!(
+                "turn {} (retry={retry}) recorded={} outcome={outcome:?} faults={:?}",
+                self.turn_number,
+                recorded.len(),
+                faults.lock().unwrap()
+            ));
+        }
+        self.requests.extend(recorded.iter().cloned());
+        Ok(recorded)
+    }
+
+    /// `record(context)`: a request the chat's own stream did not send, rendered on its wire.
+    pub(super) fn record(&self, model: &Model, messages: &[Message]) -> RecordedRequest {
+        let head = self.heads.head_for(Some("prompt-prefix-harness"));
+        render_request(self.wire_api, self.mid_conversation_system, head, model, messages)
     }
 
     async fn journaled_state(&self) -> aiden_chat_orchestration::prompt::JournaledChatState {
@@ -887,7 +954,10 @@ impl MemoryFactsPort for AllApprovedPort {
     }
 }
 
-fn memory_extension_from(always_on: Vec<MemoryFact>, all_approved: Result<Vec<MemoryFact>, String>) -> PromptExtension {
+pub(super) fn memory_extension_from(
+    always_on: Vec<MemoryFact>,
+    all_approved: Result<Vec<MemoryFact>, String>,
+) -> PromptExtension {
     let scope = MemoryScope::Workspace("workspace-1".to_owned());
     let store = MemoryTestStore {
         always_on: Arc::new(Mutex::new(always_on)),
@@ -903,7 +973,7 @@ fn memory_extension_from(always_on: Vec<MemoryFact>, all_approved: Result<Vec<Me
     .unwrap()
 }
 
-fn mem_fact(id: &str, text: &str) -> MemoryFact {
+pub(super) fn mem_fact(id: &str, text: &str) -> MemoryFact {
     MemoryFact { id: id.to_owned(), text: JsString::from(text), updated_at: 1.0 }
 }
 

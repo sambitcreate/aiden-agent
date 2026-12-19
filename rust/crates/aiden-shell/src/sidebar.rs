@@ -30,15 +30,17 @@ use rune::{
 
 use crate::chat_row::{ChatRow, RowAction, RowFocus, RowMenu, chat_row_context, list_item};
 use crate::focus_recovery::Recovery;
-use crate::host::{
-    LoadState, OpenMenu, ShellDialog, ShellUi, ShellUiAccess, SidebarChat, SidebarHost, started_by_chat_label,
+use crate::held_modifier_reveal::{
+    complete_held_modifier_set, held_modifiers, keyboard_platform, tracked_modifiers_from_sets,
 };
+use crate::host::{LoadState, OpenMenu, ShellDialog, ShellUi, ShellUiAccess, SidebarChat, SidebarHost};
 use crate::look::{HEADER_BAND, Look, sidebar_surface};
 use crate::menus::{MenuSelect, SubmenuWiring, open_menu, shell_menu, shell_menu_nested, sidebar_placement};
-use crate::organize_menu::{OrganizeChoice, organize_entries};
+use crate::organize_menu::{OrganizeChoice, machine_entries, organize_entries};
 use crate::parts::{GroupDrag, inline_state, section_header, section_header_with_accessory, selection_bar};
 use crate::primary_nav::PrimaryNav;
 use crate::roving::{Arrival, RovingAction, RovingItem};
+use crate::row_menus::{TriageMenu, inbox_action_entry, inbox_triage_entries, remote_chat_row_menu};
 
 /// The sidebar's key (`data-focus-region="sidebar"`).
 pub const SIDEBAR_KEY: &str = "sidebar";
@@ -97,6 +99,13 @@ pub fn chat_of(key: &str) -> Option<&str> {
     key.strip_prefix("chat-")
         .or_else(|| key.strip_prefix("draft-"))
         .or_else(|| key.strip_prefix("inbox-row-btn-local:"))
+        .or_else(|| key.strip_prefix("inbox-row-btn-").filter(|k| k.starts_with("remote:")))
+}
+
+/// A row's Inbox key: a paired computer's chat is named by its host-qualified key already.
+fn inbox_key(chat: &SidebarChat) -> String {
+    use aiden_shell_core::sidebar::organize::{LOCAL_SIDEBAR_HOST_ID, project_order_key};
+    if chat.remote.is_some() { chat.id.clone() } else { project_order_key(LOCAL_SIDEBAR_HOST_ID, &chat.id) }
 }
 
 /// One workspace group as the outline draws it.
@@ -179,8 +188,15 @@ fn scoped_workspace(data: &crate::host::SidebarData, scope: Option<String>) -> O
         .then_some((group, workspace))
 }
 
-fn scope_name(workspace: &SidebarWorkspace) -> String {
-    if workspace.no_workspace { NO_WORKSPACE_GROUP_LABEL.to_owned() } else { workspace.name.clone() }
+fn scope_name(workspace: &SidebarWorkspace, all: &[SidebarWorkspace]) -> String {
+    if workspace.no_workspace {
+        return NO_WORKSPACE_GROUP_LABEL.to_owned();
+    }
+    aiden_shared::workspace_name::workspace_display_name(
+        &workspace.id,
+        &workspace.name,
+        all.iter().map(|w| (w.id.as_str(), w.name.as_str())),
+    )
 }
 
 /// Convert `SidebarData`'s local chats and Bot summaries into `InboxEntry` items for `aiden_shell::inbox_view`.
@@ -307,6 +323,7 @@ fn inbox_entries_for_sidebar(
 fn compute_inbox_for_sidebar(
     state: &mut crate::inbox_view::InboxViewState,
     data: &crate::host::SidebarData,
+    remote: Option<&crate::host::SidebarRemoteRows>,
     search: &str,
     host: aiden_ui::platform::Host,
     overlay_open: bool,
@@ -316,32 +333,67 @@ fn compute_inbox_for_sidebar(
 ) -> crate::inbox_view::ComputedInboxView {
     use std::collections::{HashMap, HashSet};
 
-    use aiden_shell_core::inbox::filter_inbox_entries;
+    use aiden_shell_core::inbox::{InboxEntrySource, filter_inbox_entries, remote_inbox_entries};
     use aiden_shell_core::sidebar::organize::{LOCAL_SIDEBAR_HOST_ID, project_order_key};
 
     let searching = !search.trim().is_empty();
     state.overlay_open = overlay_open;
     state.show_all_earlier = show_all_earlier;
     state.working_collapsed = working_collapsed;
-    let all_entries = inbox_entries_for_sidebar(data, host);
+    let mut all_entries = inbox_entries_for_sidebar(data, host);
+    let open_remote = remote.and_then(|r| r.open_key.as_deref());
+    if let Some(remote) = remote {
+        let mut entries = remote_inbox_entries(&remote.inbox, &remote.inbox_hosts, |_, _| false, |_| None);
+        for entry in &mut entries {
+            entry.signals.is_open = open_remote == Some(entry.key.as_str());
+        }
+        all_entries.extend(entries);
+    }
     let present: HashSet<String> = all_entries.iter().map(|e| e.key.clone()).collect();
-    let filtered = if searching { filter_inbox_entries(&all_entries, search, "all") } else { all_entries };
+    let machine_filter = remote.map_or_else(|| "all".to_owned(), |r| r.machines.filter.as_str().to_string());
+    let mut filtered = filter_inbox_entries(&all_entries, search, &machine_filter);
+    if remote.is_some_and(|r| !r.inbox_hosts.is_empty()) {
+        // With paired computers every row says which one it lives on.
+        for entry in &mut filtered {
+            entry.project = format!("{} · {}", entry.project, entry.host_label);
+        }
+    }
     let active_key = open_bot_id_from_pathname(&data.pathname)
         .map(aiden_shell_core::inbox::bot_inbox_key)
+        .or_else(|| open_remote.map(str::to_owned))
         .or_else(|| data.open_chat.as_deref().map(|id| project_order_key(LOCAL_SIDEBAR_HOST_ID, id)));
-    state.compute(
+    let mut computed = state.compute(
         &filtered,
         &HashMap::new(),
         Some(&present),
         searching,
-        "local",
+        if remote.is_some() { &machine_filter } else { "local" },
         active_key.as_deref(),
         data.now,
         data.utc_offset_ms,
         data.clock_format,
-        false,
+        true,
         reduce_motion,
-    )
+    );
+    // Only a computer that takes Mark read offers a row's action.
+    let can_mark_read = |key: &str| {
+        remote.is_some_and(|r| {
+            r.chats.iter().any(|c| c.id == key && c.remote.as_ref().is_some_and(|chat| chat.can_mark_read))
+        })
+    };
+    let sections = [
+        &mut computed.needs_you,
+        &mut computed.pinned,
+        &mut computed.updates,
+        &mut computed.earlier,
+        &mut computed.working,
+    ];
+    for row in sections.into_iter().flatten() {
+        if matches!(row.entry.source, InboxEntrySource::Remote { .. }) && !can_mark_read(&row.key) {
+            row.action = None;
+        }
+    }
+    computed
 }
 
 /// Commit one frame of `InboxViewState` (freeze, 400 ms Needs-you leave debounce, shortcut order).
@@ -351,6 +403,7 @@ pub fn sync_inbox_view<H: SidebarHost>(h: &mut H) -> Option<f64> {
         return None;
     }
     let data = h.sidebar().clone();
+    let remote = h.remote_sidebar().cloned();
     let search = h.ui().search.text.clone();
     let host = h.ui().host;
     let overlay_open = h.ui().overlay_open();
@@ -361,6 +414,7 @@ pub fn sync_inbox_view<H: SidebarHost>(h: &mut H) -> Option<f64> {
     let computed = compute_inbox_for_sidebar(
         &mut ui.inbox_state,
         &data,
+        remote.as_ref(),
         &search,
         host,
         overlay_open,
@@ -387,7 +441,7 @@ impl SidebarModel {
         // one project's chats whatever view the person keeps.
         let scope = scoped_workspace(data, h.scope_workspace_id());
         let restore_scope = if scope.is_none() {
-            scoped_workspace(data, h.restorable_scope_workspace_id()).map(|(_, w)| scope_name(&w))
+            scoped_workspace(data, h.restorable_scope_workspace_id()).map(|(_, w)| scope_name(&w, &data.workspaces))
         } else {
             None
         };
@@ -408,6 +462,7 @@ impl SidebarModel {
                     id: p.key.clone(),
                     name: p.name.clone(),
                     folder_path: None,
+                    worktree_branch: None,
                     no_workspace: false,
                     created_at: p.created_at.unwrap_or(0.0),
                     updated_at: p.last_activity_at.unwrap_or(0.0),
@@ -518,7 +573,7 @@ impl SidebarModel {
                 can_move: (false, false),
                 latest: chats.first().map(|c| c.id.clone()),
                 total: chats.len(),
-                name: scope_name(workspace),
+                name: scope_name(workspace, &data.workspaces),
                 chats_group: workspace.no_workspace,
                 workspace: workspace.clone(),
                 expanded: true,
@@ -535,7 +590,7 @@ impl SidebarModel {
                 let ws = g.project.data.clone();
                 let remote_project = remote_projects.get(g.project.key.as_str()).map(|p| (*p).clone());
                 let chats_group = ws.no_workspace;
-                let name = if chats_group { NO_WORKSPACE_GROUP_LABEL.to_owned() } else { ws.name.clone() };
+                let name = if remote_project.is_some() { ws.name.clone() } else { scope_name(&ws, &data.workspaces) };
                 let is_expanded = searching
                     || if remote_project.is_some() {
                         ui.expanded_remote.contains(&g.project.key)
@@ -612,6 +667,7 @@ impl SidebarModel {
             let computed = compute_inbox_for_sidebar(
                 &mut state_clone,
                 data,
+                remote,
                 &search,
                 ui.host,
                 ui.overlay_open(),
@@ -628,6 +684,9 @@ impl SidebarModel {
                     .iter()
                     .filter_map(|r| match &r.entry.source {
                         InboxEntrySource::Local { chat_id } => by_id.get(chat_id.as_str()).map(|c| (*c).clone()),
+                        InboxEntrySource::Remote { .. } => {
+                            remote.and_then(|rs| rs.chats.iter().find(|c| c.id == r.key)).cloned()
+                        }
                         _ => None,
                     })
                     .collect();
@@ -640,7 +699,10 @@ impl SidebarModel {
                         let is_open = match &r.entry.source {
                             InboxEntrySource::Local { chat_id } => open == Some(chat_id.as_str()),
                             InboxEntrySource::Bot { bot_id, .. } => open_bot_id == Some(bot_id.as_str()),
-                            _ => false,
+                            InboxEntrySource::Remote { .. } => {
+                                remote.and_then(|rs| rs.open_key.as_deref()) == Some(r.key.as_str())
+                            }
+                            InboxEntrySource::RemoteBot { .. } => false,
                         };
                         rows.push(
                             RovingItem::new(inbox_row_button_key(&r.key), r.entry.title.clone()).current(is_open),
@@ -766,16 +828,18 @@ fn toggle_group<H: SidebarHost>(s: &mut H, workspace_id: &str) {
 /// Delay before holding Command (Ctrl on Linux) reveals `⌘1-9` chat hints (`COMMAND_CHAT_SHORTCUT_REVEAL_MS`).
 pub const SHORTCUT_REVEAL_DELAY_MS: f64 = 500.0;
 
-/// Updates the held-Command shortcut reveal timer when held modifier flags change (TS
-/// `useHeldModifierReveal` over the `chat.jump.N` bindings, `Command+N`). Only the primary
-/// modifier (⌘, Ctrl off macOS) is tracked: holding it arms a 500 ms reveal, and releasing it
-/// hides the hints and disarms the timer. Other modifiers held with it neither arm nor cancel
-/// the reveal, and neither does a key pressed while it is held; a quick chord stays hidden
-/// because ⌘ is released before the delay ends.
+/// Updates the shortcut reveal timer when held modifier flags change (TS `useHeldModifierReveal`
+/// over the `chat.jump.N` bindings). Only the modifiers those bindings use are tracked (⌘, or Ctrl
+/// off macOS, unless customized): holding a whole chord arms a 500 ms reveal, and leaving it hides
+/// the hints and disarms the timer. Other modifiers held with it neither arm nor cancel the
+/// reveal, and neither does a key pressed while it is held; a quick chord stays hidden because the
+/// modifiers go up before the delay ends.
 pub fn modifiers_changed<H: ShellUiAccess>(s: &mut H, mods: Mods, tx: &mut Tx) {
     let now_ms = tx.clock() * 1000.0;
     let ui = s.ui_mut();
-    if mods.cmd {
+    let tracked = tracked_modifiers_from_sets(&ui.shortcut_reveal_sets);
+    let held = held_modifiers(mods, keyboard_platform(ui.host), &tracked);
+    if complete_held_modifier_set(&held, &ui.shortcut_reveal_sets) {
         if !ui.shortcuts_revealed && ui.shortcut_reveal_due_ms.is_none() {
             ui.shortcut_reveal_due_ms = Some(now_ms + SHORTCUT_REVEAL_DELAY_MS);
             tx.wake_at(tx.clock() + SHORTCUT_REVEAL_DELAY_MS / 1000.0);
@@ -972,6 +1036,15 @@ fn row_menu<H: SidebarHost>(id: &str) -> RowMenu<H> {
     })
 }
 
+/// [`row_menu`] for a paired computer's chat, whose menu leads with Open.
+fn remote_row_menu<H: SidebarHost>(id: &str) -> RowMenu<H> {
+    let id = id.to_owned();
+    Rc::new(move |s: &mut H, keyboard: bool, at: Option<(f32, f32)>, tx: &mut Tx| {
+        let first = if keyboard { Some("remote-open") } else { None };
+        open_menu(s, OpenMenu::Row { chat: id.clone(), at }, ROW_MENU, first, keyboard, tx);
+    })
+}
+
 /// A press on a chat row: ⌘-click toggles it in the selection, Shift-click selects a range, a
 /// plain click or ↩ opens it and clears the selection.
 fn row_press<H: SidebarHost>(id: &str, selectable: Rc<Vec<String>>) -> RowAction<H> {
@@ -1042,7 +1115,7 @@ fn chat_row_el<H: SidebarHost>(
     r.busy = chat.busy;
     r.draft = chat.draft;
     r.forked_from = chat.forked_from.clone();
-    r.started_by_chat = chat.started_by_chat.as_deref().map(started_by_chat_label);
+    r.started_by_chat = chat.started_by_chat.clone();
     r.context = if model.view == SidebarView::Inbox {
         let status = match chat.state {
             aiden_shared::chat_row_state::ChatRowState::NeedsApproval => Some("Approval"),
@@ -1107,6 +1180,8 @@ fn remote_chat_row_el<H: SidebarHost>(
     r.hot = ui.row_hot(&key);
     r.on_hover = Some(row_hot::<H>(&key, |ui| &mut ui.hovered_row));
     r.on_focus_within = Some(row_hot::<H>(&key, |ui| &mut ui.focused_row));
+    r.menu = Some(remote_row_menu::<H>(&chat.id));
+    r.menu_open = matches!(&ui.menu, Some(OpenMenu::Row { chat: c, .. }) if *c == chat.id);
     r.build(look)
 }
 
@@ -1345,7 +1420,7 @@ fn group_el<H: SidebarHost>(
         if head_hot { el.opacity(1.0) } else { el.group_opacity(0.0, 1.0) }
     };
     let menu_open = ui.menu_open(&OpenMenu::Group(ws.clone()));
-    let more_label = format!("Actions for {}", g.name);
+    let more_label = format!("Actions for {}", group_accessible_name(h, g));
     let more = {
         let ws = ws.clone();
         Button::<H>::new(format!("{key}-more"), more_label)
@@ -1459,20 +1534,24 @@ fn group_el<H: SidebarHost>(
             let budget = cx
                 .window_layout(&path_key)
                 .map_or(24, |r| ((r[2].max(0.0) / char_width).floor() as usize).clamp(24, 512));
-            let visual_path = format_workspace_path(folder, format, budget);
-            let secondary_a11y = workspace_secondary_label(&g.workspace, true, format);
-            let accessible_name =
-                if secondary_a11y.is_empty() { g.name.clone() } else { format!("{}, {secondary_a11y}", g.name) };
-            (Some((path_key, visual_path, folder)), accessible_name)
+            let branch = g.workspace.worktree_branch.as_deref().map(|b| format!("{b} · ")).unwrap_or_default();
+            let budget = budget.saturating_sub(branch.chars().count()).max(16);
+            let visual_path = format!("{branch}{}", format_workspace_path(folder, format, budget));
+            (Some((path_key, visual_path, folder.to_owned())), group_accessible_name(h, g))
         }
-        _ => (None, g.name.clone()),
+        _ if g.chats_group || g.remote.is_some() => (None, g.name.clone()),
+        // Paths are hidden: a worktree still shows its branch, and a folderless workspace says so.
+        _ => match workspace_secondary_label(&g.workspace, false, WorkspacePathFormat::Middle) {
+            label if label.is_empty() => (None, g.name.clone()),
+            label => (Some((format!("{key}-path"), label.clone(), label)), group_accessible_name(h, g)),
+        },
     };
     let group_el = row_group_with_focus(
         &key,
         g.expanded,
         glyph,
         &g.name,
-        secondary.as_ref().map(|(k, v, full)| (k.as_str(), v.as_str(), *full)),
+        secondary.as_ref().map(|(k, v, full)| (k.as_str(), v.as_str(), full.as_str())),
         &accessible_name,
         tab_stop == Some(key.as_str()),
         toggle,
@@ -1547,14 +1626,17 @@ fn scoped_list<H: SidebarHost>(
         let budget =
             cx.window_layout(&path_key).map_or(24, |r| ((r[2].max(0.0) / char_width).floor() as usize).clamp(24, 512));
         titles = titles.child(
-            text(format_workspace_path(folder, format, budget))
-                .key(path_key)
-                .font(look.t.small)
-                .color(p.text3)
-                .truncate()
-                .w_full()
-                .min_w(0.0)
-                .help(folder.to_owned()),
+            text(match scope.workspace.worktree_branch.as_deref() {
+                Some(branch) => format!("{branch} · {}", format_workspace_path(folder, format, budget)),
+                None => format_workspace_path(folder, format, budget),
+            })
+            .key(path_key)
+            .font(look.t.small)
+            .color(p.text3)
+            .truncate()
+            .w_full()
+            .min_w(0.0)
+            .help(folder.to_owned()),
         );
     }
     let glyph = if scope.chats_group { &lucide::MESSAGE_CIRCLE } else { &lucide::FOLDER };
@@ -1675,7 +1757,9 @@ fn list_keys<H: SidebarHost>(
             && let Some(id) = chat_of(&current)
             && !s.sidebar().chats.iter().any(|c| c.id == id && c.draft)
         {
-            open_menu(s, OpenMenu::Row { chat: id.to_owned(), at: None }, ROW_MENU, Some("rename"), true, tx);
+            let remote = s.remote_sidebar().is_some_and(|r| r.chats.iter().any(|c| c.id == id));
+            let first = if remote { "remote-open" } else { "rename" };
+            open_menu(s, OpenMenu::Row { chat: id.to_owned(), at: None }, ROW_MENU, Some(first), true, tx);
             s.ui_mut().menu_return = Some(current);
             return true;
         }
@@ -1894,6 +1978,8 @@ pub fn sidebar<H: SidebarHost>(h: &H, cx: &Cx<H>, look: &Look) -> El {
                     let mark_time = ui.mark_time;
                     let render_row = |item: &ComputedInboxRow| -> El {
                         let is_bot_row = matches!(&item.entry.source, InboxEntrySource::Bot { .. });
+                        let remote_host = matches!(&item.entry.source, InboxEntrySource::Remote { .. })
+                            .then(|| item.entry.host_id.clone());
                         let chat_id = match &item.entry.source {
                             InboxEntrySource::Local { chat_id } => chat_id.clone(),
                             InboxEntrySource::Remote { chat_id, .. } => chat_id.clone(),
@@ -1903,18 +1989,24 @@ pub fn sidebar<H: SidebarHost>(h: &H, cx: &Cx<H>, look: &Look) -> El {
                         };
                         let selected = if is_bot_row {
                             open_bot_id == Some(chat_id.as_str())
+                        } else if remote_host.is_some() {
+                            h.remote_sidebar().and_then(|r| r.open_key.as_deref()) == Some(item.key.as_str())
                         } else {
                             data.open_chat.as_deref() == Some(chat_id.as_str())
                         };
                         let btn_key = inbox_row_button_key(&item.key);
                         let is_tab_stop = tab_stop.as_deref() == Some(btn_key.as_str());
-                        let hint = model.hints.get(&chat_id).map(String::as_str);
+                        let hint = remote_host.is_none().then(|| model.hints.get(&chat_id)).flatten();
+                        let hint = hint.map(String::as_str);
                         let open_key = item.key.clone();
                         let open_id = chat_id.clone();
+                        let open_host = remote_host.clone();
                         let on_open: RowAction<H> = Rc::new(move |s: &mut H, tx: &mut Tx| {
                             s.ui_mut().inbox_state.touch_one(&open_key);
                             if is_bot_row {
                                 s.navigate(&format!("/bots/{open_id}"), tx);
+                            } else if let Some(host_id) = &open_host {
+                                s.open_remote_chat(host_id, &open_id, tx);
                             } else {
                                 s.open_chat(&open_id, tx);
                             }
@@ -1922,17 +2014,26 @@ pub fn sidebar<H: SidebarHost>(h: &H, cx: &Cx<H>, look: &Look) -> El {
                         let on_action: Option<RowAction<H>> = item.action.map(|_| {
                             let act_key = item.key.clone();
                             let act_id = chat_id.clone();
+                            let act_host = remote_host.clone();
                             Rc::new(move |s: &mut H, tx: &mut Tx| {
                                 s.ui_mut().inbox_state.touch_one(&act_key);
                                 if is_bot_row {
                                     s.navigate(&format!("/__bot-mark-read/{act_id}"), tx);
+                                } else if let Some(host_id) = &act_host {
+                                    s.mark_remote_chat_read(host_id, &act_id, tx);
                                 } else {
                                     s.mark_chat_read(&act_id, tx);
                                 }
                             }) as RowAction<H>
                         });
                         // A Bot has no chat menu: Rename, Move and Delete there would name a chat that isn't one.
-                        let on_menu: Option<RowMenu<H>> = (!is_bot_row).then(|| row_menu::<H>(&chat_id));
+                        let on_menu: Option<RowMenu<H>> = (!is_bot_row).then(|| {
+                            if remote_host.is_some() {
+                                remote_row_menu::<H>(&item.key)
+                            } else {
+                                row_menu::<H>(&chat_id)
+                            }
+                        });
                         let focus_row_key = item.key.clone();
                         let focus_btn_key = btn_key.clone();
                         let focus_all_keys = shared.keys.clone();
@@ -2180,7 +2281,12 @@ pub fn sidebar_menu<H: SidebarHost>(h: &H, cx: &Cx<H>, look: &Look) -> Option<El
     let vh = ui.viewport.1;
     match menu {
         OpenMenu::Organize => {
-            let entries = organize_entries(ui.view, ui.chat_sort, ui.project_sort, h.sidebar().caps.inbox);
+            let mut entries = organize_entries(ui.view, ui.chat_sort, ui.project_sort, h.sidebar().caps.inbox);
+            if let Some(remote) = h.remote_sidebar() {
+                let platform = (ui.host == aiden_ui::platform::Host::MacOs).then_some("darwin");
+                let local = aiden_shell_core::inbox::local_machine_label(platform);
+                entries.extend(machine_entries(ui.view, &remote.machines, local));
+            }
             let select: MenuSelect<H> = Rc::new(|s: &mut H, id: &str, tx: &mut Tx| {
                 match OrganizeChoice::parse(id) {
                     Some(OrganizeChoice::View(v)) => {
@@ -2197,6 +2303,14 @@ pub fn sidebar_menu<H: SidebarHost>(h: &H, cx: &Cx<H>, look: &Look) -> Option<El
                         }
                         s.ui_mut().project_sort = c;
                         s.persist("aiden-agent.sidebar.v1:projectSort", c.as_str().to_owned());
+                    }
+                    Some(OrganizeChoice::Machines(filter)) => {
+                        s.persist("aiden-agent.sidebar.v1:machineFilter", filter.as_str().to_string());
+                        s.set_machine_filter(filter);
+                    }
+                    Some(OrganizeChoice::Grouping(grouping)) => {
+                        s.persist("aiden-agent.sidebar.v1:projectGrouping", grouping.as_str().to_owned());
+                        s.set_project_grouping(grouping);
                     }
                     None => {}
                 }
@@ -2303,6 +2417,7 @@ pub fn sidebar_menu<H: SidebarHost>(h: &H, cx: &Cx<H>, look: &Look) -> Option<El
             if h.workspace_is_managed_worktree(&ws) {
                 managed_worktree_menu_entries(&mut entries);
             }
+            let menu_name = format!("Actions for {}", group_accessible_name(h, &g));
             let order = model.project_order.clone();
             let select: MenuSelect<H> = Rc::new(move |s: &mut H, id: &str, tx: &mut Tx| match group_item_of(id) {
                 _ if id == DELETE_WORKTREE_ITEM => s.delete_worktree_requested(&g.workspace.id, tx),
@@ -2326,7 +2441,7 @@ pub fn sidebar_menu<H: SidebarHost>(h: &H, cx: &Cx<H>, look: &Look) -> Option<El
                     h,
                     GROUP_MENU,
                     &trigger,
-                    &format!("Actions for {}", g.name),
+                    &menu_name,
                     entries,
                     sidebar_placement(cx.window_layout(&trigger), sidebar_right, vh),
                     select,
@@ -2341,73 +2456,38 @@ pub fn sidebar_menu<H: SidebarHost>(h: &H, cx: &Cx<H>, look: &Look) -> Option<El
             let model = SidebarModel::of(h);
             let c = model.chat(&chat)?.clone();
             let in_inbox = h.ui().view == SidebarView::Inbox;
-            let row_key = aiden_shell_core::sidebar::organize::project_order_key(
-                aiden_shell_core::sidebar::organize::LOCAL_SIDEBAR_HOST_ID,
-                &chat,
-            );
+            let row_key = inbox_key(&c);
             let trigger =
                 if in_inbox { format!("inbox-more-{row_key}") } else { ChatRow::<H>::more_key(&chat_key(&chat)) };
-            let entries = if in_inbox {
-                use aiden_shell_core::inbox::{InboxSignals, apply_triage_signals, inbox_triage_offer};
-                let mut sig = InboxSignals {
-                    row_state: c.state,
-                    unread: c.unread,
-                    failed: c.failed,
-                    attention: c.attention,
-                    is_open: h.sidebar().open_chat.as_deref() == Some(c.id.as_str()),
-                    host_online: true,
-                    updated_at: c.last_activity_at,
-                    last_assistant_at: c.last_assistant_at,
-                    ..InboxSignals::default()
-                };
-                apply_triage_signals(&mut sig, c.triage.as_ref());
-                let offer = inbox_triage_offer(&sig, h.sidebar().now);
-                let pinned = c.triage.as_ref().and_then(|t| t.pinned_at).is_some();
-                let mut items = Vec::new();
-                // `CHAT_ROW_INBOX_ACTIONS[action.kind]`: the row's action leads its menu, unless
-                // the row is dimmed (`inboxRowParts` offers no action then).
-                let row_action = model.inbox.as_ref().and_then(|computed| {
-                    aiden_shell_core::inbox::INBOX_SECTIONS
-                        .iter()
-                        .flat_map(|sec| computed.section(*sec))
-                        .find(|r| r.key == row_key)
-                        .filter(|r| !r.dimmed)
-                        .and_then(|r| r.action)
-                });
-                if let Some(kind) = row_action {
-                    items.push(MenuEntry::Item(match kind {
-                        aiden_shell_core::inbox::InboxRowActionKind::MarkRead => {
-                            MenuItem::new("inbox-action", "Mark read")
-                        }
-                        aiden_shell_core::inbox::InboxRowActionKind::Acknowledge => {
-                            MenuItem::new("inbox-action", "Acknowledge")
-                        }
-                    }));
+            let inbox_row = model.inbox.as_ref().filter(|_| in_inbox).and_then(|computed| {
+                aiden_shell_core::inbox::INBOX_SECTIONS
+                    .iter()
+                    .flat_map(|sec| computed.section(*sec))
+                    .find(|r| r.key == row_key)
+            });
+            // `CHAT_ROW_INBOX_ACTIONS[action.kind]`: the row's action leads its menu, unless the
+            // row is dimmed (`inboxRowParts` offers no action then).
+            let row_action = inbox_row.filter(|r| !r.dimmed).and_then(|r| r.action);
+            let can_triage = c.remote.as_ref().is_none_or(|r| r.can_triage);
+            let triage = inbox_row.filter(|_| can_triage).map(|r| {
+                let mut offer = aiden_shell_core::inbox::inbox_triage_offer(&r.entry.signals, h.sidebar().now);
+                // Done or Snooze can't move unseen failed output its computer can't mark read.
+                if offer.also_mark_read && c.remote.as_ref().is_some_and(|r| !r.can_mark_read) {
+                    offer.done_and_snooze = false;
                 }
-                items.push(if pinned {
-                    MenuEntry::Item(MenuItem::new("inbox-unpin", "Unpin"))
-                } else {
-                    MenuEntry::Item(MenuItem::new("inbox-pin", "Pin"))
-                });
-                if offer.done_and_snooze {
-                    items.push(if offer.done {
-                        MenuEntry::Item(MenuItem::new("inbox-undone", "Mark not done"))
-                    } else {
-                        MenuEntry::Item(MenuItem::new("inbox-done", "Mark done"))
-                    });
-                    items.push(if offer.snoozed {
-                        MenuEntry::Item(MenuItem::new("inbox-unsnooze", "Unsnooze"))
-                    } else {
-                        MenuEntry::Sub { item: MenuItem::new("inbox-snooze", "Snooze"), open: snooze_open }
-                    });
-                } else if offer.snoozed {
-                    items.push(MenuEntry::Item(MenuItem::new("inbox-unsnooze", "Unsnooze")));
+                TriageMenu { pinned: r.entry.signals.pinned_at.is_some(), offer, disabled: r.dimmed, snooze_open }
+            });
+            let entries = match &c.remote {
+                Some(remote) => remote_chat_row_menu(&remote.actions, in_inbox.then_some(row_action), triage.as_ref()),
+                None => {
+                    let mut items: Vec<MenuEntry> = row_action.map(inbox_action_entry).into_iter().collect();
+                    if let Some(triage) = &triage {
+                        items.extend(inbox_triage_entries(triage));
+                        items.push(MenuEntry::Separator);
+                    }
+                    items.extend(chat_menu_entries(&c.title));
+                    items
                 }
-                items.push(MenuEntry::Separator);
-                items.extend(chat_menu_entries(&c.title));
-                items
-            } else {
-                chat_menu_entries(&c.title)
             };
             let anchor = if at.is_some() {
                 if in_inbox { crate::inbox_view::inbox_row_button_key(&row_key) } else { chat_key(&chat) }
@@ -2418,30 +2498,30 @@ pub fn sidebar_menu<H: SidebarHost>(h: &H, cx: &Cx<H>, look: &Look) -> Option<El
             let id = c.id.clone();
             let touch_key = row_key.clone();
             let parent_return = anchor.clone();
+            let remote = c.remote.clone();
             let select: MenuSelect<H> = Rc::new(move |s: &mut H, item: &str, tx: &mut Tx| match item {
-                "inbox-action" => {
-                    s.ui_mut().inbox_state.touch_one(&touch_key);
-                    s.mark_chat_read(&id, tx);
+                "remote-open" => {
+                    if let Some(r) = &remote {
+                        s.open_remote_chat(&r.host_id, &r.chat_id, tx);
+                    }
                 }
-                "inbox-pin" => {
+                "inbox-action" | "remote-mark-read" => {
                     s.ui_mut().inbox_state.touch_one(&touch_key);
-                    s.triage_chat(&id, aiden_shell_core::inbox::InboxTriageKind::Pin, None, tx);
+                    match &remote {
+                        Some(r) => s.mark_remote_chat_read(&r.host_id, &r.chat_id, tx),
+                        None => s.mark_chat_read(&id, tx),
+                    }
                 }
-                "inbox-unpin" => {
-                    s.ui_mut().inbox_state.touch_one(&touch_key);
-                    s.triage_chat(&id, aiden_shell_core::inbox::InboxTriageKind::Unpin, None, tx);
-                }
-                "inbox-done" => {
-                    s.ui_mut().inbox_state.touch_one(&touch_key);
-                    s.triage_chat(&id, aiden_shell_core::inbox::InboxTriageKind::Done, None, tx);
-                }
-                "inbox-undone" => {
-                    s.ui_mut().inbox_state.touch_one(&touch_key);
-                    s.triage_chat(&id, aiden_shell_core::inbox::InboxTriageKind::Undone, None, tx);
-                }
-                "inbox-unsnooze" => {
-                    s.ui_mut().inbox_state.touch_one(&touch_key);
-                    s.triage_chat(&id, aiden_shell_core::inbox::InboxTriageKind::Unsnooze, None, tx);
+                "inbox-pin" | "inbox-unpin" | "inbox-done" | "inbox-undone" | "inbox-unsnooze" => {
+                    use aiden_shell_core::inbox::InboxTriageKind as Kind;
+                    let kind = match item {
+                        "inbox-pin" => Kind::Pin,
+                        "inbox-unpin" => Kind::Unpin,
+                        "inbox-done" => Kind::Done,
+                        "inbox-undone" => Kind::Undone,
+                        _ => Kind::Unsnooze,
+                    };
+                    triage_row(s, &id, remote.as_ref(), &touch_key, kind, None, tx);
                 }
                 "inbox-snooze" => {
                     open_menu(
@@ -2458,8 +2538,9 @@ pub fn sidebar_menu<H: SidebarHost>(h: &H, cx: &Cx<H>, look: &Look) -> Option<El
                 }
                 _ => match chat_menu_item(item) {
                     Some(ChatMenuItem::Rename) => {
-                        let title =
-                            s.sidebar().chats.iter().find(|x| x.id == id).map(|x| x.title.clone()).unwrap_or_default();
+                        let remote = s.remote_sidebar().and_then(|r| r.chats.iter().find(|x| x.id == id));
+                        let title = s.sidebar().chats.iter().find(|x| x.id == id).or(remote);
+                        let title = title.map(|x| x.title.clone()).unwrap_or_default();
                         crate::dialogs::open_rename(s, &id, &title, false, Some(&chat_key(&id)), tx);
                     }
                     Some(ChatMenuItem::Delete) => {
@@ -2508,6 +2589,23 @@ pub fn sidebar_menu<H: SidebarHost>(h: &H, cx: &Cx<H>, look: &Look) -> Option<El
     }
 }
 
+/// Pin, Done or Snooze from a row's menu, on this computer or the paired one the chat lives on.
+fn triage_row<H: SidebarHost>(
+    s: &mut H,
+    id: &str,
+    remote: Option<&crate::host::SidebarRemoteChatRef>,
+    touch_key: &str,
+    kind: aiden_shell_core::inbox::InboxTriageKind,
+    until: Option<f64>,
+    tx: &mut Tx,
+) {
+    s.ui_mut().inbox_state.touch_one(touch_key);
+    match remote {
+        Some(r) => s.triage_remote_chat(&r.host_id, &r.chat_id, kind, until, tx),
+        None => s.triage_chat(id, kind, until, tx),
+    }
+}
+
 /// Element key for the Inbox Snooze submenu (`<SubMenu.Content className="min-w-56">`).
 pub const SNOOZE_SUBMENU: &str = "sidebar-snooze-submenu";
 
@@ -2529,15 +2627,18 @@ pub fn sidebar_submenu<H: SidebarHost>(h: &H, _cx: &Cx<H>, look: &Look) -> Optio
         })
         .collect();
     let id = chat.clone();
-    let row_key = aiden_shell_core::sidebar::organize::project_order_key(
-        aiden_shell_core::sidebar::organize::LOCAL_SIDEBAR_HOST_ID,
-        &chat,
-    );
-    let touch_key = row_key.clone();
+    let remote_chat = h.remote_sidebar().and_then(|r| r.chats.iter().find(|c| c.id == chat));
+    let remote = remote_chat.and_then(|c| c.remote.clone());
+    let touch_key = match remote_chat {
+        Some(c) => inbox_key(c),
+        None => aiden_shell_core::sidebar::organize::project_order_key(
+            aiden_shell_core::sidebar::organize::LOCAL_SIDEBAR_HOST_ID,
+            &chat,
+        ),
+    };
     let select: MenuSelect<H> = Rc::new(move |s: &mut H, item: &str, tx: &mut Tx| {
         if let Some(opt) = options.iter().find(|o| format!("snooze-{}", o.preset.as_str()) == item) {
-            s.ui_mut().inbox_state.touch_one(&touch_key);
-            s.triage_chat(&id, InboxTriageKind::Snooze, Some(opt.until), tx);
+            triage_row(s, &id, remote.as_ref(), &touch_key, InboxTriageKind::Snooze, Some(opt.until), tx);
         }
     });
     let anchor = format!("{ROW_MENU}-inbox-snooze");
@@ -2739,14 +2840,35 @@ pub fn workspace_secondary_label(
     show_workspace_paths: bool,
     format: WorkspacePathFormat,
 ) -> String {
-    if show_workspace_paths
-        && !workspace.no_workspace
-        && let Some(folder) = workspace.folder_path.as_deref().filter(|p| !p.is_empty())
-    {
-        format_workspace_path(folder, format, DEFAULT_PATH_TRUNCATE_LENGTH)
-    } else {
-        String::new()
+    if workspace.no_workspace {
+        return String::new();
     }
+    let folder = workspace.folder_path.as_deref().filter(|p| !p.is_empty());
+    let branch = workspace.worktree_branch.as_deref().filter(|b| !b.is_empty());
+    let path = folder
+        .filter(|_| show_workspace_paths)
+        .map(|folder| format_workspace_path(folder, format, DEFAULT_PATH_TRUNCATE_LENGTH));
+    match (branch, path) {
+        (Some(branch), Some(path)) => format!("{branch} · {path}"),
+        (Some(branch), None) => branch.to_owned(),
+        (None, Some(path)) => path,
+        (None, None) if folder.is_none() => {
+            format!("No folder · {}", workspace.id.chars().take(8).collect::<String>())
+        }
+        (None, None) => String::new(),
+    }
+}
+
+/// `workspaceAccessibleName`: the group's disambiguated name, then its branch, path or "No folder"
+/// label, so two workspaces with one name never sound alike.
+fn group_accessible_name<H: SidebarHost>(h: &H, g: &GroupModel) -> String {
+    if g.chats_group || g.remote.is_some() {
+        return g.name.clone();
+    }
+    let format = h.workspace_path_format();
+    let label =
+        workspace_secondary_label(&g.workspace, format.is_some(), format.unwrap_or(WorkspacePathFormat::Middle));
+    if label.is_empty() { g.name.clone() } else { format!("{}, {label}", g.name) }
 }
 
 #[allow(clippy::too_many_arguments, reason = "mirrors parts::row_group_draggable with focus-within and optional path")]
@@ -2902,12 +3024,13 @@ mod tests {
             id: "no-ws".to_owned(),
             name: "Chats".to_owned(),
             folder_path: Some(path.to_owned()),
+            worktree_branch: None,
             no_workspace: true,
             created_at: 0.0,
             updated_at: 0.0,
         };
         assert_eq!(workspace_secondary_label(&no_ws, true, WorkspacePathFormat::End), "");
         let folderless = SidebarWorkspace { folder_path: None, no_workspace: false, ..no_ws };
-        assert_eq!(workspace_secondary_label(&folderless, true, WorkspacePathFormat::Middle), "");
+        assert_eq!(workspace_secondary_label(&folderless, true, WorkspacePathFormat::Middle), "No folder · no-ws");
     }
 }

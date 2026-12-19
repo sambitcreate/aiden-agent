@@ -177,7 +177,7 @@ pub fn open_workspace_path(
                 .ok_or_else(|| "Workspace not found.".to_owned())
         }
         WorkspacePathInspection::Folder { path, .. } => {
-            let id = crate::workspaces::add_folder(app, Path::new(&path))?;
+            let id = crate::workspaces::add_folder_by_path(app, Path::new(&path))?;
             app.reload_workspaces();
             ComposerHost::select_workspace(app, &id);
             app.workspaces.iter().find(|w| w.id == id).cloned().ok_or_else(|| "Workspace not found.".to_owned())
@@ -197,7 +197,7 @@ pub fn open_workspace_path(
                     return Err("Aiden couldn't create that folder.".to_owned());
                 }
             }
-            match crate::workspaces::add_folder(app, &target) {
+            match crate::workspaces::add_folder_by_path(app, &target) {
                 Ok(id) => {
                     app.reload_workspaces();
                     ComposerHost::select_workspace(app, &id);
@@ -226,9 +226,10 @@ pub fn preview_clone(app: &App, url: &str) -> WorkspaceClonePreview {
     }
 }
 
-fn check_destination(destination: &Path) -> Result<bool, WorkspaceCloneOutcome> {
-    let fail =
-        |code: &str, reason: &str| WorkspaceCloneOutcome::Err { code: code.to_owned(), reason: reason.to_owned() };
+fn check_destination(destination: &Path) -> Result<bool, Box<WorkspaceCloneOutcome>> {
+    let fail = |code: &str, reason: &str| {
+        Box::new(WorkspaceCloneOutcome::Err { code: code.to_owned(), reason: reason.to_owned(), destination: None })
+    };
     let meta = match std::fs::symlink_metadata(destination) {
         Ok(m) => m,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
@@ -268,7 +269,9 @@ fn remove_staging(staging: &Path, token: &str) {
 
 /// Starts a staged `git clone` on a background thread (`workspaces:clone`).
 pub fn start_clone(app: &mut App, request: WorkspaceCloneRequest) -> Option<WorkspaceCloneOutcome> {
-    let fail = |code: &str, reason: String| Some(WorkspaceCloneOutcome::Err { code: code.to_owned(), reason });
+    let fail = |code: &str, reason: String| {
+        Some(WorkspaceCloneOutcome::Err { code: code.to_owned(), reason, destination: None })
+    };
     let (url, repo_name) = match parse_clone_url(&request.url, allow_file_clone(app)) {
         Ok(pair) => pair,
         Err(reason) => return fail("invalid-url", reason),
@@ -290,7 +293,7 @@ pub fn start_clone(app: &mut App, request: WorkspaceCloneRequest) -> Option<Work
         return fail("invalid-destination", reason);
     }
     if let Err(err) = check_destination(&destination) {
-        return Some(err);
+        return Some(*err);
     }
     let parent = destination.parent().unwrap_or(&app.paths.home).to_path_buf();
     let Ok(canonical_parent) = std::fs::canonicalize(&parent) else {
@@ -343,7 +346,7 @@ pub fn start_clone(app: &mut App, request: WorkspaceCloneRequest) -> Option<Work
         ui.send(UiEvent::App(AppEvent::WorkspaceCloneFinished {
             clone_id,
             destination: destination.to_string_lossy().into_owned(),
-            result: outcome,
+            result: outcome.map_err(|failure| *failure),
         }));
     });
     None
@@ -394,9 +397,10 @@ fn run_staged_clone(
     cancel: &CancelToken,
     ui: &crate::app::UiSender,
     extra_config: &[(String, String)],
-) -> Result<(), WorkspaceCloneOutcome> {
-    let err_out =
-        |code: &str, reason: &str| WorkspaceCloneOutcome::Err { code: code.to_owned(), reason: reason.to_owned() };
+) -> Result<(), Box<WorkspaceCloneOutcome>> {
+    let err_out = |code: &str, reason: &str| {
+        Box::new(WorkspaceCloneOutcome::Err { code: code.to_owned(), reason: reason.to_owned(), destination: None })
+    };
     if std::fs::create_dir(staging).is_err() || std::fs::write(staging.join(CLONE_OWNER_MARKER), marker_token).is_err()
     {
         drop(std::fs::remove_dir_all(staging));
@@ -571,7 +575,7 @@ pub fn apply_clone_finished(
 ) {
     app.workspace_clones.finish(clone_id);
     let outcome = match result {
-        Ok(()) => match crate::workspaces::add_folder(app, Path::new(destination)) {
+        Ok(()) => match crate::workspaces::add_folder_by_path(app, Path::new(destination)) {
             Ok(id) => {
                 app.reload_workspaces();
                 match app.workspaces.iter().find(|w| w.id == id).cloned() {
@@ -579,12 +583,14 @@ pub fn apply_clone_finished(
                     None => WorkspaceCloneOutcome::Err {
                         code: "register-failed".to_owned(),
                         reason: "The repository was cloned, but Aiden couldn't add it as a workspace.".to_owned(),
+                        destination: Some(destination.to_owned()),
                     },
                 }
             }
             Err(err) => WorkspaceCloneOutcome::Err {
                 code: "register-failed".to_owned(),
                 reason: format!("The repository was cloned, but Aiden couldn't add it as a workspace: {err}"),
+                destination: Some(destination.to_owned()),
             },
         },
         Err(err) => err,

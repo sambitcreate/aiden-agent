@@ -33,6 +33,17 @@ pub fn has_exact_keys<'a>(
         && record.keys().all(|key| required.contains(&key.as_str()) || optional.contains(&key.as_str()))
 }
 
+/// `snapshotExactPlainRecord` (`main/shared/plain-record.ts`): a copy of a plain record that owns
+/// every `required` key and no key outside `required` and `optional`.
+pub fn snapshot_exact_plain_record<'a>(
+    value: &Value,
+    required: impl IntoIterator<Item = &'a str>,
+    optional: impl IntoIterator<Item = &'a str>,
+) -> Option<Object> {
+    let record = value.as_object()?;
+    has_exact_keys(record, required, optional).then(|| record.clone())
+}
+
 /// `asString`'s error: `Expected non-empty string for "<name>".`
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("Expected non-empty string for \"{0}\".")]

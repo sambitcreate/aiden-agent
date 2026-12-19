@@ -50,6 +50,18 @@ pub fn restore_sidebar(shell: &mut aiden_shell::host::ShellUi, saved: &Object) {
     }
 }
 
+/// The saved computer filter and cross-computer grouping.
+pub fn restore_machines(sidebar: &mut aiden_feature_peers::PeerHostSidebarState, saved: &Object) {
+    use aiden_shell_core::sidebar::organize::{SidebarProjectGrouping, parse_sidebar_machine_filter};
+    let get = |key: &str| saved.get(&format!("aiden-agent.sidebar.v1:{key}")).and_then(Value::as_str);
+    if let Some(filter) = get("machineFilter").and_then(parse_sidebar_machine_filter) {
+        sidebar.filter = crate::peer_sidebar::peer_filter(&filter);
+    }
+    if let Some(grouping) = get("projectGrouping").and_then(SidebarProjectGrouping::parse) {
+        sidebar.grouping = crate::peer_sidebar::peer_grouping(grouping);
+    }
+}
+
 /// Saves one preference (`aiden-agent.sidebar-width`, …).
 pub fn persist(s: &mut App, key: &str, value: &str) {
     let mut state = load(s);
@@ -57,10 +69,28 @@ pub fn persist(s: &mut App, key: &str, value: &str) {
     write(s, state);
 }
 
+/// Saves one value under `user_data` from code that does not hold the window's state. Best-effort:
+/// nothing the person set depends on it.
+pub(crate) fn persist_to(user_data: &std::path::Path, key: &str, value: &str) {
+    let mut state = load_from(user_data);
+    state.insert(key.to_owned(), Value::from(value));
+    let options = WriteJson { space: Some(2), trailing_newline: true, write: WriteAtomic::default() };
+    if let Err(error) = write_json_atomic(&user_data.join(RUST_UI_STATE_FILE), &Value::Object(state), options) {
+        eprintln!("aiden: {key} could not be saved ({error})");
+    }
+}
+
 /// Forgets one preference (`localStorage.removeItem`).
 pub fn remove(s: &mut App, key: &str) {
     let mut state = load(s);
     if state.remove(key).is_some() {
+        write(s, state);
+    }
+}
+
+/// Saves the whole set after several changes at once; nothing is written when none differ.
+pub(crate) fn replace(s: &mut App, state: Object) {
+    if load(s) != state {
         write(s, state);
     }
 }

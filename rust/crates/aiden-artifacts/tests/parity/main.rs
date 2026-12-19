@@ -14,6 +14,7 @@
 
 mod argv_runner;
 mod check;
+mod check_report;
 mod data_shape;
 mod file_policy_linux;
 mod handlers;

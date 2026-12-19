@@ -22,6 +22,10 @@ use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
+use aiden_composer_core::context_chips::{
+    ComposerContextChipsInput, ComposerContextStage, ContextPullRequests, GitBranchState, branch_can_open_pull_request,
+    composer_context_chips, remote_can_host_pull_requests,
+};
 use aiden_config::stores::PortableConfigStores;
 use aiden_core::Clock;
 use aiden_github::api::{GitHubApi, GitHubApiOptions, GitHubTransport};
@@ -34,7 +38,7 @@ use aiden_github::chat_pull_requests::{
     parse_github_pull_request_url, same_pull_request_ref,
 };
 use aiden_github::chip::{
-    ChatPullRequestChipCounts, ChatPullRequestListStatus, ChatPullRequestListStatusInput,
+    ChatPullRequestChipCounts, ChatPullRequestChipLabels, ChatPullRequestListStatus, ChatPullRequestListStatusInput,
     chat_pull_request_chip_labels, chat_pull_request_list_status,
 };
 use aiden_github::credentials::{GitHubCredentialProvider, GitHubCredentialSource, GitHubCredentialSourceOptions};
@@ -77,6 +81,8 @@ const NOTICE_REPLY_TIMEOUT: Duration = Duration::from_secs(120);
 pub const FOLLOW_PULL_REQUEST_TOOL_NAME: &str = "follow_pull_request";
 /// The composer chip's trigger key (the popover anchors to it).
 pub const PR_CHIP_KEY: &str = "composer-pull-requests-chip";
+/// Announces the chip when it appears mid-chat.
+pub const PR_ANNOUNCEMENT_KEY: &str = "composer-pull-requests-announcement";
 
 /// Serializes every read-modify-write of `follow-through/state.json` (this module and goals).
 static STATE_FILE_LOCK: Mutex<()> = Mutex::new(());
@@ -104,9 +110,6 @@ struct TimerQueue {
     cancelled: HashSet<u64>,
     stopped: bool,
 }
-
-/// When a chat was answering: `(start, end)`, open while the answer runs.
-type AnsweringWindow = (i64, Option<i64>);
 
 /// Whether a host is one GitHub serves (`authorizes_host`).
 pub type HostPredicate = Arc<dyn Fn(&str) -> bool + Send + Sync>;
@@ -224,8 +227,8 @@ struct Attached {
 struct Shared {
     user_data: PathBuf,
     attached: Mutex<Attached>,
-    /// When each chat was answering (TS `AnsweringRuns`): `(start, end)` windows.
-    answering: Mutex<HashMap<String, Vec<AnsweringWindow>>>,
+    /// When each chat was answering, once the window watches its runs.
+    answering: std::sync::OnceLock<Arc<aiden_chat_orchestration::answering_runs::AnsweringRuns>>,
     saved: Mutex<SavedKeys>,
     /// `hostPlatformCapabilities().chatCheckBacks`.
     capable: bool,
@@ -249,10 +252,7 @@ impl Shared {
     }
 
     fn chat_was_answering(&self, chat_id: &str, at: i64) -> bool {
-        let answering = self.answering.lock().unwrap_or_else(PoisonError::into_inner);
-        answering
-            .get(chat_id)
-            .is_some_and(|runs| runs.iter().any(|(start, end)| *start <= at && end.is_none_or(|end| at <= end)))
+        self.answering.get().is_some_and(|answering| answering.was_answering(chat_id, at as f64))
     }
 
     /// Hands a notice to the window and waits for its outcome (TS `noticeDelivery.post`).
@@ -373,6 +373,23 @@ pub struct DesktopGitHubState {
     started: bool,
 }
 
+/// Access to `chat_ids`' workspace changed: their pull request follows end.
+pub(crate) fn end_follows(follows: &PullRequestFollows, chat_ids: &[String]) {
+    for chat_id in chat_ids {
+        for follow in follows.list(chat_id) {
+            if follow.state == PullRequestFollowState::Following {
+                follows.stop(
+                    chat_id,
+                    &follow.host,
+                    &follow.repository,
+                    follow.number,
+                    PullRequestFollowEndReason::AccessChanged,
+                );
+            }
+        }
+    }
+}
+
 impl DesktopGitHubState {
     /// The production client: `gh`/environment credentials, `api.github.com`.
     pub fn open(
@@ -405,7 +422,7 @@ impl DesktopGitHubState {
         let shared = Arc::new(Shared {
             user_data: user_data.clone(),
             attached: Mutex::new(Attached::default()),
-            answering: Mutex::new(HashMap::new()),
+            answering: std::sync::OnceLock::new(),
             saved: Mutex::new(SavedKeys::default()),
             capable: aiden_profile::capabilities::current_host_capabilities().chat_check_backs,
         });
@@ -531,11 +548,19 @@ impl DesktopGitHubState {
             Some(Arc::new(|_: &str| true)),
         );
         next.started = false;
+        if let Some(answering) = self.shared.answering.get() {
+            next.watch_answers(Arc::clone(answering));
+        }
         *self = next;
         // Already started (the harness launches the app first): start again over the new client.
         if let (Some(ui), Some(stores), Some(chats)) = (attached.ui, attached.stores, attached.chats) {
             self.start(ui, stores, chats);
         }
+    }
+
+    /// The window's record of when each chat was answering (own-comment detection).
+    pub fn watch_answers(&self, answering: Arc<aiden_chat_orchestration::answering_runs::AnsweringRuns>) {
+        drop(self.shared.answering.set(answering));
     }
 
     /// TS `startFollowThrough`: binds the window, restores follows and check-backs, ends follows
@@ -626,24 +651,6 @@ impl DesktopGitHubState {
         drop(self.pr_service.delete_chat(chat_id));
         self.pr_follows.delete_chat(chat_id);
         self.check_backs.delete_chat(chat_id);
-        self.shared.answering.lock().unwrap_or_else(PoisonError::into_inner).remove(chat_id);
-    }
-
-    /// Folder access to `chat_ids`' workspace was turned off: their follows end.
-    pub fn access_changed(&self, chat_ids: &[String]) {
-        for chat_id in chat_ids {
-            for follow in self.pr_follows.list(chat_id) {
-                if follow.state == PullRequestFollowState::Following {
-                    self.pr_follows.stop(
-                        chat_id,
-                        &follow.host,
-                        &follow.repository,
-                        follow.number,
-                        PullRequestFollowEndReason::AccessChanged,
-                    );
-                }
-            }
-        }
     }
 
     /// Whether check-backs may be set and fire (`chatCheckBacks` and the host capability).
@@ -906,22 +913,16 @@ fn git_info(folder: &Path) -> GitInfoLike {
     GitInfoLike { is_repo: true, branch, has_remote }
 }
 
-/// TS `remoteCanHostPullRequests`: any remote host except a known non-GitHub forge.
-pub fn remote_can_host_pull_requests(remote_url: &str) -> bool {
-    let lower = remote_url.to_ascii_lowercase();
-    !["gitlab.com", "bitbucket.org", "codeberg.org", "dev.azure.com", "visualstudio.com", "sr.ht", "gitea.com"]
-        .iter()
-        .any(|forge| lower.contains(forge))
-}
-
-/// TS `branchCanOpenPullRequest`: a named branch that is not the default branch (`main` and
-/// `master` count as default when the remote default is unknown).
-pub fn branch_can_open_pull_request(branch: Option<&str>, default_branch: Option<&str>) -> bool {
-    let Some(branch) = branch.filter(|b| !b.is_empty()) else { return false };
-    match default_branch {
-        Some(default) => branch != default,
-        None => branch != "main" && branch != "master",
+/// Whether the folder has a remote that may serve GitHub pull requests: any host except a known
+/// other forge, and one whose address can't be read still qualifies.
+fn remote_serves_pull_requests(folder: &Path) -> bool {
+    let remotes = run_git(folder, &["remote", "-v"]).unwrap_or_default();
+    if remotes.trim().is_empty() {
+        return false;
     }
+    let key = aiden_git::repository_identity::primary_remote_url(&remotes)
+        .and_then(|url| aiden_git::repository_identity::canonical_repository_key(&url));
+    remote_can_host_pull_requests(key.as_deref())
 }
 
 // ── Window state ─────────────────────────────────────────────────────────────
@@ -943,12 +944,19 @@ pub struct GitHubPrUiState {
     /// The repository can host pull requests and the branch could open one (composer gate).
     pub remote_can_host: bool,
     pub branch_can_open: bool,
+    /// The folder [`Self::remote_can_host`] was read from, and when.
+    remote_read: Option<(String, i64)>,
+    /// The chat's current pull request has been asked for and answered, or failed.
+    current_loaded: bool,
+    /// The chip as it last stood (`useComposerContextChips`'s `seen`).
+    chip_seen: bool,
+    chip_settled: bool,
+    /// Names the chip when it appears after this chat's pull requests had loaded.
+    pub chip_announcement: String,
     pub check_backs: Vec<CheckBackView>,
     /// Sidebar badges by chat id (refreshed on change, not every sync).
     pub sidebar: HashMap<String, SidebarRowPullRequest>,
     sidebar_loaded_for: Vec<String>,
-    /// Chats with a live answer at the last sync (answering windows + held-notice flush).
-    live_chats: HashSet<String>,
     /// Kept for Settings → Scheduled tasks' current switch value.
     pub chat_check_backs: bool,
     pub keep_awake_while_working: bool,
@@ -1040,29 +1048,12 @@ pub fn sync_sidebar_pull_requests(app: &mut App) {
         chat.pull_request = app.github_pr.sidebar.get(&chat.id).cloned();
     }
 
-    // Answering windows (TS `AnsweringRuns`) and the end of a running answer.
-    let now = app.now();
-    let live: HashSet<String> = app.turns.live.keys().cloned().collect();
-    {
-        let mut answering = app.services.github.shared.answering.lock().unwrap_or_else(PoisonError::into_inner);
-        for chat_id in live.difference(&app.github_pr.live_chats) {
-            answering.entry(chat_id.clone()).or_default().push((now, None));
-        }
-        for chat_id in app.github_pr.live_chats.difference(&live) {
-            if let Some(last) = answering.get_mut(chat_id).and_then(|runs| runs.last_mut()) {
-                last.1 = Some(now);
-            }
-        }
-    }
-    app.github_pr.live_chats = live;
-
     // The composer chip's inputs for the open chat.
     let open = app.open_chat_id().map(str::to_owned);
     if open != app.github_pr.chat_id {
         app.github_pr = GitHubPrUiState {
             sidebar: std::mem::take(&mut app.github_pr.sidebar),
             sidebar_loaded_for: std::mem::take(&mut app.github_pr.sidebar_loaded_for),
-            live_chats: std::mem::take(&mut app.github_pr.live_chats),
             chat_check_backs: app.github_pr.chat_check_backs,
             keep_awake_while_working: app.github_pr.keep_awake_while_working,
             chat_id: open.clone(),
@@ -1073,15 +1064,75 @@ pub fn sync_sidebar_pull_requests(app: &mut App) {
             request_current(app, chat_id);
         }
     }
+    let now = app.now();
     let probe = &app.environment_ui.git_probe;
-    app.github_pr.remote_can_host = probe.is_repo && probe.github_url.is_some()
-        || probe.is_repo
-            && probe
-                .folder
-                .as_deref()
-                .and_then(|f| run_git(Path::new(f), &["remote", "get-url", "origin"]))
-                .is_some_and(|url| remote_can_host_pull_requests(&url));
-    app.github_pr.branch_can_open = probe.is_repo && branch_can_open_pull_request(probe.branch.as_deref(), None);
+    let folder = probe.folder.clone().filter(|_| probe.is_repo);
+    app.github_pr.branch_can_open = probe.is_repo
+        && branch_can_open_pull_request(Some(&GitBranchState {
+            branch: probe.branch.as_deref(),
+            detached: probe.detached,
+            unborn: probe.unborn,
+            default_branch: probe.default_branch.as_deref(),
+        }));
+    match folder {
+        Some(folder) => {
+            // A display query, like the Git info beside it: five seconds old at most.
+            let fresh = app
+                .github_pr
+                .remote_read
+                .as_ref()
+                .is_some_and(|(read, at)| *read == folder && now.saturating_sub(*at) < REMOTE_STALE_MS);
+            if !fresh {
+                app.github_pr.remote_can_host = remote_serves_pull_requests(Path::new(&folder));
+                app.github_pr.remote_read = Some((folder, now));
+            }
+        }
+        None => {
+            app.github_pr.remote_can_host = false;
+            app.github_pr.remote_read = None;
+        }
+    }
+    note_chip(app);
+}
+
+impl GitHubPrUiState {
+    /// Whether the open chat's current pull request was looked up.
+    #[must_use]
+    pub fn current_loaded(&self) -> bool {
+        self.current_loaded
+    }
+}
+
+/// How long one read of a folder's remotes stands.
+const REMOTE_STALE_MS: i64 = 5_000;
+
+/// Announces the chip when it appears mid-chat, not when a chat that has one opens.
+fn note_chip(app: &mut App) {
+    let visible = chip_visible(app);
+    let ui = &mut app.github_pr;
+    let settled = !ui.remote_can_host || ((ui.links_loaded || ui.links_failed) && ui.current_loaded);
+    if ui.chip_seen == visible && ui.chip_settled == settled {
+        return;
+    }
+    if !visible {
+        ui.chip_announcement.clear();
+    } else if ui.chip_settled && !ui.chip_seen {
+        let label = match &ui.current {
+            Some(current) => format!("Pull request #{}", current.number),
+            None => chip_labels(ui).text,
+        };
+        ui.chip_announcement = format!("{label} available");
+    }
+    ui.chip_seen = visible;
+    ui.chip_settled = settled;
+}
+
+fn chip_labels(ui: &GitHubPrUiState) -> ChatPullRequestChipLabels {
+    chat_pull_request_chip_labels(ChatPullRequestChipCounts {
+        linked: ui.links.len(),
+        open: ui.links.iter().filter(|view| view.state == Some(ChatPullRequestState::Open)).count(),
+        pending: 0,
+    })
 }
 
 /// Applies a background GitHub / follow-through event.
@@ -1110,11 +1161,13 @@ pub fn apply_event(app: &mut App, event: GitHubEvent) {
             app.sync();
         }
         GitHubEvent::Current { chat_id, result } => {
-            if app.github_pr.chat_id.as_deref() == Some(chat_id.as_str())
-                && let Ok(result) = result
-            {
-                app.github_pr.current = result.pull_request;
-                app.github_pr.current_rate_limited_until = result.rate_limited_until;
+            if app.github_pr.chat_id.as_deref() == Some(chat_id.as_str()) {
+                app.github_pr.current_loaded = true;
+                if let Ok(result) = result {
+                    app.github_pr.current = result.pull_request;
+                    app.github_pr.current_rate_limited_until = result.rate_limited_until;
+                }
+                note_chip(app);
             }
         }
         GitHubEvent::Refreshed { chat_id, result } => {
@@ -1129,6 +1182,7 @@ pub fn apply_event(app: &mut App, event: GitHubEvent) {
                     app.github_pr.links_loaded = true;
                     reload_sidebar_badges(app);
                     request_current(app, &chat_id);
+                    note_chip(app);
                 }
                 Err(_) => app.github_pr.refresh_failed = true,
             }
@@ -1277,7 +1331,25 @@ fn pr_ref(view: &ChatPullRequestView) -> ChatPullRequestRef {
 /// whose remote can host pull requests, with something to show.
 pub fn chip_visible(app: &App) -> bool {
     let ui = &app.github_pr;
-    ui.chat_id.is_some() && ui.remote_can_host && (!ui.links.is_empty() || ui.current.is_some() || ui.branch_can_open)
+    let workspace = app.top_bar_workspace_entry();
+    let started = ui.chat_id.is_some() && app.composer_snap.has_messages;
+    let probe = &app.environment_ui.git_probe;
+    composer_context_chips(&ComposerContextChipsInput {
+        stage: if started { ComposerContextStage::Started } else { ComposerContextStage::Draft },
+        has_folder: workspace
+            .is_some_and(|ws| !ws.no_workspace && ws.folder_path.as_deref().is_some_and(|folder| !folder.is_empty())),
+        access_off: workspace.is_none_or(|ws| app.workspace_permission_for(&ws.id) == "none"),
+        git_repo: probe.is_repo && (probe.detached || probe.branch.is_some()),
+        pull_request_remote: ui.remote_can_host,
+        pull_request: ContextPullRequests {
+            linked: ui.links.len(),
+            pending: 0,
+            current: ui.current.is_some(),
+            branch_can_open: ui.branch_can_open,
+        },
+        ..ComposerContextChipsInput::default()
+    })
+    .pull_request
 }
 
 /// The composer's Pull requests chip and its popover.
@@ -1287,12 +1359,7 @@ pub fn composer_chip(app: &App, p: &Pal, t: &Type) -> Option<El> {
     }
     let ui = &app.github_pr;
     let chat_id = ui.chat_id.clone()?;
-    let open_count = ui.links.iter().filter(|v| v.state == Some(ChatPullRequestState::Open)).count();
-    let labels = chat_pull_request_chip_labels(ChatPullRequestChipCounts {
-        linked: ui.links.len(),
-        open: open_count,
-        pending: 0,
-    });
+    let labels = chip_labels(ui);
     let trigger = Button::<App>::new(PR_CHIP_KEY, labels.text.clone())
         .variant(Variant::Transparent)
         .size(Size::Small)
@@ -1309,11 +1376,24 @@ pub fn composer_chip(app: &App, p: &Pal, t: &Type) -> Option<El> {
             }
         })
         .build(p, t);
+    let trigger = aiden_feature_composer::return_strip_focus::<App>(trigger, chip_visible);
     let mut wrap = el().key("composer-pull-requests-wrap").child(trigger);
     if ui.popover_open {
         wrap = wrap.child(popover(app, p, t));
     }
-    Some(row().key("composer-pull-requests").items_center().child(wrap))
+    let mut strip = row().key("composer-pull-requests").items_center().child(wrap);
+    if !ui.chip_announcement.is_empty() {
+        strip = strip.child(
+            el().key(PR_ANNOUNCEMENT_KEY)
+                .role("status")
+                .live_region(rune::LiveRegion::Polite)
+                .absolute(0.0, 0.0)
+                .size(1.0, 1.0)
+                .clip_rounded(0.0)
+                .child(text(ui.chip_announcement.clone()).font(t.small)),
+        );
+    }
+    Some(strip)
 }
 
 fn popover(app: &App, p: &Pal, t: &Type) -> El {

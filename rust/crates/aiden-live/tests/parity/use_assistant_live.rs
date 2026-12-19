@@ -33,7 +33,7 @@ use aiden_live::signal::{AbortController, AbortSignal};
 // ---------------------------------------------------------------------------------------------
 // Test helpers.
 
-async fn settle() {
+pub(crate) async fn settle() {
     for _ in 0..64 {
         tokio::task::yield_now().await;
     }
@@ -199,7 +199,7 @@ async fn settle_once() {
 }
 
 // The recording player the hook tests used to observe session calls on the shared player.
-struct RecordingPlayer {
+pub(crate) struct RecordingPlayer {
     enqueues: AtomicUsize,
     pauses: AtomicUsize,
     resumes: AtomicUsize,
@@ -249,7 +249,7 @@ impl PcmPlayerPort for RecordingPlayer {
 }
 
 #[derive(Clone)]
-struct TestWorld {
+pub(crate) struct TestWorld {
     inner: Arc<WorldInner>,
 }
 
@@ -305,7 +305,7 @@ impl TestWorld {
     fn worklets(&self) -> Vec<Arc<FakeWorklet>> {
         self.inner.worklets.lock().unwrap().clone()
     }
-    fn player(&self) -> Arc<RecordingPlayer> {
+    pub(crate) fn player(&self) -> Arc<RecordingPlayer> {
         Arc::clone(&self.inner.player)
     }
 }
@@ -321,7 +321,7 @@ type ReleaseDisplayFn = Arc<dyn Fn(String) -> BoxFuture<Result<bool, String>> + 
 type SendFrameFn = Arc<dyn Fn(String, Vec<u8>) -> BoxFuture<Result<bool, String>> + Send + Sync>;
 
 #[derive(Clone)]
-struct TestApi {
+pub(crate) struct TestApi {
     snapshot: Arc<Mutex<AssistantLiveSnapshot>>,
     handler: Arc<Mutex<Option<Arc<dyn Fn(AssistantLiveEvent) + Send + Sync>>>>,
     starts: Arc<AtomicUsize>,
@@ -602,40 +602,44 @@ fn computer_use_with(status: ComputerUseStatus) -> Arc<dyn ComputerUsePort> {
 }
 
 #[derive(Clone, Default)]
-struct Options {
-    world: TestWorld,
-    api: Option<TestApi>,
-    gemini_live: Option<bool>,
-    platform: Option<String>,
-    availability_refresh_ready: Option<bool>,
-    availability_refresh_token: Option<u64>,
-    ask_for_microphone: Option<Arc<dyn Fn() -> BoxFuture<Result<bool, String>> + Send + Sync>>,
-    get_microphone_status: Option<Arc<dyn Fn() -> BoxFuture<Result<String, String>> + Send + Sync>>,
-    get_user_media: Option<Arc<dyn Fn() -> BoxFuture<Result<Arc<dyn MicrophoneStreamPort>, String>> + Send + Sync>>,
-    create_capture_context: Option<Arc<dyn Fn() -> Arc<dyn CaptureContextPort> + Send + Sync>>,
-    create_worklet: Option<Arc<dyn Fn(&Arc<dyn CaptureContextPort>) -> Arc<dyn WorkletPort> + Send + Sync>>,
-    load_worklet: Option<Arc<dyn Fn(&Arc<dyn CaptureContextPort>) -> BoxFuture<Result<(), String>> + Send + Sync>>,
-    create_player: Option<Arc<dyn Fn() -> Arc<dyn PcmPlayerPort> + Send + Sync>>,
-    prepare_audio_session: Option<Arc<dyn Fn(AbortSignal) -> BoxFuture<Result<(), AssistantLiveError>> + Send + Sync>>,
-    play_connection_cue: Option<Arc<dyn Fn(LiveConnectionCue) -> BoxFuture<Result<(), String>> + Send + Sync>>,
-    get_display_media:
+pub(crate) struct Options {
+    pub(crate) world: TestWorld,
+    pub(crate) api: Option<TestApi>,
+    pub(crate) gemini_live: Option<bool>,
+    pub(crate) platform: Option<String>,
+    pub(crate) availability_refresh_ready: Option<bool>,
+    pub(crate) availability_refresh_token: Option<u64>,
+    pub(crate) ask_for_microphone: Option<Arc<dyn Fn() -> BoxFuture<Result<bool, String>> + Send + Sync>>,
+    pub(crate) get_microphone_status: Option<Arc<dyn Fn() -> BoxFuture<Result<String, String>> + Send + Sync>>,
+    pub(crate) get_user_media:
+        Option<Arc<dyn Fn() -> BoxFuture<Result<Arc<dyn MicrophoneStreamPort>, String>> + Send + Sync>>,
+    pub(crate) create_capture_context: Option<Arc<dyn Fn() -> Arc<dyn CaptureContextPort> + Send + Sync>>,
+    pub(crate) create_worklet: Option<Arc<dyn Fn(&Arc<dyn CaptureContextPort>) -> Arc<dyn WorkletPort> + Send + Sync>>,
+    pub(crate) load_worklet:
+        Option<Arc<dyn Fn(&Arc<dyn CaptureContextPort>) -> BoxFuture<Result<(), String>> + Send + Sync>>,
+    pub(crate) create_player: Option<Arc<dyn Fn() -> Arc<dyn PcmPlayerPort> + Send + Sync>>,
+    pub(crate) prepare_audio_session:
+        Option<Arc<dyn Fn(AbortSignal) -> BoxFuture<Result<(), AssistantLiveError>> + Send + Sync>>,
+    pub(crate) play_connection_cue:
+        Option<Arc<dyn Fn(LiveConnectionCue) -> BoxFuture<Result<(), String>> + Send + Sync>>,
+    pub(crate) get_display_media:
         Option<Arc<dyn Fn() -> BoxFuture<Result<Arc<dyn DisplayMediaStream>, AssistantLiveError>> + Send + Sync>>,
-    create_display_frame_source: Option<
+    pub(crate) create_display_frame_source: Option<
         Arc<
             dyn Fn(Arc<dyn DisplayMediaStream>) -> BoxFuture<Result<Arc<dyn DisplayFrameSourcePort>, String>>
                 + Send
                 + Sync,
         >,
     >,
-    computer_use: Option<Arc<dyn ComputerUsePort>>,
-    ordinary_busy_reason: Option<String>,
-    utterance_quiet_ms: Option<u64>,
-    setup_completed: bool,
-    open_settings: Option<Arc<dyn Fn(&str) + Send + Sync>>,
-    session_bus: Option<LiveSessionBus>,
+    pub(crate) computer_use: Option<Arc<dyn ComputerUsePort>>,
+    pub(crate) ordinary_busy_reason: Option<String>,
+    pub(crate) utterance_quiet_ms: Option<u64>,
+    pub(crate) setup_completed: bool,
+    pub(crate) open_settings: Option<Arc<dyn Fn(&str) + Send + Sync>>,
+    pub(crate) session_bus: Option<LiveSessionBus>,
 }
 
-struct Fixture {
+pub(crate) struct Fixture {
     controller: AssistantLiveController,
     world: TestWorld,
     api: TestApi,
@@ -643,7 +647,7 @@ struct Fixture {
 }
 
 impl Fixture {
-    fn controller(&self) -> &AssistantLiveController {
+    pub(crate) fn controller(&self) -> &AssistantLiveController {
         &self.controller
     }
     fn emit(&self, event: AssistantLiveEvent) {
@@ -664,7 +668,7 @@ impl Fixture {
     fn tracks(&self) -> Vec<Arc<FakeMicTrack>> {
         self.world.tracks()
     }
-    fn player(&self) -> Arc<RecordingPlayer> {
+    pub(crate) fn player(&self) -> Arc<RecordingPlayer> {
         self.world.player()
     }
     fn start_intents(&self) -> Vec<AssistantLiveStartIntent> {
@@ -673,7 +677,7 @@ impl Fixture {
     fn bus(&self) -> &LiveSessionBus {
         &self.bus
     }
-    async fn refresh_availability(&self) {
+    pub(crate) async fn refresh_availability(&self) {
         self.controller.refresh_availability();
         settle().await;
     }
@@ -681,13 +685,13 @@ impl Fixture {
         self.controller.refresh_api().await;
         settle().await;
     }
-    async fn unmount(&self) {
+    pub(crate) async fn unmount(&self) {
         self.controller.unmount().await;
         settle().await;
     }
 }
 
-async fn settle_until_ready_to_start(fixture: &Fixture) {
+pub(crate) async fn settle_until_ready_to_start(fixture: &Fixture) {
     settle_until(
         || {
             fixture.controller().available()
@@ -698,7 +702,7 @@ async fn settle_until_ready_to_start(fixture: &Fixture) {
     .await;
 }
 
-async fn mount_hook(options: Options) -> Fixture {
+pub(crate) async fn mount_hook(options: Options) -> Fixture {
     let world = options.world.clone();
     let api = options.api.clone().unwrap_or_else(TestApi::new);
     let bus = options.session_bus.clone().unwrap_or_default();

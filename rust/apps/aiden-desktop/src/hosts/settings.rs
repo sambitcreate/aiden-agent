@@ -39,6 +39,14 @@ impl SettingsHost for App {
     fn settings_ui(&self) -> &SettingsUi {
         &self.settings_ui
     }
+
+    fn image_generation_request(
+        &mut self,
+        id: u64,
+        request: aiden_feature_settings::image_generation::ImageGenerationRequest,
+    ) {
+        crate::image_generation::request(self, id, request);
+    }
     fn settings_ui_mut(&mut self) -> &mut SettingsUi {
         &mut self.settings_ui
     }
@@ -185,6 +193,8 @@ impl SettingsHost for App {
         };
         self.shell.view = view;
         crate::ui_state::persist(self, "aiden-agent.sidebar.v1:view", view.as_str());
+        // The Dock badge follows the view.
+        self.sync();
     }
     fn sidebar_inbox_enabled(&self) -> bool {
         self.sidebar.caps.inbox
@@ -227,6 +237,9 @@ impl SettingsHost for App {
         self.services.onboarding.reopen().map_err(|e| e.to_string())?;
         self.onboarding_ui = aiden_feature_onboarding::OnboardingUi::default();
         Ok(())
+    }
+    fn reset_onboarding(&mut self, tx: &mut rune::Tx) -> Result<bool, String> {
+        crate::onboarding_reset::request(self, tx)
     }
     fn usage_data_status(&self) -> Option<UsageDataStatus> {
         let view = self.services.provider_services.consent.status();
@@ -1832,16 +1845,10 @@ fn memory_workspace_switches(app: &App) -> Vec<aiden_feature_settings::MemoryWor
 /// `workspacesApi.update(workspace.id, { memoryEnabled })`.
 fn set_workspace_memory_enabled(app: &mut App, workspace_id: &str, enabled: bool) -> Result<(), String> {
     const FAILED: &str = "Couldn't update workspace memory.";
-    let mut workspace = app
-        .services
-        .stores
-        .get_workspace(workspace_id)
-        .map_err(|_| FAILED.to_owned())?
-        .and_then(|value| value.as_object().cloned())
-        .ok_or_else(|| FAILED.to_owned())?;
-    workspace.insert("memoryEnabled", aiden_json::Value::Bool(enabled));
-    app.services.stores.save_workspace(&aiden_json::Value::Object(workspace), None).map_err(|_| FAILED.to_owned())?;
-    app.reload_workspaces();
+    app.update_workspace(workspace_id, &aiden_json::json!({ "memoryEnabled": enabled })).map_err(|error| {
+        eprintln!("aiden: {FAILED} {error}");
+        FAILED.to_owned()
+    })?;
     Ok(())
 }
 

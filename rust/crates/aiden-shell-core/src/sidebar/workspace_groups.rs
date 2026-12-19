@@ -21,6 +21,8 @@ pub struct SidebarWorkspace {
     pub name: String,
     /// Folder.
     pub folder_path: Option<String>,
+    /// The branch of a managed worktree.
+    pub worktree_branch: Option<String>,
     /// A hidden No workspace record.
     pub no_workspace: bool,
     /// Creation time (ms).

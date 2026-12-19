@@ -295,10 +295,7 @@ fn advanced_group<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
             // `glideIntoView(messagingRow)`: the marker mounts once per jump, when the page settles.
             .children(bots_anchor_key(host).map(|key| {
                 el().key(key).size(0.0, 0.0).a11y_hidden().on_mount(move |_: &mut H, tx: &mut Tx| {
-                    if reduced {
-                        tx.instant();
-                    }
-                    tx.scroll_center(BOT_MESSAGING_ROW_KEY);
+                    aiden_ui::scroll_into_view::glide_into_view(tx, BOT_MESSAGING_ROW_KEY, reduced);
                 })
             }))
             .child(bot_messaging_toggle),

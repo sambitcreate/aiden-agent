@@ -11,6 +11,7 @@
 
 mod bot_reply_outbox;
 mod bot_telegram;
+mod context_lifecycle_surface_matrix;
 mod telegram_activity;
 mod telegram_agent_tools;
 mod telegram_bot_api;
@@ -35,3 +36,4 @@ mod telegram_thread_store;
 mod telegram_turn;
 mod telegram_workspace_core;
 mod telegram_workspace_options;
+mod transcription_routing;

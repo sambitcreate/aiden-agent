@@ -30,8 +30,18 @@
     "area": "shell",
     "spec": "docs/plans/rust-rune-port/shell.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-chat-orchestration/tests/parity/app_controls_core.rs",
+      "rust/crates/aiden-chats/tests/parity/app_controls_core.rs",
+      "rust/crates/aiden-settings-service/tests/parity/app_controls_core.rs"
+    ],
+    "reason": "Every case runs against the shipping Rust code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "fd2a3d57ecd3a901bf15653dafdc806cd7714d92488eb50bede9651a703f3694"
+    }
   },
   {
     "ts": "main/services/dock-icon.test.ts",
@@ -136,8 +146,16 @@
     "area": "shell",
     "spec": "docs/plans/rust-rune-port/shell.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-shell-core/tests/parity/pill_window_platform.rs"
+    ],
+    "reason": "Every case runs against the shipping Rust code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "cbdf9101a315d81cd1dbf0ab118242c4c1ba410d0fea528d30fde6e2dd106b6f"
+    }
   },
   {
     "ts": "main/windows/pill-window-security.test.ts",
@@ -225,31 +243,33 @@
     "area": "shell",
     "spec": "docs/plans/rust-rune-port/shell.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/parity/app_controls_panel.rs"
+    ],
+    "reason": "Every case runs against the shipping Rust code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "512b4fef659e2c33f3b3d6bffa55fa746cae4282da7d1ca265374854bd4b22a0"
+    }
   },
   {
     "ts": "renderer/components/chat-sidebar-scope.test.tsx",
     "area": "shell",
     "spec": "docs/plans/rust-rune-port/shell.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "partial",
+    "milestone": "v0.7",
+    "status": "ported",
     "rust": [
+      "rust/apps/aiden-desktop/tests/parity/chat_sidebar_scope.rs",
       "rust/crates/aiden-shell/tests/parity/chat_sidebar_scope.rs"
     ],
-    "reason": "6 of 7 cases run against the mounted shell with design mode's sidebar scope.",
+    "reason": "Every case runs against the shipping Rust code.",
     "portedAgainst": {
-      "commit": "262ece632",
+      "commit": "2e21b8587",
       "sha256": "98a6e1a1cf4e32c0d17c6ff6d0f12b246c20be043e7d38edf5e9a04a9ea646b0"
-    },
-    "excludedCases": [
-      {
-        "title": "deleting the only chat of a hidden No workspace warns and discards its refused Design canvas and close guard",
-        "milestone": "later",
-        "reason": "The delete confirmation does not yet warn about a refused Design canvas or discard its entry; that state lives in the desktop app, not the shell."
-      }
-    ]
+    }
   },
   {
     "ts": "renderer/components/chat-top-bar-design.test.tsx",
@@ -287,16 +307,32 @@
     "area": "shell",
     "spec": "docs/plans/rust-rune-port/shell.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/parity/environment_panel_focus.rs"
+    ],
+    "reason": "Every case runs against the shipping Rust code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "903a0a9f56111f955f61b2e902e9a0775fc903ead366f6184779b7162ebd51cd"
+    }
   },
   {
     "ts": "renderer/components/files-panel.test.tsx",
     "area": "shell",
     "spec": "docs/plans/rust-rune-port/shell.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/parity/files_panel.rs"
+    ],
+    "reason": "Every case runs against the shipping Rust code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "74cfb2aab8bd562dfba5bf8d9901c1cd8fad30140834c666e884a24f3e21d10e"
+    }
   },
   {
     "ts": "renderer/components/keyboard-shortcuts-dialog.test.tsx",
@@ -335,16 +371,32 @@
     "area": "shell",
     "spec": "docs/plans/rust-rune-port/shell.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-shell/tests/parity/workbench_panel.rs"
+    ],
+    "reason": "Every case runs against the shipping Rust code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "08899cd75585c872ec550ea44ab7eccfe5379358653a791488399c339e533c95"
+    }
   },
   {
     "ts": "renderer/lib/assistant-dock.test.ts",
     "area": "shell",
     "spec": "docs/plans/rust-rune-port/shell.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-shell-core/tests/parity/assistant_dock.rs"
+    ],
+    "reason": "Every case runs against the shipping Rust code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "3cfa22e5bb04f031dca0154dcc3e28b9277927c5c61fca13d39b825f7bd20a5d"
+    }
   },
   {
     "ts": "renderer/lib/bot-routes.test.ts",
@@ -460,16 +512,33 @@
     "area": "shell",
     "spec": "docs/plans/rust-rune-port/shell.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-shell-core/tests/parity/environment_panel_layout.rs",
+      "rust/features/design-mode/tests/parity/environment_panel_layout.rs"
+    ],
+    "reason": "Every case runs against the shipping Rust code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "3d0039a9f15dfe58276b075599429152b50cea09f05a9338729a49140c47bd95"
+    }
   },
   {
     "ts": "renderer/lib/environment-panel-state.test.ts",
     "area": "shell",
     "spec": "docs/plans/rust-rune-port/shell.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-shell-core/tests/parity/environment_panel_state.rs"
+    ],
+    "reason": "Every case runs against the shipping Rust code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "a2ba4f3c9835ad5fe9f66813552cbcabb89e0020a6ffb882d571601e4340529c"
+    }
   },
   {
     "ts": "renderer/lib/inbox-triage.test.ts",
@@ -492,16 +561,32 @@
     "area": "shell",
     "spec": "docs/plans/rust-rune-port/shell.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-shell-core/tests/parity/lifecycle_guard.rs"
+    ],
+    "reason": "Every case runs against the shipping Rust code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "55a042be8fd0ea27cc1600fb8c6048eb2edc57b9cade6229accce8ac6854996e"
+    }
   },
   {
     "ts": "renderer/lib/quick-view-layout.test.ts",
     "area": "shell",
     "spec": "docs/plans/rust-rune-port/shell.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-shell-core/tests/parity/quick_view_layout.rs"
+    ],
+    "reason": "Every case runs against the shipping Rust code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "9d2a271e38aa916f5e5f4eb9a71fac80d822c621abd922aafb8c66b412a72369"
+    }
   },
   {
     "ts": "renderer/lib/search-fold.test.ts",
@@ -598,16 +683,32 @@
     "area": "shell",
     "spec": "docs/plans/rust-rune-port/shell.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/pill_app.rs"
+    ],
+    "reason": "Every case runs against the shipping Rust code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "2807f3daa86e181d7644c2c067951afaed173ff7995aaf7c06a80192007f6e2a"
+    }
   },
   {
     "ts": "renderer/pill/pill-copied-notice.test.tsx",
     "area": "shell",
     "spec": "docs/plans/rust-rune-port/shell.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/features/voice/tests/parity/pill_copied_notice.rs"
+    ],
+    "reason": "Every case runs against the shipping Rust code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "dfca2a43386f1977a6978554dfff8d978e56804bdefb36cbb2aa9562e86b7ccd"
+    }
   },
   {
     "ts": "renderer/pill/pill-error-notice.test.tsx",
@@ -672,8 +773,18 @@
     "area": "shell",
     "spec": "docs/plans/rust-rune-port/tests.md",
     "kind": "policy",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "not-applicable",
+    "naCategory": "replaced",
+    "reason": "Tests the C helper aiden-global-shortcuts-portal itself against a mock D-Bus portal. The Rust app still starts that same helper on Linux (it is not in process), so the helper's D-Bus behaviour stays tested here, in the Linux CI. The coveredBy tests cover the Rust side: how the helper is started, its bound, activated, deactivated, error and closed lines, and stopping it.",
+    "coveredBy": [
+      "aiden_desktop::the_portal_helper_is_started_to_bind_with_only_the_desktop_bus",
+      "aiden_desktop::a_portal_helper_that_refuses_or_ends_leaves_no_shortcut",
+      "aiden_desktop::closing_the_portal_lets_the_helper_end_its_session_and_kills_one_that_does_not",
+      "aiden_voice::portal_binds_explicitly_and_deduplicates_down_up_edges",
+      "aiden_voice::session_loss_fires_once_and_ignores_all_following_events",
+      "aiden_voice::unbound_events_and_oversized_protocol_messages_fail_closed"
+    ]
   },
   {
     "ts": "tests/e2e/app-controls.spec.ts",

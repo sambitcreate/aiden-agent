@@ -53,14 +53,14 @@ fn snap(app: &mut AppHarness, name: &str) {
 
 /// One request the loopback transcription endpoint answered.
 #[derive(Clone, Debug)]
-struct Seen {
+pub(crate) struct Seen {
     path: String,
     authorization: String,
     body: Vec<u8>,
 }
 
 /// A loopback stand-in for OpenAI `/audio/transcriptions`: answers every request with `text`.
-fn transcription_server(text: &'static str) -> (String, Arc<Mutex<Vec<Seen>>>) {
+pub(crate) fn transcription_server(text: &'static str) -> (String, Arc<Mutex<Vec<Seen>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
     let origin = format!("http://{}", listener.local_addr().expect("addr"));
     let seen = Arc::new(Mutex::new(Vec::new()));
@@ -107,7 +107,7 @@ fn transcription_server(text: &'static str) -> (String, Arc<Mutex<Vec<Seen>>>) {
 /// The OS boundary of macOS paste: Accessibility granted, no Secure Input, ⌘V lands. The
 /// real `paste_transcript` decides the outcome.
 #[derive(Clone, Default)]
-struct FocusedField(Arc<Mutex<Vec<String>>>);
+pub(crate) struct FocusedField(pub(crate) Arc<Mutex<Vec<String>>>);
 
 impl PasteDeps for FocusedField {
     fn write_clipboard(&mut self, _text: &str) {}
@@ -138,7 +138,7 @@ impl aiden_desktop::dictation::DictationPaster for FocusedField {
 }
 
 /// Points the OpenAI connection at the loopback endpoint (its `baseUrl`).
-fn route_openai_to(app: &mut AppHarness, base_url: &str) {
+pub(crate) fn route_openai_to(app: &mut AppHarness, base_url: &str) {
     let base_url = base_url.to_owned();
     app.h.update(move |s, _| {
         let book = &s.services.provider_services.providers;
@@ -156,7 +156,7 @@ fn route_openai_to(app: &mut AppHarness, base_url: &str) {
     });
 }
 
-fn patch_settings(app: &mut AppHarness, patch: Value) {
+pub(crate) fn patch_settings(app: &mut AppHarness, patch: Value) {
     app.h.update(move |s, _| {
         s.services.settings.set(&patch).expect("settings saved");
     });
@@ -556,7 +556,7 @@ fn dictation_sounds_play_the_pill_cues_only_when_turned_on() {
 
 /// A Gemini Live endpoint: keeps the setup and what the app sent, and lets the test answer.
 #[derive(Clone, Default)]
-struct FakeGeminiLive(Arc<Mutex<GeminiLiveCalls>>);
+pub(crate) struct FakeGeminiLive(Arc<Mutex<GeminiLiveCalls>>);
 
 #[derive(Default)]
 struct GeminiLiveCalls {
@@ -570,6 +570,10 @@ struct GeminiLiveCalls {
 }
 
 impl FakeGeminiLive {
+    /// Live can no longer be reached.
+    pub(crate) fn refuse(&self) {
+        self.0.lock().unwrap().refuse = true;
+    }
     fn install(&self, app: &mut AppHarness) {
         use aiden_live::gemini_live::protocol::{GeminiLiveConnector, LiveConnectError, LiveConnectParams};
         let fake = self.clone();
@@ -682,7 +686,7 @@ fn gemini_recording_server(text: &'static str) -> (String, Arc<Mutex<usize>>) {
 }
 
 /// The app with Google as the voice provider, a Live endpoint and a recording endpoint.
-fn gemini_voice_app(recording_answer: &'static str) -> (AppHarness, FakeGeminiLive, Arc<Mutex<usize>>) {
+pub(crate) fn gemini_voice_app(recording_answer: &'static str) -> (AppHarness, FakeGeminiLive, Arc<Mutex<usize>>) {
     install_memory_keyring_for_test();
     let mut app = AppHarness::launch(Options::default());
     app.finish_lm_studio_onboarding();

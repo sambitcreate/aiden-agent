@@ -23,6 +23,7 @@ pub use agent_loop::{
     declare_tool_changes, fold_event, run_agent_loop, run_agent_loop_continue, run_tool_call, tool_state_changes,
     truncated_tool_call_text,
 };
+pub use aiden_tools::seam::ReplayPolicy;
 pub use events::AgentEvent;
 pub use message::{
     AgentMessage, AgentToolResultMessage, BranchSummaryMessage, CompactionSummaryMessage, CustomMessage,

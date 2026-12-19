@@ -6,11 +6,13 @@
 mod aiden_activity_mark;
 mod appearance;
 mod button_appearance_contract;
+mod dialog_enter;
 mod dialog_motion_contract;
 mod focus_return;
 mod input_modality;
 mod layer_stack;
 mod reduced_motion;
+mod scroll_into_view;
 mod scrollbar_gutter_contract;
 mod text_entry_focus_contract;
 mod ui_info_hint;

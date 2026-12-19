@@ -16,6 +16,7 @@ pub mod generated;
 pub mod intent;
 pub mod mixes;
 pub mod normalize;
+pub mod pill_appearance;
 pub mod resolve;
 pub mod safety;
 pub mod statics;

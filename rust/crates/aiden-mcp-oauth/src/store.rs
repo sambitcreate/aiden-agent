@@ -114,6 +114,14 @@ pub trait McpOAuthSessionStore: Send + Sync {
         }
         Ok(())
     }
+
+    /// `clearAll`: forgets every saved sign-in (onboarding reset).
+    ///
+    /// # Errors
+    /// The store's error, or that this store cannot clear everything.
+    fn clear_all(&self, _is_current: &dyn Fn() -> bool) -> Result<(), McpOAuthStoreError> {
+        Err(McpOAuthStoreError::plain("This MCP OAuth store cannot clear every sign-in."))
+    }
 }
 
 /// The encrypted store's injected parts (`McpOAuthSessionSource`).
@@ -399,5 +407,9 @@ impl McpOAuthSessionStore for EncryptedSessionStore {
             map.insert(server_id.to_owned(), STANDARD.encode(&envelope));
             self.write_map(&map)
         })
+    }
+
+    fn clear_all(&self, is_current: &dyn Fn() -> bool) -> Result<(), McpOAuthStoreError> {
+        self.mutate(is_current, || if self.read_map()?.is_empty() { Ok(()) } else { self.write_map(&BTreeMap::new()) })
     }
 }

@@ -7,7 +7,8 @@ use aiden_ui::components::overlay::{
     AlertFrame, DialogActions, DialogFrame, DialogLayer, DialogSize, alert_dialog_small_description, dialog,
     dialog_footer,
 };
-use rune::{El, Key, Tx, col, text};
+use aiden_ui::dialog_enter::{DialogEnterTarget, should_submit_dialog_on_enter};
+use rune::{El, KeyEvent, Tx, col, text};
 
 use crate::host::{ShellDialog, ShellHost, ShellUiAccess};
 use crate::look::Look;
@@ -53,6 +54,11 @@ fn close<H: ShellUiAccess>(s: &mut H, tx: &mut Tx) {
     }
 }
 
+/// The paired computer's chat a row key names.
+fn remote_chat<H: ShellHost>(s: &H, key: &str) -> Option<crate::host::SidebarRemoteChatRef> {
+    s.remote_sidebar()?.chats.iter().find(|c| c.id == key)?.remote.clone()
+}
+
 /// Save: the trimmed name, to the row's chat or the open chat. A failure stays open and says so.
 pub fn commit_rename<H: ShellHost>(s: &mut H, tx: &mut Tx) {
     let Some(ShellDialog::Rename { chat, from_title }) = s.ui().dialog.clone() else { return };
@@ -60,11 +66,26 @@ pub fn commit_rename<H: ShellHost>(s: &mut H, tx: &mut Tx) {
     if next.is_empty() || s.ui().dialog_state.busy {
         return;
     }
-    let result = if from_title { s.rename_open_chat(&next) } else { s.rename_chat(&chat, &next) };
+    let remote = remote_chat(s, &chat).filter(|_| !from_title);
+    let result = match remote {
+        Some(r) => s.rename_remote_chat(&r.host_id, &r.chat_id, &next),
+        None if from_title => s.rename_open_chat(&next),
+        None => s.rename_chat(&chat, &next),
+    };
     match result {
         Ok(()) => close(s, tx),
         Err(e) => s.ui_mut().notice = Some(if e.is_empty() { "Couldn't rename this chat.".to_owned() } else { e }),
     }
+}
+
+/// `submitOnEnter`: Enter in the name field, or Mod+Enter from anywhere in the dialog, saves.
+fn submit_rename<H: ShellHost>(s: &mut H, ev: &KeyEvent, target: DialogEnterTarget, tx: &mut Tx) -> bool {
+    let composing = target == DialogEnterTarget::TextField && s.ui().rename_edit.is_composing();
+    let submit = should_submit_dialog_on_enter(ev, composing, target);
+    if submit {
+        commit_rename(s, tx);
+    }
+    submit
 }
 
 /// Delete: one chat at a time, stopping at the first failure. Deleted chats leave the selection;
@@ -97,7 +118,12 @@ pub fn shell_dialog<H: ShellHost>(h: &H, look: &Look) -> Option<El> {
     let state = &ui.dialog_state;
     let viewport = ui.viewport;
     match ui.dialog.as_ref()? {
-        ShellDialog::Rename { .. } => {
+        ShellDialog::Rename { chat, from_title } => {
+            let remote = remote_chat(h, chat).filter(|_| !*from_title);
+            let description = remote.map_or_else(
+                || "Choose the name shown for this conversation in the sidebar.".to_owned(),
+                |r| format!("Choose the name shown for this conversation on {}.", r.host_label),
+            );
             let edit = &ui.rename_edit;
             let field = input::<H>(
                 RENAME_INPUT,
@@ -110,13 +136,7 @@ pub fn shell_dialog<H: ShellHost>(h: &H, look: &Look) -> Option<El> {
                 &look.p,
                 &look.t,
             )
-            .on_key(|s: &mut H, ev, tx| {
-                if ev.key == Key::Enter && !ev.mods.shift {
-                    commit_rename(s, tx);
-                    return true;
-                }
-                false
-            });
+            .on_key(|s: &mut H, ev, tx| submit_rename(s, ev, DialogEnterTarget::TextField, tx));
             let footer = dialog_footer(
                 DialogActions::<H> {
                     key: RENAME_KEY,
@@ -132,31 +152,39 @@ pub fn shell_dialog<H: ShellHost>(h: &H, look: &Look) -> Option<El> {
                 &look.p,
                 &look.t,
             );
-            Some(dialog(
-                DialogFrame {
-                    key: RENAME_KEY,
-                    title: "Rename chat",
-                    description: Some("Choose the name shown for this conversation in the sidebar."),
-                    size: DialogSize::Default,
-                    layer: DialogLayer::Modal,
-                    viewport,
-                },
-                state,
-                field,
-                Some(footer),
-                |s: &mut H, tx: &mut Tx| close(s, tx),
-                &look.m,
-                &look.p,
-                &look.t,
-            ))
+            Some(
+                dialog(
+                    DialogFrame {
+                        key: RENAME_KEY,
+                        title: "Rename chat",
+                        description: Some(&description),
+                        size: DialogSize::Default,
+                        layer: DialogLayer::Modal,
+                        viewport,
+                    },
+                    state,
+                    field,
+                    Some(footer),
+                    |s: &mut H, tx: &mut Tx| close(s, tx),
+                    &look.m,
+                    &look.p,
+                    &look.t,
+                )
+                .on_key(|s: &mut H, ev, tx| submit_rename(s, ev, DialogEnterTarget::Other, tx)),
+            )
         }
         ShellDialog::Delete { chats, .. } => {
             let single = chats.len() == 1;
             let title = if single { "Delete this chat?".to_owned() } else { format!("Delete {} chats?", chats.len()) };
-            let description = match chats.first() {
+            let mut description = match chats.first() {
                 Some((_, t)) if single => format!("“{t}” and its messages will be permanently removed."),
                 _ => "These chats and their messages will be permanently removed.".to_owned(),
             };
+            let ids: Vec<String> = chats.iter().map(|(id, _)| id.clone()).collect();
+            let note = h.chat_delete_task_note(&ids);
+            if !note.is_empty() {
+                description = format!("{description} {note}");
+            }
             let body = (!single).then(|| {
                 let mut list = col().key(format!("{DELETE_KEY}-list")).role("list").gap(4.0);
                 for (_, t) in chats {

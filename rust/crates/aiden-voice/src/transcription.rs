@@ -10,6 +10,8 @@ use aiden_json::{Value, json};
 use base64::Engine as _;
 use std::time::Duration;
 
+use crate::budget::VoiceProviderResolution;
+
 /// `GEMINI_TRANSCRIPTION_MODEL` (`renderer/shared/voice-models.ts`).
 pub const GEMINI_TRANSCRIPTION_MODEL: &str = "gemini-3.5-transcribe";
 /// `GEMINI_LIVE_TRANSCRIPTION_MODEL`.
@@ -152,7 +154,22 @@ pub fn build_openai_transcription_form(
     MultipartBody { content_type: format!("multipart/form-data; boundary={boundary}"), bytes: out }
 }
 
-/// `parseGeminiTranscriptionResponse`: the `model_output` text steps joined by spaces.
+/// What [`parse_gemini_transcription`] reads of a response.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct GeminiTranscription {
+    /// The transcript.
+    pub text: String,
+    /// Token counts as the provider reports them.
+    pub usage: Option<Value>,
+}
+
+/// `parseGeminiTranscriptionResponse`: the `model_output` text steps joined by spaces, and usage.
+#[must_use]
+pub fn parse_gemini_transcription(value: &Value) -> GeminiTranscription {
+    GeminiTranscription { text: parse_gemini_transcription_response(value), usage: value.get("usage").cloned() }
+}
+
+/// The text half of [`parse_gemini_transcription`].
 #[must_use]
 pub fn parse_gemini_transcription_response(value: &Value) -> String {
     let Some(steps) = value.get("steps").and_then(Value::as_array) else { return String::new() };
@@ -178,6 +195,88 @@ pub fn transcription_timeout_ms(audio_bytes: usize) -> u64 {
     (TRANSCRIPTION_BASE_TIMEOUT_MS + extra).min(TRANSCRIPTION_MAX_TIMEOUT_MS)
 }
 
+/// Why a [`TranscriptionDeadline`] ended its request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TranscriptionEnd {
+    /// The caller cancelled.
+    Cancelled,
+    /// The time ran out.
+    TimedOut,
+}
+
+/// `startTranscriptionDeadline`: bounds one cloud request, upload to body read, even when the
+/// caller never cancels. Times are milliseconds since the request started.
+#[derive(Clone, Debug)]
+pub struct TranscriptionDeadline {
+    timeout_ms: u64,
+    ended: Option<TranscriptionEnd>,
+    disposed: bool,
+}
+
+impl TranscriptionDeadline {
+    /// A deadline for `audio_bytes` of audio, no longer than the caller's own `budget_ms`.
+    #[must_use]
+    pub fn start(audio_bytes: usize, budget_ms: Option<u64>) -> Self {
+        let own = transcription_timeout_ms(audio_bytes);
+        let timeout_ms = budget_ms.map_or(own, |budget| own.min(budget.max(1)));
+        Self { timeout_ms, ended: None, disposed: false }
+    }
+
+    /// How long the request may take.
+    #[must_use]
+    pub fn timeout_ms(&self) -> u64 {
+        self.timeout_ms
+    }
+
+    /// Why the request must stop now, if it must. The first reason stays.
+    pub fn check(&mut self, elapsed_ms: u64, caller_cancelled: bool) -> Option<TranscriptionEnd> {
+        if self.ended.is_none() && !self.disposed {
+            self.ended = if caller_cancelled {
+                Some(TranscriptionEnd::Cancelled)
+            } else {
+                (elapsed_ms >= self.timeout_ms).then_some(TranscriptionEnd::TimedOut)
+            };
+        }
+        self.ended
+    }
+
+    /// `failure`: a request the deadline ended reads as a timeout; any other error passes through.
+    #[must_use]
+    pub fn failure(&self, error: String) -> String {
+        match self.ended {
+            Some(TranscriptionEnd::TimedOut) => {
+                format!("Voice transcription timed out after {} s.", (self.timeout_ms + 500) / 1000)
+            }
+            _ => error,
+        }
+    }
+
+    /// `dispose`: the request finished; the deadline no longer fires.
+    pub fn dispose(&mut self) {
+        self.disposed = true;
+    }
+}
+
+/// What a recording says when its provider is no longer the one set up for voice.
+pub const VOICE_SETTINGS_CHANGED: &str = "Voice settings changed. Try again.";
+
+/// `createCloudTranscriber`: a recording names the cloud provider resolved at mic press. It is
+/// resolved again here, and `upload` runs only when that is still the provider, so a stale request
+/// never sends audio to one the person has not set up for voice.
+///
+/// # Errors
+/// [`VOICE_SETTINGS_CHANGED`] before any upload, or the upload's own error.
+pub fn with_resolved_cloud_provider<T>(
+    requested: &str,
+    resolve: impl FnOnce() -> VoiceProviderResolution,
+    upload: impl FnOnce(&'static str) -> Result<T, String>,
+) -> Result<T, String> {
+    match resolve() {
+        VoiceProviderResolution::ReadyCloud { provider, .. } if provider == requested => upload(provider),
+        _ => Err(VOICE_SETTINGS_CHANGED.to_owned()),
+    }
+}
+
 /// The request the cloud lane sends.
 #[derive(Clone, Debug)]
 pub struct CloudTranscriptionInput<'a> {
@@ -197,9 +296,8 @@ pub struct CloudTranscriptionInput<'a> {
 }
 
 impl CloudTranscriptionInput<'_> {
-    fn timeout_ms(&self) -> u64 {
-        let own = transcription_timeout_ms(self.bytes.len());
-        self.budget_ms.map_or(own, |budget| own.min(budget.max(1)))
+    fn deadline(&self) -> TranscriptionDeadline {
+        TranscriptionDeadline::start(self.bytes.len(), self.budget_ms)
     }
 }
 
@@ -220,12 +318,26 @@ fn failure(status: u16, reason: &str, body: &str) -> String {
     }
 }
 
-fn timeout_message(err: &ureq::Error, timeout_ms: u64) -> String {
-    match err {
-        ureq::Error::Timeout(_) => format!("Voice transcription timed out after {} s.", timeout_ms.div_ceil(1000)),
-        // The request never got an answer: `fetch`'s own words, which `is_retryable_cloud_failure` knows.
-        other => format!("fetch failed: {other}"),
+fn request_failure(err: &ureq::Error, deadline: &mut TranscriptionDeadline) -> String {
+    if matches!(err, ureq::Error::Timeout(_)) {
+        deadline.check(deadline.timeout_ms(), false);
     }
+    // The request never got an answer: `fetch`'s own words, which `is_retryable_cloud_failure` knows.
+    deadline.failure(format!("fetch failed: {err}"))
+}
+
+/// The answer's status and body, both within the deadline.
+fn read_answer(
+    response: ureq::http::Response<ureq::Body>,
+    deadline: &mut TranscriptionDeadline,
+) -> Result<Value, String> {
+    let status = response.status();
+    let body = response.into_body().read_to_string();
+    if !status.is_success() {
+        return Err(failure(status.as_u16(), status.canonical_reason().unwrap_or(""), &body.unwrap_or_default()));
+    }
+    let text = body.map_err(|e| request_failure(&e, deadline))?;
+    aiden_json::parse(&text).map_err(|e| e.to_string())
 }
 
 /// `transcribeOpenAI`'s request: `POST {base_url}/audio/transcriptions`. Returns the trimmed
@@ -240,21 +352,15 @@ pub fn transcribe_openai(base_url: &str, api_key: &str, input: &CloudTranscripti
     let prompt = crate::vocabulary::dictation_vocabulary_prompt(input.vocabulary);
     let form =
         build_openai_transcription_form(input.bytes, input.mime_type, &model, language.as_deref(), prompt.as_deref());
-    let timeout_ms = input.timeout_ms();
+    let mut deadline = input.deadline();
     let url = format!("{}/audio/transcriptions", base_url.trim_end_matches('/'));
-    let response = agent(timeout_ms)
+    let response = agent(deadline.timeout_ms())
         .post(&url)
         .header("Authorization", &format!("Bearer {api_key}"))
         .header("Content-Type", &form.content_type)
         .send(&form.bytes[..])
-        .map_err(|e| timeout_message(&e, timeout_ms))?;
-    let status = response.status();
-    let mut body = response.into_body();
-    let text = body.read_to_string().unwrap_or_default();
-    if !status.is_success() {
-        return Err(failure(status.as_u16(), status.canonical_reason().unwrap_or(""), &text));
-    }
-    let decoded: Value = aiden_json::parse(&text).map_err(|e| e.to_string())?;
+        .map_err(|e| request_failure(&e, &mut deadline))?;
+    let decoded = read_answer(response, &mut deadline)?;
     Ok(decoded.get("text").and_then(Value::as_str).map(str::trim).unwrap_or_default().to_owned())
 }
 
@@ -272,19 +378,13 @@ pub fn transcribe_gemini(endpoint: &str, api_key: &str, input: &CloudTranscripti
         language.as_deref(),
         input.vocabulary,
     );
-    let timeout_ms = input.timeout_ms();
-    let response = agent(timeout_ms)
+    let mut deadline = input.deadline();
+    let response = agent(deadline.timeout_ms())
         .post(endpoint)
         .header("content-type", "application/json")
         .header("x-goog-api-key", api_key)
         .send(aiden_json::to_string(&request).as_bytes())
-        .map_err(|e| timeout_message(&e, timeout_ms))?;
-    let status = response.status();
-    let mut body = response.into_body();
-    let text = body.read_to_string().unwrap_or_default();
-    if !status.is_success() {
-        return Err(failure(status.as_u16(), status.canonical_reason().unwrap_or(""), &text));
-    }
-    let decoded: Value = aiden_json::parse(&text).map_err(|e| e.to_string())?;
-    Ok(parse_gemini_transcription_response(&decoded))
+        .map_err(|e| request_failure(&e, &mut deadline))?;
+    let decoded = read_answer(response, &mut deadline)?;
+    Ok(parse_gemini_transcription(&decoded).text)
 }

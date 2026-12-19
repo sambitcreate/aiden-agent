@@ -218,6 +218,7 @@ pub async fn generate_branch_summary(
         thinking_level: None,
         signal: request.signal,
         now: request.now,
+        local_compiler: None,
     };
     let (text, usage) = crate::engine::request(&context, prompt, "Branch summary")
         .await

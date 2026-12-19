@@ -47,9 +47,10 @@ pub fn is_terminal_link_activatable(text: &str, can_activate: impl Fn(&str) -> b
 }
 
 /// Returns `true` when the pointer click modifiers match the platform link-activation gesture:
-/// `Cmd+Click` on macOS, `Ctrl+Click` elsewhere (`isTerminalLinkPointerGesture`).
-pub fn is_terminal_link_pointer_gesture(mac: bool, cmd: bool, ctrl: bool) -> bool {
-    if mac { cmd } else { ctrl }
+/// `Cmd+Click` on macOS, `Ctrl+Click` elsewhere (`isTerminalLinkPointerGesture`). `meta` is the
+/// Command or Super key itself, never the platform's primary modifier.
+pub fn is_terminal_link_pointer_gesture(mac: bool, meta: bool, ctrl: bool) -> bool {
+    if mac { meta && !ctrl } else { ctrl && !meta }
 }
 
 fn is_token_delimiter(c: char) -> bool {

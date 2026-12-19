@@ -15,7 +15,7 @@ use aiden_bots::application_service::CreateBotApplicationInput;
 use aiden_bots::capability::state_checkpoint::BOT_CAPABILITY_STATE_HEAD_FILE;
 use aiden_bots::types::BotCreateInput;
 use aiden_composer_core::ask_user_question::{AskUserQuestion, AskUserQuestionOption};
-use aiden_desktop::environment_ui::ENVIRONMENT_TABS_STORAGE_KEY;
+use aiden_desktop::environment_ui::{ENVIRONMENT_TABS_STORAGE_KEY, EnvironmentTab};
 use aiden_e2e::{AppHarness, Options, read_json};
 use aiden_feature_bots::bot_sidebar::row_key;
 use aiden_feature_bots_pages::chat_pane::{BotChatEffect, BotChatPaneAction};
@@ -32,9 +32,15 @@ fn assert_no_real_keychain_checkpoint(app: &AppHarness) {
     assert!(!head.exists(), "an e2e profile must never touch the real Keychain");
 }
 
-fn workspace_tabs(app: &AppHarness) -> Option<String> {
+/// The panel's open tabs, and every saved tab list (each chat or folder saves its own).
+fn workspace_tabs(app: &AppHarness) -> (Vec<EnvironmentTab>, Vec<(String, String)>) {
     let value = read_json(&app.paths().user_data.join("rust-ui-state.json"));
-    value.get(ENVIRONMENT_TABS_STORAGE_KEY).and_then(|v| v.as_str()).map(str::to_owned)
+    let saved = value.as_object().into_iter().flatten();
+    let saved = saved
+        .filter(|(key, _)| key.starts_with(ENVIRONMENT_TABS_STORAGE_KEY))
+        .map(|(key, tabs)| (key.to_string(), tabs.as_str().unwrap_or_default().to_owned()))
+        .collect();
+    (app.state().environment_ui.open_tabs.clone(), saved)
 }
 
 fn toggle_environment_command(app: &mut AppHarness) {

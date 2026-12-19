@@ -14,6 +14,7 @@
 #![forbid(unsafe_code)]
 
 mod http;
+mod openrouter;
 
 use std::io::{self, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
@@ -21,6 +22,8 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 
 use aiden_json::{Object, Value, json};
+
+pub use openrouter::{FakeOpenRouter, ImageRequest};
 
 /// `LM_STUDIO_PROVIDER_ID`.
 pub const LM_STUDIO_PROVIDER_ID: &str = "custom:lmstudio";

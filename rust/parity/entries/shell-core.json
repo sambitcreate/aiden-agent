@@ -173,98 +173,18 @@
     "milestone": "v0.1",
     "status": "ported",
     "rust": [
-      "rust/crates/aiden-shell-core/tests/parity/main_window_navigation.rs"
+      "rust/crates/aiden-shell-core/tests/parity/main_window_navigation.rs",
+      "rust/apps/aiden-desktop/tests/parity/main_window_navigation.rs"
     ],
     "excludedCases": [
       {
-        "title": "flag off: the v1 design guard keeps a design frame on its host (G24)",
-        "reason": "Design mode navigation; v0.1 ports only the flag-off and G3 paths.",
-        "milestone": "later"
-      },
-      {
-        "title": "flag off: loopback is refused for every subframe but the renderer's own origin (G9–G12, G14, G21)",
-        "reason": "Design mode navigation; v0.1 ports only the flag-off and G3 paths.",
-        "milestone": "later"
-      },
-      {
-        "title": "flag on: a subframe redirect never calls openExternal (S1, G1, G2)",
-        "reason": "Design mode navigation; v0.1 ports only the flag-off and G3 paths.",
-        "milestone": "later"
-      },
-      {
-        "title": "flag on: an app frame's link out is prevented and sends one navigation-refused (G4)",
-        "reason": "Design mode navigation; v0.1 ports only the flag-off and G3 paths.",
-        "milestone": "later"
-      },
-      {
-        "title": "flag on: mailto:, vscode: and slack: from an app frame are refused and never opened (G23)",
-        "reason": "Design mode navigation; v0.1 ports only the flag-off and G3 paths.",
-        "milestone": "later"
-      },
-      {
-        "title": "flag on: an app frame's CSP-blocked way out is refused like a redirect, counted, and the frame is put back (S1, D1)",
-        "reason": "Design mode navigation; v0.1 ports only the flag-off and G3 paths.",
-        "milestone": "later"
-      },
-      {
-        "title": "flag on: other load failures, other frames and the flag off leave a failed load alone",
-        "reason": "Design mode navigation; v0.1 ports only the flag-off and G3 paths.",
-        "milestone": "later"
-      },
-      {
-        "title": "flag on: an app frame's own data:, blob: or [::1] page, which the window's frame-src refuses, is counted with no toast and put back",
-        "reason": "Design mode navigation; v0.1 ports only the flag-off and G3 paths.",
-        "milestone": "later"
-      },
-      {
-        "title": "flag on: a placed frame is admitted only on its expected origin and initiator (G7, G8, G15)",
-        "reason": "Design mode navigation; v0.1 ports only the flag-off and G3 paths.",
-        "milestone": "later"
-      },
-      {
-        "title": "flag on: before the registry is installed, a loopback subframe is refused (G22)",
-        "reason": "Design mode navigation; v0.1 ports only the flag-off and G3 paths.",
-        "milestone": "later"
-      },
-      {
-        "title": "flag on: a second window gets the same handlers, and the registry decides only for the bound window",
-        "reason": "Design mode navigation; v0.1 ports only the flag-off and G3 paths.",
-        "milestone": "later"
-      },
-      {
         "title": "flag on: select-bluetooth-device is answered with an empty choice",
-        "reason": "Design mode navigation; v0.1 ports only the flag-off and G3 paths.",
-        "milestone": "later"
-      },
-      {
-        "title": "flag on: a registered app frame's failed load with -102 emits load-failed network -102",
-        "reason": "Design mode navigation; v0.1 ports only the flag-off and G3 paths.",
-        "milestone": "later"
-      },
-      {
-        "title": "flag on: -27, -30, about:blank and another loopback page emit nothing; the existing quiet case is unchanged",
-        "reason": "Design mode navigation; v0.1 ports only the flag-off and G3 paths.",
-        "milestone": "later"
-      },
-      {
-        "title": "flag on: -3 (aborted) emits nothing, and the frame-src blocked page still emits navigation-restore, not load-failed",
-        "reason": "Design mode navigation; v0.1 ports only the flag-off and G3 paths.",
-        "milestone": "later"
-      },
-      {
-        "title": "flag on: a 500 response on a registered frame emits load-failed http 500, and a 200 or 304 doesn't",
-        "reason": "Design mode navigation; v0.1 ports only the flag-off and G3 paths.",
-        "milestone": "later"
-      },
-      {
-        "title": "flag on: a frame nested inside an app frame, or a frame that isn't registered, emits nothing",
-        "reason": "Design mode navigation; v0.1 ports only the flag-off and G3 paths.",
-        "milestone": "later"
-      },
-      {
-        "title": "flag off: a failed load or an error response emits nothing",
-        "reason": "Design mode navigation; v0.1 ports only the flag-off and G3 paths.",
-        "milestone": "later"
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "Answers Electron's select-bluetooth-device chooser event with an empty callback. CEF exposes no such event to the host; the frame guard cancels the chooser itself, which is covered.",
+        "coveredBy": [
+          "aiden_design_canvas::guard_export_contents_cancels_bluetooth_chooser"
+        ]
       }
     ],
     "portedAgainst": {

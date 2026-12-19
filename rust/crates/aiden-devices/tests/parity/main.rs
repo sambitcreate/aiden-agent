@@ -53,6 +53,7 @@ mod lib_device_tabs;
 mod local_device_host;
 mod local_ssh_target;
 mod mjpeg_still_frame;
+mod node_toolchain;
 mod peer_devices;
 mod shared_device_features;
 mod shared_device_ssh_hosts;

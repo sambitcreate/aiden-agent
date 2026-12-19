@@ -10,21 +10,27 @@
 #![forbid(unsafe_code)]
 
 pub mod app_navigation;
+pub mod automation_compose;
 pub mod capabilities;
 pub mod chrome;
+pub mod close_guard_prompt;
 pub mod command_palette_recent;
 pub mod command_palette_results;
+pub mod crash_recovery;
 pub mod dock_badge;
 pub mod dock_icon;
 pub mod drafts;
+pub mod environment_layout;
 pub mod environment_panel;
 pub mod focus;
 pub mod history;
 pub mod inbox;
 pub mod lifecycle;
+pub mod lifecycle_guard;
 pub mod links;
 pub mod quick_chat;
 pub mod quick_chat_handlers;
+pub mod quick_view_layout;
 pub mod readiness;
 pub mod route;
 pub use aiden_shared::search_fold;

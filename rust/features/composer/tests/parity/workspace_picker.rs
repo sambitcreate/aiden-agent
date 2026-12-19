@@ -200,7 +200,7 @@ fn headline_only(host: &FakeComposerHost, cx: &mut Cx<FakeComposerHost>) -> El {
         aiden_ui::Pal::fallback(if cx.system_dark() { aiden_theme::Scheme::Dark } else { aiden_theme::Scheme::Light });
     let t = aiden_ui::Type::at(14.0, 12.0);
     let workspace = host.snap.workspaces.first();
-    new_chat_headline::<FakeComposerHost>(workspace, None, &p, &t)
+    new_chat_headline::<FakeComposerHost>(workspace, &[], None, &p, &t)
 }
 
 /// ts: the headline names the workspace as a menu button, and a scratch chat asks what's on your mind
@@ -523,6 +523,7 @@ fn clone_shows_progress_for_its_own_clone_only_then_a_failure_inline_with_the_ur
             WorkspaceCloneOutcome::Err {
                 code: "not-found".to_owned(),
                 reason: "That repository wasn't found, or you don't have access to it.".to_owned(),
+                destination: None,
             },
             tx,
         );

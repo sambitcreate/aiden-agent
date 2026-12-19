@@ -12,8 +12,8 @@ use aiden_protocol::{Attachment, GenerationCancellationOrigin};
 use aiden_shared::tool_approval_scope::ToolApprovalScope;
 
 use crate::channels::{
-    CHAT_APPROVAL, CHAT_DELTA, CHAT_DONE, CHAT_ERROR, CHAT_QUESTIONNAIRE, CHAT_REASONING_DELTA, CHAT_STATUS,
-    CHAT_TIMELINE, CHAT_TOOL,
+    CHAT_APPROVAL, CHAT_DELTA, CHAT_DONE, CHAT_ERROR, CHAT_GUIDANCE_RETURNED, CHAT_QUESTIONNAIRE, CHAT_REASONING_DELTA,
+    CHAT_STATUS, CHAT_TIMELINE, CHAT_TOOL,
 };
 
 /// Who owns a generation.
@@ -232,6 +232,14 @@ pub enum GenerationEventBody {
         /// The snapshot (JS key order; see [`crate::timeline::to_typed`]).
         timeline: Value,
     },
+    /// `chat:guidance-returned`: guidance whose visible save Stop stopped waiting for, and which
+    /// then did not land. It arrives after the stream's terminal.
+    GuidanceReturned {
+        /// Whose draft it goes back to.
+        chat_id: String,
+        /// The messages, in order.
+        guidance: Vec<JsString>,
+    },
     /// `chat:done`.
     Done(GenerationEnd),
     /// `chat:error`.
@@ -288,6 +296,7 @@ impl GenerationEvent {
             GenerationEventBody::Approval(_) => CHAT_APPROVAL,
             GenerationEventBody::Question(_) => CHAT_QUESTIONNAIRE,
             GenerationEventBody::Timeline { .. } => CHAT_TIMELINE,
+            GenerationEventBody::GuidanceReturned { .. } => CHAT_GUIDANCE_RETURNED,
             GenerationEventBody::Done(_) => CHAT_DONE,
             GenerationEventBody::Error { .. } => CHAT_ERROR,
             GenerationEventBody::ApprovalWithdrawn { .. } | GenerationEventBody::QuestionWithdrawn { .. } => {
@@ -353,6 +362,10 @@ impl GenerationEvent {
             }
             GenerationEventBody::Timeline { timeline } => {
                 out.insert("timeline", timeline.clone());
+            }
+            GenerationEventBody::GuidanceReturned { chat_id, guidance } => {
+                out.insert("chatId", Value::from(chat_id.as_str()));
+                out.insert("undeliveredGuidance", Value::Array(guidance.iter().cloned().map(Value::String).collect()));
             }
             GenerationEventBody::Done(end) => {
                 out.insert("content", Value::String(end.content.clone().unwrap_or_default()));
@@ -665,6 +678,11 @@ pub trait SpendingPort: Send + Sync {
     fn allow_more(&self, owner: &UsageOwner, extra_usd: f64) -> Result<SpendingStatusView, PortError>;
     /// Whether a dispatch was already recorded (receipts survive restarts).
     fn has_dispatch_receipt(&self, dispatch_id: &str) -> bool;
+    /// `refusal(owner)`: why the owner's spending limit admits no further request now. An error
+    /// means the limit cannot be read, or the last request's cost is unknown.
+    fn refusal(&self, _owner: &UsageOwner) -> Result<Option<String>, PortError> {
+        Ok(None)
+    }
 }
 
 /// `UsageLimitWaitView`: a reply waiting for a provider usage limit.

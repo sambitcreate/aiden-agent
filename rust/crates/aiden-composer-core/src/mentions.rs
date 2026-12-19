@@ -1,6 +1,7 @@
 //! `renderer/lib/composer-mentions.ts`: `@` mention triggers, file/folder ranking, chip
 //! management, and message formatting.
 
+use aiden_shared::text_match::{MatchRange, rank_matches};
 use serde::{Deserialize, Serialize};
 
 /// Whether a workspace mention refers to a file or folder.
@@ -119,66 +120,43 @@ pub fn remove_mention_trigger(value: &str, trigger: &MentionTrigger) -> (String,
     (format!("{before}{after}"), before.len())
 }
 
-/// Scores and orders `candidates` against `query`, returning up to `limit` items.
-pub fn rank_mention_candidates(candidates: &[MentionCandidate], query: &str, limit: usize) -> Vec<MentionCandidate> {
-    if limit == 0 {
-        return Vec::new();
-    }
-    let q = query.trim().to_ascii_lowercase();
-    if q.is_empty() {
-        return candidates.iter().take(limit).cloned().collect();
-    }
-    let mut scored: Vec<(i32, usize, &MentionCandidate)> = candidates
-        .iter()
-        .enumerate()
-        .filter_map(|(index, c)| {
-            let score = mention_score(c, &q)?;
-            Some((score, index, c))
-        })
-        .collect();
-    scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-    scored.into_iter().take(limit).map(|(_, _, c)| c.clone()).collect()
-}
-
-fn mention_score(candidate: &MentionCandidate, q: &str) -> Option<i32> {
-    let name = candidate.name.to_ascii_lowercase();
-    let path = candidate.path.to_ascii_lowercase();
-    if name == q {
-        return Some(500);
-    }
-    if name.starts_with(q) {
-        return Some(400 - (name.len() as i32 - q.len() as i32));
-    }
-    if path.starts_with(q) {
-        return Some(320 - (path.len() as i32 - q.len() as i32));
-    }
-    if let Some(pos) = name.find(q) {
-        return Some(250 - pos as i32);
-    }
-    if let Some(pos) = path.find(q) {
-        return Some(180 - pos as i32);
-    }
-    if is_subsequence(q, &path) {
-        return Some(80 - (path.len() as i32 - q.len() as i32).max(0));
-    }
-    None
-}
-
-fn is_subsequence(needle: &str, haystack: &str) -> bool {
-    let mut chars = needle.chars();
-    let Some(mut cur) = chars.next() else {
-        return true;
+/// A workspace entry the picker can offer: files and folders, never a symlink.
+#[must_use]
+pub fn mention_candidate(path: &str, entry_kind: &str) -> Option<MentionCandidate> {
+    let kind = match entry_kind {
+        "file" => MentionKind::File,
+        "directory" => MentionKind::Directory,
+        _ => return None,
     };
-    for h in haystack.chars() {
-        if h == cur {
-            if let Some(next) = chars.next() {
-                cur = next;
-            } else {
-                return true;
-            }
+    let name = path.rsplit('/').next().unwrap_or(path).to_owned();
+    Some(MentionCandidate { path: path.to_owned(), name, kind })
+}
+
+/// `rankMentionCandidates`: files and folders that match, best first, with what to mark in each
+/// name. The path is a keyword, so `lib/text` finds `renderer/lib/text-match.ts`.
+#[must_use]
+pub fn rank_mention_matches(
+    candidates: &[MentionCandidate],
+    query: &str,
+    limit: usize,
+) -> Vec<(MentionCandidate, Vec<MatchRange>)> {
+    rank_matches(candidates, query, |candidate| {
+        let mut keywords = vec![candidate.path.clone()];
+        if candidate.kind == MentionKind::Directory {
+            // "dir/" is how a folder is written, so it finds the folder itself.
+            keywords.push(format!("{}/", candidate.path));
         }
-    }
-    false
+        (candidate.name.clone(), keywords)
+    })
+    .into_iter()
+    .take(limit)
+    .map(|(candidate, ranges)| (candidate.clone(), ranges))
+    .collect()
+}
+
+/// [`rank_mention_matches`] without the marks.
+pub fn rank_mention_candidates(candidates: &[MentionCandidate], query: &str, limit: usize) -> Vec<MentionCandidate> {
+    rank_mention_matches(candidates, query, limit).into_iter().map(|(candidate, _)| candidate).collect()
 }
 
 /// `addMention`: adds a pick at the end; a path already mentioned stays where it is.

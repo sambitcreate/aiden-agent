@@ -203,6 +203,10 @@ pub trait StreamPayloadParser {
     fn questionnaire(&self, value: &Value) -> Option<Value>;
     /// `parseTodoSnapshotView`: `(chatId, snapshot)`.
     fn todo(&self, value: Option<&Value>) -> Option<(String, Value)>;
+    /// `parseChatArtifactEventV1`; the default takes the event as it came.
+    fn artifact(&self, value: &Value) -> Option<Value> {
+        Some(value.clone())
+    }
 }
 
 /// What the view must apply (the TypeScript `StreamCallbacks`).
@@ -632,8 +636,8 @@ impl LiveReplyStream {
             StreamChannel::Artifact => {
                 if self.handlers.artifact
                     && self.own(payload)
-                    && let Some(event) = payload.get("event")
-                    && let Some(op) = string_field(event, "operation")
+                    && let Some(event) = payload.get("event").and_then(|event| parser.artifact(event))
+                    && let Some(op) = string_field(&event, "operation")
                 {
                     match op {
                         "ui" => {

@@ -3,11 +3,13 @@
 
 use std::collections::HashMap;
 use std::fs;
+use std::io::Read;
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::time::Duration;
 
 use regex::Regex;
 use std::sync::LazyLock;
@@ -382,15 +384,10 @@ pub fn is_device_node_executable(
             cmd.env(k, v);
         }
     }
-    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
-
-    let Ok(output) = cmd.output() else {
+    let Some(output) = probe_output(&mut cmd, NODE_PROBE_MAX_BYTES, TOOL_PROBE_TIMEOUT) else {
         return false;
     };
-    if !output.status.success() {
-        return false;
-    }
-    let Ok(text) = String::from_utf8(output.stdout) else {
+    let Ok(text) = String::from_utf8(output) else {
         return false;
     };
     let Ok(val) = serde_json::from_str::<serde_json::Value>(text.trim()) else {
@@ -408,12 +405,50 @@ pub fn is_device_node_executable(
     major_str.parse::<u32>().is_ok_and(|m| m >= 22)
 }
 
-/// Runs `<shell> -ilc "command -v <name>"`, returning `None` if output exceeds `max_bytes` or fails.
+/// How long a login shell or a Node candidate may take to answer.
+const TOOL_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+const NODE_PROBE_MAX_BYTES: usize = 4_096;
+
+/// Runs a short probe and returns its output, or `None` when it fails, prints more than
+/// `max_bytes`, or is still running after `timeout` (it is then killed).
+fn probe_output(cmd: &mut Command, max_bytes: usize, timeout: Duration) -> Option<Vec<u8>> {
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    let mut child = cmd.spawn().ok()?;
+    let stdout = child.stdout.take()?;
+    let (sender, output) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let limit = u64::try_from(max_bytes).unwrap_or(u64::MAX).saturating_add(1);
+        let read = stdout.take(limit).read_to_end(&mut bytes);
+        drop(sender.send(read.ok().map(|_| bytes)));
+    });
+    let bytes = output.recv_timeout(timeout).ok().flatten().filter(|bytes| bytes.len() <= max_bytes);
+    if bytes.is_none() {
+        drop(child.kill());
+    }
+    // Its output is closed (or it was killed), so the exit follows at once.
+    let status = child.wait().ok()?;
+    bytes.filter(|_| status.success())
+}
+
+/// Runs `<shell> -ilc "command -v <name>"`, returning `None` if output exceeds `max_bytes`, it fails,
+/// or it takes more than five seconds.
 pub fn login_shell_command_lookup(
     shell: &str,
     name: &str,
     env: &HashMap<String, String>,
     max_bytes: usize,
+) -> Option<String> {
+    login_shell_command_lookup_within(shell, name, env, max_bytes, TOOL_PROBE_TIMEOUT)
+}
+
+/// [`login_shell_command_lookup`] with the caller's own deadline.
+pub fn login_shell_command_lookup_within(
+    shell: &str,
+    name: &str,
+    env: &HashMap<String, String>,
+    max_bytes: usize,
+    timeout: Duration,
 ) -> Option<String> {
     let mut cmd = Command::new(shell);
     cmd.args(["-ilc", &format!("command -v {name}")]);
@@ -421,15 +456,7 @@ pub fn login_shell_command_lookup(
     for (k, v) in env {
         cmd.env(k, v);
     }
-    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
-    let output = cmd.output().ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    if output.stdout.len() > max_bytes {
-        return None;
-    }
-    String::from_utf8(output.stdout).ok()
+    String::from_utf8(probe_output(&mut cmd, max_bytes, timeout)?).ok()
 }
 
 pub fn default_login_shell_lookup(shell: &str, name: &str, env: &HashMap<String, String>) -> Option<String> {

@@ -116,7 +116,7 @@ fn parse_app_panels(value: Option<&Value>) -> Option<Vec<Object>> {
 }
 
 /// `parseChatInputSource`: only `"voice"` is a source.
-fn parse_chat_input_source(value: Option<&Value>) -> Option<&'static str> {
+pub fn parse_chat_input_source(value: Option<&Value>) -> Option<&'static str> {
     (value.and_then(Value::as_str) == Some("voice")).then_some("voice")
 }
 

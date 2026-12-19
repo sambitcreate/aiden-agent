@@ -20,6 +20,7 @@ use crate::operations::contract::{
 use crate::operations::durable::{DurableOwner, PersistLedger, execute_durable};
 use crate::ports::WorkspaceManagementPort;
 use crate::util::{BoxFut, b64url, bounded_value, sha256};
+use crate::workspace_service::DEFAULT_WORKSPACE_ID;
 
 /// `WORKSPACE_ID_PATTERN`.
 #[allow(clippy::expect_used, reason = "an invariant held by the surrounding code (constant pattern or checked state)")]
@@ -519,6 +520,33 @@ fn map_operation_error(error: LedgerError, current_revision: Option<&str>) -> Ho
 
 fn map_contract(code: ContractCode, current_revision: &str) -> HostError {
     map_operation_error(LedgerError::Contract(code), Some(current_revision))
+}
+
+/// `filterRemoteVisibleWorkspaces(workspaces, listChats)`: leaves out No workspace folders that hold
+/// only temporary chats. The chats are read at most once, and not at all without such a folder.
+pub fn filter_remote_visible_workspaces<E>(
+    workspaces: &[Object],
+    list_chats: impl FnOnce() -> Result<Vec<Object>, E>,
+) -> Result<Vec<Object>, E> {
+    fn candidate(workspace: &Object) -> Option<&str> {
+        let id = workspace.get("id").and_then(Value::as_str)?;
+        (workspace.get("noWorkspace") == Some(&Value::Bool(true)) && id != DEFAULT_WORKSPACE_ID).then_some(id)
+    }
+    if !workspaces.iter().any(|workspace| candidate(workspace).is_some()) {
+        return Ok(workspaces.to_vec());
+    }
+    // Workspace id → every chat seen in it is temporary.
+    let mut temporary_only: std::collections::HashMap<String, bool> = std::collections::HashMap::new();
+    for chat in list_chats()? {
+        let workspace_id = chat.get("workspaceId").and_then(Value::as_str).filter(|id| !id.is_empty());
+        let temporary = chat.get("ephemeral") == Some(&Value::Bool(true));
+        temporary_only
+            .entry(workspace_id.unwrap_or(DEFAULT_WORKSPACE_ID).to_owned())
+            .and_modify(|only| *only &= temporary)
+            .or_insert(temporary);
+    }
+    let hidden = |workspace: &Object| candidate(workspace).is_some_and(|id| temporary_only.get(id) == Some(&true));
+    Ok(workspaces.iter().filter(|workspace| !hidden(workspace)).cloned().collect())
 }
 
 /// `RemoteWorkspaceService` options.

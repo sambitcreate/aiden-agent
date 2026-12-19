@@ -236,7 +236,7 @@ fn codex_runtime_provider() -> Provider {
 
 /// `{ ...base, ...over }` for request headers: names compare case-insensitively (HTTP), and a
 /// `None` value deletes a default header.
-fn merge_headers(
+pub(crate) fn merge_headers(
     base: &[(String, Option<String>)],
     over: &[(String, Option<String>)],
 ) -> Vec<(String, Option<String>)> {
@@ -246,7 +246,7 @@ fn merge_headers(
     merged
 }
 
-fn header_pairs(headers: Option<&Object>) -> Vec<(String, Option<String>)> {
+pub(crate) fn header_pairs(headers: Option<&Object>) -> Vec<(String, Option<String>)> {
     headers
         .into_iter()
         .flat_map(Object::iter)
@@ -254,7 +254,7 @@ fn header_pairs(headers: Option<&Object>) -> Vec<(String, Option<String>)> {
         .collect()
 }
 
-fn merge_env(base: Option<&Object>, over: Option<&Object>) -> Option<Object> {
+pub(crate) fn merge_env(base: Option<&Object>, over: Option<&Object>) -> Option<Object> {
     if base.is_none() && over.is_none() {
         return None;
     }

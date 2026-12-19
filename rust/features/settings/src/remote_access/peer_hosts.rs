@@ -607,6 +607,7 @@ fn add_device_sheet<H: SettingsHost + 'static>(host: &H, step: &PeerAddDeviceSte
                             Button::<H>::new(format!("peer-setup-btn-{}", item.device.id), "Setup code")
                                 .variant(variant)
                                 .size(Size::Small)
+                                .aria_label(format!("Enter setup code for {}", item.device.name))
                                 .on_press(move |h: &mut H, tx: &mut Tx| {
                                     let ui = &mut h.settings_ui_mut().remote.peers;
                                     ui.setup_code = TextEdit::new("");
@@ -623,6 +624,7 @@ fn add_device_sheet<H: SettingsHost + 'static>(host: &H, step: &PeerAddDeviceSte
                             Button::<H>::new(format!("peer-connect-btn-{dev_id}"), "Connect")
                                 .variant(Variant::Accent)
                                 .size(Size::Small)
+                                .aria_label(format!("Connect to {dev_name}"))
                                 .on_press(move |h: &mut H, _| {
                                     let replace_id =
                                         h.settings_ui().remote.peers.replace_host.as_ref().map(|r| r.id.clone());

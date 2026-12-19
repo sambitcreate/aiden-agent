@@ -310,6 +310,15 @@ pub fn is_standalone_node_executable(candidate: &str, env: &HashMap<String, Stri
 
 /// Login-shell `$SHELL -ilc "command -v <name>"` lookup bounded to `max_bytes` and 5 s.
 pub fn login_shell_command_lookup(env: HashMap<String, String>, max_bytes: usize) -> ShellLookupFn {
+    login_shell_command_lookup_within(env, max_bytes, TOOL_PROBE_TIMEOUT)
+}
+
+/// [`login_shell_command_lookup`] with the caller's own deadline.
+pub fn login_shell_command_lookup_within(
+    env: HashMap<String, String>,
+    max_bytes: usize,
+    timeout: Duration,
+) -> ShellLookupFn {
     Arc::new(move |name: &str| {
         if !TOOL_COMMANDS.contains(&name) {
             return None;
@@ -327,7 +336,7 @@ pub fn login_shell_command_lookup(env: HashMap<String, String>, max_bytes: usize
                 cmd.env(k, v);
             }
         }
-        let stdout_bytes = exec_bounded_spawn_locked(&mut cmd, TOOL_PROBE_TIMEOUT, max_bytes)?;
+        let stdout_bytes = exec_bounded_spawn_locked(&mut cmd, timeout, max_bytes)?;
         String::from_utf8(stdout_bytes).ok()
     })
 }

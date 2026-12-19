@@ -380,18 +380,14 @@ fn validate_mcp_oauth_client(server: &McpServer) -> Result<(), String> {
     let id = server.oauth_client_id.as_deref().unwrap_or_default();
     if id.is_empty() || id.trim() != id || id.chars().count() > MAX_OAUTH_CLIENT_ID_CHARS || has_control_characters(id)
     {
-        return Err(format!(
-            "OAuth client ID must contain 1–{MAX_OAUTH_CLIENT_ID_CHARS} characters without surrounding spaces or control characters."
-        ));
+        return Err(oauth_client_id_rule());
     }
     if let Some(secret) = &server.oauth_client_secret
         && (secret.is_empty()
             || secret.chars().count() > MAX_OAUTH_CLIENT_SECRET_CHARS
             || has_control_characters(secret))
     {
-        return Err(format!(
-            "OAuth client secret must contain 1–{MAX_OAUTH_CLIENT_SECRET_CHARS} characters without control characters."
-        ));
+        return Err(oauth_client_secret_rule());
     }
     Ok(())
 }
@@ -432,7 +428,7 @@ pub fn validate_mcp_server_metadata(server: &McpServer) -> Result<(), String> {
                 && !(index == 0 && !(ch.is_ascii_lowercase() || ch.is_ascii_digit()))
         }) && provider.chars().count() <= 128;
         if !charset_ok {
-            return Err("Select a valid built-in provider for MCP authentication.".to_owned());
+            return Err(AUTH_PROVIDER_RULE.to_owned());
         }
         if server.transport != McpTransport::Http
             || server.oauth
@@ -457,15 +453,53 @@ pub fn validate_mcp_server_metadata(server: &McpServer) -> Result<(), String> {
     if let Some(description) = &server.description
         && (description.chars().count() > 1024 || description.contains('\0'))
     {
-        return Err("MCP description must contain at most 1,024 characters.".to_owned());
+        return Err(DESCRIPTION_RULE.to_owned());
     }
     validate_mcp_oauth_client(server)
 }
 
+/// `asString`.
+fn non_empty_string<'v>(value: Option<&'v Value>, name: &str) -> Result<&'v str, String> {
+    aiden_json::guards::as_string(value, name).map_err(|error| error.to_string())
+}
+
+/// A typed [`McpServer`] drops a field of the wrong type, so a draft's optional metadata is checked
+/// before it is read: a mistyped value is refused, never saved as if it had been left out.
+fn validate_mcp_metadata_types(value: &Value) -> Result<(), String> {
+    let mistyped = |key: &str| value.get(key).is_some_and(|field| field.as_str().is_none());
+    if mistyped("authServerMetadataUrl") {
+        return Err("OAuth metadata URL must be a URL of at most 2,048 characters.".to_owned());
+    }
+    if mistyped("oauthClientId") {
+        return Err(oauth_client_id_rule());
+    }
+    if mistyped("oauthClientSecret") {
+        return Err(oauth_client_secret_rule());
+    }
+    if mistyped("authProvider") {
+        return Err(AUTH_PROVIDER_RULE.to_owned());
+    }
+    if mistyped("description") {
+        return Err(DESCRIPTION_RULE.to_owned());
+    }
+    Ok(())
+}
+
+const AUTH_PROVIDER_RULE: &str = "Select a valid built-in provider for MCP authentication.";
+const DESCRIPTION_RULE: &str = "MCP description must contain at most 1,024 characters.";
+
+fn oauth_client_id_rule() -> String {
+    format!(
+        "OAuth client ID must contain 1–{MAX_OAUTH_CLIENT_ID_CHARS} characters without surrounding spaces or control characters."
+    )
+}
+
+fn oauth_client_secret_rule() -> String {
+    format!("OAuth client secret must contain 1–{MAX_OAUTH_CLIENT_SECRET_CHARS} characters without control characters.")
+}
+
 fn bounded_id(value: Option<&Value>) -> Result<String, String> {
-    let Some(id) = value.and_then(Value::as_str) else {
-        return Err("Expected string for \"id\".".to_owned());
-    };
+    let id = non_empty_string(value, "id")?;
     if id.trim().is_empty() {
         return Err("Expected non-empty string for \"id\".".to_owned());
     }
@@ -490,11 +524,10 @@ pub fn parse_mcp_server(value: &Value) -> Result<McpServer, String> {
     } else {
         McpTransport::Stdio
     };
+    validate_mcp_metadata_types(value)?;
     validate_mcp_exposure_raw(value)?;
     let id = bounded_id(value.get("id"))?;
-    let Some(name) = value.get("name").and_then(Value::as_str) else {
-        return Err("Expected string for \"name\".".to_owned());
-    };
+    let name = non_empty_string(value.get("name"), "name")?;
     let hidden_tools = value
         .get("hiddenTools")
         .and_then(Value::as_array)
@@ -504,7 +537,7 @@ pub fn parse_mcp_server(value: &Value) -> Result<McpServer, String> {
         .and_then(Value::as_str)
         .and_then(|text| MCP_EXPOSURES.iter().copied().find(|exposure| exposure.as_str() == text));
     let (exposure, hidden_tools) = normalize_mcp_exposure_fields(exposure, hidden_tools.as_deref())?;
-    let server = McpServer {
+    let mut server = McpServer {
         id,
         name: name.to_owned(),
         transport,
@@ -525,6 +558,8 @@ pub fn parse_mcp_server(value: &Value) -> Result<McpServer, String> {
         hidden_tools,
     };
     validate_mcp_server_metadata(&server)?;
+    // Saved in its normalized form, as `URL.href` gives it.
+    server.auth_server_metadata_url = mcp_oauth_metadata_url_for_server(&server)?;
     Ok(server)
 }
 

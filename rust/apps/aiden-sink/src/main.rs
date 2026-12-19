@@ -1,7 +1,8 @@
-//! `aiden-sink`: renders one story offscreen to a PNG. Never opens a window.
+//! `aiden-sink`: renders one story offscreen to a PNG. Only `--page` opens a window.
 //!
 //! ```text
 //! aiden-sink --list
+//! aiden-sink --page   # the interactive page, in a window (development only)
 //! aiden-sink --story KEY [--variant aiden-light-14] --snap OUT.png [--settle] [--crop KEY]
 //! aiden-sink --story KEY [--variant ...] --tree   # prints the accessibility tree JSON
 //! ```
@@ -16,6 +17,7 @@ use aiden_sink::{STORIES, Variant, story};
 
 struct Args {
     list: bool,
+    page: bool,
     story: Option<String>,
     variant: Variant,
     snap: Option<PathBuf>,
@@ -27,6 +29,7 @@ struct Args {
 fn parse() -> Result<Args, String> {
     let mut args = Args {
         list: false,
+        page: false,
         story: None,
         variant: Variant::DEFAULT,
         snap: None,
@@ -39,6 +42,7 @@ fn parse() -> Result<Args, String> {
         let mut value = |name: &str| it.next().ok_or_else(|| format!("{name} needs a value"));
         match arg.as_str() {
             "--list" => args.list = true,
+            "--page" => args.page = true,
             "--story" => args.story = Some(value("--story")?),
             "--variant" => {
                 let name = value("--variant")?;
@@ -55,7 +59,7 @@ fn parse() -> Result<Args, String> {
     Ok(args)
 }
 
-const USAGE: &str = "usage: aiden-sink --list | --story KEY [--variant aiden-light-14] (--snap OUT.png [--settle] [--crop KEY] | --tree)";
+const USAGE: &str = "usage: aiden-sink --list | --page | --story KEY [--variant aiden-light-14] (--snap OUT.png [--settle] [--crop KEY] | --tree)";
 
 fn main() -> ExitCode {
     let args = match parse() {
@@ -68,6 +72,10 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    if args.page {
+        aiden_sink::page::run();
+        return ExitCode::SUCCESS;
+    }
     if args.list {
         for s in STORIES {
             println!("{}\t{}{}", s.key, s.title, if s.rune_only { "\t(rune only)" } else { "" });

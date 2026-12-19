@@ -12,7 +12,6 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use aiden_agent_core::AgentMessage;
@@ -22,14 +21,14 @@ use aiden_config::PortableConfigStores;
 use aiden_core::{Clock, IdSource};
 use aiden_goals::{
     ActiveDocumentGuard, AgentNoticeV1, AppendNoticeOptions, ChatGenerationOwner, ClosedMidRound, GoalAnalyticsEvent,
-    GoalChatInfo, GoalCheckResult, GoalHandlers, GoalLoop, GoalLoopDeps, GoalLoopPort, GoalProposalView, GoalProposals,
-    GoalProposalsDeps, GoalProposalsPort, GoalRecordV1, GoalReviewOutcome, GoalReviewerDeps, GoalRoundActivity,
-    GoalRoundLease, GoalRoundMessage, GoalRoundStart, GoalRoundStarter, GoalRoundStarterDeps, GoalRunSettled, GoalText,
-    GoalTurnHooks, GoalView, GoalWindowDocument, GoalWindowRoundRequest, GoalWindowRoundResult, GoalWindowRoundSettle,
-    GoalWindowRounds, GoalWindowRoundsDeps, GoalWindowView, OwedTurnContext, OwedTurnStartOptions, OwedTurnStartParams,
-    ReviewCallRequest, ReviewModelInfo, ReviewProviderInfo, ReviewUsageRecord, RoundStillCurrent, SideCallPrefix,
-    StartTurnResult, TimerCancel, WindowRoundOwner, WindowRoundPayload, goal_chat_refusal, goal_settle_notification,
-    review_goal,
+    GoalChatInfo, GoalCheckInput, GoalCheckResult, GoalCheckRunner, GoalHandlers, GoalLoop, GoalLoopDeps, GoalLoopPort,
+    GoalProposalView, GoalProposals, GoalProposalsDeps, GoalProposalsPort, GoalRecordV1, GoalReviewOutcome,
+    GoalReviewerDeps, GoalRoundActivity, GoalRoundLease, GoalRoundMessage, GoalRoundStart, GoalRoundStarter,
+    GoalRoundStarterDeps, GoalRunSettled, GoalText, GoalTurnHooks, GoalView, GoalWindowDocument,
+    GoalWindowRoundRequest, GoalWindowRoundResult, GoalWindowRoundSettle, GoalWindowRounds, GoalWindowRoundsDeps,
+    GoalWindowView, OwedTurnContext, OwedTurnStartOptions, OwedTurnStartParams, ReviewCallRequest, ReviewModelInfo,
+    ReviewProviderInfo, ReviewUsageRecord, RoundStillCurrent, SideCallPrefix, StartTurnResult, TimerCancel,
+    WindowRoundOwner, WindowRoundPayload, goal_chat_refusal, goal_settle_notification, review_goal,
 };
 use aiden_json::{JsString, Object, Value};
 use aiden_pi_ai::AssistantMessage;
@@ -44,11 +43,6 @@ use crate::turns::{DesktopGenerationStart, Event, LeaseGuard, LiveTurn, block_on
 pub const GOAL_WINDOW_DOCUMENT_ID: &str = crate::app::DOCUMENT_ID;
 /// How often a look waiting for a busy chat checks it again (`IDLE_POLL_MS`).
 const IDLE_POLL_MS: u64 = 1_000;
-/// `MAX_CHECK_OUTPUT_BYTES`: the check output the goal keeps.
-pub(crate) const MAX_CHECK_OUTPUT_BYTES: usize = 256 * 1024;
-/// `DONE_WHEN_OUTPUT_CHARS`: the end of a check's output the next round reads.
-const DONE_WHEN_OUTPUT_CHARS: usize = 4_000;
-
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -73,8 +67,6 @@ pub enum GoalEvent {
     },
     /// The round starter appended its notice: reload the open transcript.
     TranscriptChanged { chat_id: String },
-    /// `runGoalCheck`: run the `/until` command in the chat's folder.
-    RunCheck { chat_id: String, command: String, cancel: Arc<AtomicBool>, reply: oneshot::Sender<GoalCheckResult> },
     /// A window round could not start (`declineGoalWindowRound`) or failed: a toast.
     Error { message: String },
 }
@@ -87,7 +79,6 @@ impl std::fmt::Debug for GoalEvent {
             Self::WindowRound { .. } => "WindowRound",
             Self::StartRound { .. } => "StartRound",
             Self::TranscriptChanged { .. } => "TranscriptChanged",
-            Self::RunCheck { .. } => "RunCheck",
             Self::Error { .. } => "Error",
         };
         f.debug_tuple("GoalEvent").field(&name).finish()
@@ -110,12 +101,26 @@ pub struct GoalLinks {
 }
 
 impl GoalLinks {
-    fn handle(&self) -> Option<tokio::runtime::Handle> {
+    /// The background runtime, once it runs.
+    pub fn handle(&self) -> Option<tokio::runtime::Handle> {
         lock(&self.handle).clone()
     }
 
+    /// The generation service, once it runs.
+    pub fn generations(&self) -> Option<GenerationService> {
+        lock(&self.engine).as_ref().map(|(service, _, _)| service.clone())
+    }
+
+    /// Runs `future` to its end from the UI thread.
+    pub fn block_on<T>(&self, future: impl std::future::Future<Output = T>) -> T {
+        match self.handle() {
+            Some(handle) => handle.block_on(future),
+            None => futures_block_on(future),
+        }
+    }
+
     /// TS `isChatBusy`: a registered generation or an admitted append lease.
-    fn is_chat_busy(&self, chat_id: &str) -> bool {
+    pub fn is_chat_busy(&self, chat_id: &str) -> bool {
         lock(&self.engine)
             .as_ref()
             .is_some_and(|(service, admission, _)| service.is_busy(chat_id) || admission.is_admitted(chat_id))
@@ -129,6 +134,19 @@ impl GoalLinks {
         if *live != next {
             *live = next;
         }
+    }
+}
+
+/// What the loop reads of a saved chat.
+pub(crate) fn goal_chat_info(meta: &Object) -> GoalChatInfo {
+    let text = |key: &str| meta.get(key).and_then(Value::as_str).map(str::to_owned);
+    GoalChatInfo {
+        bot_id: text("botId"),
+        owner: meta.get("owner").filter(|v| !v.is_null()).map(|_| "owner".to_owned()),
+        workspace_id: text("workspaceId"),
+        provider_id: text("providerId"),
+        model: text("model"),
+        ephemeral: meta.get("ephemeral").and_then(Value::as_bool),
     }
 }
 
@@ -146,6 +164,11 @@ struct Shared {
     /// Late-bound (the window rounds and the loop refer to each other).
     window_rounds: Mutex<Weak<GoalWindowRounds<WindowRoundPayload>>>,
     goal_loop: Mutex<Weak<GoalLoop>>,
+    jobs: Arc<aiden_chat_orchestration::background_jobs::BackgroundJobs>,
+    helpers: Arc<crate::subagents_ui::DesktopSubagentRuntime>,
+    checks: Arc<GoalCheckRunner>,
+    /// `/until` checks from an older release whose chat couldn't be read yet (`savedLegacyChecks`).
+    kept_checks: Vec<serde_json::Value>,
     /// The round starter's appended notice, by chat, for its `start` (one lease per chat).
     appended: Mutex<HashMap<String, String>>,
 }
@@ -157,15 +180,7 @@ impl Shared {
 
     fn chat_info(&self, chat_id: &str) -> Option<GoalChatInfo> {
         let meta = self.chats.get_meta(chat_id).ok().flatten()?;
-        let text = |key: &str| meta.get(key).and_then(Value::as_str).map(str::to_owned);
-        Some(GoalChatInfo {
-            bot_id: text("botId"),
-            owner: meta.get("owner").filter(|v| !v.is_null()).map(|_| "owner".to_owned()),
-            workspace_id: text("workspaceId"),
-            provider_id: text("providerId"),
-            model: text("model"),
-            ephemeral: meta.get("ephemeral").and_then(Value::as_bool),
-        })
+        Some(goal_chat_info(&meta))
     }
 
     fn window_rounds(&self) -> Option<Arc<GoalWindowRounds<WindowRoundPayload>>> {
@@ -227,7 +242,7 @@ impl GoalLoopDeps for LoopDeps {
     fn persist(&self, goals: Vec<GoalRecordV1>) {
         let values: Vec<serde_json::Value> = goals.iter().filter_map(|g| serde_json::to_value(g).ok()).collect();
         crate::github_pr::update_follow_through_state(&self.0.user_data, |doc| {
-            doc.insert("checks".into(), serde_json::Value::Array(Vec::new()));
+            doc.insert("checks".into(), serde_json::Value::Array(self.0.kept_checks.clone()));
             doc.insert("goals".into(), serde_json::Value::Array(values));
         });
     }
@@ -244,15 +259,12 @@ impl GoalLoopDeps for LoopDeps {
         self.0.links.is_chat_busy(chat_id)
     }
 
-    /// No helper (subagent) runs in this build (subagents are v0.4).
-    fn helper_running(&self, _chat_id: &str) -> bool {
-        false
+    fn helper_running(&self, chat_id: &str) -> bool {
+        self.0.helpers.chat_has_live_helpers(chat_id)
     }
 
-    /// No background jobs run in this build (`backgroundJobs.list`), so the reviewer is never
-    /// offered `wait`.
-    fn jobs_running(&self, _chat_id: &str) -> bool {
-        false
+    fn jobs_running(&self, chat_id: &str) -> bool {
+        self.0.jobs.running_count(Some(chat_id)) > 0
     }
 
     async fn round_activity(&self, chat_id: &str) -> Result<GoalRoundActivity, String> {
@@ -299,30 +311,25 @@ impl GoalLoopDeps for LoopDeps {
         let Some(check) = goal.check.clone() else {
             return Ok(GoalCheckResult::Stopped { summary: "This goal has no check.".to_owned() });
         };
-        let (reply, rx) = oneshot::channel();
-        let cancel = Arc::new(AtomicBool::new(false));
-        send(
-            &self.0.ui,
-            GoalEvent::RunCheck {
-                chat_id: goal.chat_id.clone(),
-                command: check.command.clone(),
-                cancel: Arc::clone(&cancel),
-                reply,
-            },
-        );
-        let mut rx = rx;
-        tokio::select! {
-            result = &mut rx => Ok(result.unwrap_or_else(|_| stopped(&check.command))),
-            () = signal.cancelled() => {
-                cancel.store(true, Ordering::SeqCst);
-                Ok(rx.await.unwrap_or_else(|_| stopped(&check.command)))
-            }
-        }
+        let workspace_id = self
+            .0
+            .chats
+            .get_meta(&goal.chat_id)
+            .ok()
+            .flatten()
+            .and_then(|meta| meta.get("workspaceId").and_then(Value::as_str).map(str::to_owned));
+        let Some(workspace_id) = workspace_id else {
+            return Ok(GoalCheckResult::Stopped {
+                summary: "This chat has no folder, so the check can't run.".to_owned(),
+            });
+        };
+        let input = GoalCheckInput { chat_id: goal.chat_id.clone(), workspace_id, command: check.command };
+        Ok(self.0.checks.run(input, signal).await)
     }
 
     /// `prepareGoalCheck`: the chat's folder must be reachable and its worktree intact.
     async fn prepare_check(&self, chat_id: &str) -> Result<(), String> {
-        check_folder(&self.0, chat_id).map(drop)
+        check_folder(&self.0.chats, &self.0.stores, chat_id).map(drop)
     }
 
     async fn start_round(
@@ -379,10 +386,6 @@ impl GoalLoopDeps for LoopDeps {
     }
 }
 
-fn stopped(command: &str) -> GoalCheckResult {
-    GoalCheckResult::Stopped { summary: format!("The check `{command}` was stopped before it finished") }
-}
-
 /// `roundActivity(chat)`: what the round that just settled did, everything after the chat's
 /// last user message.
 pub fn round_activity(chat: Option<&Object>) -> GoalRoundActivity {
@@ -407,11 +410,11 @@ pub fn round_activity(chat: Option<&Object>) -> GoalRoundActivity {
 
 /// The `/until` admission (`goalChecks.run` + `prepareGoalCheck`): the chat's workspace folder,
 /// or why the check can't run there.
-fn check_folder(shared: &Shared, chat_id: &str) -> Result<(String, PathBuf), String> {
+fn check_folder(chats: &ChatStore, stores: &PortableConfigStores, chat_id: &str) -> Result<(String, PathBuf), String> {
     const OFF: &str = "Folder access is off for this chat, so the check can't run.";
-    let chat = shared.chats.get_meta(chat_id).ok().flatten().ok_or_else(|| "This chat no longer exists.".to_owned())?;
+    let chat = chats.get_meta(chat_id).ok().flatten().ok_or_else(|| "This chat no longer exists.".to_owned())?;
     let workspace_id = chat.get("workspaceId").and_then(Value::as_str).ok_or_else(|| OFF.to_owned())?.to_owned();
-    let workspace = shared.stores.get_workspace(&workspace_id).ok().flatten().ok_or_else(|| OFF.to_owned())?;
+    let workspace = stores.get_workspace(&workspace_id).ok().flatten().ok_or_else(|| OFF.to_owned())?;
     if workspace.get("permission").and_then(Value::as_str) == Some("none") {
         return Err(OFF.to_owned());
     }
@@ -423,31 +426,6 @@ fn check_folder(shared: &Shared, chat_id: &str) -> Result<(String, PathBuf), Str
         .to_owned();
     crate::turns::goals::assert_managed_worktree_valid(&workspace)?;
     Ok((workspace_id, PathBuf::from(folder)))
-}
-
-/// `goalCheckResult(command, result)`: passed or not, one line, and the end of the output fenced
-/// as data for the next round.
-pub fn goal_check_result(command: &str, exit_code: Option<i32>, aborted: bool, output: &str) -> GoalCheckResult {
-    if aborted {
-        return stopped(command);
-    }
-    let passed = exit_code == Some(0);
-    let trimmed = output.trim_end();
-    let chars: Vec<char> = trimmed.chars().collect();
-    let truncated = chars.len() > DONE_WHEN_OUTPUT_CHARS;
-    let tail: String =
-        if truncated { chars[chars.len() - DONE_WHEN_OUTPUT_CHARS..].iter().collect() } else { trimmed.to_owned() };
-    let details = if tail.trim().is_empty() {
-        "The check printed nothing.".to_owned()
-    } else {
-        aiden_goals::fence_as_data(if truncated { "End of the check's output" } else { "The check's output" }, &tail)
-    };
-    let outcome = exit_code.map_or_else(|| "exit code unknown".to_owned(), |code| format!("exit code {code}"));
-    GoalCheckResult::Finished {
-        passed,
-        summary: if passed { format!("`{command}` passed") } else { format!("`{command}` failed ({outcome})") },
-        details,
-    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -869,6 +847,7 @@ pub struct GoalEngine {
     pub window_rounds: Arc<GoalWindowRounds<WindowRoundPayload>>,
     pub handlers: Arc<GoalHandlers>,
     pub links: Arc<GoalLinks>,
+    pub checks: Arc<GoalCheckRunner>,
     shared: Arc<Shared>,
     /// The last view the window reported (`chats:goal:view`).
     reported_view: Mutex<Option<GoalWindowView>>,
@@ -889,15 +868,31 @@ static PROPOSALS: std::sync::LazyLock<Mutex<Vec<(Weak<ChatStore>, Weak<GoalPropo
 impl GoalEngine {
     /// Builds the loop and restores the saved goals (an active one from an earlier run comes back
     /// paused: each process has its own boot id).
+    #[allow(clippy::too_many_arguments, reason = "called once, with the app's own seams and what it saved")]
     pub fn new(
         services: &crate::app::Services,
         user_data: PathBuf,
         clock: Arc<dyn Clock>,
         ids: Arc<dyn IdSource>,
         boot: String,
+        env: &aiden_core::EnvSnapshot,
         saved: &[GoalRecordV1],
+        kept_checks: Vec<serde_json::Value>,
     ) -> Self {
         let links = Arc::new(GoalLinks::default());
+        let checks = Arc::new(GoalCheckRunner::new(Arc::new(crate::follow_through::DesktopCheckDeps {
+            folder: {
+                let (chats, stores) = (Arc::clone(&services.chats), Arc::clone(&services.stores));
+                Arc::new(move |chat_id| check_folder(&chats, &stores, chat_id))
+            },
+            jobs: Arc::clone(&services.background_jobs),
+            env: env.clone(),
+            clock: Arc::clone(&clock),
+            changed: {
+                let ui = services.ui.clone();
+                Arc::new(move || ui.send(UiEvent::Turns(Event::GoalChecksChanged)))
+            },
+        })));
         let shared = Arc::new(Shared {
             ui: services.ui.clone(),
             chats: Arc::clone(&services.chats),
@@ -910,6 +905,10 @@ impl GoalEngine {
             analytics: Arc::clone(&services.analytics),
             window_rounds: Mutex::new(Weak::new()),
             goal_loop: Mutex::new(Weak::new()),
+            jobs: Arc::clone(&services.background_jobs),
+            helpers: Arc::clone(&services.subagents),
+            checks: Arc::clone(&checks),
+            kept_checks,
             appended: Mutex::default(),
         });
         let starter = Arc::new(GoalRoundStarter::new(Arc::new(StarterDeps(Arc::clone(&shared)))));
@@ -946,6 +945,7 @@ impl GoalEngine {
             window_rounds,
             handlers,
             links,
+            checks,
             shared,
             reported_view: Mutex::new(None),
             last_views,
@@ -975,10 +975,7 @@ impl GoalEngine {
         let handlers = Arc::clone(&self.handlers);
         let channel = channel.to_owned();
         let future = async move { handlers.invoke(&channel, GOAL_WINDOW_DOCUMENT_ID, &arg).await };
-        match self.links.handle() {
-            Some(handle) => handle.block_on(future),
-            None => futures_block_on(future),
-        }
+        self.links.block_on(future)
     }
 
     /// Runs one channel on the runtime; a refusal becomes a toast.
@@ -1171,9 +1168,6 @@ pub fn handle(s: &mut App, event: GoalEvent) {
             let started = s.start_goal_round_turn(&chat_id, &stream_id, lease, prompt_id.as_deref(), &params);
             drop(reply.send(started));
         }
-        GoalEvent::RunCheck { chat_id, command, cancel, reply } => {
-            s.run_goal_check(&chat_id, &command, cancel, reply);
-        }
     }
 }
 
@@ -1205,7 +1199,15 @@ impl App {
         let mut extra = Object::new();
         // `options.goalRound`: the turn works toward the goal's objective.
         extra.insert("goalRound", Value::Bool(true));
-        self.start_saved_prompt_turn(chat_id, stream_id, lease, prompt_id, params, extra)
+        // `attendedTurnOwner` / `attendedWindowOwner`: a round's cards wait 30 minutes, and only a
+        // round no window offered to run is answered with host authority.
+        let in_window = lease.as_ref().is_some_and(|lease| lease.owner_id() != format!("goal:{stream_id}"));
+        self.services.owed_runs.insert_attended(stream_id, in_window);
+        let started = self.start_saved_prompt_turn(chat_id, stream_id, lease, prompt_id, params, extra);
+        if !matches!(started, Ok(true)) {
+            self.services.owed_runs.remove(stream_id);
+        }
+        started
     }
 
     /// NOTE Gate-rest2: the goal round's start, shared with a notice's follow-up turn on a saved
@@ -1311,6 +1313,7 @@ impl App {
             on_turn_accepted: Arc::clone(&options.on_turn_accepted),
             refusal: Mutex::default(),
             titles: self.services.titles.get().cloned(),
+            stores: Arc::clone(&self.services.stores),
         };
         let start_params = ChatGenerationStartParams {
             chat_id: chat_id.to_owned(),

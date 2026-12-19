@@ -7,19 +7,8 @@
     "milestone": "v0.1",
     "status": "ported",
     "rust": [
-      "rust/features/approvals/tests/parity/agent_approval_card.rs"
-    ],
-    "excludedCases": [
-      {
-        "title": "each kind of agent approval names its action the way Aiden's own cards do",
-        "reason": "ACP agent approvals (generation host agent cards) are not ported; the shared heading rule is",
-        "milestone": "later"
-      },
-      {
-        "title": "a delete approval says it deletes, in the summary too",
-        "reason": "ACP agent approvals (generation host agent cards) are not ported; the shared heading rule is",
-        "milestone": "later"
-      }
+      "rust/features/approvals/tests/parity/agent_approval_card.rs",
+      "rust/apps/aiden-desktop/tests/parity/agent_approval_card.rs"
     ],
     "portedAgainst": {
       "commit": "bdb4b26c6",

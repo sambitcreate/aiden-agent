@@ -19,6 +19,23 @@ pub const SCHEDULE_TOOL_NAME: &str = "schedule_task";
 pub const APPROVAL_TOOL_NAMES: &[&str] =
     &["write_file", "edit_file", "delete_file", "run_command", "git_commit", "git_push"];
 
+/// Every tool an approved project automation (`assistant-automation`) may be offered: the
+/// folder-scoped coding tools, and nothing ambient.
+pub const PROJECT_AUTOMATION_TOOL_NAMES: &[&str] =
+    &["edit_file", "glob", "grep", "list_dir", "read_file", "run_command", "write_file"];
+
+/// Tools no scheduled run is offered, whatever its task: the project and connector listings belong
+/// to `schedule_task` (`allowScheduling`), and nobody is there to watch Computer Use or a helper
+/// (`scheduledGenerationSurface`: `allowComputerUse: false`, `allowSubagents: false`).
+const SCHEDULED_RUN_WITHHELD_TOOL_NAMES: &[&str] = &[
+    SCHEDULE_TOOL_NAME,
+    crate::project_tool::LIST_PROJECTS_TOOL_NAME,
+    "list_mcp_servers",
+    "computer_use",
+    "form_fill",
+    "subagent",
+];
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GenerationParams {
     pub mode: Option<String>,
@@ -297,6 +314,33 @@ pub struct ScheduledGenerationToolPolicy {
     pub mcp_server_ids: Option<Vec<String>>,
     pub mcp_server_bindings: Option<Vec<crate::types::ScheduledMcpServerBinding>>,
     pub provider_fingerprint: Option<String>,
+    /// `scheduledTaskGenerationMode`: `assistant-automation` or `assistant-unattended` for a task
+    /// the Assistant made, `None` for an ordinary scheduled run.
+    pub mode: Option<&'static str>,
+}
+
+impl ScheduledGenerationToolPolicy {
+    /// Whether the run may be offered the built-in tool `name` (`assembleAgentTools`). The two
+    /// Assistant modes are positive allowlists: a project automation gets the folder's coding tools
+    /// only, and a global one gets no built-in tool at all (only its approved MCP servers).
+    pub fn offers_tool(&self, name: &str) -> bool {
+        let in_mode = match self.mode {
+            Some("assistant-automation") => PROJECT_AUTOMATION_TOOL_NAMES.contains(&name),
+            Some(_) => false,
+            None => true,
+        };
+        in_mode && !SCHEDULED_RUN_WITHHELD_TOOL_NAMES.contains(&name) && !self.exclude_tool_names.contains(name)
+    }
+
+    /// Project and connector scopes are separate, so data from an outside service never reaches
+    /// the tools that change a project.
+    pub fn assert_scopes(&self) -> Result<(), String> {
+        let connectors = self.allow_mcp_tools || self.mcp_server_ids.as_ref().is_some_and(|ids| !ids.is_empty());
+        if self.mode == Some("assistant-automation") && connectors {
+            return Err("Assistant project automations cannot use MCP connectors.".to_owned());
+        }
+        Ok(())
+    }
 }
 
 /// TS `scheduledGenerationToolPolicy(task, webSearchAvailability)`: a scheduled run never
@@ -335,5 +379,6 @@ pub fn scheduled_generation_tool_policy(
         mcp_server_ids,
         mcp_server_bindings: task.mcp_server_bindings.clone(),
         provider_fingerprint: task.provider_fingerprint.clone(),
+        mode: scheduled_task_generation_mode(task.execution_profile.as_deref(), task.workspace_id.as_deref()),
     }
 }

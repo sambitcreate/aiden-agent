@@ -2,7 +2,7 @@
 //! each with the `settings()` variant (`styles.css:1237-1365`).
 
 use aiden_theme::generated::{RADII, SETTINGS};
-use rune::{El, col, el, icon, row, text};
+use rune::{El, Tx, col, el, icon, row, text};
 
 use crate::focus::FocusExt;
 use crate::pal::{Pal, to_shadow};
@@ -64,7 +64,7 @@ pub fn field_set_with(
     let mut title_row = row()
         .items_center()
         .gap(6.0)
-        .child(text(title.to_owned()).role("heading").level(3).font(title_style).color(p.text));
+        .child(text(title.to_owned()).role("heading").level(2).font(title_style).color(p.text));
     if let Some(hint) = extras.hint {
         title_row = title_row.child(hint);
     }
@@ -199,6 +199,21 @@ pub fn field_row_button<S: 'static>(
     p: &Pal,
     t: &Type,
 ) -> El {
+    field_row_button_tx(key, leading, title, description, trailing, move |s: &mut S, _: &mut Tx| press(s), p, t)
+}
+
+/// [`field_row_button`] whose press also gets the event, for a row that moves focus.
+#[allow(clippy::too_many_arguments, reason = "mirrors the React props one to one")]
+pub fn field_row_button_tx<S: 'static>(
+    key: &str,
+    leading: Option<El>,
+    title: &str,
+    description: Option<&str>,
+    trailing: Option<(El, &str)>,
+    press: impl Fn(&mut S, &mut Tx) + 'static,
+    p: &Pal,
+    t: &Type,
+) -> El {
     // `text-strong font-medium`: this title does carry the weight.
     let mut copy =
         col().gap(2.0).grow(1.0).min_w(0.0).child(text(title.to_owned()).font(t.strong).color(p.text).truncate());
@@ -236,7 +251,7 @@ pub fn field_row_button<S: 'static>(
         // `inline-flex shrink-0 items-center gap-1.5 text-small text-secondary`.
         r = r.child(row().items_center().gap(6.0).child(tr));
     }
-    r.on_press(press)
+    r.on_press_tx(press)
 }
 
 /// `FieldRowButton`'s `data-shape`.

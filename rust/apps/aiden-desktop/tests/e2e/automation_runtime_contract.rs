@@ -1,0 +1,136 @@
+//! port-of: main/services/assistant/automation-runtime-contract.test.ts
+//!
+//! The tool list each kind of turn really sends to the model.
+
+use crate::scheduled_storage_mcp::{recorded_runs, run_field, save_scheduled_task};
+use aiden_e2e::{AppHarness, Options};
+use aiden_feature_scheduled::ScheduledViewHost as _;
+
+/// The tools declared by the requests whose body contains `needle`.
+fn declared_tools(app: &AppHarness, needle: &str) -> Vec<String> {
+    let mut names: Vec<String> = app
+        .provider
+        .requests()
+        .iter()
+        .map(|request| aiden_json::to_string(&request.body))
+        .filter(|body| body.contains(needle))
+        .filter_map(|body| serde_json::from_str::<serde_json::Value>(&body).ok())
+        .flat_map(|body| body["tools"].as_array().cloned().unwrap_or_default())
+        .filter_map(|tool| tool["function"]["name"].as_str().map(str::to_owned))
+        .collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
+/// ts: ordinary chats can inspect project and MCP identities before scheduling external work
+#[test]
+fn ordinary_chats_can_inspect_project_and_mcp_identities_before_scheduling_external_work() {
+    const IDENTITY_TOOLS: [&str; 3] = ["list_projects", "list_mcp_servers", "schedule_task"];
+    let mut app = AppHarness::launch(Options::default().with_workspace("Website"));
+    app.finish_lm_studio_onboarding();
+    let question = "Which projects can an automation use?";
+    let scenario = app
+        .provider
+        .enqueue_tool_scenario(aiden_e2e::ToolScenario {
+            prompt: question.to_owned(),
+            calls: vec![aiden_e2e::ScriptedCall {
+                name: "list_projects".to_owned(),
+                arguments: aiden_json::Object::new(),
+            }],
+            final_text: "Website.".to_owned(),
+        })
+        .expect("enqueue the listing");
+    app.send(question);
+    app.wait_until("the listing turn", |_| scenario.state().completed);
+    let state = scenario.state();
+    assert_eq!(state.error, None);
+    let listed = state.results.first().map(|(_, value)| aiden_json::to_string(value)).unwrap_or_default();
+    assert!(listed.contains("Website"), "{listed}");
+    assert!(!listed.contains("folderPath"), "a listing never names the folder: {listed}");
+    let ordinary = declared_tools(&app, question);
+    for name in IDENTITY_TOOLS {
+        assert!(ordinary.iter().any(|tool| tool == name), "missing {name}: {ordinary:?}");
+    }
+
+    let prompt = "Scheduled e2e: a background run.";
+    let (task_id, _) = save_scheduled_task(&mut app, "Background", prompt);
+    let id = task_id.clone();
+    app.h.update(|s, _| s.scheduled_run_now(id.clone()));
+    app.wait_until("the run", |a| !recorded_runs(a, &task_id).is_empty());
+    let background = declared_tools(&app, prompt);
+    assert!(!background.is_empty(), "the run declared tools");
+    for name in IDENTITY_TOOLS {
+        assert!(!background.iter().any(|tool| tool == name), "{name} offered to a background run");
+    }
+}
+
+/// rust-only: a project automation the Assistant made runs with its folder's coding tools and the
+/// lane every project turn gets (`codemode`, `tool_search`, its own history), and not at all once the provider connection the person approved has changed.
+#[test]
+fn an_assistant_project_automation_runs_with_its_folder_tools_on_its_approved_provider_only() {
+    let mut app = AppHarness::launch(Options::default().with_workspace("Website"));
+    app.finish_lm_studio_onboarding();
+    let prompt = "Scheduled e2e: check the project.";
+    let (task_id, _) = save_scheduled_task(&mut app, "Project check", prompt);
+    let stored = app.h.state().scheduled_view_state().tasks.iter().find(|t| t.id == task_id).cloned().expect("task");
+    let provider_id = stored.provider_id.expect("the task pins its provider");
+    let provider = app.state().services.providers.get(&provider_id).expect("the provider");
+    let fingerprint = aiden_schedule::scheduled_provider_fingerprint(&aiden_schedule::ProviderBindingInput {
+        id: &provider.id,
+        kind: &provider.kind,
+        label: &provider.label,
+        base_url: &provider.base_url,
+        needs_key: provider.needs_key,
+        deployment: provider.deployment.as_deref(),
+        is_builtin: provider.is_builtin.unwrap_or(false),
+    });
+    let workspace_id = app.state().composer_snap.active_workspace_id.clone().expect("the open workspace");
+    let become_automation = |app: AppHarness, fingerprint: String| {
+        let (id, workspace_id) = (task_id.clone(), workspace_id.clone());
+        app.relaunch_with(move |profile| {
+            let path = profile.paths.user_data.join("schedules.json");
+            let mut tasks: Vec<serde_json::Value> =
+                serde_json::from_str(&std::fs::read_to_string(&path).expect("schedules.json")).expect("tasks");
+            let task = tasks.iter_mut().find(|t| t["id"] == id.as_str()).and_then(|t| t.as_object_mut()).expect("task");
+            task.insert("executionProfile".into(), "assistant".into());
+            task.insert("permission".into(), "full".into());
+            task.insert("workspaceId".into(), workspace_id.as_str().into());
+            task.insert("mcpServerIds".into(), serde_json::json!([]));
+            task.insert("providerFingerprint".into(), fingerprint.as_str().into());
+            std::fs::write(&path, serde_json::to_string(&tasks).expect("json")).expect("write schedules.json");
+        })
+    };
+    let run = |app: &mut AppHarness, count: usize| {
+        let id = task_id.clone();
+        app.h.update(|s, _| s.scheduled_run_now(id.clone()));
+        app.wait_until("the run to be recorded", |a| recorded_runs(a, &task_id).len() == count);
+    };
+
+    let mut app = become_automation(app, "0".repeat(64));
+    run(&mut app, 1);
+    let refused = recorded_runs(&app, &task_id);
+    assert_eq!(run_field(&refused[0], "result"), Some("error"), "{refused:?}");
+    let error = run_field(&refused[0], "error").unwrap_or_default();
+    assert!(error.contains("approved provider connection changed"), "{error}");
+    assert!(declared_tools(&app, prompt).is_empty(), "nothing was sent to the changed provider");
+
+    let mut app = become_automation(app, fingerprint);
+    run(&mut app, 2);
+    assert!(recorded_runs(&app, &task_id).iter().any(|run| run_field(run, "result") == Some("success")));
+    assert_eq!(
+        declared_tools(&app, prompt),
+        [
+            "codemode",
+            "edit_file",
+            "glob",
+            "grep",
+            "list_dir",
+            "read_file",
+            "run_command",
+            "tool_search",
+            "vcc_recall",
+            "write_file"
+        ]
+    );
+}

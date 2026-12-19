@@ -192,7 +192,7 @@ fn group_with(key: &str, title: &str, hint: Option<El>, rows: Vec<El>, look: &Lo
     let mut title_row = rune::row()
         .items_center()
         .gap(6.0)
-        .child(text(title.to_owned()).role("heading").level(3).font(t.settings_group).color(p.text));
+        .child(text(title.to_owned()).role("heading").level(2).font(t.settings_group).color(p.text));
     if let Some(hint) = hint {
         title_row = title_row.child(hint);
     }

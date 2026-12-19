@@ -16,6 +16,7 @@ pub mod bot_boundary;
 pub mod bot_profile;
 pub mod bot_workspaces;
 pub mod chat_presentation;
+pub mod composer_delivery;
 pub mod core_helpers;
 pub mod crash_recovery;
 pub mod credential_boundary;

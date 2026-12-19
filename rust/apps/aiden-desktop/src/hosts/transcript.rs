@@ -167,7 +167,7 @@ impl TranscriptActions for App {
                 if let Some(actions) = self.transcript.failure_actions.as_mut() {
                     actions.busy = true;
                 }
-                if let Err(error) = self.compact_chat(&chat_id) {
+                if let Err(error) = self.compact_chat(&chat_id, None) {
                     if let Some(actions) = self.transcript.failure_actions.as_mut() {
                         actions.busy = false;
                     }
@@ -204,7 +204,9 @@ impl TranscriptActions for App {
         self.services.limits.retry_now_for(&owner);
     }
     fn open_subagent(&mut self, run_id: &str, tx: &mut Tx) {
-        self.open_subagents_panel(Some(run_id), None, tx);
+        // Closing the panel puts focus back on the chip.
+        let chip = aiden_feature_transcript::subagent_chips::subagent_chip_key(run_id);
+        self.open_subagents_panel(Some(run_id), Some(chip), tx);
     }
     fn follow_up_subagent(&mut self, run_id: &str, label: &str, tx: &mut Tx) {
         self.follow_up_with_subagent(run_id, label, tx);
@@ -580,7 +582,16 @@ impl App {
         &self,
     ) -> Option<aiden_composer_core::context_pressure::ChatContextPressure> {
         let chat_id = self.open_chat_id()?;
-        self.project_chat_context_inner(chat_id, self.now())
+        self.project_chat_context_inner(chat_id, self.now(), true)
+    }
+
+    /// The open chat's reading without the composer draft, which a compaction cannot shrink
+    /// (`contextHistoryPressure`), whether or not the meter is shown.
+    pub(crate) fn project_chat_history_context(
+        &self,
+        chat_id: &str,
+    ) -> Option<aiden_composer_core::context_pressure::ChatContextPressure> {
+        self.project_chat_context_inner(chat_id, self.now(), false)
     }
 
     pub(crate) fn project_composer_context(
@@ -591,13 +602,14 @@ impl App {
         if !self.appearance.show_composer_context_usage {
             return None;
         }
-        self.project_chat_context_inner(chat_id, now_ms)
+        self.project_chat_context_inner(chat_id, now_ms, true)
     }
 
     fn project_chat_context_inner(
         &self,
         chat_id: &str,
         now_ms: i64,
+        with_draft: bool,
     ) -> Option<aiden_composer_core::context_pressure::ChatContextPressure> {
         if self.open_chat_id() != Some(chat_id) {
             return None;
@@ -675,7 +687,8 @@ impl App {
             messages.push(msg);
         }
         let draft_text = self.composer.edit.text.as_str();
-        if !draft_text.trim().is_empty()
+        if with_draft
+            && !draft_text.trim().is_empty()
             && let Some(msg) = aiden_chat_orchestration::history::seed_message("user", draft_text, now_ms as f64)
         {
             messages.push(msg);
@@ -750,7 +763,10 @@ impl App {
         options.tools.extend(extra.into_iter().filter(|tool| !names.contains(&tool.name)));
         let pressure =
             aiden_chat_orchestration::generation::project_chat_context_pressure(&messages, &options, now_ms as f64);
-        Some(to_composer_pressure(pressure))
+        let mut reading = to_composer_pressure(pressure);
+        reading.prompt_cache = self.chat_prompt_cache_window(chat_id, &model);
+        reading.last_cache_miss = Self::chat_last_cache_miss(chat_id);
+        Some(reading)
     }
 }
 

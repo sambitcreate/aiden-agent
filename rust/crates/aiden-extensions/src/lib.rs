@@ -20,5 +20,7 @@ pub mod btw_shared;
 pub mod chat_turn_tool_policy;
 pub mod display_image;
 pub mod generative_ui;
+pub mod model_image_references;
+pub mod model_tools;
 pub mod rpiv_btw;
 pub mod rpiv_todo;

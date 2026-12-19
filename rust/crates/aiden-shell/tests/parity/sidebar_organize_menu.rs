@@ -1,7 +1,9 @@
 //! port-of: renderer/components/sidebar-organize-menu.test.tsx
 
-use aiden_shell::organize_menu::{RadioGroupView, organize_entries, radio_groups};
+use aiden_shell::host::SidebarMachines;
+use aiden_shell::organize_menu::{RadioGroupView, machine_entries, organize_entries, radio_groups};
 use aiden_shell::sidebar::ORGANIZE_KEY;
+use aiden_shell_core::sidebar::organize::{SidebarMachineFilter, SidebarProjectGrouping};
 use aiden_shell_core::sidebar::{SidebarChatSort, SidebarProjectSort, SidebarView};
 
 use crate::support::{a11y_node, mount, one_workspace};
@@ -78,4 +80,38 @@ fn without_paired_hosts_there_are_no_machine_choices() {
             .map(|g| g.label)
             .collect();
     assert_eq!(labels, ["View", "Sort chats", "Sort workspaces"]);
+}
+
+/// ts: with paired hosts the menu offers a computer filter and, for workspaces, cross-computer grouping
+#[test]
+fn paired_hosts_add_a_computer_filter_and_grouping() {
+    let machines = SidebarMachines {
+        hosts: vec![("studio".into(), "Studio".into()), ("laptop".into(), "Laptop".into())],
+        filter: SidebarMachineFilter::Host("host:laptop".into()),
+        grouping: SidebarProjectGrouping::Repository,
+    };
+    let computers = group("Computers", &["All computers", "This computer", "Studio", "Laptop"], &["Laptop"]);
+    let across = group(
+        "Group across computers",
+        &["Keep separate", "Same repository", "Same repository and path"],
+        &["Same repository"],
+    );
+    let shown = |view| radio_groups(&machine_entries(view, &machines, "This computer"));
+    assert_eq!(shown(SidebarView::Projects), [computers.clone(), across]);
+    // Grouping applies to workspaces only; the machine filter stays for every view.
+    assert_eq!(shown(SidebarView::Inbox), [computers]);
+
+    // The sidebar's own menu carries them, and a choice takes effect and is saved.
+    let mut s = one_workspace(&["Alpha"]);
+    s.remote = Some(aiden_shell::host::SidebarRemoteRows { show_local: true, machines, ..Default::default() });
+    let mut h = mount(s);
+    h.click(ORGANIZE_KEY);
+    h.settle();
+    let item = h.by_role("menuitemradio", "Studio").unwrap();
+    h.click_node(&item);
+    assert_eq!(h.state().remote.as_ref().unwrap().machines.filter, SidebarMachineFilter::Host("host:studio".into()));
+    assert_eq!(
+        h.state().calls,
+        [aiden_shell::fake::Call::Persist("aiden-agent.sidebar.v1:machineFilter".into(), "host:studio".into())]
+    );
 }

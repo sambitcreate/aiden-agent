@@ -7,9 +7,9 @@
 //!
 //! Events fed here are the desktop's own: `git:changed` after a mutation the window made,
 //! `chats:settled` when a turn ends (a local generation's done/error, or a remote chat settling),
-//! `chat:tool` results (one trailing refresh, at most every five seconds), and window activation.
-//! The desktop has no `workspace:files-touched` emitter; a turn's file edits reach the cache through
-//! its `chat:tool` results and `chats:settled`. The repository watcher ([`GitWatch`], on its own
+//! `chat:tool` results (one trailing refresh, at most every five seconds),
+//! `workspace:files-touched` after a tool that can write files, and window activation. The
+//! repository watcher ([`GitWatch`], on its own
 //! thread) turns Git metadata changes made by other apps into `git:changed`.
 
 use std::cell::RefCell;
@@ -414,6 +414,30 @@ impl crate::app::App {
             self.git_queries.clear_invalidated(workspace_id);
         }
         self.sync();
+    }
+}
+
+impl crate::app::App {
+    /// An agent tool in `workspace_id` may have written files: the panels that show them read
+    /// again now, whichever window, phone or routine started the turn.
+    pub(crate) fn workspace_files_touched(&mut self, workspace_id: &str) {
+        let now = self.now();
+        self.git_queries.on_event("workspace:files-touched", Some(workspace_id), now);
+        if self.top_bar_workspace_entry().map(|workspace| workspace.id.as_str()) == Some(workspace_id) {
+            self.refresh_workspace_files();
+        }
+        self.sync();
+    }
+
+    /// `notifyWorkspaceFilesTouched(workspaceId, toolName)`: a tool of `stream_id` ended. A failed
+    /// command may still have written files.
+    pub(crate) fn tool_may_have_touched_files(&self, stream_id: &str, tool_name: &str) {
+        let Some(background) = &self.services.background else { return };
+        let turns = background.service.live_turns();
+        let Some((_, chat_id)) = turns.iter().find(|(id, _)| id == stream_id) else { return };
+        let meta = self.services.chats.get_meta(chat_id).ok().flatten();
+        let workspace_id = meta.as_ref().and_then(|meta| meta.get("workspaceId")).and_then(Value::as_str);
+        background.files_touched.notify(workspace_id, tool_name);
     }
 }
 

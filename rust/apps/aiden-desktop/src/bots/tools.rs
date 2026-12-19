@@ -4431,6 +4431,8 @@ impl BotToolAssemblySources for DesktopBotToolSources {
                     let pi = locked(&pi_runtime).clone().ok_or_else(|| "Model runtime is not ready yet.".to_owned())?;
                     let (_, model) = pi.model_runtime_identity(&provider_id, &model_id)?;
                     let supports_images = model.input.iter().any(|kind| kind == "image");
+                    // `Math.min(2_048, runtime.model.maxTokens)`.
+                    let max_tokens = model.max_tokens.min(2_048.0);
                     revalidate().await?;
                     let pi_for_complete = pi.clone();
                     let complete: Arc<
@@ -4481,10 +4483,16 @@ impl BotToolAssemblySources for DesktopBotToolSources {
                                     timestamp: 0.0,
                                 });
                                 let (stream, abort) = pi
-                                    .stream_child_with_thinking(
+                                    .stream_side_call(
                                         &provider_id,
                                         &model_id,
-                                        None,
+                                        aiden_agent_runtime::side_call_prefix::one_off_call_options(
+                                            aiden_pi_ai::SimpleStreamOptions {
+                                                temperature: Some(0.1),
+                                                max_tokens: Some(max_tokens),
+                                                ..aiden_pi_ai::SimpleStreamOptions::default()
+                                            },
+                                        ),
                                         VISION_SYSTEM_PROMPT.to_owned(),
                                         vec![user],
                                         Vec::new(),

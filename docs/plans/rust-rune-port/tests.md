@@ -97,7 +97,7 @@ Heuristic path/name mapping; the area specs' tables override it when the ledger 
 | Shell, sidebar, windows, keyboard (`shell.md`) | 82 | 701 | |
 | Storage (`storage.md`) | 28 | 469 | |
 | Design system (`design.md`) | 21 | 194 | |
-| Build/CI/release tooling (this spec) | 44 | 405 | `scripts/` |
+| Build/CI/release tooling (this spec) | 79 | 698 | `scripts/` |
 | Unclassified (scheduled tasks, Live/assistant, memory, terminal, profile share, misc) | 251 | 2,245 | assigned by `parity seed` from spec tables, else `owner: "unassigned"` |
 
 At the time of writing the eight finished area specs name 636 of the 2,025 files (109 of them in
@@ -111,7 +111,7 @@ Live): they enter the ledger as `pending` with `milestone: "later"`.
 | --- | --- | --- |
 | Unit lanes | `scripts/ci-test-registry.json` (`lanes`: core-git 536, runtime-subagents 512, renderer-other 682, macos 24 files), `scripts/run-ci-tests.mjs:20-24` (aliases), `docs/ci.md:117-131` | Every file runs exactly once; files whose assertions weaken off macOS live in a macOS lane. Rust: nextest filtersets + `platforms` in the ledger (3.7). |
 | Registry policy | `scripts/ci-test-registry.mjs` `validateRegistry()`, `docs/ci.md:125-168` | Every test file is reachable from a blocking job or allowlisted with a reason, fails closed on stale allowlist entries. Rust: `parity check` (3.6) gives the same guarantee for `rust/`. |
-| Prerequisite builds | `ci-test-registry.json` `prerequisites` (16, e.g. `worktree-remover-build`) | Native helpers built before tests. Rust: none; the port does these operations in-process. |
+| Prerequisite builds | `ci-test-registry.json` `prerequisites` (16, e.g. `worktree-remover-build`) | Native helpers built before tests. Rust: none for most operations (in-process); v1.0 Linux packaging must still ship the `secret-service-authority` and `global-shortcuts-portal` C helpers, which the Rust Linux supervisors spawn. |
 | Preserved commands | `ci-test-registry.json` `preserved` (8: browser, generative-ui-chromium, terminal-coverage, ios-release-policy, native helper tests, ...) | Some suites keep their own process isolation. Rust: nextest runs each test in its own process by default, which covers the isolation reason. |
 | Manual tests | `ci-test-registry.json` `manual` (4: two perf budgets, STT smoke needing models, Linux D-Bus integration) | Opt-in suites stay opt-in: Rust uses a nextest profile `manual`, never `#[ignore]` (3.7). |
 | Change selection | `scripts/ci-changes.mjs:230-270` | `rust/` is today an **unknown path**, so every port PR selects every area (full CI). Section 3.8 proposes a `rust` area. |
@@ -451,7 +451,7 @@ Field rules (enforced by `tests.schema.json` and the checker):
 | `area` | enum | `shell`, `design`, `settings`, `agent`, `storage`, `transcript`, `providers`, `remote`, `integrations`, `bots`, `design-mode`, `subagents`, `computer-use`, `devices`, `live`, `build-ci-release`, `unassigned` |
 | `spec` | path | The area spec that decides it |
 | `kind` | enum | `unit`, `integration`, `contract`, `view`, `golden`, `e2e`, `source-contract`, `policy`. Area specs' letters map as: U→unit, I/M→integration, C (remote)→contract, C (shell/transcript)/V→view, G→golden, E→e2e, S→source-contract |
-| `milestone` | enum | `v0.1`, `v0.2`, `v0.3`, `v0.4`, `v0.5`, `v0.6`, `later`, `n/a` |
+| `milestone` | enum | `v0.1`, `v0.2`, `v0.3`, `v0.4`, `v0.5`, `v0.6`, `v0.7`, `later`, `n/a` |
 | `status` | enum | `pending`, `partial`, `ported`, `not-applicable`, `ts-removed` |
 | `rust` | path[] | Required for `partial`/`ported`; each file must exist and carry `//! port-of: <ts>` |
 | `platforms` | enum[] | Where the TS test does its full work (`macos`, `linux`); defaults to both |
@@ -506,7 +506,7 @@ hand-editable and merge-friendly; one entry per line block, sorted by `ts`.
 | --- | --- | --- |
 | `parity check` | Structural validation (below). Default mode in CI. | 1 on any error |
 | `parity check --strict` | Also fails on stale ports (TS changed since `portedAgainst`) and on unregistered TS files | 1 |
-| `parity check --milestone <m>` | Fails unless every `<m>` entry is `ported` or `not-applicable` and none of its `excludedCases` names `<m>`. Cumulative: an entry of an earlier milestone also fails when one of its `excludedCases` is deferred to a milestone after its own and at or before `<m>` (a v0.1 row with a case excluded to v0.2 fails `--milestone v0.2`). `cargo xtask ci` runs it with `GATE_MILESTONE` (currently `v0.6`) | 1 |
+| `parity check --milestone <m>` | Fails unless every `<m>` entry is `ported` or `not-applicable` and none of its `excludedCases` names `<m>`. Cumulative: an entry of an earlier milestone also fails when one of its `excludedCases` is deferred to a milestone after its own and at or before `<m>` (a v0.1 row with a case excluded to v0.2 fails `--milestone v0.2`). `cargo xtask ci` runs it with `GATE_MILESTONE` (currently `v0.7`) | 1 |
 | `parity verify --junit <path>` | Reads nextest's JUnit report and fails if any `/// ts:` test of a `ported` entry did not run and pass (catches `#[ignore]`, cfg-ed out, or filtered tests) | 1 |
 | `parity report [--json\|--markdown]` | Progress per area × milestone (files and cases), stale list; prints to stdout only | 0 |
 | `parity seed` / `parity sync` | Seed once; `sync` adds new TS files as `pending`/`unassigned` and marks deleted ones `ts-removed` (writes the ledger; never in CI) | 0 |
@@ -765,7 +765,7 @@ Ubuntu.
 ### 3.8 CI for the Rust workspace
 
 Landed in v0.2 (wave D). The jobs as they run are in [`docs/ci.md`](../../ci.md): required
-`rust-parity` (`parity check --strict --milestone v0.6` since 2026-12-18, matching `GATE_MILESTONE`; also runs
+`rust-parity` (`parity check --strict --milestone v0.7` since 2026-12-19, matching `GATE_MILESTONE`; also runs
 on TS test-file changes), `rust-static` and `rust-test` (Linux, `ci` and `e2e` profiles, then
 `parity verify`); report-only `rust-goldens-linux` (the 3.6.2 container) and `rust-macos` (golden
 profile on PRs, whole `cargo xtask ci` on `main`). The original proposal follows; where it differs,
@@ -842,12 +842,17 @@ plus `frame`/`update` (`runtime/tests/shimmer.rs:79`), `Gpu::test_headless()` +
 | chromium | 2 | later, with generative UI | |
 | policy | 79 | mostly not-applicable; 4 port to `aiden-xtask` (4.3) | `aiden-xtask` |
 
-Expected disposition overall: about 1,850 files port (some partially) and about 175 are
-`not-applicable`: 69 of the 79 `scripts/` files (23 out-of-scope or build-tooling, 46
-`replaced`, whose `coveredBy` is filled when the replacing Rust tests land in the listed
-milestone) plus about 105 Electron-only files (preload channel tests, `main/windows/`, IPC
-parse/contract tests, fuses, CSP, bundle budget, renderer readiness/diagnostics plumbing,
-`native-ipc-core`). Final numbers are decided per entry by the owning spec.
+Final disposition (2026-12-19, v0.7 done): 2,025 entries, 1,923 `ported`, 102 `not-applicable`,
+0 `pending`/`partial`/`later`; TS cases ported 22,864/23,831 (the remaining cases are in
+`not-applicable` entries). Of the 79 `scripts/` files: 14 ported (4 in v0.2, 1 in v0.3, 6 with
+their subsystem, `vendor-cua-driver` 1/17 cases in v0.7), and 65 `not-applicable` — 36
+`build-tooling`, 16 `electron-only`, 8 `out-of-scope`, and 5 `replaced` with verified
+`coveredBy` Rust tests (`global-shortcuts-portal`, `secret-service-authority{,.integration}`,
+`subagent-run-store-packaged-acceptance`, `vendor-lume`). `stt-smoke.test.ts` is `build-tooling`
+n/a with a compiled opt-in manual test in `aiden-voice-native` not run in CI (needs >2 GB model
+downloads). Electron-only files include preload channel tests, `main/windows/`, IPC
+parse/contract tests, fuses, CSP, bundle budget, renderer readiness/diagnostics plumbing and
+`native-ipc-core`. Final numbers are decided per entry by the owning spec.
 
 ### 4.2 Files owned by this spec: `tests/` (107 files, 382 cases)
 
@@ -895,14 +900,16 @@ unit twins are listed in agent.md/transcript.md):
 | `check-aiden-rules.test.mjs` | 23 | v0.2 | port: `cargo xtask lint aiden-rules` (raw colour outside `aiden-theme`, literal easing outside `aiden-ui` motion, brain icon, text-input focus ring) + fixture tests |
 | `update-model-capabilities.test.mjs`, `model-snapshot-core.test.mjs`, `model-catalog-check-core.test.ts` | 11 | v0.2 | port: `cargo xtask catalog` reads the same `resources/model-capabilities.json`; parse/merge cases |
 | `ci-test-registry`, `run-ci-tests`, `ci-changes`, `ci-required`, `ci-related-tests`, `ci-e2e-shards`, `ci-e2e-timings`, `ci-timings`, `check-ci-policy`, `safe-test-reporter`, `e2e-shutdown-diagnostics`, `pullfrog-locked-runtime`, `git-hooks`, `eslint-config`, `docs-contract`, `cua-space-e2e` (16 files, 190 cases) | | n/a | `build-tooling`: the TS CI stays TS; extended (not ported) when section 3.8 lands |
-| `worktree-file-io`, `worktree-remover`, `subagent-file-mutator`, `subagent-run-store`, `secret-service-authority`, `native-c-build-core`, `native-helpers`, `bot-inbox-writer`, `global-shortcuts-portal`, `secret-service-authority.integration` (10 files, 117 cases) | | later | not-applicable, `replaced`: native helpers exist because Node cannot do the operation; Rust does it in-process. Behavioural cases port to the owning crate (worktrees, subagents, secrets); helper-lifecycle cases are not-applicable |
-| `build-electron`, `configure-electron-fuses`, `sign-macos`, `verify-macos-package`, `verify-linux-package`, `run-macos-distribution`, `prepare-macos-dev-runtime`, `prepare-macos-package-output`, `hide-dmg-support-files`, `patch-electron-builder-keychain`, `check-macos-release`, `prepare-ci-release`, `publish-github-release`, `prepare-linux-update-feed`, `linux-payload-inventory`, `linux-managed-payload`, `install`, `main-runtime-dependencies`, `check-renderer-bundle-budget`, `renderer-csp`, `check-release-consumers`, `analytics-build-config` (22 files, 174 cases) | | later | not-applicable, `replaced`: Electron packaging/signing/release; the Rust app's packaging milestone writes its own (bundle layout, codesign/notarize, Linux packages, analytics key only in distribution builds) |
-| `linux-electron-role-probe/*`, `linux-protected-ipc-probe/*`, `linux-selinux-boundary-probe/*`, `linux-computer-use-host-preflight`, `computer-use-packaged-acceptance`, `bot-computers-packaged-acceptance-core`, `vendor-cua-driver`, `vendor-lume`, `subagent-packaged-soak`, `subagent-run-store-packaged-acceptance`, `subagent-inference-worker-smoke` (14 files, 113 cases) | | later | not-applicable, `replaced`: packaged acceptance of later subsystems |
+| `worktree-file-io`, `worktree-remover`, `subagent-file-mutator`, `subagent-run-store`, `secret-service-authority`, `native-c-build-core`, `native-helpers`, `bot-inbox-writer`, `global-shortcuts-portal`, `secret-service-authority.integration` (10 files, 117 cases) | | v0.7 | 5 ported to owning crates (worktrees, subagent file mutator/run store, bot inbox writer); 5 n/a (2 `build-tooling`: native helper build scripts; 3 `replaced` with verified `coveredBy` host-side Rust tests: `global-shortcuts-portal`, `secret-service-authority{,.integration}`) — note the Rust Linux supervisors still spawn the C helpers, so v1.0 packages must ship them |
+| `build-electron`, `configure-electron-fuses`, `sign-macos`, `verify-macos-package`, `verify-linux-package`, `run-macos-distribution`, `prepare-macos-dev-runtime`, `prepare-macos-package-output`, `hide-dmg-support-files`, `patch-electron-builder-keychain`, `check-macos-release`, `prepare-ci-release`, `publish-github-release`, `prepare-linux-update-feed`, `linux-payload-inventory`, `linux-managed-payload`, `install`, `main-runtime-dependencies`, `check-renderer-bundle-budget`, `renderer-csp`, `check-release-consumers`, `analytics-build-config` (22 files, 174 cases) | | n/a | `electron-only` / `build-tooling` / `out-of-scope` as per file: Electron packaging/signing/release; v1.0 Rust packaging writes its own equivalents (bundle layout, codesign/notarize, Linux packages, analytics key only in distribution builds) |
+| `linux-electron-role-probe/*`, `linux-protected-ipc-probe/*`, `linux-selinux-boundary-probe/*`, `linux-computer-use-host-preflight`, `computer-use-packaged-acceptance`, `bot-computers-packaged-acceptance-core`, `vendor-cua-driver`, `vendor-lume`, `subagent-packaged-soak`, `subagent-run-store-packaged-acceptance`, `subagent-inference-worker-smoke` (14 files, 113 cases) | | n/a | packaged/Electron probe acceptance; `vendor-cua-driver` ported 1/17 cases (checked-in provenance pin agreement in `aiden-computer-use`, 16 npm-script cases n/a `build-tooling`); others `electron-only` / `build-tooling` / `replaced` per file |
 | `check-ios-app-store-metadata`, `check-ios-shipping-target`, `check-ios-testflight-policy`, `ios-asc-monitor`, `ios-live-activity-process-proof`, `apple-developer-tools`, `patch-pi-oauth-branding` (7 files, 41 cases) | | n/a | `out-of-scope`: iOS/Apple release policy and the TS Pi OAuth patch |
-| `gemini-live-electron-spike-core`, `gemini-live-google-acceptance`, `aiden-remote-lan-transport-spike`, `vendor-generative-ui-libs`, `stt-smoke`, `diagnostic-policy` (6 files, 29 cases) | | later | port with the owning subsystem |
+| `gemini-live-electron-spike-core`, `gemini-live-google-acceptance`, `aiden-remote-lan-transport-spike`, `vendor-generative-ui-libs`, `stt-smoke`, `diagnostic-policy` (6 files, 29 cases) | | n/a | `vendor-generative-ui-libs` ported v0.3; the electron/LAN spikes `electron-only`; `stt-smoke` `build-tooling` n/a with a compiled opt-in manual test in `aiden-voice-native` not run in CI (needs >2 GB downloads); `diagnostic-policy` `build-tooling` n/a referencing existing desktop/analytics tests |
 
-Totals: 79 files: 4 port in v0.2, 6 port later with their subsystem, 46 not-applicable
-`replaced` (coverage named later), 23 not-applicable outright.
+Totals (final, 2026-12-19): 79 files — 14 `ported`, 65 `not-applicable` (36 `build-tooling`, 16
+`electron-only`, 8 `out-of-scope`, 5 `replaced` with verified `coveredBy`). The earlier projection
+of 46 `replaced` was superseded: signed Rust packaging is v1.0, so packaging/probe scripts use
+`electron-only`/`build-tooling`/`out-of-scope` instead of a `replaced` link without a Rust test.
 
 ### 4.4 Rust-only tests this spec adds (no TS twin)
 

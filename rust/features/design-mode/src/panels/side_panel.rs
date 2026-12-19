@@ -396,6 +396,17 @@ impl DesignSidePanelState {
         self.doc.frames.iter().find(|f| f.id == frame_id).map_or_else(|| frame_id.to_owned(), design_item_name)
     }
 
+    /// Put a held layer back where it was: focus left its grip, or a pointer pressed it.
+    pub fn cancel_held_layer(&mut self, id: &str) {
+        let Some(current) = self.reorder_draft.take_if(|draft| draft.id == id) else { return };
+        self.reorder_announcement = reorder_message(
+            ReorderMessageType::Cancel,
+            &self.label_of(id),
+            draft_position(&current, true),
+            current.order.len(),
+        );
+    }
+
     /// Handle a keyboard press on layer `id`'s reorder grip.
     /// Returns `Some((id, target_id, place))` when a drop commits a reorder.
     pub fn handle_grip_key(
@@ -420,15 +431,7 @@ impl DesignSidePanelState {
                 None
             }
             ReorderKeyAction::Cancel => {
-                let current = held?;
-                let label = self.label_of(id);
-                self.reorder_draft = None;
-                self.reorder_announcement = reorder_message(
-                    ReorderMessageType::Cancel,
-                    &label,
-                    draft_position(&current, true),
-                    current.order.len(),
-                );
+                self.cancel_held_layer(id);
                 tx.focus(layer_grip_key(id), true);
                 None
             }
@@ -1194,6 +1197,10 @@ fn build_layer_item<S: 'static>(
     let dragged = |el: El| {
         let id = frame.id.clone();
         el.on_drag(move |s: &mut S, drag: &mut Drag, _: &mut Tx| {
+            if drag.phase == Phase::Down {
+                // The drag measures the list as saved.
+                state_mut(s).cancel_held_layer(&id);
+            }
             if let Some((id, target, place)) = state_mut(s).drag_layer(&id, drag) {
                 on_reorder(s, id, target, place);
             }
@@ -1284,6 +1291,7 @@ fn build_layer_item<S: 'static>(
     let lock_key = format!("design-layer-lock-{}", frame.id);
     let lock_btn = toggle(lock_key, lock_glyph, lock_verb, locked, DesignItemEdit::Locked(!locked));
 
+    let id_for_blur = frame.id.clone();
     let grip_btn = Button::<S>::new(layer_grip_key(&frame.id), format!("Move {name}"))
         .variant(Variant::Transparent)
         .size(Size::Small)
@@ -1299,6 +1307,12 @@ fn build_layer_item<S: 'static>(
             }
             matches!(ev.key, Key::Up | Key::Down | Key::Home | Key::End | Key::Escape | Key::Enter)
                 || matches!(&ev.key, Key::Text(t) if t == " ")
+        })
+        .on_focus_change(move |s: &mut S, focused, tx: &mut Tx| {
+            // A move can blur the grip for a moment; only a real departure cancels.
+            if !focused && tx.focused() != Some(layer_grip_key(&id_for_blur).as_str()) {
+                state_mut(s).cancel_held_layer(&id_for_blur);
+            }
         });
     let grip_btn = dragged(grip_btn).help("Drag, or press Space and the arrow keys, to reorder");
     let grip_btn = if held { grip_btn } else { grip_btn.group_opacity(0.0, 1.0) };

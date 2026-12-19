@@ -11,3 +11,5 @@ mod skill_registry;
 mod skill_registry_core;
 mod skill_tools;
 mod skills_discovery;
+mod workspace_files_touched;
+mod workspace_mutation_gate;

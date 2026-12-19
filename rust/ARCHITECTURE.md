@@ -145,6 +145,9 @@ exists from the scaffold on with its final dependency list; until its owner land
 | `aiden-feature-onboarding` | features/onboarding | Rune | w2-settings |
 | `aiden-feature-models` | features/models | Rune | w2-models-ui |
 | `aiden-feature-providers` | features/providers | Rune | w2-models-ui |
+| `aiden-image-generation` | crates/aiden-image-generation | headless | V7-1 |
+| `aiden-create-images` | crates/aiden-create-images | headless | V7-1 |
+| `aiden-feature-images` | features/images | Rune | V7-2 |
 | `aiden-e2e` | crates/aiden-e2e | dev | w3-desktop |
 | `aiden-desktop` | apps/aiden-desktop | app | w3-desktop |
 | `aiden-server` | apps/aiden-server | app | w3-server |

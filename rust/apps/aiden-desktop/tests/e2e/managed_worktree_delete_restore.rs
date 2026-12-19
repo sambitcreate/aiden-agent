@@ -1,3 +1,5 @@
+//! port-of: renderer/components/chat-sidebar.test.tsx
+//!
 //! Managed worktree Delete (sidebar ••• → "Delete worktree…" → `chat-sidebar.tsx` confirmation →
 //! `git:deleteManagedWorktree`) and Restore (missing-folder notice → `workspaces:restoreDeletedWorktree`)
 //! through the real app, over a real Git repository. No TS spec covers these flows end to end; the
@@ -95,7 +97,8 @@ fn text_of(record: &aiden_json::Object, key: &str) -> String {
 }
 
 fn open_delete_confirmation(app: &mut AppHarness, name: &str) {
-    let actions = format!("Actions for {name}");
+    // The button says which checkout it acts on: the name, then the worktree's branch.
+    let actions = format!("Actions for {name}, {BRANCH}");
     let trigger = app.button(&actions).expect("the worktree group's ••• button");
     let (x, y) = trigger.center();
     app.h.rt.pointer_move(x, y);
@@ -168,7 +171,7 @@ fn delete_worktree_confirms_snapshots_a_dirty_checkout_then_removes_it_and_its_u
     let branches = run_git(&["-C", &repository.to_string_lossy(), "branch", "--list", BRANCH]);
     assert!(!branches.trim().is_empty(), "the branch with commits beyond creation is kept: {branches}");
     assert!(!app.state().workspaces.iter().any(|w| w.id == workspace_id), "the workspace record is removed");
-    assert!(app.button(&format!("Actions for {name}")).is_none(), "the group left the sidebar");
+    assert!(app.starting_with("button", &format!("Actions for {name}")).is_none(), "the group left the sidebar");
     let journal = checkout.parent().unwrap().join(format!(".aiden-removing-{token}.json"));
     assert!(!journal.exists(), "the deletion journal is finalized");
 

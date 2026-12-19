@@ -16,6 +16,7 @@ use crate::WorkspaceEntry;
 /// inherited weight (`button { font: inherit }` outranks the utility).
 pub fn new_chat_headline<S: 'static>(
     workspace: Option<&WorkspaceEntry>,
+    workspaces: &[WorkspaceEntry],
     on_choose: Option<fn(&mut S, &mut Tx)>,
     p: &Pal,
     t: &Type,
@@ -28,24 +29,29 @@ pub fn new_chat_headline<S: 'static>(
     if w.scratch || w.no_workspace {
         return line("What’s on your mind?");
     }
+    let shown = aiden_shared::workspace_name::workspace_display_name(
+        &w.id,
+        &w.name,
+        workspaces.iter().map(|peer| (peer.id.as_str(), peer.name.as_str())),
+    );
     let semibold = |name: &str| vec![Span::new(0, name.len()).weight(600.0)];
     let name: El = match on_choose {
-        Some(f) => text(w.name.clone())
+        Some(f) => text(shown.clone())
             .key("new-chat-headline-workspace")
             .role("button")
-            .label(w.name.clone())
+            .label(shown.clone())
             .has_popup(HasPopup::Dialog)
             .focusable(true)
             // `font-semibold` loses to `styles.css`'s unlayered `button { font: inherit }`, so
             // React draws the button's name at the inherited regular weight.
             .font(body)
             .color(p.text)
-            .spans(vec![Span::new(0, w.name.len()).underline(p.text3)])
+            .spans(vec![Span::new(0, shown.len()).underline(p.text3)])
             .px(2.0)
             .radius(RADII.sm)
             .hover_fill(p.list_hover)
             .on_press_tx(move |s: &mut S, tx| f(s, tx)),
-        None => text(w.name.clone()).font(name_style).color(p.text).spans(semibold(&w.name)),
+        None => text(shown.clone()).font(name_style).color(p.text).spans(semibold(&shown)),
     };
     row()
         .key("new-chat-headline")

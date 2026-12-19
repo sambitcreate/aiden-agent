@@ -368,40 +368,44 @@ impl DeviceHubProxyCore {
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use crate::mjpeg_still_frame::{MjpegStillFrameRepeater, StillFrameOptions, mjpeg_boundary};
 
-static ACTIVE_LOOPBACK_PORTS: OnceLock<Mutex<HashSet<u16>>> = OnceLock::new();
+/// Port → how many holders it has: a reused daemon's port can be held twice.
+static ACTIVE_LOOPBACK_PORTS: OnceLock<Mutex<BTreeMap<u16, usize>>> = OnceLock::new();
 
-fn loopback_ports_set() -> &'static Mutex<HashSet<u16>> {
-    ACTIVE_LOOPBACK_PORTS.get_or_init(|| Mutex::new(HashSet::new()))
+fn loopback_ports_set() -> MutexGuard<'static, BTreeMap<u16, usize>> {
+    ACTIVE_LOOPBACK_PORTS.get_or_init(Mutex::default).lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Registers a loopback port Aiden's own helper or proxy is holding.
 pub(crate) fn register_loopback_port(port: u16) {
-    if let Ok(mut set) = loopback_ports_set().lock() {
-        set.insert(port);
-    }
+    *loopback_ports_set().entry(port).or_insert(0) += 1;
 }
 
-/// Releases a loopback port Aiden held.
+/// Releases one hold on a loopback port.
 pub(crate) fn unregister_loopback_port(port: u16) {
-    if let Ok(mut set) = loopback_ports_set().lock() {
-        set.remove(&port);
+    let mut held = loopback_ports_set();
+    match held.get_mut(&port) {
+        Some(count) if *count > 1 => *count -= 1,
+        Some(_) => {
+            held.remove(&port);
+        }
+        None => {}
     }
 }
 
 /// Every loopback port Aiden's proxies, device hub and agent daemon hold.
 pub fn proxy_loopback_ports() -> Vec<u16> {
-    loopback_ports_set().lock().map(|set| set.iter().copied().collect()).unwrap_or_default()
+    loopback_ports_set().keys().copied().collect()
 }
 
 /// Returns `true` while Aiden holds `port` (a proxy, the device hub or its agent daemon).
 pub fn is_proxy_loopback_port(port: u16) -> bool {
-    loopback_ports_set().lock().ok().is_some_and(|s| s.contains(&port))
+    loopback_ports_set().contains_key(&port)
 }
 
 /// Pinned TLS settings for a paired Mac's relay upstream, matching TS `DeviceHubUpstream.tls`.
@@ -519,9 +523,7 @@ impl DeviceHubProxyServer {
         let sockets = Arc::new(LiveProxySockets::new());
         let shutdown = Arc::new(AtomicBool::new(false));
 
-        if let Ok(mut set) = loopback_ports_set().lock() {
-            set.insert(port);
-        }
+        register_loopback_port(port);
 
         let core_bg = Arc::clone(&core);
         let sockets_bg = Arc::clone(&sockets);
@@ -588,9 +590,7 @@ impl DeviceHubProxyServer {
         }
         // After the accept loop ended, so a connection it just took is closed too.
         self.sockets.close_all();
-        if let Ok(mut set) = loopback_ports_set().lock() {
-            set.remove(&self.port);
-        }
+        unregister_loopback_port(self.port);
     }
 }
 

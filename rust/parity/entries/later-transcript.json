@@ -4,8 +4,16 @@
     "area": "transcript",
     "spec": "docs/plans/rust-rune-port/transcript.md",
     "kind": "source-contract",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/attachments_contract.rs"
+    ],
+    "reason": "Every TypeScript case has a Rust test with the same title, run against the production code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "59e47aeb5068a9b5957cd9f717b8df1b63712e5c84d02b5484d77fc25628a8a3"
+    }
   },
   {
     "ts": "main/handlers/chat-ui-visual-state.test.ts",
@@ -28,24 +36,49 @@
     "area": "transcript",
     "spec": "docs/plans/rust-rune-port/transcript.md",
     "kind": "contract",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-chat-orchestration/tests/parity/attachment_contract.rs"
+    ],
+    "reason": "Every TypeScript case has a Rust test with the same title, run against the production code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "811a8e974fbada6855cf4773b8822eab4c9bf99c06c51b1f72fe390393cce06d"
+    }
   },
   {
     "ts": "main/services/attachments.test.ts",
     "area": "transcript",
     "spec": "docs/plans/rust-rune-port/transcript.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-chat-orchestration/tests/parity/attachments.rs"
+    ],
+    "reason": "Every TypeScript case has a Rust test with the same title, run against the production code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "05d0c83a8bb94cdf36025f2444789c8e378adffd4e0ed2f13c597d1875897cd2"
+    }
   },
   {
     "ts": "main/services/chat-activity-core.test.ts",
     "area": "transcript",
     "spec": "docs/plans/rust-rune-port/transcript.md",
     "kind": "source-contract",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-chat-orchestration/tests/parity/chat_activity_core.rs",
+      "rust/apps/aiden-desktop/tests/e2e/chat_activity_core.rs"
+    ],
+    "reason": "Every TypeScript case has a Rust test with the same title, run against the production code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "d5293ad29e4e50a38beb705485a6a59c5df4e145f26987ec6313116952d37f74"
+    }
   },
   {
     "ts": "main/services/chat-first-message-commit.test.ts",
@@ -68,8 +101,16 @@
     "area": "transcript",
     "spec": "docs/plans/rust-rune-port/transcript.md",
     "kind": "source-contract",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-chat-orchestration/tests/parity/chat_message_contract.rs"
+    ],
+    "reason": "Every TypeScript case has a Rust test with the same title, run against the production code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "4c2b90ee0485ae326ad962ea96bbfbde4dcf870efa73a8e9b44791ece0779d69"
+    }
   },
   {
     "ts": "main/services/display-image-extension.test.ts",
@@ -223,16 +264,32 @@
     "area": "transcript",
     "spec": "docs/plans/rust-rune-port/transcript.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-voice/tests/parity/transcription_core.rs"
+    ],
+    "reason": "Every TypeScript case has a Rust test with the same title, run against the production code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "ab961a9dbdfdd9dca8cc9db65e3d97fc0bbebb223f437c94edf6d866c965e317"
+    }
   },
   {
     "ts": "main/services/transcription-routing.test.ts",
     "area": "transcript",
     "spec": "docs/plans/rust-rune-port/transcript.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-telegram/tests/parity/transcription_routing.rs"
+    ],
+    "reason": "Every TypeScript case has a Rust test with the same title, run against the production code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "b64f51f7ce8f14d45481a81b56cc8a17de5f75d310514b9b702a166990efa2f7"
+    }
   },
   {
     "ts": "main/services/visual-snapshot-core.test.ts",
@@ -327,16 +384,33 @@
     "area": "transcript",
     "spec": "docs/plans/rust-rune-port/transcript.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/features/transcript/tests/parity/assistant_image_actions.rs"
+    ],
+    "reason": "Every TypeScript case has a Rust test with the same title, run against the production code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "cbf5089c491f6c31e8f4b9f100980fb175f285731cbc1b1736e4929e07d51435"
+    }
   },
   {
     "ts": "renderer/components/classifier-approval.test.tsx",
     "area": "transcript",
     "spec": "docs/plans/rust-rune-port/transcript.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/features/approvals/tests/parity/classifier_approval.rs",
+      "rust/apps/aiden-desktop/tests/e2e/classifier_approval.rs"
+    ],
+    "reason": "Every TypeScript case has a Rust test with the same title, run against the production code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "9bc2411ae232b0a12eed08cd7da7a0555fb7437a094c326fa803e22e716548f1"
+    }
   },
   {
     "ts": "renderer/components/composer-browser-grab.test.tsx",
@@ -359,8 +433,16 @@
     "area": "transcript",
     "spec": "docs/plans/rust-rune-port/transcript.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/composer_context_bar.rs"
+    ],
+    "reason": "Every TypeScript case has a Rust test with the same title, run against the production code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "4216e9fd75a65853c68744b3a31c7a8a5a750bffc8caa6074cb0243b6c71801d"
+    }
   },
   {
     "ts": "renderer/components/composer-dictation.test.tsx",
@@ -398,8 +480,16 @@
     "area": "transcript",
     "spec": "docs/plans/rust-rune-port/transcript.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/features/composer/tests/parity/composer_mentions_mounted.rs"
+    ],
+    "reason": "Every TypeScript case has a Rust test with the same title, run against the production code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "9d57f133b098fe88bad9a130f4f5a8f0d84a84ce432be5d0149a7292453c973c"
+    }
   },
   {
     "ts": "renderer/components/composer-slash-palette.test.tsx",
@@ -453,13 +543,13 @@
     "area": "transcript",
     "spec": "docs/plans/rust-rune-port/transcript.md",
     "kind": "view",
-    "milestone": "later",
+    "milestone": "v0.7",
     "status": "ported",
     "rust": [
       "rust/features/composer/tests/parity/follow_through_chips.rs",
       "rust/features/transcript/tests/parity/follow_through_chips.rs"
     ],
-    "reason": "Gate-rest2 (verified 2026-12-14): 12 of 12 ported 1:1. The 9 chip cases run against the Rune FollowThroughChipList (aiden_feature_composer::follow_through_chips) over a fake host recording each chats:followThrough* call; the 3 AgentNoticeCard cases run on the real transcript row (aiden_feature_transcript notice_card). The time phrase comes from the host (desktop: botWakeUpWhen via aiden_github wake_up_time; the fake answers a fixed clock reading matched by the TS regex). The window online listener is follow_through_went_online (nudge every follow, ambient); the desktop has no OS connectivity signal to call it yet, and PR follows keep their own polling meanwhile. In the app: desktop follow_through_chips.rs + e2e follow_through_chips (real background job and check-back, Stop and Cancel; light/dark shots in .orch/reports/Gate-rest2-shots).",
+    "reason": "V7-11 (verified 2026-12-19): moved from later, where the row sat although its port was complete; composer 9 and transcript 3 cases pass and the TS sha256 is unchanged. Gate-rest2 (verified 2026-12-14): 12 of 12 ported 1:1. The 9 chip cases run against the Rune FollowThroughChipList (aiden_feature_composer::follow_through_chips) over a fake host recording each chats:followThrough* call; the 3 AgentNoticeCard cases run on the real transcript row (aiden_feature_transcript notice_card). The time phrase comes from the host (desktop: botWakeUpWhen via aiden_github wake_up_time; the fake answers a fixed clock reading matched by the TS regex). The window online listener is follow_through_went_online (nudge every follow, ambient); the desktop has no OS connectivity signal to call it yet, and PR follows keep their own polling meanwhile. In the app: desktop follow_through_chips.rs + e2e follow_through_chips (real background job and check-back, Stop and Cancel; light/dark shots in .orch/reports/Gate-rest2-shots).",
     "portedAgainst": {
       "commit": "bc5766395",
       "sha256": "ad8fada361eea79b6c074b0f7d4ab52758e6d88af685e318f41928ab0b0d8d32"
@@ -518,8 +608,15 @@
     "area": "transcript",
     "spec": "docs/plans/rust-rune-port/transcript.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/features/transcript/tests/parity/image_generation_placeholder.rs"
+    ],
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "63d2787f0e93a850d8fa2df9fb0b87c55d7c2e5badfc3c82384822dd50d7d5bb"
+    }
   },
   {
     "ts": "renderer/components/message-list-visuals.test.tsx",
@@ -621,8 +718,16 @@
     "area": "transcript",
     "spec": "docs/plans/rust-rune-port/transcript.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-subagents/tests/parity/chat_activity.rs"
+    ],
+    "reason": "Every TypeScript case has a Rust test with the same title, run against the production code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "ce26e980726c3703547462caff2a4113396593786486ef6c514335fa7baf61af"
+    }
   },
   {
     "ts": "renderer/lib/chat-copy-view.test.ts",
@@ -645,24 +750,48 @@
     "area": "transcript",
     "spec": "docs/plans/rust-rune-port/transcript.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-tts/tests/parity/cloud_transcription_chunks.rs"
+    ],
+    "reason": "Every TypeScript case has a Rust test with the same title, run against the production code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "62a746e711cbee9115606599e5405bada35095a55cdfba34dae5c4ab0dac3469"
+    }
   },
   {
     "ts": "renderer/lib/composer-context-chips.test.ts",
     "area": "transcript",
     "spec": "docs/plans/rust-rune-port/transcript.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-composer-core/tests/parity/composer_context_chips.rs"
+    ],
+    "reason": "Every TypeScript case has a Rust test with the same title, run against the production code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "ba48b6a9d6271067783afd628d74f33f9a54aeab655c2910e00b9ff1ee2d83cd"
+    }
   },
   {
     "ts": "renderer/lib/composer-mentions.test.ts",
     "area": "transcript",
     "spec": "docs/plans/rust-rune-port/transcript.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-composer-core/tests/parity/composer_mentions.rs"
+    ],
+    "reason": "Every TypeScript case has a Rust test with the same title, run against the production code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "3674366e18cdb6c006c87496406cd018d3a16376ab3581b412a6576d24ecc377"
+    }
   },
   {
     "ts": "renderer/lib/html-artifact-transcript.test.ts",
@@ -1006,8 +1135,16 @@
     "area": "transcript",
     "spec": "docs/plans/rust-rune-port/transcript.md",
     "kind": "e2e",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/interrupted_question_resume.rs"
+    ],
+    "reason": "Every TypeScript case has a Rust test with the same title, run against the production code.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "2f4b3f821839b0208836d7cdf5aa843480206599c8aaeefe8b4537c9b4697626"
+    }
   },
   {
     "ts": "tests/generative-ui/containment.spec.ts",

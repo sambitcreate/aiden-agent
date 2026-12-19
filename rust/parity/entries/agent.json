@@ -268,61 +268,6 @@
     },
     "excludedCases": [
       {
-        "title": "a local compaction keeps a retained tail whose state update carries a memory fact",
-        "reason": "the VCC local compaction engine (pi-vcc) is later; v0.1 ships the LLM engine only",
-        "milestone": "later"
-      },
-      {
-        "title": "${mode} small-model compaction reduces retained content and survives restart",
-        "reason": "the VCC local compaction engine (pi-vcc) is later; v0.1 ships the LLM engine only",
-        "milestone": "later"
-      },
-      {
-        "title": "${mode} long-history small-model summary recovers through bounded local preparation",
-        "reason": "the VCC local compaction engine (pi-vcc) is later; v0.1 ships the LLM engine only",
-        "milestone": "later"
-      },
-      {
-        "title": "summary preflight includes output reserve and fails closed when no channel can shrink",
-        "reason": "the VCC local compaction engine (pi-vcc) is later; v0.1 ships the LLM engine only",
-        "milestone": "later"
-      },
-      {
-        "title": "oversized recovery keeps the journal intact when local reduction fails",
-        "reason": "the VCC local compaction engine (pi-vcc) is later; v0.1 ships the LLM engine only",
-        "milestone": "later"
-      },
-      {
-        "title": "summary preflight reduces high-density Unicode before the provider call",
-        "reason": "the VCC local compaction engine (pi-vcc) is later; v0.1 ships the LLM engine only",
-        "milestone": "later"
-      },
-      {
-        "title": "oversized recovery keeps the split-turn prefix in its own Pi summary channel",
-        "reason": "the VCC local compaction engine (pi-vcc) is later; v0.1 ships the LLM engine only",
-        "milestone": "later"
-      },
-      {
-        "title": "oversized recovery merges the prior checkpoint through Pi's previous-summary update",
-        "reason": "the VCC local compaction engine (pi-vcc) is later; v0.1 ships the LLM engine only",
-        "milestone": "later"
-      },
-      {
-        "title": "oversized recovery budgets the reduction against the prior checkpoint and final request reserves",
-        "reason": "the VCC local compaction engine (pi-vcc) is later; v0.1 ships the LLM engine only",
-        "milestone": "later"
-      },
-      {
-        "title": "oversized recovery fails closed as a local-compiler cause when no reduction fits",
-        "reason": "the VCC local compaction engine (pi-vcc) is later; v0.1 ships the LLM engine only",
-        "milestone": "later"
-      },
-      {
-        "title": "system-only proactive input retains local VCC compaction behavior",
-        "reason": "the VCC local compaction engine (pi-vcc) is later; v0.1 ships the LLM engine only",
-        "milestone": "later"
-      },
-      {
         "title": "Stop's terminal never waits on an unresolved queued-guidance save",
         "reason": "greps main/services/llm-client.ts for collectUndeliveredGuidance/returnLateGuidance; Rust runtime settlement never awaits undelivered guidance in aiden-agent-runtime",
         "milestone": "n/a",

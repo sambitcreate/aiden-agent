@@ -74,6 +74,21 @@ pub mod copy {
         "Dumps stay on this device and are never uploaded automatically. Aiden keeps at most three, for seven days.";
     pub const CRASH_CAPTURE_DESCRIPTION: &str = "Off by default. When explicitly enabled, local memory dumps may contain sensitive app or workspace data and stop after restart.";
     pub const CRASH_CAPTURE_ENABLE: &str = "Enable…";
+    pub const CRASH_DIALOG_TITLE: &str = "Enable local crash capture?";
+    pub const CRASH_DIALOG_DESCRIPTION: &str = "Crash memory may contain sensitive content. Dumps stay on this device, are never uploaded automatically, retain at most three files for seven days, and capture turns off when Aiden restarts.";
+    pub const CRASH_DIALOG_CONFIRM: &str = "Enable until restart";
+    pub const TOAST_CRASH_FAILED: &str = "Aiden could not enable local crash capture.";
+    pub const RESET: &str = "Reset";
+    pub const RESET_FIELD: &str = "Reset profile, providers and preferences";
+    pub const RESET_DESCRIPTION: &str = "Remove this profile’s setup, saved API keys and sign-ins, then restart Aiden into onboarding. Chats and projects stay.";
+    pub const RESET_BUTTON: &str = "Reset and restart…";
+    pub const RESETTING: &str = "Resetting…";
+    pub const RESET_DIALOG_TITLE: &str = "Reset profile, providers and preferences?";
+    pub const RESET_DIALOG_REMOVES: &str = "This removes your profile, app preferences, custom provider and MCP setup, and saved API keys and OAuth sessions.";
+    pub const RESET_DIALOG_KEEPS: &str = "Chats, projects, schedules, skills, and downloaded local models stay. Aiden will restart and reopen onboarding.";
+    pub const RESET_CONFIRM: &str = "Reset & restart";
+    pub const RESET_FAILED: &str = "Aiden couldn’t reset onboarding. Try again.";
+    pub const RESET_HELD: &str = "Aiden couldn’t restart. Close any active editor or Git operation, then try again.";
     pub const TOAST_EXPORTED: &str = "Diagnostics exported. Aiden did not send the file anywhere.";
     pub const TOAST_EXPORT_FAILED: &str = "Aiden could not build a privacy-safe diagnostics export.";
     pub const TOAST_DELETED: &str = "Local diagnostic data deleted.";
@@ -109,6 +124,10 @@ pub const REVEAL_KEY: &str = "about-diagnostics-reveal";
 pub const EXPORT_KEY: &str = "about-diagnostics-export";
 pub const DELETE_KEY: &str = "about-diagnostics-delete";
 pub const DELETE_DIALOG_KEY: &str = "about-diagnostics-delete-dialog";
+pub const CRASH_ENABLE_KEY: &str = "about-diagnostics-crash-enable";
+pub const CRASH_DIALOG_KEY: &str = "about-diagnostics-crash-dialog";
+pub const RESET_KEY: &str = "about-reset";
+pub const RESET_DIALOG_KEY: &str = "about-reset-dialog";
 
 /// The version line under the app name.
 pub fn version_line(info: &AppInfoState) -> String {
@@ -395,13 +414,14 @@ fn diagnostics_group<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         Some(copy::CRASH_CAPTURE_DESCRIPTION),
         Some(hint),
         row().items_center().justify_end().child(
-            Button::new("about-diagnostics-crash-enable", copy::CRASH_CAPTURE_ENABLE)
+            Button::new(CRASH_ENABLE_KEY, copy::CRASH_CAPTURE_ENABLE)
                 .variant(Variant::Filled)
                 .size(Size::Small)
                 .icon(&aiden_icons::lucide::SHIELD_ALERT)
                 .disabled(busy)
                 .on_press(|s: &mut H, _tx: &mut Tx| {
-                    s.settings_ui_mut().about.crash_hint_open = true;
+                    let ui = s.settings_ui_mut();
+                    ui.about.diagnostics_crash.open(&mut ui.layers, Some(CRASH_ENABLE_KEY));
                 })
                 .build(p, t),
         ),
@@ -424,12 +444,62 @@ fn diagnostics_group<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     crate::widgets::settings_group(DIAGNOSTICS_KEY, copy::DIAGNOSTICS, None, rows, look)
 }
 
-/// The delete confirmation (`AlertDialog`), at the app root while open.
+fn close_crash<H: SettingsHost>(host: &mut H, _tx: &mut Tx) {
+    let ui = host.settings_ui_mut();
+    ui.about.diagnostics_crash.close(&mut ui.layers);
+}
+
+/// `enableMode`: this app has no crash-dump writer, so capture can't start. It says so and, as
+/// TS does after a failure, leaves the question open.
+fn confirm_crash<H: SettingsHost>(host: &mut H, _tx: &mut Tx) {
+    host.toast_error(copy::TOAST_CRASH_FAILED, None);
+}
+
+/// The crash capture confirmation (`AlertDialog`).
+fn crash_overlay<H: SettingsHost + 'static>(host: &H, look: &Look, viewport: (f32, f32)) -> El {
+    let state = &host.settings_ui().about.diagnostics_crash;
+    let footer = dialog_footer(
+        DialogActions {
+            key: CRASH_DIALOG_KEY,
+            cancel_label: None,
+            confirm_label: Some(copy::CRASH_DIALOG_CONFIRM),
+            confirm_hidden: false,
+            confirm_disabled: false,
+            confirm_destructive: false,
+            on_cancel: Box::new(close_crash::<H>),
+            on_confirm: Box::new(confirm_crash::<H>),
+        },
+        state,
+        &look.p,
+        &look.t,
+    );
+    alert_dialog(
+        AlertFrame {
+            key: CRASH_DIALOG_KEY,
+            title: copy::CRASH_DIALOG_TITLE,
+            description: Some(copy::CRASH_DIALOG_DESCRIPTION),
+            layer: DialogLayer::Modal,
+            viewport,
+        },
+        state,
+        None,
+        footer,
+        close_crash::<H>,
+        &look.m,
+        &look.p,
+        &look.t,
+    )
+}
+
+/// The open diagnostics confirmation (`AlertDialog`), at the app root.
 pub fn diagnostics_overlays<H: SettingsHost + 'static>(host: &H, look: &Look, viewport: (f32, f32)) -> Vec<El> {
     if !host.diagnostics_supported() {
         return Vec::new();
     }
     let ui = host.settings_ui();
+    if ui.about.diagnostics_crash.open {
+        return vec![crash_overlay(host, look, viewport)];
+    }
     if !ui.about.diagnostics_delete.open {
         return Vec::new();
     }
@@ -467,6 +537,112 @@ pub fn diagnostics_overlays<H: SettingsHost + 'static>(host: &H, look: &Look, vi
         &look.p,
         &look.t,
     )]
+}
+
+fn close_reset<H: SettingsHost>(host: &mut H, tx: &mut Tx) {
+    let ui = host.settings_ui_mut();
+    ui.about.reset.close(&mut ui.layers);
+    ui.about.reset_error = None;
+    tx.focus(RESET_KEY, true);
+}
+
+/// `resetOnboarding`: the question stays open while it runs, and says why when it fails.
+pub fn reset_onboarding<H: SettingsHost>(host: &mut H, tx: &mut Tx) {
+    if host.settings_ui().about.resetting {
+        return;
+    }
+    let about = &mut host.settings_ui_mut().about;
+    about.resetting = true;
+    about.reset_error = None;
+    let message = match host.reset_onboarding(tx) {
+        Ok(true) => return,
+        Ok(false) => copy::RESET_HELD.to_owned(),
+        Err(message) if message.is_empty() => copy::RESET_FAILED.to_owned(),
+        Err(message) => message,
+    };
+    reset_failed(host, message);
+}
+
+/// A reset that did not restart the app: the button works again and the reason is shown.
+pub fn reset_failed<H: SettingsHost>(host: &mut H, message: String) {
+    host.toast_error(&message, None);
+    let about = &mut host.settings_ui_mut().about;
+    about.reset_error = Some(message);
+    about.resetting = false;
+}
+
+/// `<FieldSet title="Reset">`.
+fn reset_group<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
+    let resetting = host.settings_ui().about.resetting;
+    let button = Button::new(RESET_KEY, if resetting { copy::RESETTING } else { copy::RESET_BUTTON })
+        .variant(Variant::Destructive)
+        .size(Size::Small)
+        .icon(if resetting { &aiden_icons::lucide::LOADER_CIRCLE } else { &aiden_icons::lucide::ROTATE_CCW })
+        .disabled(resetting)
+        .on_press(|s: &mut H, _tx: &mut Tx| {
+            let ui = s.settings_ui_mut();
+            ui.about.reset_error = None;
+            ui.about.reset.open(&mut ui.layers, Some(RESET_KEY));
+        })
+        .build(&look.p, &look.t);
+    let field = crate::widgets::field(
+        "about-reset-field",
+        copy::RESET_FIELD,
+        Some(copy::RESET_DESCRIPTION),
+        button,
+        FieldLayout::Split,
+        look,
+    );
+    crate::widgets::settings_group("about-reset-group", copy::RESET, None, vec![field], look)
+}
+
+/// The reset confirmation (`AlertDialog`), at the app root while open.
+pub fn reset_overlay<H: SettingsHost + 'static>(host: &H, look: &Look, viewport: (f32, f32)) -> Option<El> {
+    let about = &host.settings_ui().about;
+    if !about.reset.open {
+        return None;
+    }
+    let (p, t) = (&look.p, &look.t);
+    let mut state = about.reset.clone();
+    state.busy = about.resetting;
+    let footer = dialog_footer(
+        DialogActions {
+            key: RESET_DIALOG_KEY,
+            cancel_label: None,
+            confirm_label: Some(if about.resetting { copy::RESETTING } else { copy::RESET_CONFIRM }),
+            confirm_hidden: false,
+            confirm_disabled: false,
+            confirm_destructive: true,
+            on_cancel: Box::new(close_reset::<H>),
+            on_confirm: Box::new(reset_onboarding::<H>),
+        },
+        &state,
+        p,
+        t,
+    );
+    let line = |copy: &'static str| text(copy).font(t.regular).color(p.text2).wrap();
+    let mut body =
+        col().w_full().gap(8.0).child(line(copy::RESET_DIALOG_REMOVES)).child(line(copy::RESET_DIALOG_KEEPS));
+    if let Some(error) = &about.reset_error {
+        let red = p.status(aiden_ui::pal::Tone::Red);
+        body = body.child(text(error.clone()).role("alert").font(t.regular).color(red.ink).wrap());
+    }
+    Some(alert_dialog(
+        AlertFrame {
+            key: RESET_DIALOG_KEY,
+            title: copy::RESET_DIALOG_TITLE,
+            description: None,
+            layer: DialogLayer::Modal,
+            viewport,
+        },
+        &state,
+        Some(body),
+        footer,
+        close_reset::<H>,
+        &look.m,
+        p,
+        t,
+    ))
 }
 
 /// The page.
@@ -577,7 +753,7 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     if host.diagnostics_supported() {
         page = page.child(diagnostics_group(host, look));
     }
-    page
+    page.child(reset_group(host, look))
 }
 
 /// `UsageDataSettings`: the switch, its description and any caption.

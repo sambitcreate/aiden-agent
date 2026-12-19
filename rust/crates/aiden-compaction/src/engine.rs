@@ -21,6 +21,7 @@ use crate::prompts::{
     SUMMARIZATION_PROMPT, SUMMARIZATION_SYSTEM_PROMPT, TURN_PREFIX_SUMMARIZATION_PROMPT, UPDATE_SUMMARIZATION_PROMPT,
 };
 use crate::summary_runtime::{CacheRetention, SummaryRequestMeta, SummaryRuntimePort};
+use crate::vcc::{LocalCompileInput, LocalCompiler, VccFailureCode};
 
 /// `CompactionSettings`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -423,7 +424,7 @@ pub struct Preparation {
     pub settings: CompactionSettings,
 }
 
-fn compaction_message(entry: &SessionEntry) -> Option<AgentMessage> {
+pub(crate) fn compaction_message(entry: &SessionEntry) -> Option<AgentMessage> {
     match &entry.kind {
         EntryKind::Message { message } => Some(message.clone()),
         EntryKind::BranchSummary { summary, from_id } => Some(AgentMessage::BranchSummary(BranchSummaryMessage {
@@ -778,6 +779,8 @@ pub struct SummaryRequestContext<'a> {
     pub signal: &'a CancelSignal,
     /// Request timestamp.
     pub now: f64,
+    /// Shrinks a request that does not fit the window; without it such a request fails.
+    pub local_compiler: Option<&'a LocalCompiler>,
 }
 
 /// `compactWithRequest(preparation, …)`.
@@ -788,110 +791,123 @@ pub async fn compact(
     compact_with_budget_recovery(preparation, context).await.map(|(result, _)| result)
 }
 
-const MAX_BOUNDED_CHANNEL_CHARS: usize = 8_000;
 const RECOVERY_REDUCTION_ATTEMPTS: usize = 3;
 
-/// Deterministic bounded channel reduction when a summary request exceeds the model window
-/// (`summary_request_tokens`). Keeps a representative head and tail within `max_chars`.
-fn bounded_channel_digest(messages: &[AgentMessage], max_chars: usize, now: f64) -> Vec<AgentMessage> {
-    let conversation = serialize_conversation(&convert_to_llm(messages));
-    let char_count = conversation.chars().count();
-    let text = if char_count <= max_chars {
-        conversation
-    } else if max_chars < 64 {
-        conversation.chars().take(max_chars).collect()
-    } else {
-        let marker = "\n\n[... reduced for summary context budget ...]\n\n";
-        let budget = max_chars.saturating_sub(marker.chars().count());
-        let head_len = budget / 2;
-        let tail_len = budget - head_len;
-        let head: String = conversation.chars().take(head_len).collect();
-        let tail: String = conversation.chars().skip(char_count.saturating_sub(tail_len)).collect();
-        format!("{head}{marker}{tail}")
-    };
-    vec![AgentMessage::user_text(text, now)]
+/// The code of a local compiler failure; [`CompactionError::message`] is its closed text.
+pub const SUMMARY_LOCAL_COMPILER: &str = "local_compiler";
+
+/// `recoveryChannelInput`: one prepared compaction channel as a self-contained compiler input.
+fn recovery_channel_input(
+    messages: &[AgentMessage],
+    preparation: &Preparation,
+    context_window: f64,
+) -> LocalCompileInput {
+    let id = |index: usize| format!("budget-recovery:{index}");
+    LocalCompileInput {
+        branch: messages
+            .iter()
+            .enumerate()
+            .map(|(index, message)| SessionEntry {
+                id: id(index),
+                parent_id: index.checked_sub(1).map(id),
+                timestamp: message.timestamp(),
+                kind: EntryKind::Message { message: message.clone() },
+            })
+            .collect(),
+        preparation: Preparation {
+            messages_to_summarize: messages.to_vec(),
+            turn_prefix_messages: Vec::new(),
+            retained_tail: Vec::new(),
+            is_split_turn: false,
+            previous_summary: None,
+            ..preparation.clone()
+        },
+        context_window,
+    }
 }
 
-fn fit_channel_prompt<F>(
+/// `reduceChannel`: the request for one channel. A request that fits is sent as it is. Otherwise
+/// the local compiler shrinks the channel to the room left by everything else the request holds:
+/// its prompt, the preserved prior checkpoint, the output allowance and the safety reserve.
+async fn fit_channel<F>(
     messages: &[AgentMessage],
-    model: &Model,
-    now: f64,
+    preparation: &Preparation,
+    context: &SummaryRequestContext<'_>,
     build: F,
 ) -> Result<(SummaryPrompt, Option<crate::diagnostics::CompactionSummaryBudgetError>), CompactionError>
 where
     F: Fn(&[AgentMessage]) -> SummaryPrompt,
 {
+    let measure = |prompt: &SummaryPrompt| crate::diagnostics::summary_request_tokens(prompt, context.model);
     let prompt = build(messages);
-    let initial = crate::diagnostics::summary_request_tokens(&prompt, model);
-    if initial.over_budget_tokens() <= 0.0 {
+    let over = measure(&prompt);
+    if over.over_budget_tokens() <= 0.0 {
         return Ok((prompt, None));
     }
-    let empty_prompt = build(&[AgentMessage::user_text("", now)]);
-    let empty_budget = crate::diagnostics::summary_request_tokens(&empty_prompt, model);
-    if empty_budget.over_budget_tokens() >= 0.0 {
-        return Err(CompactionError { code: SUMMARY_BUDGET, message: initial.to_string() });
-    }
-    let spare = (-empty_budget.over_budget_tokens()).floor().max(0.0);
-    let mut char_budget = ((spare * 4.0) as usize).min(MAX_BOUNDED_CHANNEL_CHARS);
+    let Some(compiler) = context.local_compiler.filter(|_| !messages.is_empty()) else {
+        return Err(CompactionError { code: SUMMARY_BUDGET, message: over.to_string() });
+    };
+    let failed = |code: VccFailureCode| CompactionError {
+        code: if code == VccFailureCode::Cancelled { SUMMARY_ABORTED } else { SUMMARY_LOCAL_COMPILER },
+        message: code.message().to_owned(),
+    };
+    let mut content_budget = -measure(&build(&[AgentMessage::user_text("", context.now)])).over_budget_tokens();
     for _ in 0..RECOVERY_REDUCTION_ATTEMPTS {
-        let reduced = bounded_channel_digest(messages, char_budget, now);
-        let candidate = build(&reduced);
-        let check = crate::diagnostics::summary_request_tokens(&candidate, model);
-        if check.over_budget_tokens() <= 0.0 {
-            return Ok((candidate, Some(initial)));
-        }
-        char_budget /= 2;
-        if char_budget == 0 {
+        if content_budget <= 0.0 {
             break;
         }
+        let window = content_budget + preparation.settings.reserve_tokens;
+        let input = recovery_channel_input(messages, preparation, window);
+        let local = compiler(input, context.signal.clone()).await.map_err(failed)?;
+        let reduced = build(&[AgentMessage::user_text(local.summary, context.now)]);
+        let spare = -measure(&reduced).over_budget_tokens();
+        if spare >= 0.0 {
+            return Ok((reduced, Some(over)));
+        }
+        // The compiler's estimate differs from the request guard, for example on dense Unicode:
+        // tighten by the measured overshoot.
+        content_budget += spare;
     }
-    Err(CompactionError { code: SUMMARY_BUDGET, message: initial.to_string() })
+    Err(failed(VccFailureCode::InsufficientReduction))
 }
 
-/// `compact` with preflight summary-budget checking and bounded channel reduction when an
-/// oversized history exceeds the target model's context window. Returns the optional initial
-/// budget error if recovery ran.
+/// `compact`, with every request checked against the model window first. A channel that does not
+/// fit is reduced by the context's local compiler; the summary is still the model's. Returns the
+/// first budget error when that happened.
 pub async fn compact_with_budget_recovery(
     preparation: &Preparation,
     context: SummaryRequestContext<'_>,
 ) -> Result<(CompactionResult, Option<crate::diagnostics::CompactionSummaryBudgetError>), CompactionError> {
     let reserve = preparation.settings.reserve_tokens;
     let model = context.model;
-    let mut budget_failure = None;
-    let (mut summary, usage) = if preparation.is_split_turn && !preparation.turn_prefix_messages.is_empty() {
-        let mut history = ("No prior history.".to_owned(), None);
-        if !preparation.messages_to_summarize.is_empty() {
-            let (prompt, recovered) =
-                fit_channel_prompt(&preparation.messages_to_summarize, model, context.now, |msgs| {
-                    summary_prompt(
-                        msgs,
-                        model,
-                        reserve,
-                        context.custom_instructions,
-                        preparation.previous_summary.as_deref(),
-                    )
-                })?;
-            budget_failure = budget_failure.or(recovered);
-            let (text, usage) = request(&context, prompt, "Summarization").await?;
-            history = (text, Some(usage));
-        }
-        let (prompt, recovered) = fit_channel_prompt(&preparation.turn_prefix_messages, model, context.now, |msgs| {
-            turn_prefix_prompt(msgs, model, reserve)
-        })?;
-        budget_failure = budget_failure.or(recovered);
-        let (prefix, prefix_usage) = request(&context, prompt, "Turn prefix summarization").await?;
-        let usage = match history.1 {
-            Some(h) => add_usage(&h, &prefix_usage),
-            None => prefix_usage,
-        };
-        (format!("{}\n\n---\n\n**Turn Context (split turn):**\n\n{prefix}", history.0), usage)
-    } else {
-        let (prompt, recovered) = fit_channel_prompt(&preparation.messages_to_summarize, model, context.now, |msgs| {
-            summary_prompt(msgs, model, reserve, context.custom_instructions, preparation.previous_summary.as_deref())
-        })?;
-        budget_failure = budget_failure.or(recovered);
-        request(&context, prompt, "Summarization").await?
+    let history_prompt = |messages: &[AgentMessage]| {
+        summary_prompt(messages, model, reserve, context.custom_instructions, preparation.previous_summary.as_deref())
     };
+    let split = preparation.is_split_turn && !preparation.turn_prefix_messages.is_empty();
+    let history = if split && preparation.messages_to_summarize.is_empty() {
+        None
+    } else {
+        Some(fit_channel(&preparation.messages_to_summarize, preparation, &context, history_prompt).await?)
+    };
+    let prefix = if split {
+        let build = |messages: &[AgentMessage]| turn_prefix_prompt(messages, model, reserve);
+        Some(fit_channel(&preparation.turn_prefix_messages, preparation, &context, build).await?)
+    } else {
+        None
+    };
+    let mut budget_failure = None;
+    let (mut summary, mut usage) = ("No prior history.".to_owned(), None);
+    if let Some((prompt, recovered)) = history {
+        budget_failure = recovered;
+        let (text, used) = request(&context, prompt, "Summarization").await?;
+        (summary, usage) = (text, Some(used));
+    }
+    if let Some((prompt, recovered)) = prefix {
+        budget_failure = budget_failure.or(recovered);
+        let (text, used) = request(&context, prompt, "Turn prefix summarization").await?;
+        summary = format!("{summary}\n\n---\n\n**Turn Context (split turn):**\n\n{text}");
+        usage = Some(usage.map_or(used.clone(), |history| add_usage(&history, &used)));
+    }
     let (read, modified) = compute_file_lists(&preparation.file_ops);
     summary.push_str(&format_file_operations(&read, &modified));
     let details = aiden_json::json!({ "readFiles": read, "modifiedFiles": modified });
@@ -899,7 +915,7 @@ pub async fn compact_with_budget_recovery(
         CompactionResult {
             summary,
             tokens_before: preparation.tokens_before,
-            usage: Some(usage),
+            usage,
             retained_tail: preparation.retained_tail.clone(),
             details,
         },

@@ -7,6 +7,7 @@
 #![forbid(unsafe_code)]
 
 pub mod application;
+pub mod assistant_tool;
 pub mod bot_delivery;
 pub mod bot_routine;
 pub mod chat_creation;
@@ -21,6 +22,7 @@ pub mod link_trigger;
 pub mod notification;
 pub mod parse;
 pub mod presentation;
+pub mod project_tool;
 pub mod remote_approval;
 pub mod remote_schedules;
 pub mod restoration;
@@ -51,9 +53,9 @@ pub use execution::{
 pub use guard::{
     ASSISTANT_SCHEDULE_EXECUTION_PROFILE, ProviderBindingInput, SCHEDULED_TASK_MCP_SERVER_ID_LIMIT,
     SCHEDULED_TASK_MCP_SERVER_LIMIT, ScheduledTaskExecutionBoundary, assert_assistant_schedule_execution_boundary,
-    assert_safe_scheduled_prompt, assert_scheduled_provider_fingerprint, is_silent_assistant_schedule_response,
-    recommended_scheduled_permission, scheduled_provider_fingerprint, scheduled_task_allows_web_search,
-    scheduled_task_generation_mode, validate_scheduled_mcp_server_ids,
+    assert_safe_scheduled_prompt, assert_scheduled_generation_provider, assert_scheduled_provider_fingerprint,
+    is_silent_assistant_schedule_response, recommended_scheduled_permission, scheduled_provider_fingerprint,
+    scheduled_task_allows_web_search, scheduled_task_generation_mode, validate_scheduled_mcp_server_ids,
 };
 pub use notification::{
     ScheduledNotificationDependencies, ScheduledNotificationErrorStage, ScheduledNotificationHandle,

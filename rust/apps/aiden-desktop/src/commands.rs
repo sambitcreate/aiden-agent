@@ -29,7 +29,8 @@ fn displayed_chats(s: &App) -> Vec<String> {
 
 /// `chat.previous` / `chat.next` (`sidebarChatNavigationTargets`): the neighbour in the
 /// displayed order; nothing at either end, and nothing when no chat is open.
-fn step_chat(s: &mut App, previous: bool) {
+fn step_chat(s: &mut App, previous: bool, tx: &mut Tx) {
+    tx.instant();
     if crate::dock_badge::step_inbox_chat(s, previous) {
         return;
     }
@@ -43,7 +44,8 @@ fn step_chat(s: &mut App, previous: bool) {
 }
 
 /// `chat.jump.N`: the chat the sidebar numbers N (`createSidebarChatShortcutAssignments`).
-fn jump(s: &mut App, number: usize) {
+fn jump(s: &mut App, number: usize, tx: &mut Tx) {
+    tx.instant();
     let chats = displayed_chats(s);
     let assignments = aiden_keymap::chat_shortcuts::create_sidebar_chat_shortcut_assignments([chats.as_slice()]);
     if let Some(assignment) = assignments.into_iter().find(|a| a.number == number) {
@@ -53,7 +55,7 @@ fn jump(s: &mut App, number: usize) {
 
 macro_rules! jumps {
     ($($id:ident => $n:expr),* $(,)?) => {
-        [$(CommandHandler::new(CommandId::$id, |s: &mut App, _| jump(s, $n))),*]
+        [$(CommandHandler::new(CommandId::$id, |s: &mut App, tx| jump(s, $n, tx))),*]
     };
 }
 
@@ -66,11 +68,17 @@ pub fn handlers() -> Vec<CommandHandler<App>> {
     let mut out = vec![
         CommandHandler::new(CommandId::ChatNew, |s: &mut App, _| s.new_chat(None)),
         CommandHandler::new(CommandId::ChatNewIn, |s: &mut App, tx| aiden_shell::host::SidebarHost::new_chat_in(s, tx)),
-        CommandHandler::new(CommandId::ChatPrevious, |s: &mut App, _| step_chat(s, true)),
-        CommandHandler::new(CommandId::ChatNext, |s: &mut App, _| step_chat(s, false)),
+        CommandHandler::new(CommandId::ChatPrevious, |s: &mut App, tx| step_chat(s, true, tx)),
+        CommandHandler::new(CommandId::ChatNext, |s: &mut App, tx| step_chat(s, false, tx)),
         CommandHandler::new(CommandId::SidebarToggle, |s: &mut App, tx| split_event(s, SplitEvent::Toggle, tx)),
-        CommandHandler::new(CommandId::NavigateBack, |s: &mut App, _| s.traverse_history(-1)),
-        CommandHandler::new(CommandId::NavigateForward, |s: &mut App, _| s.traverse_history(1)),
+        CommandHandler::new(CommandId::NavigateBack, |s: &mut App, tx| {
+            tx.instant();
+            s.traverse_history(-1);
+        }),
+        CommandHandler::new(CommandId::NavigateForward, |s: &mut App, tx| {
+            tx.instant();
+            s.traverse_history(1);
+        }),
         CommandHandler::new(CommandId::SettingsOpen, |s: &mut App, _| s.navigate(Route::Settings { section: None })),
         // NOTE R-sched-A2: Go → Scheduled (`scheduled.open`) opens the Scheduled view.
         CommandHandler::new(CommandId::ScheduledOpen, |s: &mut App, _| crate::hosts::scheduled::open_scheduled_view(s)),
@@ -105,6 +113,12 @@ pub fn handlers() -> Vec<CommandHandler<App>> {
                 && s.transcript.fork_busy_reason.is_none()
                 && crate::chat_copy_export::has_completed_fork_turn(s)
         }),
+        CommandHandler::new(CommandId::ChatMoveToWorkspace, |s: &mut App, tx| {
+            if let Some(id) = s.open_chat_id().map(str::to_owned) {
+                crate::attach_workspace::open(s, &id, tx);
+            }
+        })
+        .enabled_when(|s| s.open_chat_id().is_some_and(|id| crate::attach_workspace::blocked_reason(s, id).is_none())),
         CommandHandler::new(CommandId::ChatCopyLatest, |s: &mut App, tx| {
             if let Some(id) = s.open_chat_id().map(str::to_owned) {
                 crate::chat_copy_export::copy_latest_response(s, &id, tx);
@@ -309,6 +323,14 @@ pub fn is_text_field(focused: Option<&str>) -> bool {
 /// (Rune names no focused key for a field whose words hold a link, so the canvas is asked by path.)
 pub fn is_typing(s: &App, tx: &Tx) -> bool {
     is_text_field(tx.focused()) || s.design_pane.shell.typing_in_item(tx)
+}
+
+/// F6 and ⇧F6 from a surface mounted beside the chat shell (the Environment panel, a floating
+/// viewer); the shell hears its own.
+pub fn area_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    matches!(s.route(), Route::Home | Route::Chat { .. })
+        && !s.modal_open()
+        && aiden_shell::split::area_key_beside_shell(s, ev, tx)
 }
 
 /// Runs the command a key press names. True when one ran.

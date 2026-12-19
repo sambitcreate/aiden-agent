@@ -6,6 +6,8 @@
 mod legacy_pi_credential_migration_core;
 mod pi_credential_store;
 mod pi_credential_store_core;
+mod provider_credential_rotation_core;
+mod provider_key_policy;
 mod secret_map_core;
 mod secrets;
 mod secure_storage_core;

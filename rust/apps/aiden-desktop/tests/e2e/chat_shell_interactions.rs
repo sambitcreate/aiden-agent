@@ -1,8 +1,6 @@
 //! port-of: tests/e2e/chat-shell-interactions.spec.ts
 //!
-//! Shell and composer interactions driven through [`AppHarness`]. Cases outside the v0.1 surface
-//! (`Command+K` command palette, Inbox view, Find in chat / tall code block, compaction engines,
-//! and browser/Environment panels) are excluded in the desktop ledger shard.
+//! Shell and composer interactions driven through [`AppHarness`].
 
 use std::path::Path;
 
@@ -391,11 +389,19 @@ fn sidebar_overflow_menus_stay_to_the_right_of_the_sidebar() {
     assert!((sidebar_rect[2] - 340.0).abs() <= 1.0);
 
     // Open an overflow menu on a group near the bottom and verify it clears sidebar and stays inside viewport.
-    let target = app.button("Actions for Overflow fixture 12").expect("overflow group actions");
+    // A workspace without a folder says so in its name (`workspaceAccessibleName`).
+    let name = app
+        .all("button")
+        .iter()
+        .filter_map(aiden_rune_test::Node::name)
+        .find(|name| name.starts_with("Actions for Overflow fixture 12, No folder"))
+        .expect("overflow group actions")
+        .to_owned();
+    let target = app.button(&name).expect("overflow group actions");
     let (tx, ty) = target.center();
     app.h.rt.pointer_move(tx, ty);
     app.pump();
-    app.click_button("Actions for Overflow fixture 12");
+    app.click_button(&name);
     let gmenu = app.h.by_key(GROUP_MENU).expect("group menu");
     assert!(gmenu.info.rect[0] >= sidebar_rect[0] + sidebar_rect[2] - 0.5);
     assert!(gmenu.info.rect[1] >= 0.0 && gmenu.info.rect[1] + gmenu.info.rect[3] <= 800.0);
@@ -2243,4 +2249,97 @@ fn a_local_model_without_effort_levels_offers_the_reasoning_switch() {
     app.click_role("switch", "Show local model reasoning");
     app.wait_until("the switch turns on", |a| a.role("switch", "Hide local model reasoning").is_some());
     assert_eq!(app.state().providers.selection.thinking_level.as_deref(), Some("high"), "the stop keeps its effort");
+}
+
+/// ts: compaction commands keep cancellation available for every engine
+#[test]
+fn compaction_commands_keep_cancellation_available_for_every_engine() {
+    use aiden_generation_core::compaction::CompactionEngine;
+    let mut app = launched();
+    app.send("Create a chat for compaction command testing.");
+    app.wait_for_reply(E2E_ASSISTANT_RESPONSE);
+    let chat = app.state().open_chat_id().expect("the open chat").to_owned();
+    let before = app.state().transcript.messages.len();
+    // Even the instant local engine waits for Cancel, as the TS case holds its IPC open.
+    app.h.update(|s, _| s.turns.test_seams.hold_compactions = true);
+
+    for (command, engine, status) in [
+        ("/compact", None, "Compacting chat…"),
+        ("/compact-LLM", Some(CompactionEngine::Llm), "Compacting with LLM…"),
+        ("/compact-VCC", Some(CompactionEngine::Vcc), "Compacting with pi-vcc…"),
+    ] {
+        app.fill(COMPOSER_INPUT_KEY, command);
+        app.wait_until("the slash palette", |a| a.role("listbox", "Slash commands").is_some());
+        app.press("Enter");
+        app.wait_until("the compaction status", |a| {
+            a.all("status").iter().any(|n| n.name().is_some_and(|text| text.starts_with(status)))
+        });
+        assert_eq!(app.state().turns.compaction_runs.get(&chat).map(|run| run.engine), Some(engine), "{command}");
+        assert!(app.button("Cancel").is_some(), "{command} can be cancelled");
+        // Typing stays open during compaction; submissions queue behind it.
+        app.fill(COMPOSER_INPUT_KEY, "still typing");
+        assert_eq!(app.state().composer.edit.text, "still typing");
+        app.fill(COMPOSER_INPUT_KEY, "");
+        app.click_button("Cancel");
+        app.wait_until("the cancelled compaction to end", |a| {
+            a.button("Cancel").is_none() && !a.state().turns.manual_compacting.contains_key(&chat)
+        });
+        app.fill(COMPOSER_INPUT_KEY, "typed after");
+        assert_eq!(app.state().composer.edit.text, "typed after");
+    }
+    assert_eq!(app.state().transcript.messages.len(), before, "a cancelled compaction left nothing behind");
+
+    // Another session command must not inherit compaction's cancellation affordance.
+    app.fill(COMPOSER_INPUT_KEY, "/export");
+    app.wait_until("the slash palette", |a| a.role("listbox", "Slash commands").is_some());
+    app.press("Enter");
+    app.wait_until("the export status", |a| a.role("status", "Exporting chat…").is_some());
+    assert!(app.button("Cancel").is_none());
+    app.answer_file_dialog(None);
+    app.wait_until("the export to end", |a| a.role("status", "Exporting chat…").is_none());
+}
+
+/// ts: Find in chat brings each match into view, even far apart in one tall code block
+#[test]
+fn find_in_chat_brings_each_match_into_view_even_far_apart_in_one_tall_code_block() {
+    use aiden_feature_transcript::chat_find_bar::{CHAT_FIND_INPUT_KEY, CHAT_FIND_STATUS_KEY, match_highlight_key};
+    let mut app = launched();
+    let workspace = active_workspace_id(&app);
+    let ids = seed_chats(&mut app, &workspace, &[("find-tall-block", "Tall code block", "Show the log")]);
+    let mut lines: Vec<String> = (1..=150).map(|line| format!("line {line}")).collect();
+    lines[1] = "needle near the top".to_owned();
+    lines[148] = "needle near the bottom".to_owned();
+    let content = format!("Here it is:\n\n```\n{}\n```", lines.join("\n"));
+    app.state()
+        .services
+        .chats
+        .append_message(&ids[0], &json!({ "role": "assistant", "content": content.as_str() }), AppendMeta::default())
+        .expect("append the tall reply");
+    app.press("mod+1");
+    app.wait_until("the tall reply", |a| a.has_text_containing("Here it is:"));
+
+    // The painted current match sits inside the visible conversation.
+    let visible = |app: &AppHarness, index: usize| {
+        let key = match_highlight_key(index);
+        let Some([_, y, _, h]) = app.h.by_key(&key).map(|n| n.info.rect) else { return false };
+        let [_, top, _, height] =
+            app.h.by_key(aiden_feature_transcript::list::SCROLL_KEY).expect("the conversation").info.rect;
+        h > 0.0 && y >= top && y + h <= top + height
+    };
+    let status = |app: &AppHarness| {
+        app.h
+            .by_key(CHAT_FIND_STATUS_KEY)
+            .and_then(|n| n.info.text.clone().or(n.info.label.clone()))
+            .unwrap_or_default()
+    };
+    app.h.focus(COMPOSER_INPUT_KEY);
+    app.press("mod+f");
+    app.wait_until("the find bar", |a| a.h.focused().is_some_and(|k| k.ends_with(CHAT_FIND_INPUT_KEY)));
+    app.type_text("needle");
+    app.wait_until("the first match in view", |a| status(a) == "1 of 2" && visible(a, 0));
+    assert!(!visible(&app, 1), "the block is too tall to show both matches");
+    app.press("Enter");
+    app.wait_until("the second match in view", |a| status(a) == "2 of 2" && visible(a, 1));
+    app.press("shift+Enter");
+    app.wait_until("the first match in view again", |a| status(a) == "1 of 2" && visible(a, 0));
 }

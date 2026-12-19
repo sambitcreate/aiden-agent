@@ -1148,7 +1148,7 @@ impl SubagentSupervisor {
             nested_projection_failures: std::sync::Mutex::new(HashSet::new()),
             tree_sealed_expired: AtomicBool::new(false),
             time_limit: SubagentTimeLimit::Chat,
-            cancellation_grace_ms: 250,
+            cancellation_grace_ms: crate::child_runtime::DEFAULT_SUBAGENT_CANCELLATION_GRACE_MS,
             max_active: 2,
             compaction_engine: None,
             workspace_root: "/workspace".to_owned(),

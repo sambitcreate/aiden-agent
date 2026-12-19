@@ -219,7 +219,7 @@ pub async fn memory_facts_still_approved(facts: &[String], approved: Option<&App
 
 /// `replayable(model, options)`: whether a request can be replayed faithfully without retaining
 /// callbacks, headers or opaque authority. Matches the cache-warming rule.
-fn replayable(model: &Model, options: Option<&SideCallRequestOptions>) -> bool {
+pub(crate) fn replayable(model: &Model, options: Option<&SideCallRequestOptions>) -> bool {
     let Some(options) = options else { return true };
     !(options.stream.cache_retention == Some(CacheRetention::None)
         || !options.stream.headers.is_empty()
@@ -453,11 +453,13 @@ pub fn chat_side_call_prefixes() -> &'static SideCallPrefixLedger {
 /// rewrote the chat's prefix on purpose, so no side call continues the pre-compaction request.
 pub fn chat_prompt_prefix_compacted(chat_id: &str) {
     chat_side_call_prefixes().forget(chat_id);
+    crate::cache_telemetry::chat_prompt_cache_telemetry().reset(chat_id);
 }
 
 /// `forgetChatPromptCacheState(chatId)`: the chat was deleted or its context profile dropped.
 pub fn forget_chat_prompt_cache_state(chat_id: &str) {
     chat_side_call_prefixes().forget(chat_id);
+    crate::cache_telemetry::chat_prompt_cache_telemetry().forget(chat_id);
 }
 
 /// `withSideCallPrefixLedger(streamFn, { ledger, chatKey, approvedMemoryFacts, workspaceRevision })`:

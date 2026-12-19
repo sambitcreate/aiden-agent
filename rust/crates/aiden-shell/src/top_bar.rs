@@ -439,22 +439,23 @@ pub fn chat_top_bar<H: ShellHost>(h: &H, inset: Option<f32>, look: &Look) -> El 
     let mut heading = if started_by_chat.is_some() || forked_from.is_some() {
         let mut col_heading =
             rune::col().role("heading").level(1).label(data.title.clone()).min_w(title_min_w).child(title);
-        if let Some((lead_id, lead_title)) = started_by_chat {
-            let label = crate::host::started_by_chat_label(&lead_title);
-            let deleted = lead_title.trim().is_empty();
-            let lineage_content = if deleted {
-                text(label).key("chat-started-by-chat-source").font(look.t.small).color(p.text2).truncate().min_w(0.0)
-            } else {
-                let target_id = lead_id.clone();
-                rune::el()
+        if let Some((label, lead_path)) = started_by_chat {
+            let lineage_content = match lead_path {
+                None => text(label)
+                    .key("chat-started-by-chat-source")
+                    .font(look.t.small)
+                    .color(p.text2)
+                    .truncate()
+                    .min_w(0.0),
+                Some(lead_path) => rune::el()
                     .key("chat-started-by-chat-source")
                     .role("button")
                     .label(label.clone())
                     .focusable(true)
                     .min_w(0.0)
                     .radius(RADII.control)
-                    .on_press_tx(move |s: &mut H, tx| ChatTopBarHost::open_started_by_chat(s, &target_id, tx))
-                    .child(text(label).font(look.t.small).color(p.text2).truncate().min_w(0.0))
+                    .on_press_tx(move |s: &mut H, tx| ChatTopBarHost::open_started_by_chat(s, &lead_path, tx))
+                    .child(text(label).font(look.t.small).color(p.text2).truncate().min_w(0.0)),
             };
             let lineage = row()
                 .key("chat-started-by-chat")
@@ -598,6 +599,15 @@ pub fn workspace_chip_menu<H: ShellHost>(h: &H, _cx: &Cx<H>, look: &Look) -> Opt
         entries.push(MenuEntry::Label(status));
     }
     entries.push(MenuEntry::Separator);
+    if let Some(item) = info.move_chat {
+        let (label, glyph) = if item.attach {
+            ("Attach to workspace\u{2026}", &lucide::FOLDER_PLUS)
+        } else {
+            ("Move to workspace\u{2026}", &lucide::ARROW_RIGHT_LEFT)
+        };
+        entries.push(MenuEntry::Item(MenuItem::new("move-chat", label).icon(glyph).disabled(item.disabled)));
+        entries.push(MenuEntry::Separator);
+    }
     if chip.access {
         let reveal_label = if look.mac() { "Show in Finder" } else { "Open folder" };
         entries.push(MenuEntry::Item(MenuItem::new("open-folder", reveal_label).icon(&lucide::FOLDER_OPEN)));
@@ -634,6 +644,7 @@ pub fn workspace_chip_menu<H: ShellHost>(h: &H, _cx: &Cx<H>, look: &Look) -> Opt
             "copy-folder-path" => WorkspaceChipAction::CopyFolderPath,
             "copy-branch-name" => WorkspaceChipAction::CopyBranchName,
             "workspace-settings" => WorkspaceChipAction::OpenWorkspaceSettings,
+            "move-chat" => WorkspaceChipAction::MoveChat,
             _ => return,
         };
         ChatTopBarHost::workspace_chip_action(s, action, tx);

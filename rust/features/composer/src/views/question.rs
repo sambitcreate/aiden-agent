@@ -193,6 +193,19 @@ pub fn ask_user_question_composer<H: ComposerHost + 'static>(
     p: &Pal,
     t: &Type,
 ) -> El {
+    ask_user_question_composer_within::<H>(prompt, state, focused, None, p, t)
+}
+
+/// [`ask_user_question_composer`] in a window `window_height` tall: the card stays within
+/// `max-h-[min(60dvh,36rem)]` and its question and options scroll between the tabs and the actions.
+pub fn ask_user_question_composer_within<H: ComposerHost + 'static>(
+    prompt: &AskUserQuestionPrompt,
+    state: &QuestionState,
+    focused: bool,
+    window_height: Option<f32>,
+    p: &Pal,
+    t: &Type,
+) -> El {
     let count = prompt.questions.len();
     let active = state.active.min(count.saturating_sub(1));
     let Some(question) = prompt.questions.get(active) else { return el() };
@@ -237,6 +250,26 @@ pub fn ask_user_question_composer<H: ComposerHost + 'static>(
             t,
         )
         .role("tab")
+        // The card's own `onKeyDown`: the arrows move to the question and keep focus on its tab.
+        .on_key_preview(move |h: &mut H, ev: &KeyEvent, tx: &mut Tx| {
+            if ev.mods.cmd || ev.mods.ctrl || ev.mods.alt || h.composer().question.submitting {
+                return false;
+            }
+            let count = h.snapshot().question.as_ref().map_or(0, |q| q.questions.len());
+            if count == 0 {
+                return false;
+            }
+            let next = match ev.key {
+                Key::Right => (i + 1) % count,
+                Key::Left => (i + count - 1) % count,
+                Key::Home => 0,
+                Key::End => count - 1,
+                _ => return false,
+            };
+            h.composer_mut().question.move_to(next, count);
+            tx.focus(tab_key(next), true);
+            true
+        })
         .focus_selected(selected)
         .controls("ask-user-question-panel");
         if selected {
@@ -378,6 +411,8 @@ pub fn ask_user_question_composer<H: ComposerHost + 'static>(
                     .min_h(32.0)
                     .py(4.0)
                     .on_edit(move |h: &mut H| h.composer_mut().question.custom_drafts.entry(active).or_default())
+                    // `onChange`: the typed answer counts at once, so leaving by a tab keeps it.
+                    .on_input_change(|h: &mut H, _tx: &mut Tx| h.composer_mut().question.custom_changed())
                     .on_submit(move |h: &mut H, tx: &mut Tx| {
                         if h.composer().question.custom_drafts.get(&active).is_some_and(|e| e.is_composing()) {
                             return;
@@ -454,7 +489,7 @@ pub fn ask_user_question_composer<H: ComposerHost + 'static>(
     ));
     let footer = col().w_full().mt(12.0).min_h(48.0).px(6.0).gap(8.0).child(custom).child(actions);
 
-    let panel = col()
+    let mut panel = col()
         .key("ask-user-question-panel")
         .role("tabpanel")
         .label(tab_name(active, &question.header))
@@ -466,10 +501,14 @@ pub fn ask_user_question_composer<H: ComposerHost + 'static>(
         .child(text(question.question.clone()).role("heading").level(2).font(t.strong).color(p.text).wrap().mt(12.0))
         .child(text(format!("{} of {count} · {mode}", active + 1)).font(t.small).color(p.text2).wrap().mt(4.0))
         .child(options);
+    if window_height.is_some() {
+        // `min-h-0 overflow-y-auto`.
+        panel = panel.shrink().min_h(0.0).scroll(rune::ScrollSpec::default());
+    }
 
     // `.composer-shell .ask-user-question-shell -mt-1 p-2.5 bg-popover shadow-composer`, with the
     // shell's `:focus-within` tint.
-    let card = shadows(
+    let mut card = shadows(
         col()
             .key(QUESTION_KEY)
             .role("region")
@@ -486,6 +525,10 @@ pub fn ask_user_question_composer<H: ComposerHost + 'static>(
             .child(footer),
         p.elevation.composer,
     );
+
+    if let Some(height) = window_height {
+        card = card.max_h((height * 0.6).min(576.0));
+    }
 
     let mut out = col().key("ask-user-question-composer").w_full().child(card);
     if !state.custom_open && !state.submitting {

@@ -8,6 +8,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod page;
 pub mod snap;
 pub mod stories;
 pub mod variant;

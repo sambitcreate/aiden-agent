@@ -118,6 +118,9 @@ pub struct TurnTestSeams {
     pub hold_copy_visible_history: bool,
     /// Holds `start_turn_with` after chat creation + user-message append, before draft promotion & generation start.
     pub hold_after_append: bool,
+    /// Makes a manual compaction wait for its cancellation before it runs, so a local engine that
+    /// finishes at once has a busy state to act on.
+    pub hold_compactions: bool,
     /// Held copies waiting for [`complete_pending_copies`].
     pub pending_copies: Vec<PendingCopy>,
     /// Held post-append sends waiting for [`release_pending_post_append_starts`].

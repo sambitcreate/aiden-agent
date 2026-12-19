@@ -16,6 +16,7 @@ pub mod approval_v2;
 pub mod authority_v2;
 pub mod background_runtime;
 pub mod capability_profile;
+pub mod chat_activity;
 pub mod chat_batch;
 pub mod child_runtime;
 pub mod contracts;

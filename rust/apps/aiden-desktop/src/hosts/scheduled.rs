@@ -130,7 +130,9 @@ pub(crate) fn open_scheduled_view(app: &mut App) {
 
 /// NOTE R-sched-A2: the Scheduled view's look at the window size.
 pub(crate) fn scheduled_view_look(app: &App, p: aiden_ui::Pal, t: aiden_ui::Type) -> ScheduledLook {
-    ScheduledLook::new(p, t).with_motion(aiden_ui::Motion::new(app.system_reduced_motion)).with_viewport(app.viewport())
+    // The app's own Reduce Motion setting counts, not only the system's.
+    let (_, _, motion) = crate::hosts::kit(app);
+    ScheduledLook::new(p, t).with_motion(motion).with_viewport(app.viewport())
 }
 
 /// Settings → Storage page view registered in `hosts/settings.rs`.
@@ -444,9 +446,6 @@ fn refresh_editor_scripts(app: &mut App) {
     }
 }
 
-/// `ASSISTANT_AUTOMATION_DRAFT`.
-const ASSISTANT_AUTOMATION_DRAFT: &str = "Create an automation that ";
-
 /// The revision the view last read for `task_id` (`expectedUpdatedAt` on a lifecycle call).
 impl App {
     fn scheduled_task_updated_at(&self, task_id: &str) -> Option<i64> {
@@ -493,7 +492,8 @@ impl ScheduledViewHost for App {
     /// `requestAssistantAutomationComposer`: Aiden drafts the automation in a new chat (the
     /// desktop has no Assistant dock yet), with the suggestion or the starter sentence.
     fn scheduled_create_with_aiden(&mut self, suggestion: Option<String>) {
-        let draft = suggestion.unwrap_or_else(|| ASSISTANT_AUTOMATION_DRAFT.to_owned());
+        let draft =
+            suggestion.unwrap_or_else(|| aiden_shell_core::automation_compose::ASSISTANT_AUTOMATION_DRAFT.to_owned());
         App::new_chat(self, None);
         self.composer.edit = rune::TextEdit::new(&draft);
     }

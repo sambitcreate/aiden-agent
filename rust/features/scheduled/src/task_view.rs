@@ -23,7 +23,7 @@ use aiden_ui::components::overlay::{
 use aiden_ui::components::text::{BadgeColor, badge, empty_state};
 use aiden_ui::pal::Tone;
 use aiden_ui::shape::ShapeExt;
-use rune::{El, TextEdit, Tx, col, el, icon, row, text};
+use rune::{Anim, Curve, El, TextEdit, Transition, Tx, col, el, icon, row, text};
 
 use crate::host::{ScheduledFilterTab, ScheduledLook, ScheduledViewHost, ScheduledViewState};
 
@@ -1304,7 +1304,7 @@ fn task_detail<H: ScheduledViewHost>(host: &H, task: &ScheduledTask, look: &Sche
             .mt(12.0)
             .w_full(),
     );
-    col()
+    let detail = col()
         .key("scheduled-task-detail")
         .role("complementary")
         .label(format!("Details for {}", task.name))
@@ -1331,7 +1331,20 @@ fn task_detail<H: ScheduledViewHost>(host: &H, task: &ScheduledTask, look: &Sche
                         .build(p, t),
                 ),
         )
-        .child(body)
+        .child(body);
+    if look.m.reduced {
+        // Without a transition of its own the panel would still get Rune's default fade.
+        return detail.transition(Transition::none());
+    }
+    // `.scheduled-task-detail[data-state="open"]`: the update banner's 150 ms entrance; closing it
+    // is instant.
+    detail
+        .transition(
+            Transition::scale(look.m.popup_scale())
+                .combined(Transition::offset(0.0, 4.0))
+                .combined(Transition::opacity()),
+        )
+        .transition_motion(Anim::new(Curve::tween(0.15, aiden_ui::motion::STANDARD)), Anim::INSTANT)
 }
 
 fn suggestions<H: ScheduledViewHost>(host: &H, look: &ScheduledLook) -> El {

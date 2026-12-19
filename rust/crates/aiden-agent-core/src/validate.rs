@@ -68,6 +68,14 @@ fn validate(schema: &Value, value: Value, path: &str, errors: &mut Vec<SchemaErr
     };
     for key in ["anyOf", "oneOf"] {
         if let Some(Value::Array(options)) = schema.get(key) {
+            // `coerceWithUnionSchema`: a value one option takes as it is stays as it is, whatever
+            // an earlier option could have turned it into.
+            if options.iter().any(|option| {
+                let mut local = Vec::new();
+                validate(option, value.clone(), path, &mut local) == value && local.is_empty()
+            }) {
+                return value;
+            }
             for option in options {
                 let mut local = Vec::new();
                 let coerced = validate(option, value.clone(), path, &mut local);
@@ -230,4 +238,27 @@ pub fn validate_tool_arguments(
             aiden_json::to_string_pretty(&Value::Object(arguments.clone()))
         )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aiden_json::json;
+
+    #[test]
+    fn a_union_keeps_a_value_one_of_its_options_takes() {
+        let schema = json!({
+            "type": "object",
+            "properties": { "value": { "anyOf": [{ "type": "string" }, { "type": "boolean" }] } },
+        });
+        let checked = |value: Value| {
+            let mut arguments = Object::new();
+            arguments.insert("value", value);
+            validate_against(&schema, &arguments).map(|checked| checked.get("value").cloned())
+        };
+        assert_eq!(checked(Value::Bool(false)), Ok(Some(Value::Bool(false))));
+        assert_eq!(checked(Value::from("false")), Ok(Some(Value::from("false"))));
+        // Nothing takes a number as it is, so the first option that can read it does.
+        assert_eq!(checked(Value::Number(3.0)), Ok(Some(Value::from("3"))));
+    }
 }

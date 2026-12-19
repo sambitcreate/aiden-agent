@@ -109,7 +109,9 @@ fn matches_bedrock_hour_claude(s: &str) -> bool {
     false
 }
 
-fn supports_long_prompt_cache_retention(model: &PromptCacheModel) -> bool {
+/// `supportsLongPromptCacheRetention(model)`: whether an hour-long cache is sent for this resolved
+/// model when asked for "long".
+pub fn supports_long_prompt_cache_retention(model: &PromptCacheModel) -> bool {
     if model.provider != "anthropic" && model.provider != "amazon-bedrock" {
         return false;
     }
@@ -186,6 +188,45 @@ fn starts_with_prefix_boundary(s: &str, prefix: &str) -> bool {
         return false;
     };
     rest.is_empty() || rest.starts_with('.') || rest.starts_with('-')
+}
+
+/// `ChatTurnCacheScope`: what decides whether a chat turn may keep its cache for an hour.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ChatTurnCacheScope {
+    /// The person's "Keep chat caches for an hour" setting.
+    pub long_prompt_cache_retention: bool,
+    /// The turn runs on an agent harness (ACP) rather than a Pi provider.
+    pub agent_harness: bool,
+    /// The turn speaks as a Bot.
+    pub bot: bool,
+    /// The request source the turn's usage is recorded under; `None` is a plain chat.
+    pub usage_source: Option<String>,
+    /// The chat mode the turn runs in.
+    pub mode: Option<String>,
+    /// A paired device started the turn (`ownerKind: "remote"`).
+    pub remote_owner: bool,
+}
+
+/// `keepsLongPromptCache(turn)`: the hour is the person's choice for chats they attend on this
+/// desktop. Bot runs, automations, subagents, agent harnesses and turns a paired device starts
+/// keep the default lifetime; side calls and compaction name their own retention.
+pub fn keeps_long_prompt_cache(turn: &ChatTurnCacheScope) -> bool {
+    turn.long_prompt_cache_retention
+        && !turn.agent_harness
+        && !turn.bot
+        && turn.usage_source.as_deref().is_none_or(|source| source == "chat")
+        && turn.mode.as_deref() != Some("assistant-automation")
+        && !turn.remote_owner
+}
+
+/// The retention a turn's main requests use on `model` (`chatTurnPromptCache(...).retention`):
+/// "long" only for a turn that keeps the hour and a model the hour is sent for.
+pub fn chat_turn_prompt_cache_retention(turn: &ChatTurnCacheScope, model: &PromptCacheModel) -> CacheRetention {
+    if keeps_long_prompt_cache(turn) && supports_long_prompt_cache_retention(model) {
+        CacheRetention::Long
+    } else {
+        CacheRetention::Short
+    }
 }
 
 /// `promptCacheTtlMs(model, retention)` (`prompt-cache-lifetimes.ts`).

@@ -15,6 +15,8 @@ use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
 use tokio::sync::watch;
 
+use aiden_fs::path_containment::is_path_inside;
+
 use crate::store::SCRIPT_REVIEW_REQUIRED;
 use crate::trigger::validate_script_name;
 use crate::types::{ScheduledScriptBinding, ScheduledScriptIdentity};
@@ -97,10 +99,6 @@ impl BoundScriptRunOptions {
             env: BTreeMap::new(),
         }
     }
-}
-
-fn is_path_inside(root: &Path, candidate: &Path) -> bool {
-    candidate == root || candidate.starts_with(root)
 }
 
 fn script_roots(workspace_root: Option<&Path>, home_directory: Option<&Path>) -> Vec<PathBuf> {

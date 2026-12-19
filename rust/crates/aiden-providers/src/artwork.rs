@@ -99,6 +99,152 @@ pub fn provider_artwork_data_url(mime_type: &str, data_base64: &str) -> String {
     format!("data:{mime_type};base64,{data_base64}")
 }
 
+/// `PROVIDER_ARTWORK_MAX_SOURCE_BYTES`: the largest uploaded icon.
+pub const PROVIDER_ARTWORK_MAX_SOURCE_BYTES: usize = 512 * 1024;
+const MAX_SOURCE_EDGE: u32 = 8_192;
+const TARGET_EDGE: u32 = 64;
+const TOO_COMPLEX: &str = "The normalized provider icon is too complex. Choose a simpler image.";
+const BAD_DIMENSIONS: &str = "Provider artwork dimensions are invalid.";
+
+static SVG_ELEMENT: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"(?i)<svg(?:\s|>)").ok());
+static ACTIVE_SVG: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"(?i)<!DOCTYPE|<!ENTITY|<\?xml-stylesheet|<script|<foreignObject|<iframe|<object|<embed|<image|<use",
+        r"|\bon[a-z]+\s*=|\b(?:href|xlink:href)\s*=|\burl\s*\(|@import\b"
+    ))
+    .ok()
+});
+
+/// A validated upload (`decodeProviderArtworkSource`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProviderArtworkSource {
+    /// A PNG whose header states a usable size.
+    Png(Vec<u8>),
+    /// An SVG without scripts or external references.
+    Svg(String),
+}
+
+/// `decodeProviderArtworkSource({ name, dataBase64 })`.
+///
+/// # Errors
+/// The sentence the person sees when the file is not a safe, small PNG or SVG.
+pub fn decode_provider_artwork_source(value: &Value) -> Result<ProviderArtworkSource, &'static str> {
+    let record = value.as_object().ok_or("Choose a PNG or SVG provider icon.")?;
+    let name = record.get("name").and_then(Value::as_str).unwrap_or_default().to_lowercase();
+    let data = record.get("dataBase64").and_then(Value::as_str).unwrap_or_default();
+    if data.is_empty() || data.len() > PROVIDER_ARTWORK_MAX_SOURCE_BYTES.div_ceil(3) * 4 + 4 {
+        return Err("Provider artwork must be 512 KB or smaller.");
+    }
+    let not_a_file = "Choose a valid .png or .svg file.";
+    if !data.len().is_multiple_of(4) || !BASE64.as_ref().is_some_and(|re| re.is_match(data)) {
+        return Err(not_a_file);
+    }
+    let bytes = decode_base64(data).ok_or(not_a_file)?;
+    if bytes.is_empty() || bytes.len() > PROVIDER_ARTWORK_MAX_SOURCE_BYTES {
+        return Err("Provider artwork must be 512 KB or smaller.");
+    }
+    if name.ends_with(".png") && bytes.starts_with(&PNG_SIGNATURE) {
+        if bytes.len() < 24 || bytes.get(12..16) != Some(b"IHDR".as_slice()) {
+            return Err("The PNG file is invalid.");
+        }
+        let usable = |edge: u32| (1..=MAX_SOURCE_EDGE).contains(&edge);
+        if !usable(dimension(&bytes, 16)) || !usable(dimension(&bytes, 20)) {
+            return Err(BAD_DIMENSIONS);
+        }
+        return Ok(ProviderArtworkSource::Png(bytes));
+    }
+    if !name.ends_with(".svg") {
+        return Err(not_a_file);
+    }
+    let source = String::from_utf8_lossy(&bytes);
+    let source = source.trim();
+    if source.contains('\u{fffd}') || !SVG_ELEMENT.as_ref().is_some_and(|re| re.is_match(source)) {
+        return Err("The SVG file is invalid.");
+    }
+    if ACTIVE_SVG.as_ref().is_none_or(|re| re.is_match(source)) {
+        return Err("SVG provider icons cannot contain scripts or external resources.");
+    }
+    Ok(ProviderArtworkSource::Svg(source.to_owned()))
+}
+
+/// The image library artwork is decoded, scaled and encoded with (`ProviderArtworkImageCodec`).
+pub trait ProviderArtworkCodec {
+    /// A decoded image.
+    type Image;
+    /// Decodes a PNG; `None` when it can't.
+    fn decode_png(&self, bytes: &[u8]) -> Option<Self::Image>;
+    /// Rasterizes an already validated SVG; `None` when it can't.
+    fn rasterize_svg(&self, source: &str) -> Option<Self::Image>;
+    /// Width and height in pixels.
+    fn size(&self, image: &Self::Image) -> (u32, u32);
+    /// Scales to exactly this size at the best quality.
+    fn resize(&self, image: Self::Image, width: u32, height: u32) -> Self::Image;
+    /// Encodes as PNG; `None` when it can't.
+    fn to_png(&self, image: &Self::Image) -> Option<Vec<u8>>;
+}
+
+/// `createProviderArtworkNormalizer(codec)`.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ProviderArtworkNormalizer<C>(pub C);
+
+impl<C: ProviderArtworkCodec> ProviderArtworkNormalizer<C> {
+    /// `normalizeInput`: validates, rasterizes and downscales an uploaded PNG or SVG into artwork
+    /// that meets the display contract.
+    ///
+    /// # Errors
+    /// The sentence the person sees when the file can't be used.
+    pub fn normalize_input(&self, value: &Value) -> Result<Value, &'static str> {
+        let codec = &self.0;
+        let image = match decode_provider_artwork_source(value)? {
+            ProviderArtworkSource::Png(bytes) => codec.decode_png(&bytes),
+            ProviderArtworkSource::Svg(source) => codec.rasterize_svg(&source),
+        };
+        let unreadable = "Aiden could not decode that provider icon.";
+        let image = image.ok_or(unreadable)?;
+        let (width, height) = codec.size(&image);
+        if width == 0 || height == 0 {
+            return Err(unreadable);
+        }
+        if width > MAX_SOURCE_EDGE || height > MAX_SOURCE_EDGE {
+            return Err(BAD_DIMENSIONS);
+        }
+        let longest = width.max(height);
+        let image = if longest > TARGET_EDGE {
+            let scale = f64::from(TARGET_EDGE) / f64::from(longest);
+            let scaled = |edge: u32| ((f64::from(edge) * scale).round() as u32).max(1);
+            codec.resize(image, scaled(width), scaled(height))
+        } else {
+            image
+        };
+        let png = codec.to_png(&image).filter(|png| png.len() <= PROVIDER_ARTWORK_MAX_PNG_BYTES).ok_or(TOO_COMPLEX)?;
+        let mut artwork = Object::new();
+        artwork.insert("mimeType", Value::from(PROVIDER_ARTWORK_MIME));
+        artwork.insert("dataBase64", Value::from(aiden_secrets::node_base64::encode(&png)));
+        normalize_provider_artwork(&Value::Object(artwork)).ok_or(TOO_COMPLEX)
+    }
+
+    /// `persistable`: keeps artwork that already meets the display contract, or re-encodes it.
+    pub fn persistable(&self, value: &Value) -> Option<Value> {
+        persist_stored_provider_artwork(value, |input| self.normalize_input(input))
+    }
+}
+
+/// `persistStoredProviderArtwork`: stored artwork that meets the display contract as it is, or its
+/// PNG bytes through `reencode`; `None` when neither can be used.
+pub fn persist_stored_provider_artwork<E>(
+    value: &Value,
+    reencode: impl FnOnce(&Value) -> Result<Value, E>,
+) -> Option<Value> {
+    if let Some(valid) = normalize_provider_artwork(value) {
+        return Some(valid);
+    }
+    let data = value.as_object()?.get("dataBase64").and_then(Value::as_str).filter(|data| !data.is_empty())?;
+    let mut input = Object::new();
+    input.insert("name", Value::from("icon.png"));
+    input.insert("dataBase64", Value::from(data));
+    reencode(&Value::Object(input)).ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

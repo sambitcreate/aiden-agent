@@ -24,6 +24,7 @@ pub mod catalog_revalidation;
 pub mod composer_thinking_levels;
 pub mod custom_model_options;
 mod error;
+pub mod google_provider_migration;
 pub mod helpers;
 pub mod model_display;
 pub mod model_picker_data;

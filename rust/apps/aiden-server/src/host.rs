@@ -224,6 +224,7 @@ impl Host {
         aiden_chat_orchestration::follow_through::recover_running_jobs(&options.user_data);
         // Electron creates `chats/` at startup; a profile the server opens first may lack it.
         std::fs::create_dir_all(options.user_data.join("chats")).map_err(failed)?;
+        crate::step_recaps::install();
         let store = Arc::new(ChatStore::new(
             options.user_data.join("chats"),
             ChatStoreOptions {

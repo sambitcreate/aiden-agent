@@ -74,3 +74,37 @@ fn a_closed_password_prompt_and_a_failed_package_install_get_their_own_messages(
     assert!(failed.unwrap_or_default().contains("couldn’t install"));
     assert_ne!(cancelled, failed);
 }
+
+/// Settings → About → Reset asks first, stays open while it runs and keeps a failure in view.
+#[test]
+fn reset_asks_first_and_shows_why_it_failed() {
+    use aiden_feature_settings::about::{RESET_DIALOG_KEY, RESET_KEY, copy};
+    let mut h = crate::mount_shell(FakeSettingsHost::new(SettingsSection::About));
+    // Reset is the page's last group.
+    h.focus(RESET_KEY);
+    h.press("Enter");
+    h.settle();
+    assert!(h.by_role("alertdialog", copy::RESET_DIALOG_TITLE).is_some());
+    assert_eq!(h.state().resets, 0, "nothing is cleared before the answer");
+    h.click(&format!("{RESET_DIALOG_KEY}-cancel"));
+    h.settle();
+    assert!(h.by_role("alertdialog", copy::RESET_DIALOG_TITLE).is_none());
+    assert_eq!((h.state().resets, h.focused().as_deref()), (0, Some(RESET_KEY)));
+
+    h.update(|s, _| s.reset_answer = Err("Some setup data could not be cleared.".to_owned()));
+    h.click(RESET_KEY);
+    h.settle();
+    h.click(&format!("{RESET_DIALOG_KEY}-confirm"));
+    h.settle();
+    assert_eq!(h.state().resets, 1);
+    assert!(h.by_role("alert", "Some setup data could not be cleared.").is_some(), "the reason stays in the question");
+    assert!(!h.state().ui.about.resetting);
+
+    // Once the host takes it on, the question is busy until the app restarts.
+    h.update(|s, _| s.reset_answer = Ok(true));
+    h.click(&format!("{RESET_DIALOG_KEY}-confirm"));
+    h.settle();
+    assert_eq!(h.state().resets, 2);
+    assert!(states(&h, &format!("{RESET_DIALOG_KEY}-confirm")).iter().any(|state| state == "disabled"));
+    assert!(h.by_role("button", copy::RESETTING).is_some());
+}

@@ -115,6 +115,13 @@ pub trait UpdaterBackend: Send + Sync {
 /// Release closure returned by `register_loopback_port`.
 pub type LoopbackPortRelease = Box<dyn FnOnce() + Send>;
 
+/// The production `register_loopback_port`: the feed proxy's port joins Aiden's own loopback ports
+/// until released. A feed that is not a loopback `http:` URL registers nothing.
+pub fn register_feed_proxy_port(feed_url: &str) -> LoopbackPortRelease {
+    let registration = aiden_core::loopback_ports::register_loopback_url_port(feed_url);
+    Box::new(move || drop(registration))
+}
+
 /// Dependencies for [`AppUpdateService`].
 pub struct AppUpdateServiceDeps {
     /// Build/platform eligibility environment.

@@ -15,6 +15,7 @@ pub mod invocation;
 pub mod registry;
 pub mod tool;
 pub mod workspace;
+pub mod workspace_files_touched;
 pub mod workspace_gate;
 
 pub use crate::core::{

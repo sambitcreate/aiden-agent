@@ -3,6 +3,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test helpers fail loudly on malformed fixtures")]
 
+mod app_controls_core;
 mod chat_append_commit;
 mod chat_application_service;
 mod chat_artifacts;
@@ -22,10 +23,12 @@ mod chat_title_routing;
 mod chat_triage;
 mod chat_ui_visual_state;
 mod chat_visibility;
+mod chat_workspace_mutation_gate;
 mod data_store_resilience;
 mod display_image_artifact_store;
 mod empty_chat_migration;
 mod generative_ui_artifact_store;
+mod image_dimensions;
 mod image_placements;
 mod recent_chat_cache;
 mod staged_artifact_startup_recovery;
@@ -34,3 +37,4 @@ mod subagent_phase3_contract;
 mod support;
 mod use_mark_chat_read;
 mod visual_snapshot_store;
+mod workspace_operation_registry;

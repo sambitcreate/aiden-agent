@@ -4,6 +4,7 @@
 
 mod browser_annotation_capture;
 mod browser_annotation_context;
+mod browser_annotation_delivery;
 mod browser_annotation_editing;
 mod browser_annotation_preview;
 mod browser_annotation_preview_queue;

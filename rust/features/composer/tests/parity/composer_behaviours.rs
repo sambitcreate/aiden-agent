@@ -624,3 +624,21 @@ fn workspace_bar_auto_hides_after_sending_and_exposes_a11y_labels() {
     h.settle();
     assert!(h.by_role("button", "No workspace. Choose a workspace.").is_some());
 }
+
+/// rust-only: the mic's status names a slow model load only while its transcription waits.
+#[test]
+fn the_composer_names_a_slow_model_load_while_it_transcribes() {
+    let notice = |transcribing: bool, loading_model: bool| {
+        let mut host = FakeComposerHost::new();
+        host.voice = Some(aiden_feature_composer::ComposerVoiceInput {
+            transcribing,
+            loading_model,
+            ..aiden_feature_composer::ComposerVoiceInput::default()
+        });
+        let h = mount(host);
+        h.by_key("composer-loading-model").map(|node| (node.info.role.to_owned(), node.info.text.clone()))
+    };
+    assert_eq!(notice(true, true), Some(("status".to_owned(), Some("Loading model…".to_owned()))));
+    assert_eq!(notice(true, false), None);
+    assert_eq!(notice(false, true), None);
+}

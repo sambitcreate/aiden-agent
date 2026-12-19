@@ -4,6 +4,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "tests fail loudly on missing elements")]
 
 mod onboarding_bots_step;
+mod onboarding_feature_gallery;
 mod onboarding_flow;
 mod usage_data;
 

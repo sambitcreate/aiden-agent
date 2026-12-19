@@ -64,6 +64,9 @@ use crate::parse::ThinkingLevel;
 use crate::projection::{
     Accumulated, Deployment, TurnStart, reconcile_terminal_assistant_projection, should_expose_reasoning, utf16_len,
 };
+use crate::turn_prompt_cache::{
+    CacheAccounting, ChatPromptCacheHost, NoPromptCacheHost, TurnPromptCache, TurnPromptCacheInput,
+};
 use crate::usage::{NoopUsageRecorder, ResponseUsage, UsageRecorder};
 
 /// The visible text when a turn cannot be built.
@@ -174,8 +177,24 @@ impl TurnToolContext<'_> {
     }
 }
 
+/// An Assistant-mode turn, as its prompt states it.
+pub struct AssistantModeTurn<'a> {
+    /// `assistant`, `assistant-unattended` or `assistant-automation`.
+    pub mode: &'a str,
+    /// A person talks to it through Telegram (`interactionSurface === "telegram"`).
+    pub telegram: bool,
+    /// The turn's tools, connector tools included.
+    pub tools: &'a [Arc<dyn AgentTool>],
+}
+
 /// The system prompt of a turn.
 pub trait PromptSource: Send + Sync {
+    /// The prompt of a turn in an Assistant mode (`authoritativeMode` in `llm-client.ts`), with the
+    /// context meter's sections. `None` (the default) keeps the workspace chat prompt.
+    fn assistant_mode_prompt(&self, _chat_id: &str, _turn: &AssistantModeTurn<'_>) -> Option<(String, Option<Object>)> {
+        None
+    }
+
     /// The assembled prompt for `chat_id`.
     fn system_prompt(&self, chat_id: &str, model: &Model) -> String;
 
@@ -754,6 +773,8 @@ struct Live {
     owner: GenerationOwner,
     harness: RuntimeHarness,
     cancellation: Mutex<Option<GenerationCancellationOrigin>>,
+    /// The turn's streams, warmer and background-summary gate (`stopCacheWarming`).
+    cache: Arc<TurnPromptCache>,
     owed_turns: Option<Arc<ChatOwedTurns<OwedTurnContext, GenerationCancellationOrigin>>>,
     /// The turn's visible-turn lease and journal health (TS `piTurnLease`, `piJournalHealthy`).
     pi_turn: PiTurnSlot,
@@ -1087,6 +1108,10 @@ pub trait TurnContinuationHook: Send + Sync {
     fn transform_context(&self, chat_id: &str, messages: Vec<AgentMessage>) -> Vec<AgentMessage>;
 }
 
+/// Told about each turn once its stream is registered and before its first request, so a host can
+/// watch the stream from its start (`initialization.loadMonitor`).
+pub type TurnRegisteredHook = Arc<dyn Fn(&str, &GenerationOwner, &StartTurnParams) + Send + Sync>;
+
 struct Inner {
     deps: ServiceDeps,
     usage_recorder: Mutex<Arc<dyn UsageRecorder>>,
@@ -1098,14 +1123,42 @@ struct Inner {
     show_local_model_reasoning: Mutex<Option<ReasoningVisibilityProbe>>,
     retry_wait_on_clock: std::sync::atomic::AtomicBool,
     on_person_wrote: Mutex<Option<PersonWroteHook>>,
+    turn_registered: Mutex<Option<TurnRegisteredHook>>,
     admission: Mutex<Option<Arc<ChatRunInputAdmission>>>,
     chat_hooks: Mutex<Option<ChatHooksFactory>>,
     turn_continuation: Mutex<Option<Arc<dyn TurnContinuationHook>>>,
+    prompt_cache: Mutex<Arc<dyn ChatPromptCacheHost>>,
+    /// Settled turns whose warmer waits for the host to save the reply.
+    settling_caches: Mutex<HashMap<String, Arc<TurnPromptCache>>>,
     live: Mutex<HashMap<String, Arc<Live>>>,
     /// Settled turns whose host has not yet committed or rolled back their visible-turn lease.
     pending_pi_turns: Mutex<HashMap<String, PendingPiTurn>>,
     approvals: Mutex<HashMap<String, PendingApproval>>,
     thinking: Mutex<HashMap<String, Option<String>>>,
+}
+
+/// `queuedGuidanceText`: what the person typed in queued messages, or `None` when there is nothing.
+fn queued_guidance_text(messages: &[AgentMessage]) -> Option<Vec<JsString>> {
+    let texts: Vec<JsString> = messages
+        .iter()
+        .filter_map(|message| match message {
+            AgentMessage::User(user) => match &user.content {
+                MessageContent::Text(text) => (!text.trim().is_empty()).then(|| JsString::from(text.as_str())),
+                MessageContent::Blocks(blocks) => {
+                    let joined: String = blocks
+                        .iter()
+                        .filter_map(|block| match block {
+                            aiden_pi_ai::Content::Text(text) => Some(text.text.as_str()),
+                            _ => None,
+                        })
+                        .collect();
+                    (!joined.trim().is_empty()).then(|| JsString::from(joined.as_str()))
+                }
+            },
+            _ => None,
+        })
+        .collect();
+    (!texts.is_empty()).then_some(texts)
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -1141,9 +1194,12 @@ impl GenerationService {
             show_local_model_reasoning: Mutex::new(None),
             retry_wait_on_clock: std::sync::atomic::AtomicBool::new(false),
             on_person_wrote: Mutex::new(None),
+            turn_registered: Mutex::new(None),
             admission: Mutex::new(None),
             chat_hooks: Mutex::new(None),
             turn_continuation: Mutex::new(None),
+            prompt_cache: Mutex::new(Arc::new(NoPromptCacheHost)),
+            settling_caches: Mutex::new(HashMap::new()),
             live: Mutex::new(HashMap::new()),
             pending_pi_turns: Mutex::new(HashMap::new()),
             approvals: Mutex::new(HashMap::new()),
@@ -1177,6 +1233,12 @@ impl GenerationService {
         self
     }
 
+    /// Attaches the host's prompt-cache settings and windows ([`ChatPromptCacheHost`]).
+    pub fn with_prompt_cache(self, host: Arc<dyn ChatPromptCacheHost>) -> Self {
+        *lock(&self.0.prompt_cache) = host;
+        self
+    }
+
     /// Attaches a [`MemoryFactsPort`] for wave-2 memory-backed prompt assembly.
     pub fn with_memory_facts(self, memory: Arc<dyn MemoryFactsPort>) -> Self {
         *lock(&self.0.memory_facts) = Some(memory);
@@ -1191,6 +1253,20 @@ impl GenerationService {
     /// The configured [`ModelRuntimePort`].
     pub fn runtime_port(&self) -> Arc<dyn ModelRuntimePort> {
         self.0.deps.runtime.clone()
+    }
+
+    /// Where the summary requests of a compaction outside a turn are counted, as a turn's are.
+    pub fn summary_accounting(&self, owner: UsageOwner, model: Model, local: bool) -> SummaryAccounting {
+        let deps = &self.0.deps;
+        summary_accounting(SummaryAccountingTarget {
+            recorder: lock(&self.0.usage_recorder).clone(),
+            spending: deps.spending.clone(),
+            owner,
+            model,
+            local,
+            clock: deps.clock.clone(),
+            ids: deps.ids.clone(),
+        })
     }
 
     /// Attaches a durable tool-effect store (`EffectStore`) for wave-2 crash-safe dispatch.
@@ -1264,6 +1340,12 @@ impl GenerationService {
         self
     }
 
+    /// Registers a [`TurnRegisteredHook`].
+    pub fn with_turn_registered(self, hook: TurnRegisteredHook) -> Self {
+        *lock(&self.0.turn_registered) = Some(hook);
+        self
+    }
+
     /// Registers an `onPersonWrote` callback fired once run-input admission commits user text.
     pub fn with_on_person_wrote(self, hook: PersonWroteHook) -> Self {
         *lock(&self.0.on_person_wrote) = Some(hook);
@@ -1288,6 +1370,36 @@ impl GenerationService {
         let harnesses: Vec<_> = lock(&self.0.live).values().map(|entry| entry.harness.clone()).collect();
         for harness in harnesses {
             harness.abort_for_shutdown();
+        }
+    }
+
+    /// `shutdown()`: stop every live run, then wait up to `grace` for them to settle. Returns
+    /// whether all of them did.
+    pub async fn shutdown(&self, grace: std::time::Duration) -> bool {
+        self.abort_all_for_shutdown();
+        let settled = async {
+            while !lock(&self.0.live).is_empty() {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        };
+        tokio::time::timeout(grace, settled).await.is_ok()
+    }
+
+    /// Every live turn as `(stream_id, chat_id)`, whoever owns it.
+    pub fn live_turns(&self) -> Vec<(String, String)> {
+        lock(&self.0.live).values().map(|live| (live.stream_id.clone(), live.chat_id.clone())).collect()
+    }
+
+    /// Stops `stream_id` because its workspace's access, folder or record is changing
+    /// (`cancelGeneration(id, "workspace-authority-change")`), whoever owns it.
+    pub fn cancel_for_workspace_change(&self, stream_id: &str) {
+        let owner = lock(&self.0.live).get(stream_id).map(|live| live.owner.clone());
+        if let Some(owner) = owner {
+            self.cancel(
+                stream_id,
+                &owner,
+                CancelOrigin::Lifecycle(GenerationCancellationOrigin::WorkspaceAuthorityChange),
+            );
         }
     }
 
@@ -1371,16 +1483,40 @@ impl GenerationService {
         }
     }
 
+    /// The saved chat, not the request, decides the turn's workspace and whether it is the
+    /// attended Assistant (`authoritativeChatWorkspaceId`, `authoritativeChatGenerationMode`).
+    fn bind_to_saved_chat(&self, params: &mut StartTurnParams) -> Result<(), AgentCommandError> {
+        use aiden_generation_core::workspace_authority::{
+            authoritative_chat_generation_mode, authoritative_chat_workspace_id,
+        };
+        let store = lock(&self.0.chat_store).clone();
+        let Some(chat) = store.and_then(|store| store.get_meta(&params.chat_id).ok().flatten()) else {
+            return Ok(());
+        };
+        let refused = |message: &str| AgentCommandError::Failed(message.to_owned());
+        let persisted = chat.get("workspaceId").and_then(Value::as_str);
+        if let Some(requested) = params.extra.get("workspaceId").and_then(Value::as_str) {
+            authoritative_chat_workspace_id(persisted, Some(requested)).map_err(refused)?;
+        }
+        let requested = params.extra.get("mode").and_then(Value::as_str);
+        match authoritative_chat_generation_mode(persisted, requested).map_err(refused)?.map(str::to_owned) {
+            Some(mode) => drop(params.extra.insert("mode", mode.into())),
+            None => drop(params.extra.remove("mode")),
+        }
+        Ok(())
+    }
+
     fn start_turn(
         &self,
         stream_id: String,
         owner: GenerationOwner,
-        params: StartTurnParams,
+        mut params: StartTurnParams,
     ) -> Result<StartReceipt, AgentCommandError> {
         let deps = &self.0.deps;
         if self.is_busy(&params.chat_id) || lock(&self.0.live).contains_key(&stream_id) {
             return Err(AgentCommandError::Busy);
         }
+        self.bind_to_saved_chat(&mut params)?;
         let usage_owner = UsageOwner::Chat(params.chat_id.clone());
         if let Some(notice) = deps.limits.check_admission(&usage_owner, &params.provider_id, &params.model) {
             return Err(AgentCommandError::Limited(notice));
@@ -1425,6 +1561,9 @@ impl GenerationService {
             on_event: Some(self.compaction_listener(&stream_id, &compaction_projector)),
         })
         .map_err(AgentCommandError::Failed)?
+        .with_local_compiler(aiden_compaction::vcc::local_compiler(
+            aiden_design_core::credential_redaction::sanitize_credential_text,
+        ))
         .with_summary_runtime(Arc::new(AccountedSummaryRuntime::new(
             Arc::new(RuntimeSummary(deps.runtime.clone())),
             summary_accounting(SummaryAccountingTarget {
@@ -1447,14 +1586,18 @@ impl GenerationService {
             Some(approved) => coordinator.with_approved_memory_facts(Arc::clone(approved)),
             None => coordinator,
         };
+        // Filled once the turn's stream exists, before its first request.
+        let turn_cache: Arc<Mutex<Option<Arc<TurnPromptCache>>>> = Arc::default();
         let coordinator = if keeps_side_call_prefix {
             let chat_key = params.chat_id.clone();
-            coordinator.with_cached_prefix(Arc::new(move || {
-                let chat_key = chat_key.clone();
-                Box::pin(async move {
-                    aiden_agent_runtime::side_call_prefix::chat_side_call_prefixes().latest(&chat_key).await
-                })
-            }))
+            coordinator
+                .with_cached_prefix(Arc::new(move || {
+                    let chat_key = chat_key.clone();
+                    Box::pin(async move {
+                        aiden_agent_runtime::side_call_prefix::chat_side_call_prefixes().latest(&chat_key).await
+                    })
+                }))
+                .with_precompute(TurnPromptCache::precompute(&turn_cache, &params.chat_id))
         } else {
             coordinator
         };
@@ -1468,6 +1611,11 @@ impl GenerationService {
         let unattended_turn = crate::unattended_turn::UnattendedTurn::of(&params.extra);
         deps.tools.begin_turn(&params.chat_id, &unattended_turn);
         let mut tools = deps.tools.tools_for_turn(&params.chat_id, &turn_tools);
+        // Summaries name `vcc_recall`, so every turn can look up what they left out of this chat.
+        tools.push(Arc::new(aiden_compaction::vcc::RecallTool::new(
+            session.clone(),
+            aiden_design_core::credential_redaction::sanitize_credential_text,
+        )));
         // `options.excludeToolNames`: every assembly step skips the excluded names.
         tools.retain(|tool| !unattended_turn.excludes(tool.name()));
         // MCP tools join the turn after the chat's own tools: a server that fails discovery simply
@@ -1523,7 +1671,15 @@ impl GenerationService {
         // `preCompactCompactionOptions(chatHooks, "auto")`: every compaction inside this turn asks
         // the chat's PreCompact hooks for summary instructions.
         let coordinator = match chat_hooks.clone() {
-            Some(hooks) => coordinator.with_summary_instructions(pre_compact_instructions(hooks, "auto")),
+            Some(hooks) => {
+                let present = hooks.clone();
+                coordinator
+                    .with_summary_instructions(pre_compact_instructions(hooks, "auto"))
+                    // A chat with a PreCompact hook writes no background summary.
+                    .with_summary_instructions_present(Arc::new(move || {
+                        present.has(aiden_hooks::HookEvent::PreCompact, None)
+                    }))
+            }
             None => coordinator,
         };
         // The agent's `hooks` tool where chat hooks run on an attended turn. A proposal waits for
@@ -1552,12 +1708,23 @@ impl GenerationService {
         // prompt (`chat-frozen-state.ts`). A turn whose journal cannot answer synchronously, or a
         // host that states no chat head, keeps the live-state prompt.
         let turn_branch = session.branch_blocking();
-        let head_plan = turn_branch.as_ref().and_then(|branch| {
+        let mode_prompt = params.extra.get("mode").and_then(Value::as_str).and_then(|mode| {
+            deps.prompts.assistant_mode_prompt(
+                &params.chat_id,
+                &AssistantModeTurn {
+                    mode,
+                    telegram: unattended_turn.interaction_surface.as_deref() == Some("telegram"),
+                    tools: &tools,
+                },
+            )
+        });
+        let head_plan = turn_branch.as_ref().filter(|_| mode_prompt.is_none()).and_then(|branch| {
             deps.prompts.plan_chat_turn_head(&params.chat_id, &model, memory_facts.as_deref(), branch, true)
         });
-        let (system_prompt_text, meter_sections) = match &head_plan {
-            Some(plan) => (plan.system_prompt.clone(), plan.meter_sections.clone()),
-            None => deps.prompts.assemble_prompt_with_memory(&params.chat_id, &model, memory_facts.as_deref()),
+        let (system_prompt_text, meter_sections) = match (&head_plan, mode_prompt) {
+            (_, Some(prompt)) => prompt,
+            (Some(plan), None) => (plan.system_prompt.clone(), plan.meter_sections.clone()),
+            (None, None) => deps.prompts.assemble_prompt_with_memory(&params.chat_id, &model, memory_facts.as_deref()),
         };
         // The head this request states and the live state it read: removed facts leave earlier
         // updates, and an in-turn compaction's summary gets the update put back after it.
@@ -1794,30 +1961,35 @@ impl GenerationService {
             ..HarnessExtras::default()
         };
         let lease_hook = crate::generation::pi_turn::visible_turn_hook(journal.clone(), pi_turn.clone());
+        let prompt_cache_host = lock(&self.0.prompt_cache).clone();
+        let (cache, stream) = TurnPromptCache::begin(TurnPromptCacheInput {
+            chat_id: &params.chat_id,
+            owner: &owner,
+            extra: &params.extra,
+            model: &model,
+            local: deployment == Deployment::Local,
+            agent_harness: aiden_goals::core::is_acp_harness_provider(&params.provider_id),
+            keeps_side_call_prefix,
+            workspace_revision: deps.prompts.side_call_workspace_revision(&params.chat_id),
+            approved_memory_facts: approved_chat_memory_facts.clone(),
+            host: prompt_cache_host,
+            runtime: deps.runtime.clone(),
+            accounting: CacheAccounting {
+                recorder: usage_recorder.clone(),
+                spending: deps.spending.clone(),
+                owner: usage_owner.clone(),
+                clock: deps.clock.clone(),
+                ids: deps.ids.clone(),
+            },
+        });
+        *lock(&turn_cache) = Some(Arc::clone(&cache));
         let harness = RuntimeHarness::with_extras(
             HarnessOptions {
                 model: model.clone(),
                 thinking_level: thinking_level.clone(),
                 tools,
                 messages: initial_messages,
-                // The chat's requests go on the process-wide side-call prefix ledger
-                // (`withSideCallPrefixLedger(measuredStream, { ledger: chatSideCallPrefixes })`).
-                stream: if keeps_side_call_prefix {
-                    let ledgered = aiden_agent_runtime::side_call_prefix::SideCallPrefixStream::new(
-                        deps.runtime.stream_fn(),
-                        aiden_agent_runtime::side_call_prefix::chat_side_call_prefixes().clone(),
-                        params.chat_id.clone(),
-                    )
-                    .with_workspace_revision(deps.prompts.side_call_workspace_revision(&params.chat_id));
-                    // A side call reads the store again: a request stating a memory fact the
-                    // person has since removed or turned off is not continued.
-                    Arc::new(match approved_chat_memory_facts.clone() {
-                        Some(approved) => ledgered.with_approved_memory_facts(approved),
-                        None => ledgered,
-                    })
-                } else {
-                    deps.runtime.stream_fn()
-                },
+                stream,
                 host: hooks,
                 extensions: turn_extensions,
                 spending_limit_reached: None,
@@ -1860,6 +2032,7 @@ impl GenerationService {
             model,
             deployment,
             usage_recorder,
+            unattended_turn.usage_source.clone().unwrap_or_else(|| "chat".to_owned()),
             self.0.deps.prompts.clone(),
         ));
         *lock(&compaction_projector) = Some(Arc::downgrade(&projector));
@@ -1870,6 +2043,7 @@ impl GenerationService {
             owner: owner.clone(),
             harness: harness.clone(),
             cancellation: Mutex::new(None),
+            cache,
             owed_turns: owed_turns.clone(),
             pi_turn: pi_turn.clone(),
             model: pi_model.clone(),
@@ -1879,6 +2053,10 @@ impl GenerationService {
             approvals: self.0.deps.approvals.clone(),
         });
         lock(&self.0.live).insert(stream_id.clone(), live_entry);
+        let turn_registered = lock(&self.0.turn_registered).clone();
+        if let Some(hook) = turn_registered {
+            hook(&stream_id, &owner, &params);
+        }
         if let Some(owed) = &owed_turns {
             owed.open(
                 &stream_id,
@@ -2160,8 +2338,9 @@ impl GenerationService {
                     .and_then(|inner| lock(&inner.live).get(&stream_id).map(|live| live.chat_id.clone()))
             {
                 aiden_hooks::mark_workspace_chat_compacted(&chat_id);
-                // `chatPromptPrefixCompacted`: no side call continues the pre-compaction request.
-                aiden_agent_runtime::side_call_prefix::chat_prompt_prefix_compacted(&chat_id);
+                // `chatPromptPrefixCompacted`: no side call continues the pre-compaction request and
+                // no background summary written for it is applied.
+                crate::turn_prompt_cache::chat_prompt_prefix_compacted(&chat_id);
             }
             let Some(projector) = lock(&projector).as_ref().and_then(Weak::upgrade) else { return };
             let stopped_by_user = || {
@@ -2198,31 +2377,9 @@ impl GenerationService {
         for id in pending {
             lock(&self.0.approvals).remove(&id);
         }
-        let undelivered = live.as_ref().and_then(|entry| entry.harness.take_undelivered_queued().ok());
-        let undelivered_guidance: Option<Vec<JsString>> = undelivered.as_ref().and_then(|u| {
-            let texts: Vec<JsString> = u
-                .messages
-                .iter()
-                .filter_map(|msg| match msg {
-                    AgentMessage::User(user) => match &user.content {
-                        MessageContent::Text(s) => Some(JsString::from(s.as_str())),
-                        MessageContent::Blocks(blocks) => {
-                            let joined: String = blocks
-                                .iter()
-                                .filter_map(|b| match b {
-                                    aiden_pi_ai::Content::Text(tb) => Some(tb.text.as_str()),
-                                    _ => None,
-                                })
-                                .collect::<Vec<_>>()
-                                .join("");
-                            (!joined.is_empty()).then(|| JsString::from(joined.as_str()))
-                        }
-                    },
-                    _ => None,
-                })
-                .collect();
-            (!texts.is_empty()).then_some(texts)
-        });
+        let mut undelivered = live.as_ref().and_then(|entry| entry.harness.take_undelivered_queued().ok());
+        let late_guidance = undelivered.as_mut().and_then(|u| u.late.take());
+        let undelivered_guidance = undelivered.as_ref().and_then(|u| queued_guidance_text(&u.messages));
         let accumulated = projector.accumulated();
         let cancelled = outcome.kind == OutcomeKind::AppCancelled;
         let recorded_origin = live.as_ref().and_then(|l| *lock(&l.cancellation));
@@ -2270,7 +2427,29 @@ impl GenerationService {
                 end,
             },
         };
+        if let Some(entry) = live.as_ref() {
+            // A delivered reply's cache settles once the host saved it (`commit_visible_turn`).
+            if outcome.kind == OutcomeKind::Completed && recorded_origin.is_none() && entry.cache.warms() {
+                lock(&self.0.settling_caches).insert(stream_id.to_owned(), Arc::clone(&entry.cache));
+            } else {
+                entry.cache.stop();
+            }
+        }
         self.0.deps.sink.emit(GenerationEvent { owner: owner.clone(), stream_id: stream_id.to_owned(), body });
+        // `returnLateGuidance`: steer is the window's; a paired device has no draft to restore into.
+        if let Some((late, entry)) = late_guidance.zip(live.as_ref())
+            && owner.kind != aiden_generation_core::contracts::GenerationOwnerKind::Remote
+            && let Ok(runtime) = tokio::runtime::Handle::try_current()
+        {
+            let (sink, owner) = (Arc::clone(&self.0.deps.sink), owner.clone());
+            let (stream_id, chat_id) = (stream_id.to_owned(), entry.chat_id.clone());
+            runtime.spawn(async move {
+                if let Some(guidance) = queued_guidance_text(&late.await) {
+                    let body = GenerationEventBody::GuidanceReturned { chat_id, guidance };
+                    sink.emit(GenerationEvent { owner, stream_id, body });
+                }
+            });
+        }
         if let Some(owed) = lock(&self.0.owed_turns).clone() {
             // `hookInputContexts.forMessage(messageId)`: a saved input keeps the hook context it
             // was screened with into the owed turn.
@@ -2294,6 +2473,7 @@ impl GenerationService {
     /// call: the run ends with the hook's message as its error and nothing to save.
     fn settle_refused(&self, stream_id: &str, owner: &GenerationOwner, projector: &Projector, message: String) {
         if let Some(entry) = lock(&self.0.live).remove(stream_id) {
+            entry.cache.stop();
             entry.harness.abort();
         }
         let (timeline, snapshot, _) = projector.finish_timeline("failed", None);
@@ -2331,6 +2511,10 @@ impl GenerationService {
         visible_message_id: &str,
         marker_already_persisted: bool,
     ) -> bool {
+        // `settleReplyCacheWarmer(...)`: the saved reply's open window may keep its cache warm.
+        if let Some(cache) = lock(&self.0.settling_caches).remove(stream_id) {
+            cache.settle_saved();
+        }
         let Some(pending) = lock(&self.0.pending_pi_turns).remove(stream_id) else { return false };
         let store = lock(&self.0.chat_store).clone();
         crate::generation::pi_turn::commit_visible_turn(pending, visible_message_id, marker_already_persisted, store)
@@ -2340,6 +2524,9 @@ impl GenerationService {
     /// `reconcile_evidence` keeps the tool evidence of a turn whose save failed (TS
     /// `reconcileDurableEvidenceAfterRollback`). Returns whether a lease was waiting.
     pub fn rollback_visible_turn(&self, stream_id: &str, reconcile_evidence: bool) -> bool {
+        if let Some(cache) = lock(&self.0.settling_caches).remove(stream_id) {
+            cache.stop();
+        }
         let Some(pending) = lock(&self.0.pending_pi_turns).remove(stream_id) else { return false };
         let store = lock(&self.0.chat_store).clone();
         crate::generation::pi_turn::rollback_visible_turn(pending, reconcile_evidence, store)
@@ -2394,6 +2581,10 @@ impl GenerationService {
             }
             // First writer wins.
             lock(&entry.cancellation).get_or_insert(resolved_origin);
+            // `stopCacheWarming()` and `chatPromptGenerationStopped(chatId)`: nothing keeps the
+            // stopped chat's cache warm or writes its next summary.
+            entry.cache.stop();
+            aiden_compaction::precompute::chat_prompt_generation_stopped(&entry.chat_id);
             entry.harness.clone()
         };
         if let Some(owed) = lock(&self.0.owed_turns).clone() {
@@ -2830,6 +3021,8 @@ struct Projector {
     model: Model,
     deployment: Deployment,
     usage_recorder: Arc<dyn UsageRecorder>,
+    /// `options.usageSource ?? "chat"`: what the replies' usage is recorded under.
+    usage_source: String,
     state: Mutex<ProjectorState>,
     /// The run's v3 timeline (tool and thinking steps), saved with the reply.
     timeline: Mutex<GenerationTimelineProjector>,
@@ -2853,6 +3046,7 @@ impl Projector {
         model: Model,
         deployment: Deployment,
         usage_recorder: Arc<dyn UsageRecorder>,
+        usage_source: String,
         prompts: Arc<dyn PromptSource>,
     ) -> Self {
         let now = clock.clone();
@@ -2880,6 +3074,7 @@ impl Projector {
             model,
             deployment,
             usage_recorder,
+            usage_source,
             state: Mutex::new(ProjectorState::default()),
             timeline: Mutex::new(timeline),
             compaction_step: Mutex::new(None),
@@ -3042,7 +3237,7 @@ impl AgentListener for Projector {
                     message,
                     &self.model,
                     self.deployment == Deployment::Local,
-                    "chat",
+                    &self.usage_source,
                     self.clock.now_ms() as f64,
                 );
                 self.usage_recorder.record(&usage);
@@ -3120,7 +3315,7 @@ impl RunCallbacks for Projector {
 
 /// The app's model runtime as the compaction summary transport (one standalone request per call,
 /// carrying its own `sessionId` and `cacheRetention`).
-struct RuntimeSummary(Arc<dyn ModelRuntimePort>);
+pub(crate) struct RuntimeSummary(pub(crate) Arc<dyn ModelRuntimePort>);
 
 #[async_trait]
 impl SummaryRuntimePort for RuntimeSummary {

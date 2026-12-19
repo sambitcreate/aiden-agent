@@ -1402,6 +1402,43 @@ impl ScheduleStore {
         .await
     }
 
+    /// `releaseOriginChat(chatId)`: a deleted chat's tasks go back to their own chats. Returns their ids.
+    pub async fn release_origin_chat(&self, chat_id: &str) -> Result<Vec<String>, String> {
+        self.release_chat(chat_id, false).await
+    }
+
+    /// `releaseMovedChat(chatId)`: a chat moved to another workspace, so every task that posted into
+    /// it, or whose own chat it was, lets go of it. Returns their ids.
+    pub async fn release_moved_chat(&self, chat_id: &str) -> Result<Vec<String>, String> {
+        self.release_chat(chat_id, true).await
+    }
+
+    async fn release_chat(&self, chat_id: &str, own_chat: bool) -> Result<Vec<String>, String> {
+        self.update_tasks(
+            |draft, now_ms| {
+                let mut released = Vec::new();
+                for task in draft.iter_mut() {
+                    let posts = task.origin_chat_id.as_deref() == Some(chat_id);
+                    let owns = own_chat && task.chat_id.as_deref() == Some(chat_id);
+                    if !posts && !owns {
+                        continue;
+                    }
+                    if posts {
+                        task.origin_chat_id = None;
+                    }
+                    if owns {
+                        task.chat_id = None;
+                    }
+                    task.updated_at = next_task_revision(now_ms, Some(task.updated_at));
+                    released.push(task.id.clone());
+                }
+                Ok(if released.is_empty() { Mutation::Skip(released) } else { Mutation::Commit(released) })
+            },
+            &always_current,
+        )
+        .await
+    }
+
     /// Detach a chat that moved to a different workspace from any task posting into it or owning it.
     pub async fn detach_moved_chat(&self, chat_id: &str, new_workspace_id: Option<&str>) -> Result<usize, String> {
         self.update_tasks(

@@ -2,7 +2,8 @@
 //! (`BuiltinProviderEditor`'s API-key and sign-in paths), the custom endpoint `ProviderEditor`
 //! and the remove confirmation, with the reply routing for each.
 
-use aiden_provider_prefs::types::Provider;
+use aiden_provider_prefs::model_display::resolve_model_display;
+use aiden_provider_prefs::types::{ModelInfo, Provider};
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::controls::switch;
 use aiden_ui::components::field::{Focus, input};
@@ -11,6 +12,7 @@ use aiden_ui::components::overlay::{
 };
 use aiden_ui::components::settings::{Chrome, FieldLayout, field, field_set, settings_disclosure};
 use aiden_ui::components::text::callout;
+use aiden_ui::dialog_enter::{DialogEnterTarget, should_submit_dialog_on_enter};
 use aiden_ui::pal::Tone;
 use rune::{El, TextEdit, Tx, col, el, row, text};
 
@@ -83,7 +85,12 @@ pub fn choose_builtin_from<H: ProvidersHost>(
         tx.focus(KEY_INPUT, true);
         return;
     }
-    open_builtin_setup_from(s, provider, method, opener, tx);
+    if s.providers_ui().chooser_open {
+        crate::gemini_access::open_connection_setup(s, provider, method, opener, tx);
+    } else {
+        // Onboarding shows the same chooser and asks for Google's access itself.
+        open_builtin_setup_from(s, provider, method, opener, tx);
+    }
 }
 
 /// `openBuiltinSetup`: Pi's setup for one built-in provider.
@@ -487,7 +494,7 @@ fn mark_editor_stale<H: ProvidersHost>(s: &mut H) {
 /// (plain Return from a text field reaches Save as the default button, see `editor_view`); Shift or
 /// Option+Return never does, and nothing happens while a discovery or save runs.
 fn editor_enter<H: ProvidersHost>(s: &mut H, ev: &rune::KeyEvent) -> bool {
-    if ev.key != rune::Key::Enter || ev.mods.shift || ev.mods.alt || !(ev.mods.cmd || ev.mods.ctrl) {
+    if !should_submit_dialog_on_enter(ev, false, DialogEnterTarget::Other) {
         return false;
     }
     let Some(e) = s.providers_ui().editor.as_ref() else { return false };
@@ -528,6 +535,18 @@ pub fn deliver<H: ProvidersHost>(s: &mut H, id: RequestId, reply: ProvidersReply
         _ => {}
     }
     let ui = s.providers_ui();
+    if ui.visibility.pending.as_ref().is_some_and(|(pending, _)| *pending == id) {
+        if let ProvidersReply::Visibility(result) = reply {
+            crate::model_visibility::done(s, result);
+        }
+        return;
+    }
+    if ui.editor.as_ref().is_some_and(|e| e.artwork == Some(id)) {
+        if let ProvidersReply::Artwork(result) = reply {
+            artwork_done(s, result);
+        }
+        return;
+    }
     if ui.catalog_pending == Some(id) {
         return catalogs_done(s, reply);
     }
@@ -545,6 +564,31 @@ pub fn deliver<H: ProvidersHost>(s: &mut H, id: RequestId, reply: ProvidersReply
     }
     if ui.remove.as_ref().and_then(|r| r.pending) == Some(id) {
         remove_done(s, reply);
+    }
+}
+
+/// The icon file the person chose for the open editor's provider (`chooseArtwork`).
+pub fn artwork_chosen<H: ProvidersHost>(s: &mut H, name: &str, bytes: &[u8]) {
+    if s.providers_ui().editor.as_ref().is_none_or(|e| e.artwork.is_some()) {
+        return;
+    }
+    if bytes.len() > 512 * 1024 {
+        s.toast_error("Provider artwork must be 512 KB or smaller.", None);
+        return;
+    }
+    let id = s.request(ProvidersRequest::NormalizeArtwork { name: name.to_owned(), bytes: bytes.to_vec() });
+    if let Some(e) = s.providers_ui_mut().editor.as_mut() {
+        e.artwork = Some(id);
+    }
+}
+
+fn artwork_done<H: ProvidersHost>(s: &mut H, result: Result<aiden_json::Value, String>) {
+    if let Some(e) = s.providers_ui_mut().editor.as_mut() {
+        e.artwork = None;
+        match result {
+            Ok(artwork) => e.provider.artwork = Some(artwork),
+            Err(error) => s.toast_error(&error, None),
+        }
     }
 }
 
@@ -677,6 +721,11 @@ fn builtin_done<H: ProvidersHost>(s: &mut H, reply: ProvidersReply) {
     match reply {
         ProvidersReply::Provider(Ok(provider)) => {
             let allow_no_chat_model = s.providers_ui().builtin.as_ref().is_some_and(|d| d.allow_no_chat_model);
+            let scope = s.providers_ui().builtin.as_ref().and_then(|d| d.gemini_scope.clone());
+            if let Some(Err(error)) = scope.map(|scope| s.save_gemini_usage_scope(&scope)) {
+                // The key is saved; the setup stays open so Save can try the access again.
+                return builtin_done(s, ProvidersReply::Provider(Err(error)));
+            }
             s.providers_ui_mut().builtin = None;
             s.refetch_providers();
             s.providers_ui_mut().chooser_open = false;
@@ -979,6 +1028,7 @@ fn local_dialog_view<H: ProvidersHost + 'static>(d: &LocalDialogUi, viewport: (f
 }
 
 fn builtin_view<H: ProvidersHost + 'static>(
+    host: &H,
     d: &BuiltinSetupUi,
     platform: aiden_core::Platform,
     viewport: (f32, f32),
@@ -1164,6 +1214,7 @@ fn builtin_view<H: ProvidersHost + 'static>(
             t,
         ));
     }
+    advanced = advanced.children(crate::model_visibility::provider_model_visibility(host, &d.provider, None, look));
     body = body
         .child(
             settings_disclosure(
@@ -1296,7 +1347,134 @@ fn editor_access(s: &mut impl ProvidersHost) -> &mut EditorUi {
     s.providers_ui_mut().editor.get_or_insert_with(EditorUi::default)
 }
 
-fn editor_view<H: ProvidersHost + 'static>(e: &EditorUi, viewport: (f32, f32), look: &Look) -> El {
+/// Default model: a visible chat model, or the saved one marked hidden.
+fn default_model_field<H: ProvidersHost + 'static>(host: &H, e: &EditorUi, look: &Look) -> El {
+    let (p, t) = (&look.p, &look.t);
+    let hidden =
+        |model: &str| aiden_shared::model_visibility::is_model_hidden(host.hidden_models(), &e.provider.id, model);
+    let name = |model: &str| {
+        let name = e.model_metadata.get(model).and_then(|metadata| metadata.name.clone());
+        let info = name.map(|name| ModelInfo { name: Some(name), ..ModelInfo::default() });
+        resolve_model_display(model, info.as_ref()).label
+    };
+    let selected = e.default_model.as_deref().or_else(|| e.models.first().map(String::as_str)).unwrap_or_default();
+    let label = if hidden(selected) { format!("{} · Hidden", name(selected)) } else { name(selected) };
+    let trigger = aiden_ui::components::field::select_trigger(
+        "provider-editor-default-model",
+        "Default model",
+        &label,
+        e.default_model_open,
+        (aiden_ui::components::field::SelectSize::Small, e.save.is_some()),
+        |s: &mut H| {
+            let e = editor_access(s);
+            e.default_model_open = !e.default_model_open;
+        },
+        p,
+        t,
+    );
+    let mut control = col().w_full().gap(6.0).child(trigger);
+    if e.default_model_open {
+        let mut options = col()
+            .key("provider-editor-default-model-options")
+            .role("listbox")
+            .label("Default model")
+            .padding(4.0)
+            .max_h(288.0)
+            .scroll(rune::ScrollSpec::default())
+            .radius(aiden_theme::generated::RADII.popover)
+            .fill(p.popover);
+        for s in aiden_ui::Pal::shadows(p.elevation.popover) {
+            options = options.box_shadow(s);
+        }
+        let offered = e.models.iter().filter(|model| !hidden(model) || model.as_str() == selected);
+        for model in offered {
+            let is_hidden = hidden(model);
+            let label = if is_hidden { format!("{} · Hidden", name(model)) } else { name(model) };
+            let value = model.clone();
+            let mut option = row()
+                .key(format!("provider-editor-default-model-{model}"))
+                .role("option")
+                .label(label.clone())
+                .focus_selected(model.as_str() == selected)
+                .disabled(is_hidden)
+                .px(8.0)
+                .py(6.0)
+                .radius(aiden_theme::generated::RADII.menu)
+                .child(text(label).font(t.regular).color(if is_hidden { p.text3 } else { p.text }));
+            if !is_hidden {
+                option = option.hover_fill(p.list_hover).on_press(move |s: &mut H| {
+                    let e = editor_access(s);
+                    e.default_model = Some(value.clone());
+                    e.default_model_open = false;
+                });
+            }
+            options = options.child(option);
+        }
+        control = control.child(options);
+    }
+    let images = if crate::model_options::model_images_enabled(e, selected) {
+        "Images enabled for this connection · Change capabilities in Model options"
+    } else {
+        "Text only for this connection · Change capabilities in Model options"
+    };
+    control = control.child(text(images).font(t.small).color(p.text3).wrap());
+    field(
+        "provider-editor-default-model-field",
+        "Default model",
+        None,
+        control,
+        FieldLayout::Split,
+        Chrome::Default,
+        p,
+        t,
+    )
+}
+
+/// Provider icon: the current mark, choosing an image, and going back to the default.
+fn artwork_field<H: ProvidersHost + 'static>(host: &H, e: &EditorUi, look: &Look) -> El {
+    let (p, t) = (&look.p, &look.t);
+    let busy = e.artwork.is_some();
+    let label = if busy {
+        "Normalizing…"
+    } else if e.provider.artwork.is_some() {
+        "Replace"
+    } else {
+        "Choose image"
+    };
+    let mut controls =
+        row().items_center().gap(12.0).child(crate::page::editor_artwork_tile(host, &e.provider, p)).child(
+            Button::new("provider-editor-artwork", label)
+                .variant(Variant::Muted)
+                .size(Size::Small)
+                .disabled(busy)
+                .on_press(|s: &mut H, tx| s.choose_provider_artwork(tx))
+                .build(p, t),
+        );
+    if e.provider.artwork.is_some() {
+        controls = controls.child(
+            Button::new("provider-editor-artwork-default", "Use default")
+                .variant(Variant::Transparent)
+                .size(Size::Small)
+                .disabled(busy)
+                .on_press(|s: &mut H, _| editor_access(s).provider.artwork = None)
+                .build(p, t),
+        );
+    }
+    field(
+        "provider-editor-artwork-field",
+        "Provider icon",
+        Some(
+            "Choose a PNG or SVG up to 512 KB. Aiden normalizes it locally and shares only the bounded PNG with paired iOS devices.",
+        ),
+        controls,
+        FieldLayout::Split,
+        Chrome::Default,
+        p,
+        t,
+    )
+}
+
+fn editor_view<H: ProvidersHost + 'static>(host: &H, e: &EditorUi, viewport: (f32, f32), look: &Look) -> El {
     let (p, t) = (&look.p, &look.t);
     let discovering = e.discover.is_some();
     let auth_label = if e.use_key { "API key" } else { "No authentication" };
@@ -1391,14 +1569,6 @@ fn editor_view<H: ProvidersHost + 'static>(e: &EditorUi, viewport: (f32, f32), l
             look,
         ));
     }
-    let models_line = if e.models.is_empty() {
-        format!(
-            "No models loaded. Discover models after entering a valid endpoint{}.",
-            if e.use_key { " and API key" } else { "" }
-        )
-    } else {
-        e.models.join(", ")
-    };
     let mut discover_col = col().w_full().gap(8.0).items_start().child(
         Button::new("provider-editor-discover", if discovering { "Discovering…" } else { "Discover models" })
             .size(Size::Small)
@@ -1430,17 +1600,13 @@ fn editor_view<H: ProvidersHost + 'static>(e: &EditorUi, viewport: (f32, f32), l
         p,
         t,
     ));
-    let default_model = e.default_model.as_deref().or_else(|| e.models.first().map(String::as_str));
-    let mut models_col = col().w_full().gap(6.0).child(text(models_line).font(t.small).color(p.text2).wrap());
-    if let Some(def_id) = default_model {
-        let cap_line = if crate::model_options::model_images_enabled(e, def_id) {
-            "Images enabled for this connection · Change capabilities in Model options"
-        } else {
-            "Text only for this connection · Change capabilities in Model options"
-        };
-        models_col = models_col.child(text(cap_line).font(t.small).color(p.text3).wrap());
-    }
-    rows.push(el().px(16.0).py(12.0).child(models_col));
+    rows.push(if e.models.is_empty() {
+        let key_too = if e.use_key { " and API key" } else { "" };
+        let line = format!("No models loaded. Discover models after entering a valid endpoint{key_too}.");
+        el().px(16.0).py(12.0).child(text(line).font(t.small).color(p.text3).wrap())
+    } else {
+        default_model_field(host, e, look)
+    });
     let connection = field_set("provider-editor-connection", "Connection", None, rows, Chrome::Default, p, t);
 
     let kind_label = if e.kind == "anthropic" { "Anthropic-compatible" } else { "OpenAI-compatible" };
@@ -1590,9 +1756,15 @@ fn editor_view<H: ProvidersHost + 'static>(e: &EditorUi, viewport: (f32, f32), l
             p,
             t,
         ))
+        .child(artwork_field(host, e, look))
         .child(el().px(16.0).py(12.0).child(model_options_btn));
     if e.more_options_open {
-        advanced_body = advanced_body.child(crate::model_options::model_options_section::<H>(e, look));
+        let listed =
+            Provider { models: e.models.clone(), model_metadata: Some(e.model_metadata.clone()), ..e.provider.clone() };
+        advanced_body = advanced_body.child(crate::model_options::model_options_section::<H>(e, look)).children(
+            crate::model_visibility::provider_model_visibility(host, &listed, None, look)
+                .map(|section| el().w_full().px(16.0).pb(16.0).child(section)),
+        );
     }
 
     let advanced = settings_disclosure(
@@ -1708,11 +1880,12 @@ pub fn overlays<H: ProvidersHost + 'static>(host: &H, look: &Look) -> Vec<El> {
     if let Some(d) = &ui.local_dialog {
         out.push(local_dialog_view::<H>(d, viewport, look));
     }
+    out.extend(crate::gemini_access::view(host, look));
     if let Some(d) = &ui.builtin {
-        out.push(builtin_view::<H>(d, host.platform(), viewport, look));
+        out.push(builtin_view::<H>(host, d, host.platform(), viewport, look));
     }
     if let Some(e) = &ui.editor {
-        out.push(editor_view::<H>(e, viewport, look));
+        out.push(editor_view::<H>(host, e, viewport, look));
     }
     if let Some(r) = &ui.remove {
         out.push(remove_view::<H>(r, viewport, look));

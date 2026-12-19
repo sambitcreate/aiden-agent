@@ -267,6 +267,144 @@ fn the_feature_tour_introduces_or_leaves_out_bot_computers_by_host() {
     }
 }
 
+/// The feature tour, open, on `platform`.
+fn feature_tour(platform: aiden_core::Platform) -> AppHarness {
+    install_memory_keyring_for_test();
+    let mut app = AppHarness::launch(Options::default().empty().with_platform(platform));
+    app.wait_until("onboarding panel", |a| a.h.by_key("onboarding-panel").is_some());
+    app.fill(NAME_KEY, E2E_PROFILE_NAME);
+    app.click_starting("button", "Next");
+    app.wait_until("Connect your AI", |a| a.role("heading", "Connect your AI").is_some());
+    app.click_button("Set up later");
+    app.wait_until("Explore Aiden’s features", |a| a.button("Explore Aiden’s features").is_some());
+    app.click_button("Explore Aiden’s features");
+    app.wait_until("the Model Freedom tile", |a| a.starting_with("article", "Model Freedom.").is_some());
+    app
+}
+
+/// The text drawn under `key`.
+fn texts_under(app: &AppHarness, key: &str) -> String {
+    let path = app.h.by_key(key).unwrap_or_else(|| panic!("`{key}` is drawn")).info.path;
+    let elements = app.h.elements();
+    elements
+        .iter()
+        .filter(|e| e.path.starts_with(&path))
+        .filter_map(|e| e.text.as_deref())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+#[track_caller]
+fn assert_inside(inner: [f32; 4], outer: [f32; 4], what: &str) {
+    let [x, y, w, h] = inner;
+    let [ox, oy, ow, oh] = outer;
+    assert!(w > 0.0 && h > 0.0, "{what} is laid out: {inner:?}");
+    assert!(
+        x >= ox - 0.5 && y >= oy - 0.5 && x + w <= ox + ow + 0.5 && y + h <= oy + oh + 0.5,
+        "{what} {inner:?} stays inside its tile {outer:?}"
+    );
+}
+
+/// ts: feature gallery reveals complete descriptions through keyboard focus at narrow widths
+#[test]
+fn feature_gallery_reveals_complete_descriptions_through_keyboard_focus_at_narrow_widths() {
+    use aiden_feature_onboarding::gallery::{
+        DESIGN_ART_DIRECTION_KEY, DESIGN_ART_INSPECTOR_KEY, DESIGN_ART_STATUS_KEY, description_key, tile_key,
+    };
+    let mut app = feature_tour(aiden_core::Platform::MacOs);
+    let rect = |app: &AppHarness, key: &str| app.h.by_key(key).unwrap_or_else(|| panic!("`{key}` is drawn")).info.rect;
+    let tile_of = |app: &AppHarness, name: &str| {
+        let tile = app.starting_with("article", name).unwrap_or_else(|| panic!("the {name} tile"));
+        tile.key().rsplit('/').next().unwrap_or_default().to_owned()
+    };
+    for width in [1000.0, 780.0, 600.0, 390.0] {
+        app.resize((width, 800.0));
+        // The tiles are in the Tab order: leaving one and coming back focuses it again.
+        let scripts = tile_of(&app, "Tool Scripts.");
+        app.h.focus(&scripts);
+        app.press("shift+Tab");
+        assert!(!app.h.focused().is_some_and(|k| k.ends_with(&scripts)), "⇧Tab left Tool Scripts at {width}");
+        app.press("Tab");
+        assert!(app.h.focused().is_some_and(|k| k.ends_with(&scripts)), "Tab returned to Tool Scripts at {width}");
+
+        let design = rect(&app, &tile_key("designMode"));
+        for key in [DESIGN_ART_STATUS_KEY, DESIGN_ART_DIRECTION_KEY, DESIGN_ART_INSPECTOR_KEY] {
+            let [x, _, w, _] = rect(&app, key);
+            assert!(w > 0.0 && x + w <= design[0] + design[2], "`{key}` fits inside Design Mode at {width}");
+        }
+
+        for name in ["Tool Scripts.", "Attachments & Vision.", "Model Freedom.", "Design Mode."] {
+            let tile = tile_of(&app, name);
+            app.h.focus(&tile);
+            // The reveal fades in.
+            app.h.settle();
+            let id = tile.trim_start_matches(tile_key("").as_str()).to_owned();
+            let description = description_key(&id);
+            assert_inside(rect(&app, &description), rect(&app, &tile), &format!("{name} description at {width}"));
+            let shown = texts_under(&app, &description);
+            let spoken =
+                app.starting_with("article", name).and_then(|n| n.name().map(str::to_owned)).expect("tile name");
+            let body = spoken.trim_start_matches(name).trim();
+            assert!(shown.contains(body), "{name} shows its whole description at {width}: {shown}");
+        }
+    }
+}
+
+/// ts: Model Freedom renders platform-accurate providers and classifier disclosures on ${platform}
+#[test]
+fn model_freedom_renders_platform_accurate_providers_and_classifier_disclosures() {
+    for platform in [aiden_core::Platform::Linux, aiden_core::Platform::MacOs] {
+        let mut app = feature_tour(platform);
+        let tile = app.starting_with("article", "Model Freedom.").expect("the Model Freedom tile");
+        let name = tile.name().unwrap_or_default().to_owned();
+        let key = tile.key().rsplit('/').next().unwrap_or_default().to_owned();
+        app.h.focus(&key);
+        app.pump();
+        let id = key.trim_start_matches(aiden_feature_onboarding::gallery::tile_key("").as_str()).to_owned();
+        let description = texts_under(&app, &aiden_feature_onboarding::gallery::description_key(&id));
+        for expected in [
+            "30+ Pi providers, ChatGPT sign-in",
+            "custom endpoints",
+            "Enable local llama.cpp classification in a custom provider’s Advanced panel under Model options",
+            "approve sending it; provider charges may apply",
+        ] {
+            assert!(description.contains(expected), "{platform:?} says {expected:?}: {description}");
+        }
+        if platform == aiden_core::Platform::MacOs {
+            assert!(description.contains("Apple models"), "{description}");
+        } else {
+            assert!(!description.contains("Apple") && !name.contains("Apple"), "{description} / {name}");
+        }
+    }
+}
+
+/// ts: feature tour explains image and classifier disclosure on rendered cards
+#[test]
+fn feature_tour_explains_image_and_classifier_disclosure_on_rendered_cards() {
+    let mut app = feature_tour(aiden_core::Platform::current());
+    let images = app
+        .all("article")
+        .into_iter()
+        .find(|n| n.name().is_some_and(|name| name.contains("Generate or edit attached images")))
+        .expect("the attached-images tile");
+    let models = app.starting_with("article", "Model Freedom.").expect("the Model Freedom tile");
+    for (tile, parts) in [
+        (images, &["approving the prompt, reference images, and possible provider charges"][..]),
+        (models, &["classifiers", "approve sending it", "provider charges"][..]),
+    ] {
+        let key = tile.key().rsplit('/').next().unwrap_or_default().to_owned();
+        assert!(app.h.hover(&key), "`{key}` takes the pointer");
+        app.h.settle();
+        let id = key.trim_start_matches(aiden_feature_onboarding::gallery::tile_key("").as_str()).to_owned();
+        let shown = texts_under(&app, &aiden_feature_onboarding::gallery::description_key(&id));
+        let mut rest = shown.as_str();
+        for part in parts {
+            let at = rest.find(part).unwrap_or_else(|| panic!("{part:?} in order in {shown}"));
+            rest = &rest[at..];
+        }
+    }
+}
+
 /// Rust-only: desktop `OnboardingHost` wires `onboarding_gemini_usage_scope`,
 /// `set_gemini_usage_scope`, `google_model_visibility`, `machine::provider_connected`,
 /// `repair_connection`, and `SatisfiedStep::Bots` persistence.

@@ -4,7 +4,10 @@
 pub mod grid;
 pub mod view;
 
-pub use grid::{DEFAULT_CELL_H, DEFAULT_CELL_W, GridRowCache, GridSource, TerminalColors, build_grid_rows};
+pub use grid::{
+    DEFAULT_CELL_H, DEFAULT_CELL_W, GridRowCache, GridSource, RowPlan, TerminalColors, build_grid_rows, indexed_color,
+    plan_row,
+};
 pub use view::{
     CLOSE_ANIMATION_MS, ContextMenuState, DEFAULT_DRAWER_HEIGHT, HEADER_HEIGHT, MAX_DRAWER_RATIO, MAX_TERMINAL_PANES,
     MENU_ADD_TO_CHAT, MENU_COPY, MENU_PASTE, MENU_SELECT_ALL, MIN_CHAT_HEIGHT, MIN_DRAWER_HEIGHT, PendingClose,
@@ -14,6 +17,6 @@ pub use view::{
     TERMINAL_FIND_NEXT_KEY, TERMINAL_FIND_PREV_KEY, TERMINAL_HEADER_KEY, TERMINAL_HEIGHT_STORAGE_KEY,
     TERMINAL_HIDE_KEY, TERMINAL_INPUT_KEY, TERMINAL_MOVE_PLACEMENT_KEY, TERMINAL_NEW_TAB_KEY, TERMINAL_OUTPUT_KEY,
     TERMINAL_RESIZE_HANDLE_KEY, TERMINAL_SPLIT_H_KEY, TERMINAL_SPLIT_V_KEY, TerminalDrawerProps, TerminalFindProps,
-    TerminalHost, TerminalPaneView, TerminalPlacement, clamp_drawer_height, context_menu_entries, max_drawer_height,
-    terminal_drawer, terminal_overlay,
+    TerminalHost, TerminalPaneView, TerminalPlacement, TerminalSelectDrag, clamp_drawer_height, context_menu_entries,
+    max_drawer_height, terminal_drawer, terminal_overlay,
 };

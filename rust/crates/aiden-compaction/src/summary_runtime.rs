@@ -87,6 +87,29 @@ impl SummaryRuntimePort for ModelRuntimeSummary<'_> {
     }
 }
 
+/// [`ModelRuntimeSummary`] that owns its runtime, for a summary that outlives its coordinator.
+struct OwnedModelRuntimeSummary(Arc<dyn ModelRuntimePort>);
+
+#[async_trait]
+impl SummaryRuntimePort for OwnedModelRuntimeSummary {
+    async fn complete_summary(
+        &self,
+        request: CompletionRequest,
+        meta: SummaryRequestMeta,
+    ) -> Result<AssistantMessage, AgentError> {
+        ModelRuntimeSummary(self.0.as_ref()).complete_summary(request, meta).await
+    }
+
+    async fn complete_continuation(&self, request: ContinuationRequest) -> Result<AssistantMessage, AgentError> {
+        ModelRuntimeSummary(self.0.as_ref()).complete_continuation(request).await
+    }
+}
+
+/// `runtime` as the default summary transport.
+pub(crate) fn owned_summary_runtime(runtime: Arc<dyn ModelRuntimePort>) -> Arc<dyn SummaryRuntimePort> {
+    Arc::new(OwnedModelRuntimeSummary(runtime))
+}
+
 /// The accounting hook `createPiCompactionModels` runs once per finished summary request.
 pub type SummaryAccounting = Arc<dyn Fn(AssistantMessage) -> BoxFuture<'static, ()> + Send + Sync>;
 

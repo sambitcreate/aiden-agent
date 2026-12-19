@@ -152,6 +152,8 @@ pub const CHAT_QUESTIONNAIRE: &str = "chat:questionnaire";
 pub const CHAT_TIMELINE: &str = "chat:timeline";
 /// `chat:done`.
 pub const CHAT_DONE: &str = "chat:done";
+/// `chat:guidance-returned`.
+pub const CHAT_GUIDANCE_RETURNED: &str = "chat:guidance-returned";
 /// `chat:error`.
 pub const CHAT_ERROR: &str = "chat:error";
 /// `chats:settled`.

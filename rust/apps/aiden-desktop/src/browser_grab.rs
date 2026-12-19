@@ -378,12 +378,13 @@ pub fn deliver(app: &mut App, capture: &GrabbedElementCapture, tx: &mut Tx) -> b
     true
 }
 
-/// The composer's delivery fence (`!firstSendPending && !sendPending && available()`).
+/// The composer's delivery fence (`!firstSendPending && !sendPending && available()`). A question
+/// takes the composer's place, so there is no draft on screen to write to.
 pub fn composer_available(app: &App) -> bool {
     let chat_id = app.composer_chat_id();
     // `firstSendPending`: the chat's message is still being saved.
     let saving = app.turns.test_seams.pending_post_append.iter().any(|p| p.chat_id == chat_id);
-    !app.composer.sending && !saving
+    !app.composer.sending && !saving && app.composer_snap.question.is_none()
 }
 
 /// `visionSupported === false` for the composer's model (`modelInfo[model].vision`).

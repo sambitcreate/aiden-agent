@@ -3,6 +3,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod chat_task_chips;
 pub mod editor;
 pub mod host;
 pub mod mcp_apps_page;

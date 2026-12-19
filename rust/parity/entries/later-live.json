@@ -262,8 +262,16 @@
     "area": "live",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-browser/tests/parity/browser_annotation_delivery.rs"
+    ],
+    "reason": "V7-9: aiden-browser composer_delivery.rs, used by the desktop's annotation submit.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "255abf6844db20825bd7face4cc004ed486bd871bb95997762ef40576722a1e8"
+    }
   },
   {
     "ts": "renderer/lib/browser-element-grab-delivery.test.ts",
@@ -283,8 +291,12 @@
     "excludedCases": [
       {
         "title": "BrowserElementGrabDeliveryRegistry delivers once to the single available workspace composer",
-        "reason": "React-only registry choosing among mounted composers across windows; the Rust app has one composer per window and the grab session delivers to it directly. Needed only if several composers can compete for a grab",
-        "milestone": "later"
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "The registry arbitrates between React composers that mount and unmount in several renderers. The Rust app has one composer model per window and the grab session delivers to it directly; a grab arriving in the composer is covered end to end.",
+        "coveredBy": [
+          "aiden_desktop::grab_element_picks_a_real_page_element_into_the_composer_and_the_message_carries_it"
+        ]
       }
     ]
   },

@@ -124,7 +124,7 @@ fn iso_base_media_brands(bytes: &[u8]) -> Vec<String> {
 }
 
 /// `imageBytesMatchMime`: the canonical raster MIME must match the bytes main retains.
-fn image_bytes_match_mime(bytes: &[u8], mime_type: &str) -> bool {
+pub fn image_bytes_match_mime(bytes: &[u8], mime_type: &str) -> bool {
     match mime_type {
         "image/png" => bytes.len() >= 8 && bytes[..8] == [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a],
         "image/jpeg" => bytes.len() >= 3 && bytes[..3] == [0xff, 0xd8, 0xff],

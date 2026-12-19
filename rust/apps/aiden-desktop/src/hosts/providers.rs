@@ -2,6 +2,7 @@
 
 use aiden_feature_providers::{CatalogStatus, ProvidersHost, ProvidersLoad, ProvidersRequest, ProvidersUi, RequestId};
 use aiden_feature_settings::Look;
+use aiden_json::Value;
 use aiden_settings_core::SettingsSection;
 use rune::El;
 
@@ -11,6 +12,20 @@ use crate::app::App;
 pub(super) fn providers_page(s: &App, _section: SettingsSection, look: &Look) -> El {
     let look = aiden_feature_providers::Look { p: look.p, t: look.t, m: look.m };
     aiden_feature_providers::providers_page(s, &look)
+}
+
+/// Reads the icon file the person picked, never more than the form accepts.
+fn use_provider_artwork(app: &mut App, path: &std::path::Path) {
+    use std::io::Read as _;
+    // One byte over the form's 512 KB, so a larger file is still refused as too large.
+    let mut bytes = Vec::new();
+    let read = std::fs::File::open(path).and_then(|file| file.take(512 * 1024 + 1).read_to_end(&mut bytes));
+    if let Err(error) = read {
+        app.toast_error_now("That file could not be read.", Some(&error.to_string()));
+        return;
+    }
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    aiden_feature_providers::dialogs::artwork_chosen(app, &name, &bytes);
 }
 
 impl ProvidersHost for App {
@@ -34,6 +49,7 @@ impl ProvidersHost for App {
         self.providers.requests.insert(id, request.clone());
         crate::providers::run_request(
             std::sync::Arc::new(self.services.provider_services.clone()),
+            self.services.config.clone(),
             self.services.discovery.clone(),
             self.services.ui.clone(),
             id,
@@ -56,6 +72,29 @@ impl ProvidersHost for App {
     }
     fn viewport(&self) -> (f32, f32) {
         App::viewport(self)
+    }
+    fn hidden_models(&self) -> Option<&Value> {
+        self.settings.as_ref().and_then(|settings| settings.extra.get("hiddenModelsByProvider"))
+    }
+    fn gemini_usage_scope(&self) -> Option<&str> {
+        self.settings.as_ref().and_then(|settings| settings.extra.get("geminiUsageScope")).and_then(Value::as_str)
+    }
+    fn save_gemini_usage_scope(&mut self, scope: &str) -> Result<(), String> {
+        aiden_feature_onboarding::OnboardingHost::set_gemini_usage_scope(self, scope)
+    }
+    fn choose_provider_artwork(&mut self, tx: &mut rune::Tx) {
+        tx.open_files(
+            rune::FileDialogOptions { title: "Choose icon".to_owned(), ..rune::FileDialogOptions::default() },
+            |app: &mut App, result: rune::FileDialogFilesResult, _tx: &mut rune::Tx| {
+                let Ok(Some(paths)) = result else { return };
+                if let Some(path) = paths.first() {
+                    use_provider_artwork(app, path);
+                }
+            },
+        );
+    }
+    fn provider_artwork(&self, artwork: &Value) -> Option<rune::Pixels> {
+        crate::providers::artwork::provider_artwork_pixels(artwork)
     }
     fn chat_title_provider_id(&self) -> Option<&str> {
         // NOTE R-github: `settings` is the typed `Option<AppSettings>` (fixes E0599 that blocked every build).

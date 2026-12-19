@@ -4,8 +4,10 @@
     "area": "build-ci-release",
     "spec": "docs/plans/rust-rune-port/tests.md",
     "kind": "policy",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "not-applicable",
+    "naCategory": "electron-only",
+    "reason": "Tests the esbuild bundles of the Electron main, preload and worker entries (chunk names, source maps, empty chunks, deferred SDKs). Cargo builds the Rust app; there are no JS bundles."
   },
   {
     "ts": "scripts/check-ci-policy.test.mjs",
@@ -42,24 +44,30 @@
     "area": "build-ci-release",
     "spec": "docs/plans/rust-rune-port/tests.md",
     "kind": "policy",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "not-applicable",
+    "naCategory": "build-tooling",
+    "reason": "Preflight of the notarization credentials and Developer ID identity for the Electron macOS release script. The Rust app's own packaging, signing and release checks are v1.0 work (plan section 10)."
   },
   {
     "ts": "scripts/check-release-consumers.test.mjs",
     "area": "build-ci-release",
     "spec": "docs/plans/rust-rune-port/tests.md",
     "kind": "policy",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "not-applicable",
+    "naCategory": "build-tooling",
+    "reason": "Checks that the Homebrew cask, the website and the DMG redirect use the Electron release's artifact names. The Rust app's own packaging, signing and release checks are v1.0 work (plan section 10)."
   },
   {
     "ts": "scripts/check-renderer-bundle-budget.test.mjs",
     "area": "build-ci-release",
     "spec": "docs/plans/rust-rune-port/tests.md",
     "kind": "policy",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "not-applicable",
+    "naCategory": "electron-only",
+    "reason": "Measures the raw and gzip size of the initial Vite JavaScript. The Rune app has no JS renderer bundle."
   },
   {
     "ts": "scripts/ci-changes.test.mjs",
@@ -136,24 +144,30 @@
     "area": "build-ci-release",
     "spec": "docs/plans/rust-rune-port/tests.md",
     "kind": "policy",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "not-applicable",
+    "naCategory": "build-tooling",
+    "reason": "Static source policy that stays in the TS CI: console calls in main/ found through the TypeScript AST (4 cases), logging in the Swift and Kotlin apps (2), the crashReporter.start options in main/handlers/diagnostics.ts (1) and steps of ci.yml and release.yml (3). It runs no app code. Nothing yet confines stdout and stderr printing in the Rust sources the way the console cases do for main/."
   },
   {
     "ts": "scripts/hide-dmg-support-files.test.mjs",
     "area": "build-ci-release",
     "spec": "docs/plans/rust-rune-port/tests.md",
     "kind": "policy",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "not-applicable",
+    "naCategory": "build-tooling",
+    "reason": "electron-builder post-build hook that recognizes a DMG artifact. The Rust app's own packaging, signing and release checks are v1.0 work (plan section 10)."
   },
   {
     "ts": "scripts/install.test.mjs",
     "area": "build-ci-release",
     "spec": "docs/plans/rust-rune-port/tests.md",
     "kind": "policy",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "not-applicable",
+    "naCategory": "build-tooling",
+    "reason": "Tests the install.sh shell installer for the published Electron packages (asset choice, checksums, GitHub provenance, rollback) and its workflow. The Rust app's own packaging, signing and release checks are v1.0 work (plan section 10)."
   },
   {
     "ts": "scripts/ios-asc-monitor.test.mjs",
@@ -170,96 +184,120 @@
     "area": "build-ci-release",
     "spec": "docs/plans/rust-rune-port/tests.md",
     "kind": "policy",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "not-applicable",
+    "naCategory": "electron-only",
+    "reason": "Tests the cleanup steps of the shell runner for the Fedora SELinux experiment on Electron's process roles. No app code uses the probe."
   },
   {
     "ts": "scripts/linux-electron-role-probe/verify.test.mjs",
     "area": "build-ci-release",
     "spec": "docs/plans/rust-rune-port/tests.md",
     "kind": "policy",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "not-applicable",
+    "naCategory": "electron-only",
+    "reason": "Tests the evidence checker of the Fedora SELinux experiment on Electron's process roles. No app code uses the probe."
   },
   {
     "ts": "scripts/linux-managed-payload.test.mjs",
     "area": "build-ci-release",
     "spec": "docs/plans/rust-rune-port/tests.md",
     "kind": "policy",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "not-applicable",
+    "naCategory": "out-of-scope",
+    "reason": "Runs cargo fmt, test and clippy on the existing native/linux-managed-payload crate. That crate is already Rust, is not part of the port and keeps its own tests (tests.md section 1.1)."
   },
   {
     "ts": "scripts/linux-payload-inventory.test.mjs",
     "area": "build-ci-release",
     "spec": "docs/plans/rust-rune-port/tests.md",
     "kind": "policy",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "not-applicable",
+    "naCategory": "build-tooling",
+    "reason": "Tests the build tool that writes and checks the file inventory of the managed Linux payload. The Rust app's own packaging, signing and release checks are v1.0 work (plan section 10)."
   },
   {
     "ts": "scripts/linux-protected-ipc-probe/cleanup.test.mjs",
     "area": "build-ci-release",
     "spec": "docs/plans/rust-rune-port/tests.md",
     "kind": "policy",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "not-applicable",
+    "naCategory": "electron-only",
+    "reason": "Tests the cleanup steps of the shell runner for the Fedora SELinux experiment on passing descriptors between Electron's processes. No app code uses the probe."
   },
   {
     "ts": "scripts/linux-protected-ipc-probe/verify.test.mjs",
     "area": "build-ci-release",
     "spec": "docs/plans/rust-rune-port/tests.md",
     "kind": "policy",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "not-applicable",
+    "naCategory": "electron-only",
+    "reason": "Tests the evidence checker of the Fedora SELinux experiment on passing descriptors between Electron's processes. No app code uses the probe."
   },
   {
     "ts": "scripts/linux-selinux-boundary-probe/cleanup.test.mjs",
     "area": "build-ci-release",
     "spec": "docs/plans/rust-rune-port/tests.md",
     "kind": "policy",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "not-applicable",
+    "naCategory": "electron-only",
+    "reason": "Tests the cleanup steps of the shell runner for the Fedora SELinux experiment on the process boundary planned for the Electron app. No app code uses the probe."
   },
   {
     "ts": "scripts/linux-selinux-boundary-probe/verify.test.mjs",
     "area": "build-ci-release",
     "spec": "docs/plans/rust-rune-port/tests.md",
     "kind": "policy",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "not-applicable",
+    "naCategory": "electron-only",
+    "reason": "Tests the evidence checker of the Fedora SELinux experiment on the process boundary planned for the Electron app. No app code uses the probe."
   },
   {
     "ts": "scripts/main-runtime-dependencies.test.mjs",
     "area": "build-ci-release",
     "spec": "docs/plans/rust-rune-port/tests.md",
     "kind": "policy",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "not-applicable",
+    "naCategory": "electron-only",
+    "reason": "Checks that every npm package Electron main loads is a production dependency, so app.asar carries it. Cargo.lock and the linker cover this for a Rust binary."
   },
   {
     "ts": "scripts/native-c-build-core.test.mjs",
     "area": "build-ci-release",
     "spec": "docs/plans/rust-rune-port/tests.md",
     "kind": "policy",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "not-applicable",
+    "naCategory": "build-tooling",
+    "reason": "Tests the compiler flags, environment and rebuild stamps of the npm script that builds the C helpers in native/, and greps the C shell runner's source. Cargo does not build those helpers."
   },
   {
     "ts": "scripts/native-helpers.test.mjs",
     "area": "build-ci-release",
     "spec": "docs/plans/rust-rune-port/tests.md",
     "kind": "policy",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "not-applicable",
+    "naCategory": "build-tooling",
+    "reason": "Checks the prebuilt C helpers in prebuilt/native (target names, ELF and Mach-O headers, manifest hashes). Cargo does not build or use that folder; the two Linux helpers the Rust app still starts need a place in its v1.0 packages."
   },
   {
     "ts": "scripts/prepare-ci-release.test.mjs",
     "area": "build-ci-release",
     "spec": "docs/plans/rust-rune-port/tests.md",
     "kind": "policy",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "not-applicable",
+    "naCategory": "build-tooling",
+    "reason": "Chooses the version and tag for the TS release workflow and writes GITHUB_OUTPUT. The Rust app's own packaging, signing and release checks are v1.0 work (plan section 10)."
   },
   {
     "ts": "scripts/prepare-linux-update-feed.test.mjs",
@@ -283,19 +321,23 @@
     "area": "build-ci-release",
     "spec": "docs/plans/rust-rune-port/tests.md",
     "kind": "policy",
-    "milestone": "later",
-    "status": "pending",
+    "milestone": "v0.7",
+    "status": "not-applicable",
     "platforms": [
       "macos"
-    ]
+    ],
+    "naCategory": "electron-only",
+    "reason": "Rebrands a cached Electron.app and its helpers as Aiden Agent Dev for npm run dev. The Rust dev build is its own binary."
   },
   {
     "ts": "scripts/prepare-macos-package-output.test.mjs",
     "area": "build-ci-release",
     "spec": "docs/plans/rust-rune-port/tests.md",
     "kind": "policy",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "not-applicable",
+    "naCategory": "build-tooling",
+    "reason": "Tests the release/ staging and promotion folders of the Electron macOS packaging scripts. The Rust app's own packaging, signing and release checks are v1.0 work (plan section 10)."
   },
   {
     "ts": "scripts/pullfrog-locked-runtime.test.mjs",
@@ -312,8 +354,10 @@
     "area": "build-ci-release",
     "spec": "docs/plans/rust-rune-port/tests.md",
     "kind": "policy",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "not-applicable",
+    "naCategory": "electron-only",
+    "reason": "Checks the Content-Security-Policy that Vite writes into the Electron windows' HTML and the copy inside app.asar. The Rune windows are not web pages."
   },
   {
     "ts": "scripts/run-ci-tests.test.mjs",
@@ -330,11 +374,13 @@
     "area": "build-ci-release",
     "spec": "docs/plans/rust-rune-port/tests.md",
     "kind": "policy",
-    "milestone": "later",
-    "status": "pending",
+    "milestone": "v0.7",
+    "status": "not-applicable",
     "platforms": [
       "macos"
-    ]
+    ],
+    "naCategory": "build-tooling",
+    "reason": "Tests the order, rollback and archive checks of the Electron macOS distribution script and its workflow steps. The Rust app's own packaging, signing and release checks are v1.0 work (plan section 10)."
   },
   {
     "ts": "scripts/safe-test-reporter.test.mjs",
@@ -351,31 +397,45 @@
     "area": "build-ci-release",
     "spec": "docs/plans/rust-rune-port/tests.md",
     "kind": "policy",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "not-applicable",
+    "naCategory": "build-tooling",
+    "reason": "Tests the electron-builder signing hook: which helpers it signs or leaves alone, their entitlements, and where the Lume bundle goes. The Rust app's own packaging, signing and release checks are v1.0 work (plan section 10). The app's own check of the pinned Lume bundle before use is ported in aiden-bot-computers (lume_binary.rs)."
   },
   {
     "ts": "scripts/vendor-lume.test.mjs",
     "area": "build-ci-release",
     "spec": "docs/plans/rust-rune-port/tests.md",
     "kind": "policy",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "not-applicable",
+    "naCategory": "replaced",
+    "reason": "Tests the npm script that downloads, unpacks and installs the pinned Lume bundle; that script stays build tooling and the Rust app uses the bundle it leaves. The coveredBy tests cover what the Rust app checks itself before it runs Lume: pins against the provenance file, hash, identity, signature, symlinks and host.",
+    "coveredBy": [
+      "aiden_bot_computers::the_compiled_pins_the_packaging_pins_and_the_provenance_json_agree",
+      "aiden_bot_computers::the_pinned_development_bundle_resolves_to_its_own_binary_after_hash_identity_and_signature_checks",
+      "aiden_bot_computers::a_symlinked_binary_a_changed_binary_another_bundle_id_or_a_failed_signature_is_refused",
+      "aiden_bot_computers::linux_and_intel_never_look_for_lume"
+    ]
   },
   {
     "ts": "scripts/verify-linux-package.test.mjs",
     "area": "build-ci-release",
     "spec": "docs/plans/rust-rune-port/tests.md",
     "kind": "policy",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "not-applicable",
+    "naCategory": "electron-only",
+    "reason": "Verifies electron-builder's Linux config and the asar contents of the Electron AppImage, deb and rpm. The Rust app's own packaging, signing and release checks are v1.0 work (plan section 10)."
   },
   {
     "ts": "scripts/verify-macos-package.test.mjs",
     "area": "build-ci-release",
     "spec": "docs/plans/rust-rune-port/tests.md",
     "kind": "policy",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "not-applicable",
+    "naCategory": "electron-only",
+    "reason": "Verifies the Electron .app: asar contents, Electron helper entitlements, universal helpers, the CUA and Lume bundles' place in it, archive identity. The Rust app's own packaging, signing and release checks are v1.0 work (plan section 10)."
   }
 ]

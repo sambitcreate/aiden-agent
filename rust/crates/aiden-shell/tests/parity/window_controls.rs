@@ -18,13 +18,23 @@ struct App {
     actions: Vec<WindowAction>,
     maximized: bool,
     task: TextEdit,
+    /// The controls sit above the modal, as they do on the window.
+    controls_on_top: bool,
 }
 
 fn app() -> App {
     let mut layers = LayerStack::new();
     let mut dialog = DialogState::new();
     dialog.open(&mut layers, None);
-    App { layers, dialog, closes: 0, actions: Vec::new(), maximized: false, task: TextEdit::default() }
+    App {
+        layers,
+        dialog,
+        closes: 0,
+        actions: Vec::new(),
+        maximized: false,
+        task: TextEdit::default(),
+        controls_on_top: false,
+    }
 }
 
 fn view(s: &App, _cx: &mut Cx<App>) -> El {
@@ -33,7 +43,7 @@ fn view(s: &App, _cx: &mut Cx<App>) -> El {
         .w_full()
         .h_full()
         .child(el().key("behind").role("button").label("Behind").focusable(true).w(120.0).h(32.0).mt(200.0));
-    if let Some(c) = window_controls(
+    let mut controls = window_controls(
         s.maximized,
         false,
         |s: &mut App, action, _tx| {
@@ -43,7 +53,10 @@ fn view(s: &App, _cx: &mut Cx<App>) -> El {
             }
         },
         &look,
-    ) {
+    );
+    if !s.controls_on_top
+        && let Some(c) = controls.take()
+    {
         root = root.child(c);
     }
     if s.dialog.open {
@@ -70,7 +83,40 @@ fn view(s: &App, _cx: &mut Cx<App>) -> El {
             &look.t,
         ));
     }
+    if let Some(c) = controls {
+        root = root.child(c);
+    }
     root
+}
+
+/// Presses a control. The modal hides the rest of the app from assistive tech (`hidden: true` in
+/// TS), so it is found among every element, and pressed where it sits.
+fn press(h: &mut Harness<App>, name: &str) {
+    let control = h.rt.elements().into_iter().find(|e| e.role == "button" && e.label.as_deref() == Some(name));
+    let [x, y, w, hh] = control.unwrap_or_else(|| panic!("the {name} control")).rect;
+    h.click_at(x + w / 2.0, y + hh / 2.0);
+    h.settle();
+}
+
+/// ts: minimize and maximize leave an open dialog and its unsaved input alone
+#[test]
+fn minimize_and_maximize_leave_an_open_dialog_and_its_unsaved_input_alone() {
+    let mut h = Harness::mount(App { controls_on_top: true, ..app() }, view, (1000.0, 700.0), false);
+    h.settle();
+    let [x, y, w, hh] = h.by_label("Task name").expect("the dialog's field").info.rect;
+    h.click_at(x + w / 2.0, y + hh / 2.0);
+    h.type_text("Weekly digest");
+    h.settle();
+
+    press(&mut h, "Minimize");
+    press(&mut h, "Maximize");
+    press(&mut h, "Restore");
+
+    let s = h.state();
+    assert_eq!(s.actions, [WindowAction::Minimize, WindowAction::ToggleMaximize, WindowAction::ToggleMaximize]);
+    assert_eq!(s.closes, 0, "no window action asked the dialog to close");
+    assert_eq!(s.task.text, "Weekly digest");
+    assert!(h.by_role("dialog", "Edit task").is_some());
 }
 
 /// ts: a press on the app behind the dialog still dismisses it

@@ -459,6 +459,10 @@ impl SubagentRuntimeRegistry {
     }
 
     pub async fn has_workspace_children(&self, workspace_id: &str) -> bool {
+        self.has_workspace_children_now(workspace_id)
+    }
+
+    pub fn has_workspace_children_now(&self, workspace_id: &str) -> bool {
         !self.matching(|c| c.scope.workspace_id == workspace_id).is_empty()
     }
 
@@ -492,6 +496,10 @@ impl SubagentRuntimeRegistry {
 
     /// Cancels ALL children (foreground + background) in `workspace_id`.
     pub async fn abort_workspace(&self, workspace_id: &str) -> usize {
+        self.abort_workspace_now(workspace_id)
+    }
+
+    pub fn abort_workspace_now(&self, workspace_id: &str) -> usize {
         let targets = self.matching(|c| c.scope.workspace_id == workspace_id);
         for c in &targets {
             c.cancel_now(ChildAbortReason::WorkspaceRevoked);
@@ -1725,6 +1733,9 @@ pub struct SubagentChildSessionPolicy {
     pub time_limit: crate::supervisor::SubagentTimeLimit,
 }
 
+/// How long a stopped child may take to clean up and report (TS
+/// `DEFAULT_SUBAGENT_CANCELLATION_GRACE_MS`). Quitting waits a little longer than this.
+pub const DEFAULT_SUBAGENT_CANCELLATION_GRACE_MS: u64 = 5_000;
 /// TS `MAX_SUBAGENT_CHILD_TOOL_CALLS`.
 pub const MAX_SUBAGENT_CHILD_TOOL_CALLS: u32 = 64;
 /// TS `TOKEN_REPORT_WARNING`.
@@ -1741,7 +1752,7 @@ impl Default for SubagentChildSessionPolicy {
             max_protocol_chars: 256_000,
             max_events: 4_096,
             deadline_ms: 180_000,
-            cancellation_grace_ms: 250,
+            cancellation_grace_ms: DEFAULT_SUBAGENT_CANCELLATION_GRACE_MS,
             max_tool_calls: None,
             max_tokens: None,
             time_limit: crate::supervisor::SubagentTimeLimit::Chat,

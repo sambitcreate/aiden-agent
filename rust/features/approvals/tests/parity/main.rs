@@ -4,10 +4,13 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "tests fail loudly")]
 
 mod agent_approval_card;
+mod assistant;
 mod chat_approval_card;
+mod classifier_approval;
 mod computer_use_access_approval;
 mod form_fill_approval;
 mod subagent_shell_approval;
+mod switch_to_auto;
 
 use aiden_rune_test::Harness;
 use rune::runtime::ElementInfo;

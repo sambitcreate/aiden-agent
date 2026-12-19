@@ -76,8 +76,9 @@ fn a_crashed_check_is_reaped_before_new_work_and_its_goal_comes_back_paused() {
     });
     let err = move_err.expect("move should refuse while check is running");
     assert!(
-        err.to_ascii_lowercase().contains("stop this chat's check")
-            || err.to_ascii_lowercase().contains("pause or clear this chat's goal"),
+        ["stop this chat's check", "pause or clear this chat's goal"]
+            .iter()
+            .any(|refusal| err.to_lowercase().replace('’', "'").contains(refusal)),
         "unexpected error: {err}"
     );
 

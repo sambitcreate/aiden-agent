@@ -34,11 +34,11 @@ pub use player::{
     AudioContextPort, AudioContextState, AudioSourcePort, DecodedAudioBuffer, TtsPlayer, WARM_BUFFER_SECONDS,
 };
 pub use recorder::{
-    BlobConverter, CLOUD_CHUNK_SAMPLE_RATE, LiveTranscriptSnapshot, LocalLiveSession,
-    MICROPHONE_PERMISSION_OFF_MESSAGE, MonotonicClock, TranscribeError, TranscribeOptions, VoiceProviderChoice,
-    VoiceRecorderController, VoiceRecorderHost, VoiceRecorderState, VoiceTranscriptionApi, encode_mono_pcm16_wav,
-    float32_to_pcm16, microphone_capture_error_message, should_use_gemini_live_transcription, transcribe_blob,
-    transcribe_pcm16, transcription_budget_ms,
+    BlobConverter, CLOUD_CHUNK_CONCURRENCY, CLOUD_CHUNK_SAMPLE_RATE, ChunkRunOptions, LiveTranscriptSnapshot,
+    LocalLiveSession, MICROPHONE_PERMISSION_OFF_MESSAGE, MonotonicClock, TranscribeError, TranscribeOptions,
+    VoiceProviderChoice, VoiceRecorderController, VoiceRecorderHost, VoiceRecorderState, VoiceTranscriptionApi,
+    encode_mono_pcm16_wav, float32_to_pcm16, microphone_capture_error_message, should_use_gemini_live_transcription,
+    transcribe_blob, transcribe_cloud_chunks, transcribe_pcm16, transcription_budget_ms,
 };
 pub use remote_tts::{
     AidenRemoteTtsService, REMOTE_TTS_FEATURE, RemoteTtsAudioChunk, RemoteTtsAuthority, RemoteTtsError, RemoteTtsStatus,
@@ -71,5 +71,6 @@ pub use voice_language::{
 pub use aiden_voice::budget::effective_local_model_id;
 pub use voice_preferences::{local_voice_preload_enabled, voice_trim_silence_enabled};
 pub use voice_provider_resolution::{
-    VoiceProviderResolverDeps, VoiceProviderSettings, is_gemini_usage_scope, resolve_voice_provider_with_deps,
+    VoiceProviderResolverDeps, VoiceProviderSettings, default_gemini_usage_scope, is_gemini_usage_scope,
+    resolve_voice_provider_with_deps,
 };

@@ -15,10 +15,12 @@ mod compaction_budget_settings;
 mod computer_use_settings;
 mod gemini_live_settings;
 mod hooks_settings;
+mod image_generation_settings;
 mod limits_settings;
 mod mcp_preset_icons;
 mod mcp_settings;
 mod memory_settings;
+mod profile_share_card;
 mod quick_chat_settings;
 mod remote_access_settings;
 mod remote_connection_status;
@@ -162,3 +164,5 @@ pub fn text_under<S>(h: &Harness<S>, node: &aiden_rune_test::Node) -> String {
         .collect::<Vec<_>>()
         .join(" ")
 }
+mod connections_settings;
+mod sidebar_view_picker;

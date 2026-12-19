@@ -395,7 +395,8 @@ impl<S: 'static> Button<S> {
         if self.disabled {
             b = b.opacity(DISABLED_OPACITY).disabled(true);
         } else if let Some(f) = self.on_press {
-            b = b.on_press_tx(move |s: &mut S, tx| f(s, tx));
+            // A `<button>` presses on Return as well as Space.
+            b = b.on_press_tx(move |s: &mut S, tx| f(s, tx)).press_on_return();
         }
         b
     }

@@ -38,23 +38,15 @@
     "status": "ported",
     "rust": [
       "rust/crates/aiden-shell/tests/parity/chat_sidebar.rs",
-      "rust/features/settings/tests/parity/chat_sidebar_settings.rs"
+      "rust/features/settings/tests/parity/chat_sidebar_settings.rs",
+      "rust/apps/aiden-desktop/tests/e2e/workspace_remove.rs",
+      "rust/apps/aiden-desktop/tests/e2e/managed_worktree_delete_restore.rs"
     ],
     "portedAgainst": {
       "commit": "bdb4b26c6",
       "sha256": "2a910426d3091c02d6b01b758cbe826e9e71f1645e960020fbc06c8d3c2b1644"
     },
     "excludedCases": [
-      {
-        "title": "workspace actions and destructive confirmations disambiguate duplicate names",
-        "milestone": "later",
-        "reason": "workspace removal and its confirmation port with workspace management after v0.1"
-      },
-      {
-        "title": "managed worktrees expose only the recovery-aware delete action",
-        "milestone": "later",
-        "reason": "managed worktrees are not in v0.1"
-      },
       {
         "title": "successful chat deletion removes the exact transcript cache before list refresh",
         "milestone": "n/a",
@@ -124,14 +116,7 @@
     "portedAgainst": {
       "commit": "bdb4b26c6",
       "sha256": "ba0fb0d0b64c750db73d990a3c0c2524c93b98ea5af6376d1f624e666f50f74d"
-    },
-    "excludedCases": [
-      {
-        "title": "with paired hosts the menu offers a computer filter and, for workspaces, cross-computer grouping",
-        "milestone": "later",
-        "reason": "paired hosts (Aiden Remote) in the sidebar are not in v0.1"
-      }
-    ]
+    }
   },
   {
     "ts": "renderer/components/sidebar-primary-nav.test.tsx",
@@ -171,84 +156,13 @@
     "milestone": "v0.1",
     "status": "ported",
     "rust": [
-      "rust/crates/aiden-shell/tests/parity/chat_row.rs"
+      "rust/crates/aiden-shell/tests/parity/chat_row.rs",
+      "rust/crates/aiden-peer/tests/parity/chat_row.rs"
     ],
     "portedAgainst": {
       "commit": "bdb4b26c6",
       "sha256": "3fc4e87eb695f3f6846087ed60cfb153920e465dc398ae3a25b4cdcbaeb5cbe6"
-    },
-    "excludedCases": [
-      {
-        "title": "a remote row carries its host marker and a ••• menu named for the chat",
-        "milestone": "later",
-        "reason": "remote, Inbox and Bot rows are not in the v0.1 sidebar"
-      },
-      {
-        "title": "remote rows offer only the actions the host grants",
-        "milestone": "later",
-        "reason": "remote, Inbox and Bot rows are not in the v0.1 sidebar"
-      },
-      {
-        "title": "remote mark read needs an unread row and rename needs the host's revision",
-        "milestone": "later",
-        "reason": "remote, Inbox and Bot rows are not in the v0.1 sidebar"
-      },
-      {
-        "title": "an offline host's rows keep Open but disable the actions that need the host",
-        "milestone": "later",
-        "reason": "remote, Inbox and Bot rows are not in the v0.1 sidebar"
-      },
-      {
-        "title": "a remote row's menu lists the granted actions, keeps disabled ones unselectable, and runs the chosen one",
-        "milestone": "later",
-        "reason": "remote, Inbox and Bot rows are not in the v0.1 sidebar"
-      },
-      {
-        "title": "a remote row's live menu runs Mark read and Rename",
-        "milestone": "later",
-        "reason": "remote, Inbox and Bot rows are not in the v0.1 sidebar"
-      },
-      {
-        "title": "an Inbox row's name leads with its title and says Unread once, at the end",
-        "milestone": "later",
-        "reason": "remote, Inbox and Bot rows are not in the v0.1 sidebar"
-      },
-      {
-        "title": "an Inbox row's action runs without opening the chat, and a dimmed row offers none",
-        "milestone": "later",
-        "reason": "remote, Inbox and Bot rows are not in the v0.1 sidebar"
-      },
-      {
-        "title": "an Inbox row describes its request and keeps its leading icon",
-        "milestone": "later",
-        "reason": "remote, Inbox and Bot rows are not in the v0.1 sidebar"
-      },
-      {
-        "title": "an Inbox remote row's menu offers the same one action as its hover icon",
-        "milestone": "later",
-        "reason": "remote, Inbox and Bot rows are not in the v0.1 sidebar"
-      },
-      {
-        "title": "an Inbox row's triage lives in its menus only, and Snooze sends an absolute time",
-        "milestone": "later",
-        "reason": "remote, Inbox and Bot rows are not in the v0.1 sidebar"
-      },
-      {
-        "title": "a Done or snoozed row's menu takes it back, and a row that waits on the person offers Pin alone",
-        "milestone": "later",
-        "reason": "remote, Inbox and Bot rows are not in the v0.1 sidebar"
-      },
-      {
-        "title": "an Inbox remote row's triage follows its one action, as on a local row",
-        "milestone": "later",
-        "reason": "remote, Inbox and Bot rows are not in the v0.1 sidebar"
-      },
-      {
-        "title": "a chat a Bot started names the Bot, not a chat, and still reads when the Bot is gone",
-        "milestone": "later",
-        "reason": "remote, Inbox and Bot rows are not in the v0.1 sidebar"
-      }
-    ]
+    }
   },
   {
     "ts": "renderer/components/sidebar/sidebar-overflow-menu.test.ts",
@@ -278,14 +192,7 @@
     "portedAgainst": {
       "commit": "bdb4b26c6",
       "sha256": "4673296018d88687f3c82c6205a7e4e0c4daa43ae692c0e93bdb706391827cad"
-    },
-    "excludedCases": [
-      {
-        "title": "minimize and maximize leave an open dialog and its unsaved input alone",
-        "milestone": "later",
-        "reason": "window controls are hidden in v0.1 (D23), and a Rune modal makes the controls behind it inert; ports with custom window chrome"
-      }
-    ]
+    }
   },
   {
     "ts": "renderer/lib/command-system.test.tsx",
@@ -325,19 +232,13 @@
     "milestone": "v0.1",
     "status": "ported",
     "rust": [
-      "rust/crates/aiden-shell/tests/parity/focus_regions.rs"
+      "rust/crates/aiden-shell/tests/parity/focus_regions.rs",
+      "rust/apps/aiden-desktop/tests/e2e/focus_regions.rs"
     ],
     "portedAgainst": {
       "commit": "bdb4b26c6",
       "sha256": "60ba629e0141bf209bbc903ccee17eea6e7b7a9d9bb2d97d2ca048dc2f40f0b5"
-    },
-    "excludedCases": [
-      {
-        "title": "F6 leaves the real ${name}; a saved key wins and disabling restores navigation",
-        "milestone": "later",
-        "reason": "needs the real composer, terminal and design canvas regions and saved keybindings wired into the app shell; the region engine itself is covered by the other focus_regions tests"
-      }
-    ]
+    }
   },
   {
     "ts": "renderer/lib/roving-rows.test.tsx",

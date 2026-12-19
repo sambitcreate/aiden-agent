@@ -701,6 +701,15 @@ impl DesktopPeersHost {
         tokio::runtime::Handle::try_current().ok().or_else(|| lock(&self.rt_handle).clone())
     }
 
+    /// A connection to `view`'s computer; call it inside [`Self::run_async`], where its status read runs.
+    pub(crate) fn host_adapter(&self, view: &PeerHostView) -> Arc<RemoteHostAdapter> {
+        RemoteHostAdapter::new(
+            view,
+            Arc::clone(&self.transport) as Arc<dyn PeerHostTransport>,
+            Some(Arc::clone(&self.adapter_registry)),
+        )
+    }
+
     /// NOTE O-peers3: runs `fut` on the desktop runtime without waiting (background reads).
     pub(crate) fn spawn<F: Future<Output = ()> + Send + 'static>(&self, fut: F) {
         if let Some(handle) = self.runtime_handle() {

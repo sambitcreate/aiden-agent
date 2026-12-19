@@ -314,6 +314,35 @@ fn current_bot_connector_scope() -> BotConnectorInventoryScope {
     BOT_CONNECTOR_INVENTORY_SCOPE.try_with(Clone::clone).unwrap_or_default()
 }
 
+/// The watch scope a callback was built in (`bindMcpConnectorInventoryScope`). Running work through
+/// it keeps the watch's transport boundary after its assembly ends; one bound outside a watch adds
+/// nothing.
+#[derive(Clone)]
+pub struct BoundConnectorScope {
+    server_id: Option<String>,
+    cached_only: bool,
+}
+
+impl BoundConnectorScope {
+    /// The scope in force now.
+    pub fn capture() -> Self {
+        let scope = current_bot_connector_scope();
+        Self { server_id: scope.server_id, cached_only: scope.cached_only }
+    }
+
+    /// Runs `operation` inside the captured scope.
+    pub async fn run<T, F>(&self, operation: F) -> Result<T, McpError>
+    where
+        F: std::future::Future<Output = Result<T, McpError>>,
+    {
+        match &self.server_id {
+            None => operation.await,
+            Some(selected) if self.cached_only => with_bot_connector_cached_inventory_scope(selected, operation).await,
+            Some(selected) => with_bot_connector_inventory_scope(selected, operation).await,
+        }
+    }
+}
+
 /// `botConnectorInventoryServer`.
 pub fn bot_connector_inventory_server() -> Option<String> {
     current_bot_connector_scope().server_id

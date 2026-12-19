@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use aiden_agent_runtime::journal::{
-    AIDEN_METADATA_KEY, AIDEN_METADATA_NAMESPACE, JournalSession, upgrade_old_pi_v4_file,
+    AIDEN_METADATA_KEY, AIDEN_METADATA_NAMESPACE, JournalSession, parse_old_pi_v4_header, upgrade_old_pi_v4_file,
 };
 use aiden_agent_runtime::session::{EntryKind, SessionEntry, SessionPort, recover_uncommitted_transaction};
 use aiden_core::{Clock, IdSource, RandomIds};
@@ -127,6 +127,14 @@ pub struct JournalInspection {
     pub chat_id: String,
     /// Any body record beyond the empty-session scaffolding.
     pub has_body: bool,
+}
+
+/// The ownership record every Aiden chat journal starts with.
+fn ownership_metadata(chat_id: &str) -> Object {
+    let mut metadata = Object::new();
+    metadata.insert("kind", Value::from(SESSION_METADATA_KIND));
+    metadata.insert("chatId", Value::from(chat_id));
+    metadata
 }
 
 fn parse_metadata_owner(metadata: &Value) -> Option<&str> {
@@ -517,13 +525,34 @@ impl PiCompactionSessionStore {
         }
         candidates.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
         let mut chosen = None;
+        let mut taken = false;
         for (_, path, _) in candidates {
-            // An old 0.84.4 journal is promoted before it is opened.
+            // An old 0.84.4 journal names its owner in its header; one that names none is not this
+            // chat's, whatever its id.
+            let old_header = read_header_line(&path).and_then(|line| parse_old_pi_v4_header(&line));
+            if old_header.is_some_and(|old| old.metadata.as_ref().and_then(parse_metadata_owner) != Some(chat_id)) {
+                continue;
+            }
+            // It is promoted before it is opened.
             if upgrade_old_pi_v4_file(&path)? {
                 // promoted in place
             }
             match JournalSession::open(&path, self.clock.clone(), self.ids.clone()) {
                 Ok(session) => {
+                    if session.metadata().as_ref().and_then(parse_metadata_owner) != Some(chat_id) {
+                        // `#reclaimUnownedCreate`: an earlier create stopped before Aiden recorded
+                        // ownership. Only an empty journal is taken over; one that holds data is
+                        // someone else's and stays as it is.
+                        if fs::read_to_string(&path)?.split('\n').skip(1).any(|line| !line.trim().is_empty()) {
+                            taken = true;
+                            continue;
+                        }
+                        session.set_value(
+                            AIDEN_METADATA_NAMESPACE,
+                            AIDEN_METADATA_KEY,
+                            Value::Object(ownership_metadata(chat_id)),
+                        )?;
+                    }
                     chosen = Some(session);
                     break;
                 }
@@ -541,6 +570,7 @@ impl PiCompactionSessionStore {
         }
         let session = match chosen {
             Some(session) => session,
+            None if taken => return Err(message(format!("Session already exists: {chat_id}"))),
             None if legacy_v3 => {
                 return Err(message(
                     "This legacy Pi journal is outside the active device rollout stage; its v3 bytes remain unchanged.",
@@ -553,15 +583,12 @@ impl PiCompactionSessionStore {
                 set_mode(&directory, 0o700)?;
                 let created_at = self.clock.now_ms() as f64;
                 let path = directory.join(aiden_agent_runtime::journal::session_file_name(created_at, chat_id));
-                let mut metadata = Object::new();
-                metadata.insert("kind", Value::from(SESSION_METADATA_KIND));
-                metadata.insert("chatId", Value::from(chat_id));
                 JournalSession::create(
                     &path,
                     chat_id,
                     root.display().to_string(),
                     created_at,
-                    Some(Value::Object(metadata)),
+                    Some(Value::Object(ownership_metadata(chat_id))),
                     self.clock.clone(),
                     self.ids.clone(),
                 )?
@@ -653,15 +680,12 @@ impl PiCompactionSessionStore {
         fs::create_dir_all(&directory)?;
         set_mode(&directory, 0o700)?;
         let path = directory.join(aiden_agent_runtime::journal::session_file_name(target_created_at, target_chat_id));
-        let mut metadata = Object::new();
-        metadata.insert("kind", Value::from(SESSION_METADATA_KIND));
-        metadata.insert("chatId", Value::from(target_chat_id));
         let session = JournalSession::create(
             &path,
             target_chat_id,
             root.display().to_string(),
             target_created_at,
-            Some(Value::Object(metadata)),
+            Some(Value::Object(ownership_metadata(target_chat_id))),
             self.clock.clone(),
             self.ids.clone(),
         )?;

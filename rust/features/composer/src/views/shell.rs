@@ -12,7 +12,7 @@ use aiden_composer_core::queue::{
 use aiden_composer_core::submission::BusySendMode;
 use aiden_icons::lucide;
 use aiden_protocol::chat_message_contract::MAX_CHAT_MESSAGE_CONTENT_BYTES;
-use aiden_shared::text_match::{byte_range, match_text};
+use aiden_shared::text_match::{byte_range, title_ranges};
 use aiden_slash::catalog::{
     SLASH_COMMANDS, SkillCatalogEntry, SkillInvocationV1, SlashCommandDefinition, SlashCommandIcon,
 };
@@ -41,13 +41,13 @@ use super::history::{
     step_history_down, step_history_up, unwind_blocked_history,
 };
 use super::mentions::{
-    MENTION_LIST_KEY, mention_chips, mention_option_key, mention_picker, mention_session, pick_mention,
-    refresh_mention_dismissal,
+    MENTION_LIST_KEY, announce_mention, drop_foreign_mentions, mention_chips, mention_option_key, mention_picker,
+    mention_session, mentions_are_foreign, pick_mention, refresh_mention_dismissal,
 };
 use super::meter::context_meter_with_compact;
-use super::notices::{ExpiryNotice, ask_user_question_countdown, expiry_notice, spending_notice};
+use super::notices::{ExpiryNotice, ask_user_question_countdown, expired_cache_offer, expiry_notice, spending_notice};
 use super::picker::{close_picker, open_picker, workspace_picker};
-use super::question::{ask_user_question_composer, focus_proxy};
+use super::question::{ask_user_question_composer_within, focus_proxy};
 use super::sr_only;
 use super::todo::todo_panel;
 use super::{css_mix, kit, shadows};
@@ -132,6 +132,8 @@ fn active_commands_for<H: ComposerHost>(h: &H) -> Vec<SlashCommandDefinition> {
                         c.name,
                         "visualize"
                             | "btw"
+                            | "compact-LLM"
+                            | "compact-VCC"
                             | "clone"
                             | "copy"
                             | "export"
@@ -159,6 +161,14 @@ fn active_skill_catalog<H: ComposerHost>(h: &H) -> (Option<String>, Vec<SkillCat
 
 /// The palette's session for the current draft, unless Esc dismissed its token or prompt history
 /// suppressed palettes.
+/// Whether Send would run the draft as a slash command instead of sending it to the model.
+pub(crate) fn submits_slash_command<H: ComposerHost>(h: &H) -> bool {
+    let text = &h.composer().edit.text;
+    h.surfaces().slash_commands
+        && text.starts_with('/')
+        && aiden_slash::core::parse_submitted_slash_command(text, &active_commands_for(h)).is_some()
+}
+
 pub(crate) fn slash_session<H: ComposerHost>(h: &H) -> Option<SlashSession> {
     let state = h.composer();
     if h.slash_palette_blocked()
@@ -594,6 +604,9 @@ pub fn settle_send<H: ComposerHost>(h: &mut H, result: Result<(), String>, tx: &
                 let caret = restored_text.len();
                 state.edit = rune::TextEdit::new(&restored_text);
                 state.edit.set_caret(caret);
+                // The text comes back as it was left: an `@` in it doesn't open the picker.
+                state.mention_dismissed_trigger =
+                    aiden_composer_core::mentions::find_mention_trigger(&restored_text, caret, false).map(|t| t.start);
                 restored_for_persist = Some(restored_text);
                 for mention in pending.mentions {
                     if !state.mentions.iter().any(|m| m.path == mention.path && m.kind == mention.kind) {
@@ -881,6 +894,7 @@ fn submit_with_alternate<H: ComposerHost>(h: &mut H, tx: &mut Tx, alternate_busy
         return;
     }
     sync_design_chip_workspace(h);
+    drop_foreign_mentions(h);
     let snap = h.snapshot();
     let state = h.composer();
     let text = state.edit.text.clone();
@@ -1282,16 +1296,13 @@ fn shell_keys<H: ComposerHost>(h: &mut H, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
     }
 
-    if let Some((trigger, candidates)) = mention_session(h).filter(|(_, c)| !c.is_empty()) {
-        let current = h
-            .composer()
-            .mention_selected
-            .as_deref()
-            .and_then(|path| candidates.iter().position(|c| c.path == path))
-            .unwrap_or(0);
-        let last = candidates.len() - 1;
+    if let Some(session) = mention_session(h) {
+        let current = session.active_index(h.composer().mention_selected.as_deref());
+        let loading = matches!(session.files, crate::MentionFiles::Loading);
+        let crate::views::mentions::MentionSession { trigger, candidates, .. } = session;
+        let last = candidates.len().saturating_sub(1);
         match ev.key {
-            Key::Down | Key::Up if plain => {
+            Key::Down | Key::Up if plain && !candidates.is_empty() => {
                 let next = if ev.key == Key::Down {
                     if current >= last { 0 } else { current + 1 }
                 } else if current == 0 {
@@ -1299,18 +1310,20 @@ fn shell_keys<H: ComposerHost>(h: &mut H, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 } else {
                     current - 1
                 };
-                if let Some(candidate) = candidates.get(next) {
+                if let Some((candidate, _)) = candidates.get(next) {
                     h.composer_mut().mention_selected = Some(candidate.path.clone());
                     tx.scroll_into_view_in(MENTION_LIST_KEY, mention_option_key(&candidate.path));
                 }
                 return true;
             }
-            Key::Enter | Key::Tab if !ev.mods.shift && !ev.mods.cmd && !ev.mods.ctrl && !ev.mods.alt => {
-                if let Some(candidate) = candidates.get(current) {
+            Key::Enter | Key::Tab if plain && !candidates.is_empty() => {
+                if let Some((candidate, _)) = candidates.get(current) {
                     pick_mention(h, &trigger, candidate, tx);
                 }
                 return true;
             }
+            // Until the files arrive, Enter waits rather than sending the half-typed `@query`.
+            Key::Enter if plain && loading => return true,
             Key::Escape if plain => {
                 h.composer_mut().mention_dismissed_trigger = Some(trigger.start);
                 return true;
@@ -1461,7 +1474,9 @@ fn shell_keys<H: ComposerHost>(h: &mut H, ev: &KeyEvent, tx: &mut Tx) -> bool {
         let st = h.composer();
         // Backspace at the very start takes the last chip, whole (mentions first, then grabbed elements).
         if st.edit.focus == 0 && st.edit.anchor == 0 && !st.mentions.is_empty() {
-            h.composer_mut().mentions.pop();
+            if let Some(removed) = h.composer_mut().mentions.pop() {
+                announce_mention(h, format!("Removed {}.", removed.path));
+            }
             return true;
         }
         if st.edit.focus == 0 && st.edit.anchor == 0 && !st.grabbed_elements.is_empty() && !st.sending {
@@ -1648,15 +1663,10 @@ fn slash_palette<H: ComposerHost + 'static>(host: &H, p: &Pal, t: &Type) -> El {
                     .color(p.text)
                     .truncate()
                     .min_w(0.0);
-                if !session.query.is_empty()
-                    && let Some(m) = match_text(command.title, &session.query)
-                {
-                    for range in &m.ranges {
-                        title_el = title_el.text_highlight(
-                            TextHighlight::new(byte_range(command.title, range), aiden_ui::pal::CLEAR)
-                                .color(p.match_text),
-                        );
-                    }
+                for range in title_ranges(command.title, &session.query) {
+                    title_el = title_el.text_highlight(
+                        TextHighlight::new(byte_range(command.title, &range), aiden_ui::pal::CLEAR).color(p.match_text),
+                    );
                 }
                 let mut item = row()
                     .key(slash_option_key(&command))
@@ -2686,6 +2696,8 @@ fn send_controls<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &T
                 .help("Stop generating (Esc from an empty message)")
                 .shortcut_hint("Escape"),
         );
+    } else if let Some(live) = host.live_send_slot(p, t) {
+        out = out.child(live);
     } else {
         // `canSend` excludes `dictationPreviewing` only.
         let voice_busy = host.voice_input().is_some_and(|v| v.previewing);
@@ -2718,7 +2730,7 @@ pub fn composer<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &Ty
     // separates the last block from the shell (8 + 12 pt).
     let mut docked: Vec<El> = Vec::new();
     if let Some(card) = host.slot(ComposerSlot::ApprovalCard, p, t) {
-        docked.push(col().w_full().pb(8.0).child(card));
+        docked.push(col().w_full().shrink().min_h(0.0).pb(8.0).child(card));
     }
     if snap.todo.is_some() {
         docked.push(col().w_full().pb(6.0).child(todo_panel::<H>(snap.todo.as_ref(), state.todo_open, m, p, t)));
@@ -2748,10 +2760,11 @@ pub fn composer<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &Ty
     }
 
     if let Some(prompt) = &snap.question {
-        let out = out.child(focus_proxy::<H>()).child(ask_user_question_composer::<H>(
+        let out = out.child(focus_proxy::<H>()).child(ask_user_question_composer_within::<H>(
             prompt,
             &state.question,
             state.focused,
+            host.composer_window_height(),
             p,
             t,
         ));
@@ -2805,6 +2818,8 @@ pub fn composer<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &Ty
                 }
                 state.edit.text.clone()
             };
+            h.composer_mut().mention_selected = None;
+            drop_foreign_mentions(h);
             refresh_mention_dismissal(h);
             if h.composer().history.open {
                 detach_history(h);
@@ -2834,13 +2849,12 @@ pub fn composer<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &Ty
     // The textarea owns whichever listbox is open (`aria-controls` + `aria-activedescendant`).
     let editor = if let Some(option) = active_history_option_key(host) {
         editor.controls(HISTORY_LIST_KEY).active_descendant(option)
-    } else if let Some((_, candidates)) = mention_session(host).filter(|(_, c)| !c.is_empty()) {
-        let selected = state
-            .mention_selected
-            .as_deref()
-            .and_then(|path| candidates.iter().find(|c| c.path == path))
-            .unwrap_or(&candidates[0]);
-        editor.controls(MENTION_LIST_KEY).active_descendant(mention_option_key(&selected.path))
+    } else if let Some(session) = mention_session(host) {
+        let editor = editor.controls(MENTION_LIST_KEY);
+        match session.candidates.get(session.active_index(state.mention_selected.as_deref())) {
+            Some((active, _)) => editor.active_descendant(mention_option_key(&active.path)),
+            None => editor,
+        }
     } else {
         editor
     };
@@ -2889,7 +2903,7 @@ pub fn composer<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &Ty
     }
     if snap.compacting {
         // `flex items-center justify-between gap-2 px-1.5 pb-1`: the status text, then Cancel.
-        let mut message = "Compacting chat…".to_owned();
+        let mut message = snap.session_command_status.clone().unwrap_or_else(|| "Compacting chat…".to_owned());
         if snap.queue_during_compaction {
             message.push_str(" Messages you send now wait until it finishes.");
         }
@@ -2933,6 +2947,12 @@ pub fn composer<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &Ty
                 .wrap(),
         );
     }
+    if let Some(tokens) = snap.expired_cache_offer
+        && !snap.compacting
+        && snap.session_command_status.is_none()
+    {
+        status = status.child(expired_cache_offer::<H>(tokens, p, t));
+    }
 
     let surfaces = host.surfaces();
     // Read local skills only for local chats (remote chats with `host_skills` pass `None`).
@@ -2964,6 +2984,18 @@ pub fn composer<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &Ty
     let meter_compact = state.shell_width > 0.0 && state.shell_width <= 460.0;
     let footer_wrap = state.shell_width > 0.0 && state.shell_width <= 420.0;
     let mut trailing = row().items_center().gap(6.0);
+    if host.voice_input().is_some_and(|voice| voice.transcribing && voice.loading_model) {
+        trailing = trailing.child(
+            text("Loading model…")
+                .key("composer-loading-model")
+                .role("status")
+                .live_region(LiveRegion::Polite)
+                .font(t.small)
+                .color(p.text2)
+                .truncate()
+                .max_w(224.0),
+        );
+    }
     // Design mode uses a quieter composer beside the canvas, so it hides the context meter.
     if snap.show_context_meter && !active_design_controls(host).is_some_and(|c| c.on) {
         trailing = trailing.child(context_meter_with_compact::<H>(
@@ -3012,8 +3044,12 @@ pub fn composer<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &Ty
     if let Some(selected) = &state.skill_selection.selected {
         shell = shell.child(selected_skill_chip(host, selected, p, t));
     }
-    if !state.mentions.is_empty() {
+    if !state.mentions.is_empty() && !mentions_are_foreign(host) {
         shell = shell.child(mention_chips(host, p, t));
+    }
+    if !state.mention_announcement.is_empty() {
+        let said = text(state.mention_announcement.clone()).role("status").live_region(rune::LiveRegion::Polite);
+        shell = shell.child(super::sr_only(said).key("composer-mention-announcement"));
     }
     if let Some(chips) = super::grabbed_chips::grabbed_chips(host, p, t) {
         shell = shell.child(chips);
@@ -3080,18 +3116,41 @@ pub fn composer<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &Ty
 /// and move focus out of it.
 fn dock(docked: Vec<El>, composer: El, lead: f32) -> El {
     let composer = if docked.is_empty() { composer } else { composer.mt(lead) };
-    let mut out = col().key("composer-docked").w_full();
+    // Only the approval card gives up room (`ScrollAreaFooterStack`); the composer keeps its own.
+    let mut out = col().key("composer-docked").w_full().shrink().min_h(0.0);
     for block in docked {
         out = out.child(block);
     }
     out.child(composer)
 }
 
-/// `composerContextChips(...).barMode` with the v0.1 chips (workspace only: no branch, pull
-/// request, follow-through, task or started-chat chips yet): a draft's bar is `full`; a started
-/// chat's is `full` when Appearance → auto-hide is off and `hidden` otherwise.
+/// Whether the bar is a draft's `full` setup strip (`composerContextChips(...).barMode`): a started
+/// chat's is too when Appearance → auto-hide is off.
 pub fn context_bar_visible(has_messages: bool, auto_hide: bool) -> bool {
-    !has_messages || !auto_hide
+    use aiden_composer_core::context_chips::{
+        ComposerContextBarMode, ComposerContextChipsInput, ComposerContextStage, composer_context_chips,
+    };
+    let stage = if has_messages { ComposerContextStage::Started } else { ComposerContextStage::Draft };
+    composer_context_chips(&ComposerContextChipsInput { stage, auto_hide, ..Default::default() }).bar_mode
+        == ComposerContextBarMode::Full
+}
+
+/// Whether the host's context bar is the full setup strip now.
+pub fn context_bar_is_full<H: ComposerHost>(host: &H) -> bool {
+    let auto_hide = host.appearance().is_none_or(|a| a.config.auto_hide_composer_context);
+    context_bar_visible(host.snapshot().has_messages, auto_hide)
+}
+
+/// `StripFocusKeeper`: a context bar chip that leaves with the focus hands it to the message box.
+/// `stays` says whether the chip is still offered, so focus the person moved elsewhere, or dropped,
+/// is left alone. A chip that is gone lost its focus by leaving: the runtime has then already
+/// passed the focus to a neighbour nobody chose.
+pub fn return_strip_focus<H: ComposerHost + 'static>(chip: El, stays: impl Fn(&H) -> bool + 'static) -> El {
+    chip.on_focus_change(move |h: &mut H, focused: bool, tx: &mut Tx| {
+        if !focused && !stays(h) {
+            tx.focus(COMPOSER_INPUT_KEY, false);
+        }
+    })
 }
 
 /// `ComposerContextBar` (`composer-context-bar.tsx`): the "Composer workspace bar" strip above
@@ -3099,9 +3158,7 @@ pub fn context_bar_visible(has_messages: bool, auto_hide: bool) -> bool {
 /// min-h-8 pb-2 pt-1`). It slides and fades over 180 ms ease-out (`.composer-context-collapse`),
 /// at once under Reduce Motion. `None` when the bar is hidden.
 fn context_bar<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &Type) -> Option<El> {
-    let snap = host.snapshot();
-    let auto_hide = host.appearance().is_none_or(|a| a.config.auto_hide_composer_context);
-    let full = context_bar_visible(snap.has_messages, auto_hide);
+    let full = context_bar_is_full(host);
     // NOTE O-peers8: `remoteContext` (`composer.tsx`): a chat whose project lives on another Mac
     // shows the host's context in the same bar (`hidden` once a started chat auto-hides).
     let remote = if host.surfaces().local_context {
@@ -3134,6 +3191,8 @@ fn context_bar<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &Typ
                     .gap(2.0)
                     .corners([card, card, 0.0, 0.0])
                     .fill(p.context_bar)
+                    // `backdrop-blur-md`.
+                    .backdrop_blur(12.0)
                     .px(6.0)
                     .min_h(32.0)
                     .pt(4.0)
@@ -3176,6 +3235,7 @@ pub fn view<H: ComposerHost + 'static>(host: &H, cx: &Cx<H>) -> El {
         let workspace = snap.active_workspace_id.as_deref().and_then(|id| snap.workspaces.iter().find(|w| w.id == id));
         page = page.child(row().w_full().justify_center().child(new_chat_headline::<H>(
             workspace,
+            &snap.workspaces,
             Some(open_picker::<H>),
             &p,
             &t,

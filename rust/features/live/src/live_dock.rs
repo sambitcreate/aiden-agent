@@ -354,6 +354,9 @@ pub struct LiveCornerPill {
     pub time: f64,
 }
 
+/// `.aiden-live-trigger:active`'s scale.
+pub const LIVE_PILL_PRESS_SCALE: f32 = 0.97;
+
 /// The corner pill: the Live mark (or a stop square), a visible label, and an accessible name
 /// that contains it ("Listening, Start Aiden Live" when the action names something else).
 pub fn live_corner_pill<S: 'static>(
@@ -362,7 +365,7 @@ pub fn live_corner_pill<S: 'static>(
     p: &aiden_ui::Pal,
     t: &aiden_ui::Type,
 ) -> El {
-    use aiden_ui::activity_mark::{self, ActivityMark, MarkProps};
+    use aiden_ui::activity_mark::{self, MarkProps};
     use aiden_ui::focus::FocusExt;
     use aiden_ui::pal::to_shadow;
     let showing_stop = pill.stop_revealed && pill.active;
@@ -392,15 +395,7 @@ pub fn live_corner_pill<S: 'static>(
     let glyph = if showing_stop {
         rune::el().key("live-corner-stop-symbol").size(10.0, 10.0).radius(3.0).fill(p.text)
     } else {
-        let (mark, active) = match pill.mark {
-            LiveRibbonMark::Connecting => (ActivityMark::HelixTwist, true),
-            LiveRibbonMark::Listening => (ActivityMark::HelixSwell, true),
-            LiveRibbonMark::Thinking | LiveRibbonMark::Speaking | LiveRibbonMark::Acting => {
-                (ActivityMark::HelixDuplex, true)
-            }
-            LiveRibbonMark::Error | LiveRibbonMark::Unavailable => (ActivityMark::HelixFlat, false),
-            LiveRibbonMark::Ready => (ActivityMark::HelixCalm, false),
-        };
+        let (mark, active) = crate::live_session::aiden_live_mark(pill.mark);
         let props = MarkProps { mark, size: 20.0, active, level: Some(pill.level) };
         activity_mark::view(props, mark_ink, pill.reduce_motion, pill.time)
     };
@@ -429,6 +424,14 @@ pub fn live_corner_pill<S: 'static>(
     if pill.closing {
         return trigger.disabled(true);
     }
+    // `.aiden-live-trigger`: the press gives way over `--motion-duration` and the hover fill eases
+    // over `--motion-fast-duration`; neither moves under Reduce Motion.
+    let motion = aiden_ui::Motion::new(pill.reduce_motion);
+    if !pill.reduce_motion {
+        trigger = trigger.press_scale(LIVE_PILL_PRESS_SCALE);
+    }
+    trigger =
+        trigger.hover_motion(motion.popup_exit(), motion.popup_exit()).press_motion(motion.small(), motion.small());
     trigger.press_on_return().on_press_tx(on_press)
 }
 

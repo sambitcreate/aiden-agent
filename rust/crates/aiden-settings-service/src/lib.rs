@@ -7,11 +7,16 @@
 #![forbid(unsafe_code)]
 
 pub mod app_controls;
+pub mod app_controls_service;
+pub mod app_help;
+pub mod app_tools;
 pub mod appearance;
 pub mod config_store;
 pub mod controls;
 pub mod onboarding;
+pub mod onboarding_reset;
 pub mod profile;
+pub mod profile_share;
 pub mod runtime_settings;
 pub mod settings;
 pub mod web_fetch_commands;

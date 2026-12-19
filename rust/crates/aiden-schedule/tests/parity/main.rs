@@ -5,6 +5,8 @@
 
 mod aiden_remote_approval_schedule;
 mod aiden_remote_schedules;
+mod automation_runtime_contract;
+mod project_tool;
 mod schedule_chat_delivery;
 mod schedule_execution_tool_policy;
 mod schedule_guard;

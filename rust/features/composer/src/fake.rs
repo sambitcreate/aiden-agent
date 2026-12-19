@@ -124,6 +124,10 @@ pub struct FakeComposerHost {
     pub composer_history_blocked: bool,
     /// Workspace file/folder candidates for `@` mentions.
     pub workspace_files: Vec<MentionCandidate>,
+    /// The `@` index's state when it isn't simply [`Self::workspace_files`], ready.
+    pub mention_files: Option<crate::MentionFiles>,
+    /// How often the view asked for the `@` index.
+    pub mention_file_reads: std::cell::Cell<usize>,
     /// Whether the message queue is paused.
     pub queue_paused: bool,
     /// Recorded `(id, new_text)` edits from the queued-message editor.
@@ -282,6 +286,8 @@ impl Default for FakeComposerHost {
             overlay_open: false,
             composer_history_blocked: false,
             workspace_files: Vec::new(),
+            mention_files: None,
+            mention_file_reads: std::cell::Cell::new(0),
             queue_paused: false,
             edited_queued: Vec::new(),
             reordered_queued: Vec::new(),
@@ -642,6 +648,14 @@ impl ComposerHost for FakeComposerHost {
     }
     fn workspace_files(&self) -> Vec<MentionCandidate> {
         self.workspace_files.clone()
+    }
+    fn mention_files(&self) -> crate::MentionFiles {
+        self.mention_file_reads.set(self.mention_file_reads.get() + 1);
+        match &self.mention_files {
+            Some(files) => files.clone(),
+            None if self.workspace_files.is_empty() => crate::MentionFiles::Unavailable,
+            None => crate::MentionFiles::Ready(self.workspace_files.clone()),
+        }
     }
     fn queue_paused(&self) -> bool {
         self.queue_paused

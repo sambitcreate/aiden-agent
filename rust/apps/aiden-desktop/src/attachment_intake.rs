@@ -1,0 +1,241 @@
+//! Reads the files a person picks, drops or pastes (`main/handlers/attachments.ts`).
+//!
+//! Every read first reserves room with the process-wide [`AttachmentIngestionAdmission`], and a
+//! picker holds its reservation while its dialog is open. Paths come only from a native dialog or
+//! drop, and are read once, within the room the message has left.
+
+use std::path::PathBuf;
+
+use aiden_chat_orchestration::attachment_ingestion::{
+    AttachmentIngestionLease, ClipboardImage, MAX_IMAGE_BYTES, PickedAttachmentReadOptions, SelectedAttachmentPaths,
+    attachment_ingestion_representation_bytes, materialize_clipboard_attachments, read_picked_attachments,
+    select_attachment_paths, validate_clipboard_attachments,
+};
+use aiden_kernel::AppFeedback as _;
+use aiden_protocol::{Attachment, AttachmentKind};
+use aiden_shared::attachment_contract::{
+    InlineAttachment, MAX_ATTACHMENT_INLINE_BYTES, attachment_inline_bytes_remaining, attachment_slots_remaining,
+};
+use rune::Tx;
+
+use crate::app::App;
+use crate::quick_chat::QuickChatBridge;
+use crate::quick_chat::state::QuickChatAttachment;
+
+/// The main window, as the admission knows it.
+pub(crate) const MAIN_DOCUMENT: &str = "main";
+/// The Quick Chat window, as the admission knows it.
+pub(crate) const QUICK_CHAT_DOCUMENT: &str = "quick-chat";
+
+const SKIPPED: &str = "skipped because of the attachment limit or model support.";
+
+/// What a message can still take.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct AttachmentRoom {
+    /// Files it has slots for.
+    pub slots: usize,
+    /// Bytes it can still carry.
+    pub bytes: u64,
+    /// Whether its model sees images.
+    pub images: bool,
+}
+
+impl AttachmentRoom {
+    /// The room left beside `attachments`.
+    pub(crate) fn beside(attachments: &[Attachment], images: bool) -> Self {
+        let inline: Vec<InlineAttachment<'_>> = attachments
+            .iter()
+            .map(|a| match a.kind {
+                AttachmentKind::Image => InlineAttachment::Image { size: a.size },
+                AttachmentKind::Text => InlineAttachment::Text { text: a.text.as_ref().map(|t| t.as_str()) },
+            })
+            .collect();
+        Self {
+            slots: attachment_slots_remaining(attachments.len() as f64),
+            bytes: attachment_inline_bytes_remaining(&inline),
+            images,
+        }
+    }
+
+    fn is_empty(self) -> bool {
+        self.slots == 0 || self.bytes == 0
+    }
+}
+
+/// One admitted read: `runOwnedAttachmentIngestion` for a picker, from before its dialog opens.
+#[derive(Debug)]
+pub(crate) struct AdmittedPick {
+    lease: AttachmentIngestionLease,
+    room: AttachmentRoom,
+}
+
+impl AdmittedPick {
+    /// Reserves `room` for a picker in `document`.
+    pub(crate) fn admit(bridge: &QuickChatBridge, document: &str, room: AttachmentRoom) -> Result<Self, String> {
+        let bytes = attachment_ingestion_representation_bytes(room.bytes, room.slots)?;
+        let lease = bridge.attachment_admission().acquire(document, room.slots, bytes)?;
+        Ok(Self { lease, room })
+    }
+
+    /// Reads what the person picked: the attachments, and how many files were left out.
+    pub(crate) fn read(&self, picked: &[PathBuf]) -> Result<(Vec<Attachment>, usize), String> {
+        let SelectedAttachmentPaths { paths, skipped } =
+            select_attachment_paths(picked, self.room.slots, self.room.images);
+        let is_active = || self.lease.is_active();
+        let options = PickedAttachmentReadOptions {
+            is_active: Some(&is_active),
+            max_batch_bytes: Some(self.room.bytes),
+            ..PickedAttachmentReadOptions::default()
+        };
+        Ok((read_picked_attachments(&paths, &options)?, skipped))
+    }
+}
+
+/// Reads one file Aiden wrote or was already given, as an attachment.
+pub(crate) fn read_attachment(path: &std::path::Path) -> Result<Attachment, String> {
+    read_picked_attachments(&[path.to_path_buf()], &PickedAttachmentReadOptions::default())?
+        .pop()
+        .ok_or_else(|| "Couldn't read that file.".to_owned())
+}
+
+fn quick_chat_attachment(attachment: Attachment) -> QuickChatAttachment {
+    QuickChatAttachment {
+        kind: if attachment.kind == AttachmentKind::Image { "image" } else { "text" }.to_owned(),
+        id: attachment.id,
+        name: attachment.name.to_string(),
+        mime_type: attachment.mime_type,
+        size: attachment.size as u64,
+        text: attachment.text.map(|t| t.to_string()),
+        data: attachment.data,
+    }
+}
+
+/// Reserves what a Quick Chat message still has room for, before its dialog opens.
+pub(crate) fn admit_quick_chat_pick(
+    bridge: &QuickChatBridge,
+    attachments: &[QuickChatAttachment],
+) -> Result<AdmittedPick, String> {
+    let used: u64 = attachments.iter().map(|a| a.size).sum();
+    let room = AttachmentRoom {
+        slots: attachment_slots_remaining(attachments.len() as f64),
+        bytes: MAX_ATTACHMENT_INLINE_BYTES.saturating_sub(used),
+        images: true,
+    };
+    if room.is_empty() {
+        return Err("Attachment limit reached for this message.".to_owned());
+    }
+    AdmittedPick::admit(bridge, QUICK_CHAT_DOCUMENT, room)
+}
+
+/// The files picked for a Quick Chat message, and what to say about any that were left out.
+pub(crate) fn read_quick_chat_pick(
+    pick: &AdmittedPick,
+    paths: &[PathBuf],
+) -> Result<(Vec<QuickChatAttachment>, Option<String>), String> {
+    let (attachments, skipped) = pick.read(paths)?;
+    let notice = match skipped {
+        0 => None,
+        1 => Some("1 attachment was skipped (size or slot limit).".to_owned()),
+        n => Some(format!("{n} attachments were skipped (size or slot limit).")),
+    };
+    Ok((attachments.into_iter().map(quick_chat_attachment).collect(), notice))
+}
+
+fn skipped_copy(count: usize, what: &str, noun: &str) -> String {
+    let files = if count == 1 { format!("{noun} was") } else { format!("{noun}s were") };
+    format!("{count} {what} {files} {SKIPPED}")
+}
+
+impl App {
+    fn attachment_room(&self) -> AttachmentRoom {
+        AttachmentRoom::beside(&self.composer.attachments, !self.composer_snap.text_only_model)
+    }
+
+    /// `handleAttach`: one native dialog, then the picked files become chips on the chat it was
+    /// opened from.
+    pub(crate) fn pick_composer_files(&mut self, tx: &mut Tx) {
+        let room = self.attachment_room();
+        if room.is_empty() {
+            return;
+        }
+        let Some(token) = self.composer.attach_op.begin() else { return };
+        let pick = match AdmittedPick::admit(&self.quick_chat_bridge, MAIN_DOCUMENT, room) {
+            Ok(pick) => pick,
+            Err(error) => {
+                self.composer.attach_op.finish(token);
+                self.toast_error_now(&error, None);
+                return;
+            }
+        };
+        tx.open_files(
+            rune::FileDialogOptions { title: "Attach files".to_owned(), ..rune::FileDialogOptions::default() },
+            move |app: &mut App, result: rune::FileDialogFilesResult, _tx: &mut Tx| {
+                // The chat the files were picked for is no longer on screen.
+                if !app.composer.attach_op.is_current(token) {
+                    return;
+                }
+                app.composer.attach_op.finish(token);
+                let Ok(Some(paths)) = result else { return };
+                let read = pick.read(&paths);
+                app.take_read_files(read, room, "selected");
+            },
+        );
+    }
+
+    /// `readDroppedAttachments`.
+    pub(crate) fn read_dropped_files(&mut self, paths: &[PathBuf]) {
+        let room = self.attachment_room();
+        if room.is_empty() {
+            self.toast("This message has reached its attachment limit.", None);
+            return;
+        }
+        let Some(token) = self.composer.attach_op.begin() else { return };
+        let read = AdmittedPick::admit(&self.quick_chat_bridge, MAIN_DOCUMENT, room).and_then(|pick| pick.read(paths));
+        self.composer.attach_op.finish(token);
+        self.take_read_files(read, room, "dropped");
+    }
+
+    fn take_read_files(&mut self, read: Result<(Vec<Attachment>, usize), String>, room: AttachmentRoom, what: &str) {
+        match read {
+            Ok((attachments, skipped)) => {
+                let accepted = aiden_feature_composer::accept_attachments(self, &attachments, room.images);
+                let skipped = skipped + attachments.len() - accepted;
+                if skipped > 0 {
+                    self.toast(&skipped_copy(skipped, what, "file"), None);
+                }
+            }
+            Err(error) => self.toast_error_now(&error, None),
+        }
+        self.sync();
+    }
+
+    /// `readClipboardImages`, for the one image a paste carries.
+    pub(crate) fn read_pasted_image(&mut self, png_bytes: &[u8]) {
+        let room = self.attachment_room();
+        let size = png_bytes.len() as u64;
+        if room.is_empty() || size == 0 || size > MAX_IMAGE_BYTES.min(room.bytes) {
+            self.toast("Clipboard images were empty, unsupported, or beyond the attachment limit.", None);
+            return;
+        }
+        let Some(token) = self.composer.attach_op.begin() else { return };
+        let images = [ClipboardImage { mime_type: "image/png", bytes: png_bytes }];
+        let read = validate_clipboard_attachments(&images, room.slots, room.bytes).and_then(|payload| {
+            let lease = self.quick_chat_bridge.attachment_admission().acquire(
+                MAIN_DOCUMENT,
+                payload.count(),
+                payload.representation_bytes,
+            )?;
+            materialize_clipboard_attachments(&payload, &|| lease.is_active())
+        });
+        self.composer.attach_op.finish(token);
+        match read {
+            Ok(added) => {
+                if aiden_feature_composer::accept_attachments(self, &added, room.images) == 0 {
+                    self.toast(&skipped_copy(1, "clipboard", "image"), None);
+                }
+            }
+            Err(error) => self.toast_error_now(&error, None),
+        }
+        self.sync();
+    }
+}

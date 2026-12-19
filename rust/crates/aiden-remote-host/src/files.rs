@@ -27,9 +27,9 @@ use crate::handles::{
 };
 use crate::workspace_files::{
     FileIdentity, METADATA_CONCURRENCY, MetadataSlot, WorkspaceFileEntry, WorkspaceFileError,
-    WorkspaceFileWriteOptions, WorkspaceFileWriteTarget, decode_workspace_file_text, has_workspace_git_segment,
-    list_workspace_directory, list_workspace_files, map_snapshot_write_error, read_workspace_file,
-    write_workspace_file_installing,
+    WorkspaceFileIndexOptions, WorkspaceFileWriteOptions, WorkspaceFileWriteTarget, decode_workspace_file_text,
+    has_workspace_git_segment, list_workspace_directory, list_workspace_files_with, map_snapshot_write_error,
+    read_workspace_file, write_workspace_file_installing,
 };
 use crate::workspaces::workspace_revision;
 
@@ -377,7 +377,12 @@ impl FilesApplication for WorkspaceEnvironmentService {
             let aborted = || admission.aborted();
             action(&resolved, &aborted)
         })();
+        // The operation's signal carries why it ended: its owner went away.
+        let invalidated = admission.aborted() && owner.is_destroyed();
         admission.release();
+        if result.is_err() && invalidated {
+            return Err(HostError::msg("The renderer document is no longer active."));
+        }
         result
     }
 }
@@ -505,7 +510,11 @@ impl AidenRemoteFileService {
             if aborted() {
                 return Err(HostError::msg("The workspace operation was cancelled."));
             }
-            let index = list_workspace_files(Path::new(&resolved.folder_path)).map_err(|_| {
+            let options = WorkspaceFileIndexOptions { is_cancelled: Some(&|| aborted()), stat: None };
+            let index = list_workspace_files_with(Path::new(&resolved.folder_path), &options).map_err(|_| {
+                if aborted() {
+                    return HostError::msg("The workspace operation was cancelled.");
+                }
                 HostError::service(
                     ErrorCode::WorkspaceUnavailable,
                     "This workspace's files are not currently available on your computer.",

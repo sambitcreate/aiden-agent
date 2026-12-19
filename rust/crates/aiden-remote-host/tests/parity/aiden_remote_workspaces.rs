@@ -45,7 +45,7 @@ fn revision_ledger() -> IdempotencyLedger {
     .unwrap()
 }
 
-struct FakeApplication {
+pub(super) struct FakeApplication {
     workspaces: Mutex<Vec<Object>>,
     create_calls: AtomicUsize,
 }
@@ -228,13 +228,21 @@ impl WorkspaceGitSummaries for ManualGit {
 }
 
 #[derive(Default)]
-struct FixtureOptions {
+pub(super) struct FixtureOptions {
+    hidden: Option<Arc<dyn Fn(&Object) -> bool + Send + Sync>>,
     idempotency: Option<IdempotencyLedger>,
     persist: Option<PersistLedger>,
     git_summaries: Option<Arc<dyn WorkspaceGitSummaries>>,
 }
 
-fn fixture(
+impl FixtureOptions {
+    /// Workspaces `hidden` answers true for are left out of what a phone sees.
+    pub(super) fn hiding(hidden: impl Fn(&Object) -> bool + Send + Sync + 'static) -> Self {
+        Self { hidden: Some(Arc::new(hidden)), ..Self::default() }
+    }
+}
+
+pub(super) fn fixture(
     initial: Vec<Object>,
     options: FixtureOptions,
 ) -> (RemoteWorkspaceService, Arc<FakeApplication>, Arc<AtomicUsize>) {
@@ -256,7 +264,7 @@ fn fixture(
             counter.fetch_add(1, Ordering::SeqCst);
         })),
         git_summaries: git,
-        is_workspace_hidden: None,
+        is_workspace_hidden: options.hidden.clone(),
         filter_visible_workspaces: None,
         supports_clone: false,
         lifecycle: None,

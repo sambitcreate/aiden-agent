@@ -9,6 +9,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use aiden_agent_core::{AgentMessage, CancelSignal};
@@ -18,7 +19,7 @@ use aiden_chat_orchestration::interrupted_wait::{InterruptedWait, interrupted_wa
 use aiden_chat_orchestration::prompt::AgentsInstructionRefresher;
 use aiden_chat_orchestration::service::TurnToolRefusalFn;
 use aiden_chats::chat_artifacts::ChatImageArtifact;
-use aiden_chats::display_image_store::DisplayImageArtifactStore;
+use aiden_chats::display_image_store::{DisplayImageArtifactStore, DisplayImageAvailability};
 use aiden_chats::generative_ui_store::{
     ChatHtmlArtifact, GenerativeUiArtifactStore, GenerativeUiArtifactStoreOptions, StageHtmlInput,
 };
@@ -48,13 +49,16 @@ use aiden_extensions::chat_turn_tool_policy::{
     ChatToolSurface, ChatTurnAudienceOptions, ChatTurnAudienceParams, chat_turn_audience_for, chat_turn_tool_refusal,
 };
 use aiden_extensions::display_image::{
-    DisplayImageExtensionOptions, DisplayImageExtensionScope, ImageArtifactSource, ImageDimensions,
-    create_display_image_extension, displayed_assistant_image_usage, should_enable_display_image_extension,
+    DisplayImageExtensionOptions, DisplayImageExtensionRuntime, DisplayImageExtensionScope, ImageArtifactSource,
+    ImageDimensions, ModelOperationsStaging, create_display_image_extension_runtime, displayed_assistant_image_usage,
+    plan_model_operations_for_chat, should_enable_image_generation,
 };
 use aiden_extensions::generative_ui::{
     GenerativeUiExtensionOptions, GenerativeUiExtensionScope, GenerativeUiInlineVisuals,
     create_generative_ui_extension_runtime, should_enable_generative_ui_extension,
 };
+use aiden_extensions::model_image_references::ModelImageReferences;
+use aiden_extensions::model_tools::ModelOperationsExtension;
 use aiden_extensions::rpiv_todo::{
     TodoAvailability, TodoExtensionScope, TodoSnapshotViewV1, TodoState, TodoStatus,
     TodoUnavailableReason as ExtTodoUnavailableReason, create_todo_extension_runtime, should_enable_todo_extension,
@@ -73,6 +77,7 @@ use async_trait::async_trait;
 use crate::app::{UiEvent, UiSender};
 use crate::turns::Event;
 use crate::turns::generation::{PiRuntime, ProviderBook, Sessions};
+use crate::turns::model_operations::{self, ImageServices, TurnChat, TurnReferences};
 use aiden_extensions::advisor::{ADVISOR_TOOL_NAME, snapshot_advisor_runtime_messages};
 use aiden_extensions::rpiv_todo::replay_todo_state_entries;
 use aiden_shared::attachment_contract::{MAX_ATTACHMENT_INLINE_BYTES, MAX_ATTACHMENTS_PER_MESSAGE};
@@ -80,7 +85,7 @@ use aiden_shared::attachment_contract::{MAX_ATTACHMENT_INLINE_BYTES, MAX_ATTACHM
 /// Owner document id for the local desktop window (`ask_user_question`).
 pub const DESKTOP_OWNER_DOCUMENT_ID: &str = "desktop";
 
-fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+pub(super) fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -471,6 +476,8 @@ pub struct DesktopExtensions {
     config_dir: PathBuf,
     clock: Arc<dyn Clock>,
     coordinator: AskUserQuestionCoordinator,
+    /// `quitInProgress`: a question withdrawn from now on stays saved for the next launch.
+    quitting: Arc<AtomicBool>,
     advisor: Arc<AdvisorRuntime>,
     pi_runtime: Arc<Mutex<Option<PiRuntime>>>,
     /// `stream_id` → `chat_id` for routing published questionnaires back to the open chat.
@@ -497,6 +504,13 @@ pub struct DesktopExtensions {
     /// on a chat, its `ask_user_question` prompts go to the phone and the tool policy is the
     /// remote audience's.
     remote: std::sync::OnceLock<Arc<aiden_remote_server::turn_extensions::RemoteTurnExtensions>>,
+    usage: Arc<UsageStore>,
+    /// Image generation, once the app has started it.
+    images: std::sync::OnceLock<ImageServices>,
+    /// What running turns may send to an image model.
+    image_references: TurnReferences,
+    /// Asks the user's own llama-server, for the providers opted in to classification.
+    classifier: Arc<aiden_providers::local_classifier::LlamaCppClassifier>,
 }
 
 /// Keeps the live transcript at each `advisor` call (`snapshotAdvisorRuntimeMessages(
@@ -585,14 +599,17 @@ impl DesktopExtensions {
             attempts: attempt_store,
             providers: deps.providers,
             runtime: Arc::clone(&pi_runtime),
-            usage: deps.usage,
+            usage: Arc::clone(&deps.usage),
         });
         let advisor = Arc::new(AdvisorRuntime::new(advisor_deps));
+        let usage_for_images = Arc::clone(&deps.usage);
         let waits_for_prompts = Arc::clone(&deps.interrupted_waits);
         let waits_for_settles = Arc::clone(&deps.interrupted_waits);
         let clock_for_prompts = Arc::clone(&deps.clock);
         let records_for_prompts = deps.run_records.clone();
         let records_for_settles = deps.run_records.clone();
+        let quitting = Arc::new(AtomicBool::new(false));
+        let quitting_for_settles = Arc::clone(&quitting);
 
         Arc::new_cyclic(|this: &Weak<Self>| {
             let publisher = this.clone();
@@ -635,7 +652,8 @@ impl DesktopExtensions {
                 Some(Arc::new(move |prompt_id: &str, response: &AskUserQuestionResponse, by| {
                     // `interruptedWaitSettled`: an answered or expired card is settled; a quit
                     // leaves it saved for the next launch.
-                    if interrupted_wait_settled(by == AskUserQuestionSettledBy::Owner, response.timed_out, false) {
+                    let quitting = quitting_for_settles.load(Ordering::SeqCst);
+                    if interrupted_wait_settled(by == AskUserQuestionSettledBy::Owner, response.timed_out, quitting) {
                         waits_for_settles.forget(prompt_id, None);
                     }
                     let outcome = if response.timed_out {
@@ -673,6 +691,7 @@ impl DesktopExtensions {
                 config_dir: deps.config_dir,
                 clock: deps.clock,
                 coordinator,
+                quitting,
                 advisor,
                 pi_runtime,
                 stream_chats: Mutex::default(),
@@ -686,13 +705,39 @@ impl DesktopExtensions {
                 sessions: deps.sessions,
                 visual_snapshots,
                 remote: std::sync::OnceLock::new(),
+                usage: usage_for_images,
+                images: std::sync::OnceLock::new(),
+                image_references: TurnReferences::default(),
+                classifier: Arc::new(aiden_providers::local_classifier::LlamaCppClassifier::new(Arc::new(
+                    aiden_providers::http::UreqFetch,
+                ))),
             }
         })
+    }
+
+    /// Aiden is quitting: the questions its replies were waiting on are asked again next launch.
+    pub fn begin_quit(&self) {
+        self.quitting.store(true, Ordering::SeqCst);
     }
 
     /// Attaches the desktop Remote host's phone-turn extensions (`App::start`).
     pub fn set_remote(&self, remote: Arc<aiden_remote_server::turn_extensions::RemoteTurnExtensions>) {
         self.remote.set(remote).ok();
+    }
+
+    /// Attaches image generation once the app has started it.
+    pub fn set_images(&self, images: ImageServices) {
+        self.images.set(images).ok();
+    }
+
+    /// A `generate_image` approval names every image the call sends.
+    pub fn disclose_image_references(
+        &self,
+        chat_id: &str,
+        args: &Object,
+        need: aiden_chat_orchestration::service::ApprovalNeed,
+    ) -> aiden_chat_orchestration::service::ApprovalNeed {
+        self.image_references.disclose(chat_id, args, need)
     }
 
     /// The phone-turn extensions when `chat_id`'s current turn was started by a paired phone.
@@ -808,7 +853,24 @@ impl DesktopExtensions {
 
     /// Drains any images presented via `display_image` during the latest turn for `chat_id`.
     pub fn take_pending_images(&self, chat_id: &str) -> Vec<PendingImage> {
+        self.image_references.clear(chat_id);
         lock(&self.pending_images).remove(chat_id).unwrap_or_default()
+    }
+
+    /// The running turn's image attachment ids → the public `call-N` id of the call that presented
+    /// each (`streamingArtifactPlacements`). A call the timeline has not named yet is left out.
+    pub fn live_image_placements(&self, chat_id: &str) -> std::collections::BTreeMap<String, String> {
+        let images = lock(&self.pending_images);
+        let Some(images) = images.get(chat_id) else { return Default::default() };
+        let drafts = lock(&self.ui_drafts);
+        let Some(state) = drafts.get(chat_id) else { return Default::default() };
+        images
+            .iter()
+            .filter_map(|image| {
+                let call = state.public_ids.get(&image.tool_call_id)?;
+                Some((image.artifact.attachment.id.clone(), call.clone()))
+            })
+            .collect()
     }
 
     /// Drains any native (`render_ui`) visuals presented during the latest turn for `chat_id`.
@@ -965,6 +1027,7 @@ impl DesktopExtensions {
         if let Err(error) = self.generative_ui_artifacts.delete_chat(chat_id) {
             eprintln!("aiden: could not delete the chat's generative UI artifacts: {error}");
         }
+        self.image_references.clear(chat_id);
         lock(&self.active_turns).remove(chat_id);
         lock(&self.stream_chats).retain(|_, c| c != chat_id);
     }
@@ -1038,7 +1101,12 @@ impl DesktopExtensions {
         let mut out: Vec<Arc<dyn RuntimeExtension>> = Vec::new();
         let meta = lock(&self.active_turns).get(chat_id).cloned();
         let stream_id = meta.as_ref().map_or_else(|| format!("desktop-{chat_id}"), |m| m.stream_id.clone());
-        let (_, folder, permission) = self.workspace_context(chat_id);
+        let (workspace_id, folder, permission) = self.workspace_context(chat_id);
+        // NOTE V7-6: nobody watches a scheduled run (`usageSource: "scheduled"`), so it is offered
+        // no questions, images or visuals; the Assistant's own automations get no extension tool.
+        let scheduled = crate::schedule_runtime::turn_policy(chat_id);
+        let assistant_mode = scheduled.as_ref().is_some_and(|policy| policy.mode.is_some());
+        let usage_source = if scheduled.is_some() { "scheduled" } else { "chat" };
 
         // 1. ask_user_question (a phone's turn asks the phone, through its Remote stream)
         let remote = self.remote_turn(chat_id);
@@ -1046,7 +1114,7 @@ impl DesktopExtensions {
             out.extend(remote.turn_extensions(chat_id));
         }
         let ask_scope = AskUserQuestionExtensionScope {
-            usage_source: Some("chat".to_owned()),
+            usage_source: Some(usage_source.to_owned()),
             renderer_owner: true,
             remote_owner: false,
             ..AskUserQuestionExtensionScope::default()
@@ -1066,20 +1134,29 @@ impl DesktopExtensions {
             out.push(create_ask_user_question_extension(handler));
         }
 
-        // 2. display_image
-        let display_scope = DisplayImageExtensionScope {
-            usage_source: Some("chat".to_owned()),
+        // 2. display_image and the chat's own image operations. Image generation also runs
+        // without a folder, where it is the only one of them.
+        let is_bot = self.chats.get_meta(chat_id).ok().flatten().is_some_and(|meta| meta.contains_key("botId"));
+        let image_scope = DisplayImageExtensionScope {
+            usage_source: Some(usage_source.to_owned()),
             workspace_root: folder.as_ref().map(|p| p.to_string_lossy().into_owned()),
             permission: permission.clone(),
+            assistant_mode: assistant_mode || workspace_id.as_deref() == Some("assistant"),
+            excluded: is_bot,
             ..DisplayImageExtensionScope::default()
         };
         let model_id = meta.as_ref().map(|m| m.executor_model_id.clone()).unwrap_or_default();
-        if should_enable_display_image_extension(&display_scope)
-            && let Some(workspace_root) = folder.clone()
-            && let Some(ext) = self.display_image_extension(chat_id, &stream_id, &model_id, workspace_root)
-        {
-            out.push(ext);
-        }
+        let image_chat = TurnChat {
+            chat_id: chat_id.to_owned(),
+            workspace_id: workspace_id.clone(),
+            folder: folder.clone(),
+            permission: permission.clone(),
+            usage_source,
+            remote: remote.is_some(),
+            stores: Arc::clone(&self.stores),
+            chats: Arc::clone(&self.chats),
+        };
+        out.extend(self.image_extensions(&image_scope, &image_chat, &stream_id, &model_id));
 
         // 2b. generative UI (`render_artifact`, `render_ui`, `visualize_guide`)
         let inline_visuals_mode = self
@@ -1094,9 +1171,9 @@ impl DesktopExtensions {
                 _ => GenerativeUiInlineVisuals::Automatic,
             });
         let genui_scope = GenerativeUiExtensionScope {
-            usage_source: Some("chat".to_owned()),
+            usage_source: Some(usage_source.to_owned()),
             interaction_surface: Some(if remote.is_some() { "remote" } else { "desktop" }.to_owned()),
-            assistant_mode: false,
+            assistant_mode,
             workspace_root: folder.clone(),
             permission: permission.clone(),
             excluded: false,
@@ -1157,7 +1234,7 @@ impl DesktopExtensions {
 
         // 3. rpiv-todo
         let todo_scope = TodoExtensionScope {
-            usage_source: Some("chat".to_owned()),
+            usage_source: Some(usage_source.to_owned()),
             renderer_owner: true,
             ..TodoExtensionScope::default()
         };
@@ -1193,7 +1270,7 @@ impl DesktopExtensions {
             && !meta.executor_model_id.is_empty()
         {
             let scope = AdvisorGenerationScope {
-                usage_source: Some("chat".to_owned()),
+                usage_source: Some(usage_source.to_owned()),
                 renderer_owner: true,
                 ..AdvisorGenerationScope::default()
             };
@@ -1305,17 +1382,78 @@ impl DesktopExtensions {
         }
     }
 
+    /// `display_image`, then `aiden.model-operations` (`planModelOperationsForChat`).
+    fn image_extensions(
+        &self,
+        scope: &DisplayImageExtensionScope,
+        chat: &TurnChat,
+        stream_id: &str,
+        model_id: &str,
+    ) -> Vec<Arc<dyn RuntimeExtension>> {
+        let staging = match self.display_image_artifacts.availability() {
+            Ok(DisplayImageAvailability::Available) => Ok(()),
+            Ok(DisplayImageAvailability::Unavailable(reason)) => Err(reason),
+            Err(error) => Err(error.to_string()),
+        };
+        let images = self.images.get();
+        let snapshot =
+            images.filter(|_| should_enable_image_generation(scope)).map(ImageServices::snapshot).unwrap_or_default();
+        let plan = plan_model_operations_for_chat(scope, snapshot.available, staging.is_ok());
+        if let (Err(reason), ModelOperationsStaging::Fail | ModelOperationsStaging::Skip) = (&staging, plan.staging) {
+            eprintln!("aiden: images are off for this reply because image staging is unavailable: {reason}");
+        }
+        if plan.setup_hint && images.is_some() {
+            return vec![Arc::new(ModelOperationsExtension::setup_hint())];
+        }
+        if !plan.image_tools {
+            return Vec::new();
+        }
+        let root = chat.folder.clone().filter(|_| plan.display_image);
+        let Some(runtime) = self.display_image_runtime(&chat.chat_id, stream_id, model_id, root) else {
+            return Vec::new();
+        };
+        let mut out: Vec<Arc<dyn RuntimeExtension>> = runtime.extension.iter().cloned().collect();
+        if let Some(images) = images {
+            let pending = Arc::clone(&self.pending_images);
+            let chat_id = chat.chat_id.clone();
+            let generated = Arc::new(move || {
+                let images = lock(&pending);
+                let shown = images.get(&chat_id).map(Vec::as_slice).unwrap_or_default();
+                shown.iter().filter_map(|image| model_operations::reference_of(&image.artifact.attachment)).collect()
+            });
+            let snapshot_images = chat.attachments().unwrap_or_default();
+            let references = Arc::new(ModelImageReferences::new(snapshot_images, Arc::new(chat.clone()), generated));
+            self.image_references.set(&chat.chat_id, images.handle.clone(), Arc::clone(&references));
+            let runtime = Arc::new(runtime);
+            let pi = lock(&self.pi_runtime).clone().filter(|_| plan.classify);
+            let classifiers = pi.and_then(|pi| {
+                let labels = pi.classifier_providers().into_iter().map(|one| (one.id, one.label)).collect();
+                Some((model_operations::local_classifiers(&pi, &self.classifier)?, labels))
+            });
+            out.push(Arc::new(model_operations::extension(
+                images,
+                chat,
+                &snapshot,
+                &runtime,
+                &references,
+                &self.usage,
+                classifiers,
+            )));
+        }
+        out
+    }
+
     /// `createDisplayImageExtensionRuntime` with the response's own limits (`onArtifact`): one
     /// image once, at most `MAX_ATTACHMENTS_PER_MESSAGE` images and `MAX_ATTACHMENT_INLINE_BYTES`
     /// per response, staged (with its decoded pixels) before it is presented; a staging failure
     /// fails the tool call.
-    fn display_image_extension(
+    fn display_image_runtime(
         &self,
         chat_id: &str,
         stream_id: &str,
         model_id: &str,
-        workspace_root: PathBuf,
-    ) -> Option<Arc<dyn RuntimeExtension>> {
+        workspace_root: Option<PathBuf>,
+    ) -> Option<DisplayImageExtensionRuntime> {
         let existing_messages = self
             .chats
             .get(chat_id)
@@ -1370,8 +1508,8 @@ impl DesktopExtensions {
                     Ok(true)
                 }) as std::pin::Pin<Box<dyn std::future::Future<Output = Result<bool, String>> + Send>>
             });
-        create_display_image_extension(DisplayImageExtensionOptions {
-            workspace_root: Some(workspace_root),
+        create_display_image_extension_runtime(DisplayImageExtensionOptions {
+            workspace_root,
             artifact_namespace: Some(stream_id.to_owned()),
             existing_chat_image_bytes: existing_bytes + pending.bytes,
             existing_chat_image_count: existing_count + pending.count,

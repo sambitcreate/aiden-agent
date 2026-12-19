@@ -527,6 +527,67 @@ fn trigger_detached_cancel<S: BoundedBodySource + 'static>(source: std::sync::Ar
     }));
 }
 
+/// Why [`read_bounded_body`] returned no bytes (`BoundedBodyErrors`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum BoundedBodyFailure {
+    /// The declared or streamed size exceeded the limit.
+    #[error("The response body is too large.")]
+    TooLarge,
+    /// The stream yielded something other than bytes.
+    #[error("The response body is not a byte stream.")]
+    InvalidChunk,
+    /// The caller aborted the read.
+    #[error("The request was aborted.")]
+    Aborted,
+}
+
+/// `readBoundedBody` (`main/shared/bounded-body.ts`): a response body of at most `max_bytes`.
+///
+/// A declared length above the budget is refused without reading, streamed bytes are counted chunk
+/// by chunk, and every failure releases the reader and starts the source's cancellation without
+/// waiting for it, so a stalled peer cannot hold the error open.
+pub fn read_bounded_body<S: BoundedBodySource + 'static>(
+    source: std::sync::Arc<S>,
+    abort: &std::sync::atomic::AtomicBool,
+    max_bytes: usize,
+) -> Result<Vec<u8>, BoundedBodyFailure> {
+    let aborted = || abort.load(std::sync::atomic::Ordering::Acquire);
+    let refused = if aborted() {
+        Some(BoundedBodyFailure::Aborted)
+    } else if source.declared_content_length().is_some_and(|declared| declared > max_bytes as u64) {
+        Some(BoundedBodyFailure::TooLarge)
+    } else {
+        None
+    };
+    if let Some(failure) = refused {
+        trigger_detached_cancel(source);
+        return Err(failure);
+    }
+    source.lock();
+    let mut out = Vec::new();
+    let failure = loop {
+        if aborted() {
+            break BoundedBodyFailure::Aborted;
+        }
+        match source.next_chunk(abort) {
+            // A stalled source gives up with `Eof` once the caller aborts; that is not a whole body.
+            BoundedBodyChunk::Eof if aborted() => break BoundedBodyFailure::Aborted,
+            BoundedBodyChunk::Eof => {
+                source.unlock();
+                return Ok(out);
+            }
+            BoundedBodyChunk::Invalid => break BoundedBodyFailure::InvalidChunk,
+            BoundedBodyChunk::Bytes(chunk) if out.len().saturating_add(chunk.len()) > max_bytes => {
+                break BoundedBodyFailure::TooLarge;
+            }
+            BoundedBodyChunk::Bytes(chunk) => out.extend_from_slice(&chunk),
+        }
+    };
+    source.unlock();
+    trigger_detached_cancel(source);
+    Err(failure)
+}
+
 /// Read a response body up to `max_bytes` without waiting for discarded body cleanup
 /// (`readBoundedWebSearchResponse`).
 pub fn read_bounded_web_search_response<S: BoundedBodySource + 'static>(
@@ -535,53 +596,12 @@ pub fn read_bounded_web_search_response<S: BoundedBodySource + 'static>(
     max_bytes: usize,
     provider_id: &str,
 ) -> Result<Vec<u8>, BoundedBodyError> {
-    if abort.load(std::sync::atomic::Ordering::Acquire) {
-        trigger_detached_cancel(source);
-        return Err(BoundedBodyError::Aborted);
-    }
-    if let Some(declared) = source.declared_content_length()
-        && declared > max_bytes as u64
-    {
-        trigger_detached_cancel(source);
-        return Err(BoundedBodyError::InvalidResponse(super::core::web_search_error(
-            "invalid-response",
-            Some(provider_id),
-        )));
-    }
-    source.lock();
-    let mut out = Vec::new();
-    loop {
-        if abort.load(std::sync::atomic::Ordering::Acquire) {
-            source.unlock();
-            trigger_detached_cancel(source);
-            break Err(BoundedBodyError::Aborted);
+    read_bounded_body(source, abort, max_bytes).map_err(|failure| match failure {
+        BoundedBodyFailure::Aborted => BoundedBodyError::Aborted,
+        BoundedBodyFailure::TooLarge | BoundedBodyFailure::InvalidChunk => {
+            BoundedBodyError::InvalidResponse(super::core::web_search_error("invalid-response", Some(provider_id)))
         }
-        match source.next_chunk(abort) {
-            BoundedBodyChunk::Eof => {
-                source.unlock();
-                break Ok(out);
-            }
-            BoundedBodyChunk::Invalid => {
-                source.unlock();
-                trigger_detached_cancel(source);
-                break Err(BoundedBodyError::InvalidResponse(super::core::web_search_error(
-                    "invalid-response",
-                    Some(provider_id),
-                )));
-            }
-            BoundedBodyChunk::Bytes(chunk) => {
-                if out.len().saturating_add(chunk.len()) > max_bytes {
-                    source.unlock();
-                    trigger_detached_cancel(source);
-                    break Err(BoundedBodyError::InvalidResponse(super::core::web_search_error(
-                        "invalid-response",
-                        Some(provider_id),
-                    )));
-                }
-                out.extend_from_slice(&chunk);
-            }
-        }
-    }
+    })
 }
 
 /// JSON-adapter bounded body reader (`readBoundedWebSearchJsonResponse`).

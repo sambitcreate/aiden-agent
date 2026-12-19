@@ -589,6 +589,11 @@ fn kv_row(label: &str, value: String, mono: bool, p: &Pal, t: &Type) -> El {
         .child(text(value).font(val_font).color(p.text).wrap().min_w(0.0).grow(1.0))
 }
 
+/// The scrolling well a complete payload is read in.
+fn payload_well(key: &'static str, p: &Pal) -> El {
+    crate::card::scroll_well(key, 160.0).px(12.0).py(8.0).radius(RADII.control).fill(p.well)
+}
+
 /// `SubagentShellApproval`.
 pub fn subagent_shell_approval_view(details: &SubagentShellApprovalDetails, p: &Pal, t: &Type) -> El {
     let workspace = match &details.worktree_label {
@@ -625,18 +630,15 @@ pub fn subagent_shell_approval_view(details: &SubagentShellApprovalDetails, p: &
                 .w_full()
                 .child(text("Complete exact command").font(t.small_strong).color(p.text3))
                 .child(
-                    text(details.command.clone())
-                        .key("subagent-shell-command")
-                        .focusable(true)
-                        .focus_default(p)
-                        .font(t.small.family(t.code.family))
-                        .color(p.text)
-                        .wrap()
-                        .px(12.0)
-                        .py(8.0)
-                        .max_h(160.0)
-                        .radius(RADII.control)
-                        .fill(p.well),
+                    payload_well("subagent-shell-command-scroll", p).child(
+                        text(details.command.clone())
+                            .key("subagent-shell-command")
+                            .focusable(true)
+                            .focus_default(p)
+                            .font(t.small.family(t.code.family))
+                            .color(p.text)
+                            .wrap(),
+                    ),
                 ),
         )
         .child(
@@ -725,15 +727,8 @@ pub fn subagent_workspace_write_approval_view(
                 .w_full()
                 .child(text(preview_head).font(t.small_strong).color(p.text3))
                 .child(
-                    text(details.diff_preview.clone())
-                        .font(t.small.family(t.code.family))
-                        .color(p.text)
-                        .wrap()
-                        .px(12.0)
-                        .py(8.0)
-                        .max_h(160.0)
-                        .radius(RADII.control)
-                        .fill(p.well),
+                    payload_well("subagent-diff-preview-scroll", p)
+                        .child(text(details.diff_preview.clone()).font(t.small.family(t.code.family)).color(p.text).wrap()),
                 ),
         )
         .child(
@@ -807,16 +802,13 @@ pub fn subagent_mcp_mutation_approval_view(details: &SubagentMcpMutationApproval
             .w_full()
             .child(text("Complete canonical arguments").font(t.small_strong).color(p.text3))
             .child(
-                text(details.canonical_arguments.clone())
-                    .label("Complete canonical MCP mutation arguments")
-                    .font(t.small.family(t.code.family))
-                    .color(p.text)
-                    .wrap()
-                    .px(12.0)
-                    .py(8.0)
-                    .max_h(160.0)
-                    .radius(RADII.control)
-                    .fill(p.well),
+                payload_well("subagent-mcp-arguments-scroll", p).child(
+                    text(details.canonical_arguments.clone())
+                        .label("Complete canonical MCP mutation arguments")
+                        .font(t.small.family(t.code.family))
+                        .color(p.text)
+                        .wrap(),
+                ),
             ),
     )
     .child(

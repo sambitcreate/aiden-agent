@@ -46,6 +46,11 @@ pub enum ProvidersRequest {
     HarnessCancelInstall { provider_id: String },
     /// Remove an installed ACP harness runtime (`providers:harness:remove`).
     HarnessRemove { provider_id: String },
+    /// Which models the pickers offer (`settings:setModelVisibility`,
+    /// `settings:hideAllProviderModels`, `settings:showAllProviderModels`).
+    SetVisibility { provider_id: String, change: crate::model_visibility::VisibilityChange },
+    /// Turns a chosen icon file into display artwork (`providers:normalizeArtwork`).
+    NormalizeArtwork { name: String, bytes: Vec<u8> },
 }
 
 /// What the models.dev side of a catalog update did.
@@ -87,6 +92,10 @@ pub enum ProvidersReply {
     HarnessStatus(Result<aiden_acp::shared::AcpHarnessStatus, String>),
     /// Answer to `HarnessCancelInstall`.
     HarnessCancelled,
+    /// Answer to `SetVisibility`.
+    Visibility(Result<(), String>),
+    /// Answer to `NormalizeArtwork`.
+    Artwork(Result<Value, String>),
     /// Answer to `RespondBuiltinAuth` or `CancelBuiltinAuth`.
     AuthAcknowledged,
 }
@@ -189,6 +198,8 @@ pub struct BuiltinSetupUi {
     pub error: Option<String>,
     /// Voice-only setup (`requireChatModel: false`): accept a saved key without a chat model.
     pub allow_no_chat_model: bool,
+    /// Google only: the access to save once its key is saved (`onSaved={saveGeminiSetup}`).
+    pub gemini_scope: Option<String>,
     /// Managed runtime UI state for ACP harness providers (e.g. Google Antigravity).
     pub harness: crate::harness_runtime::HarnessRuntimeUi,
     /// Live sign-in status message pushed during interactive OAuth (`message`).
@@ -218,6 +229,9 @@ pub struct EditorUi {
     pub deployment_open: bool,
     pub llama_cpp_classifier_enabled: bool,
     pub default_model: Option<String>,
+    pub default_model_open: bool,
+    /// The chosen icon file is being turned into artwork.
+    pub artwork: Option<RequestId>,
     pub advanced_open: bool,
     pub more_options_open: bool,
     pub manual_models: Vec<String>,
@@ -283,8 +297,10 @@ pub struct ProvidersUi {
     pub key_dialog: Option<KeyDialogUi>,
     pub local_dialog: Option<LocalDialogUi>,
     pub builtin: Option<BuiltinSetupUi>,
+    pub gemini_access: Option<crate::gemini_access::GeminiAccessUi>,
     pub editor: Option<EditorUi>,
     pub remove: Option<RemoveUi>,
+    pub visibility: crate::model_visibility::VisibilityUi,
     /// One-shot return-focus target for every provider dialog
     /// (`ProviderEditorFocusTarget` in `provider-editor-focus.ts`): the latest opener wins, a
     /// detached one is never focused, and closing consumes it once.
@@ -324,6 +340,10 @@ pub trait ProvidersHost: AppEnv + AppFeedback {
     fn gemini_usage_scope(&self) -> Option<&str> {
         None
     }
+    /// `settings:setGeminiUsageScope`: what Google's key may be used for; Voice keeps its provider.
+    fn save_gemini_usage_scope(&mut self, _scope: &str) -> Result<(), String> {
+        Err("Gemini access is unavailable.".to_owned())
+    }
     /// `useModelCatalogStatus`.
     fn catalog_status(&self) -> CatalogStatus;
     /// Sends a request; the app answers with [`crate::deliver`].
@@ -349,6 +369,12 @@ pub trait ProvidersHost: AppEnv + AppFeedback {
     }
     /// Persist a new `settings.chatTitleProviderId`.
     fn set_chat_title_provider_id(&mut self, _value: &str) {}
+    /// Asks for an icon file; the app answers with [`crate::dialogs::artwork_chosen`].
+    fn choose_provider_artwork(&mut self, _tx: &mut rune::Tx) {}
+    /// A custom provider's artwork as pixels, when it can be drawn.
+    fn provider_artwork(&self, _artwork: &Value) -> Option<rune::Pixels> {
+        None
+    }
     /// Open an external URL in the system browser (only on explicit user click).
     fn open_external(&mut self, _url: &str) -> Result<(), String> {
         Ok(())

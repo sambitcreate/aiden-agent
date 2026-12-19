@@ -5,3 +5,4 @@
 
 mod appearance;
 mod appearance_intent;
+mod pill_appearance;

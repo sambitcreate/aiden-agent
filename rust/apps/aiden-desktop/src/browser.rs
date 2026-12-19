@@ -47,10 +47,6 @@ pub struct DesktopBrowser {
     pub launcher_url: TextEdit,
     /// Launcher error alert (`"Could not open this address. Try again."`).
     pub launcher_error: Option<String>,
-    /// `"Open tabs"` menu open flag.
-    pub open_tabs_menu_open: bool,
-    /// `"Open tabs"` menu highlighted row.
-    pub open_tabs_menu_highlighted: Option<usize>,
     /// Last accepted workspace browser state (fenced by `accept_browser_state`).
     pub strip_state: Option<BrowserState>,
     /// Last [`aiden_browser::engine::BrowserService::state_epoch`] this window read.
@@ -78,6 +74,8 @@ pub struct DesktopBrowser {
     /// NOTE O-browser14: settled results of the person's queued navigate commands, folded in by
     /// [`App::browser_live_tick`] (the renderer's `await browserApi.command(...)`).
     pub navigations: PendingNavigations,
+    /// The composer an annotation is delivered to (`browserAnnotationDelivery`).
+    pub composers: aiden_browser::composer_delivery::ComposerDeliveryRegistry,
 }
 
 /// NOTE O-browser14: results of navigate commands that finished off the UI thread.
@@ -248,9 +246,11 @@ impl App {
             let chat = self.active_browser_chat_id();
             let mut revealed = false;
             for event in shows {
-                let other_chat = event.presentation_chat_id.as_ref().is_some_and(|c| Some(c) != chat.as_ref());
-                if !other_chat && event.workspace_id == ws {
-                    revealed = true;
+                match event.presentation_chat_id {
+                    Some(other) if Some(&other) != chat.as_ref() => {
+                        self.reveal_browser_in_background(&event.workspace_id, &other);
+                    }
+                    _ => revealed |= event.workspace_id == ws,
                 }
             }
             if revealed {
@@ -360,8 +360,7 @@ impl App {
     /// Reveal the Environment Browser surface (dropping the empty `NewTab` placeholder if needed).
     pub fn reveal_browser_surface(&mut self, _tx: &mut Tx) {
         self.browser.launcher_error = None;
-        self.environment_ui.open_tabs.retain(|t| *t != EnvironmentTab::NewTab);
-        self.environment_ui.active_tab = EnvironmentTab::Browser;
+        self.environment_ui.select_tab(EnvironmentTab::Browser);
         self.environment_ui.tools_open = true;
         if let Some(tab) = self.visible_browser_active_tab() {
             let ws = self.active_browser_workspace_id();
@@ -495,8 +494,7 @@ impl App {
         // Navigation intent is still current (only metadata like `mute` arrived in between):
         // accept the latest live state (preserving the newer mute metadata) and reveal Browser!
         self.accept_browser_snapshot(live_state);
-        self.environment_ui.open_tabs.retain(|t| *t != EnvironmentTab::NewTab);
-        self.environment_ui.active_tab = EnvironmentTab::Browser;
+        self.environment_ui.select_tab(EnvironmentTab::Browser);
         self.environment_ui.tools_open = true;
         let presented = self.services.browser.present_tab(&ws, &pending.tab_id, true, None, None);
         self.accept_browser_snapshot(presented.state);
@@ -511,7 +509,6 @@ impl App {
         }
         self.browser.synced_chat_id = current_chat.clone();
         self.browser.launcher_error = None;
-        self.browser.open_tabs_menu_open = false;
 
         let ws = self.active_browser_workspace_id();
         // NOTE O-browser13: BrowserPanel's layout effect records a fresh intent for the chat it
@@ -534,7 +531,10 @@ impl App {
         }
 
         let vis = self.visible_browser_state();
-        if let Some(active_tab_id) = vis.active_tab_id {
+        if self.environment_ui.active_tab != EnvironmentTab::Browser {
+            // This chat was left on another tool; its pages stay in the strip.
+            self.browser_hide_native_pages();
+        } else if let Some(active_tab_id) = vis.active_tab_id {
             // `restore_selection` (BrowserPanel's returning-chat effect): the service makes the
             // chat's remembered tab active only when `canAdmitRestoreSelection` admits it.
             let previous = self.browser.strip_state.as_ref().and_then(|state| state.active_tab_id.clone());
@@ -549,17 +549,13 @@ impl App {
                 self.accept_browser_snapshot(state);
             }
             // Restore this chat's Environment browser tab and make ONLY its page visible.
-            self.environment_ui.open_tabs.retain(|t| *t != EnvironmentTab::NewTab);
-            self.environment_ui.active_tab = EnvironmentTab::Browser;
             let res = self.services.browser.present_tab(&ws, &active_tab_id, true, None, None);
             self.accept_browser_snapshot(res.state);
         } else {
             // Empty chat (no browser tabs): hide every native page and show the New Tab launcher.
             self.browser_hide_native_pages();
-            if self.environment_ui.active_tab == EnvironmentTab::Browser || self.environment_ui.open_tabs.is_empty() {
-                self.environment_ui.open_tabs = vec![EnvironmentTab::NewTab];
-                self.environment_ui.active_tab = EnvironmentTab::NewTab;
-            }
+            self.environment_ui.open_tabs.retain(|tab| *tab != EnvironmentTab::Browser);
+            self.environment_ui.select_tab(EnvironmentTab::NewTab);
         }
     }
 

@@ -9,7 +9,7 @@ use aiden_ui::components::field::{Focus, ListSearch, SelectSize, input, select_t
 use aiden_ui::components::overlay::{
     DialogActions, DialogFrame, DialogLayer, DialogSize, DialogState, dialog, dialog_footer,
 };
-use aiden_ui::components::settings::{Chrome, FieldLayout, field, field_row_button, field_set, settings_card_fill};
+use aiden_ui::components::settings::{Chrome, FieldLayout, field, field_row_button_tx, field_set, settings_card_fill};
 use aiden_ui::components::text::{BadgeColor, Ink, Step, badge, callout, empty_state, styled};
 use aiden_ui::pal::Tone;
 use aiden_web::search::key_pool::web_search_key_pool_supported;
@@ -1493,14 +1493,15 @@ fn provider_list_group<H: SettingsHost + 'static>(
             .child(badge(status_label, status_color, false, p, t))
             .child(icon(&lucide::CHEVRON_RIGHT, 16.0).color(p.text3));
         let desc = format!("{connection} · {}", cost_label(pr.cost_class));
-        card = card.child(field_row_button(
+        card = card.child(field_row_button_tx(
             &provider_row_key(&pr.id),
             None,
             &pr.label,
             Some(&desc),
             Some((trailing_row, status_label)),
-            move |s: &mut H| {
+            move |s: &mut H, tx: &mut Tx| {
                 s.settings_ui_mut().web_search.browser_provider_id = Some(pr_id.clone());
+                tx.focus_when_shown(DETAIL_HEADING_KEY, true);
             },
             p,
             t,

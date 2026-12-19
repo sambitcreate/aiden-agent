@@ -5,6 +5,7 @@
 //! mounts it; it is ported and tested for the milestone that turns Aiden's own frame on.
 
 use aiden_ui::components::button::{Button, Size, Variant};
+use aiden_ui::components::overlay::OverDialogs;
 use rune::{El, Icon, Tx, el, row};
 
 use crate::look::{HEADER_BAND, Look};
@@ -64,14 +65,18 @@ pub fn window_controls<S: 'static>(
     }
     let button = |key: &str, label: &str, tip: &str, glyph: &'static Icon, action: WindowAction| {
         let run = on_action.clone();
+        // The controls act on the window, not the page: an open dialog stays as it is.
+        let control = OverDialogs::new(key, move |s: &mut S, tx: &mut Tx| run(s, action, tx));
+        let rect = control.rect().clone();
         Button::<S>::new(key.to_owned(), label)
             .variant(Variant::Bar)
             .size(Size::Small)
             .icon(glyph)
             .icon_only()
-            .on_press(move |s: &mut S, tx| run(s, action, tx))
+            .on_press(move |s: &mut S, tx| control.run(s, tx))
             .build(&look.p, &look.t)
             .help(tip.to_owned())
+            .drawn_rect_into(&rect)
     };
     let restore = if maximized { "Restore" } else { "Maximize" };
     Some(

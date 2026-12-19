@@ -3,7 +3,7 @@
 //! freshness, per-common-directory invalidation on mutation, and cancellation that never lets one
 //! subscriber fail another.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -17,12 +17,17 @@ use crate::executable::{ExecPlatform, GIT_UNAVAILABLE, GitExecutableResolver, Re
 use crate::managed::{RootReadIdentity, root_read_identity, signature_over_paths};
 use crate::parse::{parse_git_status, parse_ref_list, parse_remote_refs};
 use crate::redact::public_git_message;
+use crate::repository_identity::{
+    RepositoryIdentity, canonical_repository_key, primary_remote_url, repository_relative_path,
+};
 use crate::runner::{ProcessEnd, ProcessLimits, run_process};
 use crate::service::{GitBranches, GitCommandResult, GitInfo};
 
 /// `DEFAULT_CACHE_TTL_MS`.
 pub const DEFAULT_CACHE_TTL_MS: i64 = 1_000;
 const MAX_CACHE_ENTRIES: usize = 64;
+/// `MAX_REPOSITORY_IDENTITIES`.
+const MAX_REPOSITORY_IDENTITIES: usize = 1_000;
 
 /// A command observer used by tests to count or gate Git spawns.
 pub type CommandObserver = Arc<dyn Fn(&Path, &[String]) + Send + Sync>;
@@ -278,6 +283,8 @@ pub(crate) struct ReadState {
     flights: Mutex<HashMap<String, Arc<Flight>>>,
     mutations: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     epochs: Mutex<HashMap<String, u64>>,
+    /// `repositoryIdentities`: folder → (repository root, canonical key), oldest first.
+    repository_identities: Mutex<VecDeque<(PathBuf, PathBuf, String)>>,
     signature_observer: SignatureObserverSlot,
     publication_observer: PublicationObserverSlot,
 }
@@ -304,9 +311,29 @@ impl ReadState {
             flights: Mutex::default(),
             mutations: Mutex::default(),
             epochs: Mutex::default(),
+            repository_identities: Mutex::default(),
             signature_observer: Arc::new(Mutex::new(None)),
             publication_observer: Arc::new(Mutex::new(None)),
         }
+    }
+
+    /// `rememberRepositoryIdentity`: what `git remote -v` says the repository is, kept for `repo.cwd`.
+    fn remember_repository_identity(&self, repo: &DisplayRepository, remote_verbose: &str) {
+        let key = primary_remote_url(remote_verbose).and_then(|remote| canonical_repository_key(&remote));
+        let mut identities = lock(&self.repository_identities);
+        identities.retain(|(folder, _, _)| *folder != repo.cwd);
+        let Some(key) = key else { return };
+        identities.push_back((repo.cwd.clone(), repo.top_level.clone(), key));
+        while identities.len() > MAX_REPOSITORY_IDENTITIES {
+            identities.pop_front();
+        }
+    }
+
+    pub(crate) fn cached_repository_identity(&self, folder: &Path) -> Option<RepositoryIdentity> {
+        let identities = lock(&self.repository_identities);
+        let (_, top_level, key) = identities.iter().find(|(known, _, _)| known == folder)?;
+        let relative_path = repository_relative_path(top_level, folder)?;
+        Some(RepositoryIdentity { canonical_key: key.clone(), relative_path })
     }
 
     pub(crate) fn set_signature_observer(&self, observer: SignatureObserver) {
@@ -709,10 +736,16 @@ fn read_repository(
     discover(&runner, cwd, cancel)
 }
 
-fn status(runner: &ReadRunner, repo: &DisplayRepository, cancel: Option<&CancelToken>) -> Result<GitInfo, GitError> {
+fn status(
+    state: &ReadState,
+    runner: &ReadRunner,
+    repo: &DisplayRepository,
+    cancel: Option<&CancelToken>,
+) -> Result<GitInfo, GitError> {
     let raw =
         runner.run(&repo.cwd, &["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=normal"], cancel)?;
     let remotes = runner.run(&repo.cwd, &["remote", "-v"], cancel)?;
+    state.remember_repository_identity(repo, &remotes.stdout);
     let remote_refs = runner.run(
         &repo.cwd,
         &["for-each-ref", "--sort=-committerdate", "--format=%(refname)%00%(symref)%00", "refs/remotes"],
@@ -741,7 +774,7 @@ fn repository_info(
     cancel: Option<&CancelToken>,
 ) -> Result<GitInfo, GitError> {
     let Some(identity) = &repo.read_identity else {
-        return state.stable_read(&repo.common_dir, cancel, || status(runner, repo, cancel));
+        return state.stable_read(&repo.common_dir, cancel, || status(state, runner, repo, cancel));
     };
     let cwd = repo.cwd.clone();
     let common_dir = repo.common_dir.clone();
@@ -755,7 +788,7 @@ fn repository_info(
             if let Some(cached) = state_for_flight.get_info(&cwd, &signature, runner.clock.now_ms()) {
                 return Ok(cached);
             }
-            let info = status(runner, &inner_repo, Some(owner))?;
+            let info = status(&state_for_flight, runner, &inner_repo, Some(owner))?;
             if owner.is_cancelled() {
                 return Err(GitError::aborted());
             }
@@ -859,7 +892,7 @@ fn read_info_once(
     if repo.read_identity.is_some() {
         repository_info(state, runner, repo, cancel)
     } else {
-        state.stable_read(&repo.common_dir, cancel, || status(runner, repo, cancel))
+        state.stable_read(&repo.common_dir, cancel, || status(state, runner, repo, cancel))
     }
 }
 

@@ -225,8 +225,7 @@ fn run(options: &BackgroundJobToolOptions, input: &Value) -> Result<ToolResult, 
         }
         Some("stop") => {
             let job_id = require_job_id(argument(input, "job_id"))?;
-            let stopped =
-                options.jobs.stop(&options.chat_id, &job_id, JobEndReason::Stopped).map_err(ToolError::new)?;
+            let stopped = options.jobs.stop(&options.chat_id, &job_id, JobEndReason::Agent).map_err(ToolError::new)?;
             let (_, output, truncated) =
                 options.jobs.read(&options.chat_id, &job_id, STOP_OUTPUT_CHARS).map_err(ToolError::new)?;
             Ok(ToolResult::text(format!("{}.\n\n{}", status_line(&stopped, now()), output_block(&output, truncated))))

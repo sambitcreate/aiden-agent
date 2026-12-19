@@ -4751,6 +4751,7 @@ impl DaemonChats {
     pub fn with_options(agent_dir: &Path, options: DaemonChatsOptions) -> Arc<Self> {
         let root = agent_dir.join("daemon-chats");
         fs::create_dir_all(&root).ok();
+        crate::step_recaps::install();
         let chat_store = Arc::new(ChatStore::new(root.clone(), ChatStoreOptions::default()));
         let activity = Arc::new(ChatActivityRegistry::new());
         let clock: Arc<dyn Clock> = Arc::new(SystemClock::new());

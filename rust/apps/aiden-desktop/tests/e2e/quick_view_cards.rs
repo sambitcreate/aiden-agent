@@ -218,3 +218,26 @@ fn the_environment_card_s_header_shows_the_workspace_folder_in_the_file_manager(
     assert_eq!(opened.len(), 1);
     assert_eq!(opened[0], OpenRequest::Reveal(workspace_dir));
 }
+
+/// Rust-only: leaving a held card's grip puts the card back (`useReorderDraft`'s blur).
+#[test]
+fn a_held_card_goes_back_when_focus_leaves_its_grip() {
+    let mut app = AppHarness::launch(Options {
+        viewport: (1400.0, 900.0),
+        ..Options::default().with_workspace("Aiden E2E workspace")
+    });
+    let workspace_dir = app.workspace_dir().to_path_buf();
+    init_repository(&workspace_dir, true);
+    app.finish_lm_studio_onboarding();
+    app.click_key(QUICK_VIEW_TOGGLE_KEY);
+    assert_eq!(section_order(&app), vec!["environment", "changes"]);
+
+    app.h.focus("quick-view-grip-changes");
+    app.press("Space");
+    app.press("ArrowUp");
+    assert_eq!(section_order(&app), vec!["changes", "environment"]);
+    app.h.focus(&QuickViewSectionId::Environment.header_key());
+    app.pump();
+    assert_eq!(section_order(&app), vec!["environment", "changes"]);
+    assert_eq!(status_text(&app), "Moved Changes back to position 2 of 2.");
+}

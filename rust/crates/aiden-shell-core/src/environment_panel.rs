@@ -111,6 +111,142 @@ pub const ENVIRONMENT_PANEL_TABS: [EnvironmentPanelTab; 9] = [
     EnvironmentPanelTab::Artifacts,
 ];
 
+/// The unsuffixed keys an earlier release kept one global navigation under; every chat now has its
+/// own, after a `.` and its [`environment_navigation_owner`].
+pub const ENVIRONMENT_TABS_STORAGE_KEY: &str = "aiden-agent.environment.open-tabs-v1";
+pub const ENVIRONMENT_TAB_STORAGE_KEY: &str = "aiden-agent.environment.tab";
+pub const ENVIRONMENT_REVIEW_MODE_STORAGE_KEY: &str = "aiden-agent.environment.review-mode";
+pub const ENVIRONMENT_CHAT_NAVIGATION_MIGRATED_STORAGE_KEY: &str =
+    "aiden-agent.environment.chat-navigation-migrated-v1";
+
+/// Where the panel keeps its preferences (`localStorage`).
+pub trait EnvironmentNavigationStorage {
+    fn get_item(&self, key: &str) -> Option<String>;
+    fn set_item(&mut self, key: &str, value: &str);
+    fn remove_item(&mut self, key: &str);
+}
+
+/// Review's two modes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum EnvironmentReviewMode {
+    #[default]
+    Changes,
+    Compare,
+}
+
+impl EnvironmentReviewMode {
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Changes => "changes",
+            Self::Compare => "compare",
+        }
+    }
+}
+
+/// One chat's panel navigation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EnvironmentChatNavigation {
+    pub tools_tab: EnvironmentPanelTab,
+    pub open_tabs: Vec<EnvironmentPanelTab>,
+    pub review_mode: EnvironmentReviewMode,
+}
+
+/// Whose navigation it is: `JSON.stringify([workspaceId, chatId])`.
+pub fn environment_navigation_owner(workspace_id: Option<&str>, chat_id: &str) -> String {
+    serde_json::json!([workspace_id, chat_id]).to_string()
+}
+
+fn owned_key(key: &str, owner: Option<&str>) -> String {
+    owner.map_or_else(|| key.to_owned(), |owner| format!("{key}.{owner}"))
+}
+
+/// `restoreEnvironmentChatNavigation`: one chat's navigation. The first chat after an upgrade takes
+/// over the navigation the earlier release kept for all of them.
+pub fn restore_environment_chat_navigation(
+    storage: &mut dyn EnvironmentNavigationStorage,
+    owner: Option<&str>,
+    terminal_side_open: bool,
+) -> EnvironmentChatNavigation {
+    let mut saved_tab = storage.get_item(&owned_key(ENVIRONMENT_TAB_STORAGE_KEY, owner));
+    let mut saved_tabs = storage.get_item(&owned_key(ENVIRONMENT_TABS_STORAGE_KEY, owner));
+    let mut saved_review = storage.get_item(&owned_key(ENVIRONMENT_REVIEW_MODE_STORAGE_KEY, owner));
+    if owner.is_some() && storage.get_item(ENVIRONMENT_CHAT_NAVIGATION_MIGRATED_STORAGE_KEY).as_deref() != Some("1") {
+        if saved_tab.is_none() && saved_tabs.is_none() {
+            let legacy_tab = storage.get_item(ENVIRONMENT_TAB_STORAGE_KEY);
+            let legacy_tabs = storage.get_item(ENVIRONMENT_TABS_STORAGE_KEY);
+            let legacy_review = storage.get_item(ENVIRONMENT_REVIEW_MODE_STORAGE_KEY);
+            if legacy_tab.is_some() || legacy_tabs.is_some() {
+                saved_tab = legacy_tab;
+                saved_tabs = legacy_tabs;
+                if saved_review.is_none()
+                    && let Some(review) = legacy_review
+                {
+                    storage.set_item(&owned_key(ENVIRONMENT_REVIEW_MODE_STORAGE_KEY, owner), &review);
+                    saved_review = Some(review);
+                }
+                storage.remove_item(ENVIRONMENT_TAB_STORAGE_KEY);
+                storage.remove_item(ENVIRONMENT_TABS_STORAGE_KEY);
+                storage.remove_item(ENVIRONMENT_REVIEW_MODE_STORAGE_KEY);
+            }
+        }
+        storage.set_item(ENVIRONMENT_CHAT_NAVIGATION_MIGRATED_STORAGE_KEY, "1");
+    }
+    let parsed = parse_environment_panel_tab(saved_tab.as_deref());
+    let mut open_tabs =
+        parse_environment_open_tabs(saved_tabs.as_deref(), parsed.unwrap_or(EnvironmentPanelTab::NewTab));
+    let last = |tabs: &[EnvironmentPanelTab]| tabs.last().copied().unwrap_or(EnvironmentPanelTab::NewTab);
+    let mut tools_tab = parsed.unwrap_or_else(|| last(&open_tabs));
+    if !terminal_side_open {
+        open_tabs.retain(|tab| *tab != EnvironmentPanelTab::Terminal);
+        if open_tabs.is_empty() {
+            open_tabs.push(EnvironmentPanelTab::NewTab);
+        }
+        if tools_tab == EnvironmentPanelTab::Terminal {
+            tools_tab = last(&open_tabs);
+        }
+    }
+    let review_mode = if saved_review.as_deref() == Some("compare") {
+        EnvironmentReviewMode::Compare
+    } else {
+        EnvironmentReviewMode::Changes
+    };
+    EnvironmentChatNavigation { tools_tab, open_tabs, review_mode }
+}
+
+/// Saves `owner`'s tabs; its review mode is saved only when it is chosen.
+pub fn save_environment_chat_tabs(
+    storage: &mut dyn EnvironmentNavigationStorage,
+    owner: &str,
+    tools_tab: EnvironmentPanelTab,
+    open_tabs: &[EnvironmentPanelTab],
+) {
+    let ids: Vec<&str> = open_tabs.iter().map(|tab| tab.id()).collect();
+    let tabs = serde_json::json!({ "version": 1, "tabs": ids }).to_string();
+    storage.set_item(&owned_key(ENVIRONMENT_TABS_STORAGE_KEY, Some(owner)), &tabs);
+    storage.set_item(&owned_key(ENVIRONMENT_TAB_STORAGE_KEY, Some(owner)), tools_tab.id());
+}
+
+/// Saves `owner`'s review mode.
+pub fn save_environment_review_mode(
+    storage: &mut dyn EnvironmentNavigationStorage,
+    owner: &str,
+    mode: EnvironmentReviewMode,
+) {
+    storage.set_item(&owned_key(ENVIRONMENT_REVIEW_MODE_STORAGE_KEY, Some(owner)), mode.id());
+}
+
+/// A page shown for a chat that is not in front: that chat opens on Browser when it returns, and
+/// the panel in front stays as it is.
+pub fn reveal_browser_for_chat(storage: &mut dyn EnvironmentNavigationStorage, owner: &str) {
+    let previous =
+        parse_environment_panel_tab(storage.get_item(&owned_key(ENVIRONMENT_TAB_STORAGE_KEY, Some(owner))).as_deref())
+            .unwrap_or(EnvironmentPanelTab::NewTab);
+    let saved = storage.get_item(&owned_key(ENVIRONMENT_TABS_STORAGE_KEY, Some(owner)));
+    let tabs =
+        open_environment_tab(&parse_environment_open_tabs(saved.as_deref(), previous), EnvironmentPanelTab::Browser);
+    save_environment_chat_tabs(storage, owner, EnvironmentPanelTab::Browser, &tabs);
+}
+
 /// `shouldRestoreEnvironmentFocus`: `closest` stands in for `activeElement.closest(selector)`.
 pub fn should_restore_environment_focus(closest: Option<&dyn Fn(&str) -> bool>, surface: EnvironmentSurface) -> bool {
     closest.is_some_and(|closest| closest(&format!("[data-environment-surface=\"{}\"]", surface.id())))

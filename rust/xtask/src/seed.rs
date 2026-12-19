@@ -413,7 +413,7 @@ struct SpecRow {
 
 fn row_milestone(row: &str) -> Option<String> {
     let lower = row.to_lowercase();
-    for m in ["v0.2", "v0.3", "v0.4", "v0.5", "v0.6"] {
+    for m in ["v0.2", "v0.3", "v0.4", "v0.5", "v0.6", "v0.7"] {
         if lower.contains(m) {
             return Some(m.to_owned());
         }

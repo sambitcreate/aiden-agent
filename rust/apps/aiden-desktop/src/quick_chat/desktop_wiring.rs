@@ -335,10 +335,11 @@ impl QuickChatHost for App {
     }
 
     fn qc_attach_workspace(&mut self, chat_id: &str, workspace_id: &str) -> Result<Option<QuickChatChat>, String> {
-        let moved = self.services.chats.move_to_workspace(chat_id, workspace_id).map_err(|e| e.to_string())?;
+        let attached = super::state::attach_quick_chat(&self.chat_application(), chat_id, workspace_id)?;
+        self.reload_workspaces();
         self.reload_chats();
         self.sync();
-        Ok(moved.as_ref().map(chat_from_store_object))
+        Ok(Some(chat_from_store_object(&attached)))
     }
 
     fn qc_remove_chat(&mut self, chat_id: &str) -> Result<(), String> {
@@ -414,27 +415,28 @@ impl QuickChatHost for App {
     }
 
     fn qc_open_attachment_picker(&mut self, tx: &mut rune::Tx) -> bool {
+        let pick = match crate::attachment_intake::admit_quick_chat_pick(
+            &self.quick_chat_bridge,
+            &self.quick_chat.attachments,
+        ) {
+            Ok(pick) => pick,
+            Err(error) => {
+                self.toast_error_now(&error, None);
+                return true;
+            }
+        };
         tx.open_files(
             rune::FileDialogOptions { title: "Attach files".to_owned(), ..rune::FileDialogOptions::default() },
-            |s: &mut App, result: rune::FileDialogFilesResult, _tx: &mut rune::Tx| {
+            move |s: &mut App, result: rune::FileDialogFilesResult, _tx: &mut rune::Tx| {
                 let Ok(Some(paths)) = result else { return };
-                for path in &paths {
-                    match crate::hosts::composer::read_attachment(path) {
-                        Ok(att) => s.quick_chat.attachments.push(QuickChatAttachment {
-                            id: att.id,
-                            name: att.name.to_string(),
-                            mime_type: att.mime_type,
-                            size: att.size as u64,
-                            text: att.text.map(|t| t.to_string()),
-                            kind: if matches!(att.kind, aiden_protocol::AttachmentKind::Image) {
-                                "image".to_owned()
-                            } else {
-                                "text".to_owned()
-                            },
-                            data: att.data,
-                        }),
-                        Err(error) => s.toast_error_now(&error, None),
+                match crate::attachment_intake::read_quick_chat_pick(&pick, &paths) {
+                    Ok((attachments, notice)) => {
+                        s.quick_chat.attachments.extend(attachments);
+                        if let Some(notice) = notice {
+                            s.toast_now(aiden_ui::toast::ToastKind::Normal, &notice, None);
+                        }
                     }
+                    Err(error) => s.toast_error_now(&error, None),
                 }
             },
         );

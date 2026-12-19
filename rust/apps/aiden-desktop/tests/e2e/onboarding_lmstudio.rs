@@ -86,9 +86,7 @@ fn onboarding_opens_api_key_setup_for_an_additional_provider() {
     });
 }
 
-/// Rust-only: the tour describes Calendar watches. The TS case (`the feature tour explains Calendar
-/// watches on supported desktop hosts`) also checks the tile's drawn art, which is not ported, so it
-/// stays excluded in the ledger.
+/// ts: the feature tour explains Calendar watches on supported desktop hosts
 #[test]
 fn the_feature_tour_explains_calendar_watches_on_supported_desktop_hosts() {
     let mut app = AppHarness::launch(Options::default().empty());
@@ -112,11 +110,27 @@ fn the_feature_tour_explains_calendar_watches_on_supported_desktop_hosts() {
         tile.name().is_some_and(|n| n.contains("Watch upcoming Calendar events on Mac or Linux")),
         "tile describes Calendar watches"
     );
-    if let Some(key) = tile.info.key.as_deref() {
-        app.h.focus(key);
-        app.pump();
+    let art = aiden_feature_onboarding::gallery::art_key("botWatches");
+    let art = app.h.by_key(&art).expect("the watches art").info.path;
+    let texts: Vec<String> = app
+        .h
+        .elements()
+        .into_iter()
+        .filter(|e| e.path.starts_with(&art) && !e.exiting)
+        .filter_map(|e| e.text)
+        .collect();
+    for drawn in ["Calendar · Team events", "Next 2 hours"] {
+        assert!(texts.iter().any(|t| t == drawn), "the art shows {drawn:?}: {texts:?}");
     }
-    assert!(app.has_text_containing("Mail mailbox on Mac"));
+    app.h.focus(&aiden_feature_onboarding::gallery::tile_key("botWatches"));
+    app.pump();
+    let description = aiden_feature_onboarding::gallery::description_key("botWatches");
+    let description = app.h.by_key(&description).expect("the description").info.path;
+    assert!(
+        app.h.elements().iter().any(|e| e.path.starts_with(&description)
+            && e.text.as_deref().is_some_and(|t| t.contains("Mail mailbox on Mac"))),
+        "the description names the Mail mailbox"
+    );
 }
 
 /// ts: onboarding creates the canonical LM Studio provider and survives relaunch

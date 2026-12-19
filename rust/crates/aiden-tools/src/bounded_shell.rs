@@ -11,7 +11,8 @@
 //! process's own environment is never inherited.
 //! [`run_bounded_shell_command_releasing`] is `releaseLeftoversAfterMs`: leftovers that still hold
 //! the output are handed to the caller with their unread output instead of being stopped.
-//! `recordGroup` (hook checks) arrives with hooks (v0.3).
+//! [`BoundedShellHooks::record_group`] is `recordGroup`: a check's shell waits behind its stdin until
+//! its process group is durably recorded.
 
 use std::io::{Read, Write};
 use std::path::PathBuf;
@@ -99,6 +100,59 @@ pub struct BoundedShellResult {
 #[error("{0}")]
 pub struct SpawnError(#[from] std::io::Error);
 
+/// How a command's process group is looked at and signalled (`ProcessGroupProbe`).
+pub trait GroupProbe: Send + Sync {
+    /// `processGroupExists`.
+    fn exists(&self, group: i32) -> bool {
+        Pid::from_raw(group).is_some_and(group_exists)
+    }
+    /// `processGroupStillRuns`.
+    fn still_runs(&self, group: i32) -> bool {
+        process_group_still_runs(group)
+    }
+    /// Asks the group to end, or forces it.
+    fn signal(&self, group: i32, force: bool) {
+        if let Some(pid) = Pid::from_raw(group) {
+            kill_process_group(pid, if force { Signal::KILL } else { Signal::TERM }).ok();
+        }
+    }
+}
+
+/// The real process table.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SystemGroupProbe;
+
+impl GroupProbe for SystemGroupProbe {}
+
+/// Releases a recorded group once its cleanup is done; `Err` when its end could not be confirmed.
+pub type ReleaseGroup = Box<dyn FnOnce() -> Result<(), String> + Send>;
+
+/// `recordGroup`: records the command's process group before the command may run.
+pub type RecordGroup<'a> = &'a dyn Fn(i32) -> Result<ReleaseGroup, String>;
+
+/// The optional parts of [`run_bounded_shell_command_with`].
+#[derive(Default, Clone, Copy)]
+pub struct BoundedShellHooks<'a> {
+    /// `releaseLeftoversAfterMs`; ignored with `record_group`.
+    pub release_after: Option<Duration>,
+    /// Holds the command behind stdin until its group is recorded; afterwards its leftovers are
+    /// stopped and the record is released.
+    pub record_group: Option<RecordGroup<'a>>,
+    /// `groupProbe`.
+    pub probe: Option<&'a dyn GroupProbe>,
+}
+
+/// Why [`run_bounded_shell_command_with`] has no result.
+#[derive(Debug, thiserror::Error)]
+pub enum BoundedShellError {
+    /// The shell could not start.
+    #[error(transparent)]
+    Spawn(#[from] SpawnError),
+    /// The group could not be recorded (the command never ran) or released.
+    #[error("{0}")]
+    Interrupted(String),
+}
+
 enum Event {
     Out { stderr: bool, bytes: Vec<u8> },
     Eof,
@@ -139,17 +193,18 @@ fn spawn_reader(mut stream: impl Read + Send + 'static, stderr: bool, events: Se
     });
 }
 
-struct Terminator {
-    pid: Pid,
+struct Terminator<'a> {
+    group: i32,
+    probe: &'a dyn GroupProbe,
     requested_at: Option<Duration>,
     killed: bool,
 }
 
-impl Terminator {
+impl Terminator<'_> {
     fn terminate(&mut self, now: Duration) {
         if self.requested_at.is_none() {
             self.requested_at = Some(now);
-            kill_process_group(self.pid, Signal::TERM).ok();
+            self.probe.signal(self.group, false);
         }
     }
 
@@ -159,8 +214,8 @@ impl Terminator {
             && now.saturating_sub(at) >= KILL_GRACE
         {
             self.killed = true;
-            if group_exists(self.pid) {
-                kill_process_group(self.pid, Signal::KILL).ok();
+            if self.probe.exists(self.group) {
+                self.probe.signal(self.group, true);
             }
         }
     }
@@ -281,25 +336,49 @@ pub fn run_bounded_shell_command_releasing(
     options: &BoundedShellOptions,
     release_after: Option<Duration>,
 ) -> Result<(BoundedShellResult, Option<LeftoverOutput>), SpawnError> {
+    run_bounded_shell_command_with(options, BoundedShellHooks { release_after, ..BoundedShellHooks::default() })
+        .map_err(|error| match error {
+            BoundedShellError::Spawn(error) => error,
+            // Only a recorded group can be interrupted, and nothing is recorded here.
+            BoundedShellError::Interrupted(message) => SpawnError(std::io::Error::other(message)),
+        })
+}
+
+/// `runBoundedShellCommand` with every option.
+pub fn run_bounded_shell_command_with(
+    options: &BoundedShellOptions,
+    hooks: BoundedShellHooks<'_>,
+) -> Result<(BoundedShellResult, Option<LeftoverOutput>), BoundedShellError> {
+    let probe = hooks.probe.unwrap_or(&SystemGroupProbe);
+    let release_after = if hooks.record_group.is_some() { None } else { hooks.release_after };
     if options.signal.as_ref().is_some_and(AbortSignal::aborted) {
         return Ok((BoundedShellResult { aborted: true, ..BoundedShellResult::default() }, None));
     }
     let mut command = Command::new("/bin/sh");
+    command.arg("-c");
+    if hooks.record_group.is_some() {
+        // If Aiden crashes the pipe closes, and an unrecorded shell exits without running the
+        // person's command, which is passed as an argument verbatim.
+        command.args(["IFS= read -r ready && exec /bin/sh -c \"$1\" </dev/null", "aiden-check"]);
+    }
+    let piped_stdin = options.input.is_some() || hooks.record_group.is_some();
     command
-        .arg("-c")
         .arg(&options.command)
         .current_dir(&options.cwd)
         .env_clear()
         .envs(options.env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
-        .stdin(if options.input.is_some() { Stdio::piped() } else { Stdio::null() })
+        .stdin(if piped_stdin { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
-    let mut child = aiden_core::spawn_lock::spawn(&mut command)?;
-    let pid = Pid::from_child(&child);
+    let mut child = aiden_core::spawn_lock::spawn(&mut command).map_err(SpawnError)?;
+    let group = Pid::from_child(&child).as_raw_nonzero().get();
     let (events, inbox) = mpsc::channel::<Event>();
-    if let (Some(input), Some(mut stdin)) = (options.input.clone(), child.stdin.take()) {
+    let mut stdin = child.stdin.take();
+    if hooks.record_group.is_none()
+        && let (Some(input), Some(mut stdin)) = (options.input.clone(), stdin.take())
+    {
         std::thread::spawn(move || {
             stdin.write_all(input.as_bytes()).ok();
         });
@@ -330,7 +409,7 @@ pub fn run_bounded_shell_command_releasing(
     let clock = &options.clock;
     let started = clock.monotonic();
     let deadline = started + options.timeout;
-    let mut terminator = Terminator { pid, requested_at: None, killed: false };
+    let mut terminator = Terminator { group, probe, requested_at: None, killed: false };
     let mut stdout = Vec::new();
     let mut stderr = Vec::new();
     let mut bytes = 0_usize;
@@ -344,6 +423,24 @@ pub fn run_bounded_shell_command_releasing(
     if options.signal.as_ref().is_some_and(AbortSignal::aborted) {
         result.aborted = true;
         terminator.terminate(clock.monotonic());
+    }
+
+    // The command runs only once its group is recorded; a refused record closes its stdin.
+    let mut release_record = None;
+    let mut admission_error = None;
+    if let Some(record) = hooks.record_group {
+        match record(group) {
+            Ok(release) => {
+                release_record = Some(release);
+                if !options.signal.as_ref().is_some_and(AbortSignal::aborted)
+                    && let Some(stdin) = stdin.as_mut()
+                {
+                    stdin.write_all(b"run\n").ok();
+                }
+            }
+            Err(message) => admission_error = Some(message),
+        }
+        drop(stdin.take());
     }
 
     // Once the drain has run out the loop stops waiting for EOF: a process
@@ -394,7 +491,7 @@ pub fn run_bounded_shell_command_releasing(
             && !released
             && now.saturating_sub(at) >= drain
         {
-            if release_after.is_some() && !terminator.requested() && group_exists(pid) {
+            if release_after.is_some() && !terminator.requested() && probe.exists(group) {
                 released = true;
             } else {
                 // Nothing left in the group to hand over (or a timeout, the cap or an abort is
@@ -412,8 +509,11 @@ pub fn run_bounded_shell_command_releasing(
         let capped = result.output_limit_exceeded;
         result.stdout = decode_capped_utf8(&stdout, capped);
         result.stderr = decode_capped_utf8(&stderr, capped);
-        result.leftover_process_group = Some(pid.as_raw_nonzero().get());
+        result.leftover_process_group = Some(group);
         return Ok((result, Some(LeftoverOutput::new(inbox))));
+    }
+    if hooks.record_group.is_some() && probe.exists(group) {
+        terminator.terminate(clock.monotonic());
     }
     // Wait for the group's cleanup once anything asked it to stop.
     let mut stop_confirmed = true;
@@ -421,18 +521,32 @@ pub fn run_bounded_shell_command_releasing(
         loop {
             let now = clock.monotonic();
             terminator.tick(now);
-            if !group_exists(pid) {
+            if !probe.exists(group) {
                 break;
             }
-            if terminator.killed
-                && now.saturating_sub(terminator.requested_at.unwrap_or(now)) >= KILL_GRACE + CLEANUP_CONFIRM
-            {
-                stop_confirmed = false;
-                break;
+            // After SIGKILL only zombies may be left in the group, for as long as nobody reaps
+            // them: they do not count as running, so the window is for a group that does.
+            if terminator.killed {
+                if !probe.still_runs(group) {
+                    break;
+                }
+                if now.saturating_sub(terminator.requested_at.unwrap_or(now)) >= KILL_GRACE + CLEANUP_CONFIRM {
+                    stop_confirmed = false;
+                    break;
+                }
             }
-            inbox.recv_timeout(POLL).ok();
+            match inbox.recv_timeout(POLL) {
+                // The readers and the waiter are gone; keep the pace without them.
+                Err(RecvTimeoutError::Disconnected) => std::thread::park_timeout(POLL),
+                Ok(_) | Err(RecvTimeoutError::Timeout) => {}
+            }
         }
     }
+    let released_record = release_record.map_or(Ok(()), |release| release());
+    if let Some(message) = admission_error {
+        return Err(BoundedShellError::Interrupted(message));
+    }
+    released_record.map_err(BoundedShellError::Interrupted)?;
     // Readers still blocked on a pipe held by a process outside the group
     // exit on their next send instead of queueing output nobody reads.
     drop(inbox);
@@ -441,8 +555,8 @@ pub fn run_bounded_shell_command_releasing(
     result.stderr = decode_capped_utf8(&stderr, capped);
     result.background_stopped =
         pipes_held && stop_confirmed && !result.timed_out && !result.output_limit_exceeded && !result.aborted;
-    if !pipes_held && !terminator.requested() && group_exists(pid) {
-        result.leftover_process_group = Some(pid.as_raw_nonzero().get());
+    if !pipes_held && !terminator.requested() && probe.exists(group) {
+        result.leftover_process_group = Some(group);
     }
     Ok((result, None))
 }

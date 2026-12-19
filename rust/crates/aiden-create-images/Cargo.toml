@@ -1,0 +1,37 @@
+[package]
+name = "aiden-create-images"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Headless Create Images: the workflow document, store, run ledger, scheduler, executor, coordinator, consents, gallery, exports and the `imageWorkflows` request handlers."
+
+[dependencies]
+aiden-chats.workspace = true
+aiden-core.workspace = true
+aiden-fs.workspace = true
+aiden-image-generation.workspace = true
+aiden-json.workspace = true
+aiden-limits.workspace = true
+aiden-pi-ai.workspace = true
+aiden-shared.workspace = true
+aiden-studio.workspace = true
+async-trait.workspace = true
+base64.workspace = true
+futures-util.workspace = true
+regex.workspace = true
+rusqlite.workspace = true
+rustix.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+
+[dev-dependencies]
+aiden-secrets.workspace = true
+aiden-testkit.workspace = true
+pretty_assertions.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+
+[lints]
+workspace = true

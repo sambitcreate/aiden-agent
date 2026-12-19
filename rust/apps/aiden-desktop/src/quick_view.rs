@@ -38,6 +38,18 @@ pub const QUICK_VIEW_OPEN_FOLDER_KEY: &str = "quick-view-open-folder";
 pub const QV_ROW_OPEN_EDITOR_KEY: &str = "qv-row-open-editor";
 pub const QUICK_VIEW_COMPARE_BRANCH_KEY: &str = crate::environment_ui::QV_ROW_COMPARE_KEY;
 pub const QUICK_VIEW_CONTEXT_OPEN_KEY: &str = "qv-row-context";
+pub const QUICK_VIEW_SUBAGENTS_OPEN_KEY: &str = "qv-subagents-sidebar";
+/// The Changes card's Commit or push row, its menu and the Pull request row.
+pub const QUICK_VIEW_GIT_ACTION_KEY: &str = "qv-row-commit-push";
+pub const QUICK_VIEW_GIT_MENU_KEY: &str = "qv-git-menu";
+pub const QUICK_VIEW_PULL_REQUEST_KEY: &str = "qv-row-pull-request";
+/// Why the Changes card's Git actions are unavailable (`role="status"`).
+pub const QUICK_VIEW_CHANGES_NOTE_KEY: &str = "qv-changes-note";
+
+/// How far past the first and last card a dragged card may travel (`DRAG_OVERSHOOT_PX`).
+const DRAG_OVERSHOOT: f32 = 8.0;
+/// The gap between cards (`QUICK_VIEW_CARD_GAP_PX`).
+const CARD_GAP: f32 = 8.0;
 
 /// Spoken summary of the working tree (`changesSummaryLabel` in `environment-overview.tsx`).
 pub fn changes_summary_label(file_count: usize, additions: usize, deletions: usize) -> String {
@@ -50,167 +62,8 @@ pub fn changes_summary_label(file_count: usize, additions: usize, deletions: usi
 
 const GIT_POLL_INTERVAL_MS: i64 = 1_000;
 
-/// Quick View card identifiers (`QuickViewSectionId`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum QuickViewSectionId {
-    Environment,
-    Changes,
-    Context,
-    Subagents,
-}
-
-impl QuickViewSectionId {
-    pub const ALL: [Self; 4] = [Self::Environment, Self::Changes, Self::Context, Self::Subagents];
-
-    pub const fn id_str(self) -> &'static str {
-        match self {
-            Self::Environment => "environment",
-            Self::Changes => "changes",
-            Self::Context => "context",
-            Self::Subagents => "subagents",
-        }
-    }
-
-    pub const fn title(self) -> &'static str {
-        match self {
-            Self::Environment => "Environment",
-            Self::Changes => "Changes",
-            Self::Context => "Context",
-            Self::Subagents => "Subagents",
-        }
-    }
-
-    pub fn parse(raw: &str) -> Option<Self> {
-        match raw {
-            "environment" => Some(Self::Environment),
-            "changes" => Some(Self::Changes),
-            "context" => Some(Self::Context),
-            "subagents" => Some(Self::Subagents),
-            _ => None,
-        }
-    }
-
-    pub fn section_key(self) -> String {
-        format!("quick-view-section-{}", self.id_str())
-    }
-
-    pub fn header_key(self) -> String {
-        match self {
-            Self::Environment => crate::environment_ui::QV_CARD_ENV_KEY.to_owned(),
-            Self::Changes => crate::environment_ui::QV_CARD_CHANGES_KEY.to_owned(),
-            _ => format!("quick-view-header-{}", self.id_str()),
-        }
-    }
-
-    pub fn grip_key(self) -> String {
-        format!("quick-view-grip-{}", self.id_str())
-    }
-}
-
-/// Saved Quick View card order and expanded set (`QuickViewLayout`).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct QuickViewLayout {
-    pub order: Vec<QuickViewSectionId>,
-    pub expanded: BTreeSet<QuickViewSectionId>,
-}
-
-impl Default for QuickViewLayout {
-    fn default() -> Self {
-        Self { order: QuickViewSectionId::ALL.to_vec(), expanded: BTreeSet::new() }
-    }
-}
-
-impl QuickViewLayout {
-    pub fn parse(raw: Option<&str>) -> Self {
-        let Some(raw) = raw else { return Self::default() };
-        let Ok(value) = aiden_json::parse(raw) else { return Self::default() };
-        let Some(obj) = value.as_object() else { return Self::default() };
-        let mut order = Vec::new();
-        if let Some(arr) = obj.get("order").and_then(Value::as_array) {
-            for item in arr {
-                if let Some(id) = item.as_str().and_then(QuickViewSectionId::parse)
-                    && !order.contains(&id)
-                {
-                    order.push(id);
-                }
-            }
-        }
-        for id in QuickViewSectionId::ALL {
-            if !order.contains(&id) {
-                order.push(id);
-            }
-        }
-        let mut expanded = BTreeSet::new();
-        if let Some(exp) = obj.get("expanded").and_then(Value::as_object) {
-            for (k, v) in exp {
-                if v.as_bool() == Some(true)
-                    && let Some(id) = QuickViewSectionId::parse(k)
-                {
-                    expanded.insert(id);
-                }
-            }
-        }
-        Self { order, expanded }
-    }
-
-    pub fn serialize(&self) -> String {
-        let mut obj = Object::new();
-        obj.insert("order".to_owned(), Value::Array(self.order.iter().map(|id| Value::from(id.id_str())).collect()));
-        let mut exp = Object::new();
-        for id in &self.expanded {
-            exp.insert(id.id_str().to_owned(), Value::Bool(true));
-        }
-        obj.insert("expanded".to_owned(), Value::Object(exp));
-        aiden_json::to_string(&Value::Object(obj))
-    }
-
-    pub fn is_expanded(&self, id: QuickViewSectionId) -> bool {
-        self.expanded.contains(&id)
-    }
-
-    pub fn toggle_expanded(&mut self, id: QuickViewSectionId) {
-        if !self.expanded.remove(&id) {
-            self.expanded.insert(id);
-        }
-    }
-
-    /// `moveSection`: moves `id` to `to_visible_index` among `visible`, keeping hidden followers
-    /// attached to the visible section they followed.
-    pub fn move_section(
-        &self,
-        id: QuickViewSectionId,
-        to_visible_index: usize,
-        visible: &[QuickViewSectionId],
-    ) -> Self {
-        let is_slot = |entry: QuickViewSectionId| entry == id || visible.contains(&entry);
-        let mut leading = Vec::new();
-        let mut followers: std::collections::BTreeMap<QuickViewSectionId, Vec<QuickViewSectionId>> =
-            std::collections::BTreeMap::new();
-        let mut anchor: Option<QuickViewSectionId> = None;
-        for &entry in &self.order {
-            if is_slot(entry) {
-                anchor = Some(entry);
-                followers.insert(entry, Vec::new());
-            } else if let Some(a) = anchor {
-                followers.entry(a).or_default().push(entry);
-            } else {
-                leading.push(entry);
-            }
-        }
-        let mut shown: Vec<QuickViewSectionId> =
-            self.order.iter().copied().filter(|&entry| is_slot(entry) && entry != id).collect();
-        let index = to_visible_index.min(shown.len());
-        shown.insert(index, id);
-        let mut order = leading;
-        for entry in shown {
-            order.push(entry);
-            if let Some(rest) = followers.remove(&entry) {
-                order.extend(rest);
-            }
-        }
-        Self { order, expanded: self.expanded.clone() }
-    }
-}
+pub use aiden_shell_core::quick_view_layout::{QuickViewLayout, QuickViewSectionId};
+use aiden_shell_core::quick_view_layout::{QuickViewVisibility, drag_target_index, quick_view_visible_sections};
 
 /// Active keyboard reorder draft (`ReorderDraft`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -292,25 +145,44 @@ struct PointerDrag {
     from: usize,
     rects: Vec<(f32, f32)>,
     target: usize,
+    /// The card has moved past the threshold (`data-dragging`).
+    active: bool,
+    /// The card's clamped travel.
+    dy: f32,
 }
 
-/// `dragTargetIndex` (`quick-view-layout.ts`).
-fn drag_target_index(rects: &[(f32, f32)], from: usize, dy: f32) -> usize {
-    let Some(&(self_top, self_height)) = rects.get(from) else { return from };
-    let top = self_top + dy;
-    let bottom = top + self_height;
-    for (index, &(r_top, r_height)) in rects.iter().enumerate().take(from) {
-        if top < r_top + r_height / 2.0 {
-            return index;
+impl PointerDrag {
+    /// Clamped travel and the drop target (`travel` in `quick-view-section.tsx`).
+    fn travel(&self, dy: f32) -> (f32, usize) {
+        let (Some(&(top, height)), Some(&(first, _)), Some(&(last, last_height))) =
+            (self.rects.get(self.from), self.rects.first(), self.rects.last())
+        else {
+            return (0.0, self.from);
+        };
+        let min = first - top - DRAG_OVERSHOOT;
+        let max = last + last_height - (top + height) + DRAG_OVERSHOOT;
+        let dy = dy.max(min).min(max);
+        (dy, drag_target_index(&self.rects, self.from, dy))
+    }
+
+    /// How far the card at `index` is drawn from its slot: the dragged card follows the pointer,
+    /// and the cards it passes step aside by its height and the gap (`siblingShift`).
+    fn shift(&self, index: usize) -> f32 {
+        if !self.active {
+            return 0.0;
+        }
+        if index == self.from {
+            return self.dy;
+        }
+        let step = self.rects.get(self.from).map_or(0.0, |&(_, height)| height) + CARD_GAP;
+        if self.from < self.target && index > self.from && index <= self.target {
+            -step
+        } else if self.target < self.from && index >= self.target && index < self.from {
+            step
+        } else {
+            0.0
         }
     }
-    let mut target = from;
-    for (index, &(r_top, r_height)) in rects.iter().enumerate().skip(from + 1) {
-        if bottom > r_top + r_height / 2.0 {
-            target = index;
-        }
-    }
-    target
 }
 
 /// Runtime Quick View state on [`App`].
@@ -322,7 +194,19 @@ pub struct QuickViewState {
     drag: Option<PointerDrag>,
     pub git_repo: bool,
     pub git_branch: Option<String>,
+    pub git_detached: bool,
     pub git_has_changes: bool,
+    /// The open chat has a pull request, so Changes shows even for a clean tree.
+    pub has_pull_request: bool,
+    /// An open commit or push dialog, or the Git operation it started, keeps the card that owns
+    /// it (`changesHeld`), as long as the card was on screen (`changesWasShown`).
+    pub changes_held: bool,
+    changes_was_shown: bool,
+    /// The Commit or push menu.
+    pub git_menu_open: bool,
+    pub git_menu_highlight: Option<usize>,
+    /// The cards the last poll saw, for handing focus on when one leaves.
+    last_visible: Vec<QuickViewSectionId>,
     /// `subagentsEnabled` and `subagentRunCount` for the Subagents card.
     pub subagents_enabled: bool,
     pub subagent_run_count: usize,
@@ -344,17 +228,17 @@ impl QuickViewState {
 
     /// Visible sections in saved order (before any active keyboard reorder draft).
     pub fn visible_sections(&self, has_context_pressure: bool) -> Vec<QuickViewSectionId> {
-        self.layout
-            .order
-            .iter()
-            .copied()
-            .filter(|id| match id {
-                QuickViewSectionId::Environment => true,
-                QuickViewSectionId::Changes => self.git_repo && self.git_has_changes,
-                QuickViewSectionId::Context => has_context_pressure,
-                QuickViewSectionId::Subagents => self.subagents_enabled && self.subagent_run_count > 0,
-            })
-            .collect()
+        quick_view_visible_sections(
+            &self.layout.order,
+            &QuickViewVisibility {
+                changes_visible: self.git_repo && (self.git_has_changes || self.has_pull_request),
+                changes_held: self.changes_held,
+                changes_was_shown: self.changes_was_shown,
+                has_context_pressure,
+                subagents_enabled: self.subagents_enabled,
+                subagent_run_count: self.subagent_run_count,
+            },
+        )
     }
 
     /// Visible sections arranged by the active keyboard reorder draft, if any.
@@ -378,6 +262,7 @@ impl QuickViewState {
         let Some(folder) = folder else {
             self.git_repo = false;
             self.git_branch = None;
+            self.git_detached = false;
             self.git_has_changes = false;
             self.git_folder = None;
             return;
@@ -392,21 +277,67 @@ impl QuickViewState {
             Ok(summary) => {
                 self.git_repo = summary.info.is_repo;
                 self.git_branch = summary.info.branch;
+                self.git_detached = summary.info.detached;
                 self.git_has_changes = summary.info.is_repo && (summary.info.uncommitted > 0 || summary.info.ahead > 0);
             }
             Err(_) => {
                 self.git_repo = false;
                 self.git_branch = None;
+                self.git_detached = false;
                 self.git_has_changes = false;
             }
         }
-        if let Some(draft) = &self.draft {
-            let visible = self.visible_sections(false);
-            if visible != draft.original {
-                self.draft = None;
-            }
+    }
+
+    /// The collapsed Environment header: the current branch, or Local outside Git
+    /// (`useEnvironmentSummary`).
+    pub fn environment_summary(&self) -> String {
+        if !self.git_repo {
+            "Local".to_owned()
+        } else if self.git_detached {
+            "Detached HEAD".to_owned()
+        } else {
+            self.git_branch.clone().unwrap_or_else(|| "Local".to_owned())
         }
     }
+
+    /// Notes which cards show now. A card that came or went drops a held draft quietly, and one
+    /// that left mid-drag takes the drag with it. Answers the cards that left.
+    fn note_visible(&mut self, visible: Vec<QuickViewSectionId>) -> Vec<QuickViewSectionId> {
+        self.changes_was_shown = visible.contains(&QuickViewSectionId::Changes);
+        if !self.changes_was_shown {
+            self.git_menu_open = false;
+        }
+        self.draft.take_if(|draft| draft.original != visible);
+        self.drag.take_if(|drag| !visible.contains(&drag.id));
+        let previous = std::mem::replace(&mut self.last_visible, visible);
+        previous.into_iter().filter(|id| !self.last_visible.contains(id)).collect()
+    }
+}
+
+/// Why Git actions are unavailable right now (`gitMutationBlockedReason`).
+pub fn git_mutation_blocked_reason(s: &App) -> Option<&'static str> {
+    if s.environment_ui.git_busy {
+        Some("Wait for the current Git operation to finish.")
+    } else if s.composer_snap.is_generating {
+        Some("Stop the current response before changing Git state.")
+    } else if s.environment_ui.file_dirty {
+        Some("Save or discard the open file's edits before changing Git state.")
+    } else {
+        None
+    }
+}
+
+/// The open chat's pull request, if it has one (`useChatCurrentPullRequest`).
+fn chat_pull_request(s: &App) -> Option<&aiden_github::chat_pull_requests::ChatPullRequestView> {
+    s.open_chat_id()?;
+    s.github_pr.current.as_ref()
+}
+
+/// The inputs of [`QuickViewState::visible_sections`] that live elsewhere in the app.
+fn sync_inputs(s: &mut App) {
+    s.quick_view.has_pull_request = chat_pull_request(s).is_some();
+    s.quick_view.changes_held = s.git.commit_dialog.open || s.git.push_dialog.open || s.environment_ui.git_busy;
 }
 
 /// Active workspace folder and name for Quick View, when the current chat has a workspace folder.
@@ -444,15 +375,38 @@ fn git_service_for(s: &App) -> GitService {
     })
 }
 
-/// Polls Quick View's git status while open.
-pub fn poll(s: &mut App) {
+/// The folder Quick View may read: the workspace's, unless file access is off.
+fn readable_folder(s: &App) -> Option<PathBuf> {
+    let (id, _, folder) = active_workspace_info(s)?;
+    (s.workspace_permission_for(&id) != "none").then_some(folder)
+}
+
+/// Polls Quick View's git status while open; a closed Quick View asks for nothing. Answers whether
+/// what it draws changed, so a card that leaves is redrawn without another event.
+pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     if !s.environment_ui.quick_view_open {
-        return;
+        return false;
     }
-    let folder = active_workspace_info(s).map(|(_, _, path)| path);
+    let drawn = |q: &QuickViewState| (q.git_repo, q.git_branch.clone(), q.git_detached, q.last_visible.clone());
+    let before = drawn(&s.quick_view);
+    let folder = readable_folder(s);
     let now_ms = s.now();
     let git = git_service_for(s);
     s.quick_view.refresh_git(folder.as_deref(), &git, now_ms, false);
+    sync_inputs(s);
+    let visible = s.quick_view.visible_sections(has_context_pressure(s));
+    let first = visible.first().copied();
+    let left = s.quick_view.note_visible(visible);
+    // A card that held focus and left hands it to the first remaining card.
+    let focus_lost = tx.focused().is_none() || left.iter().any(|id| tx.focus_within(&id.section_key()));
+    if let Some(first) = first
+        && !left.is_empty()
+        && focus_lost
+        && s.environment_ui.quick_view_visible(s.environment_container_width())
+    {
+        tx.focus(first.header_key(), true);
+    }
+    before != drawn(&s.quick_view)
 }
 
 /// Called when Quick View opens or closes: persists the preference and drops any held card.
@@ -460,13 +414,16 @@ pub fn poll(s: &mut App) {
 pub fn on_open_changed(s: &mut App, open: bool, tx: &mut Tx) {
     s.quick_view.draft = None;
     s.quick_view.drag = None;
+    s.quick_view.git_menu_open = false;
     ui_state::persist(s, QUICK_VIEW_OPEN_STORAGE_KEY, if open { "true" } else { "false" });
     if open {
-        let folder = active_workspace_info(s).map(|(_, _, path)| path);
+        let folder = readable_folder(s);
         let now_ms = s.now();
         let git = git_service_for(s);
         s.quick_view.refresh_git(folder.as_deref(), &git, now_ms, true);
+        sync_inputs(s);
         let visible = s.quick_view.visible_sections(has_context_pressure(s));
+        s.quick_view.note_visible(visible.clone());
         if let Some(&first) = visible.first() {
             tx.focus(first.header_key(), true);
         }
@@ -477,6 +434,13 @@ fn commit_layout(s: &mut App, next: QuickViewLayout) {
     let serialized = next.serialize();
     s.quick_view.layout = next;
     ui_state::persist(s, QUICK_VIEW_LAYOUT_STORAGE_KEY, &serialized);
+}
+
+/// Puts a held card back where it was: focus left its grip, or a pointer pressed it.
+fn cancel_held_section(s: &mut App, id: QuickViewSectionId) {
+    let Some(current) = s.quick_view.draft.take_if(|draft| draft.id == id) else { return };
+    s.quick_view.announcement =
+        reorder_message(ReorderMessageKind::Cancel, id.title(), current.position(true), current.order.len());
 }
 
 fn handle_grip_key(s: &mut App, id: QuickViewSectionId, ev: &KeyEvent, tx: &mut Tx) -> bool {
@@ -594,11 +558,42 @@ pub fn branch_row_shown(s: &App) -> bool {
         && s.quick_view.shown_sections(has_context_pressure(s)).contains(&QuickViewSectionId::Environment)
 }
 
+/// Shown in place of the cards when the workspace has no readable folder (`QuickViewUnavailable`).
+fn unavailable(title: &str, description: &str, p: &aiden_ui::Pal, t: &aiden_ui::Type) -> El {
+    col()
+        .key("quick-view-unavailable")
+        .w_full()
+        .min_h(192.0)
+        .justify_center()
+        .radius(RADII.dialog)
+        .fill(p.popover)
+        .border(1.0, p.separator.alpha(p.separator.a * 0.5))
+        .child(aiden_ui::components::text::empty_state(title, Some(description.to_owned()), None, true, p, t))
+}
+
 /// Quick View's live status line and its cards (`environment-panel.tsx` `QuickViewCards`),
 /// drawn inside the Quick View surface that [`crate::environment_ui`] places.
-pub fn cards(s: &App, cx: &Cx<App>) -> Option<El> {
-    let (_ws_id, ws_name, ws_folder) = active_workspace_info(s)?;
+pub fn cards(s: &App, cx: &Cx<App>) -> El {
     let (p, t, m) = kit(s);
+    let (ws_name, ws_folder) = match active_workspace_info(s) {
+        Some((id, name, folder)) if s.workspace_permission_for(&id) != "none" => (name, folder),
+        Some(_) => {
+            return unavailable(
+                "File access is off",
+                "Change this workspace from No Access to inspect its local environment.",
+                &p,
+                &t,
+            );
+        }
+        None => {
+            return unavailable(
+                "No workspace folder",
+                "Choose a local workspace to see its environment, changes, and branch.",
+                &p,
+                &t,
+            );
+        }
+    };
     let context_visible = has_context_pressure(s);
     let visible = s.quick_view.visible_sections(context_visible);
     let shown = s.quick_view.shown_sections(context_visible);
@@ -609,11 +604,15 @@ pub fn cards(s: &App, cx: &Cx<App>) -> Option<El> {
     for id in shown {
         let collapsed = !s.quick_view.layout.is_expanded(id);
         let held = s.quick_view.draft.as_ref().is_some_and(|d| d.id == id);
-        let dragging = s.quick_view.drag.as_ref().is_some_and(|d| d.id == id);
+        let drag = s.quick_view.drag.as_ref().filter(|drag| drag.active);
+        let dragging = drag.is_some_and(|drag| drag.id == id);
         let visible_index = visible.iter().position(|&v| v == id).unwrap_or(0);
 
         let (summary_text, summary_a11y) = match id {
-            QuickViewSectionId::Environment => (s.quick_view.git_branch.clone(), s.quick_view.git_branch.clone()),
+            QuickViewSectionId::Environment => {
+                let summary = s.quick_view.environment_summary();
+                (Some(summary.clone()), Some(summary))
+            }
             QuickViewSectionId::Changes => {
                 let probe = &s.environment_ui.git_probe;
                 if probe.is_repo {
@@ -764,6 +763,28 @@ pub fn cards(s: &App, cx: &Cx<App>) -> Option<El> {
             );
         }
 
+        if id == QuickViewSectionId::Subagents {
+            header_row = header_row.child(
+                Button::<App>::new(QUICK_VIEW_SUBAGENTS_OPEN_KEY, "Open Subagents in sidebar")
+                    .icon(&lucide::PANEL_RIGHT)
+                    .icon_only()
+                    .variant(Variant::Transparent)
+                    .size(Size::Small)
+                    .disabled(s.environment_ui.git_busy)
+                    .reduced(m.reduced)
+                    .on_press(|s: &mut App, tx| {
+                        s.show_environment_tools(
+                            aiden_shell::host::TopBarToolTab::Subagents,
+                            None,
+                            Some(QUICK_VIEW_SUBAGENTS_OPEN_KEY.to_owned()),
+                            tx,
+                        );
+                    })
+                    .build(&p, &t)
+                    .help("Open Subagents in sidebar"),
+            );
+        }
+
         let drag_rects = rects.clone();
         let drag_visible = visible.clone();
         let mut grip = el()
@@ -784,27 +805,33 @@ pub fn cards(s: &App, cx: &Cx<App>) -> Option<El> {
             .help("Drag, or press Space and the arrow keys, to reorder")
             .child(icon(&lucide::GRIP_VERTICAL, 14.0).color(p.text3).a11y_hidden())
             .on_key(move |s: &mut App, ev, tx| handle_grip_key(s, id, ev, tx))
+            .on_focus_change(move |s: &mut App, focused, tx| {
+                // A move can blur the grip for a moment; only a real departure cancels.
+                if !focused && tx.focused() != Some(id.grip_key().as_str()) {
+                    cancel_held_section(s, id);
+                }
+            })
             .drag_threshold(4.0)
             .on_drag(move |s: &mut App, drag: &mut Drag, tx: &mut Tx| match drag.phase {
                 Phase::Down => {
-                    if let Some(current) = s.quick_view.draft.take()
-                        && current.id == id
-                    {
-                        s.quick_view.announcement = reorder_message(
-                            ReorderMessageKind::Cancel,
-                            id.title(),
-                            current.position(true),
-                            drag_visible.len(),
-                        );
-                    }
-                    s.quick_view.drag =
-                        Some(PointerDrag { id, from: visible_index, rects: drag_rects.clone(), target: visible_index });
+                    cancel_held_section(s, id);
+                    s.quick_view.drag = Some(PointerDrag {
+                        id,
+                        from: visible_index,
+                        rects: drag_rects.clone(),
+                        target: visible_index,
+                        active: false,
+                        dy: 0.0,
+                    });
                 }
                 Phase::Move => {
                     if let Some(active) = &mut s.quick_view.drag
                         && active.id == id
+                        // `DRAG_THRESHOLD_PX`: a press that has barely moved is not a drag yet.
+                        && (active.active || drag.dy.abs() >= 4.0)
                     {
-                        active.target = drag_target_index(&active.rects, active.from, drag.dy);
+                        (active.dy, active.target) = active.travel(drag.dy);
+                        active.active = true;
                     }
                 }
                 Phase::Up => {
@@ -813,8 +840,8 @@ pub fn cards(s: &App, cx: &Cx<App>) -> Option<El> {
                         && active.id == id
                         && !cancelled
                     {
-                        let target = drag_target_index(&active.rects, active.from, drag.dy);
-                        if target != active.from {
+                        let (_, target) = active.travel(drag.dy);
+                        if active.active && target != active.from {
                             let next = s.quick_view.layout.move_section(id, target, &drag_visible);
                             commit_layout(s, next);
                             let pos = target.min(drag_visible.len().saturating_sub(1)) + 1;
@@ -840,6 +867,16 @@ pub fn cards(s: &App, cx: &Cx<App>) -> Option<El> {
             .fill(p.popover)
             .border(1.0, p.separator.alpha(p.separator.a * 0.5))
             .child(header_row);
+        if let Some(drag) = drag {
+            card = card.offset(0.0, drag.shift(visible_index));
+            if dragging {
+                // The card follows the pointer at once; its siblings slide aside on the spring.
+                card = card.offset_motion(rune::Anim::INSTANT).paint_order(10);
+                if !m.reduced {
+                    card = card.scale(1.02);
+                }
+            }
+        }
 
         if !collapsed && let Some(body) = card_body(s, id, &ws_name) {
             card = card.child(body);
@@ -855,20 +892,213 @@ pub fn cards(s: &App, cx: &Cx<App>) -> Option<El> {
         .color(p.text3)
         .h(0.0);
 
-    Some(col().key("quick-view-cards-list").w_full().gap(8.0).child(status).child(cards))
+    col().key("quick-view-cards-list").w_full().gap(8.0).child(status).child(cards)
 }
 
-/// A row in an open card: a full-width transparent button that hands focus to its tool.
-fn card_row(key: &'static str, label: String, s: &App, on: impl Fn(&mut App, &mut Tx) + 'static) -> El {
+/// A card row's icon, label and trailing detail.
+fn fill_row(row: El, glyph: &'static rune::Icon, label: String, p: &aiden_ui::Pal, t: &aiden_ui::Type) -> El {
+    row.child(row_icon(glyph, p)).child(text(label).font(t.regular).color(p.text).truncate().min_w(0.0).grow(1.0))
+}
+
+/// `ChangesMeta`: the line totals, or a green "Clean".
+fn changes_meta(probe: &crate::environment_ui::WorkspaceGitProbe, p: &aiden_ui::Pal, t: &aiden_ui::Type) -> El {
+    let green = p.status(aiden_ui::pal::Tone::Green).ink;
+    if probe.changed_files == 0 {
+        return row()
+            .items_center()
+            .gap(6.0)
+            .child(icon(&lucide::CHECK, 14.0).color(green).a11y_hidden())
+            .child(text("Clean").font(t.small).color(green));
+    }
+    let red = p.status(aiden_ui::pal::Tone::Red).ink;
+    row()
+        .items_center()
+        .gap(8.0)
+        .child(text(format!("+{}", probe.additions)).font(t.code).color(green))
+        .child(text(format!("\u{2212}{}", probe.deletions)).font(t.code).color(red))
+}
+
+/// The open Changes card (`ChangesRows`): the working tree, Commit or push, Compare branch and
+/// the chat's pull request, then why an action is unavailable.
+fn changes_rows(s: &App, body: El) -> Option<El> {
+    use crate::environment_ui::{QV_ROW_CHANGES_KEY, QV_ROW_COMPARE_KEY, ReviewSubtab};
+    use aiden_shell::host::TopBarToolTab;
+    let probe = &s.environment_ui.git_probe;
+    if !probe.is_repo {
+        return None;
+    }
     let (p, t, m) = kit(s);
-    Button::<App>::new(key, label)
-        .variant(Variant::Transparent)
-        .size(Size::Small)
-        .disabled(s.environment_ui.git_busy)
-        .reduced(m.reduced)
-        .on_press(on)
-        .build(&p, &t)
-        .press_on_return()
+    let blocked = git_mutation_blocked_reason(s);
+    let tools_disabled = s.environment_ui.git_busy;
+    let open_review = |key: &'static str, mode: ReviewSubtab| {
+        move |s: &mut App, tx: &mut Tx| {
+            if !s.environment_ui.git_busy {
+                s.show_environment_tools(TopBarToolTab::Review, Some(mode), Some(key.to_owned()), tx);
+            }
+        }
+    };
+    let summary = changes_summary_label(probe.changed_files, probe.additions, probe.deletions);
+    let changes = overview_row(QV_ROW_CHANGES_KEY, format!("Changes, {summary}"), tools_disabled, &p)
+        .on_press_tx(open_review(QV_ROW_CHANGES_KEY, ReviewSubtab::Changes));
+    let mut body = body.gap(0.0).child(
+        fill_row(changes, &lucide::GIT_COMPARE_ARROWS, "Changes".to_owned(), &p, &t).child(changes_meta(probe, &p, &t)),
+    );
+
+    let files = match probe.changed_files {
+        0 => None,
+        1 => Some("1 file".to_owned()),
+        count => Some(format!("{count} files")),
+    };
+    let mut label = "Commit or push".to_owned();
+    if probe.changed_files > 0 {
+        let noun = if probe.changed_files == 1 { "file" } else { "files" };
+        label.push_str(&format!(", {} changed {noun}", probe.changed_files));
+    }
+    if probe.ahead > 0 {
+        label.push_str(&format!(", {} commits ahead of the last-fetched upstream", probe.ahead));
+    }
+    let ahead = (probe.ahead > 0).then(|| format!("\u{2191}{}", probe.ahead));
+    let trailing = match (files, ahead) {
+        (None, None) => icon(&lucide::CHEVRON_RIGHT, 14.0).color(p.text3).a11y_hidden(),
+        (files, ahead) => {
+            let detail = [files, ahead].into_iter().flatten().collect::<Vec<_>>().join(" \u{b7} ");
+            text(detail).font(t.small).color(p.text3).truncate().max_w(208.0)
+        }
+    };
+    let menu_open = s.quick_view.git_menu_open && blocked.is_none();
+    let commit = overview_row(QUICK_VIEW_GIT_ACTION_KEY, label, blocked.is_some(), &p)
+        .help(blocked.unwrap_or("Commit local changes or push the current branch"))
+        .has_popup(rune::HasPopup::Menu)
+        .expanded(menu_open)
+        .on_press_tx(|s: &mut App, _| {
+            if git_mutation_blocked_reason(s).is_some() {
+                return;
+            }
+            // Both dialogs open on the state read here, as the menu's own descriptions do.
+            s.git_review_refresh();
+            s.quick_view.git_menu_highlight = None;
+            s.quick_view.git_menu_open = true;
+        });
+    body = body
+        .child(fill_row(commit, &lucide::GIT_COMMIT_HORIZONTAL, "Commit or push".to_owned(), &p, &t).child(trailing));
+    if menu_open {
+        body = body.child(git_menu(s, &m, &p, &t));
+    }
+
+    let compare = overview_row(
+        QV_ROW_COMPARE_KEY,
+        "Compare branch using local and last-fetched references".to_owned(),
+        tools_disabled,
+        &p,
+    )
+    .on_press_tx(open_review(QV_ROW_COMPARE_KEY, ReviewSubtab::Compare));
+    body = body.child(
+        fill_row(compare, &lucide::GIT_COMPARE_ARROWS, "Compare branch".to_owned(), &p, &t)
+            .child(icon(&lucide::ARROW_UP_RIGHT, 14.0).color(p.text3).a11y_hidden()),
+    );
+
+    if let Some(view) = chat_pull_request(s) {
+        let state = crate::github_pr::state_label(view);
+        let name = view.title.as_deref().filter(|title| !title.is_empty()).or(view.head_branch.as_deref());
+        let url = view.url.clone();
+        let label = format!("Pull request #{}, {state}. Opens on GitHub", view.number);
+        body = body.child(
+            overview_row(QUICK_VIEW_PULL_REQUEST_KEY, label, false, &p)
+                .on_press_tx(move |s: &mut App, tx| {
+                    let options = aiden_browser::link_opener::OpenLinkOptions::default();
+                    aiden_feature_transcript::link_open::open_link(s, &url, options, tx);
+                })
+                .child(
+                    el().w(18.0).h(18.0).items_center().justify_center().child(crate::github_pr::state_icon(view, &p)),
+                )
+                .child(
+                    text(format!("#{} {}", view.number, name.unwrap_or_default()))
+                        .font(t.regular)
+                        .color(p.text)
+                        .truncate()
+                        .min_w(0.0)
+                        .grow(1.0),
+                )
+                .child(text(state).font(t.small).color(p.text3)),
+        );
+    }
+
+    let warning = p.status(aiden_ui::pal::Tone::Warning).ink;
+    let review = s.git.review.as_ref().filter(|review| review.is_repo);
+    let note = if let Some(reason) = blocked {
+        Some((reason.to_owned(), p.text3))
+    } else if let Some(review) =
+        review.filter(|review| review.summary.file_count > 0 && !review.commit.allowed && probe.changed_files > 0)
+    {
+        let reason = review.commit.reason.clone();
+        Some((reason.unwrap_or_else(|| "Refresh Review before committing these changes.".to_owned()), warning))
+    } else {
+        s.git.push_error.as_ref().map(|error| (format!("Push state unavailable: {error}"), warning))
+    };
+    if let Some((note, ink)) = note {
+        body = body.child(
+            text(note).key(QUICK_VIEW_CHANGES_NOTE_KEY).role("status").font(t.small).color(ink).wrap().mt(8.0).px(10.0),
+        );
+    }
+    Some(body)
+}
+
+/// Commit changes and Push branch, each with what it would do or why it can't.
+fn git_menu(s: &App, m: &aiden_ui::Motion, p: &aiden_ui::Pal, t: &aiden_ui::Type) -> El {
+    use aiden_ui::components::overlay::{MenuEntry, MenuHandlers, MenuItem, menu};
+    let review = s.git.review.as_ref();
+    let commit = match review {
+        Some(review) if review.commit.allowed => {
+            let count = review.summary.file_count;
+            format!("{count} reviewed {}", if count == 1 { "file" } else { "files" })
+        }
+        Some(review) => review.commit.reason.clone().unwrap_or_else(|| "Loading Review\u{2026}".to_owned()),
+        None => "Review unavailable \u{b7} open Changes to retry".to_owned(),
+    };
+    let push = match s.git.capability.as_ref() {
+        Some(push) if push.allowed => format!(
+            "{}/{}",
+            push.suggested_remote.as_deref().unwrap_or("remote"),
+            push.destination_branch.as_deref().or(push.branch.as_deref()).unwrap_or_default()
+        ),
+        Some(push) => push.reason.clone().unwrap_or_else(|| "Push unavailable".to_owned()),
+        None => "Push state unavailable \u{b7} select to retry".to_owned(),
+    };
+    let entries = [
+        MenuEntry::item(
+            MenuItem::new("commit", "Commit changes")
+                .icon(&lucide::GIT_COMMIT_HORIZONTAL)
+                .sublabel(commit)
+                .disabled(review.is_none()),
+        ),
+        MenuEntry::item(MenuItem::new("push", "Push branch").icon(&lucide::CLOUD_UPLOAD).sublabel(push)),
+    ];
+    let handlers = MenuHandlers {
+        select: std::rc::Rc::new(|s: &mut App, id: &str, tx: &mut Tx| {
+            s.quick_view.git_menu_open = false;
+            match id {
+                "commit" => s.git_show_commit_dialog(QUICK_VIEW_GIT_ACTION_KEY, tx),
+                _ if s.git.capability.is_some() => s.git_show_push_dialog(QUICK_VIEW_GIT_ACTION_KEY, tx),
+                _ => {
+                    s.git_refresh_capability();
+                    tx.focus(QUICK_VIEW_GIT_ACTION_KEY, false);
+                }
+            }
+        }),
+        highlight: std::rc::Rc::new(|s: &mut App, row| s.quick_view.git_menu_highlight = row),
+        dismiss: Box::new(|s: &mut App, _| s.quick_view.git_menu_open = false),
+    };
+    menu(
+        QUICK_VIEW_GIT_MENU_KEY,
+        QUICK_VIEW_GIT_ACTION_KEY,
+        &entries,
+        s.quick_view.git_menu_highlight,
+        handlers,
+        m,
+        p,
+        t,
+    )
+    .w(288.0)
 }
 
 /// `ROW`'s grid (`grid min-h-9 grid-cols-[18px_minmax(0,1fr)_auto] items-center gap-2.5
@@ -927,9 +1157,7 @@ fn parent_folder_label(folder_path: &str) -> String {
 
 /// The open body of a card (`environment-panel.tsx` `quickViewSectionContent`).
 fn card_body(s: &App, id: QuickViewSectionId, ws_name: &str) -> Option<El> {
-    use crate::environment_ui::{
-        BRANCH_SEARCH_KEY, QV_ROW_BRANCH_KEY, QV_ROW_CHANGES_KEY, QV_ROW_COMPARE_KEY, QV_ROW_FILES_KEY, ReviewSubtab,
-    };
+    use crate::environment_ui::{BRANCH_SEARCH_KEY, QV_ROW_BRANCH_KEY, QV_ROW_FILES_KEY};
     use aiden_shell::host::TopBarToolTab;
     let body = col().w_full().px(4.0).pb(4.0).gap(2.0);
     match id {
@@ -1026,6 +1254,7 @@ fn card_body(s: &App, id: QuickViewSectionId, ws_name: &str) -> Option<El> {
                     .child(text(local_detail).font(t.small).color(p.text3).truncate().max_w(208.0)),
             );
             let probe = &s.environment_ui.git_probe;
+            let blocked = git_mutation_blocked_reason(s);
             let branch_label = if probe.detached { Some("Detached HEAD".to_owned()) } else { probe.branch.clone() };
             if !(probe.is_repo && branch_label.is_some()) {
                 body = body.child(
@@ -1051,10 +1280,11 @@ fn card_body(s: &App, id: QuickViewSectionId, ws_name: &str) -> Option<El> {
                         trailing.child(text(summary.clone()).font(t.small).color(p.text3).truncate().max_w(208.0));
                 }
                 trailing = trailing.child(rune::icon(&lucide::CHEVRON_DOWN, 16.0).color(p.text3).a11y_hidden());
-                let trigger = overview_row(QV_ROW_BRANCH_KEY, aria, s.environment_ui.git_busy, &p)
-                    .help(match &summary {
-                        Some(summary) => format!("{branch} \u{b7} {summary}"),
-                        None => branch.clone(),
+                let trigger = overview_row(QV_ROW_BRANCH_KEY, aria, blocked.is_some(), &p)
+                    .help(match (blocked, &summary) {
+                        (Some(reason), _) => reason.to_owned(),
+                        (None, Some(summary)) => format!("{branch} \u{b7} {summary}"),
+                        (None, None) => branch.clone(),
                     })
                     .expanded(
                         s.environment_ui.branch_picker_open
@@ -1066,7 +1296,7 @@ fn card_body(s: &App, id: QuickViewSectionId, ws_name: &str) -> Option<El> {
                     .child(text(branch).font(t.regular).color(p.text).truncate().min_w(0.0).grow(1.0))
                     .child(trailing);
                 body = body.child(trigger.on_press_tx(|s: &mut App, tx| {
-                    if s.environment_ui.git_busy {
+                    if git_mutation_blocked_reason(s).is_some() {
                         return;
                     }
                     s.refresh_workspace_git_probe();
@@ -1083,28 +1313,7 @@ fn card_body(s: &App, id: QuickViewSectionId, ws_name: &str) -> Option<El> {
             }
             Some(body)
         }
-        QuickViewSectionId::Changes => {
-            let probe = &s.environment_ui.git_probe;
-            let summary = changes_summary_label(probe.changed_files, probe.additions, probe.deletions);
-            Some(
-                body.child(card_row(QV_ROW_CHANGES_KEY, format!("Changes, {summary}"), s, |s, tx| {
-                    s.show_environment_tools(
-                        TopBarToolTab::Review,
-                        Some(ReviewSubtab::Changes),
-                        Some(QV_ROW_CHANGES_KEY.to_owned()),
-                        tx,
-                    );
-                }))
-                .child(card_row(QV_ROW_COMPARE_KEY, "Compare branch".to_owned(), s, |s, tx| {
-                    s.show_environment_tools(
-                        TopBarToolTab::Review,
-                        Some(ReviewSubtab::Compare),
-                        Some(QV_ROW_COMPARE_KEY.to_owned()),
-                        tx,
-                    );
-                })),
-            )
-        }
+        QuickViewSectionId::Changes => changes_rows(s, body),
         // `ContextBreakdown`'s headline: the composer meter's details (the full category breakdown
         // ports with `context-breakdown.test.tsx`).
         QuickViewSectionId::Context => {

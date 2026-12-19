@@ -799,6 +799,19 @@ impl DesktopComputerUse {
         }))
     }
 
+    /// `prepareComputerUseForQuit`: seals the setting and waits until it is safely saved.
+    ///
+    /// # Errors
+    /// Computer Use could not be turned off durably.
+    pub fn prepare_for_quit(&self) -> Result<(), String> {
+        block_on_cu(self.settings_coordinator.shutdown())
+    }
+
+    /// Takes settings changes again after a quit that was cancelled.
+    pub fn resume_after_cancelled_quit(&self) {
+        self.settings_coordinator.resume_after_cancelled_shutdown();
+    }
+
     /// Seals settings mutations and closes all controllers & status probes on app shutdown.
     pub fn shutdown(&self) {
         drop(block_on_cu(self.settings_coordinator.shutdown()));
@@ -1168,6 +1181,11 @@ impl SettingsEffects for DesktopSettingsEffects {
     /// hold and re-read the stored ones (each chat's own grant stays).
     fn revoke_computer_use_grants(&self) {
         aiden_computer_use::access_gate::revoke_computer_use_grants();
+    }
+
+    /// `stopAllPiCacheWarmers()`: cache warming was turned off, so nothing refreshes after this.
+    fn stop_cache_warmers(&self) {
+        aiden_agent_runtime::cache_warming::stop_all_pi_cache_warmers();
     }
 }
 

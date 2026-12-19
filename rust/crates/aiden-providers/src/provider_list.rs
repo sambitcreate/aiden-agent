@@ -199,13 +199,42 @@ pub fn builtin_provider_record(provider: &aiden_pi_ai::catalog_generated::Builti
     }
 }
 
+/// A provider Aiden ships: one of Pi's pinned built-ins, or Aiden's own
+/// (`registerAidenBuiltinProviders`).
+pub fn registered_builtin_provider(
+    provider_id: &str,
+) -> Option<&'static aiden_pi_ai::catalog_generated::BuiltinProvider> {
+    let own = &crate::concentrate_provider::CONCENTRATE_BUILTIN;
+    aiden_pi_ai::catalog::provider(provider_id).or_else(|| (provider_id == own.id).then_some(own))
+}
+
+/// Every id [`registered_builtin_provider`] knows, Pi's first.
+pub fn registered_builtin_provider_ids() -> Vec<&'static str> {
+    let mut ids = aiden_pi_ai::catalog::builtin_provider_ids();
+    ids.push(crate::concentrate_provider::CONCENTRATE_PROVIDER_ID);
+    ids
+}
+
+/// Replace a built-in record's models with the ones its catalog currently serves
+/// (`provider.getModels()`): a dynamic catalog ships no pinned models.
+pub fn with_registry_models(mut record: Provider, models: &[aiden_pi_ai::types::Model]) -> Provider {
+    if models.is_empty() {
+        return record;
+    }
+    record.models = models.iter().map(|model| model.id.clone()).collect();
+    record.model_metadata =
+        Some(models.iter().map(|model| (model.id.clone(), pi_provider_model_metadata(&record.id, model))).collect());
+    record.default_model = pi_default_model_for(&record.id, &record.models);
+    record
+}
+
 /// `providerRegistry.builtinProviders()` (minus Codex, whose subscription sign-in has its own UI)
 /// as renderer records. `has_key` answers whether that provider's credential is available.
 pub fn builtin_provider_records(has_key: &dyn Fn(&str) -> bool) -> Vec<Provider> {
-    aiden_pi_ai::catalog::builtin_provider_ids()
+    registered_builtin_provider_ids()
         .into_iter()
         .filter(|id| *id != OPENAI_CODEX_PROVIDER_ID)
-        .filter_map(|id| aiden_pi_ai::catalog::provider(id))
+        .filter_map(registered_builtin_provider)
         .map(|provider| builtin_provider_record(provider, has_key(provider.id)))
         .collect()
 }
@@ -213,8 +242,7 @@ pub fn builtin_provider_records(has_key: &dyn Fn(&str) -> bool) -> Vec<Provider>
 /// The merged list `providers:list` answers: every built-in provider, then the configured custom
 /// providers (a stored record with a built-in id never shadows the built-in one).
 pub fn list_providers_with_builtins(custom: Vec<Provider>, has_key: &dyn Fn(&str) -> bool) -> Vec<Provider> {
-    let builtin_ids: std::collections::BTreeSet<&str> =
-        aiden_pi_ai::catalog::builtin_provider_ids().into_iter().collect();
+    let builtin_ids: std::collections::BTreeSet<&str> = registered_builtin_provider_ids().into_iter().collect();
     let mut list = builtin_provider_records(has_key);
     list.extend(custom.into_iter().filter(|provider| !builtin_ids.contains(provider.id.as_str())));
     list

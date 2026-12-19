@@ -939,7 +939,20 @@ impl McpManager {
     /// `ensureConnected`: this generation's live client, connecting through the connection cache
     /// (one attempt per server, bounded by the discovery connect deadline, published only while it
     /// still owns its generation).
+    ///
+    /// A connected-app watch only ever uses the connection the person already approved.
     async fn ensure_connected(&self, server: &McpServer) -> Result<(Arc<McpClient>, u64), McpError> {
+        aiden_mcp::client_boundary::existing_or_connect(
+            || {
+                let client = self.clients.peek_connected(&server.id).filter(|client| !client.is_closed())?;
+                Some((client, self.clients.generation(&server.id)))
+            },
+            self.connect_or_reuse(server),
+        )
+        .await
+    }
+
+    async fn connect_or_reuse(&self, server: &McpServer) -> Result<(Arc<McpClient>, u64), McpError> {
         let snapshot = aiden_json::to_string(&mcp_credential_connection_snapshot(server));
         if let Some(found) = self.reusable(&server.id, &snapshot) {
             return Ok(found);
@@ -1082,6 +1095,16 @@ impl McpManager {
         server: &McpServer,
         naming: &[McpToolNamingServer],
     ) -> Result<ServerTools, McpError> {
+        let lease = self.leases.acquire(&server.id).map_err(McpError::io)?;
+        let ports = ServerDiscovery { manager: self, server, naming, lease };
+        aiden_mcp::client_boundary::admit_connector_discovery(&ports).await
+    }
+
+    async fn assemble_server(
+        &self,
+        server: &McpServer,
+        naming: &[McpToolNamingServer],
+    ) -> Result<ServerTools, McpError> {
         let (client, _generation) = self.ensure_connected(server).await?;
         let lease = self.leases.acquire(&server.id).map_err(McpError::io)?;
         let guarded = self.load_guarded_inventory(server, &client).await?;
@@ -1127,6 +1150,12 @@ impl McpManager {
             Dependency::identity(guarded.guard.identity()),
             Dependency::equal(key),
             Dependency::equal(Value::Bool(resource_tool.is_some())),
+            // Tools built for a watch keep its transport boundary, so they are never an attended
+            // turn's.
+            Dependency::equal(
+                aiden_mcp::inventory::bot_connector_inventory_server()
+                    .map_or(Value::Null, |id| Value::from(id.as_str())),
+            ),
         ];
         let reused = if memoize { self.built.get(&server.id, &dependencies) } else { None };
         let built = match reused {
@@ -1803,6 +1832,41 @@ impl aiden_composio::service_tool::ComposioServiceCallPort for ComposioLivePort 
             content: value.get("content").and_then(serde_json::Value::as_array).cloned().unwrap_or_default(),
             structured_content: value.get("structuredContent").cloned(),
         })
+    }
+}
+
+/// One server's discovery, ordinary or for a connected-app watch.
+struct ServerDiscovery<'a> {
+    manager: &'a McpManager,
+    server: &'a McpServer,
+    naming: &'a [McpToolNamingServer],
+    lease: aiden_mcp::config_lease::McpConfigurationLease,
+}
+
+impl aiden_mcp::client_boundary::ConnectorDiscoveryPorts<ServerTools> for ServerDiscovery<'_> {
+    fn server_id(&self) -> &str {
+        &self.server.id
+    }
+
+    fn assert_existing(&self) -> Result<(), McpError> {
+        self.lease.assert_current().map_err(McpError::io)?;
+        if self.server.auth_provider.is_some() || !self.manager.has_existing_connector(&self.server.id) {
+            return Err(McpError::io("Connect this selected app in the foreground before using the watch."));
+        }
+        Ok(())
+    }
+
+    /// Saving a server's configuration ends its leases, so a current lease is the saved one.
+    async fn assert_configured(&self) -> Result<(), McpError> {
+        self.lease.assert_current().map_err(|_| McpError::io("This selected connector's configuration changed."))
+    }
+
+    async fn run_existing(&self) -> Result<ServerTools, McpError> {
+        self.manager.assemble_server(self.server, self.naming).await
+    }
+
+    async fn normal_admission(&self) -> Result<ServerTools, McpError> {
+        self.manager.assemble_server(self.server, self.naming).await
     }
 }
 

@@ -12,12 +12,13 @@
 //! side is the one shared [`aiden_git::GitService`] (`Services.git`), whose journaled quarantine
 //! machine performs every deletion.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use aiden_git::{CancelToken, GitService};
 use aiden_json::Value;
+use aiden_remote_host::workspace_service::WorkspaceHost as _;
 use aiden_ui::components::overlay::{
     AlertFrame, DialogActions, DialogLayer, DialogState, alert_dialog_small_description, dialog_footer,
 };
@@ -109,7 +110,19 @@ pub fn dialog(s: &App) -> Option<El> {
         &p,
         &t,
     );
-    let description = description(target);
+    let mut description = description(target);
+    let open_folder = s.environment_ui.files_workspace_folder.as_deref();
+    if s.environment_ui.file_dirty
+        && open_folder.is_some()
+        && open_folder == target.folder.as_deref().map(AsRef::as_ref)
+    {
+        let file = s.environment_ui.open_file.as_deref().unwrap_or("the open file");
+        description.push_str(&format!(" The unsaved edit to {file} will be discarded."));
+    }
+    if s.design_pane.has_refused_canvas(&target.id) {
+        description.push(' ');
+        description.push_str(crate::workspaces::REFUSED_DESIGN_NOTE);
+    }
     Some(alert_dialog_small_description(
         AlertFrame {
             key: DELETE_WORKTREE_DIALOG_KEY,
@@ -147,6 +160,7 @@ pub fn commit(s: &mut App, tx: &mut Tx) {
     s.worktree_delete.busy = false;
     match result {
         Ok(result) => {
+            s.design_pane.discard_refused_canvas(&target.id);
             s.worktree_delete.target = None;
             s.toast_now(
                 aiden_ui::toast::ToastKind::Success,
@@ -172,7 +186,8 @@ pub fn commit(s: &mut App, tx: &mut Tx) {
 /// `git:deleteManagedWorktree`.
 pub fn remove(s: &mut App, workspace_id: &str, force: bool) -> ServiceResult<GitDeleteWorktreeResult> {
     let git = crate::workspace_folder::shared_git_service(s);
-    let mut service = create_workspace_worktree_application_service(DesktopWorktrees { app: s, git });
+    let mut service =
+        create_workspace_worktree_application_service(DesktopWorktrees { app: s, git, mutations: BTreeMap::new() });
     service.remove(OWNER, workspace_id, None, force)
 }
 
@@ -182,14 +197,16 @@ pub fn remove(s: &mut App, workspace_id: &str, force: bool) -> ServiceResult<Git
 /// The application service's refusal (bad branch, dirty source, capacity, …).
 pub fn create_managed_worktree(s: &mut App, workspace_id: &str, branch: &str) -> ServiceResult<Value> {
     let git = crate::workspace_folder::shared_git_service(s);
-    let mut service = create_workspace_worktree_application_service(DesktopWorktrees { app: s, git });
+    let mut service =
+        create_workspace_worktree_application_service(DesktopWorktrees { app: s, git, mutations: BTreeMap::new() });
     service.create(OWNER, workspace_id, branch, None)
 }
 
 /// `workspaces:restoreDeletedWorktree`.
 pub fn restore_deleted(s: &mut App, workspace_id: &str) -> ServiceResult<Value> {
     let git = crate::workspace_folder::shared_git_service(s);
-    let mut service = create_workspace_worktree_application_service(DesktopWorktrees { app: s, git });
+    let mut service =
+        create_workspace_worktree_application_service(DesktopWorktrees { app: s, git, mutations: BTreeMap::new() });
     service.restore_deleted(OWNER, workspace_id)
 }
 
@@ -249,6 +266,8 @@ fn delete_with_git(
 struct DesktopWorktrees<'a> {
     app: &'a mut App,
     git: Arc<GitService>,
+    /// The workspaces this transaction holds closed to new work.
+    mutations: BTreeMap<String, aiden_skills::workspace_gate::WorkspaceMutation>,
 }
 
 impl DesktopWorktrees<'_> {
@@ -490,30 +509,25 @@ impl WorkspaceWorktreeDependencies for DesktopWorktrees<'_> {
         crate::artifacts_ui::remove_workspace_artifacts(&self.app.paths.user_data, workspace_id);
         Ok(())
     }
-    fn begin_workspace_mutation(&mut self, _workspace_id: &str) {}
-    fn finish_workspace_mutation(&mut self, _workspace_id: &str) {}
-    fn workspace_is_changing(&mut self, _workspace_id: &str) -> bool {
-        false
+    fn begin_workspace_mutation(&mut self, workspace_id: &str) {
+        if let Ok(mutation) = self.app.workspace_changes.mutations.begin(workspace_id) {
+            self.mutations.insert(workspace_id.to_owned(), mutation);
+        }
     }
-    fn cancel_workspace_operations(&mut self, _workspace_id: &str, _except: &CancelToken) -> ServiceResult<()> {
-        Ok(())
+    fn finish_workspace_mutation(&mut self, workspace_id: &str) {
+        self.mutations.remove(workspace_id);
+    }
+    fn workspace_is_changing(&mut self, workspace_id: &str) -> bool {
+        self.app.workspace_changes.mutations.is_changing(Some(workspace_id))
+    }
+    fn cancel_workspace_operations(&mut self, workspace_id: &str, _except: &CancelToken) -> ServiceResult<()> {
+        self.app.workspace_changes.host.settle_operations(workspace_id).map_err(WorktreeServiceError::from)
     }
     fn close_workspace_terminals(&mut self, workspace_id: &str) -> ServiceResult<()> {
-        self.app.terminal.close_workspace(workspace_id);
-        Ok(())
+        self.app.terminal.close_workspace_and_wait(workspace_id).map_err(WorktreeServiceError::from)
     }
     fn cancel_workspace_generation(&mut self, workspace_id: &str) -> ServiceResult<()> {
-        let chats: Vec<String> = self
-            .app
-            .services
-            .chat_workspaces
-            .lock()
-            .map(|map| map.iter().filter(|(_, (ws, _))| ws == workspace_id).map(|(chat, _)| chat.clone()).collect())
-            .unwrap_or_default();
-        for chat in chats {
-            self.app.cancel_chat_turn(&chat);
-        }
-        Ok(())
+        self.app.workspace_changes.host.cancel_generations(workspace_id).map_err(WorktreeServiceError::from)
     }
     fn cancel_workspace_schedules(&mut self, workspace_id: &str) -> ServiceResult<()> {
         let id = workspace_id.to_owned();

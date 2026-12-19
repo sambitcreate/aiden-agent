@@ -27,6 +27,7 @@ use aiden_ui::toast::{ToastAction, ToastKind, ToastSpec, ToastStack};
 use aiden_ui::{Motion, Pal, Type};
 use rune::{Cx, El, TextEdit, Tx, col, el, row};
 
+use crate::page::{PageOverlay, PageState, WORST};
 use crate::variant::Variant;
 
 /// The case card's width in points; the reference shots pin the React case to the same width.
@@ -168,6 +169,8 @@ pub struct SinkState {
     pub split: SplitView,
     /// The open layers (the split view's compact sheet joins them).
     pub layers: aiden_ui::layers::LayerStack,
+    /// The interactive page's own state (`crate::page`); stories leave it at rest.
+    pub page: PageState,
 }
 
 impl SinkState {
@@ -220,8 +223,16 @@ impl SinkState {
             toasts,
             // The React fallback limits (no `sidebarSize`) in the 960 pt window the story opens.
             layers: aiden_ui::layers::LayerStack::new(),
+            page: PageState::default(),
             split: SplitView::with_limits(SidebarLimits::COMPONENT_DEFAULT, false, f32::NAN, 960.0),
         }
+    }
+}
+
+impl SinkState {
+    /// Whether motion is reduced: the toolbar's choice on the page, else the variant's.
+    pub(crate) fn reduced_motion(&self) -> bool {
+        self.page.applied.as_ref().map_or_else(|| self.variant.applied().reduce_motion, |applied| applied.reduce_motion)
     }
 }
 
@@ -255,6 +266,11 @@ pub fn view(s: &SinkState, _cx: &mut Cx<SinkState>) -> El {
 }
 
 // ---- helpers ----
+
+/// Opens `overlay` on the interactive page.
+fn opens(overlay: PageOverlay) -> impl Fn(&mut SinkState, &mut Tx) + 'static {
+    move |s, _| s.page.open(overlay)
+}
 
 fn wrap(children: Vec<El>) -> El {
     row().w_full().flex_wrap().items_center().gap(12.0).children(children)
@@ -352,6 +368,7 @@ fn button_sizes(_: &SinkState, p: &Pal, t: &Type) -> El {
 // ---- inputs ----
 
 fn inputs(s: &SinkState, p: &Pal, t: &Type) -> El {
+    let placeholder = s.page.pick("Search chats", WORST.long_path);
     stack(
         8.0,
         vec![
@@ -361,7 +378,7 @@ fn inputs(s: &SinkState, p: &Pal, t: &Type) -> El {
                 "Empty",
                 &s.input_empty,
                 |s: &mut SinkState| &mut s.input_empty,
-                "Search chats",
+                placeholder,
                 (false, false),
                 no_focus(),
                 p,
@@ -448,7 +465,7 @@ fn selects(s: &SinkState, p: &Pal, t: &Type) -> El {
     let value = match s.select.as_str() {
         "fast" => "Fast",
         "deep" => "Deep",
-        _ => "Balanced",
+        _ => s.page.pick("Balanced", WORST.long_model),
     };
     stack(
         8.0,
@@ -491,7 +508,7 @@ fn list_search(s: &SinkState, p: &Pal, t: &Type) -> El {
     let search = |key: &'static str, noun: &'static str, full_width: bool| ListSearch {
         key,
         noun,
-        placeholder: full_width.then_some("Search settings"),
+        placeholder: full_width.then_some(s.page.pick("Search settings", WORST.long_filter)),
         aria_label: None,
         edit: &s.query,
         access: |s: &mut SinkState| &mut s.query,
@@ -525,7 +542,7 @@ fn checkboxes(s: &SinkState, p: &Pal, t: &Type) -> El {
         controls::checkbox("check-off", "Unchecked", false, false, |_: &mut SinkState| {}, p, t),
         controls::checkbox(
             "check-toggle",
-            "Toggle me",
+            s.page.pick("Toggle me", WORST.multilingual),
             s.checked,
             false,
             |s: &mut SinkState| s.checked = !s.checked,
@@ -561,8 +578,8 @@ fn radio_choice_cards(s: &SinkState, p: &Pal, t: &Type) -> El {
     let cards = [
         ChoiceCard {
             value: "ask".into(),
-            title: "Ask before running".into(),
-            description: "Review commands and edits before Aiden applies them.".into(),
+            title: s.page.pick("Ask before running", WORST.long_name).into(),
+            description: s.page.pick("Review commands and edits before Aiden applies them.", WORST.long_path).into(),
             badge: Some(("Recommended".into(), BadgeColor::Blue)),
         },
         ChoiceCard {
@@ -676,7 +693,7 @@ fn badges(_: &SinkState, p: &Pal, t: &Type) -> El {
     wrap(plain.chain(with_icon).collect())
 }
 
-fn badges_compact(_: &SinkState, p: &Pal, t: &Type) -> El {
+fn badges_compact(s: &SinkState, p: &Pal, t: &Type) -> El {
     let mut items: Vec<El> = BADGE_COLORS
         .iter()
         .map(|(name, c)| {
@@ -688,7 +705,7 @@ fn badges_compact(_: &SinkState, p: &Pal, t: &Type) -> El {
             text::badge(label, *c, true, p, t)
         })
         .collect();
-    items.push(text::badge("12", BadgeColor::Blue, true, p, t));
+    items.push(text::badge(s.page.pick("12", WORST.huge_count), BadgeColor::Blue, true, p, t));
     wrap(items)
 }
 
@@ -696,7 +713,8 @@ fn statuses(_: &SinkState, p: &Pal, t: &Type) -> El {
     wrap(vec![text::status("Connected", false, p, t), text::status("Failed", true, p, t)])
 }
 
-fn callouts(_: &SinkState, p: &Pal, t: &Type) -> El {
+fn callouts(s: &SinkState, p: &Pal, t: &Type) -> El {
+    let body = s.page.pick("A short explanation of what happened.", WORST.long_path);
     let tones = [
         ("neutral", None),
         ("blue", Some(Tone::Accent)),
@@ -704,16 +722,10 @@ fn callouts(_: &SinkState, p: &Pal, t: &Type) -> El {
         ("warning", Some(Tone::Warning)),
         ("red", Some(Tone::Red)),
     ];
-    stack(
-        8.0,
-        tones
-            .iter()
-            .map(|(name, tone)| text::callout(*name, Some("A short explanation of what happened.".into()), *tone, p, t))
-            .collect(),
-    )
+    stack(8.0, tones.iter().map(|(name, tone)| text::callout(*name, Some(body.into()), *tone, p, t)).collect())
 }
 
-fn empty_state_stat(_: &SinkState, p: &Pal, t: &Type) -> El {
+fn empty_state_stat(s: &SinkState, p: &Pal, t: &Type) -> El {
     wrap(vec![
         text::empty_state(
             "No chats yet",
@@ -723,8 +735,8 @@ fn empty_state_stat(_: &SinkState, p: &Pal, t: &Type) -> El {
             p,
             t,
         ),
-        data::stat("Tokens", "12.4k", Some(0.12), Some("this week"), p, t),
-        data::stat("Cost", "$3.10", Some(-0.4), None, p, t),
+        data::stat("Tokens", s.page.pick("12.4k", WORST.huge_count), Some(0.12), Some("this week"), p, t),
+        data::stat("Cost", s.page.pick("$3.10", WORST.huge_cost), Some(-0.4), None, p, t),
     ])
 }
 
@@ -739,7 +751,7 @@ const SINK_MARKS: [ActivityMark; 7] = [
 ];
 
 fn marks_case(s: &SinkState, p: &Pal, t: &Type) -> El {
-    let reduced = s.variant.applied().reduce_motion;
+    let reduced = s.reduced_motion();
     let mark = |m: ActivityMark, label: &str, active: bool, ink: rune::Color| {
         let props = MarkProps { size: 18.0, active, ..MarkProps::new(m) };
         row().items_center().gap(6.0).child(activity_mark::view(props, ink, reduced, 0.0)).child(text::styled(
@@ -788,7 +800,7 @@ fn error_view(_: &SinkState, p: &Pal, t: &Type) -> El {
         .child(text::error_view(None, btn("retry", "Try again").build(p, t), p, t))
 }
 
-fn text_ladder(_: &SinkState, p: &Pal, t: &Type) -> El {
+fn text_ladder(s: &SinkState, p: &Pal, t: &Type) -> El {
     let ladder = [
         ("heading1", Step::Heading1),
         ("heading2", Step::Heading2),
@@ -799,8 +811,13 @@ fn text_ladder(_: &SinkState, p: &Pal, t: &Type) -> El {
         ("small-strong", Step::SmallStrong),
         ("mini", Step::Mini),
     ];
-    let mut rows: Vec<El> =
-        ladder.iter().map(|(name, step)| text::styled(*name, *step, Ink::Primary, p, t).truncate()).collect();
+    let mut rows: Vec<El> = ladder
+        .iter()
+        .map(|(name, step)| {
+            let words = if *name == "strong" { s.page.pick(name, WORST.multilingual) } else { name };
+            text::styled(words, *step, Ink::Primary, p, t).truncate()
+        })
+        .collect();
     let colors = vec![
         text::styled("primary", Step::Regular, Ink::Primary, p, t),
         text::styled("secondary", Step::Regular, Ink::Secondary, p, t),
@@ -812,7 +829,7 @@ fn text_ladder(_: &SinkState, p: &Pal, t: &Type) -> El {
         rune::text(String::from("match")).font(t.regular).color(p.match_text),
     ];
     rows.push(row().flex_wrap().gap(12.0).children(colors));
-    rows.push(inline_metadata("Edited 2 minutes ago", p, t));
+    rows.push(inline_metadata(s.page.pick("Edited 2 minutes ago", WORST.huge_usage), p, t));
     rows.push(text::separator(p).my(8.0));
     rows.push(row().items_center().gap(8.0).children([
         text::kbd("⌘", p, t).key("kbd-cmd"),
@@ -828,7 +845,10 @@ fn text_ladder(_: &SinkState, p: &Pal, t: &Type) -> El {
 fn popover_anchor(_: &SinkState, p: &Pal, t: &Type) -> El {
     row().items_center().gap(12.0).children([
         text::styled("Anchor", Step::Small, Ink::Secondary, p, t).key("anchor"),
-        btn("open-at-anchor", "Open at the anchor").variant(ButtonVariant::Muted).build(p, t),
+        btn("open-at-anchor", "Open at the anchor")
+            .variant(ButtonVariant::Muted)
+            .on_press(opens(PageOverlay::Anchored))
+            .build(p, t),
     ])
 }
 
@@ -840,12 +860,18 @@ fn tooltip_hint_hovercard(_: &SinkState, p: &Pal, t: &Type) -> El {
     ])
 }
 
-fn popover_case(_: &SinkState, p: &Pal, t: &Type) -> El {
-    wrap(vec![overlay::menu_trigger(btn("open-popover", "Open popover").build(p, t), false)])
+fn popover_case(s: &SinkState, p: &Pal, t: &Type) -> El {
+    wrap(vec![overlay::menu_trigger(
+        btn("open-popover", "Open popover").on_press(opens(PageOverlay::Popover)).build(p, t),
+        s.page.shows(PageOverlay::Popover),
+    )])
 }
 
-fn dropdown_case(_: &SinkState, p: &Pal, t: &Type) -> El {
-    wrap(vec![overlay::menu_trigger(btn("open-menu", "Open menu").build(p, t), false)])
+fn dropdown_case(s: &SinkState, p: &Pal, t: &Type) -> El {
+    wrap(vec![overlay::menu_trigger(
+        btn("open-menu", "Open menu").on_press(opens(PageOverlay::Menu)).build(p, t),
+        s.page.shows(PageOverlay::Menu),
+    )])
 }
 
 fn context_menu_case(_: &SinkState, p: &Pal, t: &Type) -> El {
@@ -861,19 +887,26 @@ fn context_menu_case(_: &SinkState, p: &Pal, t: &Type) -> El {
 
 fn dialog_case(_: &SinkState, p: &Pal, t: &Type) -> El {
     wrap(vec![
-        btn("open-dialog", "Open dialog").build(p, t),
-        btn("busy-dialog", "Busy dialog").build(p, t),
-        btn("confirm-off", "Confirm off").build(p, t),
-        btn("delete", "Delete…").variant(ButtonVariant::Destructive).build(p, t),
+        btn("open-dialog", "Open dialog").on_press(opens(PageOverlay::Dialog)).build(p, t),
+        btn("busy-dialog", "Busy dialog").on_press(opens(PageOverlay::BusyDialog)).build(p, t),
+        btn("confirm-off", "Confirm off").on_press(opens(PageOverlay::BlockedDialog)).build(p, t),
+        btn("delete", "Delete…").variant(ButtonVariant::Destructive).on_press(opens(PageOverlay::Alert)).build(p, t),
     ])
+}
+
+fn toasts(kind: ToastKind, title: &'static str, undo: bool) -> impl Fn(&mut SinkState, &mut Tx) + 'static {
+    move |s, _| {
+        let action = undo.then(|| ToastAction { label: "Undo".into(), id: "undo".into() });
+        s.toasts.push(ToastSpec { kind, title: title.into(), action, ..ToastSpec::default() }, 52.0, 0.0);
+    }
 }
 
 fn toasts_case(_: &SinkState, p: &Pal, t: &Type) -> El {
     wrap(vec![
-        btn("toast", "Toast").build(p, t),
-        btn("toast-success", "Success").build(p, t),
-        btn("toast-error", "Error").build(p, t),
-        btn("toast-action", "With action").build(p, t),
+        btn("toast", "Toast").on_press(toasts(ToastKind::Normal, "Copied to clipboard", false)).build(p, t),
+        btn("toast-success", "Success").on_press(toasts(ToastKind::Success, "Saved", false)).build(p, t),
+        btn("toast-error", "Error").on_press(toasts(ToastKind::Error, "Couldn't save", false)).build(p, t),
+        btn("toast-action", "With action").on_press(toasts(ToastKind::Normal, "Marked done", true)).build(p, t),
     ])
 }
 
@@ -951,7 +984,10 @@ fn datatable_disclosure(s: &SinkState, p: &Pal, t: &Type) -> El {
         Column { key: "model".into(), label: "Model".into(), align_end: false },
         Column { key: "tokens".into(), label: "Tokens".into(), align_end: true },
     ];
-    let rows = vec![vec!["Fast".to_owned(), "1,204".to_owned()], vec!["Deep".to_owned(), "88,310".to_owned()]];
+    let rows = vec![
+        vec![s.page.pick("Fast", WORST.long_model).to_owned(), s.page.pick("1,204", WORST.huge_count).to_owned()],
+        vec!["Deep".to_owned(), "88,310".to_owned()],
+    ];
     wrap(vec![
         data::data_table("Models", &columns, &rows, p, t).w_full(),
         data::disclosure(
@@ -966,8 +1002,11 @@ fn datatable_disclosure(s: &SinkState, p: &Pal, t: &Type) -> El {
     ])
 }
 
-fn command_case(_: &SinkState, p: &Pal, t: &Type) -> El {
-    wrap(vec![overlay::menu_trigger(btn("open-command", "Open command list").build(p, t), false)])
+fn command_case(s: &SinkState, p: &Pal, t: &Type) -> El {
+    wrap(vec![overlay::menu_trigger(
+        btn("open-command", "Open command list").on_press(opens(PageOverlay::Command)).build(p, t),
+        s.page.shows(PageOverlay::Command),
+    )])
 }
 
 fn settings_page(s: &SinkState, p: &Pal, t: &Type) -> El {
@@ -1003,7 +1042,7 @@ fn settings_page(s: &SinkState, p: &Pal, t: &Type) -> El {
                     "Text field",
                     &s.settings_text,
                     |s: &mut SinkState| &mut s.settings_text,
-                    "Value",
+                    s.page.pick("Value", WORST.long_model),
                     (false, false),
                     no_focus(),
                     p,
@@ -1058,8 +1097,8 @@ fn settings_page(s: &SinkState, p: &Pal, t: &Type) -> El {
             settings::field_row_button(
                 "workspace-memory",
                 Some(rune::icon(&aiden_icons::MEMORY_CARD, 16.0)),
-                "Workspace memory",
-                Some("Inset focus ring and flush row hover inside a grouped card."),
+                s.page.pick("Workspace memory", WORST.long_name),
+                Some(s.page.pick("Inset focus ring and flush row hover inside a grouped card.", WORST.long_path)),
                 Some((
                     row()
                         .items_center()
@@ -1105,8 +1144,14 @@ fn settings_page(s: &SinkState, p: &Pal, t: &Type) -> El {
         24.0,
         vec![
             col().gap(4.0).children([
-                text::heading("Settings page", 1, Step::Heading1, p, t),
-                text::styled("The shared heading, grouped cards, rows and folds.", Step::Regular, Ink::Secondary, p, t),
+                text::heading(s.page.pick("Settings page", "Narrow 360px Settings container"), 1, Step::Heading1, p, t),
+                text::styled(
+                    s.page.pick("The shared heading, grouped cards, rows and folds.", WORST.long_path),
+                    Step::Regular,
+                    Ink::Secondary,
+                    p,
+                    t,
+                ),
             ]),
             // `SettingsPageTabs` for the first tabbed page (Subagents), as the React sink picks it.
             controls::tabs(
@@ -1173,10 +1218,10 @@ fn settings_page(s: &SinkState, p: &Pal, t: &Type) -> El {
 
 /// The sink's overlay motion: Aiden's reduced-motion setting under the story's variant.
 fn sink_motion(s: &SinkState) -> Motion {
-    Motion::new(s.variant.applied().reduce_motion)
+    Motion::new(s.reduced_motion())
 }
 
-fn noop_actions<'a>(key: &'a str, confirm: &'a str, destructive: bool) -> DialogActions<'a, SinkState> {
+fn closing_actions<'a>(key: &'a str, confirm: &'a str, destructive: bool) -> DialogActions<'a, SinkState> {
     DialogActions {
         key,
         cancel_label: None,
@@ -1184,13 +1229,15 @@ fn noop_actions<'a>(key: &'a str, confirm: &'a str, destructive: bool) -> Dialog
         confirm_hidden: false,
         confirm_disabled: false,
         confirm_destructive: destructive,
-        on_cancel: Box::new(|_: &mut SinkState, _: &mut Tx| {}),
-        on_confirm: Box::new(|_: &mut SinkState, _: &mut Tx| {}),
+        on_cancel: Box::new(|s: &mut SinkState, _: &mut Tx| s.page.close()),
+        on_confirm: Box::new(|s: &mut SinkState, _: &mut Tx| s.page.close()),
     }
 }
 
-fn dialog_overlay(s: &SinkState, p: &Pal, t: &Type, viewport: (f32, f32)) -> El {
-    let state = DialogState::new();
+pub(crate) fn dialog_overlay(s: &SinkState, p: &Pal, t: &Type, viewport: (f32, f32)) -> El {
+    let mut state = DialogState::new();
+    state.busy = s.page.shows(PageOverlay::BusyDialog);
+    state.allow_cancel_while_busy = true;
     let body = field::input(
         "chat-name",
         "Chat name",
@@ -1202,7 +1249,9 @@ fn dialog_overlay(s: &SinkState, p: &Pal, t: &Type, viewport: (f32, f32)) -> El 
         p,
         t,
     );
-    let footer = overlay::dialog_footer(noop_actions("dialog", "Rename", false), &state, p, t);
+    let mut actions = closing_actions("dialog", "Rename", false);
+    actions.confirm_disabled = s.page.shows(PageOverlay::BlockedDialog);
+    let footer = overlay::dialog_footer(actions, &state, p, t);
     overlay::dialog(
         DialogFrame {
             key: "rename-dialog",
@@ -1215,16 +1264,16 @@ fn dialog_overlay(s: &SinkState, p: &Pal, t: &Type, viewport: (f32, f32)) -> El 
         &state,
         body,
         Some(footer),
-        |_: &mut SinkState, _: &mut Tx| {},
+        |s: &mut SinkState, _: &mut Tx| s.page.close(),
         &sink_motion(s),
         p,
         t,
     )
 }
 
-fn alert_overlay(s: &SinkState, p: &Pal, t: &Type, viewport: (f32, f32)) -> El {
+pub(crate) fn alert_overlay(s: &SinkState, p: &Pal, t: &Type, viewport: (f32, f32)) -> El {
     let state = DialogState::new();
-    let footer = overlay::dialog_footer(noop_actions("alert", "Delete", true), &state, p, t);
+    let footer = overlay::dialog_footer(closing_actions("alert", "Delete", true), &state, p, t);
     overlay::alert_dialog(
         AlertFrame {
             key: "delete-alert",
@@ -1236,7 +1285,7 @@ fn alert_overlay(s: &SinkState, p: &Pal, t: &Type, viewport: (f32, f32)) -> El {
         &state,
         None,
         footer,
-        |_: &mut SinkState, _: &mut Tx| {},
+        |s: &mut SinkState, _: &mut Tx| s.page.close(),
         &sink_motion(s),
         p,
         t,
@@ -1244,35 +1293,42 @@ fn alert_overlay(s: &SinkState, p: &Pal, t: &Type, viewport: (f32, f32)) -> El {
 }
 
 /// The React sink's dropdown menu, entry for entry.
-fn menu_entries() -> Vec<MenuEntry> {
+fn menu_entries(s: &SinkState) -> Vec<MenuEntry> {
     vec![
         MenuEntry::Label("Chat".into()),
         MenuItem::new("rename", "Rename").into(),
         MenuItem::new("share", "Share (unavailable)").disabled(true).into(),
         MenuEntry::Checkbox {
             item: MenuItem::new("pinned", "Pinned"),
-            checked: true,
+            checked: s.page.pinned,
             sublabel: Some("Keeps it at the top".into()),
         },
         MenuEntry::Separator,
-        MenuEntry::Radio { item: MenuItem::new("recent", "Recent first"), checked: true },
-        MenuEntry::Radio { item: MenuItem::new("name", "By name"), checked: false },
+        MenuEntry::Radio { item: MenuItem::new("recent", "Recent first"), checked: !s.page.by_name },
+        MenuEntry::Radio { item: MenuItem::new("name", "By name"), checked: s.page.by_name },
         MenuEntry::Sub { item: MenuItem::new("move", "Move to"), open: false },
         MenuEntry::Separator,
         MenuItem::new("delete", "Delete").icon(&aiden_icons::lucide::TRASH_2).tone(MenuTone::Red).into(),
     ]
 }
 
-fn menu_overlay(s: &SinkState, p: &Pal, t: &Type, _: (f32, f32)) -> El {
+pub(crate) fn menu_overlay(s: &SinkState, p: &Pal, t: &Type, _: (f32, f32)) -> El {
     overlay::menu(
         "chat-menu",
         "open-menu",
-        &menu_entries(),
-        None,
+        &menu_entries(s),
+        s.page.highlighted,
         MenuHandlers {
-            select: Rc::new(|_: &mut SinkState, _: &str, _: &mut Tx| {}),
-            highlight: Rc::new(|_: &mut SinkState, _| {}),
-            dismiss: Box::new(|_: &mut SinkState, _: &mut Tx| {}),
+            select: Rc::new(|s: &mut SinkState, id: &str, _: &mut Tx| {
+                match id {
+                    "pinned" => s.page.pinned = !s.page.pinned,
+                    "recent" | "name" => s.page.by_name = id == "name",
+                    _ => {}
+                }
+                s.page.close();
+            }),
+            highlight: Rc::new(|s: &mut SinkState, row| s.page.highlighted = row),
+            dismiss: Box::new(|s: &mut SinkState, _: &mut Tx| s.page.close()),
         },
         &sink_motion(s),
         p,
@@ -1280,7 +1336,7 @@ fn menu_overlay(s: &SinkState, p: &Pal, t: &Type, _: (f32, f32)) -> El {
     )
 }
 
-fn popover_overlay(s: &SinkState, p: &Pal, t: &Type, _: (f32, f32)) -> El {
+pub(crate) fn popover_overlay(s: &SinkState, p: &Pal, t: &Type, _: (f32, f32)) -> El {
     // `PopoverContent className="w-64 p-3"`: 256 wide with 12 padding, so the body is 232.
     let body = col().w(232.0).gap(8.0).children([
         text::styled("Popover content with a control.", Step::Small, Ink::Primary, p, t),
@@ -1296,7 +1352,15 @@ fn popover_overlay(s: &SinkState, p: &Pal, t: &Type, _: (f32, f32)) -> El {
             t,
         ),
     ]);
-    overlay::popover("sink-popover", "open-popover", body, 12.0, |_: &mut SinkState, _: &mut Tx| {}, &sink_motion(s), p)
+    overlay::popover(
+        "sink-popover",
+        "open-popover",
+        body,
+        12.0,
+        |s: &mut SinkState, _: &mut Tx| s.page.close(),
+        &sink_motion(s),
+        p,
+    )
 }
 
 fn command_items() -> Vec<CommandItem> {
@@ -1312,10 +1376,10 @@ fn command_items() -> Vec<CommandItem> {
     ]
 }
 
-fn command_overlay(s: &SinkState, p: &Pal, t: &Type, viewport: (f32, f32)) -> El {
+pub(crate) fn command_overlay(s: &SinkState, p: &Pal, t: &Type, viewport: (f32, f32)) -> El {
     let items = command_items();
     let handlers = CommandHandlers {
-        select: Rc::new(|_: &mut SinkState, _: &str, _: &mut Tx| {}),
+        select: Rc::new(|s: &mut SinkState, _: &str, _: &mut Tx| s.page.close()),
         hover: Rc::new(|s: &mut SinkState, i| s.command.selected = i),
     };
     // `PopoverContent className="w-72 p-0"`.
@@ -1330,7 +1394,15 @@ fn command_overlay(s: &SinkState, p: &Pal, t: &Type, viewport: (f32, f32)) -> El
         ),
         command::command_list("sink-command-list", &s.command, &items, "No results", viewport.1, &handlers, p, t),
     ]);
-    overlay::popover("sink-command", "open-command", body, 0.0, |_: &mut SinkState, _: &mut Tx| {}, &sink_motion(s), p)
+    overlay::popover(
+        "sink-command",
+        "open-command",
+        body,
+        0.0,
+        |s: &mut SinkState, _: &mut Tx| s.page.close(),
+        &sink_motion(s),
+        p,
+    )
 }
 
 fn tooltip_overlay(_: &SinkState, p: &Pal, t: &Type, _: (f32, f32)) -> El {
@@ -1356,7 +1428,7 @@ fn hover_card_overlay(s: &SinkState, p: &Pal, t: &Type, _: (f32, f32)) -> El {
     overlay::hover_card("details-card", "hover-details", body, &sink_motion(s), p)
 }
 
-fn toast_overlay(s: &SinkState, p: &Pal, t: &Type, viewport: (f32, f32)) -> El {
+pub(crate) fn toast_overlay(s: &SinkState, p: &Pal, t: &Type, viewport: (f32, f32)) -> El {
     toast_view::toaster(
         &s.toasts,
         viewport.0,

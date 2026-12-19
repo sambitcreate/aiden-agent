@@ -48,6 +48,7 @@ pub struct PersistentSessions {
     pi: Arc<PiCompactionSessionStore>,
     open: Mutex<HashMap<String, Arc<dyn SessionPort>>>,
     ids: Arc<dyn IdSource>,
+    clock: Arc<dyn Clock>,
 }
 
 impl PersistentSessions {
@@ -60,7 +61,7 @@ impl PersistentSessions {
             clock.clone(),
             ids.clone(),
         );
-        Self { legacy, pi: Arc::new(pi), open: Mutex::new(HashMap::new()), ids }
+        Self { legacy, pi: Arc::new(pi), open: Mutex::new(HashMap::new()), ids, clock }
     }
 
     /// The Pi journal store (deletion, reconciliation and opening all go through it).
@@ -202,6 +203,32 @@ impl PersistentSessions {
     pub fn mark_visible_message(&self, chat_id: &str, visible_chat_message_id: &str) -> Result<bool, String> {
         let Some(session) = lock(&self.open).get(chat_id).cloned() else { return Ok(false) };
         block_on_journal(mark_visible_chat_message(session.as_ref(), visible_chat_message_id))?.map_err(|error| error.0)
+    }
+
+    /// `recordWorkspaceAttached(chatId, info)`: records a workspace-transition boundary only when the
+    /// chat already has a journal. Never creates one for a chat without history.
+    pub fn record_workspace_attached(
+        &self,
+        chat_id: &str,
+        boundary: &crate::workspace_attached::WorkspaceAttachedBoundary,
+    ) -> Result<bool, String> {
+        let legacy = self.legacy.journal_path(chat_id).is_ok_and(|path| path.is_file());
+        if !self.is_open(chat_id)
+            && !legacy
+            && !block_on_journal(self.pi.has_chat_history(chat_id))?.map_err(|error| error.to_string())?
+        {
+            return Ok(false);
+        }
+        let session = self.open(chat_id, Vec::new())?;
+        let now = self.clock.now_ms() as f64;
+        block_on_journal(crate::workspace_attached::record_workspace_attached_boundary(
+            session.as_ref(),
+            boundary,
+            &self.ids.uuid(),
+            now,
+        ))?
+        .map_err(|error| error.0)?;
+        Ok(true)
     }
 
     /// The journal's current model context (for diagnostics and tests).

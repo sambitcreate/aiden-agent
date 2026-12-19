@@ -16,6 +16,7 @@ pub mod computer_use_access;
 pub mod fake;
 pub mod form_fill;
 pub mod hook_proposal;
+pub mod repeat_nudge;
 mod reply;
 pub mod schedule;
 pub mod subagent;
@@ -67,6 +68,9 @@ pub struct PendingApproval {
     pub notes: Vec<String>,
     /// Structured details for specialized approval cards (e.g. `model-classification`).
     pub details: Option<aiden_json::Value>,
+    /// Auto would hand this call to the judge instead of asking (`autoWouldJudge`); false for a
+    /// paired host's card, which answers to that host's mode.
+    pub auto_would_judge: bool,
 }
 
 impl PendingApproval {
@@ -83,6 +87,7 @@ impl PendingApproval {
             allow_elsewhere: None,
             notes: Vec::new(),
             details: None,
+            auto_would_judge: false,
         }
     }
 
@@ -299,6 +304,13 @@ pub trait ApprovalsHost: AppEnv + AppFeedback + AppOverlays {
     fn approval_live_voice(&self) -> Option<LiveVoiceApprovalMode> {
         self.approvals().live_voice
     }
+    /// How many times the person has allowed this kind of action here, when the card should offer
+    /// Auto (`useWorkspaceRepeatNudge`).
+    fn approval_repeat_nudge(&self) -> Option<u32> {
+        None
+    }
+    /// Saves Auto as this computer's approval mode ("Switch to Auto"). Answers no card.
+    fn switch_to_auto(&mut self) {}
     /// Copies text to the clipboard.
     fn copy_text(&mut self, text: &str, tx: &mut rune::Tx) {
         tx.copy(text.to_owned());

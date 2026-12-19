@@ -1,11 +1,9 @@
 //! Interrupted reply detection and Resume (`main/services/interrupted-reply.ts`).
 
 use aiden_agent_runtime::effects::EffectStore;
-use aiden_chat_orchestration::interrupted_wait::InterruptedWait;
+use aiden_chat_orchestration::interrupted_wait::{InterruptedWait, format_recovered_ask_user_question_answers};
 use aiden_chat_orchestration::pending_attention::InterruptedRunSource;
-use aiden_composer_core::ask_user_question::{
-    AskUserQuestionPrompt, AskUserQuestionResponse, format_ask_user_question_answers,
-};
+use aiden_composer_core::ask_user_question::{AskUserQuestionPrompt, AskUserQuestionResponse};
 
 use crate::app::App;
 
@@ -120,7 +118,7 @@ pub fn submit_recovered_question_answer(
         app.sync();
         return;
     }
-    let text = format_ask_user_question_answers(&prompt.questions, &response.answers);
+    let text = format_recovered_ask_user_question_answers(&prompt.questions, &response.answers);
     let result = app.send_message(&text);
     app.turns.recovered_answer_sending.remove(chat_id);
     match result {

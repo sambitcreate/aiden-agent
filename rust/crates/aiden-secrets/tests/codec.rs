@@ -4,14 +4,16 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test helpers fail loudly on malformed fixtures")]
 
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Barrier};
 
 use aiden_core::{EnvSnapshot, Platform};
 use aiden_json::Value;
 use aiden_secrets::provider_keys::{ProviderConnection, ProviderKeyStore};
 use aiden_secrets::safe_storage::{decrypt_with_key, derive_key, encrypt_with_key};
 use aiden_secrets::{
-    Cipher, ElectronSafeStorage, LinuxBackend, MemoryKeyring, SafeStorage, SafeStorageNames, SecureStorage, node_base64,
+    Cipher, ElectronSafeStorage, KeyLookup, LinuxBackend, MemoryKeyring, SafeStorage, SafeStorageKeyring,
+    SafeStorageNames, SecretsError, SecureStorage, node_base64,
 };
 use aiden_testkit::TempRoot;
 
@@ -112,6 +114,45 @@ fn opted_in_creation_stores_one_chromium_format_password() {
     let again = storage(Platform::MacOs, LinuxBackend::GnomeLibsecret, keyring.clone());
     assert_eq!(again.decrypt_string(&written).unwrap().as_str(), "secret");
     assert_eq!(keyring.adds(), 1);
+}
+
+/// A keyring whose first two lookups both finish before either caller can add an item.
+struct RacingKeyring {
+    items: MemoryKeyring,
+    lookups: AtomicUsize,
+    both: Barrier,
+}
+
+impl SafeStorageKeyring for RacingKeyring {
+    fn find_password(&self, names: &SafeStorageNames) -> KeyLookup {
+        let found = self.items.find_password(names);
+        if self.lookups.fetch_add(1, Ordering::SeqCst) < 2 {
+            self.both.wait();
+        }
+        found
+    }
+    fn add_password(&self, names: &SafeStorageNames, password: &[u8]) -> Result<(), SecretsError> {
+        self.items.add_password(names, password)
+    }
+}
+
+#[test]
+fn two_storages_that_both_find_no_item_share_the_one_that_is_created() {
+    let keyring =
+        Arc::new(RacingKeyring { items: MemoryKeyring::new(), lookups: AtomicUsize::new(0), both: Barrier::new(2) });
+    let open = || {
+        let names = SafeStorageNames::new("Aiden");
+        ElectronSafeStorage::new(Platform::MacOs, LinuxBackend::GnomeLibsecret, names, keyring.clone())
+            .with_item_creation(true)
+    };
+    let (one, two) = (open(), open());
+    let (from_one, from_two) = std::thread::scope(|scope| {
+        let other = scope.spawn(|| two.encrypt_string("two").unwrap());
+        (one.encrypt_string("one").unwrap(), other.join().unwrap())
+    });
+    assert_eq!(keyring.items.adds(), 1);
+    assert_eq!(two.decrypt_string(&from_one).unwrap().as_str(), "one");
+    assert_eq!(one.decrypt_string(&from_two).unwrap().as_str(), "two");
 }
 
 #[test]

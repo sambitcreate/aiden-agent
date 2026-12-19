@@ -21,6 +21,7 @@ pub mod grabbed_chip;
 pub mod host;
 pub mod hover_surfaces;
 pub mod html_frame;
+pub mod image_generation;
 pub mod link_open;
 pub mod list;
 // NOTE S-final2: `AgentNoticeCard`.

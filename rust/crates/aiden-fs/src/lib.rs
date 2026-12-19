@@ -15,12 +15,14 @@
 //! - [`DataStore`]: the generic JSON document store with the TS options, recovery-file names,
 //!   rescue copies and external-change detection. Other crates (limits, tool-approval rules,
 //!   remote host) build their stores on it.
+//! - [`path_containment`]: the one `isPathInside` check, lexical and through symlinks.
 //! - [`DurableIo`]: fault-injection seam for flush, rename and link failures.
 
 #![forbid(unsafe_code)]
 
 pub mod durable;
 pub mod error;
+pub mod path_containment;
 pub mod private;
 pub mod queue;
 pub mod read;
@@ -39,7 +41,9 @@ pub use private::{
     ensure_private_directory_with, harden_private_file, harden_private_file_with,
 };
 pub use queue::SerialQueue;
-pub use read::{FileIdentity, decode_utf8, open_no_follow, read_regular_file, read_regular_utf8_file};
+pub use read::{
+    FileIdentity, create_no_follow, decode_utf8, open_no_follow, read_regular_file, read_regular_utf8_file,
+};
 pub use store::{
     DataStore, DataStoreOptions, PublicationReceipt, PublicationState, is_data_store_recovery_file, json_text,
 };

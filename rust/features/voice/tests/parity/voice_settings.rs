@@ -10,8 +10,8 @@ use crate::{has_text, is_checked, is_disabled, test_look};
 
 /// The page over a settings store: actions apply like `settings:set` does, unless saves fail.
 #[derive(Default)]
-struct Host {
-    state: VoiceInputSettingsState,
+pub(crate) struct Host {
+    pub(crate) state: VoiceInputSettingsState,
     actions: Vec<VoiceInputAction>,
     fail_save: bool,
 }
@@ -49,7 +49,7 @@ fn cloud_ready(provider: &str) -> ResolvedVoiceProvider {
     ResolvedVoiceProvider::Ready { provider: provider.into(), model_id: None, automatic: false }
 }
 
-fn mount(state: VoiceInputSettingsState) -> Harness<Host> {
+pub(crate) fn mount(state: VoiceInputSettingsState) -> Harness<Host> {
     let mut h = Harness::mount(Host { state, ..Host::default() }, view, (900.0, 1400.0), false);
     h.settle();
     h
@@ -74,7 +74,7 @@ fn options_of(h: &mut Harness<Host>, key: &str) -> Vec<String> {
 }
 
 /// `choose`: open the combobox and pick one option.
-fn choose(h: &mut Harness<Host>, key: &str, label: &str) {
+pub(crate) fn choose(h: &mut Harness<Host>, key: &str, label: &str) {
     assert!(h.click(&format!("{key}-trigger")), "combobox {key}");
     h.settle();
     let option = h.by_role("option", label).unwrap_or_else(|| panic!("option {label:?}"));
@@ -269,7 +269,8 @@ fn choosing_gemini_waits_for_the_privacy_disclosure_before_switching_voice() {
     h.settle();
     assert_eq!(
         h.state().actions,
-        [VoiceInputAction::ConfirmGeminiVoiceSetup { scope: "transcription_only".into() }],
+        // `defaultGeminiUsageScope(undefined, true)`: a key saved before scopes keeps its models.
+        [VoiceInputAction::ConfirmGeminiVoiceSetup { scope: "models_and_transcription".into() }],
         "setGeminiVoiceSetup, and no plain settings patch"
     );
 }

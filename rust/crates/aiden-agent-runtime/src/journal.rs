@@ -298,8 +298,12 @@ impl JournalSession {
             content.push('\n');
         }
         let mut file = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path).map_err(write_error)?;
-        file.write_all(content.as_bytes()).map_err(write_error)?;
-        file.sync_data().map_err(write_error)?;
+        // The header and the ownership record are one write; a failed one releases the file, so a
+        // retry can create this session again.
+        if let Err(error) = file.write_all(content.as_bytes()).and_then(|()| file.sync_data()) {
+            let _ignored = fs::remove_file(&path);
+            return Err(write_error(error));
+        }
         set_mode(&path, 0o600)?;
         let mut state = JournalState { next_seq: 2.0, ..JournalState::default() };
         if let Some(metadata) = header_metadata(&path)? {

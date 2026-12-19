@@ -140,17 +140,13 @@
         "reason": "Greps Electron handlers and the chat application service for source text; the Rust app has no IPC handlers or chat application service to grep.",
         "milestone": "n/a",
         "naCategory": "electron-source-grep"
-      },
-      {
-        "title": "generated images use the existing staged-artifact recovery and dedup lifecycle",
-        "reason": "Driven by display-image-extension.ts (generated-image runtime, dedup, Generated image.png naming), which plan agent.md schedules with the everyday extensions after v0.2; the store/recovery lifecycle it drives is ported.",
-        "milestone": "later"
       }
     ],
     "rust": [
       "rust/crates/aiden-chats/tests/parity/display_image_artifact_store.rs",
       "rust/crates/aiden-chats/src/display_image_store.rs",
-      "rust/crates/aiden-chats/src/chat_artifacts.rs"
+      "rust/crates/aiden-chats/src/chat_artifacts.rs",
+      "rust/crates/aiden-extensions/tests/parity/display_image_artifact_store.rs"
     ],
     "reason": "Launch wiring in apps/aiden-desktop/src/startup_artifacts.rs initializes the store, checks availability and runs recover() into ChatStore::append_message; the store API (stage/remove/delete_chat/has_pending/usage_by_chat) is the same surface the generation path uses.",
     "portedAgainst": {
@@ -163,24 +159,48 @@
     "area": "storage",
     "spec": "docs/plans/rust-rune-port/storage.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bot-runtime/tests/parity/durable_jobs_service.rs"
+    ],
+    "reason": "V7-9: aiden-bot-runtime durable_jobs/service.rs. As in TS, no production host constructs it yet.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "71a3224164f44b583364d3403e701efdb3a11cd2fad137ba1b2a121166f2350b"
+    }
   },
   {
     "ts": "main/services/durable-jobs/store.test.ts",
     "area": "storage",
     "spec": "docs/plans/rust-rune-port/storage.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bot-runtime/tests/parity/durable_jobs_store.rs"
+    ],
+    "reason": "V7-9: aiden-bot-runtime durable_jobs/store.rs over real SQLite files and processes. As in TS, no production host constructs it yet.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "b2a62aa6cd0bb3305a75cb9141066c4de161bdb9c78dcdcfc452374d81bec1ea"
+    }
   },
   {
     "ts": "main/services/durable-jobs/worker.test.ts",
     "area": "storage",
     "spec": "docs/plans/rust-rune-port/storage.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bot-runtime/tests/parity/durable_jobs_worker.rs"
+    ],
+    "reason": "V7-9: aiden-bot-runtime durable_jobs/worker.rs. As in TS, no production host constructs it yet.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "3cbd1096e3420ff5290a50d348c795eff1c4e570cf33c5a732649abf498fe641"
+    }
   },
   {
     "ts": "main/services/empty-chat-migration.test.ts",
@@ -447,8 +467,16 @@
     "area": "storage",
     "spec": "docs/plans/rust-rune-port/storage.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.7",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-agent-runtime/tests/parity/workflow_evidence_store.rs"
+    ],
+    "reason": "V7-9: aiden-agent-runtime workflow_evidence.rs, owned by EffectStore, which deletes and reconciles it with the chat.",
+    "portedAgainst": {
+      "commit": "2e21b8587",
+      "sha256": "0c2d07d26d2cbbb448dec66068d5e7a4d22cb1e16b1cc458ccd03a9f3d885f54"
+    }
   },
   {
     "ts": "main/services/workspace-memory-facts.test.ts",

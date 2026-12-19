@@ -9,6 +9,7 @@ mod app_server_b {
     pub mod app_server_process;
     pub mod app_tool;
     pub mod app_toolchain;
+    pub mod background_jobs;
     pub mod design_app_handler;
     pub mod design_app_template;
     pub mod main_harness;

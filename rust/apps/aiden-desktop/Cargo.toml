@@ -19,6 +19,9 @@ path = "src/main.rs"
 distribution = ["aiden-analytics/distribution"]
 
 [dependencies]
+aiden-feature-images.workspace = true
+aiden-create-images.workspace = true
+aiden-image-generation.workspace = true
 rune = { workspace = true, features = ["native-file-dialog", "hunspell", "tooling"] }
 rune-kit.workspace = true
 rune-core.workspace = true
