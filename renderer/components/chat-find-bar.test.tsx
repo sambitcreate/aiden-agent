@@ -15,7 +15,9 @@ import {
   type TurnDeckLiveGroupingState,
 } from "../lib/turn-deck";
 import { LiveTurnStore } from "../lib/live-turn-store";
-import type { ChatMessage } from "../lib/types";
+import { jumpToLocalWindowMessage } from "../lib/chat-window-paging";
+import { queryKeys } from "../lib/queries";
+import type { Chat, ChatMessage } from "../lib/types";
 import { chatFindStatus, findChatMatches } from "../lib/chat-find";
 import { CommandSystemProvider, useCommandSystem } from "../lib/command-system";
 import type { CommandId } from "../shared/keybindings";
@@ -750,4 +752,69 @@ test("ChatFindBar with localSearch jumps to an unloaded older turn in TurnDeck v
     cleanup();
     queryClient.clear();
   }
+});
+
+test("jumpToLocalWindowMessage reports false for superseded or cross-chat responses and supersedes in-flight jumps on fast path", async () => {
+  const pendingResolvers = new Map<string, (chat: Chat) => void>();
+  installBotTestIpc({
+    "chats:getWindow": (chatId: unknown, options: unknown) => {
+      const id = String(chatId);
+      const around = (options as { around?: string })?.around ?? "";
+      return new Promise((resolve) => {
+        pendingResolvers.set(`${id}:${around}`, (chat) =>
+          resolve({
+            chat,
+            hasOlder: false,
+            hasNewer: false,
+            totalMessageCount: chat.messages.length,
+            windowStartIndex: 0,
+            revision: `${chat.updatedAt}:${chat.messages.length}`,
+            cursorFound: true,
+            imageArtifactRecoveryPending: false,
+            imageArtifactRecoveryUnavailable: false,
+            reconciliation: null,
+          }),
+        );
+      });
+    },
+  });
+  const qc = createTestQueryClient();
+  const baseChat = (id: string, msgId: string): Chat => ({
+    id,
+    title: id,
+    workspaceId: "ws-1",
+    createdAt: 1,
+    updatedAt: 1,
+    messages: [{ id: msgId, role: "user", content: msgId, createdAt: 1 }],
+  });
+  qc.setQueryData(queryKeys.chat("chat-1"), baseChat("chat-1", "m-current"));
+  const ctx = {
+    qc,
+    chatIdRef: { current: "chat-1" },
+    windowLoadInFlightRef: { current: null as string | null },
+    windowEpochRef: { current: 0 },
+    windowRequestSeqRef: { current: 0 },
+  };
+
+  // Start an async jump to m-old, then supersede it with a fast-path jump to m-current.
+  const staleJump = jumpToLocalWindowMessage(ctx, "m-old");
+  const fastJumpApplied = await jumpToLocalWindowMessage(ctx, "m-current");
+  assert.equal(fastJumpApplied, true);
+
+  pendingResolvers.get("chat-1:m-old")?.(baseChat("chat-1", "m-old"));
+  assert.equal(
+    await staleJump,
+    false,
+    "superseded async jump returns false instead of overwriting selection",
+  );
+  assert.equal(qc.getQueryData<Chat>(queryKeys.chat("chat-1"))?.messages[0]?.id, "m-current");
+
+  // Start another async jump on chat-1, switch to chat-2 before it resolves: must return false.
+  const crossChatJump = jumpToLocalWindowMessage(ctx, "m-other");
+  ctx.chatIdRef.current = "chat-2";
+  ctx.windowEpochRef.current += 1;
+  pendingResolvers.get("chat-1:m-other")?.(baseChat("chat-1", "m-other"));
+  assert.equal(await crossChatJump, false, "cross-chat jump returns false after chat switch");
+
+  qc.clear();
 });

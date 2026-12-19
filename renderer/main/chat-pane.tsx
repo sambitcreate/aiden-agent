@@ -1289,10 +1289,16 @@ export function ChatPane({ chatId }: { chatId: string }) {
   const handleJumpToMessage = React.useCallback(
     async (messageId: string) => {
       if (openedDraft) return;
+      const initiatingChatId = chatIdRef.current;
+      const initiatingEpoch = windowEpochRef.current;
       const mod = await loadChatWindowPaging();
-      await mod.jumpToLocalWindowMessage(localWindowPagingContext, messageId);
+      if (chatIdRef.current !== initiatingChatId || windowEpochRef.current !== initiatingEpoch) {
+        return;
+      }
+      const applied = await mod.jumpToLocalWindowMessage(localWindowPagingContext, messageId);
+      if (!applied || chatIdRef.current !== initiatingChatId) return;
       setTurnJump((current) => ({
-        chatId: chatIdRef.current,
+        chatId: initiatingChatId,
         messageId,
         nonce: (current?.nonce ?? 0) + 1,
       }));
