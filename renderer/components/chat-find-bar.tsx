@@ -138,7 +138,9 @@ export function ChatFindBar({
   const [remoteTruncated, setRemoteTruncated] = React.useState(false);
   const [current, setCurrent] = React.useState(0);
   const localSearchRef = React.useRef(localSearch);
-  localSearchRef.current = localSearch;
+  React.useInsertionEffect(() => {
+    localSearchRef.current = localSearch;
+  }, [localSearch]);
   const rawRemoteMatchesRef = React.useRef<ChatSearchMatch[]>([]);
   const pendingJumpRef = React.useRef<ChatSearchMatch | null>(null);
   const searchSeqRef = React.useRef(0);
@@ -226,6 +228,7 @@ export function ChatFindBar({
   );
 
   // Search now, and again whenever the transcript changes under the query.
+  // check-aiden-rules: allow no-unreasoned-state-sync syncs DOM transcript MutationObserver and CSS highlight matches with query state
   React.useEffect(() => {
     const transcript = transcriptOf(barRef.current);
     if (!transcript) return;
