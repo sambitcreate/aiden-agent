@@ -19,6 +19,7 @@ const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url))
 // secondary surfaces. Raise it deliberately, with a reason in the PR, rather
 // than to make CI pass.
 export const MAIN_WINDOW_INITIAL_JS_BUDGET = Object.freeze({ raw: 2_400_000, gzip: 787_000 });
+export const FORBIDDEN_MAIN_WINDOW_INITIAL_CHUNKS = Object.freeze([/workspace-artifacts-view/iu]);
 
 const TAG = /<(script|link)\b[^>]*>/giu;
 const REMOTE_URL = /^[a-z][a-z0-9+.-]*:/iu;
@@ -274,10 +275,21 @@ export async function measureInitialJavaScript(htmlPath) {
   };
 }
 
-export function budgetViolations(measurement, budget = MAIN_WINDOW_INITIAL_JS_BUDGET) {
-  return ["raw", "gzip"]
+export function budgetViolations(
+  measurement,
+  budget = MAIN_WINDOW_INITIAL_JS_BUDGET,
+  forbiddenChunks = FORBIDDEN_MAIN_WINDOW_INITIAL_CHUNKS,
+) {
+  const sizeViolations = ["raw", "gzip"]
     .filter((kind) => measurement[kind] > budget[kind])
     .map((kind) => `${kind} ${measurement[kind]} B exceeds the ${budget[kind]} B budget`);
+  const chunkViolations = (measurement.files ?? []).flatMap((file) => {
+    const basename = path.basename(file.source);
+    return forbiddenChunks
+      .filter((pattern) => pattern.test(basename))
+      .map((pattern) => `forbidden lazy chunk ${file.source} matches ${pattern}`);
+  });
+  return [...sizeViolations, ...chunkViolations];
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
