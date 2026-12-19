@@ -61,25 +61,6 @@ function fillSolidPowerlineSeparator(
   context.fill();
 }
 
-export function ghosttyTextRunEnd(
-  cells: readonly GhosttyCell[],
-  start: number,
-  sameStyle: (cell: GhosttyCell) => boolean,
-): number {
-  let end = start + 1;
-  while (end < cells.length) {
-    const next = cells[end];
-    if (!next) break;
-    if (next.wide === GHOSTTY_CELL_WIDE.spacerTail) {
-      end += 1;
-      continue;
-    }
-    if (next.text.length === 0 || isSolidPowerlineSeparator(next.text) || !sameStyle(next)) break;
-    end += 1;
-  }
-  return end;
-}
-
 interface CachedFontTuple {
   readonly fontSize: number;
   readonly fontFamily: string;

@@ -135,10 +135,6 @@ export function useChatActivityState(paneChatId?: string): ChatActivityState {
   }, [raw, ids, paneChatId]);
 }
 
-export function useActiveChatIds(paneChatId?: string): ReadonlySet<string> {
-  return useChatActivityState(paneChatId).activeChatIds;
-}
-
 function useNotificationSnapshot(
   channel: string,
   read: () => Promise<unknown>,

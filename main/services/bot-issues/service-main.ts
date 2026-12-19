@@ -175,14 +175,6 @@ async function runReminderSweep(): Promise<boolean> {
   return hasPending;
 }
 
-/**
- * The one reminder for every Bot's asks still waiting on the person after
- * hours. A Bot that fails is skipped and tried again on the next sweep.
- */
-export async function remindWaitingBotIssues(): Promise<void> {
-  await runReminderSweep();
-}
-
 function sweep(): void {
   if (sweeping) return;
   raisedSinceSweep = false;

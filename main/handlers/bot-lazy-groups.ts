@@ -831,7 +831,6 @@ export const BOT_COMPUTER_CHANNELS = BOT_COMPUTER_IPC_GROUP.channels;
 export const BOT_READ_CHANNELS = BOT_READ_IPC_GROUP.channels;
 export const BOT_CHANNELS = BOT_IPC_GROUP.channels;
 export const BOT_BUBBLE_CHANNELS = BOT_BUBBLE_IPC_GROUP.channels;
-export const BOT_WORKSPACE_CHAT_CHANNELS = BOT_WORKSPACE_CHAT_IPC_GROUP.channels;
 
 export interface BotSurfaceLazyGroupOptions<TEvent = unknown> {
   capabilities: Pick<HostPlatformCapabilities, "bots" | "botComputers">;

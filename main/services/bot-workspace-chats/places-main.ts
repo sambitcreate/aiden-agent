@@ -12,7 +12,6 @@ import { hostPlatformCapabilities } from "../host-platform-capabilities.js";
 import type { Workspace } from "../types.js";
 import {
   BotChatPlaceStore,
-  botChatPlaceApproval,
   emptyBotChatPlacesDocument,
   parseBotChatPlacesDocument,
   type BotChatPlacesDocument,
@@ -49,15 +48,6 @@ export function isProjectWorkspace(workspace: Workspace): boolean {
     typeof workspace.folderPath === "string" &&
     workspace.folderPath.length > 0
   );
-}
-
-/** The approval this Bot's list gives a workspace now, its repository's for a managed worktree. */
-export async function botChatPlaceApprovalFor(botId: string, workspace: Workspace) {
-  const [places, workspaces] = await Promise.all([
-    botChatPlaces.list(botId),
-    configStore.listWorkspaces(),
-  ]);
-  return botChatPlaceApproval(places, workspace, workspaces);
 }
 
 function viewOf(workspace: Workspace, approval?: BotChatPlaceView["approval"]): BotChatPlaceView {

@@ -487,22 +487,6 @@ export function useDesignNodeAppLastSavedAt(appRoot: string | undefined): number
   return useDesignNodeSelector((state) => state.appLastSavedAt?.(appRoot) ?? null);
 }
 
-export function useDesignNodeContext(): DesignNodeContextValue {
-  const actions = React.useContext(DesignNodeActionsContext);
-  const store = React.useContext(DesignNodeStoreContext);
-  const legacy = React.useContext(DesignNodeContext);
-  const state = React.useSyncExternalStore(
-    store ? store.subscribe : noopSubscribe,
-    () => (store ? store.getSnapshot() : legacy),
-    () => (store ? store.getSnapshot() : legacy),
-  );
-  if (actions && state) {
-    return { ...actions, ...state };
-  }
-  if (!legacy) throw new Error("Design nodes render inside the design canvas.");
-  return legacy;
-}
-
 /** `aiden-design` addresses carry the file's version so a changed file reloads in place. */
 export function withVersion(url: string, version: number): string {
   return version > 0 ? `${url}?v=${version}` : url;

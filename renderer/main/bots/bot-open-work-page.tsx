@@ -1,5 +1,4 @@
 import * as React from "react";
-import { useNavigate } from "@tanstack/react-router";
 import { ChevronRight, ListTodo, Pencil, Plus } from "lucide-react";
 import {
   Button,
@@ -19,7 +18,6 @@ import {
   Textarea,
 } from "../../components/ui";
 import { botsApi } from "../../lib/ipc-bots";
-import { botChatPath } from "../../lib/bot-routes";
 import { userFacingErrorMessage } from "../../lib/ipc-error";
 import {
   BOT_OPEN_WORK_LIMITS as limits,
@@ -887,18 +885,5 @@ export function BotOpenWorkRow({
       <span className="text-small tabular-nums text-secondary">{countText}</span>
       <ChevronRight aria-hidden="true" className="size-4 shrink-0 text-tertiary" />
     </FieldRowButton>
-  );
-}
-
-export function BotOpenWorkPanelRow({ botId }: { botId: string }) {
-  const navigate = useNavigate();
-  return (
-    <BotOpenWorkRow
-      compact
-      botId={botId}
-      onOpen={() =>
-        void navigate({ ...botChatPath(botId), to: "/bots/$botId", search: { page: "open-work" } })
-      }
-    />
   );
 }

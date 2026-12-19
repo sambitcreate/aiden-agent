@@ -408,11 +408,3 @@ export function useLiveTurnSnapshot(store: LiveTurnStore | undefined): LiveTurnS
     getSnapshot,
   );
 }
-
-export function useLiveTurnSubagents(store: LiveTurnStore): LiveTurnSubagentsSnapshot {
-  return React.useSyncExternalStore(
-    store.subscribeSubagents,
-    store.getSubagentsSnapshot,
-    store.getSubagentsSnapshot,
-  );
-}

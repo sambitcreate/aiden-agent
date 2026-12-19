@@ -52,7 +52,6 @@ export const BOT_COMPUTER_LINUX_DISPLAY = "1280x800";
 
 /** Lume 0.8.0 requires macOS 14.0+ on Apple silicon to host Linux VMs. */
 export const BOT_COMPUTER_MIN_HOST_MACOS = "14.0";
-export const BOT_COMPUTER_LINUX_MIN_HOST_MACOS = BOT_COMPUTER_MIN_HOST_MACOS;
 
 /** Compare dotted macOS versions numerically ("14.4.1" >= "14.0"). */
 export function compareMacosVersions(left: string, right: string): number {
