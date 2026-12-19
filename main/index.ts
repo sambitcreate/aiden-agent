@@ -71,11 +71,7 @@ import { forwardTrackpadScrollEnd } from "./services/devices/trackpad-scroll-end
 import { getPreloadPath, getWindowUrl, rendererOrigin } from "./windows/window-paths.js";
 import { installMainWindowNavigation } from "./windows/main-window-navigation.js";
 import type { AppFrameRegistry } from "./services/design-canvas/app-frames/app-frame-registry.js";
-import {
-  installAppNetwork,
-  type AppNetwork,
-} from "./services/design-canvas/app-frames/app-network-main.js";
-import { createAppServiceWorkerOrigins } from "./services/design-canvas/app-frames/app-sw-origins.js";
+import type { AppNetwork } from "./services/design-canvas/app-frames/app-network-main.js";
 import { aidenLoopbackPorts } from "./services/loopback-ports.js";
 import { installMainWindowConsole } from "./windows/main-window-console.js";
 import { installAppBridge } from "./services/design-canvas/app-frames/app-bridge-main.js";
@@ -202,7 +198,6 @@ import {
   closeGuardSavingPrompt,
   type CloseGuardSources,
 } from "./services/close-guard-prompt.js";
-import { startDesignProtocol } from "./services/design-canvas/protocol-main.js";
 import {
   DESIGN_VIEWS_SHUTDOWN_DRAIN_BUDGET_MS,
   designCanvasLoader,
@@ -224,11 +219,6 @@ import { EmptyChatMigrationSnapshotError } from "./services/empty-chat-migration
 import { ensureUserDataDir } from "./services/data-store.js";
 import { recoverStagedArtifactsAtStartup } from "./services/staged-artifact-startup-recovery.js";
 import { cleanUpRetiredData } from "./services/retired-model-scoring-cleanup.js";
-import { cleanUpRetiredDesignSystemOffers } from "./services/design-canvas/retired-design-system-offers.js";
-import {
-  connectDesignAppJobs,
-  designAppRecoveryDone,
-} from "./services/design-canvas/app-jobs-bridge.js";
 import { initializeAidenLiveService } from "./services/aiden-live-thread-recovery.js";
 import { decideRendererRecovery } from "./services/renderer-crash-recovery.js";
 import { mainWindowState } from "./services/main-window-state.js";
@@ -403,6 +393,15 @@ const botStartupBundleModule = createLazyModule(async () => {
   ]);
   return { ...appService, ...connectionSetup };
 });
+const appNetworkModule = createLazyModule(
+  () => import("./services/design-canvas/app-frames/app-network-main.js"),
+);
+const appServiceWorkerOriginsModule = createLazyModule(
+  () => import("./services/design-canvas/app-frames/app-sw-origins.js"),
+);
+const designAppJobsBridgeModule = createLazyModule(
+  () => import("./services/design-canvas/app-jobs-bridge.js"),
+);
 
 function isAidenRemoteKeepingAppAlive(): boolean {
   return peekLoadedSubsystem("aidenRemote")?.aidenRemoteServiceKeepsApplicationAlive() === true;
@@ -3099,41 +3098,64 @@ if (!ownsSingleInstanceLock) {
       }
       // Live app frames' subscribers on both (D3–D8), before any window. With
       // live apps off nothing is subscribed; app service workers from earlier
-      // runs are still cleared (S76).
-      appNetwork = installAppNetwork({
-        enabled: designLiveEnabled(),
-        webRequest: defaultWebRequest,
-        permissions: defaultPermissions,
-        isAppOrigin: (origin) => {
-          const dc = peekLoadedSubsystem("designCanvas");
-          return dc
-            ? dc.designAppServers.isAppOrigin(origin) || dc.designBoardServers.isBoardOrigin(origin)
-            : false;
-        },
-        appForOrigin: (origin) => {
-          const dc = peekLoadedSubsystem("designCanvas");
-          return dc
-            ? (dc.designAppServers.appForOrigin(origin) ??
-                dc.designBoardServers.boardForOrigin(origin))
-            : undefined;
-        },
-        mainContents: () =>
-          mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents : null,
-        rendererOrigin: rendererOrigin(),
-        loopbackPorts: aidenLoopbackPorts,
-        commandLine: app.commandLine,
-        inspectorUrl: () => inspectorUrl(),
-        serviceWorkers: createAppServiceWorkerOrigins({
-          file: path.join(app.getPath("userData"), "design", "app-sw-origins.json"),
-          session: session.defaultSession,
-          log: (event) => logger.warn("design", event),
-        }),
-        log: (event, fields) => logger.warn("design", event, fields),
-        recordFile: isPackagedRuntime()
-          ? undefined
-          : process.env.AIDEN_E2E_DESIGN_LIVE_RECORD || undefined,
-      });
-      appFrameRegistry = appNetwork?.registry ?? null;
+      // runs are still cleared (S76) if any were recorded on disk.
+      const appSwOriginsFile = path.join(app.getPath("userData"), "design", "app-sw-origins.json");
+      if (designLiveEnabled()) {
+        const [{ installAppNetwork }, { createAppServiceWorkerOrigins }] = await Promise.all([
+          appNetworkModule.load(),
+          appServiceWorkerOriginsModule.load(),
+        ]);
+        appNetwork = installAppNetwork({
+          enabled: true,
+          webRequest: defaultWebRequest,
+          permissions: defaultPermissions,
+          isAppOrigin: (origin) => {
+            const dc = peekLoadedSubsystem("designCanvas");
+            return dc
+              ? dc.designAppServers.isAppOrigin(origin) ||
+                  dc.designBoardServers.isBoardOrigin(origin)
+              : false;
+          },
+          appForOrigin: (origin) => {
+            const dc = peekLoadedSubsystem("designCanvas");
+            return dc
+              ? (dc.designAppServers.appForOrigin(origin) ??
+                  dc.designBoardServers.boardForOrigin(origin))
+              : undefined;
+          },
+          mainContents: () =>
+            mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents : null,
+          rendererOrigin: rendererOrigin(),
+          loopbackPorts: aidenLoopbackPorts,
+          commandLine: app.commandLine,
+          inspectorUrl: () => inspectorUrl(),
+          serviceWorkers: createAppServiceWorkerOrigins({
+            file: appSwOriginsFile,
+            session: session.defaultSession,
+            log: (event) => logger.warn("design", event),
+          }),
+          log: (event, fields) => logger.warn("design", event, fields),
+          recordFile: isPackagedRuntime()
+            ? undefined
+            : process.env.AIDEN_E2E_DESIGN_LIVE_RECORD || undefined,
+        });
+        appFrameRegistry = appNetwork?.registry ?? null;
+      } else {
+        appNetwork = null;
+        appFrameRegistry = null;
+        if (existsSync(appSwOriginsFile)) {
+          void appServiceWorkerOriginsModule
+            .load()
+            .then(({ createAppServiceWorkerOrigins }) =>
+              createAppServiceWorkerOrigins({
+                file: appSwOriginsFile,
+                session: session.defaultSession,
+                log: (event) => logger.warn("design", event),
+              }).clear(),
+            )
+            .catch(() => undefined);
+        }
+      }
       const runtimeProfile = currentRuntimeProfile();
       writeDiagnosticEvent({
         level: "info",
@@ -3178,10 +3200,22 @@ if (!ownsSingleInstanceLock) {
       // Telegram leftovers. Local, never awaited, never rejects; retried next launch.
       void cleanUpRetiredData();
       // Delete-only: v1's design-system offer log and its key (3d, S114). Local, never rejects.
-      void cleanUpRetiredDesignSystemOffers(undefined, {
-        onFailure: (file) =>
-          logger.debug("design-mode", `Could not remove ${file}; it will be retried next launch.`),
-      });
+      void import("./services/design-canvas/retired-design-system-offers.js")
+        .then(({ cleanUpRetiredDesignSystemOffers }) =>
+          cleanUpRetiredDesignSystemOffers(undefined, {
+            onFailure: (file) =>
+              logger.debug(
+                "design-mode",
+                `Could not remove ${file}; it will be retried next launch.`,
+              ),
+          }),
+        )
+        .catch((error: unknown) =>
+          logger.debug(
+            "design-mode",
+            `Could not load retired design-system offer cleanup: ${String(error)}`,
+          ),
+        );
       // Finish a workspace memory move that a busy database or a crash left
       // pending after Change folder. Local; reads one small file when idle.
       void import("./services/folder-memory-moves-main.js")
@@ -3239,7 +3273,10 @@ if (!ownsSingleInstanceLock) {
       // Design mode frames workspace files only through granted aiden-design:// hosts. It is
       // registered before the window loads: a page only reaches the schemes handled when it
       // loaded, so the canvas's own <img> frames would otherwise fail with an unknown scheme.
-      if (designModeEnabled()) startDesignProtocol();
+      if (designModeEnabled()) {
+        const { startDesignProtocol } = await import("./services/design-canvas/protocol-main.js");
+        startDesignProtocol();
+      }
       // Stored chat images load via aiden-attachment:// <img> tags in the main window, so the
       // handler must exist before the document commits (same Electron URLLoaderFactory rule).
       registerChatAttachmentProtocol();
@@ -3409,7 +3446,12 @@ if (!ownsSingleInstanceLock) {
           startFollowThrough,
         },
         { piCompactionSessionStore },
-      ] = await Promise.all([followThroughModule.load(), piCompactionSessionStoreModule.load()]);
+        { connectDesignAppJobs, designAppRecoveryDone },
+      ] = await Promise.all([
+        followThroughModule.load(),
+        piCompactionSessionStoreModule.load(),
+        designAppJobsBridgeModule.load(),
+      ]);
       // Design mode's live apps run as background jobs; connect once follow-through loads.
       connectDesignAppJobs({
         jobs: backgroundJobs,
