@@ -1838,3 +1838,72 @@ test(
     });
   },
 );
+
+test("markRecoveryRecordedBatch commits multiple effects atomically in one transaction and rolls back on mismatch", async () => {
+  await withTempDirectory(async (directory) => {
+    const readRevision = (): number => {
+      const db = new DatabaseSync(path.join(directory, SQLITE_STORE_NAME), { readOnly: true });
+      try {
+        return Number(
+          (db.prepare("SELECT revision FROM metadata WHERE id = 1").get() as { revision: number })
+            .revision,
+        );
+      } finally {
+        db.close();
+      }
+    };
+    const store = makeStore(directory, 10);
+    await store.initialize();
+    const op = operation();
+    await store.startOperation(op);
+    const first = effect(op, "eff-batch-1", { toolCallId: "tc-1" });
+    const second = effect(op, "eff-batch-2", { toolCallId: "tc-2" });
+    await store.prepareEffect(first);
+    await store.prepareEffect(second);
+    await store.markEffectDispatchStarted(effectOwner(first));
+    await store.markEffectDispatchStarted(effectOwner(second));
+    await store.finishEffect({
+      ...effectOwner(first),
+      state: "completed",
+      terminalDigest: piRuntimeTerminalDigest("batch-1-ok"),
+    });
+    await store.finishEffect({
+      ...effectOwner(second),
+      state: "remote_error",
+      terminalDigest: piRuntimeTerminalDigest("batch-2-err"),
+    });
+
+    assert.deepEqual(await store.markRecoveryRecordedBatch([]), []);
+
+    // A mismatched entry rolls back the whole batch without partially recording the first effect.
+    await assert.rejects(
+      () =>
+        store.markRecoveryRecordedBatch([
+          effectOwner(first),
+          { ...effectOwner(second), runId: "wrong-run" },
+        ]),
+      /ownership mismatch/u,
+    );
+    assert.equal((await store.listEffectsNeedingRecoveryByChat(op.chatId)).length, 2);
+
+    const beforeRevision = readRevision();
+    const recorded = await store.markRecoveryRecordedBatch([
+      effectOwner(first),
+      effectOwner(second),
+    ]);
+    assert.equal(recorded.length, 2);
+    assert.ok(recorded.every((item) => item.recoveryRecordedAt !== undefined));
+    assert.equal(readRevision(), beforeRevision + 1);
+    assert.deepEqual(await store.listEffectsNeedingRecoveryByChat(op.chatId), []);
+
+    // Repeating an already-recorded batch is idempotent and does not bump revision.
+    const repeated = await store.markRecoveryRecordedBatch([
+      effectOwner(first),
+      effectOwner(second),
+    ]);
+    assert.equal(repeated.length, 2);
+    assert.equal(readRevision(), beforeRevision + 1);
+
+    store.close();
+  });
+});

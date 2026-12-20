@@ -1,4 +1,7 @@
-import { isBotMessageRequestId } from "../../../renderer/shared/bot-messages.js";
+import {
+  BOT_CHAT_BRIDGE_REQUEST_PREFIX,
+  isBotMessageRequestId,
+} from "../../../renderer/shared/bot-messages.js";
 // The `bot_memory` tool (spec 2026-10-09 §7).
 //
 // Main-owned and needs no file authority or approval: it writes only this
@@ -252,6 +255,7 @@ export function botMemoryAllowed(requestIds: readonly (string | undefined)[]): b
     !requestIds.some(
       (id) =>
         isBotMessageRequestId(id) ||
+        id?.startsWith(BOT_CHAT_BRIDGE_REQUEST_PREFIX) ||
         id?.startsWith("peer:") ||
         id?.startsWith("routine:") ||
         // An input kept from a removed channel is never the person's.
@@ -269,7 +273,10 @@ export function withBotMemoryIngress(
     if (name === BOT_MEMORY_TOOL_NAME) return botMemoryAllowed(requestIds);
     if (
       name === "bot_recall" &&
-      (requestIds.length === 0 || requestIds.some(isBotMessageRequestId))
+      (requestIds.length === 0 ||
+        requestIds.some(
+          (id) => isBotMessageRequestId(id) || id?.startsWith(BOT_CHAT_BRIDGE_REQUEST_PREFIX),
+        ))
     )
       return false;
     return base(name, requestIds);

@@ -53,6 +53,7 @@ export const settingsDescriptions = (
   appearance:
     "Pick a theme, choose when Aiden uses its light or dark look, and set how wide conversations read.",
   storage: `See how much disk Aiden uses on this ${computer}, and clear out what you no longer need.`,
+  experiments: "Opt-in early features you can turn on and test.",
   about: "App information, updates, and diagnostics.",
 });
 
