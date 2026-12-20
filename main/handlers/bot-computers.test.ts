@@ -21,11 +21,12 @@ import {
   BotComputerTakenOverError,
   type BotComputerPointer,
 } from "../services/bot-computers/types.js";
+import { createBotComputerHandlers, type BotComputerHandlerPorts } from "./bot-computers.js";
 import {
-  registerBotComputerHandlers,
-  type BotComputerHandlerDependencies,
-} from "./bot-computers.js";
-import { BOT_COMPUTER_CHANNELS as LAZY_BOT_COMPUTER_CHANNELS } from "./bot-lazy-groups.js";
+  BOT_COMPUTER_CHANNELS as LAZY_BOT_COMPUTER_CHANNELS,
+  BOT_COMPUTER_IPC_GROUP,
+} from "./bot-lazy-groups.js";
+import { bindTrustedIpcHandlersForTest } from "./test-support/trusted-ipc.js";
 
 const BOT = "bot:ada";
 
@@ -40,7 +41,7 @@ function fakeHost(control: ReturnType<typeof createBotComputerControl>) {
   const emit = (botId?: string) => {
     for (const listener of listeners) listener(botId);
   };
-  const host: BotComputerHandlerDependencies["host"] = {
+  const host: BotComputerHandlerPorts["host"] = {
     status: async (): Promise<BotComputersStatus> => ({
       setup,
       settings,
@@ -202,7 +203,7 @@ function fakeHost(control: ReturnType<typeof createBotComputerControl>) {
 /** A viewer whose grants wait until the test settles them, so cancellation can be seen. */
 function fakeViewer() {
   const grants: { botId: string; start: boolean; signal?: AbortSignal; settle(): void }[] = [];
-  const viewer: BotComputerHandlerDependencies["viewer"] = {
+  const viewer: BotComputerHandlerPorts["viewer"] = {
     grant: (botId, { start, signal }) =>
       new Promise<BotComputerViewerGrant>((resolve, reject) => {
         signal?.addEventListener("abort", () => reject(new Error("cancelled")), { once: true });
@@ -233,22 +234,25 @@ function setup() {
   const pointers = new Map<string, BotComputerPointer>();
   const handlers = new Map<string, (event: unknown, ...args: unknown[]) => unknown>();
   const broadcasts: { channel: string; payload: unknown }[] = [];
-  registerBotComputerHandlers({
-    handle: (channel, handler) => handlers.set(channel, handler),
-    host: fake.host,
-    viewer,
-    control,
-    sessions: { lastPointer: (botId) => pointers.get(botId) },
-    // The event's sender stands in for Electron's WebContents.
-    onSenderGone: (event, listener) => {
-      const sender = (event as { sender?: EventEmitter }).sender;
-      sender?.once("destroyed", listener);
-      return () => void sender?.off("destroyed", listener);
-    },
-    broadcast: (channel, payload) => broadcasts.push({ channel, payload }),
-    botExists: async (botId) => botId === BOT,
-    coalesceMs: 20,
-  });
+  bindTrustedIpcHandlersForTest(
+    BOT_COMPUTER_IPC_GROUP,
+    (channel, handler) => handlers.set(channel, handler),
+    createBotComputerHandlers({
+      host: fake.host,
+      viewer,
+      control,
+      sessions: { lastPointer: (botId) => pointers.get(botId) },
+      // The event's sender stands in for Electron's WebContents.
+      onSenderGone: (event, listener) => {
+        const sender = (event as { sender?: EventEmitter }).sender;
+        sender?.once("destroyed", listener);
+        return () => void sender?.off("destroyed", listener);
+      },
+      broadcast: (channel, payload) => broadcasts.push({ channel, payload }),
+      botExists: async (botId) => botId === BOT,
+      coalesceMs: 20,
+    }),
+  );
   const invokeFrom = (event: unknown, channel: string, ...args: unknown[]) => {
     const handler = handlers.get(channel);
     if (!handler) throw new Error(`No handler for ${channel}`);
@@ -496,15 +500,18 @@ test("Linux host maxRunningLimit up to 4 is honored by updateSettings while valu
   });
   const { viewer } = fakeViewer();
   const handlers = new Map<string, (event: unknown, ...args: unknown[]) => unknown>();
-  registerBotComputerHandlers({
-    handle: (channel, handler) => handlers.set(channel, handler),
-    host: fake.host,
-    viewer,
-    control,
-    sessions: { lastPointer: () => undefined },
-    broadcast: () => undefined,
-    botExists: async () => true,
-  });
+  bindTrustedIpcHandlersForTest(
+    BOT_COMPUTER_IPC_GROUP,
+    (channel, handler) => handlers.set(channel, handler),
+    createBotComputerHandlers({
+      host: fake.host,
+      viewer,
+      control,
+      sessions: { lastPointer: () => undefined },
+      broadcast: () => undefined,
+      botExists: async () => true,
+    }),
+  );
   const invoke = (channel: string, ...args: unknown[]) =>
     Promise.resolve(handlers.get(channel)!.call(null, {}, ...args));
   await assert.rejects(invoke(BOT_COMPUTER_CHANNELS.updateSettings, { maxRunning: 5 }));

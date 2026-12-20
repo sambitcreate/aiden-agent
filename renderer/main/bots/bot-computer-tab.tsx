@@ -28,7 +28,7 @@ import { botComputersApi } from "../../lib/ipc-bots";
 import { userFacingErrorMessage } from "../../lib/ipc-error";
 import { useBots } from "../../lib/queries-bots";
 import { useBotComputersCache, useBotComputersStatus } from "../../lib/use-bot-computers";
-import { useBotLive } from "../../lib/use-bot-live";
+import { useBotLiveCommitted } from "../../lib/use-bot-live";
 import { useDeviceScreenWheel } from "../../lib/use-device-screen-wheel";
 import { useDeviceStream } from "../../lib/use-device-stream";
 import { cn } from "../../lib/ui-utils";
@@ -150,7 +150,7 @@ export function BotComputerSignInReveal({
   controller: BotComputerStatus["controller"] | undefined;
   onReveal(): void;
 }) {
-  const live = useBotLive(botId);
+  const live = useBotLiveCommitted(botId);
   const handoff = live.stale ? null : (live.snapshot?.handoff ?? null);
   const waitId = handoff?.target === "computer" ? handoff.waitId : null;
   const revealed = React.useRef<string | null>(null);

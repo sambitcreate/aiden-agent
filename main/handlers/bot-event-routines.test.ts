@@ -5,7 +5,9 @@ import * as path from "node:path";
 import test, { after } from "node:test";
 import { createBotEventRoutineStore } from "../services/bot-routine-events/store.js";
 import { createBotUrlWatchAuthority } from "../services/bot-routine-events/url-watch-authority.js";
-import { registerBotEventRoutineHandlers } from "./bot-event-routines.js";
+import { createBotEventRoutineHandlers } from "./bot-event-routines.js";
+import { BOT_IPC_GROUP } from "./bot-lazy-groups.js";
+import { bindTrustedIpcHandlersForTest } from "./test-support/trusted-ipc.js";
 
 const roots: string[] = [];
 after(() => {
@@ -30,12 +32,15 @@ function register(link: string | null = "http://mac.local:4567") {
     urlWatchAuthority: authority,
   });
   const handlers = new Map<string, (event: unknown, input: unknown) => unknown>();
-  registerBotEventRoutineHandlers({
-    handle: (channel, handler) => handlers.set(channel, handler as never),
-    store,
-    linkFor: async (token) => (link ? `${link}/hooks/bot-routines/${token}` : null),
-    changed: () => undefined,
-  });
+  bindTrustedIpcHandlersForTest(
+    BOT_IPC_GROUP,
+    (channel, handler) => handlers.set(channel, handler as never),
+    createBotEventRoutineHandlers({
+      store,
+      linkFor: async (token) => (link ? `${link}/hooks/bot-routines/${token}` : null),
+      changed: () => undefined,
+    }),
+  );
   return {
     invoke: (channel: string, input: unknown) => Promise.resolve(handlers.get(channel)!({}, input)),
     store,

@@ -1,4 +1,6 @@
 import { createWorkspaceFilesTouchedNotifier } from "./workspace-files-touched.js";
+import { commandOutputHub } from "./command-output-hub.js";
+import type { CommandOutputSnapshot } from "../../renderer/shared/command-output.js";
 import { aidenAppNavigation } from "./aiden-app-navigation.js";
 import type { AgentNoticeV1 } from "../../renderer/shared/agent-notices.js";
 import { botFullComputerLabel } from "../../renderer/shared/bot-capabilities.js";
@@ -7,11 +9,14 @@ import { aidenAppToolUnavailableReason, createAidenAppTools } from "./aiden-app-
 import { appControlsService } from "./app-controls-main.js";
 import {
   decideGenerationTerminal,
+  hasVisibleAssistantOutput,
   runAdmittedGeneration,
   runEveryStep,
   settleGenerationOwnership,
+  shouldSkipEmptyCancelledReply,
   type GenerationOwnershipEntry,
 } from "./generation-settlement.js";
+import type { ChatCancelOptions } from "./chat-cancel.js";
 import type { AppControlPanel } from "../../renderer/shared/app-controls.js";
 import { canUseProviderAuthenticatedMcp } from "./mcp-provider-auth-core.js";
 import { providerRegistry } from "./provider-registry.js";
@@ -385,7 +390,10 @@ import {
   chatStoreInitializationTerminalAppend,
   persistGenerationInitializationTerminal,
 } from "./generation-initialization-terminal.js";
-import type { GenerationCancellationOrigin } from "../../renderer/shared/generation-timeline.js";
+import type {
+  GenerationCancellationOrigin,
+  GenerationTimeline,
+} from "../../renderer/shared/generation-timeline.js";
 import {
   assertGenerationContextCapacity,
   updateGenerationContextOptions,
@@ -393,6 +401,7 @@ import {
   createGenerationContextTransform,
   modelRetainsSystemUpdates,
 } from "./generation-context.js";
+import { defaultMediaLimitStore, mediaRouteForModel } from "./media-limit.js";
 import { chatTurnPromptCache, promptCacheTtlMs } from "./prompt-cache-lifetimes.js";
 import {
   chatPromptCacheTelemetry,
@@ -1001,6 +1010,7 @@ interface OwnerBoundGeneration extends GenerationOwnershipEntry {
   stopCacheWarming?: () => void;
   cancelRequested: boolean;
   cancellationOrigin?: GenerationCancellationOrigin;
+  takeBackOnEmpty?: boolean;
   rendererDetached: boolean;
   /** Nobody attends this run's prompts, so a refused one is not left for the Inbox. */
   promptsUnattended: boolean;
@@ -1013,6 +1023,8 @@ interface ActiveGeneration extends OwnerBoundGeneration {
   agent: PiAgentRuntimeHarness;
   /** Set when a computer_use or fill_form call first reaches the access gate. */
   computerUseActivated?: boolean;
+  /** Set when mid-flight run input (steer/queue/notice) commits to the chat during this run. */
+  midFlightInputCommitted?: boolean;
   completion: Promise<void> | null;
   /** A steered send stops this run's still-running subagents. */
   stopSubagentsForGuidance?: () => void;
@@ -1026,6 +1038,8 @@ interface ActiveGeneration extends OwnerBoundGeneration {
   leadChatInput?: ChatRunInputGenerationRef["leadChatInput"];
   /** A notice quoting outside text was saved into the run. */
   outsideInput?: ChatRunInputGenerationRef["outsideInput"];
+  /** Full timeline snapshot getter for revision-gap fallback. */
+  timelineSnapshot?: () => { timeline: GenerationTimeline; revision: number };
 }
 
 const active = new Map<string, ActiveGeneration>();
@@ -1060,7 +1074,13 @@ async function personSteeredStartedChat(chatId: string): Promise<void> {
 const runInputAdmission = createChatRunInputAdmission({
   active,
   isChatDeleting: (chatId) => chatDeletionGate.isDeleting(chatId),
-  appendMessage: (chatId, message, meta) => chatStore.appendMessage(chatId, message, meta),
+  appendMessage: async (chatId, message, meta) => {
+    const updated = await chatStore.appendMessage(chatId, message, meta);
+    for (const entry of active.values()) {
+      if (entry.chatId === chatId) entry.midFlightInputCommitted = true;
+    }
+    return updated;
+  },
   readChat: (chatId) => chatStore.get(chatId),
   // A steer or follow-up is the person writing in the chat, so it ends a
   // snooze, and a chat another chat started is theirs from now on (Phase 5).
@@ -1366,6 +1386,7 @@ function settleGeneration<Entry extends GenerationOwnershipEntry>(
   owners: Map<string, Entry>,
 ): void {
   desktopLiveAccumulator.delete(streamId);
+  commandOutputHub.releaseStream(streamId);
   if ("ownerInvalidationListeners" in entry && entry.ownerInvalidationListeners instanceof Set) {
     entry.ownerInvalidationListeners.clear();
   }
@@ -1911,10 +1932,25 @@ async function prepareGeneration(
   // The resolved runtime model is the connection-bound capability authority.
   // Display metadata must not re-enable an input that Pi or discovery rejected.
   const model = runtime.model;
-  assertCustomModelImageLimit(
-    runtime.provider.modelMetadata?.[model.id]?.overrides,
-    runtimeSupportsImages(model) ? chat.messages : chat.messages.slice(-1),
-  );
+  const supportsImages = runtimeSupportsImages(model);
+  const modelOverrides = runtime.provider.modelMetadata?.[model.id]?.overrides;
+  const mediaImageLimit = supportsImages
+    ? defaultMediaLimitStore.limitsFor(params.chatId, mediaRouteForModel(model)).maxImages
+    : undefined;
+  if (modelOverrides?.maxImages !== undefined) {
+    const effectiveMaxImages =
+      modelOverrides.maxImages === 0 || mediaImageLimit === undefined
+        ? modelOverrides.maxImages
+        : Math.min(modelOverrides.maxImages, mediaImageLimit);
+    assertCustomModelImageLimit(
+      { ...modelOverrides, maxImages: effectiveMaxImages },
+      supportsImages ? chat.messages : chat.messages.slice(-1),
+    );
+  } else if (supportsImages && mediaImageLimit !== undefined) {
+    // Refuse a single message whose own images exceed the media budget instead
+    // of silently dropping the person's attachments in the outbound request.
+    assertCustomModelImageLimit(undefined, chat.messages.slice(-1), mediaImageLimit);
+  }
   assertScheduledGenerationProvider(params.mode, runtime.provider, options.providerFingerprint);
   const assistantModelSelection = {
     providerId: runtime.provider.id,
@@ -1923,7 +1959,6 @@ async function prepareGeneration(
     modelName: model.name,
     providerFingerprint: scheduledProviderFingerprint(runtime.provider),
   };
-  const supportsImages = runtimeSupportsImages(model);
   try {
     options.onTurnSettings?.({
       agentSlider: settings.agentSlider,
@@ -5044,6 +5079,33 @@ export const llmClient = {
           ),
       });
     };
+    const canSuppressEmptyUserStop = (
+      cancellationOrigin: GenerationCancellationOrigin | undefined,
+      entry: Pick<OwnerBoundGeneration, "takeBackOnEmpty" | "rendererDetached"> & {
+        midFlightInputCommitted?: boolean;
+      },
+      extra?: {
+        hasVisibleOutput?: boolean;
+        timelineStatus?: ReturnType<GenerationTimelineProjector["snapshot"]>["status"];
+        undeliveredGuidanceCount?: number;
+        owedCommittedCount?: number;
+      },
+    ): boolean => {
+      const liveOwner = currentOwner();
+      return shouldSkipEmptyCancelledReply({
+        hasVisibleOutput: extra?.hasVisibleOutput ?? false,
+        timelineStatus: extra?.timelineStatus ?? "cancelled",
+        cancellationOrigin,
+        takeBackOnEmpty: entry.takeBackOnEmpty,
+        rendererDetached: entry.rendererDetached,
+        midFlightInputCommitted: entry.midFlightInputCommitted,
+        undeliveredGuidanceCount: extra?.undeliveredGuidanceCount,
+        owedCommittedCount: extra?.owedCommittedCount,
+        ownerKind: liveOwner.kind,
+        ownerId: liveOwner.id,
+        ownerDestroyed: liveOwner.isDestroyed(),
+      });
+    };
     escape.settle = async () => {
       const cancelled = initialization.cancelRequested || initialization.controller.signal.aborted;
       await persistInitializationTerminal(
@@ -5191,12 +5253,19 @@ export const llmClient = {
       );
     } catch (error) {
       if (initialization.cancelRequested || initialization.controller.signal.aborted) {
-        await persistInitializationTerminal("cancelled", initialization.cancellationOrigin);
+        const suppressEmptyStop = canSuppressEmptyUserStop(
+          initialization.cancellationOrigin,
+          initialization,
+        );
+        if (!suppressEmptyStop) {
+          await persistInitializationTerminal("cancelled", initialization.cancellationOrigin);
+        }
         sendGeneration(streamId, "chat:done", {
           streamId,
           content: "",
           cancelled: true,
           cancellationOrigin: initialization.cancellationOrigin,
+          ...(suppressEmptyStop ? { emptyOutput: true } : {}),
         });
         settleGeneration(streamId, params, initialization, initializing);
         return false;
@@ -5479,12 +5548,24 @@ export const llmClient = {
     }
 
     const deniedToolCalls = new Set<string>();
-    const timeline = new GenerationTimelineProjector(streamId, (snapshot) => {
-      sendGeneration(streamId, "chat:timeline", {
-        streamId,
-        timeline: snapshot,
-      });
-    });
+    const timeline = new GenerationTimelineProjector(
+      streamId,
+      (snapshot, revision) => {
+        sendGeneration(streamId, "chat:timeline", {
+          streamId,
+          revision,
+          timeline: snapshot,
+        });
+      },
+      Date.now,
+      (delta) => {
+        sendGeneration(streamId, "chat:timeline-step", {
+          streamId,
+          revision: delta.revision,
+          step: delta.step,
+        });
+      },
+    );
     // One access card per chat, asked on the first computer_use call. A deny
     // holds for the rest of this stream.
     const computerUseAccess = computerUse
@@ -5613,6 +5694,7 @@ export const llmClient = {
       reasoning: string,
       finalTimeline: ReturnType<GenerationTimelineProjector["snapshot"]>,
       providerFailure?: ProviderFailureV1,
+      terminalCounts?: { undeliveredGuidanceCount: number; owedCommittedCount: number },
     ) => {
       const foregroundSnapshots = subagentSupervisor?.snapshots() ?? [];
       const backgroundSnapshots =
@@ -5631,17 +5713,33 @@ export const llmClient = {
       const mergedSnapshots = [...foregroundSnapshots, ...backgroundSnapshots];
       const subagents = subagentMessageReference(streamId, mergedSnapshots);
       const assistantAttachments = uniqueResponseImages(sharedImages, displayedImages);
+      const hasVisibleOutput = hasVisibleAssistantOutput({
+        content,
+        timelineSteps: finalTimeline.steps,
+        hasSubagents: Boolean(subagents),
+        hasProviderFailure: Boolean(providerFailure),
+        attachmentCount: assistantAttachments.length,
+        htmlArtifactCount: displayedHtmlArtifacts.length,
+        uiVisualCount: displayedUiVisuals.length,
+        appPanelCount: appPanels.length,
+      });
+      const currentEntry = active.get(streamId) ?? initialization;
+      const suppressEmptyStop = canSuppressEmptyUserStop(
+        finalTimeline.cancellationOrigin,
+        currentEntry,
+        {
+          hasVisibleOutput,
+          timelineStatus: finalTimeline.status,
+          undeliveredGuidanceCount: terminalCounts?.undeliveredGuidanceCount ?? 0,
+          owedCommittedCount: terminalCounts?.owedCommittedCount ?? 0,
+        },
+      );
       if (
-        !content.trim() &&
-        !reasoning.trim() &&
-        finalTimeline.steps.length === 0 &&
-        finalTimeline.status !== "cancelled" &&
-        !subagents &&
-        !providerFailure &&
-        assistantAttachments.length === 0 &&
-        displayedHtmlArtifacts.length === 0 &&
-        displayedUiVisuals.length === 0 &&
-        appPanels.length === 0
+        suppressEmptyStop ||
+        (!hasVisibleOutput &&
+          !reasoning.trim() &&
+          finalTimeline.steps.length === 0 &&
+          finalTimeline.status !== "cancelled")
       ) {
         return {
           chat: undefined,
@@ -5650,6 +5748,7 @@ export const llmClient = {
           error: undefined,
           messageId: undefined,
           enqueueDeferredPostTurn: () => undefined,
+          ...(suppressEmptyStop ? { emptyOutput: true as const } : {}),
         };
       }
       try {
@@ -6275,6 +6374,7 @@ export const llmClient = {
         model,
         compactionEngine,
       );
+      const mediaRoute = mediaRouteForModel(model);
       const generationContextOptions = {
         compactionReserveTokens: compactionInputReserveTokens,
         contextWindow: model.contextWindow,
@@ -6286,6 +6386,7 @@ export const llmClient = {
         retainsSystemUpdates: modelRetainsSystemUpdates(model),
         promptSections: contextPromptSections,
         deferredTools,
+        mediaLimits: () => defaultMediaLimitStore.limitsFor(params.chatId, mediaRoute),
         // Every request drops removed memory facts and, after a compaction
         // inside the turn, states the current state again.
         // While the chat has a goal (until it is done or cleared), its
@@ -6370,6 +6471,8 @@ export const llmClient = {
         }),
         model,
         thinkingLevel,
+        mediaLimits: defaultMediaLimitStore,
+        mediaSessionId: params.chatId,
         journalMemoryFacts: async () =>
           memoryFactLinesInBranch(await journalWithForgottenFacts.getBranch()),
         settings: {
@@ -6563,15 +6666,15 @@ export const llmClient = {
           const { childChats } = await import("./chat-orchestration/child-chats-main.js");
           return childChats.interruptedStarts(params.chatId, starts);
         });
-        if (!piJournalless) {
-          for (const effect of recoveryEffects) {
-            await piRuntimeEffectStore.markRecoveryRecorded({
+        if (!piJournalless && recoveryEffects.length > 0) {
+          await piRuntimeEffectStore.markRecoveryRecordedBatch(
+            recoveryEffects.map((effect) => ({
               effectId: effect.effectId,
               operationId: effect.operationId,
               runId: effect.runId,
               chatId: effect.chatId,
-            });
-          }
+            })),
+          );
         }
       }
       currentPromptMessage = effectiveCurrentUser
@@ -8222,6 +8325,12 @@ export const llmClient = {
           }
           case "tool_execution_start":
             timeline.toolStarted(event.toolCallId, event.toolName, event.args);
+            if (event.toolName === "run_command") {
+              const publicId = timeline.publicToolCallId(event.toolCallId);
+              if (publicId) {
+                commandOutputHub.begin(streamId, publicId, currentOwnerDocumentId());
+              }
+            }
             sendGeneration(streamId, "chat:tool", {
               streamId,
               phase: "call",
@@ -8230,8 +8339,42 @@ export const llmClient = {
             break;
           case "tool_execution_update":
             timeline.toolRunning(event.toolCallId);
+            if (event.toolName === "run_command") {
+              const details = event.partialResult?.details as
+                | { kind?: unknown; text?: unknown; replaceTailChars?: unknown }
+                | undefined;
+              if (
+                details &&
+                details.kind === "command_output_chunk" &&
+                typeof details.text === "string" &&
+                details.text.length > 0
+              ) {
+                const publicId = timeline.publicToolCallId(event.toolCallId);
+                if (publicId) {
+                  const replaceTailChars =
+                    typeof details.replaceTailChars === "number" &&
+                    Number.isSafeInteger(details.replaceTailChars) &&
+                    details.replaceTailChars > 0
+                      ? details.replaceTailChars
+                      : undefined;
+                  commandOutputHub.append(
+                    streamId,
+                    publicId,
+                    details.text,
+                    currentOwnerDocumentId(),
+                    replaceTailChars !== undefined ? { replaceTailChars } : undefined,
+                  );
+                }
+              }
+            }
             break;
           case "tool_execution_end": {
+            if (event.toolName === "run_command") {
+              const publicId = timeline.publicToolCallId(event.toolCallId);
+              if (publicId) {
+                commandOutputHub.finish(streamId, publicId);
+              }
+            }
             // Nested calls emit their own events; the enclosing codemode usage
             // includes these again, so only the actual paid operation counts.
             turnUsage = addTurnUsage(
@@ -8311,12 +8454,19 @@ export const llmClient = {
       formFill?.revoke();
       await computerUse?.close().catch(() => {});
       if (initialization.cancelRequested || initialization.controller.signal.aborted) {
-        await persistInitializationTerminal("cancelled", initialization.cancellationOrigin);
+        const suppressEmptyStop = canSuppressEmptyUserStop(
+          initialization.cancellationOrigin,
+          initialization,
+        );
+        if (!suppressEmptyStop) {
+          await persistInitializationTerminal("cancelled", initialization.cancellationOrigin);
+        }
         sendGeneration(streamId, "chat:done", {
           streamId,
           content: "",
           cancelled: true,
           cancellationOrigin: initialization.cancellationOrigin,
+          ...(suppressEmptyStop ? { emptyOutput: true } : {}),
         });
         settleGeneration(streamId, params, initialization, initializing);
         return false;
@@ -8531,6 +8681,7 @@ export const llmClient = {
       workspaceId: initialization.workspaceId,
       cancelRequested: initialization.cancelRequested,
       cancellationOrigin: initialization.cancellationOrigin,
+      takeBackOnEmpty: initialization.takeBackOnEmpty,
       rendererDetached: initialization.rendererDetached,
       promptsUnattended: initialization.promptsUnattended,
       runsWorkflowResume,
@@ -8547,6 +8698,10 @@ export const llmClient = {
         runTaint?.markOutside();
       },
       outsideInput: () => runTaint?.markOutside(),
+      timelineSnapshot: () => ({
+        timeline: timeline.snapshot(),
+        revision: timeline.currentRevision(),
+      }),
       ...(chatHooks
         ? {
             inputHooks: {
@@ -8653,10 +8808,15 @@ export const llmClient = {
     active.set(streamId, activeGeneration);
     initializing.delete(streamId);
     let promotedRunAbandoned: Promise<void> | undefined;
-    const abandonPromotedRun = (status: "failed" | "cancelled"): Promise<void> => {
+    const abandonPromotedRun = (
+      status: "failed" | "cancelled",
+      options?: { skipPersistTerminal?: boolean },
+    ): Promise<void> => {
       // One teardown per run: the escape path may follow a teardown that failed.
       promotedRunAbandoned ??= (async () => {
-        await persistInitializationTerminal(status, activeGeneration.cancellationOrigin);
+        if (!options?.skipPersistTerminal) {
+          await persistInitializationTerminal(status, activeGeneration.cancellationOrigin);
+        }
         await piTurnLease?.rollback().catch((error) => {
           logger.error(
             "pi",
@@ -8678,6 +8838,21 @@ export const llmClient = {
       })();
       return promotedRunAbandoned;
     };
+    const finishCancelledPromotedRun = async (): Promise<false> => {
+      const cancellationOrigin =
+        activeGeneration.cancellationOrigin ?? initialization.cancellationOrigin;
+      const suppressEmptyStop = canSuppressEmptyUserStop(cancellationOrigin, activeGeneration);
+      await abandonPromotedRun("cancelled", { skipPersistTerminal: suppressEmptyStop });
+      sendGeneration(streamId, "chat:done", {
+        streamId,
+        content: "",
+        cancelled: true,
+        cancellationOrigin,
+        ...(suppressEmptyStop ? { emptyOutput: true } : {}),
+      });
+      settleRun([], true);
+      return false;
+    };
     escape.settle = async () => {
       goalRunFailed = !activeGeneration.cancelRequested;
       try {
@@ -8687,15 +8862,7 @@ export const llmClient = {
       }
     };
     if (initialization.cancelRequested || activeGeneration.cancelRequested) {
-      await abandonPromotedRun("cancelled");
-      sendGeneration(streamId, "chat:done", {
-        streamId,
-        content: "",
-        cancelled: true,
-        cancellationOrigin: activeGeneration.cancellationOrigin,
-      });
-      settleRun([], true);
-      return false;
+      return finishCancelledPromotedRun();
     }
 
     if (generationChat.computerUsePendingContinue === true) {
@@ -8745,68 +8912,81 @@ export const llmClient = {
     };
     const withUndeliveredGuidance = <T extends object>(payload: T) =>
       undeliveredGuidance.length > 0 ? { ...payload, undeliveredGuidance } : payload;
-    const unregisterAcpHost =
-      harnessProvider &&
-      canHostAcpHarness({
-        rendererOwner: owner.id !== 0,
-        remoteOwner: owner.kind === "remote",
-        bot: preparedBotContext !== undefined,
-        assistant: authoritativeMode !== undefined,
-        usageSource: options.usageSource,
-      })
-        ? acpHosts.register(
-            createAcpGenerationHost({
-              chatId: params.chatId,
-              streamId,
-              label: runtime.provider.label,
-              folderPath,
-              // Bind file access to this exact directory for the whole turn.
-              ...(folderPath
-                ? {
-                    folderIdentity: await captureRootIdentity(folderPath).catch(
-                      (error: unknown) => {
-                        // No identity means no agent file access this turn.
-                        logger.warn(
-                          "acp",
-                          "Could not capture the chat folder identity; agent file access is off.",
-                          error,
-                        );
-                        return undefined;
-                      },
-                    ),
-                  }
-                : {}),
-              scratchDir: await acpScratch.directoryFor(params.chatId),
-              permission: () => permission,
-              timeline,
-              stoppedByUser: generationStoppedByUser,
-              requestApproval: (prompt, approvalSignal) =>
-                approvals.request(prompt, approvalSignal, currentOwnerDocumentId()),
-              takeApprovalScope: (approvalStreamId, toolCallId) =>
-                approvals.takeDecisionPayload(approvalStreamId, toolCallId)?.scope,
-              requestQuestion: (toolCallId, questions, questionSignal) =>
-                questionnaires.request(
-                  { streamId, toolCallId, questions },
-                  currentOwnerDocumentId(),
-                  questionSignal,
-                ),
-              onFileWrite: (producedFile) => {
-                const toolName = producedFile.operation === "written" ? "write_file" : "edit_file";
-                notifyWorkspaceFilesTouched(workspaceId, toolName);
-                noteOwnAppWrite(designLiveEnabled(), workspaceId, toolName, { producedFile });
-                routeWrittenFile(
-                  toolName,
-                  { producedFile },
-                  {
-                    ...(inspectWrittenPage ? { inspectPage: inspectWrittenPage } : {}),
-                    ...(placeWrittenRoute ? { placeRoute: placeWrittenRoute } : {}),
-                    ...(placeWrittenComponent ? { placeComponent: placeWrittenComponent } : {}),
-                  },
-                );
-              },
-            }),
-          )
-        : undefined;
+    let unregisterAcpHost: (() => void) | undefined;
+    try {
+      unregisterAcpHost =
+        harnessProvider &&
+        canHostAcpHarness({
+          rendererOwner: owner.id !== 0,
+          remoteOwner: owner.kind === "remote",
+          bot: preparedBotContext !== undefined,
+          assistant: authoritativeMode !== undefined,
+          usageSource: options.usageSource,
+        })
+          ? acpHosts.register(
+              createAcpGenerationHost({
+                chatId: params.chatId,
+                streamId,
+                label: runtime.provider.label,
+                folderPath,
+                // Bind file access to this exact directory for the whole turn.
+                ...(folderPath
+                  ? {
+                      folderIdentity: await captureRootIdentity(folderPath).catch(
+                        (error: unknown) => {
+                          // No identity means no agent file access this turn.
+                          logger.warn(
+                            "acp",
+                            "Could not capture the chat folder identity; agent file access is off.",
+                            error,
+                          );
+                          return undefined;
+                        },
+                      ),
+                    }
+                  : {}),
+                scratchDir: await acpScratch.directoryFor(params.chatId),
+                permission: () => permission,
+                timeline,
+                stoppedByUser: generationStoppedByUser,
+                requestApproval: (prompt, approvalSignal) =>
+                  approvals.request(prompt, approvalSignal, currentOwnerDocumentId()),
+                takeApprovalScope: (approvalStreamId, toolCallId) =>
+                  approvals.takeDecisionPayload(approvalStreamId, toolCallId)?.scope,
+                requestQuestion: (toolCallId, questions, questionSignal) =>
+                  questionnaires.request(
+                    { streamId, toolCallId, questions },
+                    currentOwnerDocumentId(),
+                    questionSignal,
+                  ),
+                onFileWrite: (producedFile) => {
+                  const toolName =
+                    producedFile.operation === "written" ? "write_file" : "edit_file";
+                  notifyWorkspaceFilesTouched(workspaceId, toolName);
+                  noteOwnAppWrite(designLiveEnabled(), workspaceId, toolName, { producedFile });
+                  routeWrittenFile(
+                    toolName,
+                    { producedFile },
+                    {
+                      ...(inspectWrittenPage ? { inspectPage: inspectWrittenPage } : {}),
+                      ...(placeWrittenRoute ? { placeRoute: placeWrittenRoute } : {}),
+                      ...(placeWrittenComponent ? { placeComponent: placeWrittenComponent } : {}),
+                    },
+                  );
+                },
+              }),
+            )
+          : undefined;
+    } catch (error) {
+      if (activeGeneration.cancelRequested) {
+        return finishCancelledPromotedRun();
+      }
+      throw error;
+    }
+    if (activeGeneration.cancelRequested) {
+      unregisterAcpHost?.();
+      return finishCancelledPromotedRun();
+    }
     // The completion task below ends the run on every path from here.
     escape.settle = async () => {};
     // Set once the reply was saved and shown; only then may its chat stay warm.
@@ -9019,7 +9199,10 @@ export const llmClient = {
             full,
             claimCheckOptions,
           );
-          const persisted = await persistAssistant(full, reasoning, finalTimeline);
+          const persisted = await persistAssistant(full, reasoning, finalTimeline, undefined, {
+            undeliveredGuidanceCount: undeliveredGuidance.length,
+            owedCommittedCount: owedCommittedIds.length,
+          });
           const enqueueDeferredPiSettlement = await finalizePiTurnPersistence(persisted);
           if (persisted.error) {
             sendGeneration(
@@ -9027,10 +9210,18 @@ export const llmClient = {
               "chat:error",
               withUndeliveredGuidance({
                 streamId,
-                message: `The response completed but could not be saved: ${persisted.error}`,
+                message: wasCancelled
+                  ? `Generation stopped, and the partial response could not be saved: ${persisted.error}`
+                  : `The response completed but could not be saved: ${persisted.error}`,
                 content: full || undefined,
                 reasoning: reasoning || undefined,
                 timeline: finalTimeline,
+                ...(wasCancelled
+                  ? {
+                      cancelled: true,
+                      cancellationOrigin: activeGeneration.cancellationOrigin,
+                    }
+                  : {}),
               }),
             );
           } else {
@@ -9048,6 +9239,15 @@ export const llmClient = {
                   persisted.message,
                   persisted.previousSummaryRevision,
                 ),
+                ...(wasCancelled
+                  ? {
+                      cancelled: true,
+                      cancellationOrigin: activeGeneration.cancellationOrigin,
+                      ...("emptyOutput" in persisted && persisted.emptyOutput
+                        ? { emptyOutput: true }
+                        : {}),
+                    }
+                  : {}),
               }),
             );
             replyDelivered = !wasCancelled;
@@ -9325,6 +9525,7 @@ export const llmClient = {
     );
     owedTurns.rebindOwner(streamId, fromDocumentId, newOwner.documentId);
     subagentControlMainV2.rebindChatOwner(chatId, fromDocumentId, newOwner.documentId);
+    commandOutputHub.rebindOwner(streamId, fromDocumentId, newOwner.documentId);
 
     const snapshot = desktopLiveAccumulator.snapshot(
       streamId,
@@ -9374,14 +9575,84 @@ export const llmClient = {
     if (!quitInProgress) pendingAttentionRecorder.runDetached(streamId);
     approvals.detachStream(streamId);
     questionnaires.detachStream(streamId);
+    commandOutputHub.unsubscribeStreamOwner(streamId, owner.documentId);
     logger.info("pi", `Renderer detached from generation ${streamId}; work remains main-owned.`);
     return true;
+  },
+
+  subscribeCommandOutput(
+    streamId: string,
+    toolCallId: string,
+    owner: ChatGenerationOwner,
+    subscriptionId: string,
+  ): CommandOutputSnapshot {
+    if (owner.isDestroyed()) {
+      return {
+        streamId,
+        toolCallId,
+        status: "unavailable",
+        text: "",
+        truncated: false,
+        finished: true,
+      };
+    }
+    const entry = active.get(streamId) ?? initializing.get(streamId);
+    if (entry && entry.owner.documentId !== owner.documentId) {
+      throw new Error("This renderer document does not own that generation.");
+    }
+    if (!entry) {
+      const recordedOwner = commandOutputHub.ownerDocumentIdFor(streamId, toolCallId);
+      if (recordedOwner !== undefined && recordedOwner !== owner.documentId) {
+        throw new Error("This renderer document does not own that command output.");
+      }
+    }
+    return commandOutputHub.subscribe(
+      streamId,
+      toolCallId,
+      {
+        id: `${owner.documentId}:${subscriptionId}`,
+        ownerDocumentId: owner.documentId,
+        subscriptionId,
+        send: (frame) => {
+          if (!owner.isDestroyed()) owner.send("chat:command-output", frame);
+        },
+        onInvalidated: (listener) => owner.onInvalidated(listener),
+      },
+      { allowWait: Boolean(entry) },
+    );
+  },
+
+  unsubscribeCommandOutput(
+    streamId: string,
+    toolCallId: string,
+    ownerDocumentId: string,
+    subscriptionId: string,
+  ): boolean {
+    return commandOutputHub.unsubscribe(
+      streamId,
+      toolCallId,
+      `${ownerDocumentId}:${subscriptionId}`,
+      ownerDocumentId,
+    );
+  },
+
+  timelineSnapshot(
+    streamId: string,
+    ownerDocumentId: string,
+  ): { timeline: GenerationTimeline; revision: number } | null {
+    const generation = active.get(streamId);
+    if (!generation) return null;
+    if (generation.owner.documentId !== ownerDocumentId) {
+      throw new Error("This renderer document does not own that generation.");
+    }
+    return generation.timelineSnapshot?.() ?? null;
   },
 
   cancel(
     streamId: string,
     origin: GenerationCancellationOrigin,
     ownerDocumentId?: string,
+    options?: ChatCancelOptions,
   ): boolean {
     const initialization = initializing.get(streamId);
     const generation = active.get(streamId);
@@ -9410,9 +9681,17 @@ export const llmClient = {
     // A summary written in the background for this chat is not applied after Stop.
     const stoppedChatId = initialization?.chatId ?? generation?.chatId;
     if (stoppedChatId) chatPromptGenerationStopped(stoppedChatId);
+    const allowTakeBackOnEmpty =
+      origin === "user_stop" &&
+      options?.takeBackOnEmpty === true &&
+      owner.kind !== "remote" &&
+      owner.id !== 0 &&
+      !(initialization?.rendererDetached || generation?.rendererDetached) &&
+      !owner.isDestroyed?.();
     if (initialization) {
       initialization.cancelRequested = true;
       initialization.cancellationOrigin = origin;
+      if (allowTakeBackOnEmpty) initialization.takeBackOnEmpty = true;
       initialization.stopCacheWarming?.();
       initialization.controller.abort(new Error("Chat initialization cancelled."));
       endLoadMonitor(initialization, streamId, false);
@@ -9422,6 +9701,7 @@ export const llmClient = {
     if (generation) {
       generation.cancelRequested = true;
       generation.cancellationOrigin = origin;
+      if (allowTakeBackOnEmpty) generation.takeBackOnEmpty = true;
       generation.stopCacheWarming?.();
       // A quit leaves the reply resumable on the next launch; Stop does not.
       if (origin === "application_shutdown") generation.agent.abortForShutdown();

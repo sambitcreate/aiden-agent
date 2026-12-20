@@ -80,14 +80,19 @@ release. Runner capacity can still cause queueing.
   for `linux-managed-payload` on Linux plus `computer-use-broker` on macOS from
   each crate's directory so `rust-toolchain.toml` and `.cargo/config.toml`
   apply), lint (enforcing `@typescript-eslint` `flat/recommended`
-  across `.ts`, `.tsx`, `.mts`, and `.cts`, React 19 ref checks, and the MCP client
+  across `.ts`, `.tsx`, `.mts`, and `.cts`, `eslint-plugin-react-hooks` on
+  `renderer/**/*.{ts,tsx}` with `react-hooks/rules-of-hooks` at `"error"` and
+  `react-hooks/exhaustive-deps` at `"warn"`—advisory in `npm run lint` while
+  pre-existing renderer warnings are retired—React 19 ref checks, and the MCP client
   and PostHog import bans; Node globals apply to Node `.js`/`.mjs`/`.cjs` scripts
   but not browser worklets or design-board Next shims; standalone
   `npm --prefix packages/cli run lint` lints `packages/cli` from the repository
   root with the root ESLint install and `eslint.config.js`, so the package import
   ban and `dist/**` ignore apply, and gates `test:cli`, `server-bundle.yml`, and
   `packages/cli/Dockerfile`), and
-  Aiden design rules (`npm run check:aiden-rules`) run on Ubuntu in `static`.
+  Aiden design rules (`npm run check:aiden-rules`, including the renderer hooks/effect
+  gates `no-render-ref-write`, `no-unreasoned-state-sync`, and
+  `no-hookless-use-function` with upper-bound per-file `max` budgets) run on Ubuntu in `static`.
   Local incremental split typechecks (`npm run type-check:main` and
   `npm run type-check:renderer`, backed by `tsconfig.main.json` and
   `tsconfig.renderer.json`) are developer shortcuts; CI runs the root

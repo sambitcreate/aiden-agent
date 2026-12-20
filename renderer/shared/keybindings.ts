@@ -69,6 +69,7 @@ export const COMMAND_IDS = [
   "chat.fork",
   "chat.moveToWorkspace",
   "chat.copyLatest",
+  "chat.copyLink",
   "chat.details",
   "chat.stop",
   "designCanvas.find",
@@ -730,6 +731,12 @@ export const COMMANDS = [
         "Copy last reply",
         "Copy Aiden's latest reply in this chat.",
         ["clipboard", "response", "answer"],
+      ],
+      [
+        "chat.copyLink",
+        "Copy chat link",
+        "Copy an aiden:// deep link for the open chat.",
+        ["deep link", "url", "share", "bookmark", "clipboard", "aiden"],
       ],
       [
         "chat.details",
