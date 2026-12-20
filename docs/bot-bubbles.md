@@ -103,21 +103,30 @@ There is no Aiden Remote protocol change.
 
 On macOS the heads live in a see-through overlay window per display. Clicks
 pass through it except over a head, the peek, the × target, a menu or the open
-mini chat, and heads never take focus from the app you are using. The overlay
-loads its own least-privilege preload: it can read and talk to Bot chats
-(live transcript, send, stop, approvals and questions), read Bots, read-only
-settings and appearance, and use the `bots:bubbles:*` channels. It can't change
-settings or open the terminal, browser, files, screen capture or native
-dialogs. Shrinking into a head from the main window and bubbling a Bot are
-allowed only from the main window.
+mini chat, and heads never take focus from the app you are using. The overlay loads its own least-privilege preload: it can read and talk to Bot
+chats (live transcript, send, stop, approvals and questions), read Bots,
+read-only settings and appearance, and use its scoped `bots:bubbles:*` channels.
+It can't change settings or open the terminal, browser, files, screen capture or
+native dialogs. Main enforces those boundaries centrally in
+`main/trusted-ipc-core.ts` and `main/windows/bot-bubbles-overlay-access.ts`
+before lazy module loading, payload decoding, or handler execution: every
+overlay request (including `bots:live:unsubscribe`) must come from the overlay's
+trusted main document, unmapped overlay channels and unresolvable approval
+`waitId`s fail closed, per-Bot channels are scoped to that display's heads,
+`bots:list` is filtered to those heads, and bubbling (`bots:bubbles:bubble`) and
+forgetting recents (`bots:bubbles:forgetRecent`) are allowed only from the main
+window.
 
 ## For developers
 
 - Contract: `renderer/shared/bot-bubbles.ts`; renderer client and store:
   `renderer/lib/bot-bubbles-api.ts` (`botBubblesApi`, `useBotBubbles`,
   `applyBotBubbleChange`).
-- Main: `main/services/bot-bubbles/`, `main/handlers/bot-bubbles.ts`, overlay
-  window `main/windows/bot-bubbles-window.ts` with `renderer/preload-bot-bubbles.ts`.
+- Main: `main/services/bot-bubbles/`, `main/handlers/bot-bubbles.ts`, typed
+  group/policy declarations in `main/handlers/bot-lazy-groups.ts`, centralized
+  sender/scoping enforcement in `main/trusted-ipc-core.ts` and
+  `main/windows/bot-bubbles-overlay-access.ts`, and overlay window
+  `main/windows/bot-bubbles-window.ts` with `renderer/preload-bot-bubbles.ts`.
 - Renderer: heads, mini chat and layout math in `renderer/bot-bubbles/`;
   `BotBubbleWindowHost` draws heads inside the main window when the host is
   `window`.

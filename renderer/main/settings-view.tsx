@@ -9,6 +9,7 @@ import { ScrollArea, SplitView } from "../components/ui";
 import { ProvidersSettings } from "../components/settings/providers-settings";
 import { AppearanceSettings } from "../components/settings/appearance-settings";
 import { NotificationsSettingsPage } from "../components/settings/notifications-settings";
+import { ExperimentsSettings } from "../components/settings/experiments-settings";
 import { SkillsSettings } from "../components/settings/skills-settings";
 import { McpSettings } from "../components/settings/mcp-settings";
 import { WebSearchSettings } from "../components/settings/web-search-settings";
@@ -59,8 +60,8 @@ import { SubagentModelsSettings } from "../components/settings/subagent-models-s
 import { SubagentWatchdogSettings } from "../components/settings/subagent-watchdog-settings";
 import {
   availableSettingsPages,
-  firstMatchingSettingsSection,
   isSettingsAnchor,
+  matchingSettingsSections,
   pageFor,
   resolveSettingsSection,
   settingsTabFor,
@@ -113,6 +114,7 @@ const CONTENT: Record<SettingsSection, React.ComponentType> = {
   appearance: AppearanceSettings,
   notifications: NotificationsSettingsPage,
   storage: StorageSettingsPage,
+  experiments: ExperimentsSettings,
   about: AboutSettings,
 };
 
@@ -150,6 +152,7 @@ const LIVE_USER_ONLY_SECTIONS = new Set<SettingsSection>([
   "hooks",
   "notifications",
   "storage",
+  "experiments",
 ]);
 
 // Live may flip switches only where they change how Aiden looks; every other
@@ -177,12 +180,13 @@ function SettingsLiveGuard({
 export function SettingsView({ initialSection }: { initialSection?: SettingsSection }) {
   const router = useRouter();
   const navigate = useNavigate();
+  const [search, setSearch] = React.useState("");
   const capabilities = useAppCapabilities();
   const descriptions = React.useMemo(
     () => settingsDescriptions(localComputerNoun(capabilities.platform)),
     [capabilities.platform],
   );
-  const [search, setSearch] = React.useState("");
+  const query = search.trim().toLocaleLowerCase();
   const workspaceReturn = React.useSyncExternalStore(
     subscribeWorkspaceSettingsReturnContext,
     getWorkspaceSettingsReturnContext,
@@ -226,7 +230,6 @@ export function SettingsView({ initialSection }: { initialSection?: SettingsSect
     select: (location) =>
       location.search.section === initialSection ? (location.state.aidenSettingsOpen ?? 0) : 0,
   });
-  const query = search.trim().toLocaleLowerCase();
   const section = resolveSettingsSection(initialSection, capabilities);
   const anchor = React.useMemo(
     () =>
@@ -242,8 +245,8 @@ export function SettingsView({ initialSection }: { initialSection?: SettingsSect
   // description still feeds sidebar search below.
   const activeTab = settingsTabFor(activePage, section);
   const rows = pages.flatMap((page) => {
-    const target = firstMatchingSettingsSection(page, query, (item) => descriptions[item]);
-    return target ? [{ page, target }] : [];
+    const targets = matchingSettingsSections(page, query, (item) => descriptions[item]);
+    return targets.length > 0 ? [{ page, target: targets[0]!, targets }] : [];
   });
   const open = (next: SettingsSection) =>
     void navigate({ ...settingsLocation(next), replace: true });
@@ -300,6 +303,7 @@ export function SettingsView({ initialSection }: { initialSection?: SettingsSect
           onSearchChange={setSearch}
           rows={rows}
           activePageId={activePage.id}
+          activeSection={section}
           onSelect={open}
           onCompactSelect={focusHeadingAfterCompactClose}
           backLabel={backLabel}

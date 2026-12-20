@@ -1,3 +1,9 @@
+import type {
+  AgentStep,
+  GenerationCancellationOrigin,
+  GenerationTimelineStatus,
+} from "../../renderer/shared/generation-timeline.js";
+
 /**
  * Ends a generation's ownership exactly once, on every terminal path. Which map
  * holds the entry (initializing, then active) is the run's phase. This module
@@ -149,4 +155,68 @@ export function decideGenerationTerminal(
   }
   if (!input.wasCancelled && !input.hasVisibleOutput()) return { kind: "empty" };
   return { kind: "finished", timeline: input.wasCancelled ? "cancelled" : "completed" };
+}
+
+export interface VisibleAssistantOutputInput {
+  content: string;
+  timelineSteps: readonly AgentStep[];
+  hasSubagents: boolean;
+  hasProviderFailure: boolean;
+  attachmentCount: number;
+  htmlArtifactCount: number;
+  uiVisualCount: number;
+  appPanelCount: number;
+}
+
+/**
+ * Whether an assistant turn produced any visible output that should survive an
+ * early user Stop. Thinking-only timeline steps and streamed reasoning do not
+ * count as visible output.
+ */
+export function hasVisibleAssistantOutput(input: VisibleAssistantOutputInput): boolean {
+  return (
+    Boolean(input.content.trim()) ||
+    input.timelineSteps.some((step) => step.kind !== "thinking") ||
+    input.hasSubagents ||
+    input.hasProviderFailure ||
+    input.attachmentCount > 0 ||
+    input.htmlArtifactCount > 0 ||
+    input.uiVisualCount > 0 ||
+    input.appPanelCount > 0
+  );
+}
+
+export interface EmptyCancelledReplySkipInput {
+  hasVisibleOutput: boolean;
+  timelineStatus: GenerationTimelineStatus;
+  cancellationOrigin?: GenerationCancellationOrigin;
+  takeBackOnEmpty?: boolean;
+  rendererDetached?: boolean;
+  midFlightInputCommitted?: boolean;
+  undeliveredGuidanceCount?: number;
+  owedCommittedCount?: number;
+  ownerKind?: string;
+  ownerId: number;
+  ownerDestroyed: boolean;
+}
+
+/**
+ * True only when a live, non-remote, non-headless renderer explicitly opted in
+ * to prompt take-back on Stop, no visible output began, and no mid-flight
+ * input was committed or left owed/undelivered.
+ */
+export function shouldSkipEmptyCancelledReply(input: EmptyCancelledReplySkipInput): boolean {
+  return (
+    !input.hasVisibleOutput &&
+    input.timelineStatus === "cancelled" &&
+    input.cancellationOrigin === "user_stop" &&
+    input.takeBackOnEmpty === true &&
+    input.rendererDetached !== true &&
+    input.midFlightInputCommitted !== true &&
+    (input.undeliveredGuidanceCount ?? 0) === 0 &&
+    (input.owedCommittedCount ?? 0) === 0 &&
+    input.ownerKind !== "remote" &&
+    input.ownerId !== 0 &&
+    !input.ownerDestroyed
+  );
 }

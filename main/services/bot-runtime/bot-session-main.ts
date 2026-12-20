@@ -1,4 +1,5 @@
 import { botMessages, disposeBotMessages } from "../bot-messages/messages-main.js";
+import { mcpLiveStatus } from "../mcp-status-events.js";
 import { botMessageTurnOf } from "../../../renderer/shared/bot-messages.js";
 import { botPlans, configureBotPlanAuthority } from "../bot-plans/plans-main.js";
 import { createBotPlanAuthority } from "../bot-plans/authority.js";
@@ -376,7 +377,10 @@ export const botAllowList = createBotAllowList({
   log: (message, error) => logger.warn("bots", message, error),
 });
 configureBotApprovalDecisionLookup((...args) => botAllowList.decision(...args));
-botApplicationService.onAccessChange((botId) => botAllowList.changed(botId));
+botApplicationService.onAccessChange((botId) => {
+  botAllowList.changed(botId);
+  void refreshBotConnectCards(botId);
+});
 
 /** Called after the application journal recovered and before runtime initialization.
  * Only known committed history is reconciled; this never publishes new access. */
@@ -1534,6 +1538,11 @@ const stopPlanProjection = botPlans.onChange((botId) => {
     .catch((error: unknown) => logger.warn("bots", `Bot ${botId} plan view report.`, error));
 });
 
+// A connect card shown as pending updates as soon as MCP connection or auth status changes.
+const stopMcpConnectCardProjection = mcpLiveStatus.subscribe(() => {
+  void refreshBotConnectCards();
+});
+
 const planLifecycle = createBotPlanLifecycle({
   plans: botPlans,
   onError: (botId, error) => logger.warn("bots", `Bot ${botId} plan lifecycle report.`, error),
@@ -1789,6 +1798,20 @@ export function botLiveProjection(): BotLiveProjection {
   return liveProjection;
 }
 
+/** Re-resolve connect cards on open desktop Bot chats without re-reading transcripts from disk. */
+export function refreshBotConnectCards(botId?: string): Promise<void> {
+  if (!liveProjection) return Promise.resolve();
+  return liveProjection
+    .refreshConnectCards(botId)
+    .catch((error: unknown) =>
+      logger.warn(
+        "bots",
+        botId ? `Bot ${botId} connect-card view report.` : "Bot connect-card view report.",
+        error,
+      ),
+    );
+}
+
 /**
  * "Add to this Bot": the person's tap adds one connection that is already set
  * up in Aiden to this Bot's Custom access, then open chats re-read the card.
@@ -1804,13 +1827,13 @@ export async function grantBotConnection(botId: string, pluginId: string): Promi
     sourceId,
   });
   ipcMain.broadcast("bots:changed", { botId });
-  await botLiveProjection().refresh(botId);
+  await botLiveProjection().refreshConnectCards(botId);
 }
 
 /** Remember a Not now for this Bot and update its open chats. */
 export async function dismissBotConnection(botId: string, pluginId: string): Promise<void> {
   await dismissals.dismiss(botId, pluginId);
-  await botLiveProjection().refresh(botId);
+  await botLiveProjection().refreshConnectCards(botId);
 }
 
 /** Time asleep is not a stall; subscribed once Bots are open (the app is ready by then). */
@@ -1956,6 +1979,7 @@ const botSessionLifecycle = createBotSessionLifecycleController<BotSessionRuntim
   },
   stopProjections: () => {
     stopPlanProjection();
+    stopMcpConnectCardProjection();
     planLifecycle.clear();
     stopAccessRequestProjection();
     stopAccessRequestNotifications();
@@ -1990,4 +2014,7 @@ export function shutdownBotSessionRuntime(): Promise<void> {
 export { BOT_NOTICE_ENTRY_KIND };
 
 import { registerLoadedSubsystem } from "../../loaded-subsystems.js";
-registerLoadedSubsystem("botSessionRuntime", { shutdownBotSessionRuntime });
+registerLoadedSubsystem("botSessionRuntime", {
+  shutdownBotSessionRuntime,
+  refreshConnectCards: refreshBotConnectCards,
+});

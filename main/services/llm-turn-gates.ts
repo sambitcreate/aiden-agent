@@ -7,6 +7,7 @@ export interface LoadedLlmLifecyclePort {
   isChatOwnedByInactiveRenderer(chatId: string): boolean;
   waitForChatIdle(chatId: string): Promise<boolean>;
   cancelChat(chatId: string): Promise<void>;
+  drainPostTurnSettlement(chatId: string): Promise<void>;
   cancelWorkspaceAndSettle(workspaceId: string): Promise<void>;
   forgetDeletedChat(chatId: string): Promise<void>;
   resetChatWorkspaceSession(chatId: string): Promise<void>;
@@ -57,6 +58,13 @@ export function createLazyLlmLifecycleClient(options: LazyLlmLifecycleClientOpti
       const loaded = options.peekLlmClient();
       if (loaded) {
         await loaded.cancelChat(chatId);
+      }
+    },
+
+    async drainPostTurnSettlement(chatId: string): Promise<void> {
+      const loaded = options.peekLlmClient();
+      if (loaded) {
+        await loaded.drainPostTurnSettlement(chatId);
       }
     },
 

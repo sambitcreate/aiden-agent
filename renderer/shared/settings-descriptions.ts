@@ -55,6 +55,7 @@ export const settingsDescriptions = (
   notifications:
     "Control what desktop notification banners show when Aiden runs in the background.",
   storage: `See how much disk Aiden uses on this ${computer}, and clear out what you no longer need.`,
+  experiments: "Opt-in early features you can turn on and test.",
   about: "App information, updates, and diagnostics.",
 });
 

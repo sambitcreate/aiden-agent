@@ -104,7 +104,7 @@ import { BOT_CHAT_COMPOSER_SURFACES } from "./bots/bot-chat-mode";
 import { botReplyQuote } from "./bots/bot-message-actions";
 import { BotPausedNotice, botPausedText } from "./bots/bot-paused-card";
 import { BotStatusLine } from "./bots/bot-status-line";
-import { useChatFind } from "../components/chat-find-bar";
+import { useChatFind } from "../components/use-chat-find";
 import { useRemoteBotImages, useRemoteBotPhoto } from "../lib/hosts/remote-images";
 
 function botName(feed: PeerHostFeedSnapshot | null | undefined, botId: string): string | null {
@@ -1134,7 +1134,8 @@ export function RemoteBotChatView({ hostId, botId }: { hostId: string; botId: st
         <TranscriptEntries
           name={name}
           entries={entries ?? snapshot.entries}
-          partial={snapshot.partial}
+          partial={null}
+          livePartialSource={live.partialSource}
           running={running}
           level={chatActivity.level}
           queued={snapshot.queued}

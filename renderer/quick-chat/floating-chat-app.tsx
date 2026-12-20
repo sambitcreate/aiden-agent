@@ -66,6 +66,7 @@ import {
 import { animationFrame } from "../lib/hosts/frame-scheduler";
 import { queryKeys } from "../lib/query-keys";
 import { newChatUuid } from "../shared/chat-identity";
+import { applyChatTurnSettlement } from "../lib/chat-settlement";
 import { applyChatMetadataUpdate } from "../shared/chat-metadata-update";
 import type { GenerationThinkingLevel } from "../shared/generation-thinking";
 import { isNoWorkspace, noWorkspaceHome, workspaceChoices } from "../lib/no-workspace";
@@ -74,11 +75,9 @@ import { isComposingKey, isEscapeKey } from "../lib/dismiss-key";
 import { agentSliderComposerState, agentSliderStepTarget } from "../lib/agent-slider-view";
 import { matchesAccelerator, type KeybindingSnapshot } from "../shared/keybindings";
 import { hasOpenLayer } from "../lib/layer-stack";
-import { reduceVisualDrafts, type VisualDrafts } from "../lib/html-artifact-transcript";
-import { reduceUiDrafts, reduceUiVisuals, type UiDrafts } from "../lib/ui-visual-transcript";
-import type { ChatUiVisualV1 } from "../shared/aiden-ui/types";
-import type { ChatArtifactV1 } from "../shared/chat-artifacts";
-import type { GenerationTimeline } from "../shared/generation-timeline";
+import { reduceVisualDrafts } from "../lib/html-artifact-transcript";
+import { reduceUiDrafts, reduceUiVisuals } from "../lib/ui-visual-transcript";
+import { LiveTurnStore, NO_STREAMING_ARTIFACTS, useLiveTurnPhase } from "../lib/live-turn-store";
 import type {
   AskUserQuestionPromptV1,
   AskUserQuestionResponseV1,
@@ -87,9 +86,8 @@ import type { HandoffQueuedMessage } from "../shared/chat-handoff";
 import type { Attachment, Chat, Workspace } from "../lib/types";
 import { FloatingComposer, type QuickChatTargetMode } from "./floating-composer";
 
-const NO_VISUAL_DRAFTS: VisualDrafts = new Map();
-const NO_UI_DRAFTS: UiDrafts = new Map();
-const NO_UI_VISUALS: ChatUiVisualV1[] = [];
+const NO_MESSAGES: Chat["messages"] = [];
+const noopOpenSubagent = () => undefined;
 
 function resolveDefaultTargetMode(
   preference: "ephemeral" | "noWorkspace" | "lastWorkspace" | undefined,
@@ -204,15 +202,11 @@ export function FloatingChatApp() {
   }, []);
   const [queuedMessages, setQueuedMessages] = React.useState<HandoffQueuedMessage[]>([]);
 
-  // Live streaming state
-  const [streamingText, setStreamingText] = React.useState<string | null>(null);
-  const [streamingReasoning, setStreamingReasoning] = React.useState<string | null>(null);
-  const [timeline, setTimeline] = React.useState<GenerationTimeline | null>(null);
-  const [streamingArtifacts, setStreamingArtifacts] = React.useState<ChatArtifactV1[]>([]);
-  const [visualDrafts, setVisualDrafts] = React.useState<VisualDrafts>(NO_VISUAL_DRAFTS);
-  const [streamingUiVisuals, setStreamingUiVisuals] =
-    React.useState<readonly ChatUiVisualV1[]>(NO_UI_VISUALS);
-  const [uiDrafts, setUiDrafts] = React.useState<UiDrafts>(NO_UI_DRAFTS);
+  // Live streaming state isolated in per-instance LiveTurnStore so token deltas
+  // update leaf transcript rows without re-rendering FloatingChatApp or FloatingComposer.
+  const [liveTurnStore] = React.useState(() => new LiveTurnStore());
+  React.useEffect(() => () => liveTurnStore.dispose(), [liveTurnStore]);
+  const livePhase = useLiveTurnPhase(liveTurnStore);
   const [approvals, setApprovals] = React.useState<ApprovalPrompt[]>([]);
   const [approvalDeciding, setApprovalDeciding] = React.useState(false);
   const [questionnaire, setQuestionnaire] = React.useState<AskUserQuestionPromptV1 | null>(null);
@@ -251,7 +245,11 @@ export function FloatingChatApp() {
   const chatRef = React.useRef<Chat | null>(null);
   chatRef.current = chat;
 
-  const isGenerating = streamingText !== null;
+  const isGenerating = livePhase.hasStreamingText && !livePhase.settlementResyncPending;
+  const liveTurnContext = React.useMemo(
+    () => ({ pendingApproval: approvals.length > 0 }),
+    [approvals.length],
+  );
 
   const clearPopoverShrinkTimer = React.useCallback(() => {
     if (popoverShrinkTimerRef.current !== null) {
@@ -280,17 +278,11 @@ export function FloatingChatApp() {
     generationRef.current = null;
     streamedTextRef.current = "";
     streamedReasoningRef.current = "";
-    setStreamingText(null);
-    setStreamingReasoning(null);
-    setTimeline(null);
-    setStreamingArtifacts([]);
-    setVisualDrafts(NO_VISUAL_DRAFTS);
-    setStreamingUiVisuals(NO_UI_VISUALS);
-    setUiDrafts(NO_UI_DRAFTS);
+    liveTurnStore.resetForChat();
     setApprovals([]);
     setQuestionnaire(null);
     setQuestionnaireSubmitting(false);
-  }, [cancelStreamFrame]);
+  }, [cancelStreamFrame, liveTurnStore]);
 
   const resetToStarter = React.useCallback(
     (options: { cancelActive?: boolean } = {}) => {
@@ -545,20 +537,23 @@ export function FloatingChatApp() {
           cancel: animationFrame(() => {
             if (streamFrameRef.current === next) streamFrameRef.current = null;
             if (generationIntentRef.current !== intent) return;
-            if (next.text) setStreamingText(streamedTextRef.current);
-            if (next.reasoning) setStreamingReasoning(streamedReasoningRef.current);
+            liveTurnStore.flushStreamFrame(
+              next.text ? streamedTextRef.current : null,
+              next.reasoning ? streamedReasoningRef.current : null,
+              next.text,
+            );
           }),
         };
         streamFrameRef.current = next;
       };
       setError(null);
-      setStreamingText("");
-      setStreamingReasoning(null);
-      setTimeline(null);
-      setStreamingArtifacts([]);
-      setVisualDrafts(NO_VISUAL_DRAFTS);
-      setStreamingUiVisuals(NO_UI_VISUALS);
-      setUiDrafts(NO_UI_DRAFTS);
+      liveTurnStore.clearTextStreamingTimer();
+      liveTurnStore.resetLiveTurnCore("");
+      liveTurnStore.update({
+        canStopGeneration: true,
+        error: null,
+        settlementResyncPending: false,
+      });
       setApprovals([]);
       setQuestionnaire(null);
 
@@ -582,8 +577,8 @@ export function FloatingChatApp() {
             cancelStreamFrame();
             streamedTextRef.current = "";
             streamedReasoningRef.current = "";
-            setStreamingText("");
-            setStreamingReasoning(null);
+            liveTurnStore.clearTextStreaming();
+            liveTurnStore.update({ streamingText: "", streamingReasoning: null });
           },
           onReasoningDelta: (delta) => {
             if (generationIntentRef.current !== intent) return;
@@ -592,34 +587,45 @@ export function FloatingChatApp() {
           },
           onTimeline: (next) => {
             if (generationIntentRef.current !== intent) return;
-            setTimeline(next);
+            liveTurnStore.update({ generationTimeline: next });
           },
           onArtifactEvent: (event) => {
             if (generationIntentRef.current !== intent) return;
-            setVisualDrafts((curr) => reduceVisualDrafts(curr, event));
-            setUiDrafts((curr) => reduceUiDrafts(curr, event));
-            setStreamingUiVisuals((curr) => reduceUiVisuals(curr, event));
-            if (event.operation === "reset") {
-              setStreamingArtifacts([]);
-            } else if (event.operation === "present") {
-              const { artifact } = event;
-              setStreamingArtifacts((curr) => {
+            liveTurnStore.update((curr) => {
+              const visualDrafts = reduceVisualDrafts(curr.visualDrafts, event);
+              const uiDrafts = reduceUiDrafts(curr.uiDrafts, event);
+              const streamingUiVisuals = reduceUiVisuals(curr.streamingUiVisuals, event);
+              if (event.operation === "reset") {
+                return {
+                  visualDrafts,
+                  uiDrafts,
+                  streamingUiVisuals,
+                  streamingArtifacts: NO_STREAMING_ARTIFACTS,
+                };
+              }
+              if (event.operation === "present") {
+                const { artifact } = event;
+                const prevArtifacts = curr.streamingArtifacts;
+                let streamingArtifacts = prevArtifacts;
                 if (artifact.kind === "html") {
-                  const idx = curr.findIndex(
+                  const idx = prevArtifacts.findIndex(
                     (c) => c.kind === "html" && c.mediaId === artifact.mediaId,
                   );
-                  return idx >= 0
-                    ? curr.map((c, i) => (i === idx ? artifact : c))
-                    : [...curr, artifact];
-                }
-                if (
-                  curr.some((c) => c.kind === "image" && c.attachment.id === artifact.attachment.id)
+                  streamingArtifacts =
+                    idx >= 0
+                      ? prevArtifacts.map((c, i) => (i === idx ? artifact : c))
+                      : [...prevArtifacts, artifact];
+                } else if (
+                  !prevArtifacts.some(
+                    (c) => c.kind === "image" && c.attachment.id === artifact.attachment.id,
+                  )
                 ) {
-                  return curr;
+                  streamingArtifacts = [...prevArtifacts, artifact];
                 }
-                return [...curr, artifact];
-              });
-            }
+                return { visualDrafts, uiDrafts, streamingUiVisuals, streamingArtifacts };
+              }
+              return { visualDrafts, uiDrafts, streamingUiVisuals };
+            });
           },
           onApproval: (prompt) => {
             if (generationIntentRef.current !== intent) return;
@@ -632,31 +638,117 @@ export function FloatingChatApp() {
             setQuestionnaireSubmitting(false);
             setQuestionnaire(prompt);
           },
-          onDone: async (_full, _finalTimeline, updatedChat) => {
+          onDone: async (full, finalTimeline, updatedChat, finalReasoning, settlement) => {
             if (generationIntentRef.current !== intent) return;
             if (updatedChat) {
               setChat(updatedChat);
               clearStreamingState();
               return;
             }
+            if (settlement) {
+              const merged = applyChatTurnSettlement(chatRef.current, settlement);
+              if (merged.ok) {
+                setChat(merged.chat);
+                clearStreamingState();
+                return;
+              }
+            }
+            let refreshed = false;
             try {
               const fresh = await chatsApi.get(activeChat.id);
               if (generationIntentRef.current !== intent) return;
-              if (fresh && chatRef.current?.id === activeChat.id) setChat(fresh);
+              if (fresh && chatRef.current?.id === activeChat.id) {
+                setChat(fresh);
+                refreshed = true;
+              }
             } catch {
               // Keep existing chat state when refresh fails.
             }
-            if (generationIntentRef.current === intent) {
+            if (generationIntentRef.current !== intent) return;
+            if (refreshed || !settlement?.message) {
               clearStreamingState();
+            } else {
+              // Delta merge rejected and fallback read failed: retain visible
+              // reply text instead of wiping it from view.
+              cancelStreamFrame();
+              generationRef.current = null;
+              liveTurnStore.clearTextStreamingTimer();
+              liveTurnStore.update((prev) => ({
+                streamingText: full || prev.streamingText || streamedTextRef.current,
+                ...(finalReasoning?.trim() ? { streamingReasoning: finalReasoning } : {}),
+                ...(finalTimeline ? { generationTimeline: finalTimeline } : {}),
+                streamComplete: true,
+                settlementResyncPending: true,
+                canStopGeneration: false,
+                textStreaming: false,
+              }));
+              setError("The reply was saved, but Aiden could not refresh this chat.");
             }
           },
-          onError: (message, _partial, _finalTimeline, updatedChat) => {
+          onError: (message, partial, finalTimeline, updatedChat, finalReasoning, settlement) => {
             if (generationIntentRef.current !== intent) return;
-            clearStreamingState();
-            if (updatedChat) setChat(updatedChat);
+            let resolvedChat: Chat | undefined = updatedChat;
+            let resyncInFlight = false;
+            if (!resolvedChat && settlement) {
+              const merged = applyChatTurnSettlement(chatRef.current, settlement);
+              if (merged.ok) {
+                resolvedChat = merged.chat;
+              } else {
+                resyncInFlight = true;
+                cancelStreamFrame();
+                generationRef.current = null;
+                liveTurnStore.clearTextStreamingTimer();
+                liveTurnStore.update({
+                  canStopGeneration: false,
+                  textStreaming: false,
+                  streamComplete: true,
+                  ...(finalTimeline ? { generationTimeline: finalTimeline } : {}),
+                });
+                const retainFallbackPartial = () => {
+                  if (generationIntentRef.current !== intent) return;
+                  if (partial?.trim()) {
+                    liveTurnStore.clearTextStreamingTimer();
+                    liveTurnStore.update((prev) => ({
+                      settlementResyncPending: true,
+                      streamComplete: true,
+                      canStopGeneration: false,
+                      textStreaming: false,
+                      streamingText: partial || prev.streamingText || streamedTextRef.current,
+                      ...(finalReasoning?.trim() ? { streamingReasoning: finalReasoning } : {}),
+                    }));
+                  } else if (finalReasoning?.trim()) {
+                    liveTurnStore.clearTextStreamingTimer();
+                    liveTurnStore.update({
+                      settlementResyncPending: true,
+                      streamComplete: true,
+                      canStopGeneration: false,
+                      textStreaming: false,
+                      streamingReasoning: finalReasoning,
+                    });
+                  } else {
+                    clearStreamingState();
+                  }
+                };
+                void chatsApi
+                  .get(activeChat.id)
+                  .then((fresh) => {
+                    if (generationIntentRef.current !== intent) return;
+                    if (fresh && chatRef.current?.id === activeChat.id) {
+                      setChat(fresh);
+                      clearStreamingState();
+                    } else if (chatRef.current?.id === activeChat.id) {
+                      retainFallbackPartial();
+                    }
+                  })
+                  .catch(retainFallbackPartial);
+              }
+            }
+            if (!resyncInFlight) clearStreamingState();
+            if (resolvedChat) setChat(resolvedChat);
+            const settledAssistant =
+              settlement?.message ?? resolvedChat?.messages[resolvedChat.messages.length - 1];
             const persistedFailure =
-              updatedChat?.messages[updatedChat.messages.length - 1]?.role === "assistant" &&
-              updatedChat.messages[updatedChat.messages.length - 1]?.providerFailure;
+              settledAssistant?.role === "assistant" && settledAssistant.providerFailure;
             setError(persistedFailure ? null : message);
           },
         },
@@ -671,7 +763,7 @@ export function FloatingChatApp() {
         }
       });
     },
-    [cancelStreamFrame, clearStreamingState],
+    [cancelStreamFrame, clearStreamingState, liveTurnStore],
   );
 
   // Drain next queued follow-up automatically once idle and without errors.
@@ -1284,7 +1376,7 @@ export function FloatingChatApp() {
           autoScrollToBottom
           autoScrollDeps={[
             chat?.messages.length,
-            Boolean(streamingText),
+            livePhase.hasStreamingText,
             approvals.length,
             questionnaire?.promptId,
           ]}
@@ -1294,22 +1386,11 @@ export function FloatingChatApp() {
           <MessageList
             compact
             chatId={chat?.id ?? "quick-chat"}
-            messages={chat?.messages ?? []}
-            streamingText={streamingText}
-            streamingReasoning={streamingReasoning}
-            streamingArtifacts={streamingArtifacts}
-            streamingVisualDrafts={visualDrafts}
-            streamingUiVisuals={streamingUiVisuals}
-            streamingUiDrafts={uiDrafts}
-            timeline={timeline}
-            liveSubagents={[]}
+            messages={chat?.messages ?? NO_MESSAGES}
+            liveTurnStore={liveTurnStore}
+            liveTurnContext={liveTurnContext}
             subagentsEnabled={false}
-            onOpenSubagent={() => undefined}
-            agentActivity={
-              isGenerating && !streamingText
-                ? { phase: "thinking", label: "Thinking…", mark: "helix-calm" }
-                : null
-            }
+            onOpenSubagent={noopOpenSubagent}
             error={error}
             storedImageActions={false}
             forkBeforeFirstPrompt={false}

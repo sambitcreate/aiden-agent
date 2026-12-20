@@ -7,7 +7,13 @@
  */
 
 import type { IpcMainInvokeEvent } from "electron";
-import { handleIpc, ipcMain, logger } from "../platform.js";
+import {
+  configureTrustedIpcGuards,
+  createTrustedIpc,
+  handleIpc,
+  ipcMain,
+  logger,
+} from "../platform.js";
 import { analyticsService } from "../services/analytics/analytics-main.js";
 import {
   hostPlatformCapabilities,
@@ -16,10 +22,17 @@ import {
 import { rendererDocumentOwner } from "../services/renderer-document-owner.js";
 import { createImagesEnabled } from "../services/studio/feature-flags.js";
 import { registerAnalyticsHandlers } from "./analytics.js";
-import { registerBotSurfaceLazyGroups } from "./bot-lazy-groups.js";
+import {
+  BOT_BUBBLE_IPC_GROUP,
+  BOT_COMPUTER_IPC_GROUP,
+  BOT_WORKSPACE_CHAT_IPC_GROUP,
+  registerBotSurfaceLazyGroups,
+} from "./bot-lazy-groups.js";
+import { bindTrustedIpcGroup } from "./define-ipc-group.js";
 import { registerDiagnosticHandlers } from "./diagnostics.js";
 import { registerLazyIpcGroup, type LazyIpcGroup } from "./lazy-ipc.js";
 import { loadRemoteCompanionHandlerGroups } from "./remote-companion-groups.js";
+import { SCHEDULED_TASK_IPC_GROUP } from "./scheduled-tasks-ipc-group.js";
 import { peekLoadedSubsystem } from "../loaded-subsystems.js";
 import { devicesEnabled } from "../services/devices/feature-flag.js";
 
@@ -87,6 +100,8 @@ const CHAT_READ_CHANNELS = [
   "chats:triage",
   "chats:list",
   "chats:get",
+  "chats:getWindow",
+  "chats:search",
 ] as const;
 
 const CHAT_HISTORY_CHANNELS = [
@@ -119,6 +134,7 @@ const CHAT_HISTORY_CHANNELS = [
   "chats:dismissComputerUseContinue",
   "chats:remove",
   "chats:appendMessage",
+  "chats:takeBackUserMessage",
   "chats:htmlArtifactSrcdoc",
   "chats:rememberHtmlArtifactHeight",
   "chats:updateUiVisualState",
@@ -140,6 +156,9 @@ const CHAT_GENERATION_CHANNELS = [
   "chat:approve",
   "chat:answerQuestionnaire",
   "chat:claimHandoff",
+  "chat:command-output:subscribe",
+  "chat:command-output:unsubscribe",
+  "chat:timeline:snapshot",
 ] as const;
 
 const WORKSPACE_READ_CHANNELS = ["workspaces:list"] as const;
@@ -422,26 +441,6 @@ const QUICK_CHAT_CHANNELS = [
   "quickChat:expandToMain",
 ] as const;
 
-const SCHEDULED_TASK_CHANNELS = [
-  "schedule:list",
-  "schedule:save",
-  "schedule:remove",
-  "schedule:pause",
-  "schedule:resume",
-  "schedule:trigger-link:rotate",
-  "schedule:trigger-connector:find-sources",
-  "schedule:trigger-link:state",
-  "schedule:use-own-chat",
-  "schedule:runNow",
-  "schedule:preview",
-  "schedule:prepareScript",
-  "schedule:scripts",
-  "schedule:testCodemode",
-  "schedule:mcpEvents",
-  "schedule:keepAwakeStatus",
-  "schedule:settings",
-] as const;
-
 const SHORTCUT_CHANNELS = ["shortcut:get", "shortcut:set-recording", "shortcut:set"] as const;
 
 const SUBAGENT_CHANNELS = [
@@ -593,13 +592,6 @@ const CHILD_CHAT_CHANNELS = [
   "chats:childChats",
   "chats:childChatsStop",
   "chats:childChatsStopAll",
-] as const;
-
-const BOT_WORKSPACE_CHAT_CHANNELS = [
-  "bots:chatPlaces",
-  "bots:setChatPlaces",
-  "bots:startedChats",
-  "bots:stopStartedChat",
 ] as const;
 
 const TTS_CHANNELS = [
@@ -789,6 +781,28 @@ export function registerHandlers(
     if (!isMainWindow(event)) throw inactive();
     return rendererDocumentOwner(event, inactive);
   };
+
+  // Wire centralized trusted IPC guards before any lazy group registers.
+  // The bubble overlay guard resolves lazily through `peekLoadedSubsystem` so
+  // `bots:list` stays light and never eagerly imports `bot-bubbles-window.ts`.
+  configureTrustedIpcGuards({
+    assertMainWindow: (event) => {
+      mainWindowOwner("This action requires the active application window.")(event);
+    },
+    bubbleOverlay: {
+      isOverlayEvent: (event) =>
+        peekLoadedSubsystem("botBubblesWindow")?.botBubbleOverlayAccess().isOverlayEvent(event) ??
+        false,
+      isTrustedOverlayEvent: (event) =>
+        peekLoadedSubsystem("botBubblesWindow")
+          ?.botBubbleOverlayAccess()
+          .isTrustedOverlayEvent(event) ?? false,
+      bubbledBotIds: (event) =>
+        peekLoadedSubsystem("botBubblesWindow")?.botBubbleOverlayAccess().bubbledBotIds(event) ??
+        new Set(),
+      approvalBotId: (waitId) => peekLoadedSubsystem("botApprovals")?.approvalBotId(waitId) ?? null,
+    },
+  });
 
   // Always registered (outside the lazy aiden-remote group) so always-mounted
   // renderer surfaces can skip Remote reads until Remote Access is loaded,
@@ -1111,7 +1125,7 @@ export function registerHandlers(
           navigateMainWindow: options?.navigateMainWindow,
         });
     }),
-    registerLazyIpcGroup("scheduled-tasks", SCHEDULED_TASK_CHANNELS, async () => {
+    registerLazyIpcGroup(SCHEDULED_TASK_IPC_GROUP, async () => {
       const { registerScheduledTaskHandlers } = await import("./scheduled-tasks.js");
       return () => registerScheduledTaskHandlers();
     }),
@@ -1284,49 +1298,48 @@ export function registerHandlers(
       },
       botBubbles: async () => {
         const [
-          { registerBotBubbleHandlers },
+          { createBotBubbleHandlers },
           { parseBotId },
           { botBubbleService },
-          { botBubbleOverlayAccess, botBubbleWindowPort, isBotBubbleOverlayEvent },
-          { guardBotBubbleOverlayHandlers },
+          { botBubbleOverlayAccess, botBubbleWindowPort },
         ] = await Promise.all([
           import("./bot-bubbles.js"),
           import("./bot-params.js"),
           import("../services/bot-bubbles/bot-bubbles-main.js"),
           import("../windows/bot-bubbles-window.js"),
-          import("../windows/bot-bubbles-overlay-access.js"),
           ensureBotsStarted(),
         ]);
         return () =>
-          registerBotBubbleHandlers<IpcMainInvokeEvent>({
-            // An overlay may close, open, move or bring back only its own heads.
-            handle: guardBotBubbleOverlayHandlers<IpcMainInvokeEvent>(
-              handleIpc,
-              botBubbleOverlayAccess(),
-            ),
-            isMainWindow,
-            isBubbleOverlayEvent: isBotBubbleOverlayEvent,
-            // Resolved per call: the service reads userData, which is final only once the app starts.
-            service: {
-              state: () => botBubbleService().state(),
-              bubble: (botId, bubbleOptions) => botBubbleService().bubble(botId, bubbleOptions),
-              close: (botId) => botBubbleService().close(botId),
-              open: (botId, bubbleOptions) => botBubbleService().open(botId, bubbleOptions),
-              move: (botId, placement) => botBubbleService().move(botId, placement),
-              forgetRecent: (botId) => botBubbleService().forgetRecent(botId),
-            },
-            windows: botBubbleWindowPort,
-            parseBotId,
-          });
+          bindTrustedIpcGroup(
+            BOT_BUBBLE_IPC_GROUP,
+            createTrustedIpc({ bubbleOverlay: botBubbleOverlayAccess() }),
+            createBotBubbleHandlers<IpcMainInvokeEvent>({
+              // Resolved per call: the service reads userData, which is final only once the app starts.
+              service: {
+                state: () => botBubbleService().state(),
+                bubble: (botId, bubbleOptions) => botBubbleService().bubble(botId, bubbleOptions),
+                close: (botId) => botBubbleService().close(botId),
+                open: (botId, bubbleOptions) => botBubbleService().open(botId, bubbleOptions),
+                move: (botId, placement) => botBubbleService().move(botId, placement),
+                forgetRecent: (botId) => botBubbleService().forgetRecent(botId),
+              },
+              windows: botBubbleWindowPort,
+              parseBotId,
+            }),
+          );
       },
       botComputers: async () => {
-        const [{ registerBotComputerHandlers }, { botComputerHandlerDependencies }] =
-          await Promise.all([
-            import("./bot-computers.js"),
-            import("../services/bot-computers/bot-computers-main.js"),
-            ensureBotsStarted(),
-          ]);
-        return () => registerBotComputerHandlers(botComputerHandlerDependencies());
+        const [{ createBotComputerHandlers }, { botComputerHandlerPorts }] = await Promise.all([
+          import("./bot-computers.js"),
+          import("../services/bot-computers/bot-computers-main.js"),
+          ensureBotsStarted(),
+        ]);
+        return () =>
+          bindTrustedIpcGroup(
+            BOT_COMPUTER_IPC_GROUP,
+            createTrustedIpc(),
+            createBotComputerHandlers(botComputerHandlerPorts()),
+          );
       },
     }),
   );
@@ -1410,7 +1423,7 @@ export function registerHandlers(
       const { registerChildChatsHandlers } = await import("./child-chats.js");
       return () => registerChildChatsHandlers();
     }),
-    registerLazyIpcGroup("bot-workspace-chats", BOT_WORKSPACE_CHAT_CHANNELS, async () => {
+    registerLazyIpcGroup(BOT_WORKSPACE_CHAT_IPC_GROUP, async () => {
       const { registerBotWorkspaceChatsHandlers } = await import("./bot-workspace-chats.js");
       return () => registerBotWorkspaceChatsHandlers();
     }),
