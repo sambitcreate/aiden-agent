@@ -1,24 +1,25 @@
-import { ComposerDeliveryRegistry } from "./composer-delivery";
+import {
+  reviewCommentFileName,
+  type ReviewCommentContext,
+  type ReviewCommentSource,
+} from "./review-comment-delivery";
 
-export type ReviewCommentSource = "diff" | "file";
+export {
+  materializeReviewCommentDraft,
+  MAX_REVIEW_COMMENTS_PER_MESSAGE,
+  MAX_REVIEW_COMMENTS_TOTAL_BYTES,
+  reviewCommentDelivery,
+  reviewCommentFileName,
+  reviewCommentsRepresentationBytes,
+  type MaterializedReviewCommentDraft,
+  type ReviewCommentContext,
+  type ReviewCommentSource,
+} from "./review-comment-delivery";
 
-export interface ReviewCommentContext {
-  id: string;
-  source: ReviewCommentSource;
-  filePath: string;
-  rangeLabel: string;
-  comment: string;
-  excerpt: string;
-  fenceLanguage: string;
-}
-
-export const MAX_REVIEW_COMMENTS_PER_MESSAGE = 10;
 export const MAX_REVIEW_COMMENT_EXCERPT_CHARS = 8_000;
 export const MAX_REVIEW_COMMENT_TEXT_CHARS = 4_000;
-export const MAX_REVIEW_COMMENTS_TOTAL_BYTES = 64 * 1024;
 
 const EXCERPT_TRUNCATED_NOTICE = "\n... [excerpt truncated]";
-const utf8Encoder = new TextEncoder();
 
 export const REVIEW_COMMENT_UNAVAILABLE =
   "No active chat composer is available for this workspace. Return to a chat, then add your comment again.";
@@ -68,11 +69,6 @@ const EXTENSION_LANGUAGES: Record<string, string> = {
   gql: "graphql",
   dockerfile: "dockerfile",
 };
-
-export function reviewCommentFileName(filePath: string): string {
-  const parts = filePath.split("/");
-  return parts[parts.length - 1] || filePath;
-}
 
 export function inferFenceLanguage(filePath: string, source: ReviewCommentSource): string {
   if (source === "diff") return "diff";
@@ -176,48 +172,6 @@ export function buildFileReviewComment(input: {
   };
 }
 
-export function reviewCommentsRepresentationBytes(
-  comments: readonly ReviewCommentContext[] | undefined,
-): number {
-  if (!comments || comments.length === 0) return 0;
-  return utf8Encoder.encode(JSON.stringify(comments)).byteLength;
-}
-
-export interface MaterializedReviewCommentDraft {
-  accepted: boolean;
-  reason?: "limit" | "size";
-  comment: ReviewCommentContext;
-  comments: ReviewCommentContext[];
-}
-
-export function materializeReviewCommentDraft(
-  comment: ReviewCommentContext,
-  existing: readonly ReviewCommentContext[],
-): MaterializedReviewCommentDraft {
-  if (existing.length >= MAX_REVIEW_COMMENTS_PER_MESSAGE) {
-    return {
-      accepted: false,
-      reason: "limit",
-      comment,
-      comments: [...existing],
-    };
-  }
-  const nextComments = [...existing, comment];
-  if (reviewCommentsRepresentationBytes(nextComments) > MAX_REVIEW_COMMENTS_TOTAL_BYTES) {
-    return {
-      accepted: false,
-      reason: "size",
-      comment,
-      comments: [...existing],
-    };
-  }
-  return {
-    accepted: true,
-    comment,
-    comments: nextComments,
-  };
-}
-
 export function defaultReviewCommentInstruction(comments: readonly ReviewCommentContext[]): string {
   return comments.length === 1
     ? "Please address this review comment."
@@ -262,5 +216,3 @@ export function appendReviewCommentsToPrompt(
   const section = formatReviewCommentsForPrompt(comments);
   return `${lead}\n\n${section}`;
 }
-
-export const reviewCommentDelivery = new ComposerDeliveryRegistry<ReviewCommentContext>();

@@ -147,6 +147,12 @@ import {
   useLiveTurnPhase,
 } from "../lib/live-turn-store";
 import { MessageList, type LiveTurnMessageListContext } from "../components/message-list";
+import type { TurnCard } from "../lib/turn-deck";
+
+const LazyTurnDeck = React.lazy(() =>
+  import("../components/turn-deck").then((module) => ({ default: module.TurnDeck })),
+);
+import { useAppearancePreference } from "../lib/use-appearance-preference";
 import { KeepVisualChatContext } from "../lib/visual-menu-actions";
 import { useReadAloud } from "../lib/tts-client";
 import type { ReadAloudActionProps } from "../components/read-aloud-button";
@@ -1211,6 +1217,12 @@ export function ChatPane({ chatId }: { chatId: string }) {
   const btwViewRef = React.useRef<BtwLiveView | null>(null);
   const composerRef = React.useRef<HTMLTextAreaElement | null>(null);
   useCommandHandler("composer.focus", () => composerRef.current?.focus());
+  const [turnJump, setTurnJump] = React.useState<{
+    chatId: string;
+    index?: number;
+    messageId?: string;
+    nonce: number;
+  } | null>(null);
   const windowLoadInFlightRef = React.useRef<string | null>(null);
   // Shared monotonic epoch & request sequence across all window paging and jump
   // operations so late/out-of-order IPC responses can never splice into a
@@ -1277,8 +1289,19 @@ export function ChatPane({ chatId }: { chatId: string }) {
   const handleJumpToMessage = React.useCallback(
     async (messageId: string) => {
       if (openedDraft) return;
+      const initiatingChatId = chatIdRef.current;
+      const initiatingEpoch = windowEpochRef.current;
       const mod = await loadChatWindowPaging();
-      await mod.jumpToLocalWindowMessage(localWindowPagingContext, messageId);
+      if (chatIdRef.current !== initiatingChatId || windowEpochRef.current !== initiatingEpoch) {
+        return;
+      }
+      const applied = await mod.jumpToLocalWindowMessage(localWindowPagingContext, messageId);
+      if (!applied || chatIdRef.current !== initiatingChatId) return;
+      setTurnJump((current) => ({
+        chatId: initiatingChatId,
+        messageId,
+        nonce: (current?.nonce ?? 0) + 1,
+      }));
     },
     [localWindowPagingContext, openedDraft],
   );
@@ -1293,8 +1316,6 @@ export function ChatPane({ chatId }: { chatId: string }) {
           },
     [chatId, handleJumpToMessage, openedDraft],
   );
-
-  const findBar = useChatFind(chatId, true, localChatSearch);
   // A new-chat entry point (⌘N, New Agent, the sidebar +, New chat in…) asks
   // the draft's composer for focus; it may mount a few frames after navigation.
   React.useEffect(() => {
@@ -1456,6 +1477,7 @@ export function ChatPane({ chatId }: { chatId: string }) {
     setLateAnswerSending(false);
     setBtwView(null);
     setTodoSnapshot(null);
+    setTurnJump(null);
     decidingApprovalRef.current = null;
     setDecidingApprovalId(null);
   }, [chatId, liveTurnStore]);
@@ -5332,6 +5354,60 @@ export function ChatPane({ chatId }: { chatId: string }) {
     [chatId, worktreeSend],
   );
   const floatingChromeVisible = todoPanelHasVisibleChrome(todoSnapshot) || subagentPillVisible;
+  const chatViewStyle = useAppearancePreference("chatViewStyle");
+  const isCardDeck =
+    chatViewStyle === "cards" &&
+    !chat.isLoading &&
+    !providers.isLoading &&
+    !(chat.isError && messages.length === 0) &&
+    (messages.length > 0 || hasDisplayedStreamingText || Boolean(worktreeSend));
+
+  const turnDeckFindCardsRef = React.useRef<(() => readonly TurnCard[]) | null>(null);
+  const hasPagedHistory =
+    !openedDraft && (chat.data?.windowHasOlder === true || chat.data?.windowHasNewer === true);
+
+  const turnDeckFindAdapter = React.useMemo(
+    () =>
+      isCardDeck && !hasPagedHistory
+        ? {
+            getCards: () => turnDeckFindCardsRef.current?.() ?? [],
+            onSelectTurnIndex: (index: number) =>
+              setTurnJump((current) => ({
+                chatId,
+                index,
+                nonce: (current?.nonce ?? 0) + 1,
+              })),
+          }
+        : undefined,
+    [chatId, hasPagedHistory, isCardDeck],
+  );
+  const turnDeckForkSummary = React.useMemo(
+    () =>
+      forkSummary
+        ? {
+            afterMessageId: forkSummary.afterMessageId,
+            node: (
+              <React.Suspense fallback={null}>
+                <LazyForkSummaryCard
+                  key={`${forkSummary.state}:${forkSummary.afterMessageId}`}
+                  summary={forkSummary}
+                  busy={forkSummaryBusy}
+                  onCancel={() => void runForkSummaryAction("cancel")}
+                  onRetry={() => void runForkSummaryAction("retry")}
+                  onSkip={() => void runForkSummaryAction("skip")}
+                />
+              </React.Suspense>
+            ),
+          }
+        : undefined,
+    [forkSummary, forkSummaryBusy, runForkSummaryAction],
+  );
+  const findBar = useChatFind(
+    chatId,
+    true,
+    isCardDeck && !hasPagedHistory ? undefined : localChatSearch,
+    turnDeckFindAdapter,
+  );
 
   // A Bot chat redirects to its Bot route above; render nothing while it leaves.
   if (botChatId) return null;
@@ -5544,7 +5620,8 @@ export function ChatPane({ chatId }: { chatId: string }) {
             end={<EnvironmentPanelToggle />}
           />
         }
-        autoScrollToBottom
+        lockViewport={isCardDeck}
+        autoScrollToBottom={!isCardDeck}
         autoScrollResetKey={chatId}
         autoScrollDeps={[
           messages.length,
@@ -5555,9 +5632,11 @@ export function ChatPane({ chatId }: { chatId: string }) {
           approvals.length,
           questionnaire?.promptId,
         ]}
-        showScrollToBottomButton
+        showScrollToBottomButton={!isCardDeck}
         onJumpToBottom={
-          !openedDraft && chat.data?.windowHasNewer === true ? handleJumpToNewest : undefined
+          !isCardDeck && !openedDraft && chat.data?.windowHasNewer === true
+            ? handleJumpToNewest
+            : undefined
         }
         streaming={hasDisplayedStreamingText}
         {...composerFloatingRowOffsets(floatingChromeVisible, floatingRowHeight)}
@@ -6021,6 +6100,7 @@ export function ChatPane({ chatId }: { chatId: string }) {
                       pressure={contextPressure}
                       compacting={contextCompactPending || timelineCompacting}
                       recentlyCompacted={contextCompactedFlash}
+                      quietWhenHealthy={chatViewStyle === "cards"}
                     />
                   )
                 }
@@ -6115,66 +6195,97 @@ export function ChatPane({ chatId }: { chatId: string }) {
                 preview, helper card or tooltip left open there, so none draws
                 over the panel. The strip it leaves visible still shows them. */}
             <DismissHoverSurfaces when={transcriptUnderFloatingPanel}>
-              <MessageList
-                key={chatId}
-                chatId={chatId}
-                {...(leadChatMessageLabel ? { leadChatLabel: leadChatMessageLabel } : {})}
-                messages={messages}
-                draftWorktreeSend={worktreeSend}
-                draftWorktreeGrabbedElements={draftWorktreeGrabbedElements}
-                liveTurnStore={liveTurnStore}
-                liveTurnContext={liveTurnContext}
-                onVisualPrompt={handleVisualPrompt}
-                visualFollowUpBusy={visualPromptBusy}
-                onStreamHandoffComplete={handleStreamHandoffComplete}
-                backgroundSubagents={
-                  environmentSubagents.subagents.chatId === chatId
-                    ? environmentSubagents.subagents.backgroundSnapshots
-                    : undefined
-                }
-                subagentsEnabled={environmentPanel.subagentsEnabled}
-                onOpenSubagent={environmentPanel.openSubagent}
-                onRetryUsageLimit={handleRetryUsageLimit}
-                readAloudMessageId={readAloudCandidateId}
-                failureActions={failureActions}
-                interruptedReply={interruptedReply}
-                readAloud={readAloudProps}
-                onFork={forkFromTranscript}
-                forkDisabledReason={forkDisabledReason}
-                onForkWithSummary={handleForkWithSummary}
-                hasOlder={!openedDraft && chat.data?.windowHasOlder === true}
-                hasNewer={!openedDraft && chat.data?.windowHasNewer === true}
-                onLoadOlder={openedDraft ? undefined : handleLoadOlder}
-                onLoadNewer={openedDraft ? undefined : handleLoadNewer}
-                onJumpToOldest={openedDraft ? undefined : handleJumpToOldest}
-                onJumpToNewest={openedDraft ? undefined : handleJumpToNewest}
-                forkSummary={
-                  forkSummary
-                    ? {
-                        afterMessageId: forkSummary.afterMessageId,
-                        node: (
-                          <React.Suspense fallback={null}>
-                            <LazyForkSummaryCard
-                              key={`${forkSummary.state}:${forkSummary.afterMessageId}`}
-                              summary={forkSummary}
-                              busy={forkSummaryBusy}
-                              onCancel={() => void runForkSummaryAction("cancel")}
-                              onRetry={() => void runForkSummaryAction("retry")}
-                              onSkip={() => void runForkSummaryAction("skip")}
-                            />
-                          </React.Suspense>
-                        ),
-                      }
-                    : undefined
-                }
-                error={
-                  imageArtifactRecoveryUnavailable
-                    ? VISUAL_ARTIFACT_STAGING_UNAVAILABLE_MESSAGE
-                    : imageArtifactRecoveryPending
-                      ? "A visual artifact could not be recovered. Delete this chat to discard it before continuing."
-                      : null
-                }
-              />
+              {isCardDeck ? (
+                <React.Suspense fallback={null}>
+                  <LazyTurnDeck
+                    key={chatId}
+                    chatId={chatId}
+                    {...(leadChatMessageLabel ? { leadChatLabel: leadChatMessageLabel } : {})}
+                    messages={messages}
+                    draftWorktreeSend={worktreeSend}
+                    draftWorktreeGrabbedElements={draftWorktreeGrabbedElements}
+                    liveTurnStore={liveTurnStore}
+                    liveTurnContext={liveTurnContext}
+                    onStreamHandoffComplete={handleStreamHandoffComplete}
+                    backgroundSubagents={
+                      environmentSubagents.subagents.chatId === chatId
+                        ? environmentSubagents.subagents.backgroundSnapshots
+                        : undefined
+                    }
+                    subagentsEnabled={environmentPanel.subagentsEnabled}
+                    onOpenSubagent={environmentPanel.openSubagent}
+                    onVisualPrompt={handleVisualPrompt}
+                    visualFollowUpBusy={visualPromptBusy}
+                    jumpToTurn={turnJump?.chatId === chatId ? turnJump : null}
+                    findCardsRef={turnDeckFindCardsRef}
+                    hasOlder={!openedDraft && chat.data?.windowHasOlder === true}
+                    hasNewer={!openedDraft && chat.data?.windowHasNewer === true}
+                    onLoadOlder={openedDraft ? undefined : handleLoadOlder}
+                    onLoadNewer={openedDraft ? undefined : handleLoadNewer}
+                    onJumpToOldest={openedDraft ? undefined : handleJumpToOldest}
+                    onJumpToNewest={openedDraft ? undefined : handleJumpToNewest}
+                    onRetryUsageLimit={handleRetryUsageLimit}
+                    readAloudMessageId={readAloudCandidateId}
+                    failureActions={failureActions}
+                    interruptedReply={interruptedReply}
+                    readAloud={readAloudProps}
+                    onFork={forkFromTranscript}
+                    forkDisabledReason={forkDisabledReason}
+                    onForkWithSummary={handleForkWithSummary}
+                    forkSummary={turnDeckForkSummary}
+                    error={
+                      imageArtifactRecoveryUnavailable
+                        ? VISUAL_ARTIFACT_STAGING_UNAVAILABLE_MESSAGE
+                        : imageArtifactRecoveryPending
+                          ? "A visual artifact could not be recovered. Delete this chat to discard it before continuing."
+                          : null
+                    }
+                  />
+                </React.Suspense>
+              ) : (
+                <MessageList
+                  key={chatId}
+                  chatId={chatId}
+                  {...(leadChatMessageLabel ? { leadChatLabel: leadChatMessageLabel } : {})}
+                  messages={messages}
+                  draftWorktreeSend={worktreeSend}
+                  draftWorktreeGrabbedElements={draftWorktreeGrabbedElements}
+                  liveTurnStore={liveTurnStore}
+                  liveTurnContext={liveTurnContext}
+                  onVisualPrompt={handleVisualPrompt}
+                  visualFollowUpBusy={visualPromptBusy}
+                  onStreamHandoffComplete={handleStreamHandoffComplete}
+                  backgroundSubagents={
+                    environmentSubagents.subagents.chatId === chatId
+                      ? environmentSubagents.subagents.backgroundSnapshots
+                      : undefined
+                  }
+                  subagentsEnabled={environmentPanel.subagentsEnabled}
+                  onOpenSubagent={environmentPanel.openSubagent}
+                  onRetryUsageLimit={handleRetryUsageLimit}
+                  readAloudMessageId={readAloudCandidateId}
+                  failureActions={failureActions}
+                  interruptedReply={interruptedReply}
+                  readAloud={readAloudProps}
+                  onFork={forkFromTranscript}
+                  forkDisabledReason={forkDisabledReason}
+                  onForkWithSummary={handleForkWithSummary}
+                  hasOlder={!openedDraft && chat.data?.windowHasOlder === true}
+                  hasNewer={!openedDraft && chat.data?.windowHasNewer === true}
+                  onLoadOlder={openedDraft ? undefined : handleLoadOlder}
+                  onLoadNewer={openedDraft ? undefined : handleLoadNewer}
+                  onJumpToOldest={openedDraft ? undefined : handleJumpToOldest}
+                  onJumpToNewest={openedDraft ? undefined : handleJumpToNewest}
+                  forkSummary={turnDeckForkSummary}
+                  error={
+                    imageArtifactRecoveryUnavailable
+                      ? VISUAL_ARTIFACT_STAGING_UNAVAILABLE_MESSAGE
+                      : imageArtifactRecoveryPending
+                        ? "A visual artifact could not be recovered. Delete this chat to discard it before continuing."
+                        : null
+                  }
+                />
+              )}
             </DismissHoverSurfaces>
           </KeepVisualChatContext.Provider>
         )}
