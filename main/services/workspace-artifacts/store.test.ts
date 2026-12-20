@@ -189,7 +189,7 @@ test("replacing the revision a caller saved earlier keeps no version for it", as
 });
 
 test("a failed refresh keeps the last good data and drops sources that were removed", async (t) => {
-  const { store } = await openStore(t);
+  const { store, dir } = await openStore(t);
   const todo: WorkspaceArtifactSourceV1 = {
     name: "todo",
     kind: "file",
@@ -201,6 +201,20 @@ test("a failed refresh keeps the last good data and drops sources that were remo
     pulls: { status: "ok", at: 1, dataJson: "[1]" },
     todo: { status: "ok", at: 1, dataJson: '["a"]' },
   });
+  const snapFile = path.join(dir, "ws1.snapshots.json");
+  const snapIno = (await fs.stat(snapFile)).ino;
+  // A refresh returning identical source payloads only advances in-memory timestamps,
+  // avoiding a full-file rewrite of the snapshots cache.
+  const unchanged = await store.saveSnapshot("ws1", artifact, {
+    pulls: { status: "ok", at: 99, dataJson: "[1]" },
+    todo: { status: "ok", at: 99, dataJson: '["a"]' },
+  });
+  assert.equal((await fs.stat(snapFile)).ino, snapIno);
+  assert.equal(unchanged.sources.pulls?.at, 99);
+  const readBack = await store.get("ws1", artifact.id);
+  assert.equal(readBack?.snapshot?.refreshedAt, unchanged.refreshedAt);
+  assert.equal(readBack?.snapshot?.sources.pulls?.at, 99);
+  assert.equal(readBack?.snapshot?.sources.todo?.at, 99);
   const after = await store.saveSnapshot("ws1", artifact, {
     pulls: { status: "error", at: 2, error: "gh: offline" },
   });

@@ -63,11 +63,17 @@ const DesignCommentTray = React.lazy(() =>
 const DesignElementChips = React.lazy(() =>
   import("../design/design-element-chips").then((m) => ({ default: m.DesignElementChips })),
 );
+const LazyFollowThroughChips = React.lazy(() =>
+  import("./follow-through-chips").then((m) => ({ default: m.FollowThroughChips })),
+);
+const LazyChatPullRequestsChip = React.lazy(() =>
+  import("./chat-pull-requests").then((m) => ({ default: m.ChatPullRequestsChip })),
+);
+const LazyStartedChatsChip = React.lazy(() =>
+  import("./started-chats-chip").then((m) => ({ default: m.StartedChatsChip })),
+);
 import { useComposerContextChips } from "./use-composer-context-chips";
-import { FollowThroughChips } from "./follow-through-chips";
-import { StartedChatsChip } from "./started-chats-chip";
 import { ChatTaskChip } from "./chat-task-chips";
-import { ChatPullRequestsChip } from "./chat-pull-requests";
 import { GitBranchPicker, type GitBranchPickerDraft } from "./git-branch-picker";
 import { isWorktreeSendCancelled } from "../lib/draft-worktree-send";
 import { WorkspacePicker, type WorkspaceMenuRequest } from "./workspace-picker";
@@ -201,6 +207,7 @@ import { claimCompactionCommand } from "../lib/compaction-command-admission";
 import { useDesignModeControls } from "../lib/design-mode";
 import { useExpiredCacheReturn } from "../lib/use-expired-cache-return";
 import {
+  bumpComposerDraftRevision,
   flushComposerDraft,
   loadComposerDraft,
   loadComposerDraftGrabbedElements,
@@ -215,7 +222,10 @@ import {
   subscribeStagedComposerText,
   mergeStagedComposerText,
   takeComposerAttachmentSeed,
+  takeComposerInputSourceSeed,
+  takeComposerSkillSeed,
 } from "../lib/composer-draft-store";
+import type { ChatInputSourceV1 } from "../shared/chat-input-source";
 import {
   COMPOSER_SLASH_PALETTE_ID,
   COMPOSER_SLASH_RETRY_ID,
@@ -252,7 +262,7 @@ import {
   useSettledPrimaryAction,
 } from "./composer-live-button";
 import { localComputerNoun } from "../shared/computer-noun";
-import { isComposingKey, isEscapeKey } from "../lib/dismiss-key";
+import { isComposingKey } from "../lib/dismiss-key";
 
 const CLIPBOARD_IMAGE_MIME_TYPES = new Set([
   "image/png",
@@ -265,32 +275,6 @@ const CLIPBOARD_IMAGE_MIME_TYPES = new Set([
 ]);
 const MAX_CLIPBOARD_IMAGE_BYTES = 8 * 1024 * 1024;
 const NO_ELEMENT_CHIPS: readonly DesignChip[] = Object.freeze([]);
-
-type WindowPointerPoint = { x: number; y: number };
-let latestWindowPointer: WindowPointerPoint | null = null;
-const windowPointerSubscribers = new Set<(point: WindowPointerPoint) => void>();
-
-function handleSharedWindowPointer(event: PointerEvent): void {
-  const point: WindowPointerPoint = { x: event.clientX, y: event.clientY };
-  latestWindowPointer = point;
-  for (const subscriber of windowPointerSubscribers) subscriber(point);
-}
-
-function subscribeWindowPointer(subscriber: (point: WindowPointerPoint) => void): () => void {
-  if (typeof window === "undefined") return () => {};
-  if (windowPointerSubscribers.size === 0) {
-    window.addEventListener("pointermove", handleSharedWindowPointer, { passive: true });
-    window.addEventListener("pointerdown", handleSharedWindowPointer, { passive: true });
-  }
-  windowPointerSubscribers.add(subscriber);
-  return () => {
-    windowPointerSubscribers.delete(subscriber);
-    if (windowPointerSubscribers.size === 0) {
-      window.removeEventListener("pointermove", handleSharedWindowPointer);
-      window.removeEventListener("pointerdown", handleSharedWindowPointer);
-    }
-  };
-}
 
 /** Palette commands that run the / command of the same name, so both stay one action. */
 const PALETTE_SLASH_COMMANDS: Partial<Record<CommandId, string>> = {
@@ -338,6 +322,8 @@ interface ComposerProps {
       btw?: boolean;
       goal?: string;
       grabbedElements?: GrabbedElementContextV1[];
+      inputSource?: ChatInputSourceV1;
+      hasDesignContext?: boolean;
     },
   ) => Promise<void>;
   onQueue?: ComposerProps["onSend"];
@@ -415,6 +401,7 @@ interface ComposerProps {
     text: string,
     attachments: Attachment[],
     grabbedElements?: GrabbedElementContextV1[],
+    hasExtraDraft?: boolean,
   ) => void;
   currentChatTitle?: string;
   latestAssistantResponse?: string;
@@ -546,7 +533,7 @@ interface ComposerDraftState {
 }
 
 type ComposerDraftAction =
-  | { type: "update"; value: React.SetStateAction<string> }
+  | { type: "update"; value: React.SetStateAction<string>; slashTracker?: SlashSessionTracker }
   | { type: "dismiss-slash" }
   | { type: "reset"; text: string };
 
@@ -572,7 +559,7 @@ function composerDraftReducer(
   const text = typeof action.value === "function" ? action.value(state.text) : action.value;
   return {
     text,
-    slashTracker: updateSlashSessionTracker(state.slashTracker, text),
+    slashTracker: action.slashTracker ?? updateSlashSessionTracker(state.slashTracker, text),
   };
 }
 
@@ -685,17 +672,18 @@ export const Composer = React.memo(function Composer({
   const markSlashInteraction = React.useCallback(() => {
     slashInteractionRevisionRef.current += 1;
   }, []);
+  const restoredInputSourceRef = React.useRef<ChatInputSourceV1 | undefined>(undefined);
   const setText = React.useCallback(
     (value: React.SetStateAction<string>, options?: { persist?: boolean }) => {
       const current = draftRef.current;
       const text = typeof value === "function" ? value(current.text) : value;
-      draftRef.current = {
-        text,
-        slashTracker: updateSlashSessionTracker(current.slashTracker, text),
-      };
+      restoredInputSourceRef.current = undefined;
+      const slashTracker = updateSlashSessionTracker(current.slashTracker, text);
+      draftRef.current = { text, slashTracker };
       slashInteractionRevisionRef.current += 1;
       textRevisionRef.current += 1;
-      dispatchDraft({ type: "update", value: text });
+      bumpComposerDraftRevision(chatId);
+      dispatchDraft({ type: "update", value: text, slashTracker });
       if (options?.persist !== false) saveComposerDraftText(chatId, text);
     },
     [chatId],
@@ -790,6 +778,12 @@ export const Composer = React.memo(function Composer({
     () => withoutGrabbedElementThumbnails(attachments),
     [attachments],
   );
+  const [skillSelection, dispatchSkillSelection] = React.useReducer(selectedSkillComposerReducer, {
+    selected: undefined,
+    revision: 0,
+  });
+  const selectedSkill = skillSelection.selected;
+  // check-aiden-rules: allow no-unreasoned-state-sync consumes one-shot external draft-store attachment, skill, and input-source seeds when opening a chat
   React.useEffect(() => {
     const seed = takeComposerAttachmentSeed(chatId) ?? [];
     const savedThumbnails = loadComposerDraftGrabbedThumbnails(chatId);
@@ -804,26 +798,47 @@ export const Composer = React.memo(function Composer({
         saveComposerDraftGrabbedElements(chatId, grabbedElementsRef.current, merged);
       }
     }
+    const skillSeed = takeComposerSkillSeed(chatId);
+    if (skillSeed) {
+      dispatchSkillSelection({ type: "restore", selected: skillSeed });
+    }
+    restoredInputSourceRef.current = takeComposerInputSourceSeed(chatId);
   }, [chatId, updateAttachments]);
   // An unsent message handed back after this composer opened (a cancelled
-  // worktree send the user came back to): its text, attachments, and grabbed elements.
+  // worktree send or early-stop take-back): its text, attachments, grabbed
+  // elements, selected skill, and input source.
   React.useEffect(
     () =>
       subscribeRestoredUnsentMessage(chatId, (restored) => {
         const base = closeHistoryForExternalUpdate();
+        const hadExistingDraft = Boolean(
+          (base ?? draftRef.current.text).trim() ||
+          attachmentsRef.current.length > 0 ||
+          grabbedElementsRef.current.length > 0,
+        );
         setText((current) => failedSendDraft(restored.text, base ?? current));
+        flushComposerDraft(chatId);
         let nextAttachments = attachmentsRef.current;
         if (restored.attachments.length > 0) {
           attachmentRevisionRef.current += 1;
+          bumpComposerDraftRevision(chatId);
           nextAttachments = failedSendAttachments(restored.attachments, attachmentsRef.current);
           updateAttachments(nextAttachments);
         }
         if (restored.grabbedElements && restored.grabbedElements.length > 0) {
           grabbedElementsRevisionRef.current += 1;
+          bumpComposerDraftRevision(chatId);
           updateGrabbedElements(
             (current) => mergeFailedSendGrabbedElements(restored.grabbedElements!, current),
             nextAttachments,
           );
+        }
+        if (restored.selectedSkill) {
+          bumpComposerDraftRevision(chatId);
+          dispatchSkillSelection({ type: "restore", selected: restored.selectedSkill });
+        }
+        if (restored.inputSource && !hadExistingDraft) {
+          restoredInputSourceRef.current = restored.inputSource;
         }
       }),
     [chatId, closeHistoryForExternalUpdate, setText, updateAttachments, updateGrabbedElements],
@@ -833,14 +848,6 @@ export const Composer = React.memo(function Composer({
   React.useLayoutEffect(() => {
     onDraftChangeRef.current = onDraftChange;
   }, [onDraftChange]);
-  React.useEffect(() => {
-    onDraftChangeRef.current?.(text, attachments, grabbedElements);
-  }, [text, attachments, grabbedElements]);
-  const [skillSelection, dispatchSkillSelection] = React.useReducer(selectedSkillComposerReducer, {
-    selected: undefined,
-    revision: 0,
-  });
-  const selectedSkill = skillSelection.selected;
   const steerEligible =
     Boolean(onSteer) && attachments.length === 0 && grabbedElements.length === 0 && !selectedSkill;
   const busyMode = effectiveBusySendMode(busyChoice ?? busyDefault, steerEligible);
@@ -890,6 +897,7 @@ export const Composer = React.memo(function Composer({
       setText((current) => [(base ?? current).trimEnd(), addition].filter(Boolean).join("\n\n"));
       if (result.attachments.length) {
         attachmentRevisionRef.current += 1;
+        bumpComposerDraftRevision(chatId);
         updateAttachments((current) => [...current, ...result.attachments]);
       }
       setAttachmentStatus(
@@ -909,6 +917,7 @@ export const Composer = React.memo(function Composer({
       );
       if (!attachment) return false;
       attachmentRevisionRef.current += 1;
+      bumpComposerDraftRevision(chatId);
       updateAttachments((current) => [...current, attachment]);
       setAttachmentStatus("Terminal selection added to this message.");
       inputRef?.current?.focus({ preventScroll: true });
@@ -932,6 +941,7 @@ export const Composer = React.memo(function Composer({
       }
       grabbedElementsRevisionRef.current += 1;
       attachmentRevisionRef.current += 1;
+      bumpComposerDraftRevision(chatId);
       updateAttachments(result.attachments);
       updateGrabbedElements(result.elements, result.attachments);
       setAttachmentStatus(
@@ -1094,9 +1104,7 @@ export const Composer = React.memo(function Composer({
   const workspaceSettingsId = workspace && !isNoWorkspace(workspace) ? workspace.id : undefined;
   // A choice that hides the chip (Use Settings) also closes its menu.
   const permissionMenuOpen = permissionMenuState && approvalsChipShown;
-  const lastPointerRef = React.useRef<WindowPointerPoint | null>(latestWindowPointer);
-  const permissionPointerInsideRef = React.useRef(false);
-  const permissionHoverSuppressedRef = React.useRef(false);
+  const permissionMenuContainerRef = React.useRef<HTMLDivElement>(null);
   const permissionFocusRafRef = React.useRef<number | null>(null);
   const cancelPermissionFocusRaf = React.useCallback(() => {
     if (permissionFocusRafRef.current !== null) {
@@ -1105,14 +1113,34 @@ export const Composer = React.memo(function Composer({
     }
   }, []);
   React.useEffect(() => {
-    const unsubscribe = subscribeWindowPointer((point) => {
-      lastPointerRef.current = point;
-    });
     return () => {
-      unsubscribe();
       cancelPermissionFocusRaf();
     };
   }, [cancelPermissionFocusRaf]);
+  React.useEffect(() => {
+    if (!permissionMenuOpen) return;
+    const handleOutsidePointerDown = (event: PointerEvent) => {
+      if (
+        permissionMenuContainerRef.current &&
+        event.target instanceof Node &&
+        !permissionMenuContainerRef.current.contains(event.target)
+      ) {
+        cancelPermissionFocusRaf();
+        setPermissionMenuOpen(false);
+      }
+    };
+    window.addEventListener("pointerdown", handleOutsidePointerDown, true);
+    return () => window.removeEventListener("pointerdown", handleOutsidePointerDown, true);
+  }, [cancelPermissionFocusRaf, permissionMenuOpen]);
+  useLayer(permissionMenuOpen, "popover", {
+    name: "composer-approvals",
+    onEscape: (event) => {
+      event.preventDefault();
+      cancelPermissionFocusRaf();
+      setPermissionMenuOpen(false);
+      inputRef?.current?.focus();
+    },
+  });
   // Design comments waiting to go to Aiden; they go with the next send.
   const commentTray = useDesignCommentTray(chatId);
   // /design is offered only where this chat's design mode can be switched.
@@ -1124,6 +1152,35 @@ export const Composer = React.memo(function Composer({
   const storedElementChips = useDesignElementChips(chatId);
   const elementChipsLive = designLive && designControls?.on === true;
   const elementChips = elementChipsLive ? storedElementChips : NO_ELEMENT_CHIPS;
+  const designDraftStateRef = React.useRef<{
+    chatId: string;
+    hasCommentTray: boolean;
+    elementChipCount: number;
+  } | null>(null);
+  React.useEffect(() => {
+    const hasCommentTray = commentTray !== null;
+    const elementChipCount = elementChips.length;
+    const prev = designDraftStateRef.current;
+    if (
+      prev &&
+      prev.chatId === chatId &&
+      (prev.hasCommentTray !== hasCommentTray || prev.elementChipCount !== elementChipCount)
+    ) {
+      bumpComposerDraftRevision(chatId);
+    }
+    designDraftStateRef.current = { chatId, hasCommentTray, elementChipCount };
+  }, [chatId, commentTray, elementChips.length]);
+  React.useEffect(() => {
+    onDraftChangeRef.current?.(
+      text,
+      attachments,
+      grabbedElements,
+      mentions.length > 0 ||
+        Boolean(selectedSkill) ||
+        commentTray !== null ||
+        elementChips.length > 0,
+    );
+  }, [text, attachments, grabbedElements, mentions, selectedSkill, commentTray, elementChips]);
   const workspaceIdForChips = workspace?.id;
   React.useLayoutEffect(() => {
     noteDesignElementChipsWorkspace(chatId, workspaceIdForChips);
@@ -1664,8 +1721,6 @@ export const Composer = React.memo(function Composer({
     historyStateRef.current = CLOSED_COMPOSER_HISTORY;
     cancelHistoryCaretRaf();
     cancelPermissionFocusRaf();
-    permissionPointerInsideRef.current = false;
-    permissionHoverSuppressedRef.current = false;
     attachmentsRef.current = [];
     grabbedElementsRef.current = loadComposerDraftGrabbedElements(chatId);
     selectionRef.current = { start: 0, end: 0 };
@@ -1758,6 +1813,7 @@ export const Composer = React.memo(function Composer({
     setMentions((current) =>
       addMention(current, { path: candidate.entry.path, kind: candidate.entry.kind }),
     );
+    bumpComposerDraftRevision(chatId);
     setMentionAnnouncement(`Mentioned ${candidate.entry.path}.`);
     requestAnimationFrame(() => {
       const textarea = inputRef?.current;
@@ -1768,6 +1824,7 @@ export const Composer = React.memo(function Composer({
   };
   const removeMention = (path: string) => {
     setMentions((current) => current.filter((mention) => mention.path !== path));
+    bumpComposerDraftRevision(chatId);
     setMentionAnnouncement(`Removed ${path}.`);
   };
 
@@ -2032,6 +2089,8 @@ export const Composer = React.memo(function Composer({
       afterForkSummary?: boolean;
       /** Chips already written into `sendText`; they clear, and come back as chips if the send fails. */
       mentions?: readonly ComposerMention[];
+      /** Design comment tray or element chips were attached and finalized for this send. */
+      hasDesignContext?: boolean;
     }): Promise<boolean> => {
       // React state does not close the same-tick Enter + click window. Claim
       // the send synchronously before making any optimistic UI changes.
@@ -2053,9 +2112,21 @@ export const Composer = React.memo(function Composer({
         throw error;
       }
 
+      const submittedInputSource =
+        payload.attachments.length === 0 &&
+        (payload.grabbedElements?.length ?? 0) === 0 &&
+        !payload.selectedSkill &&
+        (payload.mentions?.length ?? 0) === 0 &&
+        !payload.hasDesignContext
+          ? restoredInputSourceRef.current
+          : undefined;
+      restoredInputSourceRef.current = undefined;
       setText("");
       const submittedMentions = payload.mentions ?? [];
-      if (submittedMentions.length) setMentions([]);
+      if (submittedMentions.length) {
+        setMentions([]);
+        bumpComposerDraftRevision(chatId);
+      }
       const submittedGrabbedElements = payload.grabbedElements ?? [];
       const optimisticTextRevision = textRevisionRef.current;
       attachmentRevisionRef.current += 1;
@@ -2069,6 +2140,7 @@ export const Composer = React.memo(function Composer({
         type: "send-started",
         submittedRevision: payload.skillRevision,
       });
+      bumpComposerDraftRevision(chatId);
 
       try {
         let submit: ComposerProps["onSend"];
@@ -2087,7 +2159,12 @@ export const Composer = React.memo(function Composer({
               : onSend;
         }
         const sendOptions =
-          payload.visualize || payload.btw || payload.goal || submittedGrabbedElements.length > 0
+          payload.visualize ||
+          payload.btw ||
+          payload.goal ||
+          submittedGrabbedElements.length > 0 ||
+          submittedInputSource ||
+          payload.hasDesignContext
             ? {
                 ...(payload.visualize ? { visualize: payload.visualize } : {}),
                 ...(payload.btw ? { btw: payload.btw } : {}),
@@ -2095,6 +2172,8 @@ export const Composer = React.memo(function Composer({
                 ...(submittedGrabbedElements.length > 0
                   ? { grabbedElements: submittedGrabbedElements }
                   : {}),
+                ...(submittedInputSource ? { inputSource: submittedInputSource } : {}),
+                ...(payload.hasDesignContext ? { hasDesignContext: true } : {}),
               }
             : undefined;
         await submit(
@@ -2132,6 +2211,9 @@ export const Composer = React.memo(function Composer({
         const restoredDraft = failedSendDraft(payload.draftText, currentDraft);
         if (textRevisionRef.current === optimisticTextRevision || restoredDraft !== currentDraft) {
           setText(restoredDraft);
+          if (submittedInputSource && textRevisionRef.current === optimisticTextRevision + 1) {
+            restoredInputSourceRef.current = submittedInputSource;
+          }
         }
 
         const currentAttachments = attachmentsRef.current;
@@ -2145,6 +2227,7 @@ export const Composer = React.memo(function Composer({
           restoredAttachments.length !== currentAttachments.length
         ) {
           attachmentRevisionRef.current += 1;
+          bumpComposerDraftRevision(chatId);
           finalAttachments = restoredAttachments;
           updateAttachments(restoredAttachments);
         }
@@ -2159,18 +2242,21 @@ export const Composer = React.memo(function Composer({
             restoredGrabbed.length !== currentGrabbed.length
           ) {
             grabbedElementsRevisionRef.current += 1;
+            bumpComposerDraftRevision(chatId);
             updateGrabbedElements(restoredGrabbed, finalAttachments);
           }
         }
         // Chips, not `@path` text: as text the `@` would reopen the picker.
         if (submittedMentions.length) {
           setMentions((current) => current.reduce(addMention, [...submittedMentions]));
+          bumpComposerDraftRevision(chatId);
         }
         dispatchSkillSelection({
           type: "send-failed",
           optimisticRevision: optimisticSkillRevision,
           submitted: payload.selectedSkill,
         });
+        if (payload.selectedSkill) bumpComposerDraftRevision(chatId);
         // Any failed IPC acknowledgement may have an unknown delivery outcome.
         // Keep the marker until another deliberate submission settles it.
         throw error;
@@ -2244,6 +2330,7 @@ export const Composer = React.memo(function Composer({
             },
           },
         });
+        bumpComposerDraftRevision(chatId);
         setText(nextText);
         dismissSlash();
         setActiveSlashId(undefined);
@@ -2611,6 +2698,7 @@ export const Composer = React.memo(function Composer({
       return 0;
     }
     attachmentRevisionRef.current += 1;
+    bumpComposerDraftRevision(chatId);
     updateAttachments((current) => [...current, ...added]);
     setAttachmentStatus(
       `${added.length} ${added.length === 1 ? "attachment is" : "attachments are"} ready.`,
@@ -2897,6 +2985,7 @@ export const Composer = React.memo(function Composer({
   const removeAttachment = (id: string) => {
     if (firstSendPendingRef.current) return;
     attachmentRevisionRef.current += 1;
+    bumpComposerDraftRevision(chatId);
     updateAttachments((prev) => prev.filter((a) => a.id !== id));
   };
 
@@ -2907,6 +2996,7 @@ export const Composer = React.memo(function Composer({
     const thumbId = removed.thumbnailAttachmentId ?? grabbedElementThumbnailId(removed.id);
     attachmentRevisionRef.current += 1;
     grabbedElementsRevisionRef.current += 1;
+    bumpComposerDraftRevision(chatId);
     const nextAttachments = attachmentsRef.current.filter(
       (attachment) => attachment.id !== thumbId,
     );
@@ -3119,6 +3209,7 @@ export const Composer = React.memo(function Composer({
         afterCompaction: !isGenerating && queueDuringCompaction,
         afterForkSummary: !isGenerating && !queueDuringCompaction && queueForForkSummary,
         mentions,
+        hasDesignContext: Boolean(trayComments || peekedChips),
       });
       if (sent) {
         commentSend?.done();
@@ -3564,6 +3655,7 @@ export const Composer = React.memo(function Composer({
           {surfaces.localContext ? (
             <ComposerContextBar mode={contextChips.barMode} inputRef={inputRef}>
               <div
+                data-composer-eyebrow=""
                 className={cn(
                   "relative z-0 mx-3 flex min-w-0 items-center gap-0.5 rounded-t-card bg-[color-mix(in_srgb,var(--theme-sidebar)_80%,var(--theme-canvas))] px-1.5 transition-[padding,min-height] duration-(--motion-duration) ease-standard",
                   contextChips.barMode === "summary"
@@ -3639,15 +3731,23 @@ export const Composer = React.memo(function Composer({
                 ) : null}
                 {contextChips.pullRequest ? (
                   <span className="composer-context-chip-enter flex shrink-0">
-                    <ChatPullRequestsChip chatId={chatId} />
+                    <React.Suspense fallback={null}>
+                      <LazyChatPullRequestsChip chatId={chatId} />
+                    </React.Suspense>
                   </span>
                 ) : null}
                 {contextChips.startedChats ? (
                   <span className="composer-context-chip-enter flex shrink-0">
-                    <StartedChatsChip leadChatId={chatId} views={startedChats} />
+                    <React.Suspense fallback={null}>
+                      <LazyStartedChatsChip leadChatId={chatId} views={startedChats} />
+                    </React.Suspense>
                   </span>
                 ) : null}
-                {contextChips.followThrough ? <FollowThroughChips chatId={chatId} /> : null}
+                {contextChips.followThrough ? (
+                  <React.Suspense fallback={null}>
+                    <LazyFollowThroughChips chatId={chatId} />
+                  </React.Suspense>
+                ) : null}
                 {contextChips.tasks ? (
                   <span className="composer-context-chip-enter flex shrink-0">
                     <ChatTaskChip tasks={postingTasks} />
@@ -3664,7 +3764,10 @@ export const Composer = React.memo(function Composer({
               mode={autoHideContext && hasMessages ? "hidden" : "full"}
               inputRef={inputRef}
             >
-              <div className="relative z-0 mx-3 flex min-h-8 min-w-0 items-center gap-0.5 rounded-t-card bg-[color-mix(in_srgb,var(--theme-sidebar)_80%,var(--theme-canvas))] px-1.5 pb-2 pt-1">
+              <div
+                data-composer-eyebrow=""
+                className="relative z-0 mx-3 flex min-h-8 min-w-0 items-center gap-0.5 rounded-t-card bg-[color-mix(in_srgb,var(--theme-sidebar)_80%,var(--theme-canvas))] px-1.5 pb-2 pt-1"
+              >
                 {remoteContext}
               </div>
             </ComposerContextBar>
@@ -3734,6 +3837,7 @@ export const Composer = React.memo(function Composer({
                     disabled={composerInputLocked}
                     onClick={() => {
                       dispatchSkillSelection({ type: "remove" });
+                      bumpComposerDraftRevision(chatId);
                       requestAnimationFrame(() =>
                         inputRef?.current?.focus({ preventScroll: true }),
                       );
@@ -4079,35 +4183,16 @@ export const Composer = React.memo(function Composer({
                 ) : null}
                 {surfaces.localContext && approvalsChipShown ? (
                   <div
+                    ref={permissionMenuContainerRef}
                     // Approvals are the user's to change: Aiden Live never opens or picks them.
                     data-live-guard="you"
                     className="composer-permission-control group/access relative min-h-8 w-auto max-w-52 shrink-0"
                     data-open={permissionMenuOpen || undefined}
-                    onPointerEnter={() => {
-                      permissionPointerInsideRef.current = true;
-                      permissionHoverSuppressedRef.current = false;
-                    }}
-                    onPointerLeave={(event) => {
-                      permissionPointerInsideRef.current = false;
-                      permissionHoverSuppressedRef.current = false;
-                      if (!event.currentTarget.contains(document.activeElement)) {
-                        cancelPermissionFocusRaf();
-                        setPermissionMenuOpen(false);
-                      }
-                    }}
                     onBlur={(event) => {
                       if (!event.currentTarget.contains(event.relatedTarget)) {
                         cancelPermissionFocusRaf();
                         setPermissionMenuOpen(false);
                       }
-                    }}
-                    onKeyDown={(event) => {
-                      if (!isEscapeKey(event)) return;
-                      event.preventDefault();
-                      cancelPermissionFocusRaf();
-                      permissionHoverSuppressedRef.current = permissionPointerInsideRef.current;
-                      setPermissionMenuOpen(false);
-                      inputRef?.current?.focus();
                     }}
                   >
                     <button
@@ -4116,33 +4201,17 @@ export const Composer = React.memo(function Composer({
                       aria-expanded={permissionMenuOpen}
                       aria-controls={permissionOptionsId}
                       title={approvalsHelp}
-                      onPointerMove={(event) => {
-                        if (
-                          event.pointerType === "touch" ||
-                          permissionHoverSuppressedRef.current ||
-                          permissionMenuOpen
-                        ) {
-                          return;
-                        }
-                        // Ignore synthetic post-reload/mount hover events where the pointer has not actually moved.
-                        const previous = lastPointerRef.current;
-                        const moved =
-                          event.movementX !== 0 ||
-                          event.movementY !== 0 ||
-                          (previous !== null &&
-                            (previous.x !== event.clientX || previous.y !== event.clientY));
-                        if (!moved) return;
-                        dismissSlash();
-                        setPermissionMenuOpen(true);
-                      }}
-                      onFocus={() => setPermissionMenuOpen(true)}
                       onClick={() => {
-                        permissionHoverSuppressedRef.current = false;
-                        setPermissionMenuOpen(true);
+                        setPermissionMenuOpen((open) => {
+                          const next = !open;
+                          if (next) dismissSlash();
+                          return next;
+                        });
                       }}
                       onKeyDown={(event) => {
                         if (!["ArrowUp", "ArrowDown", "Enter", " "].includes(event.key)) return;
                         event.preventDefault();
+                        dismissSlash();
                         setPermissionMenuOpen(true);
                         cancelPermissionFocusRaf();
                         permissionFocusRafRef.current = requestAnimationFrame(() => {
@@ -4150,7 +4219,7 @@ export const Composer = React.memo(function Composer({
                           permissionControlRef.current?.focus();
                         });
                       }}
-                      className="composer-permission-trigger relative flex min-h-8 w-full items-center gap-2 overflow-hidden whitespace-nowrap rounded-control bg-transparent px-3 py-1 text-regular outline-none transition-opacity duration-(--motion-duration) ease-standard"
+                      className="composer-permission-trigger relative flex min-h-8 w-full items-center gap-2 overflow-hidden whitespace-nowrap rounded-control bg-transparent px-3 py-1 text-regular outline-none transition-[background-color,opacity] duration-(--motion-duration) ease-standard hover:bg-list-hover active:bg-list-selection"
                     >
                       <ApprovalsIcon
                         className={cn(
