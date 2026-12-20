@@ -97,6 +97,8 @@ function fakeTransport(
       handler?.({ kind: "event", hostId: "host_a", botId: "bot_1", event: body }),
     state: (state: "waiting" | "streaming" | "gone") =>
       handler?.({ kind: "state", hostId: "host_a", botId: "bot_1", state }),
+    fail: (message: string) =>
+      handler?.({ kind: "failed", hostId: "host_a", botId: "bot_1", message }),
     resync: () => handler?.({ kind: "resync", hostId: "host_a", botId: "bot_1" }),
     listening: () => handler !== null,
   };
@@ -1438,4 +1440,413 @@ test("a page whose entries this Mac can't show still moves Load older past them"
   });
   assert.equal(skipped.olderCursor, "h3", "the next page starts before the entries left out");
   assert.equal(skipped.hasOlder, true);
+});
+
+test("RemoteBotSessionFollower coalesces rapid partial events per frame and flushes non-partial events immediately", async () => {
+  const fake = fakeTransport([session({ seq: 4, state: "running" })]);
+  let scheduled: (() => void) | null = null;
+  let scheduleCount = 0;
+  const frame = (flush: () => void) => {
+    scheduleCount += 1;
+    scheduled = flush;
+    return () => {
+      if (scheduled === flush) scheduled = null;
+    };
+  };
+  const flushFrame = () => {
+    const fn = scheduled;
+    scheduled = null;
+    fn?.();
+  };
+
+  const follower = new RemoteBotSessionFollower(fake.transport, "host_a", "bot_1", frame);
+  follower.start();
+  await settle();
+
+  let fullCount = 0;
+  let committedCount = 0;
+  let partialCount = 0;
+  follower.subscribe(() => {
+    fullCount += 1;
+  });
+  follower.subscribeCommitted(() => {
+    committedCount += 1;
+  });
+  follower.subscribePartial(() => {
+    partialCount += 1;
+  });
+
+  // Burst of rapid partial chunks coalesces to a single scheduled frame.
+  fake.push(event(5, { type: "partial", payload: { text: "A" } }));
+  fake.push(event(6, { type: "partial", payload: { text: "AB" } }));
+  fake.push(event(7, { type: "partial", payload: { text: "ABC" } }));
+  fake.push(event(8, { type: "partial", payload: { text: "ABCD" } }));
+
+  assert.equal(scheduleCount, 1, "burst schedules only one frame");
+  assert.equal(fullCount, 0, "no full notification before frame flushes");
+  assert.equal(partialCount, 0, "no partial notification before frame flushes");
+  assert.equal(committedCount, 0, "no committed notification before frame flushes");
+
+  flushFrame();
+  assert.equal(fullCount, 1);
+  assert.equal(partialCount, 1);
+  assert.equal(committedCount, 1, "null -> non-empty partial notifies committed once");
+  assert.equal(follower.getPartial(), "ABCD");
+
+  // Subsequent non-empty partial burst notifies partial channel once per frame and committed zero times.
+  fake.push(event(9, { type: "partial", payload: { text: "ABCDE" } }));
+  fake.push(event(10, { type: "partial", payload: { text: "ABCDEF" } }));
+  assert.equal(scheduleCount, 2);
+  flushFrame();
+  assert.equal(partialCount, 2);
+  assert.equal(committedCount, 1, "repeated non-empty partial updates do not notify committed");
+  assert.equal(follower.getPartial(), "ABCDEF");
+
+  // Pending partial + immediate non-partial entry flushes synchronously without waiting for frame.
+  fake.push(event(11, { type: "partial", payload: { text: "ABCDEFG" } }));
+  assert.equal(scheduleCount, 3);
+  fake.push(
+    event(12, {
+      type: "entry",
+      payload: {
+        entry: {
+          type: "message",
+          id: "m3",
+          role: "assistant",
+          text: "Done.",
+        },
+      },
+    }),
+  );
+  assert.equal(scheduled, null, "non-partial event cancels pending partial frame");
+  assert.equal(committedCount, 2, "entry flushes committed synchronously");
+  assert.equal(
+    follower.getState().view?.snapshot.entries.some((entry) => entry.id === "m3"),
+    true,
+  );
+  assert.equal(follower.getState().view?.snapshot.seq, 12);
+
+  // Empty partial clears synchronously without waiting for a frame.
+  fake.push(event(13, { type: "partial", payload: { text: "" } }));
+  assert.equal(follower.getPartial(), null);
+  assert.equal(committedCount, 3, "clearing partial flushes synchronously");
+
+  follower.stop();
+});
+
+test("RemoteBotSessionFollower flushes a pending frame-delayed partial before resync or gap recovery reads", async () => {
+  const outcomes: PeerOperationOutcome[] = [
+    { ok: true, value: session({ seq: 4, state: "running" }) },
+    { ok: false, error: { code: "unavailable", message: "Studio isn't reachable." } },
+    { ok: false, error: { code: "unavailable", message: "Still unreachable." } },
+  ];
+  const fake = fakeTransport((attempt) => outcomes[attempt]!);
+  let scheduled: (() => void) | null = null;
+  const frame = (flush: () => void) => {
+    scheduled = flush;
+    return () => {
+      if (scheduled === flush) scheduled = null;
+    };
+  };
+
+  const follower = new RemoteBotSessionFollower(fake.transport, "host_a", "bot_1", frame);
+  follower.start();
+  await settle();
+  assert.equal(follower.getState().view?.snapshot.seq, 4);
+  assert.equal(follower.getPartial(), null);
+
+  // Queue a partial waiting for the next animation frame, then trigger resync whose read() fails.
+  fake.push(event(5, { type: "partial", payload: { text: "Accepted before resync" } }));
+  assert.notEqual(scheduled, null, "partial is waiting for animation frame");
+  assert.equal(follower.getState().view?.snapshot.seq, 4, "not yet published before frame");
+
+  fake.resync();
+  assert.equal(scheduled, null, "resync cancels pending frame after flushing");
+  assert.equal(follower.getState().view?.snapshot.seq, 5);
+  assert.equal(follower.getPartial(), "Accepted before resync");
+
+  await settle();
+  assert.equal(fake.reads(), 2);
+  assert.equal(follower.getState().failed, "Studio isn't reachable.");
+  assert.equal(
+    follower.getState().view?.snapshot.seq,
+    5,
+    "accepted partial remains published when resync read fails",
+  );
+  assert.equal(follower.getPartial(), "Accepted before resync");
+
+  // Queue another frame-delayed partial, then hit a sequence gap whose recovery read() also fails.
+  fake.push(event(6, { type: "partial", payload: { text: "Accepted before gap" } }));
+  assert.notEqual(scheduled, null);
+  fake.push(event(9, { type: "partial", payload: { text: "Skipped ahead" } }));
+  assert.equal(scheduled, null, "gap recovery cancels pending frame after flushing");
+
+  await settle();
+  assert.equal(fake.reads(), 3);
+  assert.equal(follower.getState().failed, "Still unreachable.");
+  assert.equal(
+    follower.getState().view?.snapshot.seq,
+    6,
+    "accepted partial remains published when gap recovery read fails",
+  );
+  assert.equal(follower.getPartial(), "Accepted before gap");
+
+  follower.stop();
+});
+
+test("mounting a new Bot chat skips transport.read() when the stream starts waiting, and reads when joining a streaming stream", async () => {
+  // 1. Newly created / waiting stream: opening SSE snapshot populates the view with zero HTTP reads.
+  const waiting = fakeTransport([session()]);
+  waiting.transport.subscribe = async () => ({ subscriptionId: "sub_wait", state: "waiting" });
+  const followerA = new RemoteBotSessionFollower(waiting.transport, "host_a", "bot_1");
+  followerA.start();
+  await settle();
+  assert.equal(waiting.reads(), 0, "no duplicate HTTP read when stream starts waiting");
+  assert.equal(followerA.getState().stream, "waiting");
+  assert.equal(followerA.getState().view, null);
+
+  waiting.state("streaming");
+  waiting.push(
+    event(4, {
+      type: "snapshot",
+      payload: { session: session({ seq: 4 }) },
+    }),
+  );
+  assert.equal(waiting.reads(), 0, "opening SSE snapshot satisfies initial mount");
+  assert.equal(followerA.getState().view?.snapshot.entries.length, 2);
+  followerA.stop();
+
+  // 2. Already-streaming shared stream: follower calls transport.read() once after subscribe resolves.
+  const streaming = fakeTransport([session()]);
+  const followerB = new RemoteBotSessionFollower(streaming.transport, "host_a", "bot_1");
+  followerB.start();
+  await settle();
+  assert.equal(streaming.reads(), 1, "joining an already-streaming stream reads once");
+  assert.equal(followerB.getState().view?.snapshot.entries.length, 2);
+  followerB.stop();
+});
+
+test("a capped reconnect delivering a state or delta frame does not trigger rereadCarried()", async () => {
+  const message = (id: string, text: string) => ({
+    type: "message" as const,
+    id,
+    role: "assistant" as const,
+    text,
+  });
+  let olderCalls = 0;
+  const fake = fakeTransport([
+    session({
+      seq: 5,
+      hasOlder: true,
+      entries: [message("m3", "Three"), message("m4", "Four")],
+    }),
+  ]);
+  fake.transport.older = async () => {
+    olderCalls += 1;
+    return {
+      ok: true,
+      value: {
+        botId: "bot_1",
+        epoch: "e1",
+        entries: [message("m1", "One"), message("m2", "Two")],
+        hasOlder: false,
+      },
+    };
+  };
+  const follower = new RemoteBotSessionFollower(fake.transport, "host_a", "bot_1");
+  follower.start();
+  await settle();
+  assert.equal(olderCalls, 0);
+
+  // User loads one older page so carried older history exists.
+  await follower.loadOlder();
+  assert.equal(olderCalls, 1);
+  assert.deepEqual(
+    follower.getState().view?.snapshot.entries.map((entry) => entry.id),
+    ["m1", "m2", "m3", "m4"],
+  );
+
+  // Capped reconnect when caught up: host sends a state frame at seq 5 (same seq).
+  fake.push(event(5, { type: "state", payload: { state: "idle", interrupted: false } }));
+  await settle();
+  assert.equal(olderCalls, 1, "caught-up state frame must not re-read carried pages");
+
+  // Capped reconnect with a delta frame at seq 6: applies cleanly without re-reading carried pages.
+  fake.push(
+    event(6, {
+      type: "entry",
+      payload: { entry: message("m5", "Five") },
+    }),
+  );
+  await settle();
+  assert.equal(olderCalls, 1, "delta frame must not re-read carried pages");
+  assert.deepEqual(
+    follower.getState().view?.snapshot.entries.map((entry) => entry.id),
+    ["m1", "m2", "m3", "m4", "m5"],
+  );
+  follower.stop();
+});
+
+test("non-state events arriving before subscribe() resolves do not mask initial streaming state", async () => {
+  // 1. A snapshot event arrives between onMessage registration and subscribe() resolving as streaming.
+  let resolveSub!: (value: { subscriptionId: string; state: "streaming" | "waiting" }) => void;
+  const fake = fakeTransport([session()]);
+  fake.transport.subscribe = () =>
+    new Promise((resolve) => {
+      resolveSub = resolve;
+    });
+  const follower = new RemoteBotSessionFollower(fake.transport, "host_a", "bot_1");
+  follower.start();
+  assert.equal(follower.getState().stream, "waiting");
+
+  fake.push(
+    event(4, {
+      type: "snapshot",
+      payload: { session: session({ seq: 4 }) },
+    }),
+  );
+  assert.equal(follower.getState().view?.snapshot.entries.length, 2);
+  assert.equal(follower.getState().stream, "waiting", "snapshot alone did not change stream state");
+
+  resolveSub({ subscriptionId: "sub_live", state: "streaming" });
+  await settle();
+  assert.equal(
+    follower.getState().stream,
+    "streaming",
+    "subscribe() streaming state is not masked by an earlier event frame",
+  );
+  assert.equal(fake.reads(), 0, "snapshot already hydrated the view so no duplicate read runs");
+  follower.stop();
+
+  // 2. A non-snapshot event arriving before subscribe() resolves as streaming still hydrates stream state.
+  let resolveSub2!: (value: { subscriptionId: string; state: "streaming" | "waiting" }) => void;
+  const fake2 = fakeTransport([session()]);
+  fake2.transport.subscribe = () =>
+    new Promise((resolve) => {
+      resolveSub2 = resolve;
+    });
+  const follower2 = new RemoteBotSessionFollower(fake2.transport, "host_a", "bot_1");
+  follower2.start();
+  fake2.push(event(5, { type: "partial", payload: { text: "in flight" } }));
+  resolveSub2({ subscriptionId: "sub_live_2", state: "streaming" });
+  await settle();
+  assert.equal(follower2.getState().stream, "streaming");
+  assert.equal(fake2.reads(), 1);
+  assert.equal(follower2.getState().view?.snapshot.entries.length, 2);
+  follower2.stop();
+
+  // 3. A real state message arriving before subscribe() resolves still wins over a stale subscribe() state.
+  let resolveSub3!: (value: { subscriptionId: string; state: "streaming" | "waiting" }) => void;
+  const fake3 = fakeTransport([session()]);
+  fake3.transport.subscribe = () =>
+    new Promise((resolve) => {
+      resolveSub3 = resolve;
+    });
+  const follower3 = new RemoteBotSessionFollower(fake3.transport, "host_a", "bot_1");
+  follower3.start();
+  fake3.state("streaming");
+  resolveSub3({ subscriptionId: "sub_stale", state: "waiting" });
+  await settle();
+  assert.equal(
+    follower3.getState().stream,
+    "streaming",
+    "an earlier state message is not overwritten by a stale waiting reply",
+  );
+  follower3.stop();
+});
+
+test("a non-snapshot event arriving while view is null triggers transport.read() and applies buffered deltas", async () => {
+  let release!: (outcome: PeerOperationOutcome) => void;
+  let readCount = 0;
+  const fake = fakeTransport([session()]);
+  fake.transport.subscribe = async () => ({ subscriptionId: "sub_wait", state: "waiting" });
+  fake.transport.read = () => {
+    readCount += 1;
+    return new Promise((resolve) => {
+      release = resolve;
+    });
+  };
+  const follower = new RemoteBotSessionFollower(fake.transport, "host_a", "bot_1");
+  follower.start();
+  await settle();
+  assert.equal(readCount, 0);
+  assert.equal(follower.getState().view, null);
+
+  // First non-snapshot event arrives before any snapshot: triggers read().
+  fake.push(event(5, { type: "state", payload: { state: "running", interrupted: false } }));
+  assert.equal(readCount, 1, "null-view non-snapshot event triggers a session read");
+
+  // A follow-up delta while read() is in flight is buffered instead of starting a second read.
+  fake.push(event(5, { type: "partial", payload: { text: "buffered delta" } }));
+  assert.equal(readCount, 1);
+
+  release({ ok: true, value: session({ seq: 4 }) });
+  await settle();
+  assert.equal(follower.getState().view?.snapshot.seq, 5);
+  assert.equal(follower.getState().view?.snapshot.partial, "buffered delta");
+  follower.stop();
+});
+
+test("auth rejection or retryable stream failure exits loading into failed state, and recovery or reload clears it", async () => {
+  // 1. Waiting stream fails with auth rejection (401/403 credential_revoked) via stream failed message.
+  const revoked = fakeTransport(() => ({
+    ok: false,
+    error: {
+      code: "authentication_required",
+      status: 403,
+      remoteCode: "credential_revoked",
+      message: "Pair this device again to reconnect.",
+    },
+  }));
+  revoked.transport.subscribe = async () => ({ subscriptionId: "sub_revoked", state: "waiting" });
+  const followerRevoked = new RemoteBotSessionFollower(revoked.transport, "host_a", "bot_1");
+  followerRevoked.start();
+  await settle();
+  assert.equal(followerRevoked.getState().failed, null);
+  assert.equal(followerRevoked.getState().gone, false);
+
+  revoked.fail("Pair this device again to reconnect.");
+  assert.equal(followerRevoked.getState().failed, "Pair this device again to reconnect.");
+  assert.equal(followerRevoked.getState().gone, false);
+
+  // Clicking Try again calls read(): 403 authentication_required stays failed (not gone).
+  followerRevoked.reload();
+  await settle();
+  assert.equal(revoked.reads(), 1);
+  assert.equal(followerRevoked.getState().failed, "Pair this device again to reconnect.");
+  assert.equal(followerRevoked.getState().gone, false);
+  followerRevoked.stop();
+
+  // 2. Joining an already-failing/blocked host surfaces subscription.failed immediately, and a snapshot clears it.
+  const blocked = fakeTransport([session()]);
+  blocked.transport.subscribe = async () => ({
+    subscriptionId: "sub_blocked",
+    state: "waiting",
+    failed: "The other device could not complete this request.",
+  });
+  const followerBlocked = new RemoteBotSessionFollower(blocked.transport, "host_a", "bot_1");
+  followerBlocked.start();
+  await settle();
+  assert.equal(
+    followerBlocked.getState().failed,
+    "The other device could not complete this request.",
+  );
+
+  // Once the background retry succeeds and delivers a snapshot, failed clears automatically.
+  blocked.state("streaming");
+  blocked.push(
+    event(4, {
+      type: "snapshot",
+      payload: { session: session({ seq: 4 }) },
+    }),
+  );
+  assert.equal(followerBlocked.getState().failed, null);
+  assert.equal(followerBlocked.getState().view?.snapshot.entries.length, 2);
+
+  // Later transient failures while a view is already shown do not clobber the view or set failed.
+  blocked.state("waiting");
+  blocked.fail("The other device could not complete this request.");
+  assert.equal(followerBlocked.getState().failed, null);
+  assert.equal(followerBlocked.getState().view?.snapshot.entries.length, 2);
+  followerBlocked.stop();
 });

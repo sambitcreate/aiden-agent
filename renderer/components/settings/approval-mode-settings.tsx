@@ -1,5 +1,4 @@
 import * as React from "react";
-import { useQueryClient } from "@tanstack/react-query";
 import {
   Button,
   Callout,
@@ -12,15 +11,16 @@ import {
   SelectItem,
   SelectTrigger,
   SelectValue,
+  SettingsDisclosure,
   Switch,
   Text,
-  toast,
 } from "../ui";
 import { InfoHint } from "../ui-info-hint";
-import { settingsApi } from "../../lib/ipc";
+import { SettingsSaveBanner } from "./settings-save-banner";
 import { isUsable } from "../../lib/model-picker-data";
-import { queryKeys, useProviders, useSettings } from "../../lib/queries";
+import { useProviders, useSettings } from "../../lib/queries";
 import type { AppSettings } from "../../lib/types";
+import { useSettingsSave } from "../../lib/use-settings-save";
 import { botRoutinesGoAhead } from "../../shared/bot-rules";
 import { childChatsEnabled } from "../../shared/child-chats";
 import { useAppCapabilities } from "../../lib/app-capabilities";
@@ -37,38 +37,6 @@ import {
 const CHAT_MODEL = "chat";
 const modelValue = (providerId: string, model: string) => `${providerId}::${model}`;
 
-/** Saves a settings patch, showing it at once and rolling it back if saving fails. */
-function useSettingsPatch() {
-  const queryClient = useQueryClient();
-  const [saving, setSaving] = React.useState(false);
-  const save = async (
-    patch: Omit<Partial<AppSettings>, "approvalModel"> & {
-      approvalModel?: AppSettings["approvalModel"] | null;
-    },
-    failure: string,
-  ) => {
-    const previous = queryClient.getQueryData<AppSettings>(queryKeys.settings);
-    queryClient.setQueryData<AppSettings>(queryKeys.settings, (current) => {
-      const next = { ...(current ?? {}), ...patch } as AppSettings & { approvalModel?: unknown };
-      if (patch.approvalModel === null) delete next.approvalModel;
-      return next as AppSettings;
-    });
-    setSaving(true);
-    try {
-      queryClient.setQueryData<AppSettings>(
-        queryKeys.settings,
-        await settingsApi.set(patch as Partial<AppSettings>),
-      );
-    } catch {
-      queryClient.setQueryData(queryKeys.settings, previous);
-      toast.error(failure);
-    } finally {
-      setSaving(false);
-    }
-  };
-  return { save, saving };
-}
-
 /**
  * Settings → Approvals (plan §3.1): one mode for the whole Mac. Auto shows only
  * when a usable model exists. A one-time note explains what changed for an
@@ -80,7 +48,16 @@ export function ApprovalModeSettings({
 }: { /** The rules page, under the mode and above Advanced. */ children?: React.ReactNode } = {}) {
   const settings = useSettings();
   const providers = useProviders();
-  const { save, saving } = useSettingsPatch();
+  // Approval mode, approval model, inter-chat and legacy routine permissions are
+  // security controls: show the persisted state until main acknowledges the write.
+  const saveState = useSettingsSave({ optimistic: false });
+  const { saving } = saveState;
+  const save = (
+    patch: Omit<Partial<AppSettings>, "approvalModel"> & {
+      approvalModel?: AppSettings["approvalModel"] | null;
+    },
+    failure: string,
+  ) => saveState.save(patch as Partial<AppSettings>, failure);
   const usable = (providers.data ?? []).filter(isUsable);
   const usableModel = usable.length > 0;
   const mode = effectiveApprovalMode(settings.data, usableModel);
@@ -93,9 +70,39 @@ export function ApprovalModeSettings({
     settings.data?.approvalModeOrigin === "upgrade" && settings.data.approvalChangesSeen !== true;
   const legacyRoutines = botRoutinesGoAhead(settings.data);
   const approvalModel = parseApprovalModel(settings.data?.approvalModel);
+  const approvalModelAvailable = Boolean(
+    approvalModel &&
+    usable.some(
+      (provider) =>
+        provider.id === approvalModel.providerId && provider.models.includes(approvalModel.model),
+    ),
+  );
   const modelChoice = approvalModel
     ? modelValue(approvalModel.providerId, approvalModel.model)
     : CHAT_MODEL;
+  const settingsLoaded = settings.data !== undefined;
+  const childChats = childChatsEnabled(settings.data);
+  const approvalModelSummary = !approvalModel
+    ? "The chat's model"
+    : approvalModelAvailable
+      ? approvalModel.model
+      : `${approvalModel.model} (unavailable)`;
+  const advancedSummary = !settingsLoaded
+    ? settings.isLoading
+      ? "Loading…"
+      : "Settings unavailable"
+    : [
+        approvalModelSummary,
+        ...(offersChildChats
+          ? [childChats ? "Chats can start other chats on" : "Chats can start other chats off"]
+          : []),
+        ...(legacyRoutines ? ["Routines go ahead on"] : []),
+      ].join(" · ");
+  const [advancedOpen, setAdvancedOpen] = React.useState(legacyRoutines);
+  const [advancedTouched, setAdvancedTouched] = React.useState(false);
+  if (legacyRoutines && !advancedOpen && !advancedTouched) {
+    setAdvancedOpen(true);
+  }
 
   const choose = (next: ApprovalMode) => {
     if (next === mode && settings.data?.approvalMode !== undefined) return;
@@ -104,6 +111,7 @@ export function ApprovalModeSettings({
 
   return (
     <>
+      <SettingsSaveBanner save={saveState} className="mb-4" />
       {showChanges ? (
         <Callout role="note" aria-label="What changed" className="mb-7 gap-2 p-4">
           <Text variant="strong">What changed</Text>
@@ -129,7 +137,12 @@ export function ApprovalModeSettings({
             <Button
               size="small"
               variant="filled"
-              onClick={() => void save({ approvalChangesSeen: true }, "Couldn't save that.")}
+              onClick={() =>
+                void save(
+                  { approvalChangesSeen: true },
+                  "Couldn’t dismiss the approval changes note.",
+                )
+              }
             >
               Got it
             </Button>
@@ -165,17 +178,36 @@ export function ApprovalModeSettings({
             />
           ))}
         </RadioGroup>
-        {!usableModel && !providers.isLoading ? (
-          <Text as="p" variant="small" color="secondary" className="px-4 pb-4 text-pretty">
-            Auto appears once a model is connected in Providers.
+        <div className="flex flex-col gap-1.5 px-4 pb-4">
+          <Text as="p" variant="small" color="secondary" className="text-pretty">
+            In Auto, each action it reviews is sent to the approval model, with typed text,
+            passwords and card details left out.
           </Text>
-        ) : null}
+          {!usableModel && !providers.isLoading ? (
+            <Text as="p" variant="small" color="secondary" className="text-pretty">
+              Auto appears once a model is connected in Providers.
+            </Text>
+          ) : null}
+        </div>
       </FieldSet>
       {children}
-      <FieldSet title="Advanced">
+      <SettingsDisclosure
+        title="Advanced"
+        summary={advancedSummary}
+        open={advancedOpen}
+        onOpenChange={(next) => {
+          setAdvancedTouched(true);
+          setAdvancedOpen(next);
+        }}
+      >
         <Field
           label="Approval model"
-          description="The model Auto asks before an action runs. By default it's the chat's own model, or for a Bot the Bot's own model, so nothing goes anywhere the chat or Bot wasn't already using. Each action it reviews is sent to this model, with typed text, passwords and card details left out."
+          hint={
+            <InfoHint topic="approval model">
+              The model Auto asks before an action runs. By default it uses the chat's or Bot's own
+              model so nothing goes elsewhere.
+            </InfoHint>
+          }
         >
           <Select
             value={modelChoice}
@@ -208,12 +240,7 @@ export function ApprovalModeSettings({
                   </SelectItem>
                 )),
               )}
-              {approvalModel &&
-              !usable.some(
-                (provider) =>
-                  provider.id === approvalModel.providerId &&
-                  provider.models.includes(approvalModel.model),
-              ) ? (
+              {approvalModel && !approvalModelAvailable ? (
                 <SelectItem
                   value={modelChoice}
                 >{`${approvalModel.model} (unavailable)`}</SelectItem>
@@ -224,12 +251,18 @@ export function ApprovalModeSettings({
         {offersChildChats ? (
           <Field
             label="Chats can start other chats"
-            description="A chat can hand parts of a task to new chats in its workspace and follow them. Started chats can't do more than the chat that started them, and their approvals still come to you."
+            hint={
+              <InfoHint topic="chats starting other chats">
+                Started chats can't do more than the chat that started them.
+              </InfoHint>
+            }
+            description="A chat can start follow-up chats in its workspace; their approvals still come to you."
           >
             <Switch
               aria-label="Chats can start other chats"
-              checked={childChatsEnabled(settings.data)}
-              disabled={settings.isLoading || saving}
+              checked={childChats}
+              disabled={settings.isLoading}
+              aria-busy={saving}
               onCheckedChange={(next) =>
                 void save(
                   { childChats: next },
@@ -242,12 +275,18 @@ export function ApprovalModeSettings({
         {legacyRoutines ? (
           <Field
             label="Routines go ahead without asking"
-            description="An older setting you turned on: routines run Ask first steps and connected-app changes without your OK. Once off, it can't be turned back on; use Never ask instead."
+            hint={
+              <InfoHint topic="routines going ahead">
+                An older setting you turned on. Once off, it can't be turned back on; use Never ask
+                instead.
+              </InfoHint>
+            }
+            description="Routines run Ask first steps and connected-app changes without asking."
           >
             <Switch
               aria-label="Let routines go ahead without asking"
               checked
-              disabled={saving}
+              aria-busy={saving}
               onCheckedChange={(next) => {
                 if (!next)
                   void save(
@@ -258,7 +297,7 @@ export function ApprovalModeSettings({
             />
           </Field>
         ) : null}
-      </FieldSet>
+      </SettingsDisclosure>
     </>
   );
 }

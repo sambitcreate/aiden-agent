@@ -3,12 +3,14 @@ import test from "node:test";
 import type { BotLiveEvent, BotLiveSnapshot } from "../../renderer/shared/bot-live.js";
 import { botLiveSnapshotFixture } from "../../renderer/main/bots/test-fixtures.js";
 import type { BotLiveProjection, BotLiveSink } from "../services/bot-runtime/live-projection.js";
+import { BOT_IPC_GROUP } from "./bot-lazy-groups.js";
 import {
+  createBotLiveHandlers,
   isBotChatInFront,
-  registerBotLiveHandlers,
   type BotChatFrontInput,
   type BotLiveOwner,
 } from "./bot-live.js";
+import { bindTrustedIpcHandlersForTest } from "./test-support/trusted-ipc.js";
 
 class FakeDocument implements BotLiveOwner {
   readonly received: Array<{ channel: string; event: BotLiveEvent }> = [];
@@ -46,6 +48,7 @@ function fakeProjection() {
     observeRun: async () => ({ queued: 0, unsubscribe: () => false }),
     notifyState: () => undefined,
     refresh: async () => undefined,
+    refreshConnectCards: async () => undefined,
     refreshQuestion: async () => undefined,
     refreshHandoff: async () => undefined,
     refreshAccessRequest: async () => undefined,
@@ -82,8 +85,7 @@ function register(projection: BotLiveProjection) {
 
 function registerWithProbe(projection: BotLiveProjection) {
   const handlers = new Map<string, (event: FakeDocument, ...args: unknown[]) => unknown>();
-  const live = registerBotLiveHandlers<FakeDocument>({
-    handle: (channel, handler) => handlers.set(channel, handler),
+  const live = createBotLiveHandlers<FakeDocument>({
     owner: (event) => event,
     projection: () => projection,
     parseBotId: (value) => {
@@ -91,6 +93,11 @@ function registerWithProbe(projection: BotLiveProjection) {
       return value;
     },
   });
+  bindTrustedIpcHandlersForTest(
+    BOT_IPC_GROUP,
+    (channel, handler) => handlers.set(channel, handler),
+    live.handlers,
+  );
   return {
     live,
     invoke: (channel: string, document: FakeDocument, ...args: unknown[]) =>

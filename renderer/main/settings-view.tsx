@@ -1,12 +1,14 @@
-// In-app full-screen settings: left nav + section content, with "Back to app".
+// In-app full-screen settings: left nav + section content, with "Back to app" (or the
+// workspace return bridge's "Back to <workspace>").
 
 import { HistoryNavButtons } from "../components/history-nav";
 import "./settings/settings.css";
 import * as React from "react";
-import { useLocation, useNavigate, useRouter } from "@tanstack/react-router";
+import { useLocation, useNavigate, useRouter, useRouterState } from "@tanstack/react-router";
 import { ScrollArea, SplitView } from "../components/ui";
 import { ProvidersSettings } from "../components/settings/providers-settings";
 import { AppearanceSettings } from "../components/settings/appearance-settings";
+import { ExperimentsSettings } from "../components/settings/experiments-settings";
 import { SkillsSettings } from "../components/settings/skills-settings";
 import { McpSettings } from "../components/settings/mcp-settings";
 import { WebSearchSettings } from "../components/settings/web-search-settings";
@@ -26,16 +28,27 @@ import { PeerHostsSettingsPage } from "../components/settings/peer-hosts-setting
 import { AidenMcpSettings } from "../components/settings/aiden-mcp-settings";
 import { AppControlSettings } from "../components/settings/app-control-settings";
 import { SimulatorSettingsPage } from "../components/settings/device-workspace-settings";
-import { ApprovalRulesSettings } from "../components/settings/approval-rules-settings";
+import {
+  ApprovalLockedCallout,
+  ApprovalRulesSettings,
+} from "../components/settings/approval-rules-settings";
 import { ApprovalModeSettings } from "../components/settings/approval-mode-settings";
+import {
+  clearWorkspaceSettingsReturnContext,
+  consumeWorkspaceSettingsReturnContext,
+  getWorkspaceSettingsReturnContext,
+  openWorkspaceSettings,
+  subscribeWorkspaceSettingsReturnContext,
+} from "../lib/workspace-settings-dialog-state";
 
-/** Settings → Approvals: the mode first, then the rules page, then Advanced. */
+/** Settings → Approvals: the mode first, then the rules page, then Advanced, then the locked note. */
 function ApprovalsSettings() {
   return (
     <>
       <ApprovalModeSettings>
-        <ApprovalRulesSettings />
+        <ApprovalRulesSettings showLockedNote={false} />
       </ApprovalModeSettings>
+      <ApprovalLockedCallout />
     </>
   );
 }
@@ -46,15 +59,17 @@ import { SubagentModelsSettings } from "../components/settings/subagent-models-s
 import { SubagentWatchdogSettings } from "../components/settings/subagent-watchdog-settings";
 import {
   availableSettingsPages,
-  firstMatchingSettingsSection,
   isSettingsAnchor,
+  matchingSettingsSections,
   pageFor,
   resolveSettingsSection,
+  settingsTabFor,
   type SettingsSection,
   settingsLocation,
 } from "../lib/settings-section";
 import { useAppCapabilities } from "../lib/app-capabilities";
-import { localComputerNoun, type LocalComputerNoun } from "../shared/computer-noun";
+import { localComputerNoun } from "../shared/computer-noun";
+import { settingsDescriptions } from "../shared/settings-descriptions";
 import {
   SettingsAnchorContext,
   SettingsOpenContext,
@@ -97,6 +112,7 @@ const CONTENT: Record<SettingsSection, React.ComponentType> = {
   shortcut: ShortcutSettings,
   appearance: AppearanceSettings,
   storage: StorageSettingsPage,
+  experiments: ExperimentsSettings,
   about: AboutSettings,
 };
 
@@ -133,6 +149,7 @@ const LIVE_USER_ONLY_SECTIONS = new Set<SettingsSection>([
   "subagentWatchdog",
   "hooks",
   "storage",
+  "experiments",
 ]);
 
 // Live may flip switches only where they change how Aiden looks; every other
@@ -157,58 +174,46 @@ function SettingsLiveGuard({
   return <>{children}</>;
 }
 
-/** Each section's description; `computer` names this one ("Mac" on macOS). */
-const settingsDescriptions = (computer: LocalComputerNoun): Record<SettingsSection, string> => ({
-  providers: "Connect models to Aiden and manage the providers you use.",
-  agentSlider:
-    "Choose the model and effort behind each stop of the composer’s slider. Changes save as you make them.",
-  limits:
-    "Choose how long chats stay manageable, how replies wait out usage limits, and how much chats and Bots may spend.",
-  subagentModels:
-    "Choose default models for subagent roles, constrain allowed models, and verify response model IDs.",
-  subagents: "Review built-in subagent roles and approve custom Markdown agents by digest.",
-  subagentWatchdog:
-    "Configure local LSP verification, the opt-in second-model subagent watchdog, and digest-approved WATCHDOG.md rules.",
-  skills: "Choose the reusable instructions Aiden can load in chats.",
-  mcp: "Connect tools and services to extend what Aiden can do.",
-  hooks:
-    "Run your own shell commands at points in a chat, such as before a tool runs. Each one runs only after you approve it.",
-  remoteAccess: `Use Aiden on this ${computer} from your phone or another computer.`,
-  peerHosts: "Pair the other computers you control from here, and manage them.",
-  otherApps:
-    "Let apps on this computer, such as Claude Code and Codex, read your chats and work in them.",
-  websearch: "Choose how Aiden searches and reads the web.",
-  imageGeneration: "Connect image providers and choose the models Aiden uses to make images.",
-  approvals: "Choose when Aiden asks before acting, and review what it may repeat without asking.",
-  appControls:
-    "Ask Aiden how a feature works or to show its settings. Chat controls use the same settings and permissions as the app.",
-  computerUse: "Manage Aiden’s access to native apps and your screen.",
-  bots: "Manage floating Bot bubbles, Bot-to-Bot messaging, and global Bot defaults.",
-  botComputers: "Give Bots a shared or dedicated Linux computer to work in, apart from yours.",
-  botBubbles: "Choose whether Bot chats can shrink into floating bubbles, and where they float.",
-  simulator: "Control iOS Simulator streaming, agent access, and the helper tools on this Mac.",
-  memory: "Control what Aiden remembers across chats and Workspaces.",
-  scheduledTasks: "Manage when Aiden works in the background.",
-  geminiLive: "Set up Aiden’s real-time voice, screen context, and approved actions.",
-  voice: "Set up voice input, transcription, and dictation.",
-  tts: "Read Aiden’s latest response aloud with Google Gemini.",
-  links: "Choose where links you click open.",
-  shortcut: "Customize the keyboard controls for Aiden and the app.",
-  appearance:
-    "Pick a theme, choose when Aiden uses its light or dark look, and set how wide conversations read.",
-  storage: `See how much disk Aiden uses on this ${computer}, and clear out what you no longer need.`,
-  about: "App information, updates, and diagnostics.",
-});
-
 export function SettingsView({ initialSection }: { initialSection?: SettingsSection }) {
   const router = useRouter();
   const navigate = useNavigate();
+  const [search, setSearch] = React.useState("");
   const capabilities = useAppCapabilities();
   const descriptions = React.useMemo(
     () => settingsDescriptions(localComputerNoun(capabilities.platform)),
     [capabilities.platform],
   );
-  const [search, setSearch] = React.useState("");
+  const query = search.trim().toLocaleLowerCase();
+  const workspaceReturn = React.useSyncExternalStore(
+    subscribeWorkspaceSettingsReturnContext,
+    getWorkspaceSettingsReturnContext,
+    () => null,
+  );
+  const backLabel = workspaceReturn
+    ? `Back to ${workspaceReturn.workspaceName || "workspace"}`
+    : "Back to app";
+  // The return context belongs to one Settings visit. Any route change while
+  // Settings is open (a palette jump, a sidebar page) or leaving it (Go back,
+  // back navigation, a link out) clears it, so a later visit never offers a
+  // stale "Back to <workspace>" that would force-open that workspace's dialog.
+  // The first render is the visit itself, so only later location changes clear.
+  const routeKey = useRouterState({
+    select: (state) => `${state.location.pathname}${state.location.searchStr}`,
+  });
+  const routeKeyRef = React.useRef(routeKey);
+  React.useEffect(() => {
+    if (routeKeyRef.current === routeKey) return;
+    routeKeyRef.current = routeKey;
+    clearWorkspaceSettingsReturnContext();
+  }, [routeKey]);
+  React.useEffect(
+    () => () => {
+      // Skip transient unmount/remount on the same Settings visit; only leaving
+      // the /settings route drops the context.
+      if (router.state.location.pathname !== "/settings") clearWorkspaceSettingsReturnContext();
+    },
+    [router],
+  );
 
   // The location changes a moment before the page's search does, so for one render the page
   // still shows the last section under the next location. A request counts only for the
@@ -222,7 +227,6 @@ export function SettingsView({ initialSection }: { initialSection?: SettingsSect
     select: (location) =>
       location.search.section === initialSection ? (location.state.aidenSettingsOpen ?? 0) : 0,
   });
-  const query = search.trim().toLocaleLowerCase();
   const section = resolveSettingsSection(initialSection, capabilities);
   const anchor = React.useMemo(
     () =>
@@ -233,9 +237,13 @@ export function SettingsView({ initialSection }: { initialSection?: SettingsSect
   );
   const pages = availableSettingsPages(capabilities);
   const activePage = pages.find((page) => page.id === pageFor(section).id)!;
+  // An anchor (links on Appearance, bot bubbles on Bots) belongs to its page's
+  // selected tab, so the page heading keeps that tab's copy while the anchor's own
+  // description still feeds sidebar search below.
+  const activeTab = settingsTabFor(activePage, section);
   const rows = pages.flatMap((page) => {
-    const target = firstMatchingSettingsSection(page, query, (item) => descriptions[item]);
-    return target ? [{ page, target }] : [];
+    const targets = matchingSettingsSections(page, query, (item) => descriptions[item]);
+    return targets.length > 0 ? [{ page, target: targets[0]!, targets }] : [];
   });
   const open = (next: SettingsSection) =>
     void navigate({ ...settingsLocation(next), replace: true });
@@ -292,9 +300,18 @@ export function SettingsView({ initialSection }: { initialSection?: SettingsSect
           onSearchChange={setSearch}
           rows={rows}
           activePageId={activePage.id}
+          activeSection={section}
           onSelect={open}
           onCompactSelect={focusHeadingAfterCompactClose}
-          onBack={() => router.history.back()}
+          backLabel={backLabel}
+          backTitle={workspaceReturn ? backLabel : undefined}
+          onBack={() => {
+            const returnContext = consumeWorkspaceSettingsReturnContext();
+            router.history.back();
+            if (returnContext) {
+              openWorkspaceSettings(returnContext.workspaceId, returnContext.tab);
+            }
+          }}
           actions={
             <SplitView.SidebarToggle>
               <HistoryNavButtons />
@@ -307,7 +324,7 @@ export function SettingsView({ initialSection }: { initialSection?: SettingsSect
         <div ref={contentRef} className="settings-responsive mx-auto w-full max-w-5xl px-5 py-6">
           <SettingsPage
             title={activePage.title}
-            description={descriptions[section]}
+            description={descriptions[activeTab]}
             headingRef={headingRef}
           >
             <SettingsPageTabs page={activePage} section={section} onSelect={open}>

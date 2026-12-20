@@ -92,6 +92,7 @@ const PACKAGED_MODELS_DEV_ENTRY = "resources/model-capabilities.json";
 const PACKAGED_SUBAGENT_INFERENCE_WORKER_ENTRY = "build/main/subagent-inference-worker.js";
 const PACKAGED_SUBAGENT_INFERENCE_RUNTIME_ENTRY = "build/main/subagent-inference-worker-runtime.js";
 const PACKAGED_LOCAL_SPEECH_WORKER_ENTRY = "build/main/local-speech-worker.js";
+export const PACKAGED_SQLITE_PREFLIGHT_WORKER_ENTRY = "build/main/sqlite-preflight-worker.js";
 export const PACKAGED_DESIGN_BOARD_RUNNER_ENTRY = "build/main/design-board-runner.mjs";
 const MAX_DESIGN_BOARD_RUNNER_BYTES = 4 * 1024 * 1024;
 const PACKAGED_DESIGN_MD_PACKAGE = "node_modules/@google/design.md";
@@ -156,6 +157,7 @@ export const PACKAGED_METAL_SPEECH_ENTRIES = Object.freeze([
 ]);
 const MAX_SUBAGENT_INFERENCE_WORKER_BYTES = 16 * 1024 * 1024;
 const MAX_LOCAL_SPEECH_WORKER_BYTES = 4 * 1024 * 1024;
+const MAX_SQLITE_PREFLIGHT_WORKER_BYTES = 4 * 1024 * 1024;
 const REQUIRED_NODE_PTY_HELPER_ENTRIES = Object.freeze([
   "node_modules/node-pty/prebuilds/darwin-arm64/spawn-helper",
   "node_modules/node-pty/prebuilds/darwin-x64/spawn-helper",
@@ -192,6 +194,7 @@ const LEASE_FLOCK_EXECUTABLE = "aiden-lease-flock";
 const SUBAGENT_RUN_STORE_EXECUTABLE = "aiden-subagent-run-store";
 const SUBAGENT_FILE_MUTATOR_EXECUTABLE = "aiden-subagent-file-mutator";
 const SUBAGENT_SHELL_RUNNER_EXECUTABLE = "aiden-subagent-shell-runner";
+const OPENCODE_PTY_EXECUTABLE = "opencode-pty";
 const FOUNDATION_MODELS_HELPER_APP = "Aiden Foundation Models Helper.app";
 const FOUNDATION_MODELS_HELPER_EXECUTABLE = "aiden-foundation-models-helper";
 const FOUNDATION_MODELS_HELPER_BUNDLE_ID = "com.sambitcreate.aiden-agent.foundation-models-helper";
@@ -330,7 +333,10 @@ export async function verifyPackagedDesignBoardRunnerResources(resourcesDirector
       'Packaged design board runner package.json must set "name": "aiden-design-board-runner".',
     );
   }
-  const deps = { ...(pkg?.dependencies ?? {}), ...(pkg?.devDependencies ?? {}) };
+  const deps = {
+    ...(pkg?.dependencies ?? {}),
+    ...(pkg?.devDependencies ?? {}),
+  };
   if (deps.vite !== "8.3.5" || deps["@vitejs/plugin-react"] !== "6.0.3") {
     throw new Error(
       "Packaged design board runner package.json must pin exact vite 8.3.5 and @vitejs/plugin-react 6.0.3.",
@@ -784,6 +790,32 @@ export async function verifyPackagedLocalSpeechWorker(appAsar) {
   }
 }
 
+export function assertPackagedSqlitePreflightWorkerEntries(entries) {
+  const normalized = new Set(entries.map((entry) => entry.replaceAll("\\", "/")));
+  if (!normalized.has(`/${PACKAGED_SQLITE_PREFLIGHT_WORKER_ENTRY}`)) {
+    throw new Error("Packaged app.asar is missing the Bot SQLite preflight worker.");
+  }
+}
+
+export async function verifyPackagedSqlitePreflightWorker(appAsar) {
+  await assertRegularFile(appAsar);
+  assertPackagedSqlitePreflightWorkerEntries(listPackage(appAsar, { isPack: false }));
+  const entry = statFile(appAsar, PACKAGED_SQLITE_PREFLIGHT_WORKER_ENTRY, false);
+  if (
+    !entry ||
+    entry.unpacked === true ||
+    typeof entry.size !== "number" ||
+    !Number.isSafeInteger(entry.size) ||
+    entry.size <= 0 ||
+    entry.size > MAX_SQLITE_PREFLIGHT_WORKER_BYTES ||
+    typeof entry.offset !== "string" ||
+    "files" in entry ||
+    "link" in entry
+  ) {
+    throw new Error("Packaged Bot SQLite preflight worker must be a bounded packed regular file.");
+  }
+}
+
 // Lints a fixed DESIGN.md with the extracted linter and prints what it found.
 const DESIGN_MD_LINT_PROBE = `const { lint } = await import(process.argv[1]);
 const report = lint("---\\nname: Probe\\ncolors:\\n  primary: \\"#1A1C1E\\"\\n  surface: \\"#FFFFFF\\"\\n---\\n\\n## Overview\\n\\nProbe.\\n");
@@ -1033,7 +1065,12 @@ export function findBareExternalImports(source) {
             continue;
           }
           if (tc === 96) {
-            stack.push({ braceDepth: 0, canStartRegex: true, lastWord: "", parenStack: [] });
+            stack.push({
+              braceDepth: 0,
+              canStartRegex: true,
+              lastWord: "",
+              parenStack: [],
+            });
             frame.lastWord = "";
             frame.canStartRegex = false;
             i += 1;
@@ -1793,6 +1830,21 @@ export async function verifyMacPackage(appPath) {
     "Helpers",
     SUBAGENT_SHELL_RUNNER_EXECUTABLE,
   );
+  const opencodePty = path.join(paths.app, "Contents", "Helpers", OPENCODE_PTY_EXECUTABLE);
+  const opencodePtyProvenance = path.join(
+    paths.app,
+    "Contents",
+    "Resources",
+    "terminal",
+    "opencode-pty-artifact.json",
+  );
+  const opencodePtyLicense = path.join(
+    paths.app,
+    "Contents",
+    "Resources",
+    "terminal",
+    "LICENSE.opencode-pty.md",
+  );
   const electronHelpers = ELECTRON_HELPER_SUFFIXES.map((suffix) =>
     path.join(
       paths.app,
@@ -1829,6 +1881,9 @@ export async function verifyMacPackage(appPath) {
     subagentRunStore,
     subagentFileMutator,
     subagentShellRunner,
+    opencodePty,
+    opencodePtyProvenance,
+    opencodePtyLicense,
     foundationModelsInfoPlist,
     foundationModelsExecutable,
     appAsar,
@@ -1843,6 +1898,7 @@ export async function verifyMacPackage(appPath) {
   await verifyPackagedSlimness(appAsar);
   await verifyPackagedSubagentInferenceWorker(appAsar);
   await verifyPackagedLocalSpeechWorker(appAsar);
+  await verifyPackagedSqlitePreflightWorker(appAsar);
   await verifyPackagedMetalSpeechEngine(appAsar);
   await verifyPackagedVccWorker(appAsar);
   await verifyPackagedDesignMdLinter(appAsar);
@@ -1861,6 +1917,7 @@ export async function verifyMacPackage(appPath) {
   assertComputerUseExecutableMode((await lstat(leaseFlock)).mode, leaseFlock);
   assertComputerUseExecutableMode((await lstat(subagentRunStore)).mode, subagentRunStore);
   assertComputerUseExecutableMode((await lstat(subagentFileMutator)).mode, subagentFileMutator);
+  assertComputerUseExecutableMode((await lstat(opencodePty)).mode, opencodePty);
   assertComputerUseExecutableMode((await lstat(subagentShellRunner)).mode, subagentShellRunner);
   assertComputerUseExecutableMode(
     (await lstat(foundationModelsExecutable)).mode,
@@ -1959,6 +2016,10 @@ export async function verifyMacPackage(appPath) {
   });
   await verifySignature(subagentShellRunner, {
     identifier: SUBAGENT_SHELL_RUNNER_EXECUTABLE,
+    teamId: AIDEN_SIGNING_TEAM_ID,
+  });
+  await verifySignature(opencodePty, {
+    identifier: OPENCODE_PTY_EXECUTABLE,
     teamId: AIDEN_SIGNING_TEAM_ID,
   });
   await verifySignature(foundationModelsHelper, {
@@ -2062,7 +2123,9 @@ export async function discoverPackagedApp(
   releaseDirectory = path.join(repositoryRoot, "release", "development"),
 ) {
   const candidates = [];
-  for (const entry of await readdir(releaseDirectory, { withFileTypes: true })) {
+  for (const entry of await readdir(releaseDirectory, {
+    withFileTypes: true,
+  })) {
     if (!entry.isDirectory() || !entry.name.startsWith("mac")) continue;
     const candidate = path.join(releaseDirectory, entry.name, "Aiden Agent.app");
     try {

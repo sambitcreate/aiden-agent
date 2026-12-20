@@ -396,3 +396,143 @@ test("useProvidersModelInfo reuses cached descriptor and data when wrapper array
   assert.equal(infoCalls, 1);
   assert.equal(snapshots[snapshots.length - 1], settled);
 });
+
+test("chats mode lists regular chats across all workspaces with workspace labels, active-workspace tie-breaking, and deep-link lookup", async () => {
+  const otherWorkspace = {
+    id: "ws-2",
+    name: "Payments",
+    folderPath: "/tmp/payments",
+    permission: "ask",
+  } as Workspace;
+  const listArgs: unknown[] = [];
+  installBotTestIpc({
+    "workspaces:list": () => [workspace, otherWorkspace],
+    "chats:list": (workspaceId?: unknown) => {
+      listArgs.push(workspaceId);
+      return [
+        {
+          id: "chat-other-1",
+          title: "Deploy checklist",
+          workspaceId: otherWorkspace.id,
+          createdAt: november + 1000,
+          updatedAt: november + 1000,
+        },
+        {
+          id: "chat-active-1",
+          title: "Deploy checklist",
+          workspaceId: workspace.id,
+          createdAt: november,
+          updatedAt: november,
+        },
+        {
+          id: "chat-other-2",
+          title: "Billing webhook",
+          workspaceId: otherWorkspace.id,
+          createdAt: november - 1000,
+          updatedAt: november - 1000,
+        },
+      ];
+    },
+    "providers:list": () => [],
+    "settings:get": () => ({}),
+    "models:info": () => ({}),
+  });
+
+  await mountWithBotRouter(
+    <WorkspaceProvider>
+      <NewChatActionsProvider value={newChatActions}>
+        <OpenChats />
+        <AppCommandPalette navigationBlockedReason={null} />
+      </NewChatActionsProvider>
+    </WorkspaceProvider>,
+  );
+
+  fireEvent.click(screen.getByRole("button", { name: "Open chats" }));
+  const input = await screen.findByLabelText("Search chats");
+  await screen.findByText("Billing webhook");
+
+  // Unscoped regular-chat fetch (no workspaceId passed).
+  assert.ok(listArgs.length >= 1);
+  assert.equal(listArgs[0], undefined);
+
+  // Active-workspace match ranks ahead of other workspace on equal query score,
+  // and each row displays its workspace name.
+  fireEvent.change(input, { target: { value: "deploy" } });
+  await waitFor(() => assert.equal(optionNames().length, 2));
+  const deployNames = optionNames();
+  assert.match(deployNames[0], /^Deploy checklist.*Project/u);
+  assert.match(deployNames[1], /^Deploy checklist.*Payments/u);
+
+  // Pasting an aiden://chat/<id> link surfaces the matching chat immediately.
+  fireEvent.change(input, { target: { value: "aiden://chat/chat-other-2" } });
+  await waitFor(() => assert.equal(optionNames().length, 1));
+  assert.match(optionNames()[0], /^Billing webhook.*Payments/u);
+});
+
+test("chat search hides Assistant threads and removed-workspace chats, labels No workspace as Chats, and hints at missing deep links", async () => {
+  const noWorkspaceA = {
+    id: "nows-a-0001",
+    name: "No workspace",
+    folderPath: "/tmp/a",
+    permission: "ask",
+    noWorkspace: true,
+  } as Workspace;
+  const noWorkspaceB = {
+    id: "nows-b-0002",
+    name: "No workspace",
+    folderPath: "/tmp/b",
+    permission: "ask",
+    noWorkspace: true,
+  } as Workspace;
+  installBotTestIpc({
+    "workspaces:list": () => [workspace, noWorkspaceA, noWorkspaceB],
+    "chats:list": () => [
+      chat("regular-1", "Regular chat"),
+      { ...chat("assistant-1", "Assistant thread"), workspaceId: "assistant" },
+      { ...chat("orphan-1", "Removed workspace chat"), workspaceId: "removed-ws" },
+      {
+        id: "nows-chat-a",
+        title: "Scratch note",
+        workspaceId: noWorkspaceA.id,
+        createdAt: november,
+        updatedAt: november,
+      },
+      {
+        id: "nows-chat-b",
+        title: "Quick thought",
+        workspaceId: noWorkspaceB.id,
+        createdAt: november,
+        updatedAt: november,
+      },
+    ],
+    "providers:list": () => [],
+    "settings:get": () => ({}),
+    "models:info": () => ({}),
+  });
+
+  await mountWithBotRouter(
+    <WorkspaceProvider>
+      <NewChatActionsProvider value={newChatActions}>
+        <OpenChats />
+        <AppCommandPalette navigationBlockedReason={null} />
+      </NewChatActionsProvider>
+    </WorkspaceProvider>,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Open chats" }));
+  const input = await screen.findByLabelText("Search chats");
+  await screen.findByText("Regular chat");
+  await screen.findByText("Scratch note");
+
+  const names = optionNames();
+  const namesText = names.join("\n");
+  assert.ok(names.some((name) => /^Quick thought.*Chats/u.test(name)));
+  assert.ok(names.some((name) => /^Scratch note.*Chats/u.test(name)));
+  assert.doesNotMatch(namesText, /Assistant thread|Removed workspace chat/u);
+  assert.doesNotMatch(namesText, /nows-a-0001|nows-b-0002|No workspace ·/u);
+
+  fireEvent.change(input, { target: { value: "aiden://chat/missing-chat" } });
+  await waitFor(() =>
+    assert.ok(screen.getByText(/No saved chat matches that link/u, { exact: false })),
+  );
+  assert.equal(screen.queryAllByRole("option").length, 0);
+});

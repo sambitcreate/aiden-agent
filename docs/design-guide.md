@@ -21,8 +21,8 @@ for emphasis; do not add a separate pill or circular button variant.
 | Full-width interactive card rows                                                                                | `FieldRowButton` (`renderer/components/ui.tsx`)                                                                 | Flush row inside an `overflow-visible` card with inset `[--keyboard-focus-offset:-2px]` and `hover:bg-list-hover`                                                                                                                                                                                                    |
 | Searchable list & Settings filter bars                                                                          | `ListSearchField` (`renderer/components/list-search-field.tsx`)                                                 | Borderless filled `bg-input focus-within:bg-control` (`fullWidth`, `clearable`, `placeholder`, `inputRef`, `@max-[540px]:` stacking)                                                                                                                                                                                 |
 | Status & metadata pills                                                                                         | `Badge` (`renderer/components/ui.tsx`) with `size="default"` or `size="compact"`                                | `shrink-0 whitespace-nowrap` borderless soft semantic fills (`bg-status-*-surface text-status-*`)                                                                                                                                                                                                                    |
-| Chat composer                                                                                                   | `.composer-shell`                                                                                               | `--radius-composer: 40px` and `corner-shape: squircle`                                                                                                                                                                                                                                                               |
-| Tool approval card above the composer (workspace and Bot chats), and its answered status line                   | `.composer-shell` on the card, `.approval-well` for its code and note wells, `.approval-icon-tile` for the icon | The composer's 40px squircle; wells use the composer radius less the card's 16px padding; the icon tile is a 14px squircle                                                                                                                                                                                           |
+| Chat composer                                                                                                   | `.composer-shell`                                                                                               | `--radius-composer: 32px` and `corner-shape: squircle` (with a borderless floating eyebrow strip above it)                                                                                                                                                                                                           |
+| Tool approval card above the composer (workspace and Bot chats), and its answered status line                   | `.composer-shell` on the card, `.approval-well` for its code and note wells, `.approval-icon-tile` for the icon | The composer's 32px squircle; wells use the composer radius less the card's 16px padding (`16px` squircle); the icon tile is a 14px squircle                                                                                                                                                                         |
 
 The renderer's action rule also covers existing `button`, `[role="button"]`, and
 `[data-slot="button"]` elements, including the compact dictation window. Reuse
@@ -137,6 +137,39 @@ the project and connector ids in a tertiary monospaced line, because it
 authorizes the exact host scope; phones receive names only. A phone shows this
 review only when the host sends the revision 39 `schedule` card, and otherwise
 keeps the summary card.
+
+## Composer banner stack
+
+Notices and interactive cards above a composer mount through `ComposerBannerStack`
+and `ComposerBannerSlot` (`renderer/components/composer-banner-stack.tsx`) using
+`ComposerBanner` (`renderer/components/composer-banner.tsx`) for standard notices.
+Slots render in three fixed top-to-bottom priority groups regardless of JSX order:
+
+1. **`environment`** (top, farthest from the composer): workspace/folder missing
+   notices, remote host availability, spending limits, and onboarding strips.
+2. **`status`** (middle): the floating task/subagent row (`ComposerFloatingRow`),
+   goal bar, side questions (`BtwCard`), expiry/recovery notices, and consent prompts.
+3. **`attention`** (bottom, directly above the composer): pending approvals,
+   interactive handoffs, and composer-adjacent callouts.
+
+When `exclusivePrompt` is set (such as an active questionnaire replacing the
+composer), `environment` and `status` slots suppress automatically unless they
+pass `keepDuringExclusivePrompt`, while `attention` slots stay visible unless
+they pass `suppressDuringExclusivePrompt`. Every `ComposerBannerSlot` must be a
+direct child of `ComposerBannerStack` (or inside a `React.Fragment`); nesting a
+slot inside a wrapper element, custom component, or another slot throws instead
+of silently demoting it to `status`.
+
+Because `ComposerBannerStack` shares `ScrollAreaFooterStack`'s bottom-anchored
+`justify-end` flex layout and approval cards hold a `min-h-[min(11rem,35dvh)]`
+floor (with `flex-shrink: 0` on `attention` banners), cramped viewports overflow
+lower-priority `environment` and `status` banners out the top before squeezing
+an active approval. In `layout="attached"`, non-overlay siblings separate by
+`0.5rem` (using `~` so the out-of-flow `[data-composer-banner-overlay]` never
+collapses the gap) while consecutive attached `ComposerBanner`s join edge to
+edge along a `1px` `--border-separator` seam. `ComposerBannerNoticeText` reveals
+truncated copy through a shared `Button` trigger (`PopoverAnchor` with
+`onOpenAutoFocus` prevented) so hovering never steals focus from the composer.
 
 ## Untitled structure
 
@@ -301,6 +334,16 @@ the new screen. Destructive actions that cannot be restored keep a pending label
 (Delete Bot, Remove workspace) until the host confirms; rows that can be
 restored are removed at once and put back on failure. Feature gates on phones
 read the pairing's saved `/server` features until the connection answers.
+
+Settings saves through the shared `useSettingsSave` FIFO queue and inline
+`SettingsSaveBanner` described in
+[`docs/settings-design-system.md`](settings-design-system.md#saving-settings).
+Security and privacy controls (approvals, Computer Use Always allow, app control,
+Aiden Live permissions, voice processing location, Memory, Dictation history)
+opt out of optimistic paint and wait for the host to confirm the persisted value.
+A failure that occurs after main persisted the value keeps the saved value and
+surfaces a partially-applied error instead of rolling back; a stale Retry never
+cancels a newer debounced choice or rewinds its revision.
 
 ## Activity marks
 
@@ -484,9 +527,11 @@ resetKey)` goes back to one page whenever the query, mode or opening
 `http://127.0.0.1:4143/component-sink.html`. It is a plain browser page with no
 preload, so only the shared primitives work there, not anything that calls IPC.
 It shows every shared primitive from `ui.tsx`, `ui-primitives.tsx`,
-`ui-info-hint.tsx` and `settings/settings-page.tsx` in its states: button
+`ui-info-hint.tsx`, `composer-banner.tsx`, `composer-banner-stack.tsx`, and
+`settings/settings-page.tsx` in its states: button
 variants at rest, disabled and loading; inputs empty, filled, disabled and
-invalid; switches, checkboxes, radios and sliders; badges and status fills;
+invalid; switches, checkboxes, radios and sliders; badges, status fills and
+composer banners;
 tooltips, menus, popovers and dialogs behind trigger buttons; and Settings
 groups, rows and folds. The toolbar picks a theme preset and Light or Dark and
 applies them with `applyAppearanceConfig`, as the app does, then puts the
@@ -495,7 +540,7 @@ app's cached appearance back.
 The page exists only in development. `vite.config.ts` does not list it as a
 build input, and nothing in the app links to it, so the packaged renderer
 contains none of it. `renderer/component-sink/component-sink.test.tsx` fails
-when one of those four modules exports a component that no case's `data-sink`
+when one of those six modules exports a component that no case's `data-sink`
 names. Add a case for a new primitive, or a reason in the test's `NOT_IN_SINK`.
 
 ## Reordering
@@ -651,7 +696,12 @@ row's button, `data-roving-row` on the wrapper that holds its other buttons,
 
 `npm run check:aiden-rules` (`scripts/check-aiden-rules.mjs`) encodes the
 scriptable design rules and prints `file:line rule message` for each hit; run it
-for the current list.
+for the current list. That includes `no-local-bounded-body`, which blocks raw
+`.getReader()` calls in production `main/` TypeScript files outside
+`main/shared/bounded-body.ts` so buffered HTTP responses share one
+`readBoundedBody`/`readBoundedText`/`cancelResponseBody` implementation
+(streaming pass-through and disk-download readers stay explicitly allowlisted
+with ratcheting `max` budgets).
 
 Known gaps: the checker does not see focus styles on `focus-within` wrappers,
 CSS `:focus` outlines, a `className` passed in through a variable, or a
@@ -663,15 +713,28 @@ another file, and a default session reached dynamically (unpackaged builds
 replace its setters with throwing stubs after the dispatchers claim them).
 `no-decorative-status-border`, `no-stacked-focus-ring` and `no-raw-color-literal`
 skip design mode (`renderer/design/`), which its owners migrate separately; the
-other rules still check it.
+other rules still check it. For renderer hooks and effects,
+`no-render-ref-write` flags `.current` mutations during render (component/hook
+bodies, `useMemo` callbacks, and React class `render()` methods—use
+`useStableCallback` from `renderer/lib/use-stable-callback.ts` for handlers or
+sync non-callable refs in `useInsertionEffect`/`useLayoutEffect`),
+`no-unreasoned-state-sync` flags synchronous top-level calls inside
+`useEffect`/`useLayoutEffect` to `useState`/`useReducer` setters or `set[A-Z]*`
+setters destructured from custom/context hooks (opaque prop callbacks are out of
+scope), and `no-hookless-use-function` flags `use[A-Z]*` helpers that call no
+React hooks. Pair these with ESLint's `react-hooks/rules-of-hooks` (`"error"`)
+and `react-hooks/exhaustive-deps` (`"warn"`, advisory in `npm run lint`).
 
 An exception needs a reason. For one line, put
 `// check-aiden-rules: allow <rule> <why>` (or `/* … */` in CSS) on that line or
-the line above. For a file, add `{"rule", "file", "reason"}` to
-`scripts/aiden-rules-allowlist.json`, with `"max": N` when the file may keep at
-most N hits. The list only shrinks: an entry that no longer matches, or whose
-`max` is above the real count, fails until you remove it or lower `max`. There
-is no `--update`.
+the line above (for `no-unreasoned-state-sync`, name the external system being
+synchronized on or above the effect or setter line). For a file, add
+`{"rule", "file", "reason"}` to `scripts/aiden-rules-allowlist.json`, with
+`"max": N` when the file may keep at most N hits. Per-file `"max"` budgets are
+upper bounds: exceeding `max` fails CI, while dropping below `max` (including
+via cleanups or inline allowances) passes and prints a tightening notice so
+unrelated PRs do not break `main`; whole-file entries without `max` still fail
+when unused. There is no `--update`.
 
 ## Verification & UI Skills
 
