@@ -43,8 +43,12 @@ import {
   liveAssistantPresentationRows,
 } from "../lib/assistant-message-presentation";
 import { AskUserQuestionRecap } from "./ask-user-question-recap";
-import { WebExtractRecap } from "./web-extract-recap";
-import { BrowserRecordingCard } from "./browser-recording-card";
+const LazyWebExtractRecap = React.lazy(() =>
+  import("./web-extract-recap").then((module) => ({ default: module.WebExtractRecap })),
+);
+const LazyBrowserRecordingCard = React.lazy(() =>
+  import("./browser-recording-card").then((module) => ({ default: module.BrowserRecordingCard })),
+);
 import { reasoningActivityLabel } from "../lib/agent-steps";
 import type { Attachment, ChatMessage } from "../lib/types";
 import type { GrabbedElementContextV1 } from "../shared/browser-element-grab";
@@ -844,16 +848,16 @@ function AssistantResponse({
             mode={workDetails}
             retainDetails={retainWorkDetails || (streaming && !streamComplete)}
           />,
-          ...(timeline?.steps
-            .filter(isExtractionStep)
-            .map((step) => (
-              <WebExtractRecap key={`extraction-${step.id}`} recap={step.extraction} />
-            )) ?? []),
-          ...(timeline?.steps
-            .filter(isRecordingStep)
-            .map((step) => (
-              <BrowserRecordingCard key={`recording-${step.id}`} recording={step.recording} />
-            )) ?? []),
+          ...(timeline?.steps.filter(isExtractionStep).map((step) => (
+            <React.Suspense key={`extraction-${step.id}`} fallback={null}>
+              <LazyWebExtractRecap recap={step.extraction} />
+            </React.Suspense>
+          )) ?? []),
+          ...(timeline?.steps.filter(isRecordingStep).map((step) => (
+            <React.Suspense key={`recording-${step.id}`} fallback={null}>
+              <LazyBrowserRecordingCard recording={step.recording} />
+            </React.Suspense>
+          )) ?? []),
           ...(timeline?.steps
             .filter(isQuestionnaireStep)
             .map((step) => (
@@ -924,10 +928,18 @@ function AssistantResponse({
           return <AskUserQuestionRecap key={row.key} recap={row.step.questionnaire} />;
         }
         if (row.kind === "extraction") {
-          return <WebExtractRecap key={row.key} recap={row.step.extraction} />;
+          return (
+            <React.Suspense key={row.key} fallback={null}>
+              <LazyWebExtractRecap recap={row.step.extraction} />
+            </React.Suspense>
+          );
         }
         if (row.kind === "recording") {
-          return <BrowserRecordingCard key={row.key} recording={row.step.recording} />;
+          return (
+            <React.Suspense key={row.key} fallback={null}>
+              <LazyBrowserRecordingCard recording={row.step.recording} />
+            </React.Suspense>
+          );
         }
         if (row.kind === "activity") {
           const rowImages = imageSlots.byRowKey.get(row.key);
