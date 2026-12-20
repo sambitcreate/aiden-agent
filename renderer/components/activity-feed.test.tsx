@@ -417,7 +417,7 @@ test("successful produced files render explicit host provenance", () => {
   assert.match(markup, /title="out\/report.txt"/u);
 });
 
-test("ActivityFeed expands and collapses live shell output, pauses auto-scroll on user scroll, and clears after completion", () => {
+test("ActivityFeed expands and collapses live shell output, pauses auto-scroll on user scroll, and clears after completion", async () => {
   installBotTestIpc({});
   clearAllLiveToolOutputs();
   try {
@@ -435,7 +435,9 @@ test("ActivityFeed expands and collapses live shell output, pauses auto-scroll o
         { stream: "stdout", text: "PASS main/services/bounded-shell-command.test.ts\n" },
       ]);
     });
-    assert.ok(view.container.querySelector("[data-live-output-well]"));
+    await waitFor(() => {
+      assert.ok(view.container.querySelector("[data-live-output-well]"));
+    });
     assert.match(
       view.container.textContent ?? "",
       /PASS main\/services\/bounded-shell-command\.test\.ts/u,

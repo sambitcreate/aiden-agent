@@ -16,16 +16,7 @@ import {
   type ActivityLine,
 } from "../lib/agent-steps";
 import { isToolStep, type AgentStep, type GenerationTimeline } from "../shared/generation-timeline";
-import {
-  applyCommandOutputFrame,
-  applyCommandOutputSnapshot,
-  initialCommandOutputViewState,
-  isValidCommandToolCallId,
-  parseCommandOutputFrame,
-  type CommandOutputViewState,
-} from "../shared/command-output";
-import { onNotification } from "../lib/ipc-bridge";
-import { subscribeCommandOutput, unsubscribeCommandOutput } from "../lib/ipc";
+import { isValidCommandToolCallId } from "../shared/command-output";
 import type { WorkDetailsMode } from "../shared/appearance";
 import { workDetailsOpen } from "../lib/work-details";
 import {
@@ -122,8 +113,12 @@ const TickerRow = React.memo(function TickerRow({
   );
 });
 
-/** Distance from the bottom (in px) still considered pinned for auto-scroll. */
-const LIVE_OUTPUT_BOTTOM_THRESHOLD_PX = 8;
+const LazyLiveCommandOutputWell = React.lazy(() =>
+  import("./live-command-output-well").then((m) => ({ default: m.LiveCommandOutputWell })),
+);
+const LazyTickerLiveCommandOutput = React.lazy(() =>
+  import("./live-command-output-well").then((m) => ({ default: m.TickerLiveCommandOutput })),
+);
 
 function useLiveToolOutput(
   streamId: string | undefined,
@@ -140,208 +135,9 @@ function isRunningCommandStep(step: AgentStep): step is Extract<AgentStep, { kin
   return isToolStep(step) && step.toolName === "run_command" && step.status === "running";
 }
 
-function LiveCommandOutputWell({
-  output,
-  expanded,
-  onToggleExpanded,
-  showCollapseToggle = false,
-}: {
-  output: LiveToolOutputSnapshot;
-  expanded: boolean;
-  onToggleExpanded?: () => void;
-  showCollapseToggle?: boolean;
-}) {
-  const [autoScroll, setAutoScroll] = React.useState(true);
-  const scrollRef = React.useRef<HTMLDivElement | null>(null);
-
-  React.useEffect(() => {
-    if (!expanded || !autoScroll) return;
-    const node = scrollRef.current;
-    if (!node) return;
-    node.scrollTop = node.scrollHeight;
-  }, [output.text, expanded, autoScroll]);
-
-  const handleScroll = React.useCallback(() => {
-    const node = scrollRef.current;
-    if (!node) return;
-    const atBottom =
-      node.scrollHeight - node.scrollTop - node.clientHeight <= LIVE_OUTPUT_BOTTOM_THRESHOLD_PX;
-    if (!atBottom && autoScroll) {
-      setAutoScroll(false);
-    }
-  }, [autoScroll]);
-
-  const handleToggleAutoScroll = React.useCallback(() => {
-    setAutoScroll((prev) => {
-      const next = !prev;
-      if (next && scrollRef.current) {
-        scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
-      }
-      return next;
-    });
-  }, []);
-
-  if (!expanded) {
-    if (!showCollapseToggle || !onToggleExpanded) return null;
-    return (
-      <div className="mt-1 flex justify-end">
-        <button
-          type="button"
-          onClick={onToggleExpanded}
-          className="rounded-xs text-mini font-medium text-tertiary transition-colors hover:text-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
-          data-live-output-toggle="true"
-        >
-          Show output
-        </button>
-      </div>
-    );
-  }
-
-  return (
-    <div
-      className="mt-1.5 overflow-hidden rounded-card border border-separator bg-well"
-      data-live-output-well="true"
-    >
-      <div className="flex items-center justify-between gap-2 border-b border-separator bg-well px-3 py-1.5">
-        <span className="min-w-0 truncate text-mini text-tertiary">
-          {output.truncated ? "Earlier output omitted" : ""}
-        </span>
-        <div className="flex shrink-0 items-center gap-3">
-          <button
-            type="button"
-            onClick={handleToggleAutoScroll}
-            className="rounded-xs text-mini font-medium text-secondary transition-colors hover:text-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
-            data-live-output-scroll-toggle="true"
-          >
-            {autoScroll ? "Pause scroll" : "Auto-scroll"}
-          </button>
-          {showCollapseToggle && onToggleExpanded ? (
-            <button
-              type="button"
-              onClick={onToggleExpanded}
-              className="rounded-xs text-mini font-medium text-secondary transition-colors hover:text-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
-              data-live-output-toggle="true"
-            >
-              Hide output
-            </button>
-          ) : null}
-        </div>
-      </div>
-      <div
-        ref={scrollRef}
-        onScroll={handleScroll}
-        className="max-h-56 overflow-y-auto px-3 py-2 font-mono text-small leading-relaxed text-primary"
-        data-live-output-scroll="true"
-      >
-        <pre className="m-0 whitespace-pre-wrap break-words font-mono text-small">
-          {output.text}
-        </pre>
-      </div>
-    </div>
-  );
-}
-
-const TickerLiveCommandOutput = React.memo(function TickerLiveCommandOutput({
-  generationId,
-  toolCallId,
-}: {
-  generationId: string;
-  toolCallId: string;
-}) {
-  const output = useLiveToolOutput(generationId, toolCallId);
-  const [expanded, setExpanded] = React.useState(true);
-  if (!output?.text) return null;
-  return (
-    <LiveCommandOutputWell
-      output={output}
-      expanded={expanded}
-      onToggleExpanded={() => setExpanded((prev) => !prev)}
-      showCollapseToggle
-    />
-  );
-});
-
-let nextCommandOutputSubscriptionSeq = 0;
-
-function createCommandOutputSubscriptionId(): string {
-  nextCommandOutputSubscriptionSeq += 1;
-  return `cmd-sub-${nextCommandOutputSubscriptionSeq}`;
-}
-
-function emptyCommandOutputLabel(output: CommandOutputViewState): string {
-  if (!output.loaded) return "Loading output…";
-  if (output.status === "evicted") return "Command output is no longer buffered.";
-  if (output.status === "unavailable") return "Output is no longer available.";
-  if (output.status === "finished") return "Command finished with no output.";
-  return "No output yet.";
-}
-
-const CommandOutputPanel = React.memo(function CommandOutputPanel({
-  streamId,
-  toolCallId,
-}: {
-  streamId: string;
-  toolCallId: string;
-}) {
-  const [output, setOutput] = React.useState<CommandOutputViewState>(initialCommandOutputViewState);
-
-  React.useEffect(() => {
-    let active = true;
-    const subscriptionId = createCommandOutputSubscriptionId();
-    setOutput(initialCommandOutputViewState());
-    const unsub = onNotification<unknown>("chat:command-output", (payload) => {
-      if (!active) return;
-      const frame = parseCommandOutputFrame(payload);
-      if (!frame || frame.streamId !== streamId || frame.toolCallId !== toolCallId) return;
-      if (frame.subscriptionId !== undefined && frame.subscriptionId !== subscriptionId) return;
-      setOutput((prev) => applyCommandOutputFrame(prev, frame));
-    });
-
-    void subscribeCommandOutput(streamId, toolCallId, subscriptionId)
-      .then((snapshot) => {
-        if (!active) return;
-        if (snapshot) {
-          setOutput((prev) => applyCommandOutputSnapshot(prev, snapshot));
-        } else {
-          setOutput((prev) =>
-            prev.loaded ? prev : { ...prev, status: "unavailable", finished: true, loaded: true },
-          );
-        }
-      })
-      .catch(() => {
-        if (active) {
-          setOutput((prev) =>
-            prev.loaded ? prev : { ...prev, status: "unavailable", finished: true, loaded: true },
-          );
-        }
-      });
-
-    return () => {
-      active = false;
-      unsub();
-      void unsubscribeCommandOutput(streamId, toolCallId, subscriptionId).catch(() => undefined);
-    };
-  }, [streamId, toolCallId]);
-
-  return (
-    <div className="mt-1 mb-1.5 min-w-0 rounded-control bg-list-hover px-2.5 py-1.5">
-      {output.truncated ? (
-        <div className="mb-1 text-mini text-tertiary">Showing latest output (truncated)</div>
-      ) : null}
-      {output.status === "evicted" ? (
-        <div className="mb-1 text-mini text-tertiary">Live output buffer was evicted.</div>
-      ) : null}
-      <pre
-        data-testid="command-output-text"
-        data-command-output-status={output.status}
-        data-command-output-finished={output.finished ? "true" : "false"}
-        className="max-h-48 overflow-auto whitespace-pre-wrap break-words font-mono text-mini text-secondary"
-      >
-        {output.text || emptyCommandOutputLabel(output)}
-      </pre>
-    </div>
-  );
-});
+const LazyCommandOutputPanel = React.lazy(() =>
+  import("./command-output-panel").then((m) => ({ default: m.CommandOutputPanel })),
+);
 
 const TrailRow = React.memo(function TrailRow({
   generationId,
@@ -406,10 +202,14 @@ const TrailRow = React.memo(function TrailRow({
         ) : null}
       </div>
       {canInspectOutput && commandOutputExpanded && generationId && isToolStep(step) ? (
-        <CommandOutputPanel streamId={generationId} toolCallId={step.toolCallId} />
+        <React.Suspense fallback={null}>
+          <LazyCommandOutputPanel streamId={generationId} toolCallId={step.toolCallId} />
+        </React.Suspense>
       ) : null}
       {hasLiveOutput && output ? (
-        <LiveCommandOutputWell output={output} expanded={liveOutputExpanded} />
+        <React.Suspense fallback={null}>
+          <LazyLiveCommandOutputWell output={output} expanded={liveOutputExpanded} />
+        </React.Suspense>
       ) : null}
     </div>
   );
@@ -642,11 +442,13 @@ export const ActivityFeed = React.memo(
           </details>
         </DisclosureCollapseBoundary>
         {!open && activeRunningCommand ? (
-          <TickerLiveCommandOutput
-            key={activeRunningCommand.toolCallId}
-            generationId={visible.generationId}
-            toolCallId={activeRunningCommand.toolCallId}
-          />
+          <React.Suspense fallback={null}>
+            <LazyTickerLiveCommandOutput
+              key={activeRunningCommand.toolCallId}
+              generationId={visible.generationId}
+              toolCallId={activeRunningCommand.toolCallId}
+            />
+          </React.Suspense>
         ) : null}
       </>
     );
