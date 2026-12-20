@@ -28,6 +28,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -94,6 +95,16 @@ fun AidenScheduledTasksScreen(
             }
         )
     }
+    var scheduledSettings by remember(instanceId, canReadSchedules) {
+        mutableStateOf(
+            if (canReadSchedules && instanceId != null) {
+                coordinator.scheduledCache.loadForScheduleReadAccess(instanceId, canRead = true)?.settings
+            } else {
+                null
+            }
+        )
+    }
+    var settingsSaving by remember { mutableStateOf(false) }
     var isLoading by remember { mutableStateOf(tasks.isEmpty() && client != null) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var operationTaskId by remember { mutableStateOf<String?>(null) }
@@ -136,9 +147,10 @@ fun AidenScheduledTasksScreen(
     fun isCurrentRequest(activeClient: AidenRemoteClient, capability: AidenRemoteCapability): Boolean =
         coordinator.client.value === activeClient && hasCurrentAccess(capability)
 
-    fun retainSnapshot(next: List<AidenScheduledTask>) {
+    fun retainSnapshot(next: List<AidenScheduledTask>, nextSettings: AidenScheduledSettings? = scheduledSettings) {
         tasks = next
-        instanceId?.let { coordinator.scheduledCache.store(it, next, settings = null) }
+        scheduledSettings = nextSettings
+        instanceId?.let { coordinator.scheduledCache.store(it, next, settings = nextSettings) }
         if (selectedTaskId != null && next.none { it.id == selectedTaskId }) selectedTaskId = null
     }
 
@@ -152,7 +164,16 @@ fun AidenScheduledTasksScreen(
         errorMessage = null
         try {
             val accepted = activeClient.scheduledTasks()
-            if (isCurrentRequest(activeClient, AidenRemoteCapability.SCHEDULE_READ)) retainSnapshot(accepted)
+            val loadedSettings = try {
+                activeClient.scheduledSettings()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                scheduledSettings
+            }
+            if (isCurrentRequest(activeClient, AidenRemoteCapability.SCHEDULE_READ)) {
+                retainSnapshot(accepted, loadedSettings)
+            }
             instanceId?.let { notifier.deliver(it, activeClient) }
         } catch (error: Exception) {
             if (error !is CancellationException && isCurrentRequest(activeClient, AidenRemoteCapability.SCHEDULE_READ)) {
@@ -390,6 +411,32 @@ fun AidenScheduledTasksScreen(
                 onSelectTask = { selectedTaskId = it.id },
                 onToggleEnabled = ::toggle,
                 onRetry = { scope.launch { refresh(showSpinner = tasks.isEmpty()) } },
+                scheduledSettings = scheduledSettings,
+                settingsSaving = settingsSaving,
+                onToggleGlobalEnabled = { nextEnabled ->
+                    val activeClient = client ?: return@AidenScheduledTaskList
+                    val current = scheduledSettings ?: return@AidenScheduledTaskList
+                    if (settingsSaving || !hasCurrentAccess(AidenRemoteCapability.SCHEDULE_WRITE)) return@AidenScheduledTaskList
+                    settingsSaving = true
+                    errorMessage = null
+                    scope.launch {
+                        try {
+                            val updated = activeClient.updateScheduledSettings(
+                                current.revision,
+                                AidenScheduledSettingsMutation(enabled = nextEnabled, confirmedForeground = true)
+                            )
+                            if (isCurrentRequest(activeClient, AidenRemoteCapability.SCHEDULE_WRITE)) {
+                                retainSnapshot(tasks, updated)
+                            }
+                        } catch (error: Exception) {
+                            if (error !is CancellationException && isCurrentRequest(activeClient, AidenRemoteCapability.SCHEDULE_WRITE)) {
+                                errorMessage = error.message ?: resources.getString(R.string.scheduled_load_failed)
+                            }
+                        } finally {
+                            settingsSaving = false
+                        }
+                    }
+                },
                 modifier = Modifier.padding(padding).aidenReadableWidth()
             )
         }
@@ -467,7 +514,10 @@ internal fun AidenScheduledTaskList(
     onSelectTask: (AidenScheduledTask) -> Unit,
     onToggleEnabled: (AidenScheduledTask) -> Unit,
     onRetry: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    scheduledSettings: AidenScheduledSettings? = null,
+    settingsSaving: Boolean = false,
+    onToggleGlobalEnabled: ((Boolean) -> Unit)? = null
 ) {
     val palette = AidenTheme.palette
     LazyColumn(
@@ -498,6 +548,38 @@ internal fun AidenScheduledTaskList(
                             Spacer(Modifier.width(8.dp))
                             Text(stringResource(R.string.scheduled_offline), style = MaterialTheme.typography.bodySmall, color = palette.secondary)
                         }
+                    }
+                }
+                if (scheduledSettings != null && onToggleGlobalEnabled != null) {
+                    Spacer(Modifier.height(12.dp))
+                    AidenGroupCard(
+                        index = 0,
+                        count = 1,
+                        role = Role.Switch,
+                        enabled = canManage && !settingsSaving,
+                        onClick = { onToggleGlobalEnabled(!scheduledSettings.enabled) }
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                "Scheduled tasks",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                                color = palette.foreground
+                            )
+                            Text(
+                                if (scheduledSettings.enabled) "Routines and scheduled tasks can run on this computer."
+                                else "Turned off globally — Bots cannot run routines until this is on.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.secondary
+                            )
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Switch(
+                            checked = scheduledSettings.enabled,
+                            onCheckedChange = null,
+                            enabled = canManage && !settingsSaving,
+                            colors = aidenSwitchColors()
+                        )
                     }
                 }
                 Spacer(Modifier.height(18.dp))

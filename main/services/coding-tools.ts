@@ -746,6 +746,109 @@ export function summarizeToolCall(toolName: string, args: unknown): string {
       return `Run command: ${String(a.command ?? "?")}`;
     case "background_job":
       return `Run in the background: ${String(a.command ?? "?")}`;
+    case "terminal_panel":
+      if (a.action === "open") {
+        return "Open a new interactive shell session in the workspace terminal panel";
+      }
+      if (a.action === "read") {
+        return `Read output from workspace terminal${typeof a.sessionId === "string" ? ` (${a.sessionId})` : ""}`;
+      }
+      if (a.action === "close") {
+        return `Close workspace terminal (${String(a.sessionId ?? "?")}) and stop what runs in it`;
+      }
+      return `Send input to workspace terminal (${String(a.sessionId ?? "?")}): ${JSON.stringify(String(a.input ?? ""))}`;
+    case "create_images_studio":
+      return `Run Create Images Studio workflow ${String(a.workflowId ?? "?")} (may incur provider charges)`;
+    case "aiden_manage_mcp":
+      if (a.action === "test") {
+        return `Test/reconnect MCP server ${String(a.serverId ?? "?")} (uses stored server credentials)`;
+      }
+      return `Manage MCP (${String(a.action ?? "?")})`;
+    case "aiden_voice":
+      if (a.action === "search_dictation_history") {
+        const q =
+          typeof a.query === "string" && a.query.trim()
+            ? ` for ${JSON.stringify(a.query.trim())}`
+            : "";
+        return `Search global dictation history${q} (limit ${String(a.limit ?? 10)})`;
+      }
+      return `Voice control (${String(a.action ?? "?")})`;
+    case "aiden_manage_chats": {
+      const act = String(a.action ?? "?");
+      if (act === "configure") {
+        const parts = [
+          typeof a.providerId === "string" && typeof a.model === "string"
+            ? `model ${a.providerId}/${a.model}`
+            : "",
+          typeof a.thinkingLevel === "string" ? `thinking ${a.thinkingLevel}` : "",
+        ].filter(Boolean);
+        return `Configure chat ${typeof a.chatId === "string" ? a.chatId : "current"} (${parts.join(", ") || "settings"})`;
+      }
+      if (act === "rename") {
+        return `Rename chat ${typeof a.chatId === "string" ? a.chatId : "current"} to ${JSON.stringify(String(a.title ?? ""))}`;
+      }
+      if (act === "fork") return `Fork chat ${String(a.chatId ?? "?")}`;
+      if (act === "create") {
+        return `Create new chat in current workspace${typeof a.title === "string" ? `: ${JSON.stringify(a.title)}` : ""}`;
+      }
+      return `Manage chats (${act})`;
+    }
+    case "aiden_git": {
+      const act = String(a.action ?? "?");
+      if (act === "push") {
+        const details = [
+          typeof a.branch === "string" && a.branch ? `branch ${a.branch}` : "",
+          typeof a.remote === "string" && a.remote ? `remote ${a.remote}` : "",
+          typeof a.expectedHead === "string" && a.expectedHead
+            ? `head ${a.expectedHead.slice(0, 12)}`
+            : "",
+          a.setUpstream === true ? "set upstream" : "existing upstream only",
+        ].filter(Boolean);
+        return `Push git branch to remote (${details.join(", ")})`;
+      }
+      if (act === "commit") {
+        const details = [
+          a.stageAll === true ? "staging all changes" : "staged changes only",
+          typeof a.branch === "string" && a.branch ? `branch ${a.branch}` : "",
+        ].filter(Boolean);
+        return `Commit git changes (${details.join(", ")}; runs repository hooks). Complete message (JSON-quoted): ${JSON.stringify(String(a.message ?? ""))}`;
+      }
+      if (act === "create_branch" || act === "checkout") {
+        return `Git ${act.replace("_", " ")} (may run repository hooks): ${String(a.branch ?? "?")}`;
+      }
+      return `Git ${act}`;
+    }
+    case "pull_request": {
+      const act = String(a.action ?? "?");
+      if (act === "merge" || act === "enable_auto_merge") {
+        return `${act === "enable_auto_merge" ? "Enable auto-merge" : "Merge"} PR #${String(a.pullNumber ?? "?")} (${String(a.method ?? "squash")}, head ${String(a.expectedHeadSha ?? "?")})`;
+      }
+      if (act === "create") {
+        const flags = [
+          typeof a.base === "string" ? `base ${a.base}` : "",
+          a.draft === true ? "draft" : "",
+        ]
+          .filter(Boolean)
+          .join(", ");
+        return `Create pull request${flags ? ` (${flags})` : ""}: ${String(a.title ?? "?")}`;
+      }
+      if (act === "rerun_failed") return `Rerun failed CI jobs for run ${String(a.runId ?? "?")}`;
+      if (act === "reply_thread") {
+        return `Reply to ${a.isHumanThread ? "human " : ""}PR review thread ${String(a.threadId ?? "?")}: ${JSON.stringify(String(a.body ?? "").slice(0, 500))}`;
+      }
+      if (act === "resolve_thread") {
+        return `Resolve ${a.isHumanThread ? "human " : ""}PR review thread ${String(a.threadId ?? "?")}`;
+      }
+      return `Pull request ${act}`;
+    }
+    case "aiden_bots": {
+      const act = String(a.action ?? "?");
+      if (act === "message") {
+        return `Send message to Bot ${String(a.botId ?? "?")}. Complete text (JSON-quoted): ${JSON.stringify(String(a.text ?? ""))}`;
+      }
+      if (act === "resume") return `Unpause / resume Bot ${String(a.botId ?? "?")}`;
+      return `Bot ${act}`;
+    }
     case "generate_image":
       return `Send an image prompt to ${String(a.provider ?? "?")}/${String(a.model ?? "?")}${isImageAspectRatio(a.aspectRatio) ? ` at ${a.aspectRatio}` : ""} (may incur charges).${
         typeof a.savePath === "string"
@@ -2354,8 +2457,10 @@ export interface CodingToolOptions {
   /** Main-owned canonical read fence, checked for direct reads and each search entry. */
   assertReadPath?: (canonicalPath: string) => void | Promise<void>;
   pathPrefix?: string | (() => string | null | undefined);
-  /** A shorter deadline for process-lifecycle tests; production uses the fixed limit. */
+  /** `run_command`'s limit when a host sets its own; the model is then told it. Unset, the fixed limit applies. */
   commandTimeoutMs?: number;
+  /** Kill a command still running when this process exits, for a host that can be made to exit at once. */
+  killCommandsOnExit?: boolean;
   /** Trusted native helper from the application installation, if packaged outside Electron. */
   fileMutatorBinary?: string;
   /** Tracks what a command leaves running; without it, leftovers run untracked as before. */
@@ -2419,13 +2524,20 @@ function untrackedLeftoversNote(group: number): string {
 export const RUN_COMMAND_DESCRIPTION_GUIDANCE =
   'Required. One short, plain-language sentence for someone who does not read code, saying what the command will do and naming the files, folders and websites it touches, e.g. "Runs the unit tests" or "Makes a bf-out folder, points fetch.py at it and runs it". Be accurate and complete: the person approves the command from this line, and Aiden shows the exact command beside it.';
 
+function commandLimitNote(timeoutMs: number | undefined): string {
+  if (timeoutMs === undefined) return "";
+  const seconds = Math.round(timeoutMs / 1000);
+  return ` A command is stopped after ${seconds} second${seconds === 1 ? "" : "s"}.`;
+}
+
 function makeRunCommand(workspace: WorkspaceRootGuard, options: CodingToolOptions = {}): AgentTool {
   const root = workspace.lexical;
   return {
     name: "run_command",
     label: "Run Command",
     description:
-      "Run a shell command with the workspace folder as the working directory. Returns combined stdout/stderr (capped). Use for builds, tests, git, package managers, etc.",
+      "Run a shell command with the workspace folder as the working directory. Returns combined stdout/stderr (capped). Use for builds, tests, git, package managers, etc." +
+      commandLimitNote(options.commandTimeoutMs),
     // `description` is what the activity feed shows and what the approval
     // card says in plain words; the command itself is never written to the
     // timeline or to chat history. It is required so every card can explain
@@ -2481,6 +2593,7 @@ function makeRunCommand(workspace: WorkspaceRootGuard, options: CodingToolOption
               }
             : {}),
           ...(leftovers ? { releaseLeftoversAfterMs: LEFTOVER_RELEASE_MS } : {}),
+          killOnExit: options.killCommandsOnExit,
         });
         if (result.aborted) {
           throw signal?.reason instanceof Error ? signal.reason : new Error("Command cancelled.");
