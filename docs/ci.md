@@ -872,6 +872,15 @@ changing any timeout, retry, assertion or the flaky-test gate:
   `activateComponentCards` selects the target frames directly when the reply
   arrives. A unit regression test covers the subset broadcast.
 
+On 2026-12-20 (UTC) iOS (Xcode 27, non-blocking) failed on #1231 (`f33b1b1`,
+run 50550803629 / job 155985506251), which touches no `ios/` code.
+`AidenVisualViewerTests.testAnInlinePageCannotPromptWithoutATouchAndItsHeightsArriveCoalesced`
+hit its own 10-second wait for a real web view (`Timed out`) and is listed four
+times. The same job failed on `main` on 2026-12-17 (`27a7a9f`, the known
+sandboxed-page timeout) and 2026-12-18 (`7b26c47`,
+`AidenInboxTests.testLoadMoreAsksEachMachineWithAPageLeftOnce`). The job does
+not block, so it was left alone, and no check, timeout or retry was changed.
+
 ## Cua Space disk reclaim
 
 `cua cache prune` drops old image digests inside the VM, but its `datadisk` is mounted without `discard`, so the space returns to macOS only after `fstrim`. The runner invokes cua's internal `limactl` best-effort after teardown; the manual form is `LIMA_HOME=~/.cua/runtimes/linux/vm/_lima <limactl> shell --workdir / colima-cua sudo fstrim -v /mnt/lima-colima-cua`. Tests of the runner set `CUA_HOME` so they never touch the real VM.
