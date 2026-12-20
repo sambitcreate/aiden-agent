@@ -738,6 +738,7 @@ struct AidenRemoteCapability: RawRepresentable, Codable, Hashable, Sendable {
         Self(rawValue: "agents:workflows-v1"),
         Self(rawValue: "inbox:events"),
         Self(rawValue: "runs:prompt-snapshot"),
+        Self(rawValue: "app-proposals:read"),
     ] + botUX
 
     /// Every capability that `POST /api/aiden/v1/device/capabilities` may add
@@ -783,6 +784,9 @@ struct AidenRemoteCapability: RawRepresentable, Codable, Hashable, Sendable {
 
     /// Revision 74: direct pending approval/question snapshot (`GET /chats/{chatId}/runs/current/prompt`).
     static let runsPromptSnapshot = Self(rawValue: "runs:prompt-snapshot")
+
+    /// Revision 75: host-owned 1-click App Proposals (`GET`/`POST /chats/{chatId}/proposals/{proposalId}`).
+    static let appProposalsRead = Self(rawValue: "app-proposals:read")
 
     /// Revision 27: the device renders `memory_update` and `routine_proposal`
     /// Bot session entries. It grants no authority.
