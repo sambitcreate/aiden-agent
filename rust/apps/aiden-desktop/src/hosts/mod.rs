@@ -34,7 +34,7 @@ pub(crate) use settings::settings_capabilities;
 
 /// The palette, type and motion of the applied appearance.
 pub fn kit(s: &App) -> (Pal, Type, Motion) {
-    (Pal::new(&s.applied), Type::of(&s.applied), Motion::new(AppEnv::reduced_motion(s)))
+    (Pal::cached(&s.applied), Type::of(&s.applied), Motion::new(AppEnv::reduced_motion(s)))
 }
 
 impl AppEnv for App {

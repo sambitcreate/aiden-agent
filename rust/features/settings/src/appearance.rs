@@ -7,13 +7,15 @@
 //! mode puts the previous one back with a toast. Links, Inline visuals, Quick Chat, the Linux
 //! Window group (D23) and the Inbox view are not in v0.1.
 
+use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::rc::Rc;
 
 use aiden_theme::generated::RADII;
 use aiden_theme::{
     AppearanceConfig, AppearanceMode, BusySend, ChatWidth, CollapseTiming, InlineVisuals, LinuxTitleBar, PRESETS,
-    PresetId, Scheme, ThemeSelection, WorkDetails, effective_scheme, preset_variant, resolve_theme_tokens,
+    PresetId, Scheme, ThemeSelection, ThemeVariant, WorkDetails, effective_scheme, preset_variant,
+    resolve_theme_tokens,
 };
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::controls;
@@ -22,7 +24,7 @@ use aiden_ui::components::overlay::{MenuEntry, MenuHandlers, MenuItem, menu};
 use aiden_ui::components::settings::FieldLayout;
 use aiden_ui::pal::to_color;
 use aiden_ui::{FocusExt, Pal};
-use rune::{El, Tx, col, el, icon, row, text};
+use rune::{Color, El, Tx, col, el, icon, row, text};
 
 use crate::Look;
 use crate::host::{OpenSelect, SettingsHost, SidebarView};
@@ -487,6 +489,67 @@ fn mode_picker<H: SettingsHost + 'static>(host: &H, config: &AppearanceConfig, l
     group
 }
 
+/// The three colours a mode preview draws for one variant in one scheme.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct PreviewInks {
+    /// `--surface-popover`.
+    bg: Color,
+    /// `--theme-sidebar`.
+    sidebar: Color,
+    /// `--text-tertiary`.
+    muted: Color,
+}
+
+impl PreviewInks {
+    fn resolve(variant: &ThemeVariant, scheme: Scheme) -> Self {
+        let tokens = resolve_theme_tokens(variant, scheme, false);
+        Self {
+            bg: to_color(tokens.rgba("--surface-popover")),
+            sidebar: to_color(tokens.rgba("--theme-sidebar")),
+            muted: to_color(tokens.rgba("--text-tertiary")),
+        }
+    }
+}
+
+/// Variants whose preview colours are kept: the light and dark variant of the config shown, plus
+/// one edit in flight for each.
+const PREVIEW_INKS_CAPACITY: usize = 4;
+
+thread_local! {
+    /// Most recently used first; keyed on the whole variant (compared in full) and the scheme.
+    static PREVIEW_INKS: RefCell<Vec<(Scheme, ThemeVariant, PreviewInks)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Window-rest hook: drops the cached preview colours (the page is rebuilt on the next visit).
+fn rest_preview_inks() {
+    PREVIEW_INKS
+        .try_with(|cache| {
+            if let Ok(mut cache) = cache.try_borrow_mut() {
+                cache.clear();
+                cache.shrink_to_fit();
+            }
+        })
+        .ok();
+}
+
+/// [`PreviewInks::resolve`], resolved once per variant and scheme on this thread: the mode cards
+/// rebuild every frame the page is shown, and resolving a theme runs the whole contrast solver.
+fn preview_inks(variant: &ThemeVariant, scheme: Scheme) -> PreviewInks {
+    PREVIEW_INKS
+        .try_with(|cache| {
+            let Ok(mut cache) = cache.try_borrow_mut() else { return PreviewInks::resolve(variant, scheme) };
+            if let Some((_, _, inks)) = cache.iter().find(|(s, v, _)| *s == scheme && v == variant) {
+                return *inks;
+            }
+            let inks = PreviewInks::resolve(variant, scheme);
+            cache.truncate(PREVIEW_INKS_CAPACITY - 1);
+            cache.insert(0, (scheme, variant.clone(), inks));
+            rune::register_thread_rest_hook(rest_preview_inks);
+            inks
+        })
+        .unwrap_or_else(|_| PreviewInks::resolve(variant, scheme))
+}
+
 /// `ThemeModePreview`: System shows a light and a dark half.
 fn mode_preview(mode: AppearanceMode, config: &AppearanceConfig, look: &Look) -> El {
     let schemes: &[Scheme] = match mode {
@@ -500,10 +563,7 @@ fn mode_preview(mode: AppearanceMode, config: &AppearanceConfig, look: &Look) ->
             Scheme::Light => &config.light,
             Scheme::Dark => &config.dark,
         };
-        let tokens = resolve_theme_tokens(variant, *scheme, false);
-        let bg = to_color(tokens.rgba("--surface-popover"));
-        let sidebar = to_color(tokens.rgba("--theme-sidebar"));
-        let muted = to_color(tokens.rgba("--text-tertiary"));
+        let PreviewInks { bg, sidebar, muted } = preview_inks(variant, *scheme);
         let bar = |frac: f32| el().h(4.0).w_frac(frac).radius(99.0).fill(muted);
         // Scene geometry (`styles.css:2231-2237`). CSS insets are percentages of the scene, and
         // the content's `padding: 13% 10%` is a percentage of the scene's WIDTH on both axes.
@@ -1267,4 +1327,47 @@ fn dock_badge_setting<H: SettingsHost + 'static>(host: &H, view: SidebarView, lo
     );
     // `FieldSet className="appearance-sidebar-badge mt-3 mb-0"`.
     Some(crate::widgets::settings_group("appearance-sidebar-badge", "", None, vec![row], look).mt(12.0).mb(0.0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cached_len() -> usize {
+        PREVIEW_INKS.with(|cache| cache.borrow().len())
+    }
+
+    #[test]
+    fn preview_inks_match_a_fresh_resolve_for_every_preset_and_stay_bounded() {
+        for _round in 0..2 {
+            for preset in PRESETS {
+                for scheme in [Scheme::Light, Scheme::Dark] {
+                    let variant = preset_variant(preset.id, scheme);
+                    assert_eq!(
+                        preview_inks(&variant, scheme),
+                        PreviewInks::resolve(&variant, scheme),
+                        "{}",
+                        preset.label
+                    );
+                    assert!(cached_len() <= PREVIEW_INKS_CAPACITY);
+                }
+            }
+        }
+        rest_preview_inks();
+        assert_eq!(cached_len(), 0, "a window rest drops the preview colours");
+    }
+
+    #[test]
+    fn an_edited_variant_never_reuses_the_previous_variants_inks() {
+        let before = preset_variant(PresetId::Aiden, Scheme::Light);
+        let mut after = before.clone();
+        after.background = "#202020".to_owned();
+        after.foreground = "#f0f0f0".to_owned();
+        after.preset = ThemeSelection::Custom;
+        let first = preview_inks(&before, Scheme::Light);
+        let second = preview_inks(&after, Scheme::Light);
+        assert_eq!(second, PreviewInks::resolve(&after, Scheme::Light));
+        assert_ne!(first.bg, second.bg, "the edit changes the preview background");
+        assert_eq!(preview_inks(&before, Scheme::Light), first);
+    }
 }
