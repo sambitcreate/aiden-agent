@@ -87,7 +87,7 @@ rust/crates/aiden-bot-runtime/src/bot_execution.rs 4478
 rust/crates/aiden-bot-runtime/src/bot_extension.rs 4701
 rust/crates/aiden-bot-runtime/src/bot_session_service.rs 2134
 rust/crates/aiden-bot-runtime/src/bot_tool_assembly.rs 3603
-rust/crates/aiden-bot-runtime/src/durable_harness.rs 3246
+rust/crates/aiden-bot-runtime/src/durable_harness.rs 3243
 rust/crates/aiden-bot-runtime/src/live_projection.rs 5584
 rust/crates/aiden-bot-runtime/tests/parity/bot_access_request_tool.rs 1710
 rust/crates/aiden-bot-runtime/tests/parity/bot_access_requests.rs 2001
@@ -236,7 +236,7 @@ rust/crates/aiden-schedule/tests/parity/scheduled_task_triggers.rs 3411
 rust/crates/aiden-settings-service/src/config_store.rs 2095
 rust/crates/aiden-settings-service/tests/parity/config_store_core.rs 3771
 rust/crates/aiden-shell/src/sidebar.rs 3051
-rust/crates/aiden-studio/src/store.rs 1902
+rust/crates/aiden-studio/src/store.rs 1871
 rust/crates/aiden-subagent-tools/src/file_mutation/workspace_write.rs 1542
 rust/crates/aiden-subagent-tools/src/workflow/supervisor.rs 2862
 rust/crates/aiden-subagent-tools/tests/parity/subagent_acceptance_gate.rs 1827
