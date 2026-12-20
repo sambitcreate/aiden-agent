@@ -35,3 +35,12 @@ export function exitQuietlyOnClosedStdout(): void {
   if (!process.stdout.listeners("error").includes(closedStdout))
     process.stdout.on("error", closedStdout);
 }
+
+/** For a command whose output is its result: a closed stdout is `closed`'s to handle, not a quiet success. */
+export function onClosedStdout(closed: () => void): void {
+  process.stdout.removeListener("error", closedStdout);
+  process.stdout.on("error", (error: NodeJS.ErrnoException) => {
+    if (error.code !== "EPIPE") throw error;
+    closed();
+  });
+}
