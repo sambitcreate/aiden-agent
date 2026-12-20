@@ -41,6 +41,8 @@ export interface BoundedShellCommandOptions {
    * terminate leftovers and release the record after group cleanup. */
   recordGroup?: (pid: number) => Promise<() => Promise<void>>;
   groupProbe?: ProcessGroupProbe;
+  /** Kill the command's group if this process exits while the command still runs. */
+  killOnExit?: boolean;
 }
 
 export interface BoundedShellCommandResult {
@@ -74,6 +76,27 @@ const KILL_GRACE_MS = 1_000;
 // A background job that inherited stdout keeps the pipe open after the shell
 // exits. Give remaining output this long to arrive, then stop the group.
 const PIPE_DRAIN_MS = 1_000;
+
+const groupsKilledOnExit = new Set<number>();
+function killGroupsOnExit(): void {
+  for (const group of groupsKilledOnExit) {
+    try {
+      process.kill(-group, "SIGKILL");
+    } catch {
+      // The group is already gone.
+    }
+  }
+}
+
+/** Ties a group to this process's exit. Returns how to let go of it. */
+function killOnExit(group: number): () => void {
+  if (groupsKilledOnExit.size === 0) process.on("exit", killGroupsOnExit);
+  groupsKilledOnExit.add(group);
+  return () => {
+    groupsKilledOnExit.delete(group);
+    if (groupsKilledOnExit.size === 0) process.removeListener("exit", killGroupsOnExit);
+  };
+}
 
 /**
  * Runs one shell command in its own process group with a deadline and an
@@ -137,6 +160,10 @@ export async function runBoundedShellCommand(
     killGraceMs: KILL_GRACE_MS,
     probe: options.groupProbe,
   });
+  const releaseFromExit =
+    options.killOnExit && child.pid && process.platform !== "win32"
+      ? killOnExit(child.pid)
+      : undefined;
   const stdout: Buffer[] = [];
   const stderr: Buffer[] = [];
   const onChunk = options.onChunk;
@@ -300,6 +327,7 @@ export async function runBoundedShellCommand(
     stopWatching();
     // The shell can close before its descendants leave the process group.
     await terminator.finished();
+    releaseFromExit?.();
     await admission;
     await releaseRecord?.();
   }
