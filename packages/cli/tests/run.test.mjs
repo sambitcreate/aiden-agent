@@ -369,28 +369,63 @@ test("SIGINT and SIGHUP exit with their own codes", posix, async (t) => {
 });
 
 test("a second signal exits at once and leaves nothing behind", posix, async (t) => {
-  const box = await sandbox(t);
-  // The command ignores the polite stop, so the first signal has something to wait for.
-  box.steps.push(
-    callTool("run_command", {
-      command: "trap '' TERM; echo $$ > pid; sleep 60",
-      description: "Ignores the stop",
-    }),
-  );
-  const { child, finished } = start(t, box, [...MODEL, "--json"]);
-  const pidFile = join(box.work, "pid");
-  await until(() => existsSync(pidFile) && readFileSync(pidFile, "utf8").trim(), "the command");
-  const group = Number(readFileSync(pidFile, "utf8"));
-  t.after(() => alive(group) && process.kill(-group, "SIGKILL"));
-  child.kill("SIGTERM");
-  await new Promise((resolveWait) => setTimeout(resolveWait, 100));
-  child.kill("SIGTERM");
-  const result = await finished;
-  assert.equal(result.code, 143);
-  const last = jsonLines(result.stdout).at(-1);
-  assert.notEqual(last.type, "aiden_result", "the second signal does not wait for the command");
-  await until(() => !alive(group), "the command to be killed", 5_000);
-  assert.deepEqual(readdirSync(box.temp), []);
+  await t.test("while a command runs", async (t) => {
+    const box = await sandbox(t);
+    // The command ignores the polite stop, so the first signal has something to wait for.
+    box.steps.push(
+      callTool("run_command", {
+        command: "trap '' TERM; echo $$ > pid; sleep 60",
+        description: "Ignores the stop",
+      }),
+    );
+    const { child, finished } = start(t, box, [...MODEL, "--json"]);
+    const pidFile = join(box.work, "pid");
+    await until(() => existsSync(pidFile) && readFileSync(pidFile, "utf8").trim(), "the command");
+    const group = Number(readFileSync(pidFile, "utf8"));
+    t.after(() => alive(group) && process.kill(-group, "SIGKILL"));
+    child.kill("SIGTERM");
+    await new Promise((resolveWait) => setTimeout(resolveWait, 100));
+    child.kill("SIGTERM");
+    const result = await finished;
+    assert.equal(result.code, 143);
+    const last = jsonLines(result.stdout).at(-1);
+    assert.notEqual(last.type, "aiden_result", "the second signal does not wait for the command");
+    await until(() => !alive(group), "the command to be killed", 5_000);
+    assert.deepEqual(readdirSync(box.temp), []);
+  });
+  await t.test("while an approved hook runs", async (t) => {
+    const box = await sandbox(t);
+    await approveHooks(box, {
+      PreToolUse: [
+        {
+          hooks: [
+            {
+              type: "command",
+              command: "trap '' TERM; echo $$ > pid; sleep 60",
+            },
+          ],
+        },
+      ],
+    });
+    box.steps.push(
+      callTool("run_command", { command: "echo hi", description: "Says hi" }),
+      reply("Done."),
+    );
+    const { child, finished } = start(t, box, [...MODEL, "--json"]);
+    const pidFile = join(box.work, "pid");
+    await until(() => existsSync(pidFile) && readFileSync(pidFile, "utf8").trim(), "the hook");
+    const group = Number(readFileSync(pidFile, "utf8"));
+    t.after(() => alive(group) && process.kill(-group, "SIGKILL"));
+    child.kill("SIGTERM");
+    await new Promise((resolveWait) => setTimeout(resolveWait, 100));
+    child.kill("SIGTERM");
+    const result = await finished;
+    assert.equal(result.code, 143);
+    const last = jsonLines(result.stdout).at(-1);
+    assert.notEqual(last.type, "aiden_result", "the second signal does not wait for the hook");
+    await until(() => !alive(group), "the hook to be killed", 5_000);
+    assert.deepEqual(readdirSync(box.temp), []);
+  });
 });
 
 test("a server the task leaves in the background outlives the run", posix, async (t) => {

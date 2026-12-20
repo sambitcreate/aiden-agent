@@ -606,13 +606,16 @@ export function createDaemonChats(agentDir: string, chatsOptions: DaemonChatsOpt
         if (messages.length)
           send("chat:status", { streamId, phase: "hook_messages", messages: [...messages] });
       };
-      const hookReport = { report: reportHookLines };
+      const hookOptions = {
+        report: reportHookLines,
+        ...(options.oneShot ? { killOnExit: true } : {}),
+      };
       const hooks = botAdmission
-        ? botSurfaceHooks(chat.botId!, cwd, undefined, hookReport)
+        ? botSurfaceHooks(chat.botId!, cwd, undefined, hookOptions)
         : createSurfaceHooks(
             { scopes: workspaceChatHookScopes(hookTarget), cwd, sessionId: chat.id },
             undefined,
-            hookReport,
+            hookOptions,
           );
       let turnHookContext: string | undefined;
       let promptCacheRequest: PromptCacheRequestObservation | undefined;
