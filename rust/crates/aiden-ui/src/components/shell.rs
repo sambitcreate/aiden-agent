@@ -171,7 +171,6 @@ impl SplitView {
                     .w_full()
                     .h_full()
                     .fill(p.scrim)
-                    .backdrop_blur(1.0)
                     .paint_order(20)
                     .on_press_tx(move |s: &mut S, tx| close(s, SplitEvent::Toggle, tx)),
             );

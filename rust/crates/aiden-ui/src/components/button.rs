@@ -90,8 +90,8 @@ pub fn look(p: &Pal, variant: Variant, pressed: bool) -> VariantLook {
             elevated: false,
         },
         Variant::Glass | Variant::Toolbar => VariantLook {
-            rest: p.glass,
-            hover: seventy(p.control),
+            rest: opaque_over(p.glass, p.window_base),
+            hover: opaque_over(seventy(p.control), p.window_base),
             active: p.control_active,
             focus: p.control_active,
             ink: if variant == Variant::Toolbar { p.toolbar_icon } else { p.text },
@@ -340,10 +340,9 @@ impl<S: 'static> Button<S> {
                 b = b.box_shadow(s);
             }
         }
-        if matches!(self.variant, Variant::Glass | Variant::Toolbar) {
-            // `.glass-surface`: `backdrop-filter: blur(12px) saturate(1.2)`.
-            b = b.backdrop_blur(GLASS_BLUR);
-        }
+        // Persistent glass/toolbar buttons intentionally omit `.backdrop_blur()` (Owner Q1,
+        // W1-3): `look()` composites `p.glass` over `p.window_base` via `opaque_over` so macOS
+        // Metal keeps `CAMetalLayer.framebufferOnly = true` and AFBC compression.
         let hover_ink = self.hover_tint.or((self.variant == Variant::Bar).then_some(p.text));
         if hover_ink.is_some() {
             b = b.hover_group_pointer();
@@ -395,7 +394,34 @@ impl<S: 'static> Button<S> {
     }
 }
 
-/// `.glass-surface`'s backdrop blur radius.
+/// Composites a translucent layer over an opaque surface in sRGB (matching CSS compositing) so
+/// floating glass, toolbar, sidebar, and context-bar surfaces stay opaque and legible without
+/// `.backdrop_blur()` (preserving macOS Metal `CAMetalLayer.framebufferOnly = true`).
+pub fn opaque_over(top: rune::Color, base: rune::Color) -> rune::Color {
+    let a = top.a.clamp(0.0, 1.0);
+    if a >= 1.0 {
+        return rune::Color { a: 1.0, ..top };
+    }
+    let mix = |fg: f32, dst: f32| -> f32 {
+        let fg_s = lin_to_srgb(fg);
+        let dst_s = lin_to_srgb(dst);
+        srgb_to_lin(fg_s * a + dst_s * (1.0 - a))
+    };
+    rune::Color { r: mix(top.r, base.r), g: mix(top.g, base.g), b: mix(top.b, base.b), a: 1.0 }
+}
+
+fn lin_to_srgb(v: f32) -> f32 {
+    let v = v.clamp(0.0, 1.0);
+    if v <= 0.003_130_8 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 }
+}
+
+fn srgb_to_lin(v: f32) -> f32 {
+    let v = v.clamp(0.0, 1.0);
+    if v <= 0.040_45 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+}
+
+/// Historical `.glass-surface` backdrop blur radius (kept for source compatibility; persistent
+/// glass/toolbar surfaces now use opaque semantic fills via [`opaque_over`]).
 pub const GLASS_BLUR: f32 = 12.0;
 
 /// The squircle radius every button uses, icon-only or labelled (`--radius-button`).
@@ -403,3 +429,68 @@ pub const BUTTON_RADIUS: f32 = RADII.button;
 
 /// The Rune corner radius that draws [`BUTTON_RADIUS`]'s squircle ([`crate::shape::SQUIRCLE_FIT`]).
 pub const BUTTON_CORNER: f32 = crate::shape::squircle_radius(BUTTON_RADIUS);
+
+#[cfg(test)]
+mod tests {
+    use aiden_theme::generated::PRESETS;
+    use aiden_theme::{AppearanceConfig, Scheme, SystemAppearance, apply, preset_variant};
+
+    use super::{Variant, look, opaque_over};
+    use crate::pal::Pal;
+
+    fn relative_luminance(c: rune::Color) -> f32 {
+        0.2126 * c.r.clamp(0.0, 1.0) + 0.7152 * c.g.clamp(0.0, 1.0) + 0.0722 * c.b.clamp(0.0, 1.0)
+    }
+
+    fn contrast_ratio(a: rune::Color, b: rune::Color) -> f32 {
+        let la = relative_luminance(a);
+        let lb = relative_luminance(b);
+        let (hi, lo) = if la >= lb { (la, lb) } else { (lb, la) };
+        (hi + 0.05) / (lo + 0.05)
+    }
+
+    #[test]
+    fn opaque_over_preserves_already_opaque_colors_and_composites_all_ten_presets() {
+        for preset in PRESETS {
+            for scheme in [Scheme::Light, Scheme::Dark] {
+                for high_contrast in [false, true] {
+                    for translucent in [false, true] {
+                        let mut variant = preset_variant(preset.id, scheme);
+                        variant.translucent_sidebar = translucent;
+                        if high_contrast {
+                            variant.contrast = 100.0;
+                        }
+                        let mut cfg = AppearanceConfig::default();
+                        match scheme {
+                            Scheme::Light => cfg.light = variant,
+                            Scheme::Dark => cfg.dark = variant,
+                        }
+                        let applied = apply(
+                            &cfg,
+                            SystemAppearance { dark: scheme == Scheme::Dark, reduced_motion: false, high_contrast },
+                        );
+                        let p = Pal::new(&applied);
+                        for v in [Variant::Glass, Variant::Toolbar] {
+                            let l = look(&p, v, false);
+                            assert_eq!(l.rest.a, 1.0, "{:?} {scheme:?} hc={high_contrast} {v:?} rest", preset.id);
+                            assert_eq!(l.hover.a, 1.0, "{:?} {scheme:?} hc={high_contrast} {v:?} hover", preset.id);
+                            assert!(
+                                contrast_ratio(l.ink, l.rest) >= 3.0,
+                                "{:?} {scheme:?} hc={high_contrast} {v:?} contrast {:.2} < 3.0",
+                                preset.id,
+                                contrast_ratio(l.ink, l.rest)
+                            );
+                        }
+                        for surface in [p.background, p.context_bar, p.glass, p.sidebar] {
+                            let solid = opaque_over(surface, p.window_base);
+                            assert_eq!(solid.a, 1.0);
+                            assert!(solid.r.is_finite() && solid.g.is_finite() && solid.b.is_finite());
+                        }
+                        // Bit-exact passthrough when `top` is already opaque.
+                        assert_eq!(opaque_over(p.window_base, p.text), p.window_base);
+                    }
+                }
+            }
+        }
+    }
+}

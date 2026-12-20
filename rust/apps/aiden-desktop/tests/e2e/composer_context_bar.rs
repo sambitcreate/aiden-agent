@@ -237,12 +237,20 @@ fn after_the_first_message_a_plain_folder_hides_the_bar() {
 /// ts: visible composer context bar keeps backdrop-blur-md in full and summary modes
 #[test]
 fn visible_composer_context_bar_keeps_backdrop_blur_md_in_full_and_summary_modes() {
+    // Owner Q1 / W1-3 documented macOS Metal performance deviation: persistent `.backdrop_blur()`
+    // on `composer-context-content` disables `CAMetalLayer.framebufferOnly` and pins AGX blit
+    // slabs, so Rune renders an opaque semantic surface mix (`opaque_over(p.context_bar,
+    // p.window_base)`) with `backdrop_blur == 0.0` in both full and summary modes.
     let (mut app, _github) = open(Some(("main", Some(GITHUB))), 0);
     assert!(workspace_chip(&app));
-    assert_eq!(blur(&app), 12.0);
+    assert_eq!(blur(&app), 0.0, "persistent composer-context-content blur removed (Owner Q1 / W1-3)");
+    let full_fill = app.h.by_key("composer-context-content").map(|n| n.info.fill);
+    assert!(full_fill.is_some_and(|c| c.a >= 0.99), "expected opaque fill in full mode, got {full_fill:?}");
     start(&mut app);
     assert!(bar(&app) && !workspace_chip(&app));
-    assert_eq!(blur(&app), 12.0);
+    assert_eq!(blur(&app), 0.0, "persistent composer-context-content blur removed in summary mode");
+    let summary_fill = app.h.by_key("composer-context-content").map(|n| n.info.fill);
+    assert!(summary_fill.is_some_and(|c| c.a >= 0.99), "expected opaque fill in summary mode, got {summary_fill:?}");
 }
 
 /// ts: focus on a chip that leaves with the first message returns to the composer input

@@ -3221,9 +3221,9 @@ fn context_bar<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &Typ
                     .items_center()
                     .gap(2.0)
                     .corners([card, card, 0.0, 0.0])
-                    .fill(p.context_bar)
-                    // `backdrop-blur-md`.
-                    .backdrop_blur(12.0)
+                    // Opaque semantic mix (Owner Q1, W1-3): avoids persistent `.backdrop_blur(12.0)`
+                    // so macOS Metal keeps `CAMetalLayer.framebufferOnly = true`.
+                    .fill(aiden_ui::components::button::opaque_over(p.context_bar, p.window_base))
                     .px(6.0)
                     .min_h(32.0)
                     .pt(4.0)

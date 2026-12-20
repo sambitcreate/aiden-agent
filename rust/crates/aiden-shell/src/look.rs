@@ -103,11 +103,10 @@ impl Look {
 }
 
 /// The sidebar's surface: the system sidebar material only on macOS with `translucentSidebar`;
-/// otherwise the opaque sidebar fill, with the glass blur on Linux.
+/// otherwise an opaque semantic sidebar fill (no persistent `.backdrop_blur` on Linux/macOS).
 pub fn sidebar_surface(e: El, look: &Look) -> El {
     match platform::sidebar_material(look.host, look.translucent_sidebar) {
         Some(material) => e.system_material(material),
-        None if look.host == Host::Linux => e.fill(look.p.sidebar).backdrop_blur(SIDEBAR_BLUR),
-        None => e.fill(look.p.sidebar),
+        None => e.fill(aiden_ui::components::button::opaque_over(look.p.sidebar, look.p.window_base)),
     }
 }

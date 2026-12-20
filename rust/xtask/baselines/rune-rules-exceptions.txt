@@ -1,4 +1,4 @@
-# Down-only Rune UI static rules baseline (motion-check, text-clip, dialog-size).
+# Down-only Rune UI static rules baseline (motion-check, text-clip, dialog-size, no-persistent-backdrop-blur).
 # Format: <rule> <repo-relative-path> <max_count>
 dialog-size rust/apps/aiden-desktop/src/quick_chat/view.rs 1
 dialog-size rust/features/bots/src/bots_home.rs 2
@@ -12,3 +12,7 @@ motion-check rust/crates/aiden-shell/src/sidebar.rs 1
 motion-check rust/crates/aiden-ui/src/components/command.rs 1
 motion-check rust/crates/aiden-ui/src/components/shell.rs 2
 motion-check rust/features/transcript/src/list.rs 1
+no-persistent-backdrop-blur rust/features/composer/src/views/history.rs 1
+no-persistent-backdrop-blur rust/features/composer/src/views/mentions.rs 1
+no-persistent-backdrop-blur rust/features/composer/src/views/shell.rs 1
+no-persistent-backdrop-blur rust/features/live/src/live_ribbon.rs 1

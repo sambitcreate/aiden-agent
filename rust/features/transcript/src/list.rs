@@ -1521,16 +1521,16 @@ pub fn view_with_chrome<H: TranscriptHost + 'static>(host: &H, cx: &Cx<H>, chrom
     // comes first in tree (accessibility and Tab) order and paints over the scrollport by
     // `paint_order`, as its `z-index` does; the overlays below paint over it in turn.
     if let Some(toolbar) = chrome.toolbar {
-        // `.scroll-area-header`: `background: var(--surface-background)` with
-        // `backdrop-filter: blur(12px)`, so the conversation never reads through the title, and
-        // its `::after` 16 px fade from the surface to transparent just below the header.
+        // `.scroll-area-header`: opaque composite of `--surface-background` over `window_base`
+        // (no persistent `.backdrop_blur`, keeping macOS Metal `framebufferOnly = true`) plus the
+        // 16 px fade to transparent just below the header.
+        let toolbar_fill = crate::sticky::opaque_over(theme.pal.background, theme.pal.window_base);
         root = root.child(
             col()
                 .key(TOOLBAR_KEY)
                 .pin(Some(0.0), Some(0.0), Some(0.0), None)
                 .paint_order(TOOLBAR_PAINT_ORDER)
-                .fill(theme.pal.background)
-                .backdrop_blur(12.0)
+                .fill(toolbar_fill)
                 .child(toolbar),
         );
         if toolbar_h > 0.0 {
@@ -1539,7 +1539,7 @@ pub fn view_with_chrome<H: TranscriptHost + 'static>(host: &H, cx: &Cx<H>, chrom
                     .key(format!("{TOOLBAR_KEY}-fade"))
                     .pin(Some(0.0), Some(toolbar_h), Some(0.0), None)
                     .h(16.0)
-                    .gradient(theme.pal.background, theme.pal.background.alpha(0.0))
+                    .gradient(toolbar_fill, toolbar_fill.alpha(0.0))
                     .paint_order(TOOLBAR_PAINT_ORDER)
                     .inert()
                     .a11y_hidden(),

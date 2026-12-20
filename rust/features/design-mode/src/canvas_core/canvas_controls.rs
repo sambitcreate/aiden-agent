@@ -7,7 +7,7 @@
 
 use aiden_icons::lucide;
 use aiden_ui::components::DISABLED_OPACITY;
-use aiden_ui::components::button::{Button, GLASS_BLUR, Size, Variant, control_shadows};
+use aiden_ui::components::button::{Button, Size, Variant, control_shadows, opaque_over};
 use aiden_ui::{Pal, ShapeExt, Type};
 use rune::{Color, El, col, el, row, text};
 
@@ -45,8 +45,7 @@ pub fn canvas_tool_rail<S: 'static>(props: CanvasToolRailProps<S>, p: &Pal, t: &
         .gap(4.0)
         .px(4.0)
         .py(4.0)
-        .fill(p.glass)
-        .backdrop_blur(GLASS_BLUR)
+        .fill(opaque_over(p.glass, p.window_base))
         .button_shape();
     for shadow in control_shadows(p) {
         rail = rail.box_shadow(shadow);
@@ -108,8 +107,7 @@ pub fn canvas_zoom_controls<S: 'static>(props: CanvasZoomControlsProps<S>, p: &P
         .gap(2.0)
         .px(4.0)
         .py(4.0)
-        .fill(p.glass)
-        .backdrop_blur(GLASS_BLUR)
+        .fill(opaque_over(p.glass, p.window_base))
         .button_shape();
     for shadow in control_shadows(p) {
         bar = bar.box_shadow(shadow);

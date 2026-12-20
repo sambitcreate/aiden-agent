@@ -200,6 +200,27 @@ fn staged_aiden_rules_checks_staged_rust_ui_files() {
 }
 
 #[test]
+fn no_persistent_backdrop_blur_flags_new_blur_and_respects_comments_tests_and_escapes() {
+    let src = r#"
+pub fn view() {
+    // .backdrop_blur(12.0) in comment ignored
+    let doc = ".backdrop_blur(12.0)";
+    let bad = el().fill(p.glass).backdrop_blur(12.0);
+    // no-persistent-backdrop-blur: ok transient popover
+    let ok = el().fill(p.popover).backdrop_blur(24.0);
+    let _ = (doc, bad, ok);
+}
+#[cfg(test)]
+mod tests {
+    fn t() { let _ = el().backdrop_blur(12.0); }
+}
+"#;
+    let problems = run_rules(&[("rust/features/demo/src/blur.rs", src)], &[]);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(problems[0].contains("no-persistent-backdrop-blur"), "{problems:?}");
+}
+
+#[test]
 fn this_workspace_passes_rune_rules() {
     let res = check_repo(&Repo::from_build()).unwrap();
     assert_eq!(res.problems, Vec::new());

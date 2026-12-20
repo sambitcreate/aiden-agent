@@ -4,7 +4,7 @@ use aiden_create_images::schema::WorkflowDocV1;
 use aiden_icons::lucide;
 use aiden_theme::generated::RADII;
 use aiden_ui::components::DISABLED_OPACITY;
-use aiden_ui::components::button::{Button, GLASS_BLUR, Size, Variant, control_shadows};
+use aiden_ui::components::button::{Button, Size, Variant, control_shadows, opaque_over};
 use aiden_ui::components::text::empty_state;
 use aiden_ui::{FocusExt as _, Pal, ShapeExt as _};
 use rune::{
@@ -41,9 +41,9 @@ fn path(curve: [(f64, f64); 4]) -> Path {
     Path::new().move_to(from).cubic_to(out, back, to)
 }
 
-/// A floating glass toolbar.
+/// A floating toolbar over the canvas (opaque semantic glass fill, no persistent blur).
 pub(crate) fn toolbar(bar: El, label: &str, p: &Pal) -> El {
-    let bar = bar.role("toolbar").label(label.to_owned()).padding(4.0).fill(p.glass).backdrop_blur(GLASS_BLUR);
+    let bar = bar.role("toolbar").label(label.to_owned()).padding(4.0).fill(opaque_over(p.glass, p.window_base));
     control_shadows(p).into_iter().fold(bar.button_shape(), El::box_shadow)
 }
 
