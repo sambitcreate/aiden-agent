@@ -365,3 +365,146 @@ test("capHistory backward scan matches split/slice semantics across newlines and
     }
   }
 });
+
+test("TerminalHistoryStore appends small chunks incrementally and compacts once disk exceeds 2x maxChars", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "pty-history-append-"));
+  const writeCalls: string[] = [];
+  const appendCalls: string[] = [];
+  const store = new TerminalHistoryStore({
+    logsDir: dir,
+    debounceMs: 0,
+    maxLines: 100,
+    maxChars: 50,
+    writeFile: async (filePath, history) => {
+      writeCalls.push(history);
+      const { writeFile } = await import("node:fs/promises");
+      await writeFile(filePath, history, "utf8");
+    },
+    appendFile: async (filePath, chunk) => {
+      appendCalls.push(chunk);
+      const { appendFile } = await import("node:fs/promises");
+      await appendFile(filePath, chunk, "utf8");
+    },
+  });
+  try {
+    // First flush creates the file via writeFile.
+    store.append("ws-1", "a".repeat(30));
+    await store.flush("ws-1");
+    assert.equal(writeCalls.length, 1);
+    assert.equal(appendCalls.length, 0);
+
+    // Subsequent chunks under 2 * maxChars (100 chars on disk) append incrementally.
+    store.append("ws-1", "b".repeat(30));
+    await store.flush("ws-1");
+    store.append("ws-1", "c".repeat(30));
+    await store.flush("ws-1");
+    assert.equal(writeCalls.length, 1, "incremental chunks do not rewrite the full file");
+    assert.deepEqual(appendCalls, ["b".repeat(30), "c".repeat(30)]);
+
+    // A fresh store reading the uncompacted file still observes the exact maxChars tail.
+    const readerBeforeCompact = new TerminalHistoryStore({
+      logsDir: dir,
+      maxLines: 100,
+      maxChars: 50,
+    });
+    assert.equal(await readerBeforeCompact.read("ws-1"), `${"b".repeat(20)}${"c".repeat(30)}`);
+
+    // Crossing 2 * maxChars (90 + 25 = 115 > 100) triggers compaction back down to maxChars.
+    store.append("ws-1", "d".repeat(25));
+    await store.flush("ws-1");
+    assert.equal(writeCalls.length, 2, "crossing 2x maxChars compacts via full rewrite");
+    assert.equal(writeCalls[1], `${"c".repeat(25)}${"d".repeat(25)}`);
+
+    const readerAfterCompact = new TerminalHistoryStore({
+      logsDir: dir,
+      maxLines: 100,
+      maxChars: 50,
+    });
+    assert.equal(await readerAfterCompact.read("ws-1"), `${"c".repeat(25)}${"d".repeat(25)}`);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("TerminalHistoryStore append fallback does not duplicate chunks arriving during failed append", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "pty-history-fallback-"));
+  let failAppend = true;
+  let releaseAppendFailure: (() => void) | undefined;
+  const appendStarted = new Promise<void>((resolve) => {
+    releaseAppendFailure = resolve;
+  });
+  let triggerAppendReject: (() => void) | undefined;
+  const appendGate = new Promise<void>((resolve) => {
+    triggerAppendReject = resolve;
+  });
+  const store = new TerminalHistoryStore({
+    logsDir: dir,
+    debounceMs: 0,
+    maxLines: 100,
+    maxChars: 200,
+    writeFile: async (filePath, history) => {
+      const { writeFile } = await import("node:fs/promises");
+      await writeFile(filePath, history, "utf8");
+    },
+    appendFile: async (filePath, chunk) => {
+      if (failAppend) {
+        failAppend = false;
+        releaseAppendFailure?.();
+        await appendGate;
+        throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+      }
+      const { appendFile } = await import("node:fs/promises");
+      await appendFile(filePath, chunk, "utf8");
+    },
+  });
+  try {
+    store.append("ws-1", "first-");
+    await store.flush("ws-1");
+
+    store.append("ws-1", "second-");
+    const flushing = store.flush("ws-1");
+    await appendStarted;
+    // Arrive while appendFile is in flight before it rejects and falls back to writeFile.
+    store.append("ws-1", "third");
+    triggerAppendReject?.();
+    await flushing;
+
+    const persisted = await readFile(path.join(dir, `${safeId("ws-1")}.log`), "utf8");
+    assert.equal(persisted, "first-second-third");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("TerminalHistoryStore falls back to full rewrite when the log file is truncated or replaced externally", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "pty-history-external-replace-"));
+  const file = path.join(dir, `${safeId("ws-1")}.log`);
+  try {
+    const store = new TerminalHistoryStore({
+      logsDir: dir,
+      debounceMs: 0,
+      maxLines: 100,
+      maxChars: 200,
+    });
+    store.append("ws-1", "alpha-");
+    await store.flush("ws-1");
+    assert.equal(await readFile(file, "utf8"), "alpha-");
+
+    // 1. External truncation before the next append must rewrite the full scrollback.
+    const { writeFile, rename } = await import("node:fs/promises");
+    await writeFile(file, "", "utf8");
+    store.append("ws-1", "beta-");
+    await store.flush("ws-1");
+    assert.equal(await readFile(file, "utf8"), "alpha-beta-");
+
+    // 2. External atomic replacement (different inode, same byte length) must also rewrite full scrollback.
+    const replacement = path.join(dir, "external.tmp");
+    await writeFile(replacement, "X".repeat("alpha-beta-".length), "utf8");
+    await rename(replacement, file);
+    store.append("ws-1", "gamma");
+    await store.flush("ws-1");
+    assert.equal(await readFile(file, "utf8"), "alpha-beta-gamma");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
