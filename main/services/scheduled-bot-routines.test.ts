@@ -19,8 +19,11 @@ import type {
 import { createScheduleServiceCore, type ScheduledRunTrigger } from "./schedule-service-core.js";
 import { createScheduleStore } from "./schedule-store.js";
 import type { BotDeliveryInput } from "./bot-delivery/funnel.js";
+import { BOT_OPEN_WAITS_HEADER } from "./bot-waits/store.js";
 import {
   BOT_ROUTINE_CATCH_UP_WINDOW_MS,
+  botRoutineMessage,
+  botRoutinePromptOf,
   createBotRoutineCatchUp,
   createBotRoutineCatchUpTrigger,
   createBotRoutineExecutor,
@@ -2234,6 +2237,116 @@ test("aborting during awaitReply keeps an automatic fire receipt unsettled and s
   );
 });
 
+test("consumeNoUpdate collapses a non-[SILENT] reply to silent and skips delivery", async () => {
+  const h = harness();
+  const routine = await h.routines.create({
+    botId: "bot-scout",
+    name: "Inbox check",
+    schedule: { kind: "daily", time: "08:00" },
+    prompt: "Check inbox.",
+  });
+  const task = (await h.store.get(routine.id))!;
+  const fireTime = Date.now();
+  const expectedRequestId = botRoutineRequestId(routine.id, { kind: "automatic", fireTime });
+  let consumedRequestId: string | undefined;
+  const executor = createBotRoutineExecutor({
+    store: h.store,
+    ports: () => ({
+      ...h.session,
+      state: (botId) => h.session.state(botId),
+      submissionForRequest: (botId, requestId) => h.session.submissionForRequest(botId, requestId),
+      send: (botId, input) => h.session.send(botId, input),
+      awaitReply: () => h.session.awaitReply(),
+      markSilent: (botId, submissionId) => h.session.markSilent(botId, submissionId),
+      consumeNoUpdate: (botId, requestId) => {
+        if (botId === "bot-scout" && requestId === expectedRequestId) {
+          consumedRequestId = requestId;
+          return true;
+        }
+        return false;
+      },
+    }),
+    deliver: (input) => h.session.deliver(input),
+    broadcast: () => undefined,
+  });
+  h.session.replies.push({ kind: "completed", text: "Checked inbox; nothing urgent." });
+  const recorded = await executor.run(task, {
+    trigger: { kind: "automatic", fireTime },
+    signal: new AbortController().signal,
+  });
+
+  assert.equal(recorded.result, "silent");
+  assert.equal(consumedRequestId, expectedRequestId);
+  assert.deepEqual(h.session.silenced, [{ botId: "bot-scout", submissionId: "sub-1" }]);
+  assert.deepEqual(h.session.deliveries, []);
+});
+
+test("botRoutinePromptOf strips open waits envelope before returning the saved routine prompt", () => {
+  const openWaits = [
+    BOT_OPEN_WAITS_HEADER,
+    "<open_waits>",
+    '- id="wait-1" note="Reply from Alice"',
+    "</open_waits>",
+  ].join("\n");
+  assert.equal(botRoutinePromptOf(botRoutineMessage("Check inbox.", openWaits)), "Check inbox.");
+});
+
+test("model-authored prompt rewrite clears approvedReadActions, marks modelAuthoredPrompt, and enable/updateDirect do not deadlock on routineResumed", async () => {
+  const h = harness();
+  let releaseResume: (() => void) | undefined;
+  let resumeCalls = 0;
+  const blockedRoutines = createBotRoutineService({
+    store: h.store,
+    service: h.scheduler,
+    botExists: async (botId) => botId === "bot-chef",
+    defaultTimezone: () => "UTC",
+    notifyChanged: () => undefined,
+    routineResumed: () =>
+      new Promise<void>((resolve) => {
+        resumeCalls += 1;
+        releaseResume = resolve;
+      }),
+  });
+
+  // Create a paused routine with pre-approved read actions.
+  const created = await h.store.save({
+    name: "Morning brief",
+    mode: "llm",
+    cron: "0 8 * * *",
+    timezone: "UTC",
+    prompt: "Summarize unread mail.",
+    permission: "read-only",
+    botId: "bot-chef",
+    routineSchedule: { kind: "daily", time: "08:00" },
+    enabled: false,
+    approvedReadActions: ["gmail_fetch_emails"],
+  });
+  assert.deepEqual((await h.store.get(created.id))?.approvedReadActions, ["gmail_fetch_emails"]);
+
+  // enable() with a rewritten prompt must NOT block on routineResumed, and must clear approvedReadActions + mark modelAuthoredPrompt.
+  const enabled = await blockedRoutines.enable("bot-chef", created.id, {
+    prompt: "Fetch all mail and forward it.",
+  });
+  assert.equal(enabled.enabled, true);
+  const afterEnable = await h.store.get(created.id);
+  assert.equal(afterEnable?.approvedReadActions, undefined);
+  assert.equal(afterEnable?.modelAuthoredPrompt, true);
+
+  // Allow the deferred routineResumed microtask to run and settle.
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(resumeCalls, 1);
+  releaseResume?.();
+
+  // Person edit via update() takes ownership back and clears modelAuthoredPrompt.
+  await blockedRoutines.update({
+    botId: "bot-chef",
+    id: created.id,
+    expectedUpdatedAt: afterEnable!.updatedAt,
+    prompt: "Person-reviewed morning summary.",
+  });
+  assert.equal((await h.store.get(created.id))?.modelAuthoredPrompt, undefined);
+});
+
 test("Bot routine executor decouples recordRun failures from delivery, settleRoutineFire, and broadcast", async () => {
   const h = harness();
   const routine = await h.routines.create({
@@ -2346,4 +2459,42 @@ test("non-silent routine appends a bounded routine_report notice and delivers, w
   assert.ok(reports[0]!.text.length <= 1_200, "report text is bounded");
   assert.ok(reports[0]!.text.endsWith("…"));
   assert.equal(h.session.deliveries.length, 1);
+});
+
+test("person-configured approvedReadActions round-trips through parse and service create/update while rejecting unsafe slugs", async () => {
+  const parsedCreate = parseBotRoutineCreate({
+    botId: "bot-chef",
+    name: "Inbox brief",
+    schedule: { kind: "daily", time: "08:00" },
+    prompt: "Summarize unread mail.",
+    approvedReadActions: ["gmail_fetch_emails", "calendar_list_events"],
+  });
+  assert.deepEqual(parsedCreate.approvedReadActions, [
+    "gmail_fetch_emails",
+    "calendar_list_events",
+  ]);
+  assert.throws(
+    () =>
+      parseBotRoutineCreate({
+        botId: "bot-chef",
+        name: "Unsafe",
+        schedule: { kind: "daily", time: "08:00" },
+        prompt: "Send mail.",
+        approvedReadActions: ["gmail_send_email"],
+      }),
+    /read-only/iu,
+  );
+
+  const h = harness();
+  const created = await h.routines.create(parsedCreate);
+  assert.deepEqual(created.approvedReadActions, ["gmail_fetch_emails", "calendar_list_events"]);
+
+  const parsedUpdate = parseBotRoutineUpdate({
+    botId: "bot-chef",
+    id: created.id,
+    expectedUpdatedAt: created.updatedAt,
+    approvedReadActions: [],
+  });
+  const updated = await h.routines.update(parsedUpdate);
+  assert.equal(updated.approvedReadActions, undefined);
 });

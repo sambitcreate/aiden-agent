@@ -146,7 +146,7 @@ export type BotNotice =
   /** Precedes a routine's input: the turn is labelled with the routine name. */
   | { notice: "routine"; label: string; requestId: string }
   /** The answer to this submission was `[SILENT]`: kept, but no bubble, preview or unread. */
-  | { notice: "silent"; submissionId: string }
+  | { notice: "silent"; submissionId: string; entryId?: string }
   /** Precedes an input the person never typed (the self-intro prompt): the input is not shown. */
   | { notice: "hidden_input"; requestId: string }
   /** Written on unpause: the routines that fired while the Bot was paused, with Run now. */
@@ -376,6 +376,12 @@ export interface BotSessionService {
   ): Promise<BotReplyOutcome>;
   /** Keep the submission's answer for audit but hide it from the chat, preview and unread. */
   markSilent(botId: string, submissionId: string, routineId?: string): Promise<void>;
+  /**
+   * Atomically consume an unconsumed durable `routine_no_update` marker for
+   * `requestId` so a restart fallback is strictly one-shot and cannot silence
+   * a later retry with the same request ID.
+   */
+  consumeRoutineNoUpdate(botId: string, requestId: string, routineId?: string): Promise<boolean>;
   /**
    * Pause the Bot (idempotent: the first pause's time and origin stay). A
    * running turn is closed and left interrupted, so its questions, hand-offs
@@ -2350,8 +2356,27 @@ export async function createBotSessionService(
     async markSilent(botId, submissionId, routineId) {
       // Appended, not submitted: the Bot may have been paused or interrupted
       // since this reply settled, and a write submission would resume it.
+      const id = Number(submissionId) as SubmissionId;
+      let entryId: string | undefined;
+      if (Number.isSafeInteger(id) && id > 0) {
+        try {
+          const opened =
+            routineId === undefined
+              ? await requireHost().open(botId)
+              : await requireHost().openRoutine(botId, routineId);
+          const status = await (await opened.harness.submission(id, ctx))?.status(ctx);
+          if (status?.entry !== undefined) entryId = String(status.entry);
+        } catch {
+          // Fall back to submissionId only when the submission lookup is unavailable.
+        }
+      }
+      const notice = {
+        notice: "silent" as const,
+        submissionId,
+        ...(entryId !== undefined ? { entryId } : {}),
+      };
       if (routineId === undefined) {
-        await service.appendEntry(botId, BOT_NOTICE_ENTRY_KIND, { notice: "silent", submissionId });
+        await service.appendEntry(botId, BOT_NOTICE_ENTRY_KIND, notice);
         return;
       }
       const { conversation } = await openRoutine(botId, routineId);
@@ -2360,8 +2385,51 @@ export async function createBotSessionService(
         if (shuttingDown) throw new Error("The Bot runtime is shutting down.");
         await tx.appendEntry(conversation.id, {
           kind: BOT_NOTICE_ENTRY_KIND,
-          data: { notice: "silent", submissionId },
+          data: notice,
         });
+      }, ctx);
+    },
+
+    async consumeRoutineNoUpdate(botId, requestId, routineId) {
+      if (deleted.has(botId) || !requestId) return false;
+      if (routineId !== undefined && !(await requireHost().hasRoutineSession(botId, routineId))) {
+        return false;
+      }
+      const { conversation } =
+        routineId === undefined ? await openBot(botId) : await openRoutine(botId, routineId);
+      return conversation.commit(async (tx) => {
+        if (deleted.has(botId) || shuttingDown) return false;
+        let unconsumed = false;
+        let cursor: Cursor | undefined;
+        do {
+          const page = await tx.scanEntries(
+            { conversationId: conversation.id, order: "ascending" },
+            500,
+            cursor,
+          );
+          for (const entry of page.items) {
+            if (
+              !entry.data ||
+              typeof entry.data !== "object" ||
+              Array.isArray(entry.data) ||
+              (entry.data as { requestId?: unknown }).requestId !== requestId
+            ) {
+              continue;
+            }
+            if (entry.kind === "aiden.routine-no-update") {
+              unconsumed = true;
+            } else if (entry.kind === "aiden.routine-no-update-consumed") {
+              unconsumed = false;
+            }
+          }
+          cursor = page.next;
+        } while (cursor !== undefined);
+        if (!unconsumed) return false;
+        await tx.appendEntry(conversation.id, {
+          kind: "aiden.routine-no-update-consumed",
+          data: { requestId },
+        });
+        return true;
       }, ctx);
     },
 

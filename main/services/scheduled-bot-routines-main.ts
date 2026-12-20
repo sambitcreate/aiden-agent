@@ -7,6 +7,7 @@ import {
   routineDirectoryName,
 } from "./bot-runtime/harness-host.js";
 import { botApplicationService } from "./bot-application-service-main.js";
+import { botRoutineNoUpdateTracker } from "./bot-routine-no-update.js";
 import { createBotRoutineNotesStore } from "./bot-routine-notes.js";
 import { scheduleService } from "./schedule-service.js";
 import { scheduleStore, systemTimezone } from "./schedule-store.js";
@@ -137,19 +138,34 @@ export async function botRoutinePorts(): Promise<BotRoutineExecutorPorts> {
         at: report.at,
       });
     },
-    // Notes, then the lessons the person kept for this routine.
+    // Notes, lessons, and open continuation waits for this routine.
     routineNotes: async (botId, taskId) => {
-      const [{ botLessons }, { renderRoutineLessons }] = await Promise.all([
-        import("./bot-learning/learning-main.js"),
-        import("./bot-lessons/prompt.js"),
-      ]);
-      const lessons = renderRoutineLessons(
-        await botLessons.list(botId, {
+      const [{ botLessons }, { renderRoutineLessons }, { botWaits }, { renderActiveBotWaits }] =
+        await Promise.all([
+          import("./bot-learning/learning-main.js"),
+          import("./bot-lessons/prompt.js"),
+          import("./bot-waits/service-main.js"),
+          import("./bot-waits/store.js"),
+        ]);
+      const [lessonsList, matchingWaits] = await Promise.all([
+        botLessons.list(botId, {
           scope: { kind: "routine", routineId: taskId },
           status: "active",
         }),
-      );
-      return [await botRoutineNotes.render(botId, taskId), lessons].filter(Boolean).join("\n\n");
+        botWaits.matchingForRoutine(botId, taskId).catch(() => []),
+      ]);
+      const lessons = renderRoutineLessons(lessonsList);
+      const waits = renderActiveBotWaits(matchingWaits);
+      return [await botRoutineNotes.render(botId, taskId), lessons, waits]
+        .filter(Boolean)
+        .join("\n\n");
+    },
+    consumeNoUpdate: async (botId, requestId, routineId) => {
+      const inMemory = botRoutineNoUpdateTracker.consume(botId, requestId);
+      const persisted = await runtime
+        .consumeRoutineNoUpdate(botId, requestId, routineId)
+        .catch(() => false);
+      return inMemory || persisted;
     },
     fingerprint: async (botId) =>
       (await import("./bot-learning/learning-main.js")).botFingerprint(botId),
@@ -189,6 +205,9 @@ export const botRoutineService = createBotRoutineService({
       .then(({ botLessons }) => botLessons.forgetRoutine(botId, routineId))
       .catch(() => undefined);
     await botRoutineNotes.clear(botId, routineId);
+    await import("./bot-waits/service-main.js")
+      .then(({ botWaits }) => botWaits.clearForRoutine(botId, routineId))
+      .catch(() => undefined);
     try {
       const { botSessionRuntime } = await import("./bot-runtime/bot-session-main.js");
       await (await botSessionRuntime()).destroyRoutine(botId, routineId);
