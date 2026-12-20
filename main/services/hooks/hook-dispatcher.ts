@@ -268,6 +268,7 @@ export function createHookDispatcher(options: HookDispatcherOptions): AidenHookD
         cwd: context.cwd,
         sessionId: context.sessionId,
         signal: context.signal,
+        killOnExit: context.killOnExit,
         now,
       }));
   const outcomes = new BoundedMap<string, Promise<HookOutcome>>(IDEMPOTENCY_CACHE_SIZE);

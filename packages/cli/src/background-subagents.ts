@@ -59,7 +59,14 @@ import {
   createSubagentMemoryRefinementsService,
   resolveSubagentAgentProfileRuntimeContext,
 } from "../../../main/services/subagents/agent-refinement-service.js";
-import { createSubagentWatchdogService } from "../../../main/services/subagents/watchdog/subagent-watchdog-trust.js";
+import {
+  createSubagentWatchdogService,
+  WATCHDOG_GUIDANCE_TRUST_FILENAME,
+} from "../../../main/services/subagents/watchdog/subagent-watchdog-trust.js";
+import { subagentMemoryRootDir } from "../../../main/services/subagents/agent-memory-store.js";
+import { subagentRefinementsRootDir } from "../../../main/services/subagents/agent-refinement-store.js";
+import { SUBAGENT_AGENTS_TRUST_FILENAME } from "../../../main/services/subagents/agent-trust-store.js";
+import { addProtectedAgentConfigRoots } from "../../../main/services/protected-agent-config-paths.js";
 import {
   executeWorkflowLanes,
   type WorkflowLanesExecutorInput,
@@ -222,6 +229,18 @@ function defaultCliBackgroundChildRunner(agentDir: string, now: () => number) {
  * by `aiden serve`. Bot subagents remain strictly foreground read-only in
  * `packages/cli/src/bot-subagents.ts`.
  */
+/** The profile's agent trust and memory files, which no agent file tool may change. */
+export function protectProfileAgentFiles(agentDir: string): void {
+  registerProtectedSubagentForksRoot(agentDir);
+  registerProtectedWorkflowTrustRoot(agentDir);
+  addProtectedAgentConfigRoots([
+    join(agentDir, SUBAGENT_AGENTS_TRUST_FILENAME),
+    join(agentDir, WATCHDOG_GUIDANCE_TRUST_FILENAME),
+    subagentMemoryRootDir(agentDir),
+    subagentRefinementsRootDir(agentDir),
+  ]);
+}
+
 export function createCliBackgroundSubagents(
   agentDir: string,
   options: CliBackgroundSubagentsOptions = {},
