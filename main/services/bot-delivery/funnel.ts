@@ -77,6 +77,11 @@ export function createBotDeliveryFunnel(deps: {
   log: BotDeliveryLog;
   gate: BotDeliveryGate;
   mac(input: BotDeliveryInput): Promise<void>;
+  /**
+   * Mobile push fan-out sink. Decoupled from `mac` so focusing the Bot chat on
+   * desktop suppresses the local Mac banner without dropping paired-phone push alerts.
+   */
+  push?(input: BotDeliveryInput): Promise<void> | void;
   now(): number;
   ownsPeerFinal?(botId: string, requestId: string): Promise<boolean>;
   peerPublication?(
@@ -142,6 +147,18 @@ export function createBotDeliveryFunnel(deps: {
       await settled(row);
       return "suppressed";
     }
+    if (deps.push) {
+      try {
+        await deps.push(input);
+      } catch {
+        // Push fan-out is best-effort and never blocks local delivery.
+      }
+    }
+    if (row.bannerSuppressed === true) {
+      await deps.log.markSent(row.botId, row.id, at, input.publication);
+      await settled(row);
+      return "suppressed";
+    }
     await deps.mac(input);
     await deps.log.markSent(row.botId, row.id, at, input.publication);
     await settled(row);
@@ -200,15 +217,17 @@ export function createBotDeliveryFunnel(deps: {
     input: BotDeliveryInput,
     at: number,
   ): Promise<{ row: BotDeliveryRow; now: boolean }> {
-    let quiet = input.quiet === true || input.routineTask?.notify === false;
+    const quiet = input.quiet === true || input.routineTask?.notify === false;
+    let bannerSuppressed = false;
     if (!quiet) {
       try {
-        quiet = deps.inFront?.(input.botId) === true;
+        bannerSuppressed = deps.inFront?.(input.botId) === true;
       } catch {
         /* Unknown means not in front: the person is told. */
       }
     }
-    const decision = quiet ? { kind: "now" as const } : await deps.gate.decide(input, at);
+    const decision =
+      quiet || bannerSuppressed ? { kind: "now" as const } : await deps.gate.decide(input, at);
     if (decision.kind === "suppress")
       await limitNote(
         input.botId,
@@ -235,6 +254,7 @@ export function createBotDeliveryFunnel(deps: {
           ? { peerRootIds: [input.requestId] }
           : {}),
         ...(quiet ? { quiet: true } : {}),
+        ...(bannerSuppressed ? { bannerSuppressed: true } : {}),
         createdAt: at,
         deliverAfter: decision.kind === "defer" ? decision.until : at,
         ...(decision.kind === "suppress" ? { suppressed: true } : {}),
@@ -257,13 +277,18 @@ export function createBotDeliveryFunnel(deps: {
       if (
         row.suppressed === true ||
         row.quiet === true ||
+        row.bannerSuppressed === true ||
         (row.sentAt !== undefined &&
           (!row.coveredBy ||
             retained.some(
               (digest) => digest.dedupeKey === row.coveredBy && digest.sentAt !== undefined,
             )))
-      )
+      ) {
+        if (row.bannerSuppressed === true && row.sentAt === undefined) {
+          await deps.log.markSent(row.botId, row.id, at).catch(() => undefined);
+        }
         await settled(row);
+      }
     for (const row of retained) {
       try {
         await rootsPublication(botId, rowRoots(row))?.assertCurrent();

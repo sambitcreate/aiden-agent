@@ -30,6 +30,7 @@ import {
   type AidenPairingRequestTrust,
 } from "./aiden-remote-pairing-requests.js";
 import {
+  createAidenRemotePushCoordination,
   createAidenRemoteRequestHandler,
   createAidenRemoteUpgradeHandler,
   progressCapabilitySupported,
@@ -206,6 +207,7 @@ export interface AidenRemoteServiceOptions {
           Partial<Pick<AidenRemoteChatService, "messagesWindow">>;
         hostFeed?: import("./aiden-remote-router.js").AidenRemoteRouterDependencies["hostFeed"];
         inboxHints?: import("./aiden-remote-router.js").AidenRemoteRouterDependencies["inboxHints"];
+        push?: import("./aiden-remote-router.js").AidenRemoteRouterDependencies["push"];
         hostRuns?: import("./aiden-remote-router.js").AidenRemoteRouterDependencies["hostRuns"];
         chatProgress?: import("./aiden-remote-router.js").AidenRemoteRouterDependencies["chatProgress"];
         models?: Pick<AidenRemoteModelService, "list">;
@@ -309,6 +311,7 @@ export interface AidenRemoteServiceOptions {
           Partial<Pick<AidenRemoteChatService, "messagesWindow">>;
         hostFeed?: import("./aiden-remote-router.js").AidenRemoteRouterDependencies["hostFeed"];
         inboxHints?: import("./aiden-remote-router.js").AidenRemoteRouterDependencies["inboxHints"];
+        push?: import("./aiden-remote-router.js").AidenRemoteRouterDependencies["push"];
         hostRuns?: import("./aiden-remote-router.js").AidenRemoteRouterDependencies["hostRuns"];
         chatProgress?: import("./aiden-remote-router.js").AidenRemoteRouterDependencies["chatProgress"];
         models?: Pick<AidenRemoteModelService, "list">;
@@ -948,7 +951,11 @@ export class AidenRemoteService {
         let lanServer: HttpsServer | null = null;
         let tailscaleServer: HttpServer | null = null;
         try {
-          const lanHandler = createAidenRemoteRequestHandler(routerDependencies);
+          const sharedRouterDependencies: AidenRemoteRouterDependencies = {
+            ...routerDependencies,
+            pushCoordination: createAidenRemotePushCoordination(),
+          };
+          const lanHandler = createAidenRemoteRequestHandler(sharedRouterDependencies);
           lanServer = createHttpsServer(
             { key: tlsIdentity.privateKey, cert: tlsIdentity.certificateChain },
             (request, response) => {
@@ -994,7 +1001,7 @@ export class AidenRemoteService {
           await this.options.afterListenerBound?.({ transport: "lan", port: candidate });
 
           const tailscaleHandler = createAidenRemoteRequestHandler({
-            ...routerDependencies,
+            ...sharedRouterDependencies,
             acceptStrippedBasePath: true,
           });
           tailscaleServer = createHttpServer((request, response) => {
