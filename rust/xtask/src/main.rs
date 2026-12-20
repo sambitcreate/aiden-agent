@@ -14,7 +14,7 @@ use aiden_xtask::paths::Repo;
 use aiden_xtask::update_model_capabilities::{
     UpdateOptions, UreqFetch, default_destination, update_model_capabilities,
 };
-use aiden_xtask::{aiden_rules, arch, ledger, packaging, runner, seed};
+use aiden_xtask::{aiden_rules, arch, hygiene, ledger, packaging, runner, seed};
 
 /// The milestone `ci` gates on (master plan 8.1).
 const GATE_MILESTONE: &str = "v0.7";
@@ -33,7 +33,8 @@ const USAGE: &str = "usage: cargo xtask <command>
   parity fixtures <shard>               run rust/tools/ts-fixtures/<shard>/*.mjs (dev only)
   test --profile <p> [-p <crate>]... [--fallback]
   arch-check
-  aiden-rules [--staged]                the AGENTS.md/DESIGN.md source rules
+  hygiene [--warnings|--verbose]        down-only ratchets (file-size, folder-shape, ceilings, private-strings, net-trust)
+  aiden-rules [--staged]                the AGENTS.md/DESIGN.md source rules (TS/CSS + Rune UI)
   catalog [check|update] [--destination <path>]
                                         validate resources/model-capabilities.json (offline), or
                                         `update`: refresh it from models.dev (manual only)
@@ -42,7 +43,7 @@ const USAGE: &str = "usage: cargo xtask <command>
                                         live list (offline; never fetches)
   build-browser-engine [--release]      build and bundle the CEF 156.4.0 Aiden Browser Engine sidecar
   package macos|linux|audit ...         stage, sign/notarize, and package macOS/Linux releases (offline; no downloads)
-  ci                                    fmt, clippy, arch-check, aiden-rules, catalog check, parity
+  ci                                    fmt, hygiene, clippy, arch-check, aiden-rules, catalog check, parity
                                         check, tests, then the GATE_MILESTONE gate (v0.7; fails until met)
 
 Global: --root <repo> runs against another checkout (tests use fixture trees).";
@@ -62,6 +63,7 @@ fn main() -> ExitCode {
         Some("parity") => parity_cmd(&repo, &args[1..]),
         Some("test") => test_cmd(&repo, &args[1..]),
         Some("arch-check") => arch_check(&repo),
+        Some("hygiene") => hygiene_cmd(&repo, &args[1..]),
         Some("aiden-rules") => aiden_rules_cmd(&repo, &args[1..]),
         Some("catalog") => catalog_cmd(&repo, &args[1..]),
         Some("model-catalog-check") => model_catalog_check_cmd(&args[1..]),
@@ -260,11 +262,30 @@ fn aiden_rules_cmd(repo: &Repo, args: &[String]) -> Result<(), u8> {
         );
         Ok(())
     } else {
-        println!(
-            "\n{} problem(s). Fix them, or add an entry with a reason to {} (see docs/design-guide.md \"Enforced rules\").",
-            result.problems.len(),
-            aiden_rules::ALLOWLIST_PATH
-        );
+        let has_rune = result.problems.iter().any(|p| {
+            aiden_rules::rune_rules::RUNE_RULES.contains(&p.rule)
+                || p.file == aiden_rules::rune_rules::RUNE_BASELINE_PATH
+        });
+        let has_ts = result.problems.iter().any(|p| {
+            !aiden_rules::rune_rules::RUNE_RULES.contains(&p.rule)
+                && p.file != aiden_rules::rune_rules::RUNE_BASELINE_PATH
+        });
+        let hint = match (has_ts, has_rune) {
+            (false, true) => format!(
+                "Fix them, tighten/update {}, or add an inline `// <rule>: ok [reason]` comment.",
+                aiden_rules::rune_rules::RUNE_BASELINE_PATH
+            ),
+            (true, true) => format!(
+                "Fix them, update {} (Rune UI), or add an entry with a reason to {} (see docs/design-guide.md \"Enforced rules\").",
+                aiden_rules::rune_rules::RUNE_BASELINE_PATH,
+                aiden_rules::ALLOWLIST_PATH
+            ),
+            _ => format!(
+                "Fix them, or add an entry with a reason to {} (see docs/design-guide.md \"Enforced rules\").",
+                aiden_rules::ALLOWLIST_PATH
+            ),
+        };
+        println!("\n{} problem(s). {hint}", result.problems.len());
         Err(1)
     }
 }
@@ -361,6 +382,28 @@ fn arch_check(repo: &Repo) -> Result<(), u8> {
     }
     println!("arch-check: {} problems", errors.len());
     if errors.is_empty() { Ok(()) } else { Err(1) }
+}
+
+fn hygiene_cmd(repo: &Repo, args: &[String]) -> Result<(), u8> {
+    let show_all_warnings = flag(args, "--warnings") || flag(args, "--verbose");
+    if let Some(unknown) = args.iter().find(|arg| !matches!(arg.as_str(), "--warnings" | "--verbose")) {
+        return Err(fail(format!("hygiene: unknown argument {unknown}\n{USAGE}")));
+    }
+    let report = hygiene::run(repo).map_err(fail)?;
+    for e in &report.errors {
+        println!("error: {e}");
+    }
+    if show_all_warnings {
+        for w in &report.warnings {
+            println!("warning: {w}");
+        }
+    } else {
+        for w in report.warnings.iter().filter(|w| w.contains("can be lowered")) {
+            println!("warning: {w}");
+        }
+    }
+    println!("hygiene: {} errors, {} warnings", report.errors.len(), report.warnings.len());
+    if report.errors.is_empty() { Ok(()) } else { Err(1) }
 }
 
 fn cargo(repo: &Repo, args: &[&str]) -> Result<(), u8> {
@@ -558,6 +601,8 @@ fn collect_notarization_cli_env(args: &[String]) -> Result<Option<std::collectio
 
 fn ci(repo: &Repo) -> Result<(), u8> {
     cargo(repo, &["fmt", "--all", "--check"])?;
+    println!("+ xtask hygiene");
+    hygiene_cmd(repo, &[])?;
     cargo(
         repo,
         &[

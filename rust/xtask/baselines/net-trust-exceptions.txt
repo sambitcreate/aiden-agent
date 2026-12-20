@@ -1,0 +1,13 @@
+# Down-only net-trust baseline for pre-existing direct ureq/rustls builders outside aiden-net-trust.
+# Format: <repo-relative-path> <max_count>
+rust/apps/aiden-server/src/daemon_turns.rs 4
+rust/apps/aiden-server/src/reachability.rs 1
+rust/crates/aiden-acp-fake-agent/src/main.rs 2
+rust/crates/aiden-acp/src/antigravity.rs 1
+rust/crates/aiden-acp/src/antigravity_auth.rs 1
+rust/crates/aiden-bot-computers/src/restore_image_download.rs 1
+rust/crates/aiden-browser/src/grab_source_map.rs 1
+rust/crates/aiden-github/src/api.rs 1
+rust/crates/aiden-tts/src/gemini_provider.rs 1
+rust/crates/aiden-voice/src/local_speech/downloads.rs 1
+rust/crates/aiden-voice/src/transcription.rs 1

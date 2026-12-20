@@ -12,6 +12,7 @@
 
 pub mod aiden_rules;
 pub mod arch;
+pub mod hygiene;
 pub mod junit;
 pub mod ledger;
 pub mod model_catalog_check;

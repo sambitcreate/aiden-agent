@@ -1,6 +1,9 @@
 //! Rust-only: arch-check rules (master plan 2.1) on synthetic members and on this workspace.
 
-use aiden_xtask::arch::{Dep, Member, check_layers, check_rune_rev, run};
+use aiden_xtask::arch::{
+    Dep, Member, check_feature_allowlist_entries, check_layers, check_metadata, check_rune_rev, check_sources,
+    check_transitive_layers, run,
+};
 use aiden_xtask::paths::Repo;
 
 fn member(name: &str, dir: &str, deps: &[(&str, &str)]) -> Member {
@@ -64,4 +67,187 @@ fn one_rune_rev_in_the_lockfile() {
 #[test]
 fn this_workspace_passes_arch_check() {
     assert_eq!(run(&Repo::from_build()).unwrap(), Vec::<String>::new());
+}
+
+type DepSpec<'a> = (&'a str, Option<&'a str>);
+type WsPkg<'a> = (&'a str, &'a str, &'a [DepSpec<'a>]);
+type ExtPkg<'a> = (&'a str, &'a [DepSpec<'a>]);
+
+fn synthetic_metadata(ws_pkgs: &[WsPkg<'_>], ext_pkgs: &[ExtPkg<'_>]) -> serde_json::Value {
+    let mut packages = Vec::new();
+    let mut workspace_members = Vec::new();
+    let mut nodes = Vec::new();
+
+    for &(name, dir, deps) in ws_pkgs {
+        let id = format!("ws:{name}");
+        workspace_members.push(serde_json::Value::String(id.clone()));
+        let manifest_deps: Vec<_> =
+            deps.iter().map(|(dep_name, kind)| serde_json::json!({ "name": dep_name, "kind": kind })).collect();
+        packages.push(serde_json::json!({
+            "id": id,
+            "name": name,
+            "manifest_path": format!("/repo/rust/{dir}/Cargo.toml"),
+            "dependencies": manifest_deps,
+        }));
+        let node_deps: Vec<_> = deps
+            .iter()
+            .map(|(dep_name, kind)| {
+                let target_id = if ws_pkgs.iter().any(|(n, _, _)| n == dep_name) {
+                    format!("ws:{dep_name}")
+                } else {
+                    format!("ext:{dep_name}")
+                };
+                serde_json::json!({
+                    "name": dep_name.replace('-', "_"),
+                    "pkg": target_id,
+                    "dep_kinds": [{ "kind": kind, "target": serde_json::Value::Null }],
+                })
+            })
+            .collect();
+        nodes.push(serde_json::json!({ "id": id, "deps": node_deps }));
+    }
+
+    for &(name, deps) in ext_pkgs {
+        let id = format!("ext:{name}");
+        packages.push(serde_json::json!({
+            "id": id,
+            "name": name,
+            "manifest_path": format!("/cargo/{name}/Cargo.toml"),
+            "dependencies": [],
+        }));
+        let node_deps: Vec<_> = deps
+            .iter()
+            .map(|(dep_name, kind)| {
+                let target_id = if ws_pkgs.iter().any(|(n, _, _)| n == dep_name) {
+                    format!("ws:{dep_name}")
+                } else {
+                    format!("ext:{dep_name}")
+                };
+                serde_json::json!({
+                    "name": dep_name.replace('-', "_"),
+                    "pkg": target_id,
+                    "dep_kinds": [{ "kind": kind, "target": serde_json::Value::Null }],
+                })
+            })
+            .collect();
+        nodes.push(serde_json::json!({ "id": id, "deps": node_deps }));
+    }
+
+    serde_json::json!({
+        "workspace_root": "/repo/rust",
+        "workspace_members": workspace_members,
+        "packages": packages,
+        "resolve": { "nodes": nodes },
+    })
+}
+
+#[test]
+fn transitive_layer_violations_and_cycles_are_caught() {
+    let rust_dir = std::path::Path::new("/repo/rust");
+
+    // 1. Headless crate transitively pulls in Rune via an external crate.
+    let meta = synthetic_metadata(
+        &[("aiden-core", "crates/aiden-core", &[("helper-ext", None)])],
+        &[("helper-ext", &[("rune-core", None)]), ("rune-core", &[])],
+    );
+    let errs = check_metadata(rust_dir, &meta);
+    assert!(
+        errs.iter()
+            .any(|e| e.contains("aiden-core -> helper-ext -> rune-core") && e.contains("transitively depends on Rune")),
+        "{errs:?}"
+    );
+
+    // 2. Feature transitively depends on another Feature via a helper crate.
+    let meta = synthetic_metadata(
+        &[
+            ("aiden-feature-a", "features/a", &[("aiden-mid", None)]),
+            ("aiden-mid", "crates/aiden-mid", &[("aiden-feature-b", None)]),
+            ("aiden-feature-b", "features/b", &[]),
+        ],
+        &[],
+    );
+    let errs = check_transitive_layers(rust_dir, &meta);
+    assert!(
+        errs.iter().any(|e| e.contains("aiden-feature-a -> aiden-mid -> aiden-feature-b")
+            && e.contains("features never transitively depend on another feature")),
+        "{errs:?}"
+    );
+
+    // 3. Dev-only crate reachable transitively via normal dep.
+    let meta = synthetic_metadata(
+        &[
+            ("aiden-core", "crates/aiden-core", &[("aiden-mid", None)]),
+            ("aiden-mid", "crates/aiden-mid", &[("aiden-testkit", None)]),
+            ("aiden-testkit", "crates/aiden-testkit", &[]),
+        ],
+        &[],
+    );
+    let errs = check_transitive_layers(rust_dir, &meta);
+    assert!(
+        errs.iter().any(|e| e.contains("aiden-core -> aiden-mid -> aiden-testkit") && e.contains("dev-only crate")),
+        "{errs:?}"
+    );
+
+    // 4. Workspace cycle detection.
+    let meta = synthetic_metadata(
+        &[("aiden-a", "crates/aiden-a", &[("aiden-b", None)]), ("aiden-b", "crates/aiden-b", &[("aiden-a", None)])],
+        &[],
+    );
+    let errs = check_transitive_layers(rust_dir, &meta);
+    assert!(errs.iter().any(|e| e.contains("dependency cycle:")), "{errs:?}");
+}
+
+#[test]
+fn dev_edges_and_e2e_harness_do_not_trigger_transitive_false_positives() {
+    let rust_dir = std::path::Path::new("/repo/rust");
+    let meta = synthetic_metadata(
+        &[
+            ("aiden-core", "crates/aiden-core", &[("aiden-testkit", Some("dev"))]),
+            ("aiden-testkit", "crates/aiden-testkit", &[("aiden-ui", None)]),
+            ("aiden-ui", "crates/aiden-ui", &[("rune", None)]),
+            ("aiden-feature-a", "features/a", &[("aiden-ui", None), ("rune", None)]),
+            ("aiden-desktop", "apps/aiden-desktop", &[("aiden-feature-a", None)]),
+            ("aiden-e2e", "crates/aiden-e2e", &[("aiden-desktop", None), ("aiden-testkit", None)]),
+        ],
+        &[("rune", &[])],
+    );
+    assert_eq!(check_metadata(rust_dir, &meta), Vec::<String>::new());
+}
+
+#[test]
+fn feature_forbid_unsafe_code_is_enforced_with_down_only_allowlist() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = Repo::at(dir.path());
+    let write = |rel: &str, body: &str| {
+        let p = dir.path().join(rel);
+        if let Some(parent) = p.parent() {
+            std::fs::create_dir_all(parent).unwrap_or_else(|e| panic!("mkdir {rel}: {e}"));
+        }
+        std::fs::write(&p, body).unwrap_or_else(|e| panic!("write {rel}: {e}"));
+    };
+
+    // Unlisted feature without `#![forbid(unsafe_code)]` fails.
+    write("rust/features/new-feat/src/lib.rs", "pub fn ok() {}\n");
+    // Allowlisted feature without `#![forbid(unsafe_code)]` passes.
+    write("rust/features/devices/src/lib.rs", "pub fn ok() {}\n");
+    let members = vec![
+        member("aiden-feature-new", "features/new-feat", &[]),
+        member("aiden-feature-devices", "features/devices", &[]),
+    ];
+    let errs = check_sources(&repo, &members);
+    assert_eq!(errs.len(), 1, "{errs:?}");
+    assert!(errs[0].contains("features/new-feat/src/lib.rs") && errs[0].contains("forbid(unsafe_code)"));
+
+    // Adding `#![forbid(unsafe_code)]` to new-feat makes it pass; adding it to allowlisted
+    // `features/devices` triggers the down-only stale allowlist prompt.
+    write("rust/features/new-feat/src/lib.rs", "#![forbid(unsafe_code)]\npub fn ok() {}\n");
+    write("rust/features/devices/src/lib.rs", "#![forbid(unsafe_code)]\npub fn ok() {}\n");
+    let errs = check_sources(&repo, &members);
+    assert_eq!(errs.len(), 1, "{errs:?}");
+    assert!(errs[0].contains("FEATURE_UNSAFE_ALLOWLIST"));
+
+    // Deleted/missing allowlisted feature crates are reported as stale.
+    let stale = check_feature_allowlist_entries(&members);
+    assert!(stale.iter().any(|e| e.contains("features/subagents")), "{stale:?}");
+    assert!(stale.iter().any(|e| e.contains("features/terminal")), "{stale:?}");
 }

@@ -12,6 +12,7 @@
 
 pub mod lexer;
 mod rules;
+pub mod rune_rules;
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
@@ -309,7 +310,7 @@ fn read_allowlist(repo: &Repo) -> Result<Vec<AllowlistEntry>, String> {
     parse_allowlist(&text)
 }
 
-/// Check the whole working tree, like `node scripts/check-aiden-rules.mjs`.
+/// Check the whole working tree, like `node scripts/check-aiden-rules.mjs`, plus Rune UI rules.
 ///
 /// # Errors
 /// The git listing, file read or allowlist parse failure.
@@ -317,19 +318,29 @@ pub fn check_repo(repo: &Repo) -> Result<CheckResult, String> {
     let files = list_repo_files(repo)?;
     let entries = read_repo_files(&repo.root, &files)?;
     let allowlist = read_allowlist(repo)?;
-    Ok(check_aiden_rules(&entries, &allowlist, ALLOWLIST_PATH, &[]))
+    let mut result = check_aiden_rules(&entries, &allowlist, ALLOWLIST_PATH, &[]);
+    let rune_result = rune_rules::check_repo(repo)?;
+    merge_check_results(&mut result, rune_result);
+    Ok(result)
 }
 
-fn git_blob(repo: &Repo, file: &str) -> Result<String, String> {
+fn merge_check_results(dst: &mut CheckResult, src: CheckResult) {
+    dst.problems.extend(src.problems);
+    dst.allowances += src.allowances;
+    dst.allowlist_count += src.allowlist_count;
+    dst.problems.sort_by(|a, b| a.file.cmp(&b.file).then(a.line.cmp(&b.line)).then(a.rule.cmp(b.rule)));
+}
+
+pub(crate) fn git_blob(repo: &Repo, file: &str) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&git(repo, &["show", &format!(":{file}")])?).into_owned())
 }
 
-fn is_regular_mode(mode: &str) -> bool {
+pub(crate) fn is_regular_mode(mode: &str) -> bool {
     mode == "100644" || mode == "100755"
 }
 
 /// `git ls-files --stage -z` as `(path, mode)` pairs.
-fn index_files_with_modes(repo: &Repo, pathspec: Option<&str>) -> Result<Vec<(String, String)>, String> {
+pub(crate) fn index_files_with_modes(repo: &Repo, pathspec: Option<&str>) -> Result<Vec<(String, String)>, String> {
     let mut args = vec!["ls-files", "--stage", "-z"];
     if let Some(pathspec) = pathspec {
         args.extend(["--", pathspec]);
@@ -346,7 +357,7 @@ fn index_files_with_modes(repo: &Repo, pathspec: Option<&str>) -> Result<Vec<(St
         .collect())
 }
 
-fn index_has_regular_file(repo: &Repo, file: &str) -> Result<bool, String> {
+pub(crate) fn index_has_regular_file(repo: &Repo, file: &str) -> Result<bool, String> {
     Ok(index_files_with_modes(repo, Some(file))?.iter().any(|(path, mode)| path == file && is_regular_mode(mode)))
 }
 
@@ -360,7 +371,7 @@ pub struct StagedChanges {
 }
 
 impl StagedChanges {
-    fn has_present(&self, file: &str) -> bool {
+    pub(crate) fn has_present(&self, file: &str) -> bool {
         self.present.iter().any(|(path, _)| path == file)
     }
 
@@ -511,7 +522,9 @@ pub fn check_staged(repo: &Repo) -> Result<CheckResult, String> {
             }
         }
         // A full scan judges the whole index against the whole allowlist.
-        return Ok(check_aiden_rules(&files, &allowlist, ALLOWLIST_PATH, &[]));
+        let mut result = check_aiden_rules(&files, &allowlist, ALLOWLIST_PATH, &[]);
+        merge_check_results(&mut result, rune_rules::check_staged(repo, &changes)?);
+        return Ok(result);
     }
 
     for (path, mode) in present {
@@ -538,10 +551,13 @@ pub fn check_staged(repo: &Repo) -> Result<CheckResult, String> {
 
     let scoped: Vec<AllowlistEntry> =
         allowlist.into_iter().filter(|entry| touched.contains(entry.file.as_str())).collect();
-    if files.is_empty() && scoped.is_empty() {
-        return Ok(CheckResult::default());
-    }
-    Ok(check_aiden_rules(&files, &scoped, ALLOWLIST_PATH, &context))
+    let mut result = if files.is_empty() && scoped.is_empty() {
+        CheckResult::default()
+    } else {
+        check_aiden_rules(&files, &scoped, ALLOWLIST_PATH, &context)
+    };
+    merge_check_results(&mut result, rune_rules::check_staged(repo, &changes)?);
+    Ok(result)
 }
 
 fn is_ts_source(file: &str) -> bool {

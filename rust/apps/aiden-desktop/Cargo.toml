@@ -151,3 +151,10 @@ mdns-sd.workspace = true
 
 [lints]
 workspace = true
+
+# Opt-in headless desktop perf harness (`cargo xtask test --profile manual -p aiden-desktop`):
+# warm chat switch, held-key `chat.next`, Settings search and ⌘K open over a temp profile, offscreen.
+[[test]]
+name = "manual"
+path = "tests/manual/main.rs"
+test = false

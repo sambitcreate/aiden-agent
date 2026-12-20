@@ -1,0 +1,4 @@
+# Down-only structural ceilings for rust/apps/aiden-desktop/src.
+# app_effective_fields expands plain cluster wrappers (app_state.rs / Tracked<...> clusters).
+desktop_root_rs 112
+app_effective_fields 131

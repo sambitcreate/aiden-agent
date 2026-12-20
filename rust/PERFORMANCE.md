@@ -118,3 +118,45 @@ Measurements captured serially (`--test-threads=1`) on the host machine (note: `
 3. **Host I/O & concurrent-load sensitivity:** Although `aiden-memory` subtracts paired WAL `FULL - NORMAL` fsync probe latency and all `manual` targets run serially (`--test-threads=1`), heavy concurrent disk or CPU load on the same host can still inflate wall-clock numbers.
 4. **Debug vs Release builds:** `cargo xtask test --profile manual` compiles the default debug profile. Use `--release` when comparing absolute CPU timings against production binaries or profiling markdown/layout regressions.
 5. **Memory telemetry scope:** `rss_kib` in `aiden-feature-transcript` reads process-wide `ps -o rss=` on Unix (reporting `0` on non-Unix) and is informational telemetry rather than a hard threshold because allocator arena retention varies across platforms and test order.
+
+---
+
+## Wave 0 Baseline (2026-12-20, pre-Wave-1 performance changes)
+
+Captured serially on the host (Apple Silicon macOS, pinned `cargo/rustc 1.99.1` via
+`PATH="$HOME/.cargo/bin:$PATH"`, default `rust/target`, no concurrent cargo jobs); baseline includes
+only the opt-in harnesses/smoke/size_of locks/static guardrails, before the dev-profile, Pal-cache,
+blur-removal, SQLite PRAGMA, or Wave 2 changes. Only the debug profile was built (disk headroom was
+~21 GiB; `--release`/`release-thin` builds are deferred to a quiescent release-capable window).
+These are informational baselines, not PR CI gates.
+
+### Transcript manual suite (`CARGO_INCREMENTAL=0 cargo test --locked -p aiden-feature-transcript --test manual -- --test-threads=1 --nocapture`, debug)
+
+| Scenario | Measured (debug) | Notes |
+| --- | --- | --- |
+| Open 50 / 500 / 2,000 msgs (cold / warm) | `10.78 / 3.54 ms`, `12.43 / 3.95 ms`, `17.03 / 6.37 ms` | `676/676` elements; RSS `64,880 KiB` at 2,000 |
+| Stream 400 deltas (500-msg base) | first visible `308.02 ms`, median `4.29 ms`, p95 `5.39 ms`, total `1,842.28 ms` | `0` idle wakeups; RSS `65,024 KiB` |
+| Code-heavy 12,157 B reply, 400 deltas | early (`0..100`) p50 `3.46 ms` / p95 `4.40 ms`; late (`300..400`) p50 `4.48 ms` / p95 `4.95 ms`; p95 slope `1.13×`; first visible `38.82 ms`, first code delta `138`, 3/4 code blocks at end; total `1,607.35 ms` | RevealGate delays first fenced block until delta 138; 4/4 at settle |
+| Resize storm (500 msgs, 125 expanded 5-step tool groups, 80 resizes) | capped: bottom median `2.83 ms` / p95 `3.66 ms`, navigated `2.16 / 2.85 ms` (`elements 820/820/820`, `607/578/607`); full width: bottom `3.64 / 4.44 ms`, navigated `2.89 / 3.44 ms` | Full-width prose actually re-wraps `1063/743/1223/640`; capped stays `640` |
+
+### Desktop manual suite (`CARGO_INCREMENTAL=0 cargo test --locked -p aiden-desktop --test manual -- --test-threads=1 --nocapture`, debug)
+
+| Scenario | 0 worktrees (median) | 300 worktrees (median) | Notes |
+| --- | --- | --- | --- |
+| Chat switch 50 / 500 / 2,000 msgs | `61.47 / 162.35 / 331.28 ms` | `1,185.49 / 1,252.43 / 1,467.52 ms` | 300 worktrees add ~`1.1 s` to every switch; each switch re-reads/parses chat JSON (`app.rs:3304`) |
+| 20 `chat.next` events | held (1 press + 19 repeats): `170.72 ms` total, `1` navigation, median `5.30 ms`; 20 fresh taps: `1,400.46 ms`, `20` navigations, median `71.03 ms` | held: `1,296.86 ms`, `1` navigation, repeat max `1,194.26 ms`; taps: `23,868.51 ms`, `20` navigations, median `1,191.27 ms` | Held repeats are currently dropped (`ChatNext` `allow_repeat: None`), so a held key navigates once; fresh taps show full cost |
+| `⌘K` open | median `34.04 ms`, p95 `47.83 ms` | median `74.19 ms`, p95 `104.89 ms` | `frames_max=1`, 500 chats |
+| `⌘K` query typing | median `24.35 ms`, p95 `25.19 ms` | median `43.76 ms`, p95 `46.07 ms` | options `5/3/1` |
+| Settings search key / query | key median `10.39 ms` p95 `11.45 ms`; query median `71.48 ms` p95 `110.71 ms` | key median `10.69 ms` p95 `12.81 ms`; query median `75.20 ms` p95 `119.67 ms` | 19 nav rows unfiltered, filtered min 1 |
+
+### Memory / launch / binary baseline (`RUNS=1 LIVE_FRAMES=60 rust/tools/perf-baseline.sh rust/target/debug/aiden-desktop`)
+
+- Binary (debug): `800,280,752` B; `__TEXT,__text` `236,757,244` B; `__TEXT,__eh_frame` `54,843,436` B;
+  `LC_DYLD_INFO_ONLY`, `minos=11.0` (pre-macOS-13 deployment target).
+- Offscreen scene `chat-history` (`light`, 4 frames): `/usr/bin/time -l` max RSS `256,262,144` B,
+  peak footprint `149,456,048` B; live-sampled `footprint` (60 frames) peak `149,472,432` B; `vmmap`
+  physical footprint `46.9 MiB` peak. **Caveat:** this is `render_runtime_to_offscreen` — there is no
+  live `CAMetalLayer`, `effect_warm`, or window surface, so it cannot prove the Q1 persistent-blur
+  AGX blit-slab delta; live-window measurement remains unavailable under the no-host-window policy.
+  The `chat-history` scene seeds only 2 short messages, so this is a launch/footprint baseline, not
+  a steady-state multi-chat live-window memory measurement.
