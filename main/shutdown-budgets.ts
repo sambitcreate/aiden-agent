@@ -47,6 +47,7 @@ export const SHUTDOWN_BUDGET_MS = {
   // Drains in-flight lazy Bot application startup before parallel teardown.
   botStartupDrain: 2_000,
   subagentRunStore: 3_000,
+  scheduledTaskTriggers: 1_500,
   terminalHistory: 2_000,
   terminalDaemon: 5_000,
   // ImageRunCoordinator.shutdown(): 1.5 s for in-flight requests to settle, then up to
@@ -116,6 +117,7 @@ export const SHUTDOWN_HARD_CEILING_MS = (() => {
     b.computerUseStatus,
     b.botIngress + b.botRuntime + b.subagentConversations,
     b.subagentRunStore,
+    b.scheduledTaskTriggers,
     b.terminalHistory + b.terminalDaemon,
     b.imageRuns + b.studioAssets,
     b.piRuntimeEffects,

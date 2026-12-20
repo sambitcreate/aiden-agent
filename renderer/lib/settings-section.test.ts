@@ -226,6 +226,7 @@ test("accepts known settings deep links and rejects arbitrary search values", ()
   assert.equal(parseSettingsSection("assistant"), undefined);
   assert.equal(parseSettingsSection("remoteAccess"), "remoteAccess");
   assert.equal(parseSettingsSection("memory"), "memory");
+  assert.equal(parseSettingsSection("experiments"), "experiments");
   assert.equal(parseSettingsSection("about"), "about");
   assert.equal(parseSettingsSection("unknown"), undefined);
   assert.equal(parseSettingsSection(["agentSlider"]), undefined);
@@ -378,15 +379,15 @@ test("every section lives on exactly one page, and every destination has a secti
   }
 });
 
-test("SETTINGS_PAGES consolidates all 31 sections into 11 pages across 4 groups", () => {
+test("SETTINGS_PAGES consolidates all 32 sections into 12 pages across 4 groups", () => {
   assert.deepEqual(SETTINGS_GROUPS, [
     "Models & AI",
     "Tools & Extensions",
     "Automation & Devices",
     "App",
   ]);
-  assert.equal(SETTINGS_PAGES.length, 11);
-  assert.equal(SETTINGS_SECTIONS.length, 31);
+  assert.equal(SETTINGS_PAGES.length, 12);
+  assert.equal(SETTINGS_SECTIONS.length, 32);
   for (const group of SETTINGS_GROUPS) {
     assert.ok(
       SETTINGS_PAGES.some((page) => page.group === group),
@@ -584,10 +585,29 @@ test("Bots lives under Automation & Devices, collapses to Bots on Linux, and hid
   assert.equal(page?.group, "Automation & Devices");
   assert.deepEqual(page?.tabs, ["bots"]);
   assert.deepEqual(page?.anchors, ["botBubbles"]);
-  for (const term of ["bubbles", "chat heads", "float over apps"]) {
+  assert.ok(
+    searchSidebar("bubbles", LINUX).some(
+      (row) => row.page === "devicesBots" && row.target === "botBubbles",
+    ),
+    "bubbles finds Bots",
+  );
+  for (const term of ["chat heads", "float over apps"]) {
     assert.deepEqual(
       searchSidebar(term, LINUX),
       [{ page: "devicesBots", target: "botBubbles" }],
+      term,
+    );
+  }
+  assert.ok(
+    searchSidebar("chat bubbles", LINUX).some(
+      (row) => row.page === "experiments" && row.target === "experiments",
+    ),
+    "chat bubbles finds Experiments",
+  );
+  for (const term of ["experimental", "turn cards"]) {
+    assert.deepEqual(
+      searchSidebar(term, LINUX),
+      [{ page: "experiments", target: "experiments" }],
       term,
     );
   }
