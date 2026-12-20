@@ -1849,7 +1849,7 @@ fn slash_palette<H: ComposerHost + 'static>(host: &H, has_context_bar: bool, p: 
         .backdrop_blur(24.0)
         // `bottom-full mb-2` against the composer root; raise above the composer card and clear
         // the context bar when one sits above `COMPOSER_KEY`.
-        .anchored_fit(COMPOSER_KEY.to_owned(), Side::Top, Align::Center, if has_context_bar { 36.0 } else { 4.0 })
+        .anchored_fit(COMPOSER_KEY.to_owned(), Side::Top, Align::Center, if has_context_bar { 36.0 } else { 8.0 })
         .raise()
         .child(list);
     if width > 0.0 {
@@ -2659,18 +2659,28 @@ fn busy_send_button<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t:
 /// input"}`): transparent, destructive while recording, a spinner while transcribing.
 fn voice_button<H: ComposerHost + 'static>(voice: crate::ComposerVoiceInput, sending: bool, p: &Pal, t: &Type) -> El {
     let label = if voice.recording { "Stop recording" } else { "Start voice input" };
+    let transcribing = voice.transcribing;
     let mut builder = Button::<H>::new("composer-voice", label)
         .variant(if voice.recording { Variant::Destructive } else { Variant::Transparent })
         .size(Size::Small)
-        .icon(if voice.transcribing { &lucide::LOADER_CIRCLE } else { &lucide::MIC })
+        .icon(if transcribing { &lucide::LOADER_CIRCLE } else { &lucide::MIC })
         .icon_only()
         // The desktop queues follow-ups (`onQueue`), so a running reply does not disable the mic.
-        .disabled(voice.transcribing || sending || (voice.mic_busy && !voice.recording))
-        .on_press(|h: &mut H, tx| h.toggle_voice_input(tx));
-    if voice.transcribing {
-        builder = builder.tint(p.text);
+        // Keep the active transcribing spinner at full contrast (busy, non-triggering) rather
+        // than dimming it with disabled opacity.
+        .disabled(sending || (voice.mic_busy && !voice.recording))
+        .on_press(move |h: &mut H, tx| {
+            if !transcribing {
+                h.toggle_voice_input(tx);
+            }
+        });
+    if transcribing {
+        builder = builder.tint(p.text2);
     }
     let mut button = builder.build(p, t);
+    if transcribing {
+        button = button.busy(true);
+    }
     if voice.mic_busy && !voice.recording {
         button = button.help("Aiden Live is using the microphone");
     }
@@ -2989,8 +2999,11 @@ pub fn composer<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &Ty
     }
     let meter_compact = state.shell_width > 0.0 && state.shell_width <= 460.0;
     let footer_wrap =
-        state.shell_width > 0.0 && (state.shell_width <= 420.0 || (snap.is_generating && state.shell_width <= 560.0));
-    let mut trailing = row().items_center().gap(6.0);
+        state.shell_width > 0.0 && (state.shell_width <= 520.0 || (snap.is_generating && state.shell_width <= 600.0));
+    let mut trailing = row().min_w(0.0).items_center().justify_end().gap(6.0);
+    if footer_wrap {
+        trailing = trailing.flex_wrap().grow(1.0);
+    }
     if host.voice_input().is_some_and(|voice| voice.transcribing && voice.loading_model) {
         trailing = trailing.child(
             text("Loading model…")
@@ -3027,12 +3040,13 @@ pub fn composer<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &Ty
     trailing = trailing.child(send_controls(host, m, p, t));
     let mut footer = row()
         .key("composer-footer")
+        .w_full()
         .min_w(0.0)
         .items_center()
         .justify_between()
         .gap(6.0)
         .mt(6.0)
-        .child(leading)
+        .child(leading.min_w(0.0))
         .child(trailing);
     if footer_wrap {
         footer = footer.flex_wrap();

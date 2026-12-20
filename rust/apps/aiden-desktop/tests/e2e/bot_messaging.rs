@@ -88,6 +88,7 @@ fn snap_if_requested(app: &mut AppHarness, name: &str) {
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
+    app.h.settle();
     drop(app.h.snap_to(path));
 }
 

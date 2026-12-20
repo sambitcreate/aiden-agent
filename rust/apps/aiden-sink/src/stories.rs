@@ -1216,11 +1216,20 @@ fn settings_page(s: &SinkState, p: &Pal, t: &Type) -> El {
                     t,
                 ),
             ),
-            row().items_center().gap(6.0).mt(8.0).children([
-                text::heading("Custom page heading", 1, Step::Heading1, p, t),
-                overlay::info_hint_trigger("page-hint", "custom page heading", false, p),
-                el().grow(1.0),
-                btn("page-action", "Page action").size(Size::Small).variant(ButtonVariant::Muted).build(p, t),
+            col().mt(8.0).gap(4.0).children([
+                row().items_center().gap(6.0).children([
+                    text::heading("Custom page heading", 1, Step::Heading1, p, t),
+                    overlay::info_hint_trigger("page-hint", "custom page heading", false, p),
+                    el().grow(1.0),
+                    btn("page-action", "Page action").size(Size::Small).variant(ButtonVariant::Muted).build(p, t),
+                ]),
+                text::styled(
+                    "Pages with their own hint or trailing actions share this layout.",
+                    Step::Small,
+                    Ink::Secondary,
+                    p,
+                    t,
+                ),
             ]),
         ],
     )

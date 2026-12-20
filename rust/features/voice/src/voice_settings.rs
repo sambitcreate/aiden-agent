@@ -1,6 +1,7 @@
 //! Voice Input settings (`renderer/components/settings/voice-settings.tsx`)
 //! and full Settings → Voice & Speech page composition.
 
+use aiden_icons::lucide;
 use aiden_tts::{VoiceTask, effective_language, effective_task, normalize_language_intent};
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::controls::switch;
@@ -13,7 +14,7 @@ use aiden_ui::{Pal, Type};
 use aiden_voice::budget::{VoiceSetupReason, settings_setup_message};
 use aiden_voice::local_speech::catalog::{SpeechModelSpec, speech_model};
 use aiden_voice::transcription::{GEMINI_VOICE_MODELS, OPENAI_VOICE_MODELS};
-use rune::{El, col, row, text};
+use rune::{El, col, el, icon, row, text};
 
 /// `CLOUD_LANGUAGES`: languages offered for cloud transcription; both providers detect others.
 pub const CLOUD_LANGUAGES: [&str; 17] =
@@ -373,22 +374,46 @@ fn select_control<S: 'static>(
     p: &Pal,
     t: &Type,
 ) -> El {
-    let trigger =
-        select_trigger(format!("{key}-trigger").as_str(), label, value, open, (SelectSize::Small, false), toggle, p, t);
+    let trigger_key = format!("{key}-trigger");
+    let trigger = select_trigger(&trigger_key, label, value, open, (SelectSize::Small, false), toggle, p, t);
     let mut ctrl = col().gap(4.0).child(trigger);
     if open {
-        let mut menu = col().key(format!("{key}-menu")).role("listbox").label(label.to_owned()).gap(2.0);
+        let mut menu = crate::with_shadows(
+            col()
+                .key(format!("{key}-menu"))
+                .role("listbox")
+                .label(label.to_owned())
+                .gap(2.0)
+                .padding(4.0)
+                .min_w(180.0)
+                .radius(aiden_theme::generated::RADII.popover)
+                .fill(p.popover)
+                .border(1.0, p.border_field)
+                .anchored(trigger_key, rune::Side::Bottom, rune::Align::End, 4.0)
+                .raise(),
+            p.elevation.popover,
+        );
         for (value, text_label, selected) in options {
             let cb = choose.clone();
-            menu = menu.child(
-                Button::new(format!("{key}-opt-{value}"), text_label)
-                    .variant(Variant::Transparent)
-                    .size(Size::Small)
-                    .on_press(move |s: &mut S, _tx| cb(s, &value))
-                    .build(p, t)
-                    .role("option")
-                    .checked(selected),
-            );
+            let mut opt = row()
+                .key(format!("{key}-opt-{value}"))
+                .role("option")
+                .label(text_label.clone())
+                .checked(selected)
+                .focusable(true)
+                .items_center()
+                .justify_between()
+                .gap(8.0)
+                .px(8.0)
+                .py(6.0)
+                .radius(aiden_theme::generated::RADII.control)
+                .hover_fill(p.list_hover)
+                .on_press(move |s: &mut S| cb(s, &value))
+                .child(text(text_label).font(t.small).color(p.text));
+            if selected {
+                opt = opt.child(icon(&lucide::CHECK, 14.0).color(p.accent).a11y_hidden());
+            }
+            menu = menu.child(opt);
         }
         ctrl = ctrl.child(menu);
     }
@@ -792,24 +817,36 @@ fn gemini_voice_setup_dialog<S: 'static>(
                 })
                 .build(p, t),
         );
-    col()
-        .key("gemini-disclosure-dialog")
-        .role("dialog")
-        .label("Use Google Gemini for voice?")
-        .radius(aiden_theme::generated::RADII.dialog)
-        .fill(p.popover)
-        .px(24.0)
-        .py(20.0)
-        .child(text("Use Google Gemini for voice?").role("heading").font(t.heading2).color(p.text))
-        .child(
-            text(
-                "Choose exactly where Gemini appears, then review what leaves this device. You can change this later.",
+    let card = crate::with_shadows(
+        col()
+            .key("gemini-disclosure-dialog")
+            .role("dialog")
+            .label("Use Google Gemini for voice?")
+            .w(480.0)
+            .max_w(520.0)
+            .radius(aiden_theme::generated::RADII.dialog)
+            .fill(p.popover)
+            .border(1.0, p.border_field)
+            .px(24.0)
+            .py(20.0)
+            .child(text("Use Google Gemini for voice?").role("heading").font(t.heading2).color(p.text))
+            .child(
+                text(
+                    "Choose exactly where Gemini appears, then review what leaves this device. You can change this later.",
+                )
+                .font(t.regular)
+                .color(p.text2)
+                .mt(6.0)
+                .wrap(),
             )
-            .font(t.regular)
-            .color(p.text2)
-            .mt(6.0)
-            .wrap(),
-        )
-        .child(body.mt(16.0))
-        .child(footer.mt(20.0))
+            .child(body.mt(16.0))
+            .child(footer.mt(20.0)),
+        p.elevation.modal,
+    );
+    el().key("gemini-disclosure-overlay")
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .items_center()
+        .justify_center()
+        .paint_order(60)
+        .child(card)
 }

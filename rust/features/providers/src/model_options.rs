@@ -509,6 +509,11 @@ fn model_card<H: ProvidersHost + 'static>(e: &EditorUi, model_id: &str, disabled
             };
             let toggle_key = toggle_fn.clone();
             let trigger_for_item = trigger_for_menu.clone();
+            let mark = if is_checked {
+                rune::icon(&aiden_icons::lucide::CHECK, 14.0).color(p.text).a11y_hidden()
+            } else {
+                el().size(14.0, 14.0)
+            };
             menu = menu.child(
                 row()
                     .key(format!("provider-model-effort-level-{model_id}-{level}"))
@@ -516,10 +521,13 @@ fn model_card<H: ProvidersHost + 'static>(e: &EditorUi, model_id: &str, disabled
                     .label(lbl)
                     .checked(is_checked)
                     .focusable(true)
+                    .items_center()
+                    .gap(8.0)
                     .px(8.0)
                     .py(6.0)
                     .radius(RADII.menu)
                     .hover_fill(p.list_hover)
+                    .child(mark)
                     .child(text(lbl).font(t.regular).color(p.text))
                     .on_press(toggle_fn)
                     .on_key(move |s: &mut H, ev, tx| {

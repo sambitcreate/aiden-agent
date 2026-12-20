@@ -243,17 +243,29 @@ fn bot_advanced_view_impl<S: 'static>(
                     .key("ba-name-row")
                     .gap(8.0)
                     .child(
-                        text_input(&edits.name, t.regular)
-                            .key("ba-name-input")
-                            .role("textbox")
-                            .label("Name")
-                            .single_line()
-                            .color(p.text)
-                            .on_edit(move |s: &mut S| &mut access(s).name)
-                            .on_input_change(move |s: &mut S, _tx| {
-                                let value = access(s).name.text.clone();
-                                cb_name(s, BotAdvancedAction::EditName(value));
-                            }),
+                        row()
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .px(8.0)
+                            .py(6.0)
+                            .radius(aiden_theme::generated::RADII.control)
+                            .fill(p.input)
+                            .border(1.0, p.border_field)
+                            .child(
+                                text_input(&edits.name, t.regular)
+                                    .key("ba-name-input")
+                                    .role("textbox")
+                                    .label("Name")
+                                    .single_line()
+                                    .w_full()
+                                    .min_w(0.0)
+                                    .color(p.text)
+                                    .on_edit(move |s: &mut S| &mut access(s).name)
+                                    .on_input_change(move |s: &mut S, _tx| {
+                                        let value = access(s).name.text.clone();
+                                        cb_name(s, BotAdvancedAction::EditName(value));
+                                    }),
+                            ),
                     )
                     .child(
                         Button::new("ba-rename-done", "Done")
@@ -295,104 +307,16 @@ fn bot_advanced_view_impl<S: 'static>(
         );
     }
 
-    // All 12 headings in canonical order.
-    for heading in BOT_ADVANCED_HEADINGS {
-        root = root.child(
-            el().key(format!("ba-h2-{heading}"))
-                .role("heading")
-                .label((*heading).to_owned())
-                .child(text((*heading).to_owned()).font(t.strong).color(p.text)),
-        );
-    }
+    let section_heading = |heading: &str| {
+        el().key(format!("ba-h2-{heading}"))
+            .role("heading")
+            .label(heading.to_owned())
+            .pt(4.0)
+            .child(text(heading.to_owned()).font(t.strong).color(p.text))
+    };
 
-    // Platform-specific full-access description.
-    root = root.child(text(bot_full_access_description(&state.platform)).font(t.small).color(p.text2));
-
-    // Subtitle textbox.
-    root = root.child(match edits {
-        Some((edits, access)) => {
-            let cb_subtitle = on_action.clone();
-            text_input(&edits.subtitle, t.regular)
-                .key("ba-subtitle-input")
-                .role("textbox")
-                .label("Subtitle")
-                .placeholder("Subtitle".to_owned(), p.text2)
-                .single_line()
-                .color(p.text)
-                .on_edit(move |s: &mut S| &mut access(s).subtitle)
-                .on_input_change(move |s: &mut S, _tx| {
-                    let value = access(s).subtitle.text.clone();
-                    cb_subtitle(s, BotAdvancedAction::EditSubtitle(value));
-                })
-        }
-        None => el()
-            .key("ba-subtitle-input")
-            .role("textbox")
-            .label("Subtitle")
-            .child(text(state.display_description().to_owned()).font(t.regular).color(p.text)),
-    });
-
-    // Model + Photo model (hidden if model supports images) + Thinking (hidden if levels unknown).
-    let cb_model = on_action.clone();
-    root = root.child(
-        Button::new("ba-model-btn", &state.saved_model_label)
-            .aria_label("AI model")
-            .size(Size::Small)
-            .on_press(move |s: &mut S, _tx| cb_model(s, BotAdvancedAction::OpenModelPicker))
-            .build(p, t),
-    );
-    if !state.display_model_supports_images() {
-        let cb_photos = on_action.clone();
-        root = root.child(
-            Button::new("ba-vision-btn", "Model for photos")
-                .size(Size::Small)
-                .on_press(move |s: &mut S, _tx| cb_photos(s, BotAdvancedAction::OpenPhotoModelPicker))
-                .build(p, t),
-        );
-    }
-    if let Some(levels) = &state.supported_thinking_levels
-        && let Some((effective, note)) = resolve_effective_thinking_level(state.display_thinking_level(), levels)
-    {
-        root = root.child(
-            el().key("ba-thinking")
-                .role("combobox")
-                .label("Thinking")
-                .child(text(effective.label().to_owned()).font(t.small).color(p.text)),
-        );
-        let cb_level = on_action.clone();
-        let choices: Vec<Choice> = levels.iter().map(|level| Choice::new(level.key(), level.label())).collect();
-        let offered = levels.clone();
-        root = root.child(segmented(
-            "ba-thinking-levels",
-            "Thinking level",
-            &choices,
-            effective.key(),
-            move |s: &mut S, value: &str| {
-                if let Some(level) = offered.iter().find(|level| level.key() == value) {
-                    cb_level(s, BotAdvancedAction::SetThinking(*level));
-                }
-            },
-            p,
-            t,
-        ));
-        if let Some(n) = note {
-            root = root.child(text(n).font(t.small).color(p.text2));
-        }
-    }
-
-    // Disabled tools list.
-    for tool in &state.draft.disabled_tools {
-        let t_name = tool.clone();
-        let cb_en = on_action.clone();
-        root = root.child(
-            Button::new(format!("ba-enable-{tool}"), format!("Turn on {tool}"))
-                .size(Size::Small)
-                .on_press(move |s: &mut S, _tx| cb_en(s, BotAdvancedAction::EnableTool(t_name.clone())))
-                .build(p, t),
-        );
-    }
-
-    // Notifications switch + Quiet hours button.
+    // 1. Notifications
+    root = root.child(section_heading(BOT_ADVANCED_HEADINGS[0]));
     let notif_on = state.interruptions.daily_limit > 0;
     let cb_notif = on_action.clone();
     root = root.child(switch(
@@ -413,7 +337,87 @@ fn bot_advanced_view_impl<S: 'static>(
             .build(p, t),
     );
 
-    // Bot messaging switch.
+    // 2. Open work
+    root = root.child(section_heading(BOT_ADVANCED_HEADINGS[1]));
+
+    // 3. Memory
+    root = root.child(section_heading(BOT_ADVANCED_HEADINGS[2]));
+
+    // 4. Model
+    root = root.child(section_heading(BOT_ADVANCED_HEADINGS[3]));
+    let cb_model = on_action.clone();
+    root = root.child(
+        Button::new("ba-model-btn", &state.saved_model_label)
+            .aria_label("AI model")
+            .size(Size::Small)
+            .on_press(move |s: &mut S, _tx| cb_model(s, BotAdvancedAction::OpenModelPicker))
+            .build(p, t),
+    );
+    if !state.display_model_supports_images() {
+        let cb_photos = on_action.clone();
+        root = root.child(
+            Button::new("ba-vision-btn", "Model for photos")
+                .size(Size::Small)
+                .on_press(move |s: &mut S, _tx| cb_photos(s, BotAdvancedAction::OpenPhotoModelPicker))
+                .build(p, t),
+        );
+    }
+    if let Some(levels) = &state.supported_thinking_levels
+        && let Some((effective, note)) = resolve_effective_thinking_level(state.display_thinking_level(), levels)
+    {
+        let cb_level = on_action.clone();
+        let choices: Vec<Choice> = levels.iter().map(|level| Choice::new(level.key(), level.label())).collect();
+        let offered = levels.clone();
+        root = root.child(col().gap(4.0).child(text("Thinking").font(t.small).color(p.text2)).child(segmented(
+            "ba-thinking-levels",
+            "Thinking level",
+            &choices,
+            effective.key(),
+            move |s: &mut S, value: &str| {
+                if let Some(level) = offered.iter().find(|level| level.key() == value) {
+                    cb_level(s, BotAdvancedAction::SetThinking(*level));
+                }
+            },
+            p,
+            t,
+        )));
+        if let Some(n) = note {
+            root = root.child(text(n).font(t.small).color(p.text2));
+        }
+    }
+
+    // 5. Health
+    root = root.child(section_heading(BOT_ADVANCED_HEADINGS[4]));
+
+    // 6. Permissions
+    root = root.child(section_heading(BOT_ADVANCED_HEADINGS[5]));
+    root = root.child(text(bot_full_access_description(&state.platform)).font(t.small).color(p.text2).wrap());
+    let cb_places = on_action.clone();
+    root = root.child(
+        row()
+            .items_center()
+            .flex_wrap()
+            .gap(8.0)
+            .child(
+                Button::new("ba-chat-places-btn", "Start chats in workspaces")
+                    .size(Size::Small)
+                    .variant(Variant::Transparent)
+                    .on_press(move |s: &mut S, _tx| cb_places(s, BotAdvancedAction::OpenChatPlaces))
+                    .build(p, t),
+            )
+            .child(text(state.chat_places_summary.clone()).font(t.small).color(p.text2)),
+    );
+    let cb_appr = on_action.clone();
+    root = root.child(
+        Button::new("ba-approvals-btn", "Approvals")
+            .size(Size::Small)
+            .variant(Variant::Transparent)
+            .on_press(move |s: &mut S, _tx| cb_appr(s, BotAdvancedAction::OpenApprovalsSettings))
+            .build(p, t),
+    );
+
+    // 7. Replies
+    root = root.child(section_heading(BOT_ADVANCED_HEADINGS[6]));
     let msg_on = state.bot_messaging_both_on();
     if state.global_bot_messaging_enabled {
         let cb_msg = on_action.clone();
@@ -438,44 +442,77 @@ fn bot_advanced_view_impl<S: 'static>(
             .child(
                 text("Bot messaging is off for every Bot in Settings → Approvals → Advanced.")
                     .font(t.small)
-                    .color(p.text3),
+                    .color(p.text3)
+                    .wrap(),
             );
     }
 
-    // Where it may start ordinary chats.
-    let cb_places = on_action.clone();
+    // 8. Instructions
+    root = root.child(section_heading(BOT_ADVANCED_HEADINGS[7]));
+    root = root.child(match edits {
+        Some((edits, access)) => {
+            let cb_subtitle = on_action.clone();
+            row()
+                .w_full()
+                .min_w(0.0)
+                .px(8.0)
+                .py(6.0)
+                .radius(aiden_theme::generated::RADII.control)
+                .fill(p.input)
+                .border(1.0, p.border_field)
+                .child(
+                    text_input(&edits.subtitle, t.regular)
+                        .key("ba-subtitle-input")
+                        .role("textbox")
+                        .label("Subtitle")
+                        .placeholder("Subtitle".to_owned(), p.text2)
+                        .single_line()
+                        .w_full()
+                        .min_w(0.0)
+                        .color(p.text)
+                        .on_edit(move |s: &mut S| &mut access(s).subtitle)
+                        .on_input_change(move |s: &mut S, _tx| {
+                            let value = access(s).subtitle.text.clone();
+                            cb_subtitle(s, BotAdvancedAction::EditSubtitle(value));
+                        }),
+                )
+        }
+        None => el()
+            .key("ba-subtitle-input")
+            .role("textbox")
+            .label("Subtitle")
+            .child(text(state.display_description().to_owned()).font(t.regular).color(p.text)),
+    });
+
+    // 9. How other Bots see it
+    root = root.child(section_heading(BOT_ADVANCED_HEADINGS[8]));
+    let cb_look = on_action.clone();
     root = root.child(
-        row()
-            .items_center()
-            .gap(8.0)
-            .child(
-                Button::new("ba-chat-places-btn", "Start chats in workspaces")
-                    .size(Size::Small)
-                    .variant(Variant::Transparent)
-                    .on_press(move |s: &mut S, _tx| cb_places(s, BotAdvancedAction::OpenChatPlaces))
-                    .build(p, t),
-            )
-            .child(text(state.chat_places_summary.clone()).font(t.small).color(p.text2)),
+        Button::new("ba-default-look", "Default look")
+            .size(Size::Small)
+            .variant(Variant::Transparent)
+            .on_press(move |s: &mut S, _tx| cb_look(s, BotAdvancedAction::ResetDefaultLook))
+            .build(p, t),
     );
 
-    // Approvals link + Default look reset.
-    let cb_appr = on_action.clone();
-    let cb_look = on_action.clone();
-    root = root
-        .child(
-            Button::new("ba-approvals-btn", "Approvals")
+    // 10. Tools
+    root = root.child(section_heading(BOT_ADVANCED_HEADINGS[9]));
+    for tool in &state.draft.disabled_tools {
+        let t_name = tool.clone();
+        let cb_en = on_action.clone();
+        root = root.child(
+            Button::new(format!("ba-enable-{tool}"), format!("Turn on {tool}"))
                 .size(Size::Small)
-                .variant(Variant::Transparent)
-                .on_press(move |s: &mut S, _tx| cb_appr(s, BotAdvancedAction::OpenApprovalsSettings))
-                .build(p, t),
-        )
-        .child(
-            Button::new("ba-default-look", "Default look")
-                .size(Size::Small)
-                .variant(Variant::Transparent)
-                .on_press(move |s: &mut S, _tx| cb_look(s, BotAdvancedAction::ResetDefaultLook))
+                .on_press(move |s: &mut S, _tx| cb_en(s, BotAdvancedAction::EnableTool(t_name.clone())))
                 .build(p, t),
         );
+    }
+
+    // 11. Spending
+    root = root.child(section_heading(BOT_ADVANCED_HEADINGS[10]));
+
+    // 12. Clear
+    root = root.child(section_heading(BOT_ADVANCED_HEADINGS[11]));
 
     // Unsaved changes bar (only shown when draft is dirty).
     if state.draft.is_dirty() {

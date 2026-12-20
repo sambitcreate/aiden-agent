@@ -1031,11 +1031,37 @@ pub fn bot_connector_watches_view_with_edits<S: 'static>(
                 let value = access(s).prompt.text.clone();
                 cb_prompt(s, ConnectorWatchEdit::Prompt(value));
             });
-        let mut form = col().key("cw-form").gap(6.0).child(name_input).child(prompt_input);
+        let field_box = |input: El| {
+            row()
+                .w_full()
+                .min_w(0.0)
+                .px(8.0)
+                .py(6.0)
+                .radius(aiden_theme::generated::RADII.control)
+                .fill(p.input)
+                .border(1.0, p.border_field)
+                .child(input.w_full().min_w(0.0))
+        };
+        let mut form = col()
+            .key("cw-form")
+            .w_full()
+            .min_w(0.0)
+            .gap(8.0)
+            .padding(12.0)
+            .radius(aiden_theme::generated::RADII.card)
+            .fill(p.popover)
+            .border(1.0, p.border_field)
+            .child(field_box(name_input))
+            .child(field_box(prompt_input));
 
         if draft.editing_id.is_none() {
-            let mut templates =
-                row().gap(6.0).items_center().child(text("What to watch".to_owned()).font(t.small).color(p.text2));
+            let mut templates = row()
+                .w_full()
+                .min_w(0.0)
+                .flex_wrap()
+                .gap(6.0)
+                .items_center()
+                .child(text("What to watch".to_owned()).font(t.small).color(p.text2));
             for tpl in &state.templates {
                 let selected = tpl.id == draft.template_id;
                 let unavailable = !tpl.available;
@@ -1043,14 +1069,20 @@ pub fn bot_connector_watches_view_with_edits<S: 'static>(
                 let label = tpl.label.clone();
                 let cb = on_edit.clone();
                 templates = templates.child(
-                    el().key(format!("cw-template-{}", tpl.id))
+                    row()
+                        .key(format!("cw-template-{}", tpl.id))
                         .role("option")
                         .label(label.clone())
                         .disabled(unavailable || frozen)
                         .focus_selected(selected)
                         .focusable(!unavailable && !frozen)
+                        .items_center()
+                        .gap(6.0)
                         .px(8.0)
-                        .py(4.0)
+                        .py(5.0)
+                        .radius(aiden_theme::generated::RADII.control)
+                        .fill(if selected { p.list_selection } else { p.control })
+                        .hover_fill(if selected { p.list_selection } else { p.control_hover })
                         .on_press(move |s: &mut S| {
                             if !unavailable {
                                 cb(s, ConnectorWatchEdit::Template(id.clone()))
@@ -1069,6 +1101,9 @@ pub fn bot_connector_watches_view_with_edits<S: 'static>(
         let submit_label = if draft.editing_id.is_some() { "Save watch" } else { "Add watch" };
         form = form.child(
             row()
+                .w_full()
+                .min_w(0.0)
+                .flex_wrap()
                 .gap(8.0)
                 .child(
                     Button::new("cw-discover", "Find sources")
@@ -1122,14 +1157,22 @@ pub fn bot_connector_watches_view_with_edits<S: 'static>(
                     let label = choice.display_label();
                     let cb = on_edit.clone();
                     sources = sources.child(
-                        el().key(format!("cw-source-{}", choice.id))
+                        row()
+                            .key(format!("cw-source-{}", choice.id))
                             .role("option")
                             .label(label.clone())
+                            .w_full()
+                            .min_w(0.0)
+                            .items_center()
+                            .gap(6.0)
                             .disabled(!available)
                             .focusable(available)
                             .focus_selected(selected)
                             .px(8.0)
-                            .py(4.0)
+                            .py(5.0)
+                            .radius(aiden_theme::generated::RADII.control)
+                            .fill(if selected { p.list_selection } else { p.control })
+                            .hover_fill(if selected { p.list_selection } else { p.control_hover })
                             .on_press(move |s: &mut S| cb(s, ConnectorWatchEdit::SourceChoice(id.clone())))
                             .child(text(label).font(t.small).color(if available { p.text } else { p.text3 })),
                     );
@@ -1145,7 +1188,7 @@ pub fn bot_connector_watches_view_with_edits<S: 'static>(
                     .color(p.text2),
             );
             let cb_look = on_edit.clone();
-            form = form.child(
+            form = form.child(field_box(
                 text_input(&edits.look_ahead_minutes, t.regular)
                     .key("cw-lookahead")
                     .role("spinbutton")
@@ -1158,9 +1201,9 @@ pub fn bot_connector_watches_view_with_edits<S: 'static>(
                         let value = access(s).look_ahead_minutes.text.clone();
                         cb_look(s, ConnectorWatchEdit::LookAheadMinutes(value));
                     }),
-            );
+            ));
             let cb_tz = on_edit.clone();
-            form = form.child(
+            form = form.child(field_box(
                 text_input(&edits.timezone, t.regular)
                     .key("cw-timezone")
                     .role("textbox")
@@ -1173,7 +1216,7 @@ pub fn bot_connector_watches_view_with_edits<S: 'static>(
                         let value = access(s).timezone.text.clone();
                         cb_tz(s, ConnectorWatchEdit::Timezone(value));
                     }),
-            );
+            ));
         } else {
             form = form.child(
                 text("The first successful Mail check records a baseline without waking the Bot.")
@@ -1181,7 +1224,7 @@ pub fn bot_connector_watches_view_with_edits<S: 'static>(
                     .color(p.text2),
             );
             let cb_sender = on_edit.clone();
-            form = form.child(
+            form = form.child(field_box(
                 text_input(&edits.sender, t.regular)
                     .key("cw-sender")
                     .role("textbox")
@@ -1194,9 +1237,9 @@ pub fn bot_connector_watches_view_with_edits<S: 'static>(
                         let value = access(s).sender.text.clone();
                         cb_sender(s, ConnectorWatchEdit::Sender(value));
                     }),
-            );
+            ));
             let cb_subject = on_edit.clone();
-            form = form.child(
+            form = form.child(field_box(
                 text_input(&edits.subject, t.regular)
                     .key("cw-subject")
                     .role("textbox")
@@ -1209,7 +1252,7 @@ pub fn bot_connector_watches_view_with_edits<S: 'static>(
                         let value = access(s).subject.text.clone();
                         cb_subject(s, ConnectorWatchEdit::Subject(value));
                     }),
-            );
+            ));
             let next_unread = !draft.unread_only;
             let cb_unread = on_edit.clone();
             form = form.child(el().key("cw-unread-row").child(switch(
@@ -1222,7 +1265,7 @@ pub fn bot_connector_watches_view_with_edits<S: 'static>(
         }
 
         form = form.child(text("Check every".to_owned()).font(t.small).color(p.text2));
-        let mut intervals = row().key("cw-intervals").gap(4.0);
+        let mut intervals = row().key("cw-intervals").w_full().min_w(0.0).flex_wrap().gap(4.0);
         for minutes in [15u32, 30, 60] {
             let selected = draft.every_minutes == minutes;
             let cb = on_edit.clone();

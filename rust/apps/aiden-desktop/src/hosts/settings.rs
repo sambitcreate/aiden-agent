@@ -53,6 +53,9 @@ impl SettingsHost for App {
     fn settings_look(&self) -> aiden_feature_settings::Look {
         aiden_feature_settings::Look::applied(&self.applied, self.applied.reduce_motion)
     }
+    fn app_icon(&self) -> Option<rune::Pixels> {
+        crate::hosts::shell::app_icon_pixels()
+    }
     fn settings_capabilities(&self) -> SettingsCapabilities {
         let mut caps = settings_capabilities_for(self.env.platform);
         caps.devices = self.devices.devices_enabled();

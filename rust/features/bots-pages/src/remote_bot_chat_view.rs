@@ -15,7 +15,9 @@ use aiden_ui::ShapeExt as _;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::pal::Tone;
 use aiden_ui::{Pal, Type};
-use rune::{El, Key, KeyEvent, TextEdit, TextHighlight, Tx, col, edit_access, el, row, text_input};
+use rune::{
+    Align, El, Key, KeyEvent, ScrollSpec, Side, TextEdit, TextHighlight, Tx, col, edit_access, el, row, text_input,
+};
 use serde_json::Value;
 
 use crate::approvals::BotApprovalPrompt;
@@ -631,6 +633,8 @@ pub struct RemoteBotChatViewState {
     pub seen: RemoteBotSeen,
     pub shown_reply_at: Option<i64>,
     pub images_loaded: HashMap<String, String>,
+    /// Host-decoded `rune::Image` previews keyed by transcript image row `id`.
+    pub shared_images: HashMap<String, rune::Image>,
     pub images_gone: HashSet<String>,
     image_reads: HashSet<String>,
     image_failures: HashMap<String, u8>,
@@ -696,6 +700,7 @@ impl Default for RemoteBotChatViewState {
             seen: RemoteBotSeen::default(),
             shown_reply_at: None,
             images_loaded: HashMap::new(),
+            shared_images: HashMap::new(),
             images_gone: HashSet::new(),
             image_reads: HashSet::new(),
             image_failures: HashMap::new(),
@@ -2288,7 +2293,16 @@ pub fn remote_bot_chat_view_with_hooks<S: 'static>(
     p: &Pal,
     t: &Type,
 ) -> El {
-    let mut root = col().key("remote-bot-chat-view").gap(8.0).padding(12.0).focusable(true);
+    let mut root = col()
+        .key("remote-bot-chat-view")
+        .w_full()
+        .h_full()
+        .min_w(0.0)
+        .min_h(0.0)
+        .fill(p.window_base)
+        .gap(8.0)
+        .padding(12.0)
+        .focusable(true);
     let all_bots = || Some(("rb-all-bots", "All Bots", Variant::Filled, RemoteBotChatAction::OpenBotList));
     let host = &state.host_name;
 
@@ -2365,16 +2379,66 @@ pub fn remote_bot_chat_view_with_hooks<S: 'static>(
             tx.select_all_text("rb-find-input");
         })
         .build(p, t);
-    root = root.child(
-        row()
-            .key("rb-header")
-            .gap(8.0)
-            .items_center()
-            .child(avatar_el)
-            .child(styled(state.bot_name.clone(), t.strong, p.text))
-            .child(styled(format!("on {}", state.host_name), t.small, p.text3))
-            .child(find_btn),
-    );
+    let mut header = row()
+        .key("rb-header")
+        .w_full()
+        .min_w(0.0)
+        .gap(8.0)
+        .items_center()
+        .child(avatar_el)
+        .child(styled(state.bot_name.clone(), t.strong, p.text))
+        .child(styled(format!("on {}", state.host_name), t.small, p.text3))
+        .child(el().grow(1.0).min_w(0.0))
+        .child(find_btn);
+    if state.serves_handoffs() {
+        let cb_open = on_action.clone();
+        let label = format!("More for {}", state.bot_name);
+        let menu_btn = Button::<S>::new("rb-more", "More")
+            .aria_label(label)
+            .icon(&aiden_icons::lucide::ELLIPSIS)
+            .icon_only()
+            .size(Size::Small)
+            .variant(Variant::Bar)
+            .disabled(state.is_busy(RemoteBotOperation::Pause))
+            .on_press(move |s: &mut S, _tx: &mut Tx| {
+                cb_open(s, RemoteBotChatAction::ToggleMoreMenu);
+            })
+            .build(p, t);
+        header = header.child(menu_btn);
+    }
+    root = root.child(header);
+    if state.serves_handoffs() && state.more_menu_open {
+        let label = format!("More for {}", state.bot_name);
+        let item_label = if paused { "Resume Bot" } else { "Pause Bot" };
+        let cb_item = on_action.clone();
+        let action = if paused { RemoteBotChatAction::Unpause } else { RemoteBotChatAction::Pause };
+        root = root.child(crate::with_shadows(
+            col()
+                .key("rb-more-menu")
+                .role("menu")
+                .label(label)
+                .gap(2.0)
+                .padding(4.0)
+                .radius(aiden_theme::generated::RADII.popover)
+                .fill(p.popover)
+                .border(1.0, p.border_field)
+                .anchored("rb-more".to_owned(), Side::Bottom, Align::End, 4.0)
+                .raise()
+                .child(
+                    el().key("rb-more-pause")
+                        .role("menuitem")
+                        .label(item_label)
+                        .px(8.0)
+                        .py(6.0)
+                        .radius(aiden_theme::generated::RADII.control)
+                        .hover_fill(p.list_hover)
+                        .focusable(true)
+                        .on_press(move |s: &mut S| cb_item(s, action.clone()))
+                        .child(styled(item_label.to_owned(), t.small, p.text)),
+                ),
+            p.elevation.popover,
+        ));
+    }
     let (find_rows, find_total) = if state.find_open { state.find_row_matches() } else { (Vec::new(), 0) };
     let active_match_index = if find_total == 0 { 0 } else { state.find_match_index.min(find_total - 1) };
     let active_match_key = find_rows
@@ -2408,6 +2472,8 @@ pub fn remote_bot_chat_view_with_hooks<S: 'static>(
             .role("searchbox")
             .label("Find in chat")
             .single_line()
+            .grow(1.0)
+            .min_w(0.0)
             .placeholder("Find in chat".to_owned(), p.text2)
             .color(p.text)
             .on_edit(edit_access(move |s: &mut S| &mut edits_access(s).find_query))
@@ -2502,37 +2568,6 @@ pub fn remote_bot_chat_view_with_hooks<S: 'static>(
                 .child(close_btn),
         );
     }
-    if state.serves_handoffs() {
-        let cb_open = on_action.clone();
-        let label = format!("More for {}", state.bot_name);
-        let menu_btn = Button::<S>::new("rb-more", "More")
-            .aria_label(label.clone())
-            .icon(&aiden_icons::lucide::ELLIPSIS)
-            .icon_only()
-            .size(Size::Small)
-            .variant(Variant::Bar)
-            .disabled(state.is_busy(RemoteBotOperation::Pause))
-            .on_press(move |s: &mut S, _tx: &mut Tx| {
-                cb_open(s, RemoteBotChatAction::ToggleMoreMenu);
-            })
-            .build(p, t);
-        root = root.child(menu_btn);
-        if state.more_menu_open {
-            let item_label = if paused { "Resume Bot" } else { "Pause Bot" };
-            let cb_item = on_action.clone();
-            let action = if paused { RemoteBotChatAction::Unpause } else { RemoteBotChatAction::Pause };
-            root = root.child(
-                el().key("rb-more-menu").role("menu").label(label).child(
-                    el().key("rb-more-pause")
-                        .role("menuitem")
-                        .label(item_label)
-                        .focusable(true)
-                        .on_press(move |s: &mut S| cb_item(s, action.clone()))
-                        .child(styled(item_label.to_owned(), t.small, p.text)),
-                ),
-            );
-        }
-    }
 
     // Reconnecting notice and Load older row above the transcript.
     if state.follower.stream == RemoteBotStream::Waiting {
@@ -2571,7 +2606,16 @@ pub fn remote_bot_chat_view_with_hooks<S: 'static>(
         (state.find_open && !state.find_query.trim().is_empty()).then_some(state.find_query.as_str());
     let row_match_start =
         |key: &str| -> Option<usize> { find_rows.iter().find(|r| r.row_key == key && r.count > 0).map(|r| r.start) };
-    let mut transcript = col().key("remote-bot-transcript").role("region").label("Chat").gap(6.0);
+    let mut transcript = col()
+        .key("remote-bot-transcript")
+        .role("region")
+        .label("Chat")
+        .w_full()
+        .min_w(0.0)
+        .grow(1.0)
+        .min_h(0.0)
+        .scroll(ScrollSpec { stick_bottom: true })
+        .gap(6.0);
     for row_item in &rows {
         match row_item {
             BotTranscriptRow::User { id, text: body } => {
@@ -2679,9 +2723,37 @@ pub fn remote_bot_chat_view_with_hooks<S: 'static>(
             BotTranscriptRow::Image { id, name, data, .. } => {
                 if data.is_empty() {
                     transcript = transcript.child(styled(name.clone(), t.small, p.text2).key(format!("rb-img-{id}")));
+                } else if let Some(image) = state.shared_images.get(id) {
+                    let mut picture = el()
+                        .key(format!("rb-img-{id}"))
+                        .role("img")
+                        .label(name.clone())
+                        .squircle(aiden_theme::generated::RADII.card)
+                        .pixels(image.pixels());
+                    if let Some([w, h]) = image.size() {
+                        let (w, h) = ((w as f32).max(1.0), (h as f32).max(1.0));
+                        let scale = (320.0 / w).min(240.0 / h).min(1.0);
+                        picture = picture.w(w * scale).h(h * scale);
+                    } else {
+                        picture = picture.size(160.0, 120.0);
+                    }
+                    transcript = transcript.child(picture);
                 } else {
-                    transcript = transcript
-                        .child(el().key(format!("rb-img-{id}")).role("img").label(name.clone()).size(40.0, 40.0));
+                    transcript = transcript.child(
+                        row()
+                            .key(format!("rb-img-{id}"))
+                            .role("img")
+                            .label(name.clone())
+                            .items_center()
+                            .gap(6.0)
+                            .px(10.0)
+                            .py(8.0)
+                            .radius(aiden_theme::generated::RADII.control)
+                            .fill(p.control)
+                            .border(1.0, p.border_field)
+                            .child(rune::icon(&aiden_icons::lucide::IMAGE, 16.0).color(p.text2).a11y_hidden())
+                            .child(styled(name.clone(), t.small, p.text2)),
+                    );
                 }
             }
             BotTranscriptRow::MemoryUpdate { id } => {
@@ -2754,7 +2826,13 @@ pub fn remote_bot_chat_view_with_hooks<S: 'static>(
                         .key(format!("rb-proposal-{id}"))
                         .role("group")
                         .label(format!("Routine suggestion: {name}"))
-                        .gap(4.0)
+                        .w_full()
+                        .min_w(0.0)
+                        .gap(6.0)
+                        .padding(12.0)
+                        .radius(aiden_theme::generated::RADII.card)
+                        .fill(p.popover)
+                        .border(1.0, p.border_field)
                         .child(styled("Add a routine?".to_owned(), t.strong, p.text))
                         .child(styled(format!("{name} · {label_when}"), t.small, p.text))
                         .child(styled(prompt, t.small, p.text2))
@@ -2845,7 +2923,13 @@ pub fn remote_bot_chat_view_with_hooks<S: 'static>(
                 .key("rb-paused-card")
                 .role("group")
                 .label(title.clone())
-                .gap(4.0)
+                .w_full()
+                .min_w(0.0)
+                .gap(6.0)
+                .padding(12.0)
+                .radius(aiden_theme::generated::RADII.card)
+                .fill(p.popover)
+                .border(1.0, p.border_field)
                 .child(styled(title, t.strong, p.text))
                 .child(styled(
                     format!("{} won’t reply or run routines until you resume it.", state.bot_name),
@@ -2934,7 +3018,15 @@ pub fn remote_bot_chat_view_with_hooks<S: 'static>(
     if state.question_on_show() {
         if let Some(q) = state.question_on_card() {
             let answering = state.is_busy(RemoteBotOperation::Answer);
-            let mut qcard = col().key("rb-question-card").gap(6.0);
+            let mut qcard = col()
+                .key("rb-question-card")
+                .w_full()
+                .min_w(0.0)
+                .gap(6.0)
+                .padding(12.0)
+                .radius(aiden_theme::generated::RADII.card)
+                .fill(p.popover)
+                .border(1.0, p.border_field);
             qcard = qcard.child(el().key("rb-question-title").role("heading").label(q.question.clone()).child(styled(
                 q.question.clone(),
                 t.strong,
@@ -2986,7 +3078,17 @@ pub fn remote_bot_chat_view_with_hooks<S: 'static>(
                         let value = edits_access(s).question_custom.text.clone();
                         cb_text(s, BotPaneText::QuestionCustom(value));
                     });
-                qcard = qcard.child(input);
+                qcard = qcard.child(
+                    row()
+                        .w_full()
+                        .min_w(0.0)
+                        .px(10.0)
+                        .py(6.0)
+                        .radius(aiden_theme::generated::RADII.control)
+                        .fill(p.input)
+                        .border(1.0, p.border_field)
+                        .child(input.w_full().min_w(0.0)),
+                );
             }
             let more = state.pending_question().is_some_and(|prompt| state.question.index + 1 < prompt.questions.len());
             let cb_submit = on_action.clone();
@@ -3054,14 +3156,26 @@ pub fn remote_bot_chat_view_with_hooks<S: 'static>(
                 };
                 cb_enter(s, action);
             });
-        root = root.child(input);
+        let mut composer_card = col()
+            .key("rb-composer-card")
+            .w_full()
+            .min_w(0.0)
+            .radius(aiden_theme::generated::RADII.card)
+            .fill(p.input)
+            .border(1.0, p.border_field)
+            .px(12.0)
+            .py(10.0)
+            .gap(8.0)
+            .child(input.w_full().min_w(0.0));
         match state.attachments.len() {
             0 => {}
-            1 => root = root.child(styled("1 attachment is ready.".to_owned(), t.small, p.text2)),
-            count => root = root.child(styled(format!("{count} attachments are ready."), t.small, p.text2)),
+            1 => composer_card = composer_card.child(styled("1 attachment is ready.".to_owned(), t.small, p.text2)),
+            count => {
+                composer_card = composer_card.child(styled(format!("{count} attachments are ready."), t.small, p.text2))
+            }
         }
         if !state.attachments.is_empty() {
-            let mut chips = row().key("rb-attachments").gap(6.0).items_center();
+            let mut chips = row().key("rb-attachments").w_full().min_w(0.0).flex_wrap().gap(6.0).items_center();
             for (index, att) in state.attachments.iter().enumerate() {
                 let cb_rm = on_action.clone();
                 chips = chips.child(
@@ -3086,7 +3200,7 @@ pub fn remote_bot_chat_view_with_hooks<S: 'static>(
                         ),
                 );
             }
-            root = root.child(chips);
+            composer_card = composer_card.child(chips);
         }
         let nothing_to_send = state.draft.trim().is_empty() && state.attachments.is_empty();
         let mut actions = row().key("rb-composer-actions").gap(6.0).items_center();
@@ -3158,7 +3272,8 @@ pub fn remote_bot_chat_view_with_hooks<S: 'static>(
                 t,
             ));
         }
-        root = root.child(actions);
+        composer_card = composer_card.child(actions);
+        root = root.child(composer_card);
     }
 
     if !state.toasts.is_empty() {
@@ -3336,19 +3451,28 @@ fn message_row<S: 'static>(
             el().key(format!("rb-message-{}-{id}", label.to_lowercase()))
                 .role("menuitem")
                 .label(label)
+                .px(8.0)
+                .py(6.0)
+                .radius(aiden_theme::generated::RADII.control)
+                .hover_fill(p.list_hover)
                 .focusable(true)
                 .on_press(move |s: &mut S| cb(s, action.clone()))
                 .child(styled(label.to_owned(), t.small, p.text))
         };
-        line = line.child(
+        line = line.child(crate::with_shadows(
             col()
                 .key(format!("rb-message-menu-{id}"))
                 .role("menu")
                 .label("Message actions")
                 .gap(2.0)
+                .padding(4.0)
+                .radius(aiden_theme::generated::RADII.popover)
+                .fill(p.popover)
+                .border(1.0, p.border_field)
                 .child(item("Copy", RemoteBotChatAction::Copy { text: body.to_owned() }))
                 .child(item("Reply", RemoteBotChatAction::Reply { text: body.to_owned() })),
-        );
+            p.elevation.popover,
+        ));
     }
     line
 }
@@ -3374,7 +3498,13 @@ fn remote_connect_card<S: 'static>(
         .key(format!("rb-connect-{id}"))
         .role("group")
         .label(label.clone())
-        .gap(4.0)
+        .w_full()
+        .min_w(0.0)
+        .gap(6.0)
+        .padding(12.0)
+        .radius(aiden_theme::generated::RADII.card)
+        .fill(p.popover)
+        .border(1.0, p.border_field)
         .child(styled(name, t.small, p.text));
     if let Some(settled) = settled {
         return body.child(styled(settled.to_owned(), t.small, p.text2));
@@ -3406,7 +3536,13 @@ fn remote_interrupted_card<S: 'static>(
         .key("rb-interrupted-card")
         .role("group")
         .label(format!("{} was interrupted", state.bot_name))
-        .gap(4.0)
+        .w_full()
+        .min_w(0.0)
+        .gap(6.0)
+        .padding(12.0)
+        .radius(aiden_theme::generated::RADII.card)
+        .fill(p.popover)
+        .border(1.0, p.border_field)
         .child(styled(BOT_INTERRUPTED_TEXT.to_owned(), t.strong, p.text));
     if access_changed {
         card = card.child(styled(BOT_ACCESS_CHANGED_TEXT.to_owned(), t.small, p.text2));
@@ -3498,7 +3634,18 @@ fn remote_handoff_card<S: 'static>(
         lines.push(styled(note, t.small, p.text3));
     }
     lines.push(row().gap(8.0).children(actions));
-    col().key("rb-handoff-card").role("group").label(format!("{name} needs you")).gap(4.0).children(lines)
+    col()
+        .key("rb-handoff-card")
+        .role("group")
+        .label(format!("{name} needs you"))
+        .w_full()
+        .min_w(0.0)
+        .gap(6.0)
+        .padding(12.0)
+        .radius(aiden_theme::generated::RADII.card)
+        .fill(p.popover)
+        .border(1.0, p.border_field)
+        .children(lines)
 }
 
 fn remote_approval_card<S: 'static>(
@@ -3540,7 +3687,13 @@ fn remote_approval_card<S: 'static>(
         .key("rb-approval-card")
         .role("region")
         .label(approval_card_label(&state.bot_name, &prompt))
-        .gap(4.0)
+        .w_full()
+        .min_w(0.0)
+        .gap(6.0)
+        .padding(12.0)
+        .radius(aiden_theme::generated::RADII.card)
+        .fill(p.popover)
+        .border(1.0, p.border_field)
         .children(children)
 }
 
@@ -3580,43 +3733,73 @@ fn remote_access_card<S: 'static>(
             let always = answer("always");
             let hint =
                 format!("{} can use this folder from now on. Remove it in Settings → Approvals.", state.bot_name);
-            let item = el()
+            let item = col()
                 .key("rb-access-always")
                 .role("menuitem")
                 .label("Always for this folder")
+                .gap(2.0)
+                .px(8.0)
+                .py(6.0)
+                .radius(aiden_theme::generated::RADII.control)
+                .hover_fill(p.list_hover)
                 .focusable(true)
                 .on_press(move |s: &mut S| cb_always(s, always.clone()))
                 .child(styled("Always for this folder".to_owned(), t.small, p.text))
-                .child(styled(hint, t.small, p.text3));
-            buttons = buttons.child(col().key("rb-access-menu").role("menu").child(item));
+                .child(styled(hint, t.small, p.text3).w_full().min_w(0.0).wrap());
+            buttons = buttons.child(crate::with_shadows(
+                col()
+                    .key("rb-access-menu")
+                    .role("menu")
+                    .padding(4.0)
+                    .radius(aiden_theme::generated::RADII.popover)
+                    .fill(p.popover)
+                    .border(1.0, p.border_field)
+                    .anchored("rb-access-more".to_owned(), Side::Bottom, Align::End, 4.0)
+                    .raise()
+                    .child(item),
+                p.elevation.popover,
+            ));
         }
     }
     children.push(buttons);
-    col().key("rb-access-card").role("group").label(label).gap(4.0).children(children)
+    col()
+        .key("rb-access-card")
+        .role("group")
+        .label(label)
+        .w_full()
+        .min_w(0.0)
+        .gap(6.0)
+        .padding(12.0)
+        .radius(aiden_theme::generated::RADII.card)
+        .fill(p.popover)
+        .border(1.0, p.border_field)
+        .children(children)
 }
 
 /// The plan's steps and, one row per action, what it covers.
 fn remote_plan_review(plan: &BotPlanView, active: bool, p: &Pal, t: &Type) -> [El; 2] {
-    let mut steps = col().key("rb-plan-steps").role("list").label("Plan steps");
+    let mut steps = col().key("rb-plan-steps").role("list").label("Plan steps").w_full().min_w(0.0).gap(2.0);
     for step in &plan.steps {
-        let mut line = row().role("listitem").gap(4.0);
+        let mut line = row().role("listitem").w_full().min_w(0.0).gap(4.0);
         if active {
             let mark = match step.status.as_str() {
                 "done" => "Done",
                 "skipped" => "Skipped",
                 _ => "Pending",
             };
-            line = line.child(styled(mark.to_owned(), t.small, p.text3));
+            line = line.child(styled(mark.to_owned(), t.small, p.text3).shrink());
         }
-        steps = steps.child(line.child(styled(step.text.clone(), t.small, p.text)));
+        steps = steps.child(line.child(styled(step.text.clone(), t.small, p.text).min_w(0.0).grow(1.0).wrap()));
     }
-    let mut coverage = col().key("rb-plan-items").role("list").label("Plan coverage");
+    let mut coverage = col().key("rb-plan-items").role("list").label("Plan coverage").w_full().min_w(0.0).gap(2.0);
     for (_, item) in &plan.items {
         let line = match (item.used, item.max) {
             (Some(used), Some(max)) if active => format!("{} · {used} of {max} used", item.line),
             _ => item.line.clone(),
         };
-        coverage = coverage.child(el().role("listitem").child(styled(line, t.small, p.text)));
+        coverage = coverage.child(
+            el().role("listitem").w_full().min_w(0.0).child(styled(line, t.small, p.text).w_full().min_w(0.0).wrap()),
+        );
     }
     [steps, coverage]
 }
@@ -3654,7 +3837,18 @@ fn remote_plan_card<S: 'static>(
     let deny = answer("rb-plan-deny", "Deny", Variant::Filled, "not_now");
     let allow = answer("rb-plan-approve", "Allow once", Variant::Accent, "approve");
     children.push(row().gap(8.0).child(deny).child(allow));
-    col().key("rb-plan-card").role("group").label(eyebrow).gap(4.0).children(children)
+    col()
+        .key("rb-plan-card")
+        .role("group")
+        .label(eyebrow)
+        .w_full()
+        .min_w(0.0)
+        .gap(6.0)
+        .padding(12.0)
+        .radius(aiden_theme::generated::RADII.card)
+        .fill(p.popover)
+        .border(1.0, p.border_field)
+        .children(children)
 }
 
 /// A plan the person approved, or one that ended.
@@ -3691,5 +3885,16 @@ fn remote_active_plan<S: 'static>(
         t,
     ));
     let label = format!("{}’s approved plan", state.bot_name);
-    col().key("rb-active-plan").role("group").label(label).gap(4.0).children(children)
+    col()
+        .key("rb-active-plan")
+        .role("group")
+        .label(label)
+        .w_full()
+        .min_w(0.0)
+        .gap(6.0)
+        .padding(12.0)
+        .radius(aiden_theme::generated::RADII.card)
+        .fill(p.popover)
+        .border(1.0, p.border_field)
+        .children(children)
 }

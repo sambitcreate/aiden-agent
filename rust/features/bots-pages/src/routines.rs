@@ -306,6 +306,8 @@ pub fn bot_routines_view_with_edits<S: 'static>(
                 let name_model = r.name.clone();
                 let cb_model = on_models.clone();
                 let mut item_col = col()
+                    .grow(1.0)
+                    .min_w(0.0)
                     .child(
                         Button::new(format!("routine-btn-{}", r.id), &r.name)
                             .size(Size::Small)
@@ -313,7 +315,7 @@ pub fn bot_routines_view_with_edits<S: 'static>(
                             .on_press(move |s: &mut S, _tx| cb_edit(s, BotRoutinesAction::OpenEdit(id_edit.clone())))
                             .build(p, t),
                     )
-                    .child(text(r.label.clone()).font(t.small).color(p.text2));
+                    .child(text(r.label.clone()).font(t.small).color(p.text2).truncate().min_w(0.0));
                 if r.pending_fire_count > 0 {
                     item_col = item_col.child(text("Finishing an earlier run").font(t.small).color(p.text2));
                 } else if r.overdue_since.is_some() {
@@ -410,49 +412,72 @@ pub fn bot_routines_view_with_edits<S: 'static>(
                 let value = access(s).timezone.text.clone();
                 tz_change(s, RoutineEditorChange::Timezone(value));
             });
-        let mut dlg = col()
-            .key("bot-routine-editor")
-            .role("dialog")
-            .label(title)
-            .gap(8.0)
-            .child(name_input)
-            .child(prompt_input)
-            .child(
-                row()
-                    .gap(6.0)
-                    .items_center()
-                    .child(text("Repeats".to_owned()).font(t.small).color(p.text2))
-                    .child(kind_option(
-                        "re-kind-daily",
-                        "Daily",
-                        ed.kind == "daily",
-                        RoutineEditorChange::Kind("daily".to_owned()),
-                        &on_change,
-                        p,
-                        t,
-                    ))
-                    .child(kind_option(
-                        "re-kind-weekly",
-                        "Weekly",
-                        ed.kind == "weekly",
-                        RoutineEditorChange::Kind("weekly".to_owned()),
-                        &on_change,
-                        p,
-                        t,
-                    ))
-                    .child(kind_option(
-                        "re-kind-once",
-                        "Once",
-                        ed.kind == "once",
-                        RoutineEditorChange::Kind("once".to_owned()),
-                        &on_change,
-                        p,
-                        t,
-                    )),
-            );
+        let field_box = |input: El| {
+            row()
+                .w_full()
+                .min_w(0.0)
+                .px(8.0)
+                .py(6.0)
+                .radius(aiden_theme::generated::RADII.control)
+                .fill(p.input)
+                .border(1.0, p.border_field)
+                .child(input.w_full().min_w(0.0))
+        };
+        let mut dlg = crate::with_shadows(
+            col()
+                .key("bot-routine-editor")
+                .role("dialog")
+                .label(title)
+                .w_full()
+                .min_w(0.0)
+                .gap(8.0)
+                .padding(12.0)
+                .radius(aiden_theme::generated::RADII.card)
+                .fill(p.popover)
+                .border(1.0, p.border_field),
+            p.elevation.popover,
+        )
+        .child(field_box(name_input))
+        .child(field_box(prompt_input))
+        .child(
+            row()
+                .w_full()
+                .min_w(0.0)
+                .flex_wrap()
+                .gap(6.0)
+                .items_center()
+                .child(text("Repeats".to_owned()).font(t.small).color(p.text2))
+                .child(kind_option(
+                    "re-kind-daily",
+                    "Daily",
+                    ed.kind == "daily",
+                    RoutineEditorChange::Kind("daily".to_owned()),
+                    &on_change,
+                    p,
+                    t,
+                ))
+                .child(kind_option(
+                    "re-kind-weekly",
+                    "Weekly",
+                    ed.kind == "weekly",
+                    RoutineEditorChange::Kind("weekly".to_owned()),
+                    &on_change,
+                    p,
+                    t,
+                ))
+                .child(kind_option(
+                    "re-kind-once",
+                    "Once",
+                    ed.kind == "once",
+                    RoutineEditorChange::Kind("once".to_owned()),
+                    &on_change,
+                    p,
+                    t,
+                )),
+        );
         if ed.kind == "weekly" {
             let day_names = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
-            let mut days_row = row().gap(4.0);
+            let mut days_row = row().w_full().min_w(0.0).flex_wrap().gap(4.0);
             for (day, name) in day_names.iter().enumerate() {
                 let day = day as u8;
                 let active = ed.days.contains(&day);
@@ -467,11 +492,11 @@ pub fn bot_routines_view_with_edits<S: 'static>(
             }
             dlg = dlg.child(days_row);
         }
-        dlg = dlg.child(row().gap(6.0).items_center().child(time_input));
+        dlg = dlg.child(field_box(time_input));
         if ed.kind == "once" {
-            dlg = dlg.child(date_input);
+            dlg = dlg.child(field_box(date_input));
         }
-        dlg = dlg.child(row().gap(6.0).items_center().child(tz_input));
+        dlg = dlg.child(field_box(tz_input));
         dlg = dlg.child(text(ed.preview_label()).font(t.small).color(p.text2));
         if let Some(err) = &ed.error {
             dlg = dlg.child(text(err.clone()).font(t.small).color(p.status(Tone::Red).ink));
@@ -595,6 +620,8 @@ pub fn bot_routines_view<S: 'static>(
                 let next_en = !r.enabled;
                 let cb_tog = on_action.clone();
                 let mut item_col = col()
+                    .grow(1.0)
+                    .min_w(0.0)
                     .child(
                         Button::new(format!("routine-btn-{}", r.id), &r.name)
                             .size(Size::Small)
@@ -602,7 +629,7 @@ pub fn bot_routines_view<S: 'static>(
                             .on_press(move |s: &mut S, _tx| cb_edit(s, BotRoutinesAction::OpenEdit(id_edit.clone())))
                             .build(p, t),
                     )
-                    .child(text(r.label.clone()).font(t.small).color(p.text2));
+                    .child(text(r.label.clone()).font(t.small).color(p.text2).truncate().min_w(0.0));
                 if r.pending_fire_count > 0 {
                     item_col = item_col.child(text("Finishing an earlier run").font(t.small).color(p.text2));
                 } else if r.overdue_since.is_some() {

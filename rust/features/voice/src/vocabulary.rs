@@ -94,7 +94,13 @@ pub fn dictation_vocabulary_view<S: 'static>(
         .on_press(move |s: &mut S, _tx| submit_btn(s))
         .build(p, t);
 
-    let fill = if state.error.is_some() { p.status(aiden_ui::pal::Tone::Red).surface } else { p.input };
+    let fill = if state.draft_focused {
+        p.control
+    } else if state.error.is_some() {
+        p.status(aiden_ui::pal::Tone::Red).surface
+    } else {
+        p.input
+    };
     let mut input = text_input(&state.draft, t.regular)
         .key("vocab-draft")
         .label("Custom word")
@@ -102,9 +108,11 @@ pub fn dictation_vocabulary_view<S: 'static>(
         .placeholder("e.g. Kubernetes", p.text2)
         .caret(p.text, p.list_selection)
         .color(p.text)
+        .no_focus_ring()
         .grow(1.0)
         .invalid(state.error.is_some())
         .disabled(state.saving)
+        .on_focus_change(move |s: &mut S, on, _tx| access(s).draft_focused = on)
         .on_submit(move |s: &mut S, _tx| submit(s))
         .on_edit(move |s: &mut S| {
             let st = access(s);
@@ -121,7 +129,9 @@ pub fn dictation_vocabulary_view<S: 'static>(
         .px(12.0)
         .radius(aiden_theme::generated::RADII.control)
         .border(1.0, p.border_field)
+        .hover_border(aiden_ui::components::field::hover_border(p))
         .fill(fill)
+        .focus_within_flat()
         .child(input);
 
     let mut body = col().gap(8.0).child(row().items_center().gap(8.0).child(draft_input.grow(1.0)).child(add_btn));

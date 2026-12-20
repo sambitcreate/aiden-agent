@@ -2508,11 +2508,12 @@ pub fn new_chat_menu_overlay(app: &App) -> Option<El> {
         dismiss: Box::new(|s: &mut App, _| s.peers.new_chat_menu = None),
     };
     let width = width.min((app.viewport().0 - 32.0).max(192.0));
+    let offset = if which == NewChatMenu::Model { 44.0 } else { 6.0 };
     Some(
         menu("new-chat-menu", focus_anchor, &entries, state.highlighted, handlers, &m, &p, &t)
             .label(label)
             .w(width)
-            .anchored(position_anchor, rune::Side::Top, align, 6.0)
+            .anchored(position_anchor, rune::Side::Top, align, offset)
             .raise(),
     )
 }

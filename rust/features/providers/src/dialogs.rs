@@ -434,7 +434,6 @@ fn save_editor<H: ProvidersHost>(s: &mut H) {
         if let Some(e) = s.providers_ui_mut().editor.as_mut() {
             e.notice = Some((msg.to_owned(), true));
         }
-        s.toast_error(msg, None);
         return;
     }
     if editor_stale(e) {
@@ -1219,7 +1218,13 @@ fn builtin_view<H: ProvidersHost + 'static>(
             t,
         ));
     }
-    advanced = advanced.children(crate::model_visibility::provider_model_visibility(host, &d.provider, None, look));
+    advanced = advanced.children(crate::model_visibility::provider_model_visibility_section(
+        host,
+        &d.provider,
+        None,
+        shareable,
+        look,
+    ));
     body = body
         .child(
             settings_disclosure(

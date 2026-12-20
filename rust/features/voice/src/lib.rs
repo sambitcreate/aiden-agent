@@ -17,6 +17,13 @@ use aiden_ui::components::settings::{Chrome, field_set};
 use aiden_ui::{Pal, Type};
 use rune::{El, col};
 
+pub(crate) fn with_shadows(mut e: El, layers: &[aiden_theme::ShadowSpec]) -> El {
+    for s in layers {
+        e = e.box_shadow(aiden_ui::pal::to_shadow(s));
+    }
+    e
+}
+
 use crate::dictionary::{DictationDictionaryState, dictation_dictionary_view};
 use crate::history::{
     DictationHistoryAction, DictationHistoryState, dictation_history_controls, dictation_history_sheet,

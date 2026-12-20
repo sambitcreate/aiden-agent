@@ -89,9 +89,10 @@ pub fn toaster_at<S: 'static>(
         }
     };
     let root_y = if placement.bottom { viewport_h - edge } else { edge };
+    let toast_font_size = TOAST_FONT_SIZE * (t.regular.size / 14.0);
     let sized = |mut style: rune::TextStyle, lh: f32| {
-        style.size = TOAST_FONT_SIZE;
-        style.lh(TOAST_FONT_SIZE * lh)
+        style.size = toast_font_size;
+        style.lh(toast_font_size * lh)
     };
     // `[data-title]`: 500, line height 1.5; `[data-description]`: 400, 1.4.
     let title_style = sized(t.strong, 1.5);

@@ -1440,7 +1440,7 @@ fn provider_browser_view<H: SettingsHost + 'static>(host: &H, snapshot: &WebSear
         .w_full()
         .min_w(0.0)
         .gap(20.0)
-        .child(back_btn)
+        .child(row().w_full().justify_start().child(back_btn))
         .child(heading)
         .child(route_banner)
         .child(
@@ -1715,7 +1715,7 @@ fn provider_detail_view<H: SettingsHost + 'static>(
         .w_full()
         .min_w(0.0)
         .gap(20.0)
-        .child(back_btn)
+        .child(row().w_full().justify_start().child(back_btn))
         .child(heading)
         .child(card)
         .child(request_free)

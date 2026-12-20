@@ -164,6 +164,49 @@ pub fn chat_shell_with_sidebar<H: ShellHost>(h: &H, cx: &Cx<H>, custom_sidebar: 
     shell_root_with_sidebar(h, cx, &look, wrapped_sidebar, main)
 }
 
+/// [`chat_shell_with_sidebar`] with the top bar handed to `build_page` (mirroring
+/// [`chat_shell_with_top_bar`]), so routes with their own header (such as `/bots`) can discard
+/// or overlay the workspace top bar instead of stacking a duplicate bar above their header.
+pub fn chat_shell_with_sidebar_and_top_bar<H: ShellHost>(
+    h: &H,
+    cx: &Cx<H>,
+    custom_sidebar: El,
+    build_page: impl FnOnce(El) -> El,
+) -> El {
+    let ui = h.ui();
+    let look = Look::of(ui.appearance.as_ref(), ui.dark, ui.host, ui.translucent_sidebar, cx.is_reduced_motion());
+    let state = ui.split.state();
+    let inset = state.collapsed.then(|| collapsed_header_inset_for(ui.window_chrome));
+    let top_bar = chat_top_bar(h, inset, &look);
+    let main = build_page(top_bar).key("chat-page").w_full().h_full().min_h(0.0);
+    let wrapped_sidebar =
+        crate::look::sidebar_surface(col().key(SIDEBAR_KEY).w_full().h_full().min_h(0.0).clip_rounded(0.0), &look)
+            .child(rune::el().key("sidebar-band").w_full().h(HEADER_BAND).window_drag())
+            .child(col().grow(1.0).min_h(0.0).w_full().child(custom_sidebar));
+    shell_root_with_sidebar(h, cx, &look, wrapped_sidebar, main)
+}
+
+/// [`chat_shell_with_sidebar`] without the workspace chat top bar: hands the collapsed-sidebar
+/// header inset to `build_page` so routes that render their own header (such as `/bots`) do not
+/// stack a duplicate workspace top bar above their page header.
+pub fn chat_shell_with_custom_sidebar<H: ShellHost>(
+    h: &H,
+    cx: &Cx<H>,
+    custom_sidebar: El,
+    build_page: impl FnOnce(Option<f32>) -> El,
+) -> El {
+    let ui = h.ui();
+    let look = Look::of(ui.appearance.as_ref(), ui.dark, ui.host, ui.translucent_sidebar, cx.is_reduced_motion());
+    let state = ui.split.state();
+    let inset = state.collapsed.then(|| collapsed_header_inset_for(ui.window_chrome));
+    let main = build_page(inset).key("chat-page").w_full().h_full().min_h(0.0);
+    let wrapped_sidebar =
+        crate::look::sidebar_surface(col().key(SIDEBAR_KEY).w_full().h_full().min_h(0.0).clip_rounded(0.0), &look)
+            .child(rune::el().key("sidebar-band").w_full().h(HEADER_BAND).window_drag())
+            .child(col().grow(1.0).min_h(0.0).w_full().child(custom_sidebar));
+    shell_root_with_sidebar(h, cx, &look, wrapped_sidebar, main)
+}
+
 /// The command bridge, then F6 area navigation.
 fn command_or_area_key<H: ShellHost>(s: &mut H, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let overlay = s.ui().overlay_open();

@@ -18,7 +18,7 @@ use aiden_json::Value;
 use aiden_peer::types::{PeerHostFeedSnapshot, PeerSupervisorState};
 use aiden_shared::bots::routes::bot_chat_route_bot_id;
 use aiden_shell_core::route::Route;
-use rune::{El, ScrollSpec, Tx, col};
+use rune::{El, Tx, col};
 
 use super::ui::BotDeleteConfirm;
 use crate::app::App;
@@ -139,11 +139,7 @@ pub(crate) fn sidebar_view(s: &App, cx: &rune::Cx<App>) -> El {
 /// The Bot list inside the app window.
 pub(super) fn view(s: &App, look: &aiden_feature_bots::Look) -> El {
     let mount = BotSidebarMount { state: |app: &mut App| &mut app.bots_ui.sidebar, settle };
-    col().key("bots-home").h_full().min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).child(bot_sidebar_view_in(
-        mount,
-        &s.bots_ui.sidebar,
-        look,
-    ))
+    col().key("bots-home").w_full().h_full().min_h(0.0).child(bot_sidebar_view_in(mount, &s.bots_ui.sidebar, look))
 }
 
 /// How long `/bots` waits for live chat-activity summaries before falling back to Bot `updatedAt`

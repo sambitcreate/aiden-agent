@@ -105,7 +105,7 @@ pub fn web_page_settings<H: SettingsHost + 'static>(host: &H, look: &Look) -> Op
         "Read web pages",
         Some(&read_description),
         read_switch,
-        FieldLayout::Split,
+        FieldLayout::Trailing,
         Chrome::Settings,
         p,
         t,
@@ -237,7 +237,8 @@ pub fn web_page_settings<H: SettingsHost + 'static>(host: &H, look: &Look) -> Op
                 })
                 .build(p, t);
 
-            let mut form_row = row().w_full().items_center().gap(8.0).child(account_input).child(save_btn);
+            let mut form_row =
+                row().w_full().items_center().gap(8.0).child(account_input.grow(1.0).min_w(0.0)).child(save_btn);
             if !configured {
                 let saved_for_cancel = saved_account_id.to_owned();
                 form_row = form_row.child(

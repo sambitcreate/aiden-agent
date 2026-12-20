@@ -616,7 +616,8 @@ pub fn dialog<S: 'static>(
         .shrink()
         .pl(2.0)
         .pr(2.0 + crate::components::shell::SCROLLBAR_GUTTER)
-        .scroll(ScrollSpec::default());
+        .scroll(ScrollSpec::default())
+        .scroll_edge_fade(12.0);
     if size == DialogSize::Full {
         scroller = scroller.grow(1.0);
     }

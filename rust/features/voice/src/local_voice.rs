@@ -407,23 +407,48 @@ pub fn local_voice_settings_view<S: 'static>(
         t,
     ));
     if state.idle_open {
-        let mut menu = col().key("local-idle-menu").role("listbox").label("Unload the on-device model").gap(2.0);
+        let mut menu = crate::with_shadows(
+            col()
+                .key("local-idle-menu")
+                .role("listbox")
+                .label("Unload the on-device model")
+                .gap(2.0)
+                .padding(4.0)
+                .min_w(160.0)
+                .radius(aiden_theme::generated::RADII.popover)
+                .fill(p.popover)
+                .border(1.0, p.border_field)
+                .anchored("local-idle-unload-trigger".to_owned(), rune::Side::Bottom, rune::Align::End, 4.0)
+                .raise(),
+            p.elevation.popover,
+        );
         for choice in choices {
             let cb = on_action.clone();
-            menu = menu.child(
-                Button::new(format!("idle-opt-{choice}"), idle_unload_label(choice))
-                    .variant(Variant::Transparent)
-                    .size(Size::Small)
-                    .on_press(move |s: &mut S, _tx| {
-                        let st = access(s);
-                        st.idle_unload_minutes = choice;
-                        st.idle_open = false;
-                        cb(s, LocalVoiceAction::SetIdleUnloadMinutes(choice));
-                    })
-                    .build(p, t)
-                    .role("option")
-                    .checked(choice == minutes),
-            );
+            let selected = choice == minutes;
+            let mut opt = row()
+                .key(format!("idle-opt-{choice}"))
+                .role("option")
+                .label(idle_unload_label(choice))
+                .checked(selected)
+                .focusable(true)
+                .items_center()
+                .justify_between()
+                .gap(8.0)
+                .px(8.0)
+                .py(6.0)
+                .radius(aiden_theme::generated::RADII.control)
+                .hover_fill(p.list_hover)
+                .on_press(move |s: &mut S| {
+                    let st = access(s);
+                    st.idle_unload_minutes = choice;
+                    st.idle_open = false;
+                    cb(s, LocalVoiceAction::SetIdleUnloadMinutes(choice));
+                })
+                .child(text(idle_unload_label(choice)).font(t.small).color(p.text));
+            if selected {
+                opt = opt.child(icon(&lucide::CHECK, 14.0).color(p.accent).a11y_hidden());
+            }
+            menu = menu.child(opt);
         }
         idle = idle.child(menu);
     }
@@ -695,6 +720,8 @@ fn model_manager_view<S: 'static>(
         .min_h(32.0)
         .radius(aiden_theme::generated::RADII.control)
         .fill(p.input)
+        .hover_fill(p.control)
+        .focus_within_flat()
         .px(10.0)
         .py(4.0)
         .gap(8.0)
@@ -708,6 +735,7 @@ fn model_manager_view<S: 'static>(
                 .placeholder("Search models by name…", p.text2)
                 .caret(p.text, p.list_selection)
                 .color(p.text)
+                .no_focus_ring()
                 .grow(1.0)
                 .on_edit(move |s: &mut S| &mut access(s).query),
         );
@@ -781,13 +809,18 @@ fn model_manager_view<S: 'static>(
     if let Some(model) = state.confirm_delete.as_ref().and_then(|id| state.models.iter().find(|m| &m.id == id)) {
         let id = model.id.clone();
         let cb = on_action;
-        page = page.child(
+        let dialog_card = crate::with_shadows(
             col()
                 .key("model-delete-dialog")
                 .role("alertdialog")
                 .label("Delete this model?")
-                .px(16.0)
-                .py(12.0)
+                .w(420.0)
+                .max_w(460.0)
+                .px(20.0)
+                .py(16.0)
+                .radius(aiden_theme::generated::RADII.dialog)
+                .fill(p.popover)
+                .border(1.0, p.border_field)
                 .child(text("Delete this model?").font(t.strong_plain).color(p.text))
                 .child(
                     text(format!(
@@ -802,7 +835,7 @@ fn model_manager_view<S: 'static>(
                 .child(
                     row()
                         .gap(8.0)
-                        .mt(12.0)
+                        .mt(14.0)
                         .justify_end()
                         .child(
                             Button::new("model-delete-cancel", "Cancel")
@@ -822,6 +855,15 @@ fn model_manager_view<S: 'static>(
                                 .build(p, t),
                         ),
                 ),
+            p.elevation.modal,
+        );
+        page = page.child(
+            el().key("model-delete-overlay")
+                .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                .items_center()
+                .justify_center()
+                .paint_order(60)
+                .child(dialog_card),
         );
     }
     page

@@ -80,6 +80,19 @@ pub fn provider_model_visibility<H: ProvidersHost + 'static>(
     policy_hidden: Option<bool>,
     look: &Look,
 ) -> Option<El> {
+    provider_model_visibility_section(host, provider, policy_hidden, true, look)
+}
+
+/// Like [`provider_model_visibility`], with control over whether a leading hairline separator
+/// is prepended above the section (omitted when Model visibility is the first item in a
+/// disclosure).
+pub fn provider_model_visibility_section<H: ProvidersHost + 'static>(
+    host: &H,
+    provider: &Provider,
+    policy_hidden: Option<bool>,
+    leading_separator: bool,
+    look: &Look,
+) -> Option<El> {
     let (p, t) = (&look.p, &look.t);
     let entries = create_model_entries(std::slice::from_ref(provider), &InfoByValue::new());
     if entries.is_empty() {
@@ -170,10 +183,11 @@ pub fn provider_model_visibility<H: ProvidersHost + 'static>(
         .role("region")
         .label("Model visibility")
         .w_full()
-        .min_w(0.0)
-        .child(separator(p).mb(16.0))
-        .child(head)
-        .child(tally);
+        .min_w(0.0);
+    if leading_separator {
+        section = section.child(separator(p).mb(16.0));
+    }
+    section = section.child(head).child(tally);
     if policy_hidden {
         section = section.child(
             note(

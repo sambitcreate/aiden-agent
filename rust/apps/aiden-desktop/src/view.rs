@@ -6,7 +6,7 @@ use aiden_feature_providers::providers_overlays;
 use aiden_icons::lucide;
 use aiden_keymap::accelerator::{KeyboardPlatform, pretty_accelerator_for_platform};
 use aiden_keymap::{CommandSurface, shortcut_sheet};
-use aiden_shell::split::{chat_shell, chat_shell_with_sidebar, chat_shell_with_top_bar};
+use aiden_shell::split::{chat_shell, chat_shell_with_custom_sidebar, chat_shell_with_top_bar};
 use aiden_shell::top_bar_presence::CHOOSE_EDITOR_KEY;
 use aiden_shell_core::route::Route;
 use aiden_ui::components::button::{Button, Size};
@@ -1170,11 +1170,13 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         // Electron replaces the workspace sidebar with `BotSidebar` whenever `sidebarShowsBotList`
         // holds (`renderer/components/chat-sidebar.tsx`, `renderer/lib/bot-routes.ts`).
         Route::NotFound { pathname } if crate::bots::ui::parse_bots_route(pathname).is_some() => {
-            let content = crate::bots::ui::route_view(s, cx, pathname);
             if crate::bots::sidebar::shows_bot_sidebar(s, pathname) {
-                chat_shell_with_sidebar(s, cx, crate::bots::sidebar::sidebar_view(s, cx), content)
+                chat_shell_with_custom_sidebar(s, cx, crate::bots::sidebar::sidebar_view(s, cx), |inset| {
+                    crate::bots::ui::route_view_with_inset(s, cx, pathname, inset)
+                })
             } else {
-                chat_shell(s, cx, content)
+                let content = crate::bots::ui::route_view(s, cx, pathname);
+                chat_shell_with_top_bar(s, cx, |_local_top_bar| content)
             }
         }
         Route::Studio { feature: aiden_keymap::StudioFeature::CreateImages, .. } if s.create_images_enabled() => {

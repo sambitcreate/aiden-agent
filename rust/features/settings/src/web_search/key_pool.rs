@@ -436,7 +436,13 @@ pub fn web_search_key_pool_editor<H: SettingsHost + 'static>(
         })
         .build(p, t);
 
-    let add_row = row().w_full().items_center().gap(8.0).child(label_input).child(key_input).child(add_btn);
+    let add_row = row()
+        .w_full()
+        .items_center()
+        .gap(8.0)
+        .child(label_input.grow(1.0).min_w(0.0))
+        .child(key_input.grow(1.0).min_w(0.0))
+        .child(add_btn);
     api_keys_body = api_keys_body.child(add_row);
 
     if let Some(state) = &loaded_state {

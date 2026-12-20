@@ -200,7 +200,7 @@ pub fn empty_state(
         .py(if inline { 24.0 } else { 40.0 })
         .child(text(title).font(t.strong).color(p.text));
     if let Some(d) = description {
-        c = c.child(text(d).font(t.small).color(p.text2).mt(4.0).max_w(384.0));
+        c = c.child(text(d).font(t.small).color(p.text2).mt(4.0).max_w(384.0).wrap().align(rune::Align::Center));
     }
     if let Some(a) = action {
         c = c.child(a.mt(16.0));

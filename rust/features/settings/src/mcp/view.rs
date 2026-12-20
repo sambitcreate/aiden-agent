@@ -221,6 +221,26 @@ pub fn open_preset_setup_for<H: SettingsHost>(host: &mut H, state: McpPresetStat
     ui.mcp.setup = Some(setup);
 }
 
+/// Modal dialogs opened by the Connectors settings page, mounted at the Settings shell root so
+/// they center against the full viewport rather than the scrolled content column.
+pub fn overlays<H: SettingsHost + 'static>(host: &H, look: &Look) -> Vec<El> {
+    let ui = &host.settings_ui().mcp;
+    let mut out = Vec::new();
+    if let Some(editor) = &ui.editing {
+        out.push(custom_editor_dialog(host, editor, look));
+    }
+    if let Some(setup) = &ui.setup {
+        out.push(preset_setup_dialog(host, setup, look));
+    }
+    if let Some(removing) = &ui.removing {
+        out.push(remove_dialog(host, removing, look));
+    }
+    if let Some(disabling) = &ui.disabling {
+        out.push(disable_dialog::<H>(host, disabling, look));
+    }
+    out
+}
+
 /// Renders the shared catalog preset setup dialog (`PresetSetupDialog`) when open outside the
 /// Settings page (for Bot connect cards and paired-device connection requests).
 pub fn preset_setup_overlay<H: SettingsHost + 'static>(host: &H, look: &Look) -> Option<El> {
@@ -496,21 +516,6 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         .child(grid);
 
     root = root.child(directory);
-
-    // Modals: Custom connector editor, Preset setup dialog, Remove confirmation, Disable confirmation.
-    if let Some(editor) = &ui.editing {
-        root = root.child(custom_editor_dialog(host, editor, look));
-    }
-    if let Some(setup) = &ui.setup {
-        root = root.child(preset_setup_dialog(host, setup, look));
-    }
-    if let Some(removing) = &ui.removing {
-        root = root.child(remove_dialog(host, removing, look));
-    }
-    if let Some(disabling) = &ui.disabling {
-        root = root.child(disable_dialog::<H>(host, disabling, look));
-    }
-
     root
 }
 
@@ -1154,7 +1159,9 @@ fn connector_card<H: SettingsHost + 'static>(
     }
 
     if !available && let Some(avail) = &entry.availability {
-        card = card.child(el().role("note").child(text(&avail.reason).font(t.small).color(p.text2).wrap()));
+        card = card.child(
+            col().role("note").w_full().min_w(0.0).child(text(&avail.reason).font(t.small).color(p.text2).wrap()),
+        );
     }
 
     let mut right = row().gap(8.0).items_center().shrink();
@@ -1288,8 +1295,9 @@ fn custom_editor_dialog<H: SettingsHost + 'static>(host: &H, editor: &McpEditorS
                 },
                 p,
                 t,
-            ),
-            FieldLayout::Trailing,
+            )
+            .w_full(),
+            FieldLayout::Split,
             look,
         ))
         .child(field(
@@ -1391,8 +1399,9 @@ fn custom_editor_dialog<H: SettingsHost + 'static>(host: &H, editor: &McpEditorS
                     },
                     p,
                     t,
-                ),
-                FieldLayout::Trailing,
+                )
+                .w_full(),
+                FieldLayout::Split,
                 look,
             ))
             .child(field(
@@ -1419,6 +1428,7 @@ fn custom_editor_dialog<H: SettingsHost + 'static>(host: &H, editor: &McpEditorS
                     t,
                 )
                 .spellcheck(false)
+                .min_h(84.0)
                 .max_h(160.0),
                 FieldLayout::Vertical,
                 look,
@@ -1465,8 +1475,9 @@ fn custom_editor_dialog<H: SettingsHost + 'static>(host: &H, editor: &McpEditorS
                     },
                     p,
                     t,
-                ),
-                FieldLayout::Trailing,
+                )
+                .w_full(),
+                FieldLayout::Split,
                 look,
             ))
             .child(secret_fields_section::<H>(
@@ -2496,8 +2507,9 @@ fn preset_setup_dialog<H: SettingsHost + 'static>(host: &H, setup: &PresetSetupS
                     },
                     p,
                     t,
-                ),
-                FieldLayout::Trailing,
+                )
+                .w_full(),
+                FieldLayout::Split,
                 look,
             ))
             .child(field(
@@ -2521,8 +2533,9 @@ fn preset_setup_dialog<H: SettingsHost + 'static>(host: &H, setup: &PresetSetupS
                     },
                     p,
                     t,
-                ),
-                FieldLayout::Trailing,
+                )
+                .w_full(),
+                FieldLayout::Split,
                 look,
             ));
         body = body.child(disclosure(

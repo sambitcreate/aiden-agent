@@ -196,14 +196,35 @@ pub fn mcp_preset_icon(preset_id: &str, name: &str, size: f32, look: &Look) -> E
     let p = &look.p;
     let t = &look.t;
     match preset_icon_mark(preset_id, name) {
-        PresetIconMark::Svg { .. } => {
-            // Render the centered monogram badge using the theme's primary icon token; the exact
-            // SVG path data is exposed via `preset_icon_mark` for brand-mark parity and export.
-            el().w(size)
-                .h(size)
-                .items_center()
-                .justify_center()
-                .child(text(plugin_icon_initial(name)).font(t.small_strong).color(p.text))
+        PresetIconMark::Svg { view_box, path } => {
+            static CACHE: std::sync::OnceLock<
+                std::sync::Mutex<std::collections::HashMap<(&'static str, &'static str), &'static rune::Icon>>,
+            > = std::sync::OnceLock::new();
+            let cache = CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+            let icon_ref = cache.lock().ok().map(|mut map| {
+                *map.entry((view_box, path)).or_insert_with(|| {
+                    let svg: &'static str = Box::leak(
+                        format!(
+                            r#"<svg role="img" viewBox="{view_box}" xmlns="http://www.w3.org/2000/svg"><path fill="currentColor" d="{path}"/></svg>"#
+                        )
+                        .into_boxed_str(),
+                    );
+                    Box::leak(Box::new(rune::Icon::svg("mcp-preset", svg)))
+                })
+            });
+            if let Some(glyph) = icon_ref {
+                el().w(size)
+                    .h(size)
+                    .items_center()
+                    .justify_center()
+                    .child(rune::icon(glyph, size).color(p.text).a11y_hidden())
+            } else {
+                el().w(size)
+                    .h(size)
+                    .items_center()
+                    .justify_center()
+                    .child(text(plugin_icon_initial(name)).font(t.small_strong).color(p.text))
+            }
         }
         PresetIconMark::Initial(initial) => {
             el().w(size).h(size).items_center().justify_center().child(text(initial).font(t.small_strong).color(p.text))

@@ -199,6 +199,15 @@ fn with_shadows(mut e: El, shadows: Vec<rune::Shadow>) -> El {
     e
 }
 
+fn format_fields_summary(fill_count: usize, review_count: usize) -> String {
+    if review_count > 0 {
+        let verb = if review_count == 1 { "needs" } else { "need" };
+        format!("{fill_count} to fill · {review_count} {verb} review")
+    } else {
+        format!("{fill_count} to fill")
+    }
+}
+
 /// Renders the `FormFillApproval` body (matching `renderer/components/form-fill-approval.tsx`).
 pub fn form_fill_approval_view<H: ApprovalsHost + 'static>(
     details: &FormFillBatchDetails,
@@ -207,11 +216,7 @@ pub fn form_fill_approval_view<H: ApprovalsHost + 'static>(
     t: &Type,
 ) -> El {
     let included_count = details.rows.iter().filter(|r| !excluded.contains(&r.order)).count();
-    let fields_summary = if details.review_count > 0 {
-        format!("{} to fill · {} need review", details.fill_count, details.review_count)
-    } else {
-        format!("{} to fill", details.fill_count)
-    };
+    let fields_summary = format_fields_summary(details.fill_count, details.review_count);
 
     let meta_row = |dt: &'static str, dd: El| {
         row()
@@ -364,4 +369,16 @@ pub fn form_fill_approval_view<H: ApprovalsHost + 'static>(
         details.target_app,
     );
     body.child(text(statement).key("form-fill-no-submit").font(t.small).color(p.text2).wrap())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format_fields_summary;
+
+    #[test]
+    fn fields_summary_pluralizes_review_count() {
+        assert_eq!(format_fields_summary(2, 0), "2 to fill");
+        assert_eq!(format_fields_summary(2, 1), "2 to fill · 1 needs review");
+        assert_eq!(format_fields_summary(2, 3), "2 to fill · 3 need review");
+    }
 }

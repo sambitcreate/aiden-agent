@@ -20,8 +20,8 @@ use aiden_ui::pal::Tone;
 use aiden_ui::shape::ShapeExt;
 use aiden_ui::{Pal, Type};
 use rune::{
-    Align, Color, Current, Cx, El, HasPopup, Key, KeyEvent, Mods, Side, TextEdit, Tx, col, el, icon, row, text,
-    text_input,
+    Align, Color, Current, Cx, El, HasPopup, Key, KeyEvent, Mods, ScrollSpec, Side, TextEdit, Tx, col, el, icon, row,
+    text, text_input,
 };
 
 pub use aiden_shared::bots::remote_bot_seen::{
@@ -2376,8 +2376,7 @@ fn local_row<S: 'static>(
         .px(8.0)
         .py(4.0)
         .radius(RADII.control)
-        .fill(row_button_style(p, selected))
-        .hover_fill(if selected { p.list_selection } else { p.list_hover })
+        .fill(aiden_ui::pal::CLEAR)
         .no_focus_ring()
         .focusable(true)
         .press_on_return()
@@ -2411,7 +2410,7 @@ fn local_row<S: 'static>(
         if pinned { BotAvatarSize::Large } else { BotAvatarSize::Medium },
         p,
     );
-    let mut avatar_wrap = rune::row().key(format!("face-wrap-{bot_id}")).shrink().items_center().child(avatar);
+    let mut avatar_wrap = el().key(format!("face-wrap-{bot_id}")).shrink().child(avatar);
     if pinned {
         avatar_wrap = avatar_wrap.child(
             el().key("pin-mark")
@@ -2421,7 +2420,8 @@ fn local_row<S: 'static>(
                 .fill(p.popover)
                 .items_center()
                 .justify_center()
-                .child(icon(&lucide::STAR, 10.0).color(p.status(Tone::Warning).ink)),
+                .child(icon(&lucide::STAR, 10.0).color(p.status(Tone::Warning).ink))
+                .pin(None, None, Some(-4.0), Some(-4.0)),
         );
     }
     button = button.child(avatar_wrap);
@@ -2497,6 +2497,8 @@ fn local_row<S: 'static>(
         .press_on_return();
     more = more.tab_index(if tab_stop { 0 } else { -1 });
 
+    let row_fill = row_button_style(p, selected);
+    let row_hover = if selected { p.list_selection } else { p.list_hover };
     if pinned {
         rune::row()
             .key(PINNED_KEY)
@@ -2505,7 +2507,11 @@ fn local_row<S: 'static>(
             .w_full()
             .items_center()
             .gap(2.0)
+            .pr(4.0)
             .mb(8.0)
+            .radius(RADII.control)
+            .fill(row_fill)
+            .hover_fill(row_hover)
             .child(button)
             .child(more)
     } else {
@@ -2515,6 +2521,10 @@ fn local_row<S: 'static>(
             .w_full()
             .items_center()
             .gap(2.0)
+            .pr(4.0)
+            .radius(RADII.control)
+            .fill(row_fill)
+            .hover_fill(row_hover)
             .child(button)
             .child(more)
     }
@@ -3067,8 +3077,8 @@ fn footer_view<S: 'static>(m: BotSidebarMount<S>, s: &BotSidebarState, p: &Pal, 
         .w_full()
         .min_h(28.0)
         .items_center()
-        .gap(8.0)
-        .px(8.0)
+        .gap(6.0)
+        .px(4.0)
         .radius(RADII.control)
         .fill(aiden_ui::pal::CLEAR)
         .hover_fill(p.list_hover)
@@ -3079,16 +3089,18 @@ fn footer_view<S: 'static>(m: BotSidebarMount<S>, s: &BotSidebarState, p: &Pal, 
             el().key("profile-face")
                 .a11y_hidden()
                 .size(24.0, 24.0)
+                .shrink()
                 .circle()
                 .fill(p.control)
                 .items_center()
                 .justify_center()
                 .child(face),
         )
-        .child(text(display).font(t.regular).color(p.text).truncate());
+        .child(text(display).font(t.regular).color(p.text).truncate().min_w(0.0).shrink());
     let connect = Button::<S>::new(CONNECT_APPS_KEY, "Connect apps")
         .variant(Variant::Transparent)
         .size(Size::Small)
+        .padding(6.0)
         .icon(&lucide::PLUG)
         .on_press(m.act(|s: &mut BotSidebarState, _tx| s.open_connect_apps()))
         .build(p, t);
@@ -3096,7 +3108,7 @@ fn footer_view<S: 'static>(m: BotSidebarMount<S>, s: &BotSidebarState, p: &Pal, 
         .key("bots-footer")
         .w_full()
         .items_center()
-        .gap(4.0)
+        .gap(2.0)
         .pt(4.0)
         .child(el().grow(1.0).min_w(0.0).child(profile))
         .child(connect)
@@ -3105,7 +3117,7 @@ fn footer_view<S: 'static>(m: BotSidebarMount<S>, s: &BotSidebarState, p: &Pal, 
 /// The Bots sidebar's Rune view. Mount it over a [`BotSidebarState`] with
 /// `bot_sidebar_view(&state, &Look::fallback(false))`.
 pub fn bot_sidebar_view(s: &BotSidebarState, look: &Look) -> El {
-    el().w(340.0).child(bot_sidebar_view_in(BotSidebarMount::own(), s, look))
+    el().w(340.0).h_full().fill(look.p.sidebar).child(bot_sidebar_view_in(BotSidebarMount::own(), s, look))
 }
 
 /// The same view inside a host app whose state holds the [`BotSidebarState`]: every handler
@@ -3113,7 +3125,16 @@ pub fn bot_sidebar_view(s: &BotSidebarState, look: &Look) -> El {
 pub fn bot_sidebar_view_in<S: 'static>(m: BotSidebarMount<S>, s: &BotSidebarState, look: &Look) -> El {
     let p = &look.p;
     let t = &look.t;
-    let mut nav = col().key(NAV_KEY).role("navigation").label("Bots").w_full().gap(2.0).px(4.0);
+    let mut nav = col()
+        .key(NAV_KEY)
+        .role("navigation")
+        .label("Bots")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .scroll(ScrollSpec { stick_bottom: false })
+        .gap(2.0)
+        .px(4.0);
     if s.is_refresh_failed() {
         nav = nav.child(refresh_error_view(m, p, t));
     }
@@ -3130,10 +3151,11 @@ pub fn bot_sidebar_view_in<S: 'static>(m: BotSidebarMount<S>, s: &BotSidebarStat
             query: s.query().to_owned(),
         })
         .w_full()
+        .h_full()
         .min_w(0.0)
+        .min_h(0.0)
         .gap(6.0)
         .padding(8.0)
-        .fill(p.sidebar)
         .on_key_preview(m.key(|s: &mut BotSidebarState, ev: &KeyEvent, tx: &mut Tx| {
             if ev.key == Key::Escape
                 && let Some(trigger) = s.menu.as_ref().map(|menu| menu.trigger.clone())

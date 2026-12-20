@@ -555,3 +555,59 @@ fn a_chatgpt_sign_in_is_offered_only_while_it_can_chat() {
         }
     }
 }
+
+/// rust-only: at narrow 600px width, the expanded Step 3 bento gallery tiles fit inside [0, 600].
+#[test]
+fn narrow_tour_gallery_tiles_fit_within_600px_viewport() {
+    use aiden_feature_onboarding::bots_step::{FirstBotAccess, FirstBotState, FirstBotSummary};
+    let mut host = FakeOnboardingHost::new();
+    host.viewport = (1280.0, 900.0);
+    host.ui.index = 2;
+    host.ui.features_open = true;
+    host.ui.first_bot_shown = true;
+    host.ui.first_bot = FirstBotState::Ready {
+        bot: FirstBotSummary { id: "chief".to_owned(), name: "Chief".to_owned() },
+        access: FirstBotAccess::Full,
+    };
+    host.capabilities =
+        Some(FeatureCapabilities::from_host_capabilities(&host_platform_capabilities("darwin", "arm64")));
+    let mut h = Harness::mount(
+        host,
+        |s, cx| {
+            rune::el().w_full().h_full().child(
+                rune::el()
+                    .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                    .child(aiden_feature_onboarding::view::view(s, cx)),
+            )
+        },
+        (1280.0, 900.0),
+        false,
+    );
+    h.settle();
+    let tile_key = aiden_feature_onboarding::gallery::tile_key("bots");
+    h.update(|_, tx| tx.scroll_into_view(tile_key.clone()));
+    h.advance(16.0);
+    h.focus(&tile_key);
+    h.advance(16.0);
+    // Simulate AppHarness::resize: viewport updates after the first frame sees the new size.
+    h.set_viewport((600.0, 900.0), 1.0);
+    h.advance(16.0);
+    h.update(|s, _| s.viewport = (600.0, 900.0));
+    h.advance(16.0);
+    h.update(|_, tx| tx.scroll_into_view(tile_key.clone()));
+    h.advance(16.0);
+    let tile = h.by_key(&tile_key).expect("bots tile");
+    let panel = h.by_key(PANEL_KEY).expect("panel");
+    let [x, _y, w, _h] = tile.info.rect;
+    assert!(
+        panel.info.rect[0] >= -1.0 && panel.info.rect[0] + panel.info.rect[2] <= 602.0,
+        "Onboarding panel fits 600px viewport immediately after resize: panel={:?}",
+        panel.info.rect,
+    );
+    assert!(
+        x >= -1.0 && x + w <= 602.0,
+        "Bots tile fits 600px viewport: tile={:?}, panel={:?}",
+        tile.info.rect,
+        panel.info.rect,
+    );
+}

@@ -8,6 +8,13 @@ pub type ActionCallback<S, A> = std::rc::Rc<dyn Fn(&mut S, A)>;
 /// Shared zero-payload callback type for Bot UI views.
 pub type SimpleCallback<S> = std::rc::Rc<dyn Fn(&mut S)>;
 
+pub(crate) fn with_shadows(mut e: rune::El, layers: &[aiden_theme::ShadowSpec]) -> rune::El {
+    for s in layers {
+        e = e.box_shadow(aiden_ui::pal::to_shadow(s));
+    }
+    e
+}
+
 pub mod activity_log;
 pub mod activity_recap;
 pub mod activity_steps;

@@ -520,17 +520,29 @@ fn bot_peer_manager_dialog_impl<S: 'static>(
             match description {
                 Some((edit, access)) => {
                     let cb_desc = on_action.clone();
-                    text_input(edit, t.regular)
-                        .key("bot-peer-desc-input")
-                        .role("textbox")
-                        .label("When other Bots should ask me")
-                        .color(p.text)
-                        .disabled(disabled)
-                        .on_edit(access)
-                        .on_input_change(move |s: &mut S, _tx| {
-                            let value = access(s).text.clone();
-                            cb_desc(s, BotPeerDialogAction::EditDescription(value));
-                        })
+                    row()
+                        .w_full()
+                        .min_w(0.0)
+                        .px(8.0)
+                        .py(6.0)
+                        .radius(aiden_theme::generated::RADII.control)
+                        .fill(p.input)
+                        .border(1.0, p.border_field)
+                        .child(
+                            text_input(edit, t.regular)
+                                .key("bot-peer-desc-input")
+                                .role("textbox")
+                                .label("When other Bots should ask me")
+                                .w_full()
+                                .min_w(0.0)
+                                .color(p.text)
+                                .disabled(disabled)
+                                .on_edit(access)
+                                .on_input_change(move |s: &mut S, _tx| {
+                                    let value = access(s).text.clone();
+                                    cb_desc(s, BotPeerDialogAction::EditDescription(value));
+                                }),
+                        )
                 }
                 None => el()
                     .key("bot-peer-desc-input")
@@ -539,7 +551,7 @@ fn bot_peer_manager_dialog_impl<S: 'static>(
                     .disabled(disabled)
                     .child(text(draft.clone()).font(t.regular).color(p.text)),
             },
-            FieldLayout::Trailing,
+            FieldLayout::Split,
             Chrome::Settings,
             p,
             t,

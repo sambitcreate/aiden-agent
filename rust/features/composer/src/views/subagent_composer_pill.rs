@@ -341,7 +341,7 @@ pub fn subagent_composer_pill<H: SubagentComposerPillHost>(host: &H, p: &Pal, t:
             if next_open {
                 h.pill_ui_mut().set_open(true, default_exp_for_click.as_deref(), None);
                 if let Some(ref exp) = default_exp_for_click {
-                    tx.focus(subagent_pill_run_button_key(exp), true);
+                    tx.focus(subagent_pill_run_button_key(exp), tx.focus_visible());
                 }
             } else {
                 close_tray_and_restore_focus(h, tx);
@@ -745,7 +745,7 @@ pub fn subagent_composer_pill<H: SubagentComposerPillHost>(host: &H, p: &Pal, t:
                 .role("dialog")
                 .label("Subagents")
                 .w(544.0)
-                .padding(6.0)
+                .padding(8.0)
                 .gap(4.0)
                 .radius(RADII.popover)
                 .fill(p.popover)
@@ -758,7 +758,7 @@ pub fn subagent_composer_pill<H: SubagentComposerPillHost>(host: &H, p: &Pal, t:
                     }
                 })
                 .child(header)
-                .child(list)
+                .child(list.px(4.0))
                 .child(footer),
             p.elevation.popover,
         );

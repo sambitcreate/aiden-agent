@@ -531,14 +531,15 @@ fn floating_composer<H: QuickChatHost + ModelsHost>(
     let mut right_controls = row().items_center().justify_end().gap(6.0).min_w(0.0).child(model_btn);
 
     if st.is_generating() {
+        let stop_ink = aiden_ui::components::button::look(p, Variant::Muted, false).ink;
         let stop_btn = Button::new(STOP_BTN_KEY, "Stop generating")
             .variant(Variant::Muted)
             .size(Size::Small)
-            .icon(&lucide::SQUARE)
             .icon_only()
             .reduced(reduced)
             .on_press(|s: &mut H, _| handle_stop(s))
-            .build(p, t);
+            .build(p, t)
+            .child(el().w(10.0).h(10.0).radius(4.0 / 3.0).fill(stop_ink).a11y_hidden());
         right_controls = right_controls.child(stop_btn);
     }
 

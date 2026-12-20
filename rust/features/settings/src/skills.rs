@@ -475,14 +475,20 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         }
     }
 
+    body
+}
+
+/// Modal dialogs opened by the Skills settings page, mounted at the Settings shell root so they
+/// center against the full viewport rather than the scrolled content column.
+pub fn overlays<H: SettingsHost + 'static>(host: &H, look: &Look) -> Vec<El> {
+    let mut out = Vec::new();
     if let Some(editor) = &host.settings_ui().skills.editing {
-        body = body.child(skill_editor_dialog(host, editor, look));
+        out.push(skill_editor_dialog(host, editor, look));
     }
     if let Some(removing) = &host.settings_ui().skills.removing {
-        body = body.child(delete_skill_dialog(host, removing, look));
+        out.push(delete_skill_dialog(host, removing, look));
     }
-
-    body
+    out
 }
 
 fn skill_editor_dialog<H: SettingsHost + 'static>(host: &H, editor: &SkillEditorUi, look: &Look) -> El {
@@ -510,6 +516,7 @@ fn skill_editor_dialog<H: SettingsHost + 'static>(host: &H, editor: &SkillEditor
                     p,
                     t,
                 )
+                .w_full()
                 .autofocus(),
                 FieldLayout::Split,
                 look,
@@ -528,7 +535,8 @@ fn skill_editor_dialog<H: SettingsHost + 'static>(host: &H, editor: &SkillEditor
                     Focus { focused: editor.description_focused, set: set_desc_focus::<H> },
                     p,
                     t,
-                ),
+                )
+                .w_full(),
                 FieldLayout::Split,
                 look,
             ),

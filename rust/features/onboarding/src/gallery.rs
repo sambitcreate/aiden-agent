@@ -660,7 +660,7 @@ pub fn gallery_view(features: &[GalleryFeature], platform: Platform, width: f32,
 
         let mut grid = col().key(format!("onboarding-grid-{}", group.id())).w_full().gap(GALLERY_GAP);
         for row_features in gallery_rows(&group_features, columns) {
-            let mut band = row().w_full().items_start().gap(GALLERY_GAP);
+            let mut band = row().w_full().items_stretch().gap(GALLERY_GAP);
             for feature in row_features {
                 band = band.child(gallery_tile(feature, platform, width, columns, look));
             }
@@ -770,9 +770,10 @@ fn feature_art(feature: &GalleryFeature, platform: Platform, look: &Look) -> El 
         .gap(6.0)
         .items_center();
     if feature.id == "commands" {
+        box_el = box_el.flex_wrap().gap(4.0).px(6.0);
         for shortcut in command_palette_shortcuts(platform) {
             box_el = box_el.child(
-                el().radius(RADII.xs).fill(p.control).px(6.0).py(2.0).child(text(shortcut).font(t.mini).color(p.text2)),
+                el().radius(RADII.xs).fill(p.control).px(5.0).py(2.0).child(text(shortcut).font(t.mini).color(p.text2)),
             );
         }
     } else {
@@ -812,7 +813,8 @@ fn bot_computers_art(look: &Look) -> El {
                 .child(rune::icon(&aiden_icons::lucide::PICTURE_IN_PICTURE_2, 10.0).color(p.text3)),
         );
     let guest = col()
-        .w_full()
+        .min_w(0.0)
+        .grow(1.0)
         .radius(RADII.xs)
         .fill(p.background)
         .padding(6.0)

@@ -328,7 +328,14 @@ fn run_row<H: TranscriptHost + 'static>(
     let t = &theme.ty;
     let f = item.run.map(snapshot_fields);
     let activity = f.and_then(|f| f.activity);
-    let status = subagent_run_progress_label(item.state, activity);
+    let raw_status = subagent_run_progress_label(item.state, activity);
+    let status = if let Some(rest) = raw_status.strip_prefix("Waiting on you: ") {
+        let clean =
+            rest.strip_prefix("Waiting for answer: ").or_else(|| rest.strip_prefix("Waiting on you: ")).unwrap_or(rest);
+        format!("Waiting on you: {clean}")
+    } else {
+        raw_status
+    };
     let spoken_model = item.run.and_then(|r| {
         snapshot_fields(r)
             .model_selection

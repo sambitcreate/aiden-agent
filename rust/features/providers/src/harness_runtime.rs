@@ -395,6 +395,9 @@ pub fn harness_runtime_section<H: ProvidersHost + 'static>(
                         text("Remove the downloaded runtime? Your sign-in and chats are kept.")
                             .font(t.small)
                             .color(p.text2)
+                            .grow(1.0)
+                            .w(0.0)
+                            .min_w(0.0)
                             .wrap(),
                     )
                     .child(remove_confirm)

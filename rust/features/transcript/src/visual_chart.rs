@@ -795,7 +795,7 @@ fn cartesian<H: TranscriptHost + 'static>(
     let (inset_l, inset_r) = if on_grid && n > 0 {
         let first = label_width(&x_label(0), false).ceil();
         let last = label_width(&x_label(n - 1), false).ceil();
-        ((first / 2.0 - y_axis_w).max(0.0), if n > 1 { last / 2.0 } else { 0.0 })
+        ((first / 2.0 - y_axis_w).max(LINE_POINT_RADIUS + 3.0), if n > 1 { last / 2.0 } else { 0.0 })
     } else {
         (0.0, 0.0)
     };

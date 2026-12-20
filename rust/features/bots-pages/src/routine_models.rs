@@ -3,12 +3,14 @@
 
 use std::collections::BTreeMap;
 
+use aiden_icons::lucide;
+use aiden_theme::generated::RADII;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::controls::switch;
 use aiden_ui::components::settings::{Chrome, FieldLayout, field, field_set};
 use aiden_ui::pal::Tone;
 use aiden_ui::{Pal, Type};
-use rune::{El, col, el, row, text};
+use rune::{El, col, el, icon, row, text};
 use serde::{Deserialize, Serialize};
 
 /// 24h max age before an expired uncertain routine-model request is refused without resending.
@@ -372,11 +374,23 @@ pub fn bot_routine_model_dialog<S: 'static>(
             "rm-mode-row",
             "Model choice",
             None,
-            el().key("rm-mode-select").role("combobox").label("Model choice").child(
-                text(if state.mode_selected { "Choose a routine model" } else { "Inherit Bot model" })
-                    .font(t.small)
-                    .color(p.text),
-            ),
+            row()
+                .key("rm-mode-select")
+                .role("combobox")
+                .label("Model choice")
+                .items_center()
+                .gap(6.0)
+                .px(10.0)
+                .py(6.0)
+                .radius(RADII.control)
+                .fill(p.input)
+                .border(1.0, p.border_field)
+                .child(
+                    text(if state.mode_selected { "Choose a routine model" } else { "Inherit Bot model" })
+                        .font(t.small)
+                        .color(p.text),
+                )
+                .child(icon(&lucide::CHEVRON_DOWN, 14.0).color(p.text3).a11y_hidden()),
             FieldLayout::Trailing,
             Chrome::Settings,
             p,
@@ -576,11 +590,23 @@ pub fn bot_routine_model_dialog_with_picker<S: 'static>(
             "rm-mode-row",
             "Model choice",
             None,
-            el().key("rm-mode-select").role("combobox").label("Model choice").child(
-                text(if state.mode_selected { "Choose a routine model" } else { "Inherit Bot model" })
-                    .font(t.small)
-                    .color(p.text),
-            ),
+            row()
+                .key("rm-mode-select")
+                .role("combobox")
+                .label("Model choice")
+                .items_center()
+                .gap(6.0)
+                .px(10.0)
+                .py(6.0)
+                .radius(RADII.control)
+                .fill(p.input)
+                .border(1.0, p.border_field)
+                .child(
+                    text(if state.mode_selected { "Choose a routine model" } else { "Inherit Bot model" })
+                        .font(t.small)
+                        .color(p.text),
+                )
+                .child(icon(&lucide::CHEVRON_DOWN, 14.0).color(p.text3).a11y_hidden()),
             FieldLayout::Trailing,
             Chrome::Settings,
             p,

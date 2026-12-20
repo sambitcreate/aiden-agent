@@ -1,8 +1,10 @@
 //! Bot Profile → Spending section (`renderer/main/bots/bot-spending-section.tsx`).
 
+use aiden_icons::lucide;
+use aiden_theme::generated::RADII;
 use aiden_ui::components::settings::{Chrome, FieldLayout, field, field_set};
 use aiden_ui::{Pal, Type};
-use rune::{El, col, el, text};
+use rune::{Align, El, Side, col, el, icon, row, text};
 use serde::{Deserialize, Serialize};
 
 /// Dollar presets offered by `SpendingAmountSelect` (`SPENDING_LIMIT_PRESETS_USD`).
@@ -182,17 +184,39 @@ pub fn bot_spending_section_controlled<S: 'static>(
     let disabled = input.choice.is_none();
 
     let cb_toggle = on_toggle.clone();
-    let trigger = el()
+    let trigger = row()
         .key("bot-spending-limit-select")
         .role("combobox")
         .label(label.clone())
+        .items_center()
+        .gap(6.0)
+        .px(10.0)
+        .py(6.0)
+        .radius(RADII.control)
+        .fill(p.input)
+        .border(1.0, p.border_field)
+        .hover_fill(p.control_hover)
         .disabled(disabled)
         .focusable(!disabled)
-        .child(text(current).font(t.regular).color(p.text));
+        .child(text(current).font(t.small).color(p.text))
+        .child(icon(&lucide::CHEVRON_DOWN, 14.0).color(p.text3).a11y_hidden());
     let trigger = if disabled { trigger } else { trigger.on_press(move |s: &mut S| cb_toggle(s)) };
     let mut control = col().gap(4.0).child(trigger);
     if open && !disabled {
-        let mut list = col().key("bot-spending-limit-options").role("listbox").label(label).gap(2.0);
+        let mut list = crate::with_shadows(
+            col()
+                .key("bot-spending-limit-options")
+                .role("listbox")
+                .label(label)
+                .gap(2.0)
+                .padding(4.0)
+                .radius(RADII.popover)
+                .fill(p.popover)
+                .border(1.0, p.border_field)
+                .anchored("bot-spending-limit-select".to_owned(), Side::Bottom, Align::End, 4.0)
+                .raise(),
+            p.elevation.popover,
+        );
         for choice in spending_choice_values(input.choice.as_ref()) {
             let option_label = choice_option_label(&choice, &input.defaults);
             let selected = match (&choice, input.choice.as_ref()) {
@@ -205,15 +229,25 @@ pub fn bot_spending_section_controlled<S: 'static>(
             };
             let cb = on_change.clone();
             let choice_for_press = choice.clone();
-            list = list.child(
-                el().key(format!("bot-spending-limit-option-{}", option_label.replace(['$', ',', ' ', '(', ')'], "-")))
-                    .role("option")
-                    .label(option_label.clone())
-                    .checked(selected)
-                    .focusable(true)
-                    .on_press(move |s: &mut S| cb(s, choice_for_press.clone()))
-                    .child(text(option_label).font(t.small).color(p.text)),
-            );
+            let mut opt = row()
+                .key(format!("bot-spending-limit-option-{}", option_label.replace(['$', ',', ' ', '(', ')'], "-")))
+                .role("option")
+                .label(option_label.clone())
+                .items_center()
+                .justify_between()
+                .gap(8.0)
+                .px(8.0)
+                .py(6.0)
+                .radius(RADII.control)
+                .hover_fill(p.list_hover)
+                .checked(selected)
+                .focusable(true)
+                .on_press(move |s: &mut S| cb(s, choice_for_press.clone()))
+                .child(text(option_label).font(t.small).color(p.text));
+            if selected {
+                opt = opt.child(icon(&lucide::CHECK, 14.0).color(p.accent).a11y_hidden());
+            }
+            list = list.child(opt);
         }
         control = control.child(list);
     }
@@ -249,12 +283,20 @@ pub fn bot_spending_section(input: &BotSpendingSectionInput, p: &Pal, t: &Type) 
     let label = format!("{}’s monthly spending limit", input.bot_name);
     let current = choice_display(input.choice.as_ref(), &input.defaults);
 
-    let combobox = el()
+    let combobox = row()
         .key("bot-spending-limit-select")
         .role("combobox")
         .label(label)
+        .items_center()
+        .gap(6.0)
+        .px(10.0)
+        .py(6.0)
+        .radius(RADII.control)
+        .fill(p.input)
+        .border(1.0, p.border_field)
         .disabled(input.choice.is_none())
-        .child(text(current).font(t.regular).color(p.text));
+        .child(text(current).font(t.small).color(p.text))
+        .child(icon(&lucide::CHEVRON_DOWN, 14.0).color(p.text3).a11y_hidden());
 
     field_set(
         "bot-spending-section",

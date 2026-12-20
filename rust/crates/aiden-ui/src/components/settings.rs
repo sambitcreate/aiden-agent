@@ -73,7 +73,7 @@ pub fn field_set_with(
     }
     let mut head = header.child(title_row);
     if let Some(d) = description {
-        head = head.child(text(d.to_owned()).font(t.small).color(p.text2));
+        head = head.child(text(d.to_owned()).font(t.small).color(p.text2).wrap());
     }
     let mut card = card_chrome(col().key(format!("{key}-card")), chrome, p);
     let n = rows.len();

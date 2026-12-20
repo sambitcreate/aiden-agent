@@ -277,7 +277,7 @@ impl<S: 'static> ChatRow<S> {
                 .help(tip)
                 .child(icon(glyph, 14.0).color(p.text3).a11y_hidden())
                 .child(title_el.min_w(0.0)),
-            None => row().key(format!("{key}-title")).min_w(0.0).grow(1.0).clip_rounded(0.0).child(title_el),
+            None => row().key(format!("{key}-title")).min_w(0.0).grow(1.0).clip_rounded(0.0).child(title_el.min_w(0.0)),
         };
         let rest = if self.selected || self.in_selection { p.list_selection } else { CLEAR };
         let hover = if self.selected || self.in_selection { p.list_selection } else { p.list_hover };

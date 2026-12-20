@@ -236,7 +236,7 @@ pub fn update_banner<H: SettingsHost + 'static>(
         .fill(p.control.alpha(p.control.a * 0.7))
         .radius(RADII.card)
         .child(row().items_start().gap(10.0).child(mark).child(heading))
-        .child(text(description).key(format!("{BANNER_KEY}-description")).font(t.small).color(p.text2).mt(8.0));
+        .child(text(description).key(format!("{BANNER_KEY}-description")).font(t.small).color(p.text2).mt(8.0).wrap());
     if let AppUpdateSnapshot::Downloading { percent: Some(percent), .. } = &snapshot {
         card = card.child(el().mt(8.0).w_full().child(progress(
             &format!("{BANNER_KEY}-progress"),
@@ -263,7 +263,7 @@ pub fn update_banner<H: SettingsHost + 'static>(
             .disabled(retrying)
             .on_press(|s: &mut H, _tx: &mut Tx| retry(s));
         let button = if retrying { button.icon(&aiden_icons::lucide::LOADER_CIRCLE) } else { button };
-        actions = actions.child(button.build(p, t));
+        actions = actions.child(button.build(p, t).busy(retrying));
     } else if ready {
         let restarting = ui.restarting;
         let reason = blocked_reason.clone();
@@ -273,7 +273,7 @@ pub fn update_banner<H: SettingsHost + 'static>(
             .disabled(restarting || blocked_reason.is_some())
             .on_press(move |s: &mut H, _tx: &mut Tx| restart(s, reason.as_deref()));
         let button = if restarting { button.icon(&aiden_icons::lucide::LOADER_CIRCLE) } else { button };
-        let mut built = button.build(p, t);
+        let mut built = button.build(p, t).busy(restarting);
         if let Some(reason) = &blocked_reason {
             built = built.help(reason.clone());
         }

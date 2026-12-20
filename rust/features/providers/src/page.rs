@@ -5,10 +5,11 @@ use aiden_core::Platform;
 use aiden_provider_prefs::pi_provider_display::{resolve_provider_icon_slug, split_pi_builtin_providers};
 use aiden_provider_prefs::types::Provider;
 use aiden_theme::generated::{RADII, SETTINGS};
+use aiden_ui::FocusExt;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::overlay::{info_hint_content, info_hint_trigger};
 use aiden_ui::components::settings::{Chrome, settings_card_fill, settings_disclosure};
-use aiden_ui::components::text::{BadgeColor, badge, separator};
+use aiden_ui::components::text::{BadgeColor, badge_icon, separator};
 use aiden_ui::{Pal, Type};
 use rune::{El, Tx, col, el, icon, row, text};
 
@@ -100,12 +101,7 @@ pub fn provider_mark(id: &str, label: &str, size: f32, p: &Pal) -> El {
 
 fn status(provider: &Provider, p: &Pal, t: &Type) -> El {
     let (label, color, check) = status_badge(provider);
-    let b = badge(label, color, false, p, t);
-    if check {
-        row().items_center().gap(2.0).child(icon(&aiden_icons::lucide::CHECK, 12.0).color(p.text2)).child(b)
-    } else {
-        b
-    }
+    badge_icon(label, check.then_some(&aiden_icons::lucide::CHECK), color, false, p, t)
 }
 
 fn setup_row<H: ProvidersHost>(host: &H, provider: &Provider, subtitle: String, action: El, p: &Pal, t: &Type) -> El {
@@ -235,7 +231,7 @@ fn advanced<H: ProvidersHost + 'static>(host: &H, look: &Look) -> El {
     )
     // `.settings-field::after` (`inset-x-4 bottom-0 h-px bg-separator`): drawn over the row,
     // taking no layout; the last field (`last:after:hidden`) has none.
-    .child(el().pin(None, Some(SETTINGS.row_inset), Some(0.0), Some(SETTINGS.row_inset)).h(1.0).fill(p.separator));
+    .child(el().pin(Some(SETTINGS.row_inset), None, Some(SETTINGS.row_inset), Some(0.0)).h(1.0).fill(p.separator));
     let updating = ui.catalog_pending.is_some();
     let mut update = Button::new(UPDATE_CATALOGS_KEY, if updating { "Updating…" } else { "Update model catalogs" })
         .variant(Variant::Filled)
@@ -424,7 +420,7 @@ fn advanced<H: ProvidersHost + 'static>(host: &H, look: &Look) -> El {
                 t,
             )
         }
-        .child(el().pin(None, Some(SETTINGS.row_inset), Some(0.0), Some(SETTINGS.row_inset)).h(1.0).fill(p.separator));
+        .child(el().pin(Some(SETTINGS.row_inset), None, Some(SETTINGS.row_inset), Some(0.0)).h(1.0).fill(p.separator));
         body = body.child(title_row);
     }
     body = body.child(catalog);
@@ -841,9 +837,32 @@ pub fn connection_chooser<H: ProvidersHost + 'static>(host: &H, show_endpoints: 
             ));
         }
         advanced_body = advanced_body.child(
-            Button::new(method_key(ChooserMethod::Other), "Other setup methods")
-                .on_press(|s: &mut H, tx| choose_method(s, Some(ChooserMethod::Other), tx))
-                .build(p, t),
+            row()
+                .key(method_key(ChooserMethod::Other))
+                .role("button")
+                .label("Other setup methods")
+                .focusable(true)
+                .press_on_return()
+                .w_full()
+                .items_center()
+                .gap(10.0)
+                .px(12.0)
+                .py(10.0)
+                .radius(RADII.control)
+                .fill(p.input)
+                .hover_fill(p.list_hover)
+                .press_fill(p.list_selection)
+                .focus_default(p)
+                .child(
+                    el().size(20.0, 20.0)
+                        .radius(5.6)
+                        .fill(p.control)
+                        .items_center()
+                        .justify_center()
+                        .child(icon(&aiden_icons::lucide::SLIDERS_HORIZONTAL, 12.0).color(p.text2).a11y_hidden()),
+                )
+                .child(text("Other setup methods").font(t.small_strong).color(p.text))
+                .on_press_tx(|s: &mut H, tx| choose_method(s, Some(ChooserMethod::Other), tx)),
         );
         let advanced = settings_disclosure(
             "chooser-advanced",
@@ -886,6 +905,7 @@ pub fn connection_chooser<H: ProvidersHost + 'static>(host: &H, show_endpoints: 
                 .level(3)
                 .focusable(true)
                 .tab_index(-1)
+                .no_focus_ring()
                 .font(t.small_strong)
                 .color(p.text),
         );

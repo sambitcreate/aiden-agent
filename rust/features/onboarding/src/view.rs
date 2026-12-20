@@ -131,9 +131,10 @@ pub const NOTICE_TURN_OFF_KEY: &str = "usage-data-notice-turn-off";
 pub const NOTICE_DISMISS_KEY: &str = "usage-data-notice-dismiss";
 pub const CHECKING_KEY: &str = "onboarding-checking";
 
-/// The panel size for a window (`min(860, w−32) × min(600, h−60)`).
+/// The panel size for a window (`min(860, w−32) × min(600, h−60)`), or full-bleed below `760`
+/// (`max-[760px]:w-full max-[760px]:h-full`).
 pub fn panel_size((w, h): (f32, f32)) -> (f32, f32) {
-    (860.0_f32.min(w - 32.0), 600.0_f32.min(h - 60.0))
+    if w < 760.0 { (w.max(0.0), h.max(0.0)) } else { (860.0_f32.min(w - 32.0), 600.0_f32.min(h - 60.0)) }
 }
 
 /// The overlay: `view(host, cx)` for the app's root while onboarding is open.
@@ -269,20 +270,29 @@ fn overlay_with_window_controls<H: OnboardingHost + 'static>(host: &H, look: &Lo
     // the children but never the box's own shadow, whereas Rune's `clip_rounded` clips the
     // element's shadows too. The shadow therefore sits on an unclipped box behind the clipped
     // panel, at the same size and radius.
-    let panel = row()
+    let narrow = host.viewport().0 < 760.0;
+    let radius = if narrow { 0.0 } else { RADII.dialog };
+    let mut panel_inner = row()
         .key(PANEL_KEY)
         .role("region")
         .label(copy::TITLE)
         .busy(ui.saving)
         .size(w, h)
-        .radius(RADII.dialog)
-        .clip_rounded(RADII.dialog)
-        .fill(p.popover)
-        .child(aside(host, look))
-        .child(main_column(host, look));
-    let mut panel = col().size(w, h).radius(RADII.dialog).child(panel);
-    for s in p.elevation.onboarding {
-        panel = panel.box_shadow(to_shadow(s));
+        .max_w(w)
+        .min_w(0.0)
+        .frame_motion(rune::Anim::INSTANT)
+        .radius(radius)
+        .clip_rounded(radius)
+        .fill(p.popover);
+    if !narrow {
+        panel_inner = panel_inner.child(aside(host, look));
+    }
+    let panel = panel_inner.child(main_column(host, look, narrow));
+    let mut panel = col().size(w, h).max_w(w).min_w(0.0).frame_motion(rune::Anim::INSTANT).radius(radius).child(panel);
+    if !narrow {
+        for s in p.elevation.onboarding {
+            panel = panel.box_shadow(to_shadow(s));
+        }
     }
     let mut overlay = col()
         .key(OVERLAY_KEY)
@@ -292,12 +302,14 @@ fn overlay_with_window_controls<H: OnboardingHost + 'static>(host: &H, look: &Lo
         .modal_trap()
         .w_full()
         .h_full()
-        .fill(p.window_base)
-        .items_center()
-        .justify_center()
-        .pt(44.0)
-        .px(16.0)
-        .pb(16.0)
+        .frame_motion(rune::Anim::INSTANT)
+        .fill(p.window_base);
+    if narrow {
+        overlay = overlay.items_start().justify_start();
+    } else {
+        overlay = overlay.items_center().justify_center().pt(44.0).px(16.0).pb(16.0);
+    }
+    overlay = overlay
         // `DialogPrimitive.Title className="sr-only"`: the dialog's name is also a heading in the
         // tree, clipped out of sight.
         .child(
@@ -381,10 +393,15 @@ fn aside<H: OnboardingHost>(host: &H, look: &Look) -> El {
         .child(steps)
 }
 
-fn main_column<H: OnboardingHost + 'static>(host: &H, look: &Look) -> El {
+fn main_column<H: OnboardingHost + 'static>(host: &H, look: &Look, narrow: bool) -> El {
     let (p, t) = (&look.p, &look.t);
     let ui = host.onboarding_ui();
     let step = machine::step(host);
+    let mut lead = row().items_center().gap(10.0);
+    if narrow {
+        lead = lead.child(app_icon(host.app_icon(), 28.0, p));
+    }
+    lead = lead.child(text(copy::step_of(ui.index + 1, STEPS.len())).font(t.small_strong).color(p.text2));
     let mut header = row()
         .h(56.0)
         .items_center()
@@ -392,7 +409,7 @@ fn main_column<H: OnboardingHost + 'static>(host: &H, look: &Look) -> El {
         .gap(16.0)
         .px(24.0)
         .border_sides([0.0, 0.0, 1.0, 0.0], p.separator)
-        .child(text(copy::step_of(ui.index + 1, STEPS.len())).font(t.small_strong).color(p.text2));
+        .child(lead);
     if step == Step::Provider && ui.connected.is_none() {
         header = header.child(
             Button::new(SKIP_KEY, copy::SET_UP_LATER)
@@ -404,7 +421,7 @@ fn main_column<H: OnboardingHost + 'static>(host: &H, look: &Look) -> El {
         );
     }
 
-    let mut content = col().w_full().px(24.0).py(20.0);
+    let mut content = col().w_full().min_w(0.0).px(24.0).py(20.0);
     if let Some(error) = &ui.load_error {
         content = content.child(
             col()
@@ -474,7 +491,13 @@ fn main_column<H: OnboardingHost + 'static>(host: &H, look: &Look) -> El {
         .child(back)
         .child(actions);
 
-    col().grow(1.0).min_w(0.0).h_full().child(header).child(scroll_area(SCROLL_KEY, content).min_h(0.0)).child(footer)
+    col()
+        .grow(1.0)
+        .min_w(0.0)
+        .h_full()
+        .child(header)
+        .child(scroll_area(SCROLL_KEY, content).w_full().min_w(0.0).min_h(0.0).scroll_edge_fade(12.0))
+        .child(footer)
 }
 
 /// The app icon (`<img className="size-14" aria-hidden>`): the app's decoded
@@ -501,7 +524,7 @@ fn next_content(label: &str, p: &aiden_ui::Pal, t: &aiden_ui::Type) -> El {
 /// A step heading: icon, `h2` (focusable by script), and its lead.
 fn step_heading(step: Step, glyph: &'static rune::Icon, title: &str, body: Option<&str>, look: &Look) -> El {
     let (p, t) = (&look.p, &look.t);
-    let mut copy_col = col().child(
+    let mut copy_col = col().min_w(0.0).grow(1.0).child(
         text(title.to_owned())
             .key(heading_key(step))
             .role("heading")
@@ -516,7 +539,7 @@ fn step_heading(step: Step, glyph: &'static rune::Icon, title: &str, body: Optio
     if let Some(body) = body {
         copy_col = copy_col.child(text(body.to_owned()).font(t.small).color(p.text2).mt(6.0).wrap());
     }
-    row().items_start().gap(12.0).child(icon(glyph, 20.0).color(p.accent_text).mt(2.0)).child(copy_col)
+    row().w_full().items_start().gap(12.0).child(icon(glyph, 20.0).color(p.accent_text).mt(2.0)).child(copy_col)
 }
 
 fn name_access<H: OnboardingHost>(host: &mut H) -> &mut rune::TextEdit {
@@ -687,22 +710,26 @@ fn disclosure<H: OnboardingHost + 'static>(
     look: &Look,
 ) -> El {
     let (p, t) = (&look.p, &look.t);
-    let mut details = col().key(key.to_owned()).mt(12.0).radius(RADII.card).fill(p.well).px(16.0).py(12.0).child(
-        row()
-            .key(format!("{key}-summary"))
-            .role("button")
-            .label(summary.to_owned())
-            .expanded(open)
-            .focusable(true)
-            .items_center()
-            .gap(6.0)
-            .child(
-                icon(if open { &aiden_icons::lucide::CHEVRON_DOWN } else { &aiden_icons::lucide::CHEVRON_RIGHT }, 12.0)
+    let mut details =
+        col().key(key.to_owned()).w_full().min_w(0.0).mt(12.0).radius(RADII.card).fill(p.well).px(16.0).py(12.0).child(
+            row()
+                .key(format!("{key}-summary"))
+                .role("button")
+                .label(summary.to_owned())
+                .expanded(open)
+                .focusable(true)
+                .items_center()
+                .gap(6.0)
+                .child(
+                    icon(
+                        if open { &aiden_icons::lucide::CHEVRON_DOWN } else { &aiden_icons::lucide::CHEVRON_RIGHT },
+                        12.0,
+                    )
                     .color(p.text),
-            )
-            .child(text(summary.to_owned()).font(t.small_strong).color(p.text))
-            .on_press(toggle),
-    );
+                )
+                .child(text(summary.to_owned()).font(t.small_strong).color(p.text))
+                .on_press(toggle),
+        );
     if open {
         for child in body {
             details = details.child(child);
@@ -941,7 +968,7 @@ fn google_access_dialog<H: OnboardingHost + 'static>(host: &H, look: &Look) -> E
 fn tour_step<H: OnboardingHost + 'static>(host: &H, look: &Look) -> El {
     let (p, t) = (&look.p, &look.t);
     let ui = host.onboarding_ui();
-    let mut step = col().key("onboarding-step-tour");
+    let mut step = col().key("onboarding-step-tour").w_full().min_w(0.0);
     if ui.provider_skipped {
         step = step.child(
             col()
@@ -980,10 +1007,12 @@ fn tour_step<H: OnboardingHost + 'static>(host: &H, look: &Look) -> El {
             child_chats: Some(false),
         });
         let shown = crate::gallery::visible_gallery_features(&caps);
-        // The gallery lays out inside the main column: the panel less its 220 pt aside and the
-        // content's `px-6` (`main_column`).
+        // The gallery lays out inside the disclosure inside the main column: panel width less
+        // the 220 pt aside (when shown), content `px-6` (48), scroll_area gutter (11), and
+        // disclosure inner `px-4` (32).
         let (panel_w, _) = panel_size(host.viewport());
-        let gallery_w = (panel_w - 220.0 - 48.0).max(0.0);
+        let aside_w = if host.viewport().0 < 760.0 { 0.0 } else { 220.0 };
+        let gallery_w = (panel_w - aside_w - 48.0 - aiden_ui::components::shell::SCROLLBAR_GUTTER - 32.0).max(0.0);
         vec![crate::gallery::gallery_view(&shown, host.platform(), gallery_w, look)]
     } else {
         Vec::new()
@@ -996,4 +1025,17 @@ fn tour_step<H: OnboardingHost + 'static>(host: &H, look: &Look) -> El {
     }
     step.child(disclosure(EXPLORE_KEY, copy::EXPLORE, ui.features_open, toggle_features::<H>, features_body, look))
         .child(disclosure(OTHER_KEY, copy::OTHER, ui.privacy_open, toggle_privacy::<H>, privacy, look))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::panel_size;
+
+    #[test]
+    fn panel_size_goes_full_bleed_below_760_and_caps_above() {
+        assert_eq!(panel_size((600.0, 700.0)), (600.0, 700.0));
+        assert_eq!(panel_size((759.0, 640.0)), (759.0, 640.0));
+        assert_eq!(panel_size((1280.0, 800.0)), (860.0, 600.0));
+        assert_eq!(panel_size((800.0, 620.0)), (768.0, 560.0));
+    }
 }

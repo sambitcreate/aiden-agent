@@ -21,6 +21,14 @@ fn strong(look: &Look) -> rune::TextStyle {
     rune::TextStyle { weight: aiden_ui::typo::weight::MEDIUM, ..tiny(look) }
 }
 
+fn micro(look: &Look) -> rune::TextStyle {
+    rune::TextStyle { size: 7.0, ..look.t.mini }.lh(9.5)
+}
+
+fn micro_strong(look: &Look) -> rune::TextStyle {
+    rune::TextStyle { weight: aiden_ui::typo::weight::MEDIUM, ..micro(look) }
+}
+
 fn words(value: impl Into<String>, look: &Look) -> El {
     text(value.into()).font(tiny(look)).color(look.p.text2).nowrap()
 }
@@ -195,12 +203,12 @@ pub fn bots_art(look: &Look) -> El {
     let answer = group("bots-answer", "Your answer").child(bubble([0.9, 0.62], look));
     let receipt = group("bots-set-up", "Chief set itself up").child(
         row()
-            .h(15.0)
-            .px(4.0)
+            .h(14.0)
+            .px(3.0)
             .items_center()
             .radius(RADII.pill)
             .fill(look.p.control)
-            .child(words("Instructions updated · Undo", look).truncate()),
+            .child(text("Instructions updated · Undo").font(micro(look)).color(look.p.text2).nowrap()),
     );
     let chat = group("bots-chat", "Chief's first chat")
         .gap(5.0)
@@ -266,20 +274,23 @@ pub fn bot_open_work_art(look: &Look) -> El {
             .child(chip(icon_ref, badge, look))
     };
     let list_card = window(look)
-        .padding(6.0)
-        .gap(4.0)
+        .padding(4.0)
+        .gap(2.0)
         .child(
             row().items_center().gap(4.0).child(glyph(&lucide::LIST_TODO, look)).child(strong_words("Open work", look)),
         )
         .child(task_row(0.84, 0.60, None, "Open"))
         .child(task_row(0.70, 0.82, Some(&lucide::CLOCK_3), "Waiting"))
         .child(task_row(0.78, 0.54, Some(&lucide::CHECK), "Done"));
-    let undo = window(look).padding(6.0).gap(4.0).child(bar(0.92, look)).child(bar(0.64, look)).child(chip(
-        Some(&lucide::UNDO_2),
-        "Undo",
-        look,
-    ));
-    stage("botOpenWork", look).child(list_card).child(undo)
+    let undo = window(look).padding(4.0).child(
+        row()
+            .w_full()
+            .items_center()
+            .gap(4.0)
+            .child(col().grow(1.0).min_w(0.0).gap(2.0).child(bar(0.92, look)).child(bar(0.64, look)))
+            .child(chip(Some(&lucide::UNDO_2), "Undo", look)),
+    );
+    stage("botOpenWork", look).gap(3.0).child(list_card).child(undo)
 }
 
 /// `BotRoutineModelsArt`: routine model selector (Bot default / chosen model + Thinking · High)
@@ -290,8 +301,8 @@ pub fn bot_routine_models_art(look: &Look) -> El {
     };
     let chooser =
         window(look)
-            .padding(6.0)
-            .gap(4.0)
+            .padding(4.0)
+            .gap(2.0)
             .child(
                 row()
                     .items_center()
@@ -307,8 +318,8 @@ pub fn bot_routine_models_art(look: &Look) -> El {
             .child(
                 col()
                     .w_full()
-                    .padding(4.0)
-                    .gap(4.0)
+                    .padding(3.0)
+                    .gap(2.0)
                     .radius(RADII.xs)
                     .fill(look.p.control)
                     .child(
@@ -322,20 +333,23 @@ pub fn bot_routine_models_art(look: &Look) -> El {
                     )
                     .child(chip(None, "Thinking · High", look)),
             );
-    let fallback = window(look)
-        .padding(6.0)
-        .gap(4.0)
-        .child(chip(Some(&lucide::CHECK), "Fallback chosen", look))
-        .child(bar(0.86, look))
-        .child(chip(None, "Save", look));
-    stage("botRoutineModels", look).child(chooser).child(fallback)
+    let fallback = window(look).padding(4.0).child(
+        row()
+            .w_full()
+            .items_center()
+            .justify_between()
+            .gap(4.0)
+            .child(chip(Some(&lucide::CHECK), "Fallback chosen", look))
+            .child(chip(None, "Save", look)),
+    );
+    stage("botRoutineModels", look).gap(3.0).child(chooser).child(fallback)
 }
 
 /// `BotPeersArt`: Bot messaging pair approval rows and a raised Exchange card.
 pub fn bot_peers_art(look: &Look) -> El {
     let pair_card = window(look)
-        .padding(6.0)
-        .gap(4.0)
+        .padding(4.0)
+        .gap(3.0)
         .child(
             row()
                 .items_center()
@@ -359,36 +373,39 @@ pub fn bot_peers_art(look: &Look) -> El {
                 .child(glyph(&lucide::SHIELD_CHECK, look))
                 .child(col().grow(1.0).min_w(0.0).gap(2.0).child(ink(0.88, look)).child(bar(0.74, look))),
         );
-    let exchange = window(look)
-        .padding(6.0)
-        .gap(4.0)
-        .child(chip(Some(&lucide::ARROW_LEFT_RIGHT), "Exchange", look))
-        .child(bar(0.92, look))
-        .child(chip(None, "View exchange", look));
-    stage("botPeers", look).child(pair_card).child(exchange)
+    let exchange = window(look).padding(4.0).child(
+        row()
+            .w_full()
+            .items_center()
+            .justify_between()
+            .gap(4.0)
+            .child(chip(Some(&lucide::ARROW_LEFT_RIGHT), "Exchange", look))
+            .child(chip(None, "View exchange", look)),
+    );
+    stage("botPeers", look).gap(3.0).child(pair_card).child(exchange)
 }
 
 /// `NativeSubagentsArt`: the helper list beside the selected helper's own chat.
 pub fn subagents_art(look: &Look) -> El {
     let helper = |name: &str, state: &str, selected: bool| {
-        let mut line = row().w_full().px(4.0).py(3.0).gap(4.0).items_center().radius(RADII.xs);
+        let mut line = row().w_full().px(3.0).py(2.0).gap(2.0).items_center().radius(RADII.xs);
         if selected {
             line = line.fill(look.p.control);
         }
-        line.child(words(name, look).color(look.p.text)).child(el().grow(1.0)).child(words(state, look))
+        line.child(text(name).font(micro(look)).color(look.p.text).min_w(0.0).grow(1.0).truncate())
+            .child(text(state).font(micro(look)).color(look.p.text2).nowrap())
     };
     let helpers = window(look)
-        .grow(1.0)
+        .grow(1.15)
         .min_w(0.0)
-        .padding(4.0)
+        .padding(3.0)
         .gap(1.0)
-        .child(words("Active · 2", look))
+        .child(text("Active · 2").font(micro(look)).color(look.p.text2).nowrap())
         .child(helper("Implementer", "Running", true))
         .child(helper("Scout", "Queued", false))
-        .child(words("Done · 3", look))
+        .child(text("Done · 3").font(micro(look)).color(look.p.text2).nowrap())
         .child(helper("Reviewer", "Done", false))
-        .child(helper("Planner", "Done", false))
-        .child(helper("Scout", "Done", false));
+        .child(helper("Planner", "Done", false));
     let step = |shape, share| {
         row().role("listitem").w_full().items_center().gap(4.0).child(glyph(shape, look)).child(bar(share, look))
     };
@@ -467,15 +484,21 @@ pub fn keep_going_art(look: &Look) -> El {
     let bar = group("goal-bar", "Goal bar").child(
         row()
             .w_full()
-            .padding(5.0)
-            .gap(4.0)
+            .padding(4.0)
+            .gap(3.0)
             .items_center()
             .radius(RADII.control)
             .fill(look.p.control)
             .child(glyph(&lucide::REPEAT, look))
-            .child(strong_words("Working · round 3 of 50", look))
-            .child(el().grow(1.0))
-            .child(words("Pause", look)),
+            .child(
+                text("Working · round 3 of 50")
+                    .font(micro_strong(look))
+                    .color(look.p.text)
+                    .min_w(0.0)
+                    .grow(1.0)
+                    .truncate(),
+            )
+            .child(text("Pause").font(micro(look)).color(look.p.text2).nowrap()),
     );
     stage("keepGoing", look).child(window(look).padding(6.0).gap(5.0).child(chat).child(bar).child(composer(look)))
 }

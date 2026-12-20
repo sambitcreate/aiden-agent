@@ -315,9 +315,10 @@ pub fn view<H: TranscriptHost + 'static>(
                             col()
                                 .key(format!("{item_key}-figure"))
                                 .hover_group()
+                                .items_start()
                                 .min_w(144.0)
                                 .child(trigger)
-                                .child(caption),
+                                .child(caption.w_full()),
                         );
                     }
                     None => images = images.child(trigger),

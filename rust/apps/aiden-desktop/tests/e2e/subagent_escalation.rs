@@ -17,6 +17,7 @@ fn snap(app: &mut AppHarness, name: &str) {
     if let Some(dir) = crate::snap_env("AIDEN_SNAP_DIR") {
         app.h.advance(400.0);
         app.pump();
+        app.h.settle();
         std::fs::create_dir_all(&dir).unwrap();
         drop(app.h.snap_to(std::path::Path::new(&dir).join(name)));
     }

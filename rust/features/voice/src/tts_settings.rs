@@ -1,5 +1,6 @@
 //! Text to Speech (Read aloud) settings (`renderer/components/settings/tts-settings.tsx`).
 
+use aiden_icons::lucide;
 use aiden_tts::{
     TTS_LIMITS, TtsCredentialSource, TtsDeliveryPreferences, TtsDeliveryPreset, TtsModelId, TtsReadingPreferences,
     TtsSelectedVoice, TtsSettingsPatch, TtsSettingsV1, TtsVoiceKind, TtsVoiceSummary,
@@ -10,7 +11,7 @@ use aiden_ui::components::field::{SelectSize, select_trigger};
 use aiden_ui::components::settings::{Chrome, FieldLayout, field, field_set};
 use aiden_ui::pal::Tone;
 use aiden_ui::{Pal, Type};
-use rune::{El, TextEdit, col, row, text, text_input};
+use rune::{El, TextEdit, col, icon, row, text, text_input};
 
 /// Settings snapshot projected from main (`TtsSettingsSnapshot`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -183,23 +184,47 @@ fn tts_select<S: 'static>(
     .w(width);
     let mut control = col().gap(4.0).child(trigger);
     if open {
-        let mut menu = col().key(format!("{key}-menu")).role("listbox").label(label.to_owned()).gap(2.0);
+        let mut menu = crate::with_shadows(
+            col()
+                .key(format!("{key}-menu"))
+                .role("listbox")
+                .label(label.to_owned())
+                .gap(2.0)
+                .padding(4.0)
+                .min_w(width.max(180.0))
+                .radius(aiden_theme::generated::RADII.popover)
+                .fill(p.popover)
+                .border(1.0, p.border_field)
+                .anchored(key.to_owned(), rune::Side::Bottom, rune::Align::End, 4.0)
+                .raise(),
+            p.elevation.popover,
+        );
         for (option, option_label, selected) in options {
             let choose = choose.clone();
-            menu = menu.child(
-                Button::new(format!("{key}-opt-{option}"), option_label)
-                    .variant(Variant::Transparent)
-                    .size(Size::Small)
-                    .on_press(move |s: &mut S, _tx| {
-                        access(s).open_select = None;
-                        if !selected {
-                            choose(s, &option);
-                        }
-                    })
-                    .build(p, t)
-                    .role("option")
-                    .checked(selected),
-            );
+            let mut opt = row()
+                .key(format!("{key}-opt-{option}"))
+                .role("option")
+                .label(option_label.clone())
+                .checked(selected)
+                .focusable(true)
+                .items_center()
+                .justify_between()
+                .gap(8.0)
+                .px(8.0)
+                .py(6.0)
+                .radius(aiden_theme::generated::RADII.control)
+                .hover_fill(p.list_hover)
+                .on_press(move |s: &mut S| {
+                    access(s).open_select = None;
+                    if !selected {
+                        choose(s, &option);
+                    }
+                })
+                .child(text(option_label).font(t.small).color(p.text));
+            if selected {
+                opt = opt.child(icon(&lucide::CHECK, 14.0).color(p.accent).a11y_hidden());
+            }
+            menu = menu.child(opt);
         }
         control = control.child(menu);
     }

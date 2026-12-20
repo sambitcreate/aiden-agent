@@ -9,9 +9,10 @@ use aiden_theme::generated::RADII;
 use aiden_ui::ShapeExt;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::controls;
+use aiden_ui::components::field::{Focus, input};
 use aiden_ui::components::text::{BadgeColor, badge};
 use aiden_ui::pal::Tone;
-use rune::{El, col, row, text};
+use rune::{El, TextEdit, col, row, text};
 
 use crate::Look;
 use crate::host::SettingsHost;
@@ -43,6 +44,10 @@ pub struct AddHookFormState {
     pub command: String,
     pub matcher: String,
     pub timeout: String,
+    pub command_edit: TextEdit,
+    pub matcher_edit: TextEdit,
+    pub timeout_edit: TextEdit,
+    pub focused_field: Option<String>,
     pub fail_closed: bool,
     pub r#async: bool,
     pub where_open: bool,
@@ -60,11 +65,31 @@ impl AddHookFormState {
             command: String::new(),
             matcher: String::new(),
             timeout: "30".to_owned(),
+            command_edit: TextEdit::default(),
+            matcher_edit: TextEdit::default(),
+            timeout_edit: TextEdit::new("30"),
+            focused_field: None,
             fail_closed: false,
             r#async: false,
             where_open: false,
             when_open: false,
             error: None,
+        }
+    }
+
+    fn effective_command(&self) -> &str {
+        if !self.command_edit.text.is_empty() { self.command_edit.text.as_str() } else { self.command.as_str() }
+    }
+
+    fn effective_matcher(&self) -> &str {
+        if !self.matcher_edit.text.is_empty() { self.matcher_edit.text.as_str() } else { self.matcher.as_str() }
+    }
+
+    fn effective_timeout(&self) -> &str {
+        if self.timeout != "30" && self.timeout_edit.text == "30" {
+            self.timeout.as_str()
+        } else {
+            self.timeout_edit.text.as_str()
         }
     }
 }
@@ -306,6 +331,27 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     root
 }
 
+fn modal_layer(viewport: (f32, f32), card: El, look: &Look) -> El {
+    let mut frame = col()
+        .w(480.0_f32.min((viewport.0 - 32.0).max(280.0)))
+        .max_h((viewport.1 - 64.0).max(240.0))
+        .radius(RADII.dialog)
+        .fill(look.p.popover)
+        .child(card);
+    for s in look.p.elevation.dialog {
+        frame = frame.box_shadow(aiden_ui::pal::to_shadow(s));
+    }
+    col()
+        .absolute(0.0, 0.0)
+        .w(viewport.0)
+        .h(viewport.1)
+        .items_center()
+        .justify_center()
+        .paint_order(80)
+        .modal_trap()
+        .child(frame)
+}
+
 /// Modal dialogs opened by the Hooks settings page, mounted at the Settings shell root so
 /// `alert_dialog` / `dialog` center against the full viewport rather than the scrolled content column.
 pub fn overlays<H: SettingsHost + 'static>(host: &H, look: &Look) -> Vec<El> {
@@ -313,29 +359,30 @@ pub fn overlays<H: SettingsHost + 'static>(host: &H, look: &Look) -> Vec<El> {
     let Some(ov) = host.hooks_overview() else {
         return Vec::new();
     };
+    let viewport = (host.viewport_width(), host.settings_viewport_height());
     let mut out = Vec::new();
     if ui.add_form.open {
-        out.push(add_hook_dialog::<H>(host, &ov, look));
+        out.push(modal_layer(viewport, add_hook_dialog::<H>(host, &ov, look), look));
     }
     if let Some(id) = &ui.approve_confirm_id
         && let Some(hook) = ov.hooks.iter().find(|h| &h.id == id)
     {
-        out.push(approve_confirm_dialog::<H>(hook, look));
+        out.push(modal_layer(viewport, approve_confirm_dialog::<H>(hook, look), look));
     }
     if let Some(id) = &ui.detail_hook_id
         && let Some(hook) = ov.hooks.iter().find(|h| &h.id == id)
     {
-        out.push(detail_dialog::<H>(host, hook, look));
+        out.push(modal_layer(viewport, detail_dialog::<H>(host, hook, look), look));
     }
     if let Some(id) = &ui.test_confirm_id
         && let Some(hook) = ov.hooks.iter().find(|h| &h.id == id)
     {
-        out.push(test_confirm_dialog::<H>(hook, look));
+        out.push(modal_layer(viewport, test_confirm_dialog::<H>(hook, look), look));
     }
     if let Some(id) = &ui.delete_confirm_id
         && let Some(hook) = ov.hooks.iter().find(|h| &h.id == id)
     {
-        out.push(delete_confirm_dialog::<H>(hook, look));
+        out.push(modal_layer(viewport, delete_confirm_dialog::<H>(hook, look), look));
     }
     out
 }
@@ -650,10 +697,12 @@ fn add_hook_dialog<H: SettingsHost + 'static>(host: &H, ov: &HooksOverview, look
         parse_event(&form.event).filter(|e| allowed_events.contains(e)).unwrap_or_else(|| allowed_events[0]);
     let current_event_str = event_name(current_event);
 
-    let parsed_timeout: Option<u32> = form.timeout.trim().parse::<u32>().ok();
+    let effective_cmd = form.effective_command();
+    let effective_timeout = form.effective_timeout();
+    let parsed_timeout: Option<u32> = effective_timeout.trim().parse::<u32>().ok();
     let max_timeout = if form.r#async { 600 } else { 120 };
-    let timeout_ok = form.timeout.trim().is_empty() || parsed_timeout.is_some_and(|v| v >= 1 && v <= max_timeout);
-    let submit_disabled = form.command.trim().is_empty() || !timeout_ok;
+    let timeout_ok = effective_timeout.trim().is_empty() || parsed_timeout.is_some_and(|v| v >= 1 && v <= max_timeout);
+    let submit_disabled = effective_cmd.trim().is_empty() || !timeout_ok;
 
     let mut dlg = col()
         .key("hooks-add-dialog")
@@ -696,33 +745,85 @@ fn add_hook_dialog<H: SettingsHost + 'static>(host: &H, ov: &HooksOverview, look
             .label("When"),
     );
 
+    let cmd_edit = if !form.command.is_empty() && form.command_edit.text.is_empty() {
+        TextEdit::new(&form.command)
+    } else {
+        form.command_edit.clone()
+    };
+    let matcher_edit = if !form.matcher.is_empty() && form.matcher_edit.text.is_empty() {
+        TextEdit::new(&form.matcher)
+    } else {
+        form.matcher_edit.clone()
+    };
+    let timeout_edit = if form.timeout != "30" && form.timeout_edit.text == "30" {
+        TextEdit::new(&form.timeout)
+    } else {
+        form.timeout_edit.clone()
+    };
+
     dlg = dlg
         .child(
-            col()
-                .key("hooks-add-command")
-                .role("textbox")
-                .label("Command")
-                .gap(4.0)
-                .child(text("Command").font(t.small_strong).color(p.text2))
-                .child(text(&form.command).font(t.small.family(t.code.family)).color(p.text)),
+            col().w_full().gap(4.0).child(text("Command").font(t.small_strong).color(p.text2)).child(
+                input(
+                    "hooks-add-command",
+                    "Command",
+                    &cmd_edit,
+                    |h: &mut H| &mut h.settings_ui_mut().hooks.add_form.command_edit,
+                    "./scripts/check.sh",
+                    (false, false),
+                    Focus {
+                        focused: form.focused_field.as_deref() == Some("command"),
+                        set: |h: &mut H, on| {
+                            h.settings_ui_mut().hooks.add_form.focused_field = on.then(|| "command".to_owned());
+                        },
+                    },
+                    p,
+                    t,
+                )
+                .w_full(),
+            ),
         )
         .child(
-            col()
-                .key("hooks-add-tools")
-                .role("textbox")
-                .label("Tools")
-                .gap(4.0)
-                .child(text("Tools").font(t.small_strong).color(p.text2))
-                .child(text(&form.matcher).font(t.small).color(p.text)),
+            col().w_full().gap(4.0).child(text("Tools").font(t.small_strong).color(p.text2)).child(
+                input(
+                    "hooks-add-tools",
+                    "Tools",
+                    &matcher_edit,
+                    |h: &mut H| &mut h.settings_ui_mut().hooks.add_form.matcher_edit,
+                    "Optional tool filter (e.g. bash)",
+                    (false, false),
+                    Focus {
+                        focused: form.focused_field.as_deref() == Some("tools"),
+                        set: |h: &mut H, on| {
+                            h.settings_ui_mut().hooks.add_form.focused_field = on.then(|| "tools".to_owned());
+                        },
+                    },
+                    p,
+                    t,
+                )
+                .w_full(),
+            ),
         )
         .child(
-            col()
-                .key("hooks-add-timeout")
-                .role("textbox")
-                .label("Timeout")
-                .gap(4.0)
-                .child(text("Timeout").font(t.small_strong).color(p.text2))
-                .child(text(&form.timeout).font(t.small).color(p.text)),
+            col().w_full().gap(4.0).child(text("Timeout").font(t.small_strong).color(p.text2)).child(
+                input(
+                    "hooks-add-timeout",
+                    "Timeout",
+                    &timeout_edit,
+                    |h: &mut H| &mut h.settings_ui_mut().hooks.add_form.timeout_edit,
+                    "30",
+                    (!timeout_ok, false),
+                    Focus {
+                        focused: form.focused_field.as_deref() == Some("timeout"),
+                        set: |h: &mut H, on| {
+                            h.settings_ui_mut().hooks.add_form.focused_field = on.then(|| "timeout".to_owned());
+                        },
+                    },
+                    p,
+                    t,
+                )
+                .w_full(),
+            ),
         );
 
     if current_event == HookEvent::PreToolUse {
@@ -779,16 +880,16 @@ fn add_hook_dialog<H: SettingsHost + 'static>(host: &H, ov: &HooksOverview, look
                         };
                         let allowed = hook_events_for_scope(scope.kind());
                         let event = parse_event(&form.event).filter(|e| allowed.contains(e)).unwrap_or(allowed[0]);
-                        let timeout = form.timeout.trim().parse::<u32>().ok();
-                        let matcher =
-                            if form.matcher.trim().is_empty() { None } else { Some(form.matcher.trim().to_owned()) };
+                        let timeout = form.effective_timeout().trim().parse::<u32>().ok();
+                        let matcher_raw = form.effective_matcher().trim();
+                        let matcher = if matcher_raw.is_empty() { None } else { Some(matcher_raw.to_owned()) };
                         let input = SaveHookInput {
                             id: None,
                             name: None,
                             scope,
                             event,
                             matcher,
-                            command: form.command.trim().to_owned(),
+                            command: form.effective_command().trim().to_owned(),
                             timeout,
                             r#async: if form.r#async { Some(true) } else { None },
                             fail_closed: if form.fail_closed { Some(true) } else { None },
@@ -1082,4 +1183,28 @@ fn delete_confirm_dialog<H: SettingsHost + 'static>(hook: &HookListing, look: &L
                         .label("Delete"),
                 ),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::AddHookFormState;
+    use rune::TextEdit;
+
+    #[test]
+    fn add_hook_form_effective_fields_prefer_text_edit_and_fall_back_to_legacy() {
+        let mut form = AddHookFormState::open_fresh();
+        assert_eq!(form.effective_timeout(), "30");
+
+        form.command = "./legacy.sh".to_owned();
+        assert_eq!(form.effective_command(), "./legacy.sh");
+
+        form.command_edit = TextEdit::new("./typed.sh");
+        assert_eq!(form.effective_command(), "./typed.sh");
+
+        form.timeout = "45".to_owned();
+        assert_eq!(form.effective_timeout(), "45");
+
+        form.timeout_edit = TextEdit::new("60");
+        assert_eq!(form.effective_timeout(), "60");
+    }
 }

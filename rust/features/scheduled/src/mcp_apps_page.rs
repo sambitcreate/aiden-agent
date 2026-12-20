@@ -380,6 +380,7 @@ fn code_line<H: McpAppsPageHost>(
                 .grow(1.0)
                 .min_w(0.0)
                 .scroll_x()
+                .scroll_edge_fade(16.0)
                 .pr(4.0)
                 .child(text(line.to_owned()).font(t.small.family(t.code.family)).color(p.text).nowrap()),
         )

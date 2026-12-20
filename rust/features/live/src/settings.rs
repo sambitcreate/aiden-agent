@@ -1123,20 +1123,22 @@ pub fn aiden_live_settings_page<S: 'static>(
         } else {
             badge("Needs attention", BadgeColor::Red, false, p, t)
         };
-        let allow = {
+        let mut mic_trailing = row().gap(8.0).items_center().child(mic_badge);
+        if !mic_ready {
             let on_action = on_action.clone();
-            Button::new("aiden-live-allow-microphone", "Allow")
+            let allow = Button::new("aiden-live-allow-microphone", "Allow")
                 .variant(Variant::Filled)
                 .size(Size::Small)
                 .icon(&aiden_icons::lucide::MIC)
                 .on_press(move |s: &mut S, _tx| on_action(s, AidenLiveSettingsAction::RequestMicrophone))
-                .build(p, t)
-        };
+                .build(p, t);
+            mic_trailing = mic_trailing.child(allow);
+        }
         readiness.push(field(
             "aiden-live-microphone-row",
             "Microphone",
             Some("Used only while a Live session is open."),
-            row().gap(8.0).items_center().child(mic_badge).child(allow),
+            mic_trailing,
             FieldLayout::Trailing,
             Chrome::Settings,
             p,

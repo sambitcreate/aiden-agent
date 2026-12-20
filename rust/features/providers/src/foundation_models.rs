@@ -148,5 +148,5 @@ pub(crate) fn card<H: ProvidersHost + 'static>(
         )
         .child(copy)
         .child(refresh_button)
-        .child(el().pin(None, Some(SETTINGS.row_inset), Some(0.0), Some(SETTINGS.row_inset)).h(1.0).fill(p.separator))
+        .child(el().pin(Some(SETTINGS.row_inset), None, Some(SETTINGS.row_inset), Some(0.0)).h(1.0).fill(p.separator))
 }

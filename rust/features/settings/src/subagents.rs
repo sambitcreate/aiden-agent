@@ -1039,7 +1039,7 @@ pub fn models_page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
             role_label,
             Some(role_desc),
             override_controls("roles", role_id, role_label),
-            FieldLayout::Vertical,
+            FieldLayout::Trailing,
             look,
         ));
     }
@@ -2711,7 +2711,7 @@ pub fn watchdog_page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         "watchdog-enable",
         "Enable second-model watchdog",
         Some(
-            "Off by default. When enabled, runs a bounded tool-free JSON review in an isolated process (30 s cap, up to 4 reviews per run).",
+            "Off by default. When enabled, runs a bounded tool-free JSON review in an isolated process (30\u{a0}s cap, up to 4 reviews per run).",
         ),
         switch(
             "watchdog-enable-switch",

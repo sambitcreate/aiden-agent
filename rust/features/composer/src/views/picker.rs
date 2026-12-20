@@ -802,7 +802,7 @@ fn menu<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &Type) -> E
         (
             Choice::CloneRepository,
             "Clone repository…".to_owned(),
-            action("clone-repository", &lucide::GIT_BRANCH, "Clone repository…", None, el()),
+            action("clone-repository", &lucide::FOLDER_DOWN, "Clone repository…", None, el()),
         ),
         (
             Choice::Scratch,
@@ -889,7 +889,7 @@ fn menu<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &Type) -> E
             .anchored(PICKER_TRIGGER_KEY.to_owned(), Side::Top, Align::Start, 8.0)
             .modal_tx(true, |h: &mut H, tx: &mut Tx| close_picker(h, tx))
             .child(search)
-            .child(options.max_h(320.0).min_h(0.0).scroll(ScrollSpec::default())),
+            .child(options.max_h(320.0).min_h(0.0).scroll(ScrollSpec::default()).scroll_edge_fade(12.0)),
         p.elevation.popover,
     );
     popup_motion(content, PopupMotion::Popover(Side::Top), m)

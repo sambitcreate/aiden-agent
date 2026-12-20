@@ -554,7 +554,7 @@ fn bot_open_work_content_impl<S: 'static>(
         if item.state == "done" && item.completion.as_ref().is_some_and(|c| c.by == "person") {
             row_el = row_el.child(text("Marked done by you").font(t.small).color(p.text2));
         }
-        let mut btns = row().w_full().flex_wrap().gap(6.0);
+        let mut btns = row().w_full().min_w(0.0).items_center().flex_wrap().gap(6.0);
         if item.state == "open" || item.state == "waiting" {
             let id1 = item.id.clone();
             let cb1 = on_action.clone();

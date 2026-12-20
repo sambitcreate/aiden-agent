@@ -504,12 +504,31 @@ pub fn bot_event_routines_view_with_edits<S: 'static>(
     }
 
     if let Some(d) = draft {
-        let mut form = col().key("er-form").gap(6.0);
+        let field_box = |input: El| {
+            row()
+                .w_full()
+                .min_w(0.0)
+                .px(8.0)
+                .py(6.0)
+                .radius(aiden_theme::generated::RADII.control)
+                .fill(p.input)
+                .border(1.0, p.border_field)
+                .child(input.w_full().min_w(0.0))
+        };
+        let mut form = col()
+            .key("er-form")
+            .w_full()
+            .min_w(0.0)
+            .gap(8.0)
+            .padding(12.0)
+            .radius(aiden_theme::generated::RADII.card)
+            .fill(p.popover)
+            .border(1.0, p.border_field);
         if let Some(err) = d.url_error() {
             form = form.child(text(err.to_owned()).font(t.small).color(p.status(Tone::Red).ink));
         }
         let cb_name = on_change.clone();
-        form = form.child(
+        form = form.child(field_box(
             text_input(&edits.name, t.regular)
                 .key("er-name")
                 .label("Routine name")
@@ -520,9 +539,9 @@ pub fn bot_event_routines_view_with_edits<S: 'static>(
                     let value = access(s).name.text.clone();
                     cb_name(s, EventRoutineEditorChange::Name(value));
                 }),
-        );
+        ));
         let cb_prompt = on_change.clone();
-        form = form.child(
+        form = form.child(field_box(
             text_input(&edits.prompt, t.regular)
                 .key("er-prompt")
                 .label("What to do")
@@ -533,10 +552,15 @@ pub fn bot_event_routines_view_with_edits<S: 'static>(
                     let value = access(s).prompt.text.clone();
                     cb_prompt(s, EventRoutineEditorChange::Prompt(value));
                 }),
-        );
+        ));
         if d.editing_id.is_none() {
-            let mut kinds =
-                row().gap(6.0).items_center().child(text("Starts when".to_owned()).font(t.small).color(p.text2));
+            let mut kinds = row()
+                .w_full()
+                .min_w(0.0)
+                .flex_wrap()
+                .gap(6.0)
+                .items_center()
+                .child(text("Starts when".to_owned()).font(t.small).color(p.text2));
             for (kind, key, label) in [
                 (EventRoutineKind::FileChange, "er-kind-file", "Files change in a folder"),
                 (EventRoutineKind::Webhook, "er-kind-link", "Its link is called"),
@@ -545,15 +569,27 @@ pub fn bot_event_routines_view_with_edits<S: 'static>(
                 let checked = d.kind == kind;
                 let cb = on_change.clone();
                 kinds = kinds.child(
-                    el().key(key)
+                    row()
+                        .key(key)
                         .role("radio")
                         .label(label)
                         .checked(checked)
                         .focusable(true)
                         .focus_selected(checked)
+                        .items_center()
+                        .gap(6.0)
                         .px(8.0)
-                        .py(4.0)
+                        .py(5.0)
+                        .radius(aiden_theme::generated::RADII.control)
+                        .fill(if checked { p.list_selection } else { p.control })
+                        .hover_fill(if checked { p.list_selection } else { p.control_hover })
                         .on_press(move |s: &mut S| cb(s, EventRoutineEditorChange::Kind(kind)))
+                        .child(
+                            el().size(8.0, 8.0)
+                                .radius(aiden_theme::generated::RADII.pill)
+                                .fill(if checked { p.accent } else { p.text3 })
+                                .a11y_hidden(),
+                        )
                         .child(text(label.to_owned()).font(t.small).color(p.text)),
                 );
             }
@@ -561,7 +597,7 @@ pub fn bot_event_routines_view_with_edits<S: 'static>(
         }
         if d.kind == EventRoutineKind::FileChange {
             let cb_folder = on_change.clone();
-            form = form.child(
+            form = form.child(field_box(
                 text_input(&edits.folder, t.regular)
                     .key("er-folder")
                     .label("Folder inside the Bot's folder")
@@ -572,33 +608,50 @@ pub fn bot_event_routines_view_with_edits<S: 'static>(
                         let value = access(s).folder.text.clone();
                         cb_folder(s, EventRoutineEditorChange::Folder(value));
                     }),
-            );
+            ));
         }
         if d.kind == EventRoutineKind::Watch {
-            let mut sources =
-                row().gap(6.0).items_center().child(text("Watch".to_owned()).font(t.small).color(p.text2));
+            let mut sources = row()
+                .w_full()
+                .min_w(0.0)
+                .flex_wrap()
+                .gap(6.0)
+                .items_center()
+                .child(text("Watch".to_owned()).font(t.small).color(p.text2));
             for (script, key, label) in
                 [(false, "er-source-url", "A web address"), (true, "er-source-script", "A script in the Bot's folder")]
             {
                 let checked = d.watch_is_script == script;
                 let cb = on_change.clone();
                 sources = sources.child(
-                    el().key(key)
+                    row()
+                        .key(key)
                         .role("radio")
                         .label(label)
                         .checked(checked)
                         .focusable(true)
                         .focus_selected(checked)
+                        .items_center()
+                        .gap(6.0)
                         .px(8.0)
-                        .py(4.0)
+                        .py(5.0)
+                        .radius(aiden_theme::generated::RADII.control)
+                        .fill(if checked { p.list_selection } else { p.control })
+                        .hover_fill(if checked { p.list_selection } else { p.control_hover })
                         .on_press(move |s: &mut S| cb(s, EventRoutineEditorChange::WatchIsScript(script)))
+                        .child(
+                            el().size(8.0, 8.0)
+                                .radius(aiden_theme::generated::RADII.pill)
+                                .fill(if checked { p.accent } else { p.text3 })
+                                .a11y_hidden(),
+                        )
                         .child(text(label.to_owned()).font(t.small).color(p.text)),
                 );
             }
             form = form.child(sources);
             if d.watch_is_script {
                 let cb_script = on_change.clone();
-                form = form.child(
+                form = form.child(field_box(
                     text_input(&edits.watch_script, t.regular)
                         .key("er-watch-script")
                         .label("Script in the Bot's folder")
@@ -609,10 +662,10 @@ pub fn bot_event_routines_view_with_edits<S: 'static>(
                             let value = access(s).watch_script.text.clone();
                             cb_script(s, EventRoutineEditorChange::WatchScript(value));
                         }),
-                );
+                ));
             } else {
                 let cb_url = on_change.clone();
-                form = form.child(
+                form = form.child(field_box(
                     text_input(&edits.watch_url, t.regular)
                         .key("er-watch-url")
                         .label("Address to check")
@@ -623,10 +676,10 @@ pub fn bot_event_routines_view_with_edits<S: 'static>(
                             let value = access(s).watch_url.text.clone();
                             cb_url(s, EventRoutineEditorChange::WatchUrl(value));
                         }),
-                );
+                ));
             }
             let cb_every = on_change.clone();
-            form = form.child(
+            form = form.child(field_box(
                 text_input(&edits.every_minutes, t.regular)
                     .key("er-every-minutes")
                     .label("Check every (minutes)")
@@ -637,7 +690,7 @@ pub fn bot_event_routines_view_with_edits<S: 'static>(
                         let value = access(s).every_minutes.text.clone();
                         cb_every(s, EventRoutineEditorChange::EveryMinutes(value));
                     }),
-            );
+            ));
         }
         if d.shows_private_approval_switch() {
             let next_val = !d.approve_owner_url;

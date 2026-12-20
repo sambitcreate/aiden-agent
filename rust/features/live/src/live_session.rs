@@ -609,7 +609,7 @@ pub fn assistant_live_hud<S: 'static>(
     p: &Pal,
     t: &Type,
 ) -> El {
-    let mut title = row().items_center().gap(8.0).child(
+    let mut title = row().w_full().min_w(0.0).flex_wrap().items_center().gap(6.0).child(
         text(state_label(&live.state))
             .key("live-hud-state")
             .role("status")
@@ -619,8 +619,11 @@ pub fn assistant_live_hud<S: 'static>(
     );
     if live.screen_active {
         let source = live.screen_source_label.as_deref().unwrap_or("screen");
-        title =
-            title.child(badge_icon(format!("Sharing {source}"), Some(&lucide::MONITOR), BadgeColor::Blue, false, p, t));
+        title = title.child(
+            badge_icon(format!("Sharing {source}"), Some(&lucide::MONITOR), BadgeColor::Blue, false, p, t)
+                .min_w(0.0)
+                .shrink(),
+        );
     }
     let model = live.model.as_ref().map_or_else(|| "Google Gemini".to_owned(), |m| format!("Google Gemini · {m}"));
     let header = row()

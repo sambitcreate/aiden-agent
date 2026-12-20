@@ -11,7 +11,7 @@ use aiden_voice::history::{
     DictationHistoryAudioPolicy, DictationHistoryItem, DictationHistoryProvider, DictationHistoryRetention,
     DictationHistoryStatus,
 };
-use rune::{El, col, el, row, text};
+use rune::{El, col, el, icon, row, text};
 
 /// Catalog entry pair `(id, display_name)` for resolving model names in history.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -173,24 +173,50 @@ fn history_select<S: 'static, V: Copy + PartialEq + 'static>(
     p: &Pal,
     t: &Type,
 ) -> El {
+    let trigger_key = format!("{key}-trigger");
     let mut c = col().gap(4.0).child(
-        select_trigger(&format!("{key}-trigger"), label, name(value), open, (SelectSize::Small, false), toggle, p, t)
+        select_trigger(&trigger_key, label, name(value), open, (SelectSize::Small, false), toggle, p, t)
             .w(176.0)
             .busy(saving),
     );
     if open {
-        let mut menu = col().key(format!("{key}-menu")).role("listbox").label(label.to_owned()).gap(2.0);
+        let mut menu = crate::with_shadows(
+            col()
+                .key(format!("{key}-menu"))
+                .role("listbox")
+                .label(label.to_owned())
+                .gap(2.0)
+                .padding(4.0)
+                .min_w(176.0)
+                .radius(aiden_theme::generated::RADII.popover)
+                .fill(p.popover)
+                .border(1.0, p.border_field)
+                .anchored(trigger_key, rune::Side::Bottom, rune::Align::End, 4.0)
+                .raise(),
+            p.elevation.popover,
+        );
         for &opt in options {
             let cb = choose.clone();
-            menu = menu.child(
-                Button::new(format!("{key}-opt-{}", name(opt)), name(opt))
-                    .variant(Variant::Transparent)
-                    .size(Size::Small)
-                    .on_press(move |s: &mut S, _tx| cb(s, opt))
-                    .build(p, t)
-                    .role("option")
-                    .checked(opt == value),
-            );
+            let selected = opt == value;
+            let mut item = row()
+                .key(format!("{key}-opt-{}", name(opt)))
+                .role("option")
+                .label(name(opt))
+                .checked(selected)
+                .focusable(true)
+                .items_center()
+                .justify_between()
+                .gap(8.0)
+                .px(8.0)
+                .py(6.0)
+                .radius(aiden_theme::generated::RADII.control)
+                .hover_fill(p.list_hover)
+                .on_press(move |s: &mut S| cb(s, opt))
+                .child(text(name(opt)).font(t.small).color(p.text));
+            if selected {
+                item = item.child(icon(&lucide::CHECK, 14.0).color(p.accent).a11y_hidden());
+            }
+            menu = menu.child(item);
         }
         c = c.child(menu);
     }
@@ -290,14 +316,19 @@ pub fn dictation_history_controls<S: 'static>(
                     })
                     .build(p, t),
             );
-        rows.push(
+        rows.push(crate::with_shadows(
             col()
                 .key("history-off-dialog")
                 .role("alertdialog")
                 .label("Turn off dictation history?")
                 .busy(state.saving)
+                .w_full()
+                .min_w(0.0)
                 .px(16.0)
-                .py(12.0)
+                .py(14.0)
+                .radius(aiden_theme::generated::RADII.card)
+                .fill(p.popover)
+                .border(1.0, p.border_field)
                 .child(text("Turn off dictation history?").font(t.strong_plain).color(p.text))
                 .child(
                     text(
@@ -309,7 +340,8 @@ pub fn dictation_history_controls<S: 'static>(
                     .wrap(),
                 )
                 .child(buttons),
-        );
+            p.elevation.popover,
+        ));
     }
 
     if !off {
@@ -629,20 +661,28 @@ fn clear_history_confirm<S: 'static>(
                 })
                 .build(p, t),
         );
-    col()
-        .key("history-clear-dialog")
-        .role("alertdialog")
-        .label("Clear dictation history?")
-        .busy(state.clearing)
-        .px(16.0)
-        .py(12.0)
-        .child(text("Clear dictation history?").font(t.strong_plain).color(p.text))
-        .child(
-            text("Every saved dictation and recording on this device is deleted, starred ones included.")
-                .font(t.small)
-                .color(p.text2)
-                .mt(4.0)
-                .wrap(),
-        )
-        .child(buttons)
+    crate::with_shadows(
+        col()
+            .key("history-clear-dialog")
+            .role("alertdialog")
+            .label("Clear dictation history?")
+            .busy(state.clearing)
+            .w_full()
+            .min_w(0.0)
+            .px(16.0)
+            .py(14.0)
+            .radius(aiden_theme::generated::RADII.card)
+            .fill(p.popover)
+            .border(1.0, p.border_field)
+            .child(text("Clear dictation history?").font(t.strong_plain).color(p.text))
+            .child(
+                text("Every saved dictation and recording on this device is deleted, starred ones included.")
+                    .font(t.small)
+                    .color(p.text2)
+                    .mt(4.0)
+                    .wrap(),
+            )
+            .child(buttons),
+        p.elevation.popover,
+    )
 }

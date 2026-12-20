@@ -1072,6 +1072,10 @@ impl BotModelPickerHost for App {
 /// Render `/bots`, `/bots/new`, `/bots/<id>`, or `/host/<hostId>/bots/<botId>/chat` inside the
 /// desktop's chat shell.
 pub fn route_view(s: &App, cx: &Cx<App>, pathname: &str) -> El {
+    route_view_with_inset(s, cx, pathname, None)
+}
+
+pub(crate) fn route_view_with_inset(s: &App, cx: &Cx<App>, pathname: &str, collapsed_header_inset: Option<f32>) -> El {
     let Some(route) = parse_bots_route(pathname) else {
         return col().key("bots-route-empty");
     };
@@ -1084,7 +1088,7 @@ pub fn route_view(s: &App, cx: &Cx<App>, pathname: &str) -> El {
             if let Some(rect) = cx.layout("bot-chat-pane").or_else(|| cx.layout("bot-chat-split")) {
                 s.bots_ui.last_chat_rect.set(Some(rect));
             }
-            bot_chat_pane_route_view(s)
+            bot_chat_pane_route_view(s, collapsed_header_inset)
         }
         DesktopBotsRoute::RemoteBot { host_id, bot_id } => remote_bot_chat_route_view(s, &host_id, &bot_id),
     }
@@ -1191,7 +1195,7 @@ fn bots_home_index_view(s: &App, look: &aiden_feature_bots::Look) -> El {
     body
 }
 
-fn bot_chat_pane_route_view(s: &App) -> El {
+fn bot_chat_pane_route_view(s: &App, collapsed_header_inset: Option<f32>) -> El {
     let (p, t, _) = kit(s);
     let hooks = BotChatPaneViewHooks::<App>::default();
     let slash_options = bot_slash_options(&s.bots_ui.chat_pane.draft);
@@ -1317,8 +1321,15 @@ fn bot_chat_pane_route_view(s: &App) -> El {
             &p,
             &t,
         );
-        let header_row =
-            row().key("bot-chat-top-header").items_center().px(12.0).py(6.0).gap(8.0).child(name_pill).child(actions);
+        let header_row = row()
+            .key("bot-chat-top-header")
+            .items_center()
+            .pl(collapsed_header_inset.map_or(12.0, |inset| inset + 12.0))
+            .pr(12.0)
+            .py(6.0)
+            .gap(8.0)
+            .child(name_pill)
+            .child(actions);
         main_col = main_col.child(header_row);
     }
 
@@ -1556,8 +1567,7 @@ fn bot_side_panel_view(
                         t,
                     ));
             }
-            body = body
-                .child(el().key("bot-look-section").w_full().h(112.0).child(bot_profile_photo_panel::<App>(s, &look)));
+            body = body.child(el().key("bot-look-section").w_full().child(bot_profile_photo_panel::<App>(s, &look)));
             body = body.child(bot_advanced_view_with_edits::<App>(
                 &s.bots_ui.advanced,
                 &s.bots_ui.advanced_edits,
@@ -1569,32 +1579,41 @@ fn bot_side_panel_view(
                 t,
             ));
             if s.bots_ui.quiet_hours_open {
+                let mut qh = col()
+                    .key("ba-quiet-hours-dialog")
+                    .role("dialog")
+                    .label("Quiet hours")
+                    .w_full()
+                    .min_w(0.0)
+                    .gap(8.0)
+                    .padding(12.0)
+                    .radius(aiden_theme::generated::RADII.card)
+                    .fill(p.popover)
+                    .border(1.0, p.border_field);
+                for sh in p.elevation.popover {
+                    qh = qh.box_shadow(aiden_ui::pal::to_shadow(sh));
+                }
                 body = body.child(
-                    col()
-                        .key("ba-quiet-hours-dialog")
-                        .role("dialog")
-                        .label("Quiet hours")
-                        .gap(8.0)
-                        .child(bot_interruptions_fields::<App>(
-                            &s.bots_ui.advanced.interruptions,
-                            &s.bots_ui.quiet_hours_edits,
-                            |app: &mut App| &mut app.bots_ui.quiet_hours_edits,
-                            Rc::new(|app: &mut App, next: BotInterruptions| {
-                                save_interruptions(app, &next);
+                    qh.child(bot_interruptions_fields::<App>(
+                        &s.bots_ui.advanced.interruptions,
+                        &s.bots_ui.quiet_hours_edits,
+                        |app: &mut App| &mut app.bots_ui.quiet_hours_edits,
+                        Rc::new(|app: &mut App, next: BotInterruptions| {
+                            save_interruptions(app, &next);
+                            app.sync();
+                        }),
+                        p,
+                        t,
+                    ))
+                    .child(
+                        Button::new("ba-quiet-hours-done", "Done")
+                            .size(Size::Small)
+                            .on_press(|app: &mut App, _| {
+                                app.bots_ui.quiet_hours_open = false;
                                 app.sync();
-                            }),
-                            p,
-                            t,
-                        ))
-                        .child(
-                            Button::new("ba-quiet-hours-done", "Done")
-                                .size(Size::Small)
-                                .on_press(|app: &mut App, _| {
-                                    app.bots_ui.quiet_hours_open = false;
-                                    app.sync();
-                                })
-                                .build(p, t),
-                        ),
+                            })
+                            .build(p, t),
+                    ),
                 );
             }
             // Real Bot model picker (`aiden_feature_bots::bot_model_picker`).
@@ -1681,8 +1700,20 @@ fn bot_side_panel_view(
                     .build(p, t),
             );
             if s.bots_ui.disable_tool_dialog_open {
-                let mut dialog =
-                    col().key("ba-disable-tool-dialog").role("dialog").label("Disable a tool").gap(4.0).px(8.0).py(8.0);
+                let mut dialog = col()
+                    .key("ba-disable-tool-dialog")
+                    .role("dialog")
+                    .label("Disable a tool")
+                    .w_full()
+                    .min_w(0.0)
+                    .gap(4.0)
+                    .padding(10.0)
+                    .radius(aiden_theme::generated::RADII.card)
+                    .fill(p.popover)
+                    .border(1.0, p.border_field);
+                for sh in p.elevation.popover {
+                    dialog = dialog.box_shadow(aiden_ui::pal::to_shadow(sh));
+                }
                 for tool_label in ["Run commands", "Web search", "Browser"] {
                     let tool = tool_label.to_owned();
                     dialog = dialog.child(
@@ -1691,7 +1722,9 @@ fn bot_side_panel_view(
                             .label(tool_label)
                             .focusable(true)
                             .px(8.0)
-                            .py(4.0)
+                            .py(6.0)
+                            .radius(aiden_theme::generated::RADII.control)
+                            .hover_fill(p.list_hover)
                             .on_press(move |app: &mut App| {
                                 app.bots_ui.disable_tool_dialog_open = false;
                                 handle_bot_advanced_action(app, BotAdvancedAction::DisableTool(tool.clone()));
@@ -5634,6 +5667,13 @@ pub(super) fn poll_remote_bot(app: &mut App, tx: &mut Tx) -> bool {
             RemoteBotIncoming::ImageResult { generation, item_id, result } => {
                 if let Some(active) = app.bots_ui.remote_bot.as_mut().filter(|active| active.generation == generation) {
                     let effects = active.state.on_image_result(&item_id, result);
+                    if let Some(data) = active.state.images_loaded.get(&item_id)
+                        && !data.is_empty()
+                        && !active.state.shared_images.contains_key(&item_id)
+                        && let Ok(bytes) = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, data)
+                    {
+                        active.state.shared_images.insert(item_id.clone(), app.shell_cores.image_cache.load(bytes));
+                    }
                     active.state.sync_edits(&mut active.edits);
                     if !effects.is_empty() {
                         queued_effects.push((generation, effects));
@@ -6282,13 +6322,7 @@ fn remote_bot_chat_route_view(s: &App, host_id: &str, bot_id: &str) -> El {
             )
         }
     };
-    col()
-        .key("remote-bot-chat-page")
-        .w_full()
-        .h_full()
-        .min_h(0.0)
-        .scroll(ScrollSpec { stick_bottom: false })
-        .child(inner)
+    col().key("remote-bot-chat-page").w_full().h_full().min_h(0.0).fill(p.window_base).child(inner)
 }
 
 #[cfg(test)]

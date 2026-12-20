@@ -5,7 +5,7 @@ use std::rc::Rc;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::pal::Tone;
 use aiden_ui::{Pal, ShapeExt, Type};
-use rune::{El, Key, KeyEvent, Tx, col, edit_access, el, row, text_input};
+use rune::{El, Key, KeyEvent, ScrollSpec, Tx, col, edit_access, el, row, text_input};
 use serde_json::Value;
 
 use crate::activity_recap::{BotActivityRecapProps, BotActivityRecapState, WorkDetailsMode, bot_activity_recap};
@@ -144,9 +144,13 @@ fn message_actions<S: 'static>(
         .key(format!("bcp-message-{id}"))
         .role("group")
         .label(format!("{from}’s message"))
+        .w_full()
+        .min_w(0.0)
         .gap(6.0)
         .items_start()
-        .child(text(body.to_owned(), t.regular, p.text).key(format!("bcp-message-text-{id}")));
+        .child(
+            text(body.to_owned(), t.regular, p.text).key(format!("bcp-message-text-{id}")).min_w(0.0).grow(1.0).wrap(),
+        );
     let id_owned = id.to_owned();
     let cb_menu = cb.clone();
     let trigger = Button::<S>::new(format!("bcp-message-actions-{id}"), "Message actions")
@@ -1332,7 +1336,16 @@ pub fn bot_chat_pane_view_with_hooks_and_composer<S: 'static>(
     // ---- Transcript ---------------------------------------------------------------------
     let rows = state.transcript_rows();
     let shown_suggestion = shown_suggestion_id(state, &rows);
-    let mut transcript = col().key("bcp-transcript").role("region").label("Chat").gap(6.0);
+    let mut transcript = col()
+        .key("bcp-transcript")
+        .role("region")
+        .label("Chat")
+        .w_full()
+        .min_w(0.0)
+        .grow(1.0)
+        .min_h(0.0)
+        .scroll(ScrollSpec { stick_bottom: true })
+        .gap(6.0);
     if state.live_failed.is_some() && state.live_stale {
         let cb_retry = on_action.clone();
         transcript = transcript.child(
@@ -2278,7 +2291,8 @@ pub fn bot_chat_pane_view_with_hooks_and_composer<S: 'static>(
             };
             let mut strip = col().key("bcp-attachments").gap(4.0).child(text(label, t.small, p.text2));
             if !state.attachments.is_empty() {
-                let mut chips = row().key("bcp-attachment-chips").gap(6.0).items_center();
+                let mut chips =
+                    row().key("bcp-attachment-chips").w_full().min_w(0.0).flex_wrap().gap(6.0).items_center();
                 for att in &state.attachments {
                     let cb_remove = on_action.clone();
                     let att_id = att.id.clone();
