@@ -68,7 +68,7 @@ Native builds discover the newest compatible full Xcode without changing the mac
 
   See [`android/README.md`](../android/README.md).
 
-- **Headless server (`packages/cli/`)** — `aiden serve` is a serve-only daemon for paired phones and Macs with no interactive terminal UI. Build it from a clone, or verify the attested `aiden-server-keyed-linux-x64-<sha>-<run_id>-<run_attempt>` workflow artifact (`server-bundle.yml@refs/heads/main`), following [`packages/cli/README.md`](../packages/cli/README.md).
+- **Headless server (`packages/cli/`)** — `aiden serve` is a daemon for paired phones and Macs, and `aiden run` does one task from standard input and exits. There is no interactive terminal UI. Build it from a clone, or verify the attested `aiden-server-keyed-linux-x64-<sha>-<run_id>-<run_attempt>` workflow artifact (`server-bundle.yml@refs/heads/main`), following [`packages/cli/README.md`](../packages/cli/README.md).
 
 ## Verify changes
 
