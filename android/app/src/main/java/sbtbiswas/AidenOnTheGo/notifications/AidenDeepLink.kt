@@ -80,10 +80,11 @@ object AidenDeepLink {
 
     private fun parseBotChat(uri: URI): AidenNavigationRequest? {
         if (uri.rawUserInfo != null || uri.port != -1 || uri.rawFragment != null) return null
-        // Use the raw path so a percent-encoded separator can never decode into a different Bot ID.
+        // Use the raw path so a percent-encoded separator can never decode into a different Bot ID;
+        // allow only `%3A`/`%3a` for colons in Bot IDs.
         val segments = (uri.rawPath ?: return null).split("/")
         if (segments.size != 3 || segments[0].isNotEmpty() || segments[2] != "chat") return null
-        val botId = segments[1]
+        val botId = segments[1].replace("%3A", ":").replace("%3a", ":")
         if (!isSafeId(botId)) return null
         val rawQuery = uri.rawQuery
         val instanceId = if (rawQuery.isNullOrEmpty()) {
@@ -91,7 +92,8 @@ object AidenDeepLink {
         } else {
             val parts = rawQuery.split("=", limit = 2)
             if (rawQuery.contains("&") || parts.size != 2 || parts[0] != "instance") return null
-            parts[1].takeIf { isSafeId(it) } ?: return null
+            val decodedInstance = parts[1].replace("%3A", ":").replace("%3a", ":")
+            decodedInstance.takeIf { isSafeId(it) } ?: return null
         }
         return AidenNavigationRequest(AidenNavigationDestination.BotChat(botId), instanceId, null, false)
     }
