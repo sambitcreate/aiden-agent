@@ -82,6 +82,9 @@ export function scheduledSettingsPatch(
   if (typeof input.keepAwakeWhileWorking === "boolean") {
     patch.keepAwakeWhileWorking = input.keepAwakeWhileWorking ? undefined : false;
   }
+  if (typeof input.keepAwakeForBotRoutines === "boolean") {
+    patch.keepAwakeForBotRoutines = input.keepAwakeForBotRoutines ? true : undefined;
+  }
   if (input.defaultTimezone !== undefined) {
     patch.scheduledDefaultTimezone = validateTimezone(
       requiredString(input.defaultTimezone, "defaultTimezone"),
