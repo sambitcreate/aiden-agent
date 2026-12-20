@@ -3,7 +3,7 @@ import { isCompactionEngine } from "../../renderer/shared/compaction.js";
 
 import { peekLoadedSubsystem } from "../loaded-subsystems.js";
 import { BrowserWindow, createTrustedIpc, dialog, ipcMain } from "../platform.js";
-import { singleArg, tripleArgs, tupleArgs } from "../trusted-ipc-core.js";
+import { quadArgs, singleArg, tripleArgs, tupleArgs } from "../trusted-ipc-core.js";
 import { CHAT_HISTORY_IPC_GROUP } from "./core-lazy-groups.js";
 import { bindTrustedIpcGroup } from "./define-ipc-group.js";
 import { chatStore } from "../services/chat-store.js";
@@ -448,10 +448,11 @@ export function registerChatHistoryHandlers(): void {
       handle: rendererChats.renameWithFoundationModels,
     },
     "chats:setModel": {
-      decode: tripleArgs(
+      decode: quadArgs(
         (id) => id,
         (providerId) => providerId,
         (model) => model,
+        (thinkingLevel) => thinkingLevel,
       ),
       handle: rendererChats.setModel,
     },
@@ -720,9 +721,10 @@ export function registerChatHistoryHandlers(): void {
       handle: (event, id) => designCanvasLoader.track(() => rendererChats.remove(event, id)),
     },
     "chats:appendMessage": {
-      decode: tupleArgs(
+      decode: tripleArgs(
         (id) => id,
         (message) => message,
+        (meta) => meta,
       ),
       handle: rendererChats.appendMessage,
     },

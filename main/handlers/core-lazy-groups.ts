@@ -1000,7 +1000,12 @@ export type ChatHistoryEndpoints = {
     readonly result: unknown;
   };
   "chats:setModel": {
-    readonly args: readonly [id: unknown, providerId: unknown, model: unknown];
+    readonly args: readonly [
+      id: unknown,
+      providerId: unknown,
+      model: unknown,
+      thinkingLevel: unknown,
+    ];
     readonly result: unknown;
   };
   "chats:setDesignMode": {
@@ -1028,7 +1033,7 @@ export type ChatHistoryEndpoints = {
   };
   "chats:remove": { readonly args: readonly [id: unknown]; readonly result: unknown };
   "chats:appendMessage": {
-    readonly args: readonly [id: unknown, message: unknown];
+    readonly args: readonly [id: unknown, message: unknown, meta: unknown];
     readonly result: unknown;
   };
   "chats:takeBackUserMessage": {
