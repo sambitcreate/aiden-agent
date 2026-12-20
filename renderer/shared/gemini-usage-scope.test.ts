@@ -7,7 +7,7 @@ import {
   hiddenModelsForGeminiScope,
   isGeminiUsageScope,
 } from "./gemini-usage-scope.js";
-import { isModelHidden } from "./model-visibility.js";
+import { isModelHidden, replaceHiddenModels } from "./model-visibility.js";
 
 test("existing configured Gemini users keep model access while fresh voice setup is narrow", () => {
   assert.equal(defaultGeminiUsageScope(undefined, true), "models_and_transcription");
@@ -39,6 +39,18 @@ test("transcription-only hides current and future Google models without losing e
     anthropic: { defaultVisibility: "shown", exceptions: ["claude-old"] },
     google: { defaultVisibility: "shown", exceptions: ["gemini-legacy"] },
   });
+});
+
+test("a proposed hidden list keeps the transcription-only gate and other providers' choices", () => {
+  const current = hiddenModelsForGeminiScope(
+    { anthropic: ["claude-old"], openai: ["gpt-old"] },
+    "google",
+    "transcription_only",
+  );
+  const next = replaceHiddenModels(current, { google: ["gemini-x"], openai: [] });
+  assert.equal(isModelHidden(next, "google", "gemini-other"), true);
+  assert.equal(isModelHidden(next, "anthropic", "claude-old"), true);
+  assert.equal(isModelHidden(next, "openai", "gpt-old"), false);
 });
 
 test("transcription-only blocks new Google chat work but preserves an existing pinned chat", () => {
