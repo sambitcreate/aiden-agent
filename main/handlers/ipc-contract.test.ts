@@ -144,6 +144,7 @@ const PRELOAD_ATTACHMENTS_PATH = path.join(RENDERER_ROOT, "preload-attachments.t
 const RENDERER_IPC_PATH = path.join(RENDERER_ROOT, "lib", "ipc.ts");
 const RENDERER_IPC_VOICE_PATH = path.join(RENDERER_ROOT, "lib", "ipc-voice.ts");
 const RENDERER_SPLIT_IPC_PATHS = [
+  "ipc-app-proposals.ts",
   "ipc-bots.ts",
   "ipc-devices.ts",
   "ipc-diagnostics.ts",

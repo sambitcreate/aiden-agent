@@ -273,7 +273,7 @@ export function eventRoutinesToolSource(
 
 export function routinesCandidate(
   botId: string,
-  dependencies: Omit<BotRoutinesToolDependencies, "propose" | "revise"> & {
+  dependencies: Omit<BotRoutinesToolDependencies, "propose" | "revise" | "withdraw"> & {
     propose(
       botId: string,
       input: Parameters<BotRoutinesToolDependencies["propose"]>[1],
@@ -287,9 +287,15 @@ export function routinesCandidate(
       append: RoutineCardAppend,
       entries?: RoutineCardEntries,
     ): ReturnType<NonNullable<BotRoutinesToolDependencies["revise"]>>;
+    withdraw?(
+      botId: string,
+      proposalId: string,
+      append: RoutineCardAppend,
+      entries?: RoutineCardEntries,
+    ): ReturnType<NonNullable<BotRoutinesToolDependencies["withdraw"]>>;
   },
 ): BotToolCandidate {
-  const { propose, revise, ...rest } = dependencies;
+  const { propose, revise, withdraw, ...rest } = dependencies;
   const build = (append: RoutineCardAppend, entries?: RoutineCardEntries) =>
     createBotRoutinesTool(botId, {
       ...rest,
@@ -301,6 +307,11 @@ export function routinesCandidate(
               proposalId: string,
               input: Parameters<BotRoutinesToolDependencies["propose"]>[1],
             ) => revise(id, proposalId, input, append, entries),
+          }
+        : {}),
+      ...(withdraw
+        ? {
+            withdraw: (id: string, proposalId: string) => withdraw(id, proposalId, append, entries),
           }
         : {}),
     });
