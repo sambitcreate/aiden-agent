@@ -50,6 +50,11 @@ function foldCase(original: string): FoldedText {
   return { text, starts, ends };
 }
 
+/** Fold text using the same Unicode rules as `findChatMatches`. */
+export function foldChatFindText(original: string): string {
+  return foldCase(original).text;
+}
+
 export function findChatMatches(root: Node, query: string, limit = CHAT_FIND_MATCH_LIMIT): Range[] {
   const needle = foldCase(query).text;
   if (!needle.trim()) return [];
@@ -102,13 +107,15 @@ export function clearChatMatches(): void {
   api?.registry.delete(CHAT_FIND_CURRENT_HIGHLIGHT);
 }
 
-/** "3 of 12", "1,000+ matches" past the limit, or "No matches". */
+/** "3 of 12", "1,000+ matches" past the limit or truncated, or "No matches". */
 export function chatFindStatus(
   count: number,
   current: number,
   limit = CHAT_FIND_MATCH_LIMIT,
+  truncated = false,
 ): string {
   if (count === 0) return "No matches";
-  const total = count >= limit ? `${limit.toLocaleString()}+` : count.toLocaleString();
+  const capped = truncated || count >= limit;
+  const total = capped ? `${Math.min(count, limit).toLocaleString()}+` : count.toLocaleString();
   return `${(current + 1).toLocaleString()} of ${total}`;
 }

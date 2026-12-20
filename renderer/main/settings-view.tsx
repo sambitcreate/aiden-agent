@@ -8,6 +8,7 @@ import { useLocation, useNavigate, useRouter, useRouterState } from "@tanstack/r
 import { ScrollArea, SplitView } from "../components/ui";
 import { ProvidersSettings } from "../components/settings/providers-settings";
 import { AppearanceSettings } from "../components/settings/appearance-settings";
+import { ExperimentsSettings } from "../components/settings/experiments-settings";
 import { SkillsSettings } from "../components/settings/skills-settings";
 import { McpSettings } from "../components/settings/mcp-settings";
 import { WebSearchSettings } from "../components/settings/web-search-settings";
@@ -111,6 +112,7 @@ const CONTENT: Record<SettingsSection, React.ComponentType> = {
   shortcut: ShortcutSettings,
   appearance: AppearanceSettings,
   storage: StorageSettingsPage,
+  experiments: ExperimentsSettings,
   about: AboutSettings,
 };
 
@@ -147,6 +149,7 @@ const LIVE_USER_ONLY_SECTIONS = new Set<SettingsSection>([
   "subagentWatchdog",
   "hooks",
   "storage",
+  "experiments",
 ]);
 
 // Live may flip switches only where they change how Aiden looks; every other
