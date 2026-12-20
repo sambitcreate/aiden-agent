@@ -8414,15 +8414,15 @@ export const llmClient = {
           const { childChats } = await import("./chat-orchestration/child-chats-main.js");
           return childChats.interruptedStarts(params.chatId, starts);
         });
-        if (!piJournalless) {
-          for (const effect of recoveryEffects) {
-            await piRuntimeEffectStore.markRecoveryRecorded({
+        if (!piJournalless && recoveryEffects.length > 0) {
+          await piRuntimeEffectStore.markRecoveryRecordedBatch(
+            recoveryEffects.map((effect) => ({
               effectId: effect.effectId,
               operationId: effect.operationId,
               runId: effect.runId,
               chatId: effect.chatId,
-            });
-          }
+            })),
+          );
         }
       }
       currentPromptMessage = effectiveCurrentUser

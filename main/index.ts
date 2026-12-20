@@ -1150,6 +1150,20 @@ async function runShutdownAndQuit(settingsPrepared: boolean): Promise<void> {
   processTeardownRegistry.register({
     order: TEARDOWN_ORDER.PARALLEL_SUBSYSTEMS,
     parallelGroup: "subsystems",
+    scope: "schedule",
+    label: "Scheduled task triggers",
+    budgetMs: SHUTDOWN_BUDGET_MS.scheduledTaskTriggers,
+    run: async () => {
+      const loadedTriggers =
+        peekLoadedSubsystem("scheduledTaskTriggers") ??
+        (await scheduledTaskTriggersModule.peekOrAwaitInFlight());
+      if (loadedTriggers) await loadedTriggers.flushScheduledTaskTriggers();
+    },
+  });
+
+  processTeardownRegistry.register({
+    order: TEARDOWN_ORDER.PARALLEL_SUBSYSTEMS,
+    parallelGroup: "subsystems",
     scope: "terminal",
     label: "Terminal teardown",
     run: async () => {
