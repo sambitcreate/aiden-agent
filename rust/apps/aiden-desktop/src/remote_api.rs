@@ -1413,14 +1413,19 @@ fn desktop_context_pressure(deps: &DesktopRemoteDeps) -> ContextPressureSource {
     let chats = Arc::clone(&deps.chats);
     let sessions = Arc::clone(&deps.sessions);
     let providers = deps.providers.clone();
+    let stores = Arc::clone(&deps.stores);
     let clock = Arc::clone(&deps.clock);
     let project: ContextPressureProject = Arc::new(move |chat_id: &str, selection: Option<(String, String)>| {
         let chats = Arc::clone(&chats);
         let sessions = Arc::clone(&sessions);
         let providers = providers.clone();
+        let stores = Arc::clone(&stores);
         let chat_id = chat_id.to_owned();
         let now = clock.now_ms();
-        Box::pin(async move { chat_context_pressure(&chats, &sessions, &providers, &chat_id, selection, now) })
+        Box::pin(async move {
+            let compaction = crate::turns::context_lifecycle::turn_compaction_preferences(&stores);
+            chat_context_pressure(&chats, &sessions, &providers, &compaction, &chat_id, selection, now)
+        })
     });
     ContextPressureSource { project }
 }
@@ -1430,6 +1435,7 @@ fn chat_context_pressure(
     chats: &Arc<ChatStore>,
     sessions: &Arc<Sessions>,
     providers: &ProviderBook,
+    compaction: &aiden_chat_orchestration::turn_compaction::TurnCompactionPreferences,
     chat_id: &str,
     selection: Option<(String, String)>,
     now_ms: i64,
@@ -1466,6 +1472,7 @@ fn chat_context_pressure(
         provider_id: Some(provider_id),
         model_id: Some(model_id),
         retains_system_updates: aiden_chat_orchestration::generation::model_retains_system_updates(&model),
+        compaction_reserve_tokens: compaction.input_reserve_tokens(&model),
         ..aiden_chat_orchestration::generation::GenerationContextOptions::default()
     };
     let pressure =
@@ -1862,4 +1869,92 @@ fn discard_new_worktree(
         crate::artifacts_ui::remove_workspace_artifacts(&user_data, workspace_id);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::App;
+    use crate::launch::{bootstrap, launch_env, test_profile};
+    use aiden_chats::NewChat;
+    use aiden_core::{EnvSnapshot, Platform};
+    use aiden_json::json;
+
+    #[test]
+    fn remote_chat_context_pressure_applies_configured_compaction_reserve() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let paths = test_profile(dir.path());
+        std::fs::create_dir_all(paths.user_data.join("chats")).expect("chats dir");
+        bootstrap(&paths).expect("bootstrap profile");
+        let env = launch_env(&EnvSnapshot::default(), Platform::MacOs, (1280.0, 800.0));
+        let app = App::new(paths, env);
+
+        let mut model_metadata = std::collections::BTreeMap::new();
+        model_metadata.insert(
+            "test-model".to_owned(),
+            aiden_provider_prefs::types::ProviderModelMetadata {
+                source: "lmstudio".to_owned(),
+                context_length: Some(32_768.0),
+                ..aiden_provider_prefs::types::ProviderModelMetadata::default()
+            },
+        );
+        app.services.providers.set(vec![aiden_provider_prefs::types::Provider {
+            id: "lm-studio".to_owned(),
+            kind: "openai".to_owned(),
+            label: "LM Studio".to_owned(),
+            base_url: "http://127.0.0.1:1234/v1".to_owned(),
+            models: vec!["test-model".to_owned()],
+            model_metadata: Some(model_metadata),
+            deployment: Some("local".to_owned()),
+            ..aiden_provider_prefs::types::Provider::default()
+        }]);
+        let created = app
+            .services
+            .chats
+            .create(NewChat {
+                provider_id: Some("lm-studio".to_owned()),
+                model: Some("test-model".to_owned()),
+                ..NewChat::default()
+            })
+            .expect("create chat");
+        let chat_id = created.get("id").and_then(Value::as_str).expect("chat id").to_owned();
+
+        let default_prefs = crate::turns::context_lifecycle::turn_compaction_preferences(&app.services.stores);
+        let before = chat_context_pressure(
+            &app.services.chats,
+            &app.services.sessions,
+            &app.services.providers,
+            &default_prefs,
+            &chat_id,
+            None,
+            1_000,
+        )
+        .expect("default remote pressure");
+
+        let budget = json!({ "reserveTokens": 12_000, "keepRecentTokens": 1_000 });
+        app.services
+            .config
+            .set_settings(&json!({ "compactionModelOverrides": { "lm-studio/test-model": budget } }))
+            .expect("save override");
+        let updated_prefs = crate::turns::context_lifecycle::turn_compaction_preferences(&app.services.stores);
+        let after = chat_context_pressure(
+            &app.services.chats,
+            &app.services.sessions,
+            &app.services.providers,
+            &updated_prefs,
+            &chat_id,
+            None,
+            1_000,
+        )
+        .expect("overridden remote pressure");
+
+        let field = |obj: &aiden_json::Object, key: &str| obj.get(key).and_then(Value::as_f64).expect(key);
+        assert!(
+            field(&after, "reservedTokens") > field(&before, "reservedTokens"),
+            "{:?} -> {:?}",
+            before.get("reservedTokens"),
+            after.get("reservedTokens")
+        );
+        assert!(field(&after, "inputBudgetTokens") < field(&before, "inputBudgetTokens"));
+    }
 }

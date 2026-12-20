@@ -211,6 +211,8 @@ async fn run_request(shared: &Arc<WorkerShared>, provider: &InProcessProviderStr
     if shared.stop.is_cancelled() {
         return;
     }
+    let model_provider =
+        start.get("model").and_then(|model| model.get("provider")).and_then(Value::as_str).unwrap_or("").to_owned();
     let mut events = match provider(InProcessProviderRequest {
         model: start.get("model").cloned().unwrap_or(Value::Null),
         context: start.get("context").cloned().unwrap_or_else(|| json!({ "messages": [] })),
@@ -232,14 +234,25 @@ async fn run_request(shared: &Arc<WorkerShared>, provider: &InProcessProviderStr
             event = events.recv() => match event { Some(e) => e, None => break },
         };
         let kind = event.get("type").and_then(Value::as_str).unwrap_or("").to_owned();
+        let authentication_failure = model_provider == aiden_providers::provider_list::OPENAI_CODEX_PROVIDER_ID
+            && kind == "error"
+            && event
+                .get("error")
+                .and_then(|err| err.get("errorMessage"))
+                .and_then(Value::as_str)
+                .is_some_and(aiden_providers::codex_auth_failure::is_codex_authentication_failure);
         let safe_event = if kind == "error" { safe_error_event(event) } else { event };
-        let posted = shared.post(json!({
+        let mut wire_message = json!({
             "kind": "event",
             "version": SUBAGENT_INFERENCE_PROTOCOL_VERSION,
             "requestId": request_id,
             "sequence": sequence,
             "event": compact_assistant_message_event(&safe_event),
-        }));
+        });
+        if authentication_failure && let Some(obj) = wire_message.as_object_mut() {
+            obj.insert("authenticationFailure".to_owned(), Value::Bool(true));
+        }
+        let posted = shared.post(wire_message);
         sequence += 1;
         if let Err(err) = posted {
             shared.post_failure(request_id, &err);
@@ -546,5 +559,73 @@ mod tests {
         worker.terminate().unwrap_or_default();
         assert!(worker.has_exited().await.unwrap_or(false));
         assert!(worker.post_message(json!({ "kind": "cancel" })).is_err());
+    }
+
+    #[tokio::test]
+    async fn codex_error_event_propagates_authentication_failure_metadata_after_sanitizing_text() {
+        for (provider_id, raw_error, expect_auth_failure) in [
+            ("openai-codex", "Invalid token", true),
+            ("openai-codex", "Rate limited", false),
+            ("openai", "Invalid token", false),
+        ] {
+            let model_json = json!({
+                "id": "gpt-5.6-sol",
+                "name": "gpt-5.6-sol",
+                "api": "openai-codex-responses",
+                "provider": provider_id,
+                "baseUrl": "http://127.0.0.1:1",
+                "reasoning": false,
+                "input": ["text"],
+                "cost": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0 },
+                "contextWindow": 32000,
+                "maxTokens": 4096
+            });
+            let error_msg = json!({
+                "role": "assistant",
+                "content": [],
+                "api": "openai-codex-responses",
+                "provider": provider_id,
+                "model": "gpt-5.6-sol",
+                "usage": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "totalTokens": 0,
+                           "cost": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "total": 0 } },
+                "stopReason": "error",
+                "errorMessage": raw_error,
+                "timestamp": 1
+            });
+            let owner = in_process_inference_owner(provider(
+                vec![json!({ "type": "error", "reason": "error", "error": error_msg })],
+                false,
+                Arc::new(Mutex::new(Vec::new())),
+                Arc::new(AtomicBool::new(false)),
+            ));
+            let observed = Arc::new(Mutex::new(None::<(Option<String>, bool)>));
+            let observed_hook = Arc::clone(&observed);
+            let request = in_process_start_request(
+                "req-auth",
+                model_json.clone(),
+                json!({ "systemPrompt": "Be brief.", "messages": [] }),
+                json!({}),
+            );
+            let stream = owner.stream(
+                request,
+                InferenceStreamHooks {
+                    model: model_json,
+                    on_payload: None,
+                    on_response: None,
+                    on_terminal: Some(Arc::new(move |msg, meta| {
+                        *observed_hook.lock().unwrap_or_else(PoisonError::into_inner) =
+                            Some((msg.error_message.clone(), meta.authentication_failure));
+                    })),
+                },
+                None,
+            );
+            let _events = tokio::time::timeout(Duration::from_secs(10), stream.collect_all()).await.unwrap_or_default();
+            let got = observed.lock().unwrap_or_else(PoisonError::into_inner).clone();
+            assert_eq!(
+                got,
+                Some((Some("The isolated provider request failed.".to_owned()), expect_auth_failure)),
+                "provider={provider_id}, raw_error={raw_error}"
+            );
+        }
     }
 }

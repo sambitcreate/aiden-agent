@@ -3,13 +3,15 @@
 //!
 //! Tier 2 Rune feature crate (docs/plans/rust-rune-port/providers.md §2, §3.7; master plan D10,
 //! D27). The page view is registered by `aiden-feature-settings`; the chooser view is reused by
-//! onboarding. Hidden in v0.1: “Connect Tailscale server”, Apple Foundation Models, Chat title
-//! generation, and every provider the host's capability filter leaves out (never stubbed).
+//! onboarding. Hidden: “Connect Tailscale server”, every provider the host's capability filter
+//! leaves out, and Apple Foundation Models away from macOS (never stubbed).
 
 #![forbid(unsafe_code)]
 
+pub mod codex;
 pub mod dialogs;
 pub mod fake;
+pub mod foundation_models;
 pub mod gemini_access;
 pub mod harness_runtime;
 pub mod host;
@@ -21,8 +23,9 @@ use aiden_provider_prefs::types::{Provider, ProviderModelMetadata};
 use std::collections::BTreeMap;
 
 pub use host::{
-    BuiltinAuthUiEvent, CatalogStatus, CatalogUpdate, ChooserMethod, Discovery, ProvidersHost, ProvidersLoad,
-    ProvidersReply, ProvidersRequest, ProvidersUi, RequestId, Runtime,
+    BuiltinAuthUiEvent, CatalogStatus, CatalogUpdate, ChooserMethod, Discovery, FoundationModelsConnectionStatus,
+    FoundationModelsState, ProvidersHost, ProvidersLoad, ProvidersReply, ProvidersRequest, ProvidersUi, RequestId,
+    Runtime,
 };
 pub use page::{connection_chooser, providers_overlays, providers_page};
 

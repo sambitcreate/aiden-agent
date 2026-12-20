@@ -61,6 +61,11 @@ pub(crate) struct Seen {
 
 /// A loopback stand-in for OpenAI `/audio/transcriptions`: answers every request with `text`.
 pub(crate) fn transcription_server(text: &'static str) -> (String, Arc<Mutex<Vec<Seen>>>) {
+    scripted_transcription_server(vec![(200, json!({ "text": text }))])
+}
+
+/// [`transcription_server`] with one status and body per request; the last one repeats.
+fn scripted_transcription_server(replies: Vec<(u16, Value)>) -> (String, Arc<Mutex<Vec<Seen>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
     let origin = format!("http://{}", listener.local_addr().expect("addr"));
     let seen = Arc::new(Mutex::new(Vec::new()));
@@ -91,17 +96,54 @@ pub(crate) fn transcription_server(text: &'static str) -> (String, Arc<Mutex<Vec
             let mut body = vec![0; length];
             // The fake provider answers whatever arrived; a short body is the client's problem.
             drop(reader.read_exact(&mut body));
-            log.lock().unwrap().push(Seen { path, authorization, body });
-            let reply = aiden_json::to_string(&json!({ "text": text }));
+            let mut log = log.lock().unwrap();
+            let (status, reply) = &replies[log.len().min(replies.len() - 1)];
+            log.push(Seen { path, authorization, body });
+            drop(log);
+            let reply = aiden_json::to_string(reply);
             // The client may already have gone (a cancelled transcription); nothing to report.
             drop(write!(
                 stream,
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                "HTTP/1.1 {status} Answer\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
                 reply.len()
             ));
         }
     });
     (format!("{origin}/v1"), seen)
+}
+
+/// What `usage.json` counted for voice, as
+/// `provider id / label / model / local: completed, failed, unmetered, total tokens`.
+pub(crate) fn voice_usage(app: &AppHarness) -> Vec<String> {
+    let path = app.paths().user_data.join("usage.json");
+    if !path.exists() {
+        return Vec::new();
+    }
+    let usage = read_json(&path);
+    let mut counted: Vec<String> = usage
+        .get("buckets")
+        .and_then(Value::as_array)
+        .expect("buckets")
+        .iter()
+        .filter(|b| b.get("source").and_then(Value::as_str) == Some("voice-transcription"))
+        .map(|b| {
+            let text = |key: &str| b.get(key).and_then(Value::as_str).unwrap_or_default().to_owned();
+            let count = |key: &str| b.get(key).and_then(Value::as_f64).unwrap_or_default();
+            let total = b.get("tokens").and_then(|t| t.get("total")).and_then(Value::as_f64).unwrap_or_default();
+            let local = b.get("local").and_then(Value::as_bool).expect("local");
+            format!(
+                "{} / {} / {} / {local}: {}, {}, {}, {total}",
+                text("providerId"),
+                text("providerLabel"),
+                text("modelId"),
+                count("completedRequests"),
+                count("failedRequests"),
+                count("unmeteredRequests"),
+            )
+        })
+        .collect();
+    counted.sort();
+    counted
 }
 
 /// The OS boundary of macOS paste: Accessibility granted, no Secure Input, ⌘V lands. The
@@ -394,12 +436,112 @@ fn composer_mic_records_and_inserts_the_transcript_at_the_caret() {
     snap(&mut app, "composer-mic-inserted");
     assert!(app.button("Start voice input").is_some(), "the mic is idle again");
     assert_eq!(seen.lock().unwrap().len(), 1);
+    // The answer reported no tokens: counted, and unmetered instead of zero.
+    assert_eq!(voice_usage(&app), ["openai / OpenAI / whisper-1 / false: 1, 0, 1, 0"]);
+}
+
+/// Every cloud request a dictation takes is counted under the provider as it is saved.
+#[test]
+fn cloud_dictation_counts_its_failed_and_completed_requests() {
+    install_memory_keyring_for_test();
+    let (base_url, seen) = scripted_transcription_server(vec![
+        (400, json!({ "error": { "message": "bad audio" } })),
+        (
+            200,
+            json!({
+                "text": "private words",
+                "usage": { "type": "tokens", "input_tokens": 14, "output_tokens": 31, "total_tokens": 45 },
+            }),
+        ),
+    ]);
+    let mut app = AppHarness::launch(Options::default().with_env("OPENAI_API_KEY", "sk-test-voice"));
+    app.finish_lm_studio_onboarding();
+    route_openai_to(&mut app, &base_url);
+    app.h.update(|s, _| {
+        let book = &s.services.provider_services.providers;
+        let mut all = book.all();
+        let openai = all.iter_mut().find(|p| p.id == "openai").expect("OpenAI");
+        openai.label = "Team OpenAI".to_owned();
+        openai.deployment = Some("hosted".to_owned());
+        book.set(all);
+    });
+    patch_settings(&mut app, json!({ "voiceProvider": "openai", "voiceModel": "gpt-4o-transcribe" }));
+    let field = FocusedField::default();
+    let pasted = Arc::clone(&field.0);
+    app.h.update(move |s, _| s.dictation.set_paster(Box::new(field.clone())));
+
+    app.h.update(|s, _| aiden_desktop::dictation::toggle(s));
+    for _ in 0..20 {
+        app.pump();
+    }
+    app.h.update(|s, _| aiden_desktop::dictation::toggle(s));
+    app.wait_until("the failure", |a| {
+        matches!(a.state().dictation_pill.stage, DictationPillStage::Error { retryable: true, .. })
+    });
+    assert_eq!(voice_usage(&app), ["openai / Team OpenAI / gpt-4o-transcribe / false: 0, 1, 1, 0"]);
+
+    app.h.update(|s, _| aiden_desktop::dictation::retry(s));
+    app.wait_until("the transcript pasted", |_| !pasted.lock().unwrap().is_empty());
+    assert_eq!(seen.lock().unwrap().len(), 2);
+    assert_eq!(voice_usage(&app), ["openai / Team OpenAI / gpt-4o-transcribe / false: 1, 1, 1, 45"]);
+    let saved = std::fs::read_to_string(app.paths().user_data.join("usage.json")).expect("usage.json");
+    assert!(!saved.contains("private words"), "usage never keeps what was said");
+}
+
+/// The model that cleans up a transcript is counted with the dictation it served.
+#[test]
+fn dictation_cleanup_counts_the_model_it_asked() {
+    install_memory_keyring_for_test();
+    let (base_url, _seen) = transcription_server("um hello there");
+    let mut app = AppHarness::launch(Options::default().with_env("OPENAI_API_KEY", "sk-test-voice"));
+    app.finish_lm_studio_onboarding();
+    route_openai_to(&mut app, &base_url);
+    let chat = app.state().providers.selection.clone();
+    patch_settings(
+        &mut app,
+        json!({
+            "voiceProvider": "openai",
+            "dictationCleanup": true,
+            "lastProviderId": chat.provider_id.as_str(),
+            "lastModel": chat.model.as_str(),
+        }),
+    );
+    let field = FocusedField::default();
+    let pasted = Arc::clone(&field.0);
+    app.h.update(move |s, _| s.dictation.set_paster(Box::new(field.clone())));
+    let dictate = |app: &mut AppHarness, count: usize| {
+        app.wait_until("the pill is idle", |a| !a.state().dictation.pill_visible());
+        app.advance_clock(1_000);
+        app.h.update(|s, _| aiden_desktop::dictation::toggle(s));
+        for _ in 0..20 {
+            app.pump();
+        }
+        app.advance_clock(1_000);
+        app.h.update(|s, _| aiden_desktop::dictation::toggle(s));
+        app.wait_until("the transcript pasted", |_| pasted.lock().unwrap().len() == count);
+    };
+    let cleanup = |app: &AppHarness| -> Vec<String> {
+        voice_usage(app).into_iter().filter(|line| !line.starts_with("openai /")).collect()
+    };
+
+    dictate(&mut app, 1);
+    let counted = cleanup(&app);
+    assert_eq!(counted.len(), 1, "{counted:?}");
+    let prefix = format!("{} / LM Studio (local) / {} / true: 1, 0, ", chat.provider_id, chat.model);
+    assert!(counted[0].starts_with(&prefix), "{counted:?}");
+
+    // A model that is gone still answers for its request, and the dictation keeps its own words.
+    patch_settings(&mut app, json!({ "lastProviderId": "removed-provider" }));
+    dictate(&mut app, 2);
+    assert_eq!(pasted.lock().unwrap()[1], "um hello there");
+    let expected = format!("removed-provider / removed-provider / {} / false: 0, 1, 1, 0", chat.model);
+    assert!(cleanup(&app).contains(&expected), "{:?}", cleanup(&app));
 }
 
 // NOTE R-voice2: History's Retry and Clear all through the app path.
 
 /// A failed History entry with its kept recording (`dictationHistoryAudio: failed`).
-fn seed_failed_dictation(app: &AppHarness, id: &str) {
+pub(crate) fn seed_failed_dictation(app: &AppHarness, id: &str) {
     use aiden_voice::history::{DictationHistoryProvider, DictationHistoryStatus, resolve_dictation_history_policy};
     use aiden_voice::history_store::{DictationAudio, DictationAudioMime, DictationHistoryRecord};
     let settings = app.state().services.settings.get_raw().unwrap_or_default();
@@ -472,6 +614,7 @@ fn history_retry_transcribes_the_saved_recording_again_and_copies_it() {
     assert_eq!(entry.get("status").and_then(Value::as_str), Some("completed"));
     assert_eq!(entry.get("text").and_then(Value::as_str), Some("hello Aiden"));
     assert!(!app.state().voice_ui.history.busy_ids.contains("retry-1"), "the row is no longer busy");
+    assert_eq!(voice_usage(&app), ["openai / OpenAI / gpt-4o-mini-transcribe / false: 1, 0, 1, 0"]);
     snap(&mut app, "voice-history-after-retry");
 }
 
@@ -761,12 +904,24 @@ fn composer_dictation_streams_to_gemini_live_and_shows_its_words_while_the_user_
     app.click_button("Stop recording");
     app.wait_until("the audio is over", |_| live.calls(|c| c.ended == 1));
     assert!(app.state().composer_dictation.blocks_send(), "the draft waits for the final words");
-    live.hears(finalized("build"));
+    live.hears(json!({
+        "serverContent": { "inputTranscription": { "text": "build" } },
+        "usageMetadata": { "promptTokenCount": 100, "candidatesTokenCount": 20, "totalTokenCount": 120 },
+    }));
     app.wait_until("the final words", |a| a.state().composer.edit.text == "Please ship the new build");
     app.wait_until("the mic is idle again", |a| a.button("Start voice input").is_some());
     assert_eq!(live.calls(|c| c.closed), 1, "the socket closes with the dictation");
     assert_eq!(app.state().dictation.gemini_live_transcription.active_count(), 0);
     assert_eq!(*uploads.lock().unwrap(), 0, "the recording itself is not sent");
+    let counted = format!("{} / false: 1, 0, 0, 120", google_usage(&app, "gemini-3.5-transcribe-live"));
+    app.wait_until("the session is counted", |a| voice_usage(a) == [counted.as_str()]);
+}
+
+/// How [`voice_usage`] names Google's `model`: by the label its provider is saved with.
+fn google_usage(app: &AppHarness, model: &str) -> String {
+    let id = aiden_shared::google_provider::GOOGLE_PROVIDER_ID;
+    let google = app.state().services.provider_services.providers.get(id).expect("Google is saved");
+    format!("{id} / {} / {model}", google.label)
 }
 
 #[test]
@@ -782,6 +937,9 @@ fn words_gemini_live_finalized_survive_a_lost_connection() {
     assert_eq!(app.state().composer.edit.text, "keep this");
     assert!(!app.has_text("Retry Gemini transcription?"));
     assert_eq!(*uploads.lock().unwrap(), 0);
+    // The socket dropped after opening and the dictation finished on that failure: one failed session.
+    let counted = format!("{} / false: 0, 1, 1, 0", google_usage(&app, "gemini-3.5-transcribe-live"));
+    app.wait_until("the lost session is counted as failed", |a| voice_usage(a) == [counted.as_str()]);
 }
 
 #[test]
@@ -804,11 +962,20 @@ fn a_recording_gemini_live_could_not_transcribe_is_only_sent_when_the_user_says_
         }
         assert_eq!(*uploads.lock().unwrap(), 0, "nothing is sent before the answer");
         app.click_button(answer);
-        app.wait_until("the dictation ends", |a| a.button("Start voice input").is_some());
+        // The mic has the same name while it transcribes, so its button does not say this is over.
+        app.wait_until("the dictation ends", |a| !a.state().composer_dictation.blocks_send());
+        assert!(app.button("Start voice input").is_some(), "the mic is idle again");
         assert_eq!(app.state().composer.edit.text, expected);
         assert_eq!(*uploads.lock().unwrap(), sent);
         assert!(app.role("dialog", "Retry Gemini transcription?").is_none());
     }
+    // Each session that never opened failed once, and the recording was one more request.
+    let mut counted = vec![
+        format!("{} / false: 0, 2, 2, 0", google_usage(&app, "gemini-3.5-transcribe-live")),
+        format!("{} / false: 1, 0, 1, 0", google_usage(&app, aiden_voice::transcription::GEMINI_TRANSCRIPTION_MODEL)),
+    ];
+    counted.sort();
+    app.wait_until("every request is counted", |a| voice_usage(a) == counted);
 }
 
 #[test]
@@ -891,4 +1058,5 @@ fn cancelling_the_pill_or_losing_the_window_ends_its_gemini_live_session() {
     app.h.update(|s, _| s.live.owner.invalidate());
     assert_eq!(app.state().dictation.gemini_live_transcription.active_count(), 0);
     assert_eq!(*uploads.lock().unwrap(), 0);
+    assert!(voice_usage(&app).is_empty(), "a cancelled session is not counted");
 }

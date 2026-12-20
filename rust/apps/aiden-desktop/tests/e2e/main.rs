@@ -45,12 +45,14 @@ mod chat_shell_interactions;
 mod chat_titles;
 mod chat_top_bar;
 mod chat_top_bar_presence;
+mod codex_sign_in;
 mod command_palette;
 mod command_palette_contract;
 // NOTE H1-live: Live voice and app control e2e.
 mod live_app_control;
 mod live_voice;
 // NOTE R-voice2: composer dictation guards (port of composer-dictation.test.tsx).
+mod compaction_preferences;
 mod composer_dictation;
 mod computer_use_status_probe;
 mod crash_reporting;

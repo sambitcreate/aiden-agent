@@ -70,6 +70,7 @@ mod first_message_worktree_parse;
 mod fork_summary_service;
 mod foundation_models_connection;
 mod foundation_models_connection_core;
+mod foundation_models_helper;
 mod interrupted_reply;
 mod notice_delivery;
 mod on_demand_tools;

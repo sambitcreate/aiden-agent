@@ -55,6 +55,10 @@ pub struct DiagnosticsStatusView {
     pub dropped_writes: u64,
     /// Damaged chat files set aside unchanged (`quarantinedChats`).
     pub quarantined_chats: u64,
+    /// Local crash capture is on until the app restarts (`diagnosticMode.enabled`).
+    pub crash_capture_active: bool,
+    /// Crash dumps kept on this device (`diagnosticMode.crashDumpCount`).
+    pub crash_dump_count: usize,
 }
 
 /// Which diagnostics action is running.
@@ -63,6 +67,8 @@ pub enum DiagnosticsAction {
     Reveal,
     Export,
     Delete,
+    /// Turning on crash capture.
+    Mode,
 }
 
 /// A keybinding mutation started by the Keyboard shortcuts editor (`KeybindingMutation`).
@@ -555,6 +561,11 @@ pub trait SettingsHost: AppEnv + AppFeedback + AppOverlays {
 
     /// Delete local diagnostic data only.
     fn delete_diagnostics(&mut self) -> Result<(), String> {
+        Err("Diagnostics are unavailable.".to_owned())
+    }
+
+    /// `diagnostics:mode-enable`: record crashes on this device until the app restarts.
+    fn enable_crash_capture(&mut self) -> Result<(), String> {
         Err("Diagnostics are unavailable.".to_owned())
     }
 

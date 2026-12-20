@@ -468,6 +468,7 @@ impl SubagentChildHarness {
             ids: spec.ids.clone(),
             on_event: None,
         })?
+        .with_engine_checked(spec.compaction_engine)?
         .with_local_compiler(aiden_compaction::vcc::local_compiler(
             aiden_subagents::safe_text::sanitize_credential_text,
         ))

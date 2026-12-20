@@ -98,6 +98,12 @@ impl SidebarHost for App {
         self.sync();
         Ok(())
     }
+    fn apple_rename_state(&self) -> Option<aiden_shell::host::AppleRenameState> {
+        crate::foundation_models::apple_rename_state(self)
+    }
+    fn rename_chat_with_apple(&mut self, id: &str, _tx: &mut Tx) {
+        crate::foundation_models::rename_chat_with_apple(self, id);
+    }
     fn delete_chat(&mut self, id: &str) -> Result<(), String> {
         self.delete_chat_entry(id)
     }

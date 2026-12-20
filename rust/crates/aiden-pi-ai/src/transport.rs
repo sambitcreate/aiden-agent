@@ -10,14 +10,15 @@ use std::time::Duration;
 use aiden_core::Clock;
 
 use crate::api::{
-    self, HttpRequest, ProtocolStream, anthropic_messages, google_generative_ai, openai_completions, openai_responses,
+    self, HttpRequest, ProtocolStream, anthropic_messages, google_generative_ai, openai_codex_responses,
+    openai_completions, openai_responses,
 };
 use crate::error::RequestFailure;
 use crate::event::{AbortHandle, AssistantMessageEvent, EventStream};
 use crate::faux::FauxProvider;
 use crate::types::{
-    API_ANTHROPIC_MESSAGES, API_FAUX, API_GOOGLE_GENERATIVE_AI, API_OPENAI_COMPLETIONS, API_OPENAI_RESPONSES, Context,
-    Model, SimpleStreamOptions,
+    API_ANTHROPIC_MESSAGES, API_FAUX, API_GOOGLE_GENERATIVE_AI, API_OPENAI_CODEX_RESPONSES, API_OPENAI_COMPLETIONS,
+    API_OPENAI_RESPONSES, Context, Model, SimpleStreamOptions,
 };
 
 const POLL: Duration = Duration::from_millis(25);
@@ -79,6 +80,10 @@ pub fn prepare(
         API_OPENAI_RESPONSES => Ok((
             openai_responses::build_request(model, context, options)?,
             Box::new(openai_responses::Parser::new(model, options, now)),
+        )),
+        API_OPENAI_CODEX_RESPONSES => Ok((
+            openai_codex_responses::build_request(model, context, options)?,
+            Box::new(openai_codex_responses::Parser::new(model, options, now)),
         )),
         API_GOOGLE_GENERATIVE_AI => Ok((
             google_generative_ai::build_request(model, context, options)?,

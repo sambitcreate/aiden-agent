@@ -812,6 +812,26 @@ pub trait SidebarHost: ShellUiAccess {
     fn open_remote_chat(&mut self, _host_id: &str, _chat_id: &str, _tx: &mut Tx) {}
     /// New chat on a paired computer, in one of its workspaces (`/host/$hostId/new`).
     fn new_remote_chat(&mut self, _host_id: &str, _workspace_id: Option<&str>, _tx: &mut Tx) {}
+    /// Apple Foundation Models rename state for local chat row menus (`chat-sidebar.tsx`).
+    /// `None` omits "Rename with Apple" (default for non-macOS hosts and goldens).
+    fn apple_rename_state(&self) -> Option<AppleRenameState> {
+        None
+    }
+    /// `chats:renameWithFoundationModels`: asks Apple Foundation Models to rename `id`.
+    fn rename_chat_with_apple(&mut self, _id: &str, _tx: &mut Tx) {}
+}
+
+/// Apple Foundation Models rename state for a local chat row menu (`chat-sidebar.tsx`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AppleRenameState {
+    /// `foundationModels.data?.state === "ready"`.
+    pub ready: bool,
+    /// `foundationModels.isLoading`: the initial status check has not answered yet.
+    pub checking: bool,
+    /// `appleRenameDetail`: shown in the menu item's description / tooltip / unavailable toast.
+    pub detail: String,
+    /// `renamingWithAppleId`: the chat currently being renamed with Apple, if any.
+    pub renaming_chat_id: Option<String>,
 }
 
 /// The open chat's header data and actions.

@@ -3087,6 +3087,14 @@ mod tests {
     use aiden_fake_provider::FakeProvider;
 
     fn test_app_with_provider(provider: &FakeProvider) -> (App, tempfile::TempDir) {
+        test_app_prepared(provider, |_| {})
+    }
+
+    /// The same app, with `prepare` run before its services start.
+    pub(super) fn test_app_prepared(
+        provider: &FakeProvider,
+        prepare: impl FnOnce(&mut App),
+    ) -> (App, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();
         let paths = AppPaths {
             user_data: dir.path().join("userData"),
@@ -3173,6 +3181,7 @@ mod tests {
         // Never the real Keychain / Secret Service in tests.
         crate::providers::services::install_memory_keyring_for_test();
         let mut app = App::new(paths, env);
+        prepare(&mut app);
         app.start(Arc::new(|| {}));
         (app, dir)
     }

@@ -258,6 +258,47 @@ pub fn unreported_usage_record(
     }
 }
 
+/// The usage source every transcription counts under.
+pub const VOICE_TRANSCRIPTION_SOURCE: &str = "voice-transcription";
+
+/// `recordTranscription`'s record: one request that sent recorded audio to `provider`. Unknown
+/// usage stays unmetered, never zero.
+pub fn transcription_usage_record(
+    provider: &AccountingProvider,
+    model: &str,
+    status: UsageRequestStatus,
+    tokens: Option<UsageTokens>,
+) -> UsageRequestRecord {
+    let local = is_local_model_provider(provider);
+    UsageRequestRecord {
+        tokens,
+        ..unreported_usage_record(
+            VOICE_TRANSCRIPTION_SOURCE,
+            &provider.id,
+            &provider.label,
+            model,
+            None,
+            local,
+            status,
+            None,
+        )
+    }
+}
+
+/// The record of one on-device transcription.
+pub fn local_transcription_usage_record(model: &str, status: UsageRequestStatus) -> UsageRequestRecord {
+    unreported_usage_record(
+        VOICE_TRANSCRIPTION_SOURCE,
+        "local-voice",
+        "On-device voice",
+        model,
+        None,
+        true,
+        status,
+        None,
+    )
+}
+
 /// `TtsUsageReport`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TtsUsageReport {

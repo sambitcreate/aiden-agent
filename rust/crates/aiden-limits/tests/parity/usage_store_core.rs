@@ -375,6 +375,71 @@ fn maps_transcription_usage() {
     );
 }
 
+/// `recordTranscription`: both providers, reported and unreported usage, and on-device speech.
+#[test]
+fn counts_transcriptions_by_provider_outcome_and_reported_usage() {
+    let memory = Arc::new(Memory::default());
+    let s = store(memory.clone());
+    let openai = provider("openai", "https://api.openai.com/v1", None);
+    let google = provider("google", "https://generativelanguage.googleapis.com", None);
+    let openai_tokens = openai_transcription_tokens(&json(
+        r#"{"type":"tokens","input_tokens":14,"output_tokens":31,"total_tokens":45}"#,
+    ));
+    let google_tokens = gemini_transcription_tokens(&json(
+        r#"{"promptTokenCount":100,"candidatesTokenCount":20,"totalTokenCount":120}"#,
+    ));
+    let (done, failed) = (UsageRequestStatus::Completed, UsageRequestStatus::Failed);
+    for record in [
+        transcription_usage_record(&openai, "whisper-1", done, openai_tokens),
+        transcription_usage_record(&openai, "whisper-1", done, None),
+        transcription_usage_record(&openai, "whisper-1", failed, None),
+        transcription_usage_record(&google, "gemini-transcribe", done, google_tokens),
+        local_transcription_usage_record("parakeet-v3", done),
+        local_transcription_usage_record("parakeet-v3", failed),
+    ] {
+        s.record(&record).unwrap();
+    }
+    let counted: Vec<_> = memory
+        .buckets()
+        .iter()
+        .map(|b| {
+            let text = |k: &str| b.get(k).and_then(Value::as_str).unwrap().to_owned();
+            let count = |k: &str| b.get(k).and_then(Value::as_f64).unwrap();
+            let total = b.get("tokens").and_then(|t| t.get("total")).and_then(Value::as_f64).unwrap();
+            assert_eq!(text("source"), "voice-transcription");
+            (
+                (text("providerId"), text("modelId"), b.get("local").and_then(Value::as_bool).unwrap()),
+                [
+                    count("completedRequests"),
+                    count("failedRequests"),
+                    count("unmeteredRequests"),
+                    count("unpricedHostedRequests"),
+                    total,
+                ],
+            )
+        })
+        .collect();
+    let key = |provider: &str, model: &str, local| (provider.to_owned(), model.to_owned(), local);
+    assert_eq!(
+        counted,
+        [
+            (key("openai", "whisper-1", false), [2.0, 1.0, 2.0, 3.0, 45.0]),
+            (key("google", "gemini-transcribe", false), [1.0, 0.0, 0.0, 1.0, 120.0]),
+            (key("local-voice", "parakeet-v3", true), [1.0, 1.0, 2.0, 0.0, 0.0]),
+        ]
+    );
+    assert_eq!(memory.buckets()[2].get("providerLabel").and_then(Value::as_str), Some("On-device voice"));
+}
+
+/// An OpenAI-compatible server on this computer is local, so its requests have no price to miss.
+#[test]
+fn a_transcription_server_on_this_computer_counts_as_local() {
+    let server = provider("openai", "http://127.0.0.1:8080/v1", None);
+    let record = transcription_usage_record(&server, "whisper-1", UsageRequestStatus::Completed, None);
+    assert!(record.local);
+    assert_eq!(record.cost_status, UsageCostStatus::NotApplicable);
+}
+
 /// ts: counts every assistant turn outcome, including tool loops, failures, and aborts
 #[test]
 fn counts_every_assistant_turn_outcome() {

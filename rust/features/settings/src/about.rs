@@ -74,9 +74,12 @@ pub mod copy {
         "Dumps stay on this device and are never uploaded automatically. Aiden keeps at most three, for seven days.";
     pub const CRASH_CAPTURE_DESCRIPTION: &str = "Off by default. When explicitly enabled, local memory dumps may contain sensitive app or workspace data and stop after restart.";
     pub const CRASH_CAPTURE_ENABLE: &str = "Enable…";
+    pub const CRASH_CAPTURE_ACTIVE: &str = "Active until restart";
     pub const CRASH_DIALOG_TITLE: &str = "Enable local crash capture?";
     pub const CRASH_DIALOG_DESCRIPTION: &str = "Crash memory may contain sensitive content. Dumps stay on this device, are never uploaded automatically, retain at most three files for seven days, and capture turns off when Aiden restarts.";
     pub const CRASH_DIALOG_CONFIRM: &str = "Enable until restart";
+    pub const CRASH_DIALOG_ENABLING: &str = "Enabling…";
+    pub const TOAST_CRASH_ENABLED: &str = "Diagnostic mode is active until Aiden restarts.";
     pub const TOAST_CRASH_FAILED: &str = "Aiden could not enable local crash capture.";
     pub const RESET: &str = "Reset";
     pub const RESET_FIELD: &str = "Reset profile, providers and preferences";
@@ -264,6 +267,17 @@ fn status_description(status: Option<&DiagnosticsStatusView>, failed: bool) -> S
     )
 }
 
+fn crash_capture_description(status: Option<&DiagnosticsStatusView>) -> String {
+    match status {
+        Some(status) if status.crash_capture_active => format!(
+            "Active until Aiden restarts. {} local crash dump{} retained.",
+            status.crash_dump_count,
+            if status.crash_dump_count == 1 { "" } else { "s" }
+        ),
+        _ => copy::CRASH_CAPTURE_DESCRIPTION.to_owned(),
+    }
+}
+
 /// `reveal`.
 pub fn reveal_diagnostics<H: SettingsHost>(host: &mut H) {
     if host.settings_ui().about.diagnostics_action.is_some() {
@@ -408,22 +422,33 @@ fn diagnostics_group<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
             t,
         ));
     }
+    let capturing = status.as_ref().is_some_and(|status| status.crash_capture_active);
     let crash_capture = crate::widgets::field_with_hint(
         CRASH_CAPTURE_KEY,
         copy::CRASH_CAPTURE,
-        Some(copy::CRASH_CAPTURE_DESCRIPTION),
+        Some(&crash_capture_description(status.as_ref())),
         Some(hint),
         row().items_center().justify_end().child(
-            Button::new(CRASH_ENABLE_KEY, copy::CRASH_CAPTURE_ENABLE)
-                .variant(Variant::Filled)
-                .size(Size::Small)
-                .icon(&aiden_icons::lucide::SHIELD_ALERT)
-                .disabled(busy)
-                .on_press(|s: &mut H, _tx: &mut Tx| {
-                    let ui = s.settings_ui_mut();
-                    ui.about.diagnostics_crash.open(&mut ui.layers, Some(CRASH_ENABLE_KEY));
-                })
-                .build(p, t),
+            Button::new(
+                CRASH_ENABLE_KEY,
+                if capturing { copy::CRASH_CAPTURE_ACTIVE } else { copy::CRASH_CAPTURE_ENABLE },
+            )
+            .variant(Variant::Filled)
+            .size(Size::Small)
+            .icon(if action == Some(DiagnosticsAction::Mode) {
+                &aiden_icons::lucide::LOADER_CIRCLE
+            } else {
+                &aiden_icons::lucide::SHIELD_ALERT
+            })
+            .disabled(busy || capturing)
+            .on_press(|s: &mut H, _tx: &mut Tx| {
+                if s.settings_ui().about.diagnostics_action.is_some() {
+                    return;
+                }
+                let ui = s.settings_ui_mut();
+                ui.about.diagnostics_crash.open(&mut ui.layers, Some(CRASH_ENABLE_KEY));
+            })
+            .build(p, t),
         ),
         FieldLayout::Split,
         look,
@@ -444,32 +469,47 @@ fn diagnostics_group<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     crate::widgets::settings_group(DIAGNOSTICS_KEY, copy::DIAGNOSTICS, None, rows, look)
 }
 
-fn close_crash<H: SettingsHost>(host: &mut H, _tx: &mut Tx) {
+fn close_crash<H: SettingsHost>(host: &mut H, tx: &mut Tx) {
     let ui = host.settings_ui_mut();
     ui.about.diagnostics_crash.close(&mut ui.layers);
+    tx.focus(CRASH_ENABLE_KEY, true);
 }
 
-/// `enableMode`: this app has no crash-dump writer, so capture can't start. It says so and, as
-/// TS does after a failure, leaves the question open.
-fn confirm_crash<H: SettingsHost>(host: &mut H, _tx: &mut Tx) {
-    host.toast_error(copy::TOAST_CRASH_FAILED, None);
+/// `enableMode`: a failure says so and leaves the question open.
+fn confirm_crash<H: SettingsHost>(host: &mut H, tx: &mut Tx) {
+    if host.settings_ui().about.diagnostics_action.is_some() {
+        return;
+    }
+    host.settings_ui_mut().about.diagnostics_action = Some(DiagnosticsAction::Mode);
+    match host.enable_crash_capture() {
+        Ok(()) => {
+            host.toast_success(copy::TOAST_CRASH_ENABLED, None);
+            close_crash(host, tx);
+            host.refresh_diagnostics();
+        }
+        Err(_) => host.toast_error(copy::TOAST_CRASH_FAILED, None),
+    }
+    host.settings_ui_mut().about.diagnostics_action = None;
 }
 
 /// The crash capture confirmation (`AlertDialog`).
 fn crash_overlay<H: SettingsHost + 'static>(host: &H, look: &Look, viewport: (f32, f32)) -> El {
-    let state = &host.settings_ui().about.diagnostics_crash;
+    let about = &host.settings_ui().about;
+    let busy = about.diagnostics_action == Some(DiagnosticsAction::Mode);
+    let mut state = about.diagnostics_crash.clone();
+    state.busy = busy;
     let footer = dialog_footer(
         DialogActions {
             key: CRASH_DIALOG_KEY,
             cancel_label: None,
-            confirm_label: Some(copy::CRASH_DIALOG_CONFIRM),
+            confirm_label: Some(if busy { copy::CRASH_DIALOG_ENABLING } else { copy::CRASH_DIALOG_CONFIRM }),
             confirm_hidden: false,
             confirm_disabled: false,
             confirm_destructive: false,
             on_cancel: Box::new(close_crash::<H>),
             on_confirm: Box::new(confirm_crash::<H>),
         },
-        state,
+        &state,
         &look.p,
         &look.t,
     );
@@ -481,7 +521,7 @@ fn crash_overlay<H: SettingsHost + 'static>(host: &H, look: &Look, viewport: (f3
             layer: DialogLayer::Modal,
             viewport,
         },
-        state,
+        &state,
         None,
         footer,
         close_crash::<H>,

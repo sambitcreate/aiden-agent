@@ -71,6 +71,10 @@ pub struct FakeShell {
     pub remote: Option<SidebarRemoteRows>,
     /// The workspaces Aiden manages as Git worktrees.
     pub managed_worktrees: Vec<String>,
+    /// Apple Foundation Models rename state (`None` = hidden, default for goldens).
+    pub apple_rename: Option<crate::host::AppleRenameState>,
+    /// Chat ids renamed through "Rename with Apple".
+    pub apple_renamed: Vec<String>,
 }
 
 impl FakeShell {
@@ -94,6 +98,8 @@ impl FakeShell {
             scope_cleared: false,
             remote: None,
             managed_worktrees: Vec::new(),
+            apple_rename: None,
+            apple_renamed: Vec::new(),
         }
     }
 
@@ -256,6 +262,12 @@ impl SidebarHost for FakeShell {
         if let Some(remote) = &mut self.remote {
             remote.machines.grouping = grouping;
         }
+    }
+    fn apple_rename_state(&self) -> Option<crate::host::AppleRenameState> {
+        self.apple_rename.clone()
+    }
+    fn rename_chat_with_apple(&mut self, id: &str, _tx: &mut Tx) {
+        self.apple_renamed.push(id.to_owned());
     }
 }
 

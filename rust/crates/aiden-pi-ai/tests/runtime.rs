@@ -24,6 +24,9 @@ use aiden_pi_ai::{
 };
 use aiden_testkit::net::{FakeHttp, Response};
 
+#[path = "runtime/codex.rs"]
+mod codex;
+
 const NOW: i64 = 1_767_225_600_000;
 
 fn client() -> Client {

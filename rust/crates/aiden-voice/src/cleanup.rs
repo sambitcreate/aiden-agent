@@ -78,33 +78,47 @@ pub struct CleanupProviderInfo {
     pub deployment: Option<String>,
 }
 
+fn has_numeric_sibling_suffix(rest: &str) -> bool {
+    match rest.as_bytes() {
+        [b'2'..=b'9'] => true,
+        [b'1'..=b'9', tail @ ..] if !tail.is_empty() => tail.iter().all(u8::is_ascii_digit),
+        _ => false,
+    }
+}
+
 fn is_local_preset_id(provider_id: &str) -> bool {
-    let lower = provider_id.to_ascii_lowercase();
-    lower == "ollama"
-        || lower == "custom:ollama"
-        || lower.starts_with("custom:ollama:")
-        || lower == "lmstudio"
-        || lower == "custom:lmstudio"
-        || lower.starts_with("custom:lmstudio:")
+    matches!(provider_id, "ollama" | "custom:ollama" | "lmstudio" | "custom:lmstudio")
+        || provider_id.strip_prefix("custom:ollama-").is_some_and(has_numeric_sibling_suffix)
+        || provider_id.strip_prefix("custom:lmstudio-").is_some_and(has_numeric_sibling_suffix)
+}
+
+fn is_127_dotted(host: &str) -> bool {
+    let mut parts = host.split('.');
+    let Some("127") = parts.next() else { return false };
+    let rest: Vec<&str> = parts.collect();
+    rest.len() == 3 && rest.iter().all(|p| (1..=3).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_digit()))
+}
+
+fn is_loopback_base_url(base_url: Option<&str>) -> bool {
+    let Some(base_url) = base_url.filter(|u| !u.is_empty()) else { return false };
+    let Ok(parsed) = url::Url::parse(base_url) else { return false };
+    let Some(host) = parsed.host_str() else { return false };
+    let lower = host.to_ascii_lowercase();
+    let host = lower.strip_prefix('[').unwrap_or(&lower);
+    let host = host.strip_suffix(']').unwrap_or(host);
+    let host = host.strip_suffix('.').unwrap_or(host);
+    host == "localhost" || host == "::1" || is_127_dotted(host)
 }
 
 /// Determine whether cleanup usage should be accounted as a local model provider.
 #[must_use]
 pub fn dictation_cleanup_usage_is_local(provider: Option<&CleanupProviderInfo>, provider_id: &str) -> bool {
     if let Some(p) = provider {
-        if let Some(dep) = p.deployment.as_deref() {
-            return dep == "local";
-        }
-        if is_local_preset_id(&p.id) {
-            return true;
-        }
-        if let Some(url) = p.base_url.as_deref()
-            && let Ok(parsed) = url::Url::parse(url)
-            && let Some(host) = parsed.host_str()
-        {
-            return matches!(host, "localhost" | "127.0.0.1" | "::1" | "[::1]");
-        }
-        return false;
+        return match p.deployment.as_deref() {
+            Some("local") => true,
+            Some("hosted") => false,
+            _ => is_loopback_base_url(p.base_url.as_deref()),
+        };
     }
     is_local_preset_id(provider_id)
 }

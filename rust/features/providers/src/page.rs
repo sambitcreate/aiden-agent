@@ -296,8 +296,13 @@ fn advanced<H: ProvidersHost + 'static>(host: &H, look: &Look) -> El {
         t,
     );
     let mut body = col().child(custom);
-    if let Some(title_provider_id) = host.chat_title_provider_id() {
-        let supported = host.apple_foundation_models_supported();
+    let supported = host.apple_foundation_models_supported();
+    if supported && let Some(status) = &ui.foundation_models {
+        body = body.child(crate::foundation_models::card::<H>(ui, status, look));
+    }
+    // Until the connection has answered, a Mac shows neither the card nor the title row.
+    let title_row_ready = !supported || ui.foundation_models.is_some();
+    if let Some(title_provider_id) = host.chat_title_provider_id().filter(|_| title_row_ready) {
         let selected_label = match title_provider_id {
             "apple-foundation-models" if supported => "On-device only",
             "apple-foundation-models" => "On-device only (unavailable)",
@@ -485,6 +490,10 @@ pub fn providers_page<H: ProvidersHost + 'static>(host: &H, look: &Look) -> El {
         ProvidersLoad::Failed => (&[][..], false, true),
         ProvidersLoad::Ready(list) => (list, false, false),
     };
+    // `useCodexProviderStatus()`: the ChatGPT sign-in is a query of its own.
+    let codex = &ui.codex;
+    let loading = loading || (codex.status.is_none() && !codex.status_failed && codex.checking.is_some());
+    let failed = failed || codex.status_failed;
     if loading {
         page = page.child(col().role("status").label("Loading connections").child(card(p).h(120.0)));
     } else if failed {
@@ -494,17 +503,23 @@ pub fn providers_page<H: ProvidersHost + 'static>(host: &H, look: &Look) -> El {
                 .child(
                     Button::new("providers-retry", "Try again")
                         .size(Size::Small)
-                        .on_press(|s: &mut H, _| s.refetch_providers())
+                        .on_press(|s: &mut H, _| {
+                            s.refetch_providers();
+                            crate::codex::refresh_status(s);
+                        })
                         .build(p, t),
                 ),
         );
     }
     let (configured, custom, _) = connections(list);
-    let has_connections = !configured.is_empty() || !custom.is_empty();
+    let has_connections = !configured.is_empty() || !custom.is_empty() || codex.has_connection();
     if has_connections {
         page = page.child(
             text("Your connections").role("heading").level(2).mx(4.0).mb(12.0).font(t.settings_group).color(p.text),
         );
+    }
+    if codex.visible() {
+        page = page.child(card(p).child(crate::codex::card(host, look)));
     }
     if !configured.is_empty() {
         let mut c = card(p);
@@ -636,6 +651,16 @@ pub fn providers_page<H: ProvidersHost + 'static>(host: &H, look: &Look) -> El {
             t,
         ));
     }
+    if ui.foundation_models_hint.is_open() {
+        page = page.child(info_hint_content(
+            "providers-foundation-models-hint-content",
+            crate::foundation_models::HINT_KEY,
+            "This on-device connection is used only for background chat titles. It never appears in the chat model picker.",
+            &look.m,
+            p,
+            t,
+        ));
+    }
     // Escape closes an open explanation and leaves focus on its button.
     page.on_key(|s: &mut H, ev, _| {
         if ev.key != rune::Key::Escape {
@@ -645,6 +670,7 @@ pub fn providers_page<H: ProvidersHost + 'static>(host: &H, look: &Look) -> El {
         let mut handled = ui.hint.key(&ev.key);
         handled |= ui.catalog_hint.key(&ev.key);
         handled |= ui.title_hint.key(&ev.key);
+        handled |= ui.foundation_models_hint.key(&ev.key);
         if ui.title_select_open {
             ui.title_select_open = false;
             handled = true;
@@ -660,10 +686,18 @@ pub fn providers_overlays<H: ProvidersHost + 'static>(host: &H, look: &Look) -> 
 
 fn choose_method<H: ProvidersHost>(s: &mut H, method: Option<ChooserMethod>, tx: &mut Tx) {
     let previous = s.providers_ui().chooser.method;
-    let ui = &mut s.providers_ui_mut().chooser;
-    ui.method = method;
-    if method == Some(ChooserMethod::Other) {
-        ui.advanced_open = true;
+    {
+        let providers_ui = s.providers_ui_mut();
+        providers_ui.chooser.method = method;
+        if method == Some(ChooserMethod::Other) {
+            providers_ui.chooser.advanced_open = true;
+        }
+        if method != previous {
+            providers_ui.codex.chosen = false;
+        }
+    }
+    if method != previous {
+        s.codex_surface_left();
     }
     match (method, previous) {
         (Some(_), _) => tx.focus("chooser-heading", true),
@@ -892,6 +926,11 @@ pub fn connection_chooser<H: ProvidersHost + 'static>(host: &H, show_endpoints: 
                 p,
                 t,
             ));
+        }
+        if method == ChooserMethod::Other
+            || (method == ChooserMethod::OAuth && !choices.iter().any(|provider| provider.id == "openai"))
+        {
+            buttons.push(choice_button(CODEX_ID, "ChatGPT / Codex", crate::codex::choose::<H>, p, t));
         }
     }
     let mut grid = col().gap(8.0);

@@ -1,0 +1,193 @@
+//! Rust-only: the saved compaction engine reaches a chat's automatic compaction and its helpers'
+//! (`llm-client.ts` reads `compactionEngine` per turn and hands it to the subagent supervisor).
+//! Settings are written the way the app writes them; the loopback fake shows what was sent.
+
+use aiden_e2e::{
+    AppHarness, E2E_ASSISTANT_RESPONSE, E2E_MODEL_ID, LM_STUDIO_PROVIDER_ID, Options, ScriptedCall, ToolScenario,
+};
+use aiden_json::{Value, json};
+
+/// What every VCC checkpoint ends with, so a request carrying it was compacted locally.
+const VCC_NOTE: &str = "Use `vcc_recall` to search for prior work";
+
+fn launched() -> AppHarness {
+    let options = Options::default().with_workspace("Aiden E2E workspace").with_workspace_permission("full");
+    let mut app = AppHarness::launch(options);
+    app.finish_lm_studio_onboarding();
+    app
+}
+
+fn save_engine(app: &mut AppHarness, engine: &str) {
+    let patch = json!({ "compactionEngine": engine });
+    app.h.update(move |s, _| {
+        s.services.config.set_settings(&patch).expect("save the engine");
+    });
+    app.pump();
+}
+
+/// About `chars` characters of distinct prose lines.
+fn notes(topic: &str, chars: usize) -> String {
+    let mut out = String::new();
+    let mut line = 0;
+    while out.len() < chars {
+        line += 1;
+        out.push_str(&format!("{topic} note {line}: the importer reads row {line} and keeps its total. "));
+    }
+    out
+}
+
+fn bodies(app: &AppHarness) -> Vec<String> {
+    let completions = app.provider.requests().into_iter().filter(|r| r.url.ends_with("/chat/completions"));
+    completions.map(|r| aiden_json::to_string(&r.body)).collect()
+}
+
+/// The engine of each checkpoint in the open chat's journal.
+fn engines(app: &AppHarness) -> Vec<String> {
+    let chat_id = app.state().open_chat_id().expect("an open chat").to_owned();
+    let branch = app.state().services.sessions.branch_values(&chat_id).expect("the journal branch");
+    branch
+        .iter()
+        .filter(|entry| entry.get("type").and_then(Value::as_str) == Some("compaction"))
+        .filter_map(|entry| entry.get("details")?.get("engine")?.as_str().map(str::to_owned))
+        .collect()
+}
+
+/// The fake's model has a 32 768-token window, so compaction starts above 24 576 tokens: the third
+/// ~9 000-token message crosses it.
+#[test]
+fn an_engine_saved_mid_chat_writes_the_next_automatic_checkpoint() {
+    let mut app = launched();
+    for topic in ["First", "Second"] {
+        app.send(&notes(topic, 36_000));
+        app.wait_until("the reply", |a| {
+            a.has_text_containing(E2E_ASSISTANT_RESPONSE) && a.state().turns.live.is_empty()
+        });
+    }
+    assert_eq!(engines(&app), Vec::<String>::new(), "still under the threshold");
+
+    save_engine(&mut app, "vcc");
+    app.send(&notes("Third", 36_000));
+    app.wait_until("an automatic checkpoint", |a| !engines(a).is_empty() && a.state().turns.live.is_empty());
+    assert!(engines(&app).iter().all(|engine| engine == "vcc"), "{:?}", engines(&app));
+    assert!(bodies(&app).iter().all(|body| !body.contains("context summarization assistant")));
+}
+
+/// A helper reading large files crosses its own window's threshold between tool calls.
+#[test]
+fn a_helper_compacts_with_the_saved_engine() {
+    let mut app = launched();
+    save_engine(&mut app, "vcc");
+    for index in 0..6 {
+        let text = notes(&format!("File {index}"), 40_000).replace(". ", ".\n");
+        std::fs::write(app.workspace_dir().join(format!("notes-{index}.md")), text).expect("write notes");
+    }
+    let task = "Compaction helper: read every notes file.";
+    let read = |index: usize| ScriptedCall {
+        name: "read_file".to_owned(),
+        arguments: json!({ "path": format!("notes-{index}.md") }).as_object().cloned().expect("object"),
+    };
+    let _helper = app
+        .provider
+        .enqueue_tool_scenario(ToolScenario {
+            prompt: task.to_owned(),
+            calls: (0..6).map(read).collect(),
+            final_text: "Read them all.".to_owned(),
+        })
+        .expect("helper scenario");
+    let tasks =
+        json!({ "execution": "foreground", "tasks": [{ "role": "scout", "label": "Read notes", "task": task }] });
+    let _lead = app
+        .provider
+        .enqueue_tool_scenario(ToolScenario {
+            prompt: "Send a helper through the notes.".to_owned(),
+            calls: vec![ScriptedCall {
+                name: "subagent".to_owned(),
+                arguments: tasks.as_object().cloned().expect("object"),
+            }],
+            final_text: "The helper reported back.".to_owned(),
+        })
+        .expect("lead scenario");
+
+    app.send_with_button("Send a helper through the notes.");
+    app.wait_until("the helper continuing from a local checkpoint", |a| {
+        bodies(a).iter().any(|body| body.contains(VCC_NOTE))
+    });
+    assert!(bodies(&app).iter().all(|body| !body.contains("context summarization assistant")));
+}
+
+/// Saving `compactionModelOverrides` mid-chat lowers the automatic compaction threshold for the
+/// next turn without restarting the app.
+#[test]
+fn a_saved_model_reserve_triggers_automatic_compaction_without_a_restart() {
+    let mut app = launched();
+    for topic in ["Alpha", "Beta"] {
+        app.send(&notes(topic, 20_000));
+        app.wait_until("the reply", |a| {
+            a.has_text_containing(E2E_ASSISTANT_RESPONSE) && a.state().turns.live.is_empty()
+        });
+    }
+    assert_eq!(engines(&app), Vec::<String>::new(), "still well under the default threshold");
+
+    let chat_id = app.state().open_chat_id().expect("an open chat").to_owned();
+    let meta = app.state().services.chats.get_meta(&chat_id).expect("chat meta").expect("saved chat");
+    let model_key = format!("{LM_STUDIO_PROVIDER_ID}/{E2E_MODEL_ID}");
+    assert_eq!(
+        format!(
+            "{}/{}",
+            meta.get("providerId").and_then(Value::as_str).unwrap_or_default(),
+            meta.get("model").and_then(Value::as_str).unwrap_or_default()
+        ),
+        model_key,
+    );
+
+    // Fake LM Studio model has a 32 768-token window (default threshold 24 576 after feasibility
+    // clamp; default preflight budget 24 577). Reserving 15 000 with keepRecentTokens=1 000 leaves
+    // a 17 768-token input budget (comfortably above the workspace's active static prompt/tools,
+    // yet below the ~22 000-token chat), so the next turn compacts automatically without restart.
+    let patch = json!({
+        "compactionModelOverrides": {
+            model_key: { "reserveTokens": 15_000, "keepRecentTokens": 1_000 }
+        }
+    });
+    app.h.update(move |s, _| {
+        s.services.config.set_settings(&patch).expect("save the model budget");
+    });
+    app.pump();
+
+    app.send("Summarize what we covered so far.");
+    app.wait_until("an automatic checkpoint", |a| !engines(a).is_empty() && a.state().turns.live.is_empty());
+    assert!(engines(&app).iter().all(|engine| engine == "llm"), "{:?}", engines(&app));
+    assert!(bodies(&app).iter().any(|body| body.contains("context summarization assistant")));
+}
+
+/// Manual `/compact` (no explicit engine override) reads `compactionEngine` and
+/// `compactionModelOverrides` from the nested `settings` object in `settings.json`.
+#[test]
+fn manual_compact_uses_the_saved_engine_from_nested_settings() {
+    let mut app = launched();
+    for topic in ["First", "Second"] {
+        app.send(&notes(topic, 12_000));
+        app.wait_until("the reply", |a| {
+            a.has_text_containing(E2E_ASSISTANT_RESPONSE) && a.state().turns.live.is_empty()
+        });
+    }
+    assert_eq!(engines(&app), Vec::<String>::new(), "still under the automatic threshold");
+
+    let model_key = format!("{LM_STUDIO_PROVIDER_ID}/{E2E_MODEL_ID}");
+    let patch = json!({
+        "compactionEngine": "vcc",
+        "compactionModelOverrides": {
+            model_key: { "keepRecentTokens": 300 }
+        }
+    });
+    let chat_id = app.state().open_chat_id().expect("an open chat").to_owned();
+    let compact_id = chat_id.clone();
+    app.h.update(move |s, _| {
+        s.services.config.set_settings(&patch).expect("save vcc settings");
+        s.compact_chat(&compact_id, None).expect("start manual compaction");
+    });
+    app.pump();
+    app.wait_until("manual vcc checkpoint", |a| !engines(a).is_empty() && a.state().turns.manual_compacting.is_empty());
+    assert_eq!(engines(&app), vec!["vcc"]);
+    assert!(bodies(&app).iter().all(|body| !body.contains("context summarization assistant")));
+}

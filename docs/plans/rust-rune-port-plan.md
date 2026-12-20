@@ -5,7 +5,10 @@ Written 2026-12-05 against main `bdb4b26c6` (`v0.72.0`, Pi `1.6.0`, Remote API r
 **Status:** **v0.7 remaining parity row done** (wave V7, 2026-12-19, macOS): the whole ledger is closed
 (`1,923` ported, `102` not-applicable, `0` pending/partial/later) and `GATE_MILESTONE` in
 `rust/xtask/src/main.rs`, the CI `rust-parity` job and `scripts/check-ci-policy.test.mjs` are gated on
-`--milestone v0.7` at `0 errors, 0 warnings`. Known v0.7 deviations are in section 8.9 (earlier: 8.4–8.8).
+`--milestone v0.7` at `0 errors, 0 warnings`. Wave V9 (2026-12-20) then closed the five v0.7
+desktop-parity gaps (Codex sign-in, Apple Foundation Models, automatic compaction preferences, cloud
+transcription usage, local crash capture); the gate and ledger remain at v0.7. Known v0.7/v0.8
+deviations are in section 8.9 (earlier: 8.4–8.8).
 
 - Ledger (2026-12-19; 2,025 entries in 36 shards): `1,923` ported, `0` partial, `0` pending, `102`
   not-applicable; TS cases ported: `22,864/23,831` (the remaining cases live in `not-applicable` entries;
@@ -190,12 +193,14 @@ Written 2026-12-05 against main `bdb4b26c6` (`v0.72.0`, Pi `1.6.0`, Remote API r
 - Goldens: the macOS and Linux golden profiles are not green (most stories differ in pixels; see
   tests.md 3.6.2), so both golden CI jobs are report-only. Settings goldens pass tree and rects for
   all 8 stories (`R-S-sweep`); transcript `long-chat`/`long-markdown` still fail on tree.
-- Known gaps: see sections 8.4 (v0.2), 8.5 (v0.3), 8.6 (v0.4), 8.7 (v0.5), 8.8 (v0.6) and 8.9 (v0.7).
+- Known gaps: see sections 8.4 (v0.2), 8.5 (v0.3), 8.6 (v0.4), 8.7 (v0.5), 8.8 (v0.6) and 8.9 (v0.7/v0.8).
 
 **Resume here (v1.0).** `GATE_MILESTONE` in `rust/xtask/src/main.rs`, `.github/workflows/ci.yml`
 (`rust-parity`), and `scripts/check-ci-policy.test.mjs` are gated on `v0.7` (`0 errors, 0 warnings`;
 v0.1–v0.7 all met). The v0.7 row closed every remaining ledger entry (Images Studio/Create Images,
-remaining desktop parity rows, policy scripts and deferred cases); its deviations are in section 8.9.
+remaining desktop parity rows, policy scripts and deferred cases); wave V9 (2026-12-20) closed the
+five v0.7 desktop-parity gaps (Codex sign-in, Apple Foundation Models, compaction preferences, cloud
+transcription usage, local crash capture), with residuals in section 8.9.
 Remaining work is v1.0: signed packaging and updates for macOS and Linux, the Windows decision,
 performance budgets, a React golden-reference refresh (report-only drift), the remaining carry-overs
 below, and the Electron cutover plan. Open carry-overs (sections 8.4–8.9; `.orch/reports/` have detail):
@@ -438,7 +443,7 @@ for the full crate map):
 | D24 | Platform rendering: on Linux text uses Rune's `FontSmoothing::WindfoilChromium` whatever `fontSmoothing` says (Electron ignores `-webkit-font-smoothing` there); the On/Off mapping applies on macOS only. `SystemMaterial::Sidebar` is used only on macOS with `translucentSidebar`; Linux windows are opaque with Electron's `backgroundColor` (`#181b21` / `#f6f7f9`) and only the CSS-equivalent glass `backdrop_blur(12)` inside Rune content. |
 | D25 | KWallet (Linux `kwallet*` safe-storage backends): `aiden-secrets` reads the Chromium KWallet entry over zbus (already in the tree through Rune's `dbus` feature) when its folder/key naming can be verified against Electron in the package; otherwise KWallet profiles show the existing "secure storage unavailable" copy and the cases go to `excludedCases` (v0.2) with this reason. |
 | D26 | Workspaces in v0.1: the composer's "Choose a workspace" picker (existing workspaces, folderless option, "Open folder as workspace…" through Rune `FileDialog::open_folder`) ships in w2-composer-view; the sidebar "Add workspace" menu ("Open folder as workspace…", "New empty workspace") and "New chat in…" ship in w2-shell-view. Workspace writes go to local `config.json` through `aiden-config`. |
-| D27 | Settings → Providers Advanced ships "Custom endpoints → Add custom endpoint" and "Update model catalogs" with a manual models.dev refresh (explicit click, fixed `https://models.dev/api.json`, AGENTS.md manual-only rule). The "Chat title generation" row and Apple Foundation Models row are hidden (D10); the disclosure summary and InfoHint copy stay verbatim, recorded in 8.3. |
+| D27 | Settings → Providers Advanced ships "Custom endpoints → Add custom endpoint" and "Update model catalogs" with a manual models.dev refresh (explicit click, fixed `https://models.dev/api.json`, AGENTS.md manual-only rule). The v0.1 scope hid the "Chat title generation" and Apple Foundation Models rows (D10); wave V9 (v0.8) wired both rows and the AFM connection (see 8.9). |
 | D28 | The composer and `aiden-ui` `TextArea` turn spellcheck on (Chromium's textarea default). macOS uses Rune's system spellchecker; Linux enables Rune's `hunspell` feature if it needs nothing beyond the system libhunspell, otherwise Linux spellcheck is a recorded deviation. The scaffold checks this at the pin. |
 
 ## 4. Data compatibility
@@ -1208,15 +1213,62 @@ Known differences and remaining caveats from the v0.7 wave (worker/reviewer repo
   2/12, settings 0/8 — the new Settings Reset group adds differences to three settings trees, transcript
   10/13, approvals 3, composer baseline not re-compared from before v0.7). A fresh reference capture is a
   v1.0 task.
-- **Feature limitations:** desktop ChatGPT/Codex sign-in uses the ported provider crates but is not yet
-  wired into the desktop UI; Apple Foundation Models remains unavailable on desktop (D27); Inbox number
-  shortcuts and previous/next cover local chats only; automatic compaction always uses the LLM; attended
-  Assistant tools are not wired into the desktop app; cloud transcription usage is not recorded; the
-  machine picker does not restore focus on close; Aiden Live reads chat activity directly instead of the
-  shared `ChatActivityRegistry`; crash capture cannot be enabled in Rust (no crash-dump writer; confirming
-  shows the failure toast); the Live pill hover lift is not ported (Rune has no hover translate); Images
-  native drag is untested (harness restriction) and clearing image keys through onboarding reset is
-  untested. v0.6 deviations in section 8.8 remain (canvas status note, minor comment/Tweaks/export gaps).
+- **Feature limitations:** Inbox number shortcuts and previous/next cover local chats only; attended
+  Assistant tools are not wired into the desktop app; the machine picker does not restore focus on
+  close; Aiden Live reads chat activity directly instead of the shared `ChatActivityRegistry`; the
+  Live pill hover lift is not ported (Rune has no hover translate); Images native drag is untested
+  (harness restriction) and clearing image keys through onboarding reset is untested. v0.6
+  deviations in section 8.8 remain (canvas status note, minor comment/Tweaks/export gaps).
+- **v0.8 gap closure (wave V9, 2026-12-20):** the five desktop-parity gaps recorded after v0.7 are
+  closed, with these residual limits:
+  - **ChatGPT / Codex sign-in:** desktop OAuth sign-in (browser PKCE callback + pasted-code fallback,
+    device-code login), the `openai-codex` runtime route, Providers/setup cards, status/logout,
+    window-focus refresh and Bot-helper isolated dispatch are wired. Residual: replies stream over
+    SSE only (no WebSocket/zstd transport, grammar tools, `serviceTier` or `text.verbosity` beyond
+    low); `UreqFetch` does not forward custom launch proxy environment variables; onboarding omits
+    the "Advanced model visibility" disclosure when every Codex model is hidden; `aiden-server`
+    keeps Codex stubs.
+  - **Apple Foundation Models:** helper runner (spawn args/env, 0700/0600 exchange files, output
+    limits, 5 s/15 s deadlines, cancellation, PID-validated stop, settle), shared connection over
+    platform gates/cache, chat-title routing and the sidebar *Rename with Apple* action, Settings →
+    Providers card/status/refresh, 5 s `model_preparing` re-check, and quit dispose/settle are wired.
+    Residual: the runner pre-checks `helper_app.exists()` and reports `helper_unavailable` before
+    spawning (TS lets `/usr/bin/open` fail with ENOENT); the real Swift helper is never exercised by
+    tests (injected/fake runners); `for_launch` coverage proves negative gating; the *Rename with
+    Apple* row's busy indicator/aria-label and bulk-delete exclusion still differ slightly from TS;
+    `aiden-server` has no AFM connection. D27's v0.1 hiding of the chat-title and AFM rows is
+    superseded.
+  - **Automatic compaction:** ordinary turns read `compactionEngine` (LLM vs VCC, including the VCC
+    budget clamp), `compactionModelOverrides` (`resolveCompactionModelBudget`) and the configured
+    input reserve (`configuredCompactionReserveTokens` in generation context and harness preflight)
+    per turn; manual/lifecycle, expired-cache, subagent child (positive VCC checkpoint test) and
+    composer/remote context-pressure paths are wired. Residual: the Bot helper lane has no compaction
+    coordinator (`compaction_engine: None`, pre-existing); `aiden-server` hosts keep LLM defaults
+    (source-compatible) and `daemon_turns` still uses fixed settings; there is no separate
+    `piUpgradeCompactionEnabled` rollout toggle in Rust.
+  - **Voice transcription usage:** desktop cloud (OpenAI/Gemini) and local paths record
+    `voice-transcription` completed/failed/token/local records in `usage.json` with provider
+    id/label/model wiring; cancelled in-flight cloud requests record `Failed` once; cleanup,
+    History Retry, local-voice and Gemini Live branches are covered. Residual: Telegram inbound voice
+    notes are still unwired (no request is made); Gemini Live `WireEvent::Failed` during finalization
+    with committed text settles `Completed` (pre-existing session semantics); blocking `ureq` cannot
+    abort mid-socket (cancel records `Failed` immediately while the HTTP thread finishes on reply or
+    budget); `live_ended` persistence runs on a detached thread; a narrow deadline/2xx race can record
+    `Completed` while the caller sees a timeout.
+  - **Local crash capture:** Settings → About → Diagnostics confirm prunes expired dumps, enables a
+    session-only std-only panic-hook writer under `userData/Crashpad`, writes the
+    `diagnostic-mode-enabled` journal event (`uploadEnabled:false`), closes on success with the TS
+    copy, and keeps the dialog open on failure; dumps are bounded JSON `.dmp` files (0600, ≤16 MiB,
+    newest 3/7 days) with existing export/delete/status bounds. Residual: captures Rust panics only
+    (no native Crashpad/minidump support; `SIGKILL`, `SIGSEGV`, `abort`, stack overflow and process
+    memory are not captured; JSON dumps may contain panic-payload/backtrace text, kept local/0600
+    and never uploaded or logged by the writer); the UI has no "Export with dumps" button or native
+    OS confirmation box (programmatic `include_crash_dumps` works, UI Export never silently includes
+    dumps); no cross-call crash-maintenance mutex; post-write prune errors are dropped; the hook is
+    written panic-free (Rust aborts if a panic hook itself panics, so the in-hook `catch_unwind` is
+    only a best-effort guard for ordinary failures). The Rust diagnostics contract intentionally
+    admits `uploadEnabled` into boolean fields (a Rust-only divergence from TS) so the event survives
+    export validation.
 - **Platform/policy caveats:** `secret-service-authority` and `global-shortcuts-portal` still spawn their
   Linux C helpers (their Rust Linux supervisors are tested; v1.0 packaging must ship them). The opt-in
   `stt-smoke` manual test compiles but has not run (needs >2 GB model downloads and macOS voices). The

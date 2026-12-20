@@ -5,6 +5,8 @@
 
 pub mod analytics;
 pub mod artwork;
+pub mod codex;
+pub mod codex_sign_in;
 pub mod onboarding;
 pub mod services;
 
@@ -52,6 +54,8 @@ pub enum Event {
     HarnessChanged(Box<aiden_acp::shared::AcpHarnessStatus>),
     /// Live sign-in progress / authorization URL / manual callback prompt (`providers:auth:event`).
     BuiltinAuth(aiden_feature_providers::BuiltinAuthUiEvent),
+    /// The ChatGPT / Codex sign-in.
+    Codex(codex::CodexUiEvent),
 }
 
 /// `launch_snapshot`: the environment the app captured at launch, as the provider services need
@@ -82,6 +86,8 @@ pub struct ProvidersState {
     /// A `--scene`'s in-memory chat models (never written to the profile), listed again after
     /// every reload so a launch catalog pass does not drop the model the scene selected.
     pub scene_models: Option<(Provider, Vec<String>)>,
+    /// The ChatGPT sign-in in this window.
+    pub codex: codex_sign_in::CodexSignIn,
 }
 
 impl ProvidersState {
@@ -412,6 +418,8 @@ fn connection_key_for_discovery(
     None
 }
 
+const CODEX_UNAVAILABLE: &str = "ChatGPT sign-in is unavailable.";
+
 /// The worker body: every request runs only on an explicit user action.
 #[cfg(test)]
 pub(crate) fn answer_request(
@@ -475,6 +483,18 @@ fn answer_request_with_ui(
         ProvidersRequest::SetVisibility { .. } => {
             ProvidersReply::Visibility(Err("Model visibility could not be saved.".to_owned()))
         }
+        // `App::request` answers this from the shared connection.
+        ProvidersRequest::FoundationModelsStatus { .. } => {
+            ProvidersReply::FoundationModels(Err("Couldn't refresh Apple Foundation Models.".to_owned()))
+        }
+        ProvidersRequest::CodexStatus => ProvidersReply::CodexStatus(match &services.codex {
+            Some(codex) => codex.status(),
+            None => Err(CODEX_UNAVAILABLE.to_owned()),
+        }),
+        ProvidersRequest::CodexLogout => ProvidersReply::CodexLogout(match &services.codex {
+            Some(codex) => codex.logout(),
+            None => Err(CODEX_UNAVAILABLE.to_owned()),
+        }),
         ProvidersRequest::NormalizeArtwork { name, bytes } => {
             use base64::Engine as _;
             let data = base64::engine::general_purpose::STANDARD.encode(bytes);
@@ -974,6 +994,14 @@ impl App {
                         provider.connector_key_sharing = Some(true);
                     }
                 }
+                // `mergeCodexProvider`: ChatGPT joins the list only while its sign-in works.
+                let codex = provider_services.codex.as_ref().and_then(|codex| codex.service.snapshot().ok());
+                list = aiden_providers::provider_list::merge_codex_provider(&list, codex.as_ref());
+                if let Some(provider) =
+                    list.iter_mut().find(|p| p.id == aiden_providers::provider_list::OPENAI_CODEX_PROVIDER_ID)
+                {
+                    provider.credential_type = stored.get(&provider.id).cloned();
+                }
                 if let Some((scene, models)) = &self.providers.scene_models {
                     if !list.iter().any(|p| p.id == scene.id) {
                         list.push(scene.clone());
@@ -1161,7 +1189,12 @@ impl App {
             ThinkingFamily::Anthropic => {
                 parse_anthropic_thinking_selection_with(&model, &requested, &resolve).map(|_selection| ())
             }
-            ThinkingFamily::Codex | ThinkingFamily::Provider => Ok(()),
+            // `parseThinkingSelection` of the Codex service.
+            ThinkingFamily::Codex => match &self.services.provider_services.codex {
+                Some(codex) => codex.service.parse_thinking_selection(&model, &requested).map(|_selection| ()),
+                None => Err(CODEX_UNAVAILABLE.to_owned()),
+            },
+            ThinkingFamily::Provider => Ok(()),
         };
         let saved = checked.and_then(|()| {
             match family {
@@ -1305,6 +1338,10 @@ pub fn apply_event(s: &mut App, event: Event, tx: &mut rune::Tx) {
             s.reload_providers();
             return;
         }
+        Event::Codex(event) => {
+            codex_sign_in::apply(s, event, tx);
+            return;
+        }
         Event::HarnessChanged(status) => {
             aiden_feature_providers::harness_runtime::deliver_harness_status(s, *status, tx);
             return;
@@ -1348,6 +1385,12 @@ pub fn apply_event(s: &mut App, event: Event, tx: &mut rune::Tx) {
     if matches!(request, Some(ProvidersRequest::SetVisibility { .. })) {
         s.reload_settings();
     }
+    if let (Some(ProvidersRequest::CodexLogout), ProvidersReply::CodexLogout(Ok(()))) = (&request, reply.as_ref())
+        && let Some(auth) = s.services.mcp.provider_auth()
+    {
+        // The opt-in belongs to the removed sign-in. Failing to clear it undoes nothing.
+        auth.set_sharing(aiden_providers::provider_list::OPENAI_CODEX_PROVIDER_ID, false).ok();
+    }
     let saved = match (&request, reply.as_ref()) {
         (Some(ProvidersRequest::Save { .. }), aiden_feature_providers::ProvidersReply::Provider(Ok(provider)))
         | (
@@ -1364,6 +1407,9 @@ pub fn apply_event(s: &mut App, event: Event, tx: &mut rune::Tx) {
         ) => Some(provider.id.clone()),
         _ => None,
     };
+    if let ProvidersReply::FoundationModels(result) = reply.as_ref() {
+        crate::foundation_models::on_status_reply(s, result, tx);
+    }
     let refresh_status = matches!(request, Some(ProvidersRequest::UpdateCatalogs));
     aiden_feature_providers::deliver(s, id, *reply, tx);
     if refresh_status {

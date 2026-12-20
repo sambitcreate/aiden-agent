@@ -143,8 +143,8 @@ pub struct PreparedIsolatedStream {
     pub options: SubagentStreamOptions,
     /// Prepared credential lease signal.
     pub signal: Option<BotAbortSignal>,
-    /// Provider result observer.
-    pub observe_result: Option<Arc<dyn Fn(&InferenceAssistantMessage) + Send + Sync>>,
+    /// Provider result observer, including sanitized-wire terminal metadata (`authenticationFailure`).
+    pub observe_result: Option<Arc<dyn Fn(&InferenceAssistantMessage, &InferenceTerminalMetadata) + Send + Sync>>,
 }
 
 /// `prepareIsolatedStream` hook.
@@ -307,7 +307,9 @@ impl SubagentInferenceIsolation {
                 let request_model;
                 let request_options;
                 let mut lease_signal: Option<BotAbortSignal> = None;
-                let mut observe_result: Option<Arc<dyn Fn(&InferenceAssistantMessage) + Send + Sync>> = None;
+                let mut observe_result: Option<
+                    Arc<dyn Fn(&InferenceAssistantMessage, &InferenceTerminalMetadata) + Send + Sync>,
+                > = None;
 
                 if model.provider == OPENAI_CODEX_PROVIDER_ID {
                     let Some(prepare) = runtime.prepare_isolated_stream.clone() else {
@@ -454,8 +456,8 @@ impl SubagentInferenceIsolation {
                 let prepared_options = prepare_subagent_inference_options(&Value::Object(options_map));
 
                 let on_terminal: Option<OnTerminalHook> = observe_result.map(|observe| {
-                    Arc::new(move |message: &InferenceAssistantMessage, _meta: &InferenceTerminalMetadata| {
-                        observe(message);
+                    Arc::new(move |message: &InferenceAssistantMessage, meta: &InferenceTerminalMetadata| {
+                        observe(message, meta);
                     }) as OnTerminalHook
                 });
                 let hooks = InferenceStreamHooks {
@@ -465,10 +467,50 @@ impl SubagentInferenceIsolation {
                     on_terminal,
                 };
 
+                let mut abort_inputs = vec![shutdown.clone()];
+                if let Some(signal) = &options.signal {
+                    abort_inputs.push(signal.clone());
+                }
+                if let Some(signal) = authority.as_ref().and_then(|a| a.signal.as_ref()) {
+                    abort_inputs.push(signal.clone());
+                }
+                if let Some(signal) = &lease_signal {
+                    abort_inputs.push(signal.clone());
+                }
+                if let Some(signal) = &request_options.signal {
+                    abort_inputs.push(signal.clone());
+                }
+                let combined_signal = BotAbortSignal::any(&abort_inputs);
+                let request_cancel = aiden_subagents::inference_process::CancellationToken::new();
+                if combined_signal.aborted() {
+                    request_cancel.cancel();
+                }
+                struct AbortTaskOnDrop(Option<tokio::task::JoinHandle<()>>);
+                impl Drop for AbortTaskOnDrop {
+                    fn drop(&mut self) {
+                        if let Some(handle) = self.0.take() {
+                            handle.abort();
+                        }
+                    }
+                }
+                let _cancel_guard = AbortTaskOnDrop(Some({
+                    let watch_cancel = request_cancel.clone();
+                    tokio::spawn(async move {
+                        while !watch_cancel.is_cancelled() {
+                            if combined_signal.aborted() {
+                                watch_cancel.cancel();
+                                break;
+                            }
+                            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                        }
+                    })
+                }));
+
                 let owner_for_attempt = Arc::clone(&owner);
                 let model_for_attempt = request_model_json.clone();
                 let context_for_attempt = prepared_context;
                 let options_for_attempt = prepared_options;
+                let cancel_for_attempt = request_cancel.clone();
                 let request_id_prefix = format!("subagent-{}-", std::process::id());
                 let request_counter = Arc::new(AtomicU64::new(1));
                 let create_attempt = move || {
@@ -481,13 +523,13 @@ impl SubagentInferenceIsolation {
                         "context": context_for_attempt,
                         "options": options_for_attempt,
                     });
-                    let stream = owner_for_attempt.stream(request, hooks.clone(), None);
+                    let stream = owner_for_attempt.stream(request, hooks.clone(), Some(cancel_for_attempt.clone()));
                     Ok::<InferenceEventStream, String>(stream)
                 };
                 let stream = with_zero_activity_startup_retry(
                     request_model_json,
                     create_attempt,
-                    None,
+                    Some(request_cancel),
                     startup_retry_enabled,
                     vec![250, 750, 1_500],
                     None::<fn(StartupRetryPrivateFailureReport)>,

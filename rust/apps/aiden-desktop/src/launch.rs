@@ -11,7 +11,7 @@ use aiden_profile::RuntimeProfileInput;
 use crate::app::{AppPaths, LaunchEnv};
 
 /// The variables the launch reads (and nothing else).
-pub const ENV_NAMES: [&str; 10] = [
+pub const ENV_NAMES: [&str; 14] = [
     "HOME",
     "XDG_CONFIG_HOME",
     "AIDEN_CONFIG_DIR",
@@ -22,6 +22,12 @@ pub const ENV_NAMES: [&str; 10] = [
     "LANG",
     "SHELL",
     "USER",
+    // The Apple Foundation Models helper's environment (`HELPER_ENV_NAMES`).
+    "LC_ALL",
+    "TMPDIR",
+    "__CF_USER_TEXT_ENCODING",
+    // Pi's loopback callback bind host for ChatGPT / Codex OAuth.
+    "PI_OAUTH_CALLBACK_HOST",
 ];
 
 /// The desktop's own arguments (Rune's tooling flags are parsed by Rune).

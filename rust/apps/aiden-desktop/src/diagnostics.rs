@@ -16,8 +16,10 @@ use std::cell::RefCell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
-use aiden_analytics::diagnostic_contract::{Area, EventInput, Level, renderer_classification};
-use aiden_analytics::diagnostic_journal::{EventDetail, JournalProfile};
+use aiden_analytics::crash_capture::{CrashCapture, CrashTarget};
+use aiden_analytics::diagnostic_contract::{Area, EventInput, Level, Outcome, renderer_classification};
+use aiden_analytics::diagnostic_journal::{EventDetail, JournalError, JournalProfile};
+use aiden_analytics::diagnostic_support::{DiagnosticModeSession, prune_expired_diagnostic_crash_dumps};
 use aiden_analytics::renderer_diagnostics::{
     RendererDiagnosticRateLimiter, RendererErrorDetails, normalize_diagnostic_error_type, parse_renderer_report,
 };
@@ -139,6 +141,8 @@ pub struct UiDiagnostics {
     limiter: RefCell<RendererDiagnosticRateLimiter>,
     /// The boundary's reference while it shows; `Some(None)` when forwarding is off.
     fault: RefCell<Option<Option<String>>>,
+    /// Settings → About → Crash capture: off at every launch, over when the app goes.
+    pub(crate) crash_capture: DiagnosticModeSession<CrashCapture>,
     /// Fault injection for the boundary's e2e: the next view render panics.
     #[doc(hidden)]
     pub fail_next_view: std::cell::Cell<bool>,
@@ -153,6 +157,7 @@ impl Default for UiDiagnostics {
                 MAIN_MAX_PER_WINDOW,
             )),
             fault: RefCell::new(None),
+            crash_capture: DiagnosticModeSession::new(),
             fail_next_view: std::cell::Cell::new(false),
         }
     }
@@ -230,6 +235,28 @@ impl App {
             detail,
         );
         UiErrorReceipt { accepted: true, reference_id: durable_reference_id }
+    }
+
+    /// `diagnostics:mode-enable`: record crashes in the profile's Crashpad directory until the app
+    /// goes, and note in the journal that it started.
+    pub(crate) fn start_crash_capture(&self) -> Result<(), JournalError> {
+        let dumps_path = self.paths.user_data.join("Crashpad");
+        prune_expired_diagnostic_crash_dumps(&dumps_path)?;
+        self.ui_diagnostics.crash_capture.enable(|| {
+            CrashCapture::start(CrashTarget {
+                dumps_path,
+                app_version: self.env.version.clone(),
+                runtime_profile: self.services.diagnostics.profile().unwrap_or(JournalProfile::Production),
+            })
+        })?;
+        let mut fields = Object::new();
+        fields.insert("uploadEnabled", Value::from(false));
+        self.services.diagnostics.write_event(
+            EventInput::new(Level::Warn, Area::Diagnostics, "diagnostic-mode-enabled")
+                .outcome(Outcome::Started)
+                .fields(fields),
+        );
+        Ok(())
     }
 
     /// A UI error with the kind's own context, as the renderer's global reporters send it.

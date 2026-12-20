@@ -7,6 +7,7 @@ mod support;
 mod anthropic_provider;
 mod codex_auth_session;
 mod codex_auth_view_state;
+mod codex_oauth;
 mod codex_provider;
 mod codex_provider_cache;
 mod concentrate_provider;

@@ -73,7 +73,7 @@ impl BotComputerResourceProbe for SystemResourceProbe {
 
 /// `process.getSystemVersion()` on macOS: `ProductVersion` from `SystemVersion.plist` (a file read,
 /// no process). `None` elsewhere or when unreadable, which `hostSupport()` treats as unsupported.
-fn host_macos_version() -> Option<String> {
+pub(crate) fn host_macos_version() -> Option<String> {
     if !cfg!(target_os = "macos") {
         return None;
     }

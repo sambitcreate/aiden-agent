@@ -13,8 +13,8 @@ use aiden_updater::{AppUpdateCheckOutcome, AppUpdateRestartResult, AppUpdateSnap
 
 use crate::Look;
 use crate::host::{
-    AppInfo, AppInfoState, GlobalShortcutState, MemoryWorkspaceSwitchView, SettingsHost, SettingsUi, ShortcutMutation,
-    SidebarView, UsageDataStatus,
+    AppInfo, AppInfoState, DiagnosticsStatusView, GlobalShortcutState, MemoryWorkspaceSwitchView, SettingsHost,
+    SettingsUi, ShortcutMutation, SidebarView, UsageDataStatus,
 };
 use crate::registry::PageRegistry;
 
@@ -75,6 +75,11 @@ pub struct FakeSettingsHost {
     /// How many times a reset was confirmed, and what the host answers.
     pub resets: usize,
     pub reset_answer: Result<bool, String>,
+    /// The diagnostics status; `None` is a host without local diagnostics.
+    pub diagnostics: Option<DiagnosticsStatusView>,
+    /// How many times crash capture was confirmed, and what the host answers.
+    pub crash_capture_requests: usize,
+    pub crash_capture_answer: Result<(), String>,
     pub fail_reopen: Option<String>,
     pub usage: Option<UsageDataStatus>,
     pub fail_usage_save: bool,
@@ -270,6 +275,9 @@ impl FakeSettingsHost {
             reopened: 0,
             resets: 0,
             reset_answer: Ok(true),
+            diagnostics: None,
+            crash_capture_requests: 0,
+            crash_capture_answer: Ok(()),
             fail_reopen: None,
             usage: Some(UsageDataStatus { enabled: true, env_disabled: false, has_key: true, notice_pending: false }),
             fail_usage_save: false,
@@ -753,6 +761,23 @@ impl SettingsHost for FakeSettingsHost {
     fn reset_onboarding(&mut self, _tx: &mut rune::Tx) -> Result<bool, String> {
         self.resets += 1;
         self.reset_answer.clone()
+    }
+
+    fn diagnostics_supported(&self) -> bool {
+        self.diagnostics.is_some()
+    }
+
+    fn diagnostics_status(&self) -> Option<DiagnosticsStatusView> {
+        self.diagnostics.clone()
+    }
+
+    fn enable_crash_capture(&mut self) -> Result<(), String> {
+        self.crash_capture_requests += 1;
+        self.crash_capture_answer.clone()?;
+        if let Some(status) = &mut self.diagnostics {
+            status.crash_capture_active = true;
+        }
+        Ok(())
     }
 
     fn usage_data_status(&self) -> Option<UsageDataStatus> {

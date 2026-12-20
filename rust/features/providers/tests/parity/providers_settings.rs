@@ -8,7 +8,9 @@ use std::collections::BTreeMap;
 use aiden_feature_providers::dialogs::{KEY_INPUT, LOCAL_DIALOG};
 use aiden_feature_providers::fake::{FakeProvidersHost, builtin};
 use aiden_feature_providers::page::{ADVANCED_KEY, CONNECT_KEY, HINT_KEY};
-use aiden_feature_providers::{Discovery, ProvidersReply, ProvidersRequest};
+use aiden_feature_providers::{
+    Discovery, FoundationModelsConnectionStatus, FoundationModelsState, ProvidersReply, ProvidersRequest,
+};
 use aiden_json::json;
 use aiden_provider_prefs::types::{Provider, ProviderModelMetadata};
 use rune::TextEdit;
@@ -209,6 +211,10 @@ fn chat_title_generation_is_one_row_whose_hint_says_what_stays_on_the_device() {
     let mut host = FakeProvidersHost::default();
     host.apple_foundation_models = true;
     host.chat_title_provider_id = Some("automatic".to_owned());
+    host.ui.foundation_models = Some(FoundationModelsConnectionStatus {
+        state: FoundationModelsState::Ready,
+        detail: "Ready for private, on-device chat titles.".to_owned(),
+    });
     host.ui.advanced_open = true;
     let mut h = mount(host);
     let row = h.by_role("group", "Chat title generation").expect("Chat title generation group");

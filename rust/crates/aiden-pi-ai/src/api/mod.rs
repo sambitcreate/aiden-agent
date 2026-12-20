@@ -1,4 +1,4 @@
-//! The three wire protocols. Each has a pure `build_request` and a pure stream parser; the
+//! The wire protocols. Each has a pure `build_request` and a pure stream parser; the
 //! [`ProtocolStream`] trait lets [`crate::transport`] and the goldens drive any of them.
 
 use aiden_json::{Object, Value};
@@ -11,6 +11,7 @@ use crate::types::{AssistantMessage, CacheRetention, Model, SimpleStreamOptions,
 
 pub mod anthropic_messages;
 pub mod google_generative_ai;
+pub mod openai_codex_responses;
 pub mod openai_completions;
 pub mod openai_responses;
 
@@ -114,6 +115,14 @@ pub trait ProtocolStream: Send {
     fn output_mut(&mut self) -> &mut AssistantMessage;
     /// Whether the SSE body's trailing event without a blank line counts.
     fn flush_trailing_event(&self) -> bool;
+    /// The response's terminal event arrived: the rest of the body is not read.
+    fn finished(&self) -> bool {
+        false
+    }
+    /// The `errorMessage` of a request aborted before its body started.
+    fn abort_message(&self) -> &'static str {
+        "Request was aborted."
+    }
     /// Handle one frame; `Err` is the thrown error's message.
     fn frame(&mut self, frame: &SseFrame, events: &mut Vec<AssistantMessageEvent>) -> Result<(), String>;
     /// The body ended: close blocks and validate (`Err` like `frame`).
@@ -181,6 +190,9 @@ pub fn drive_body(
             fail(stream, message, sink);
             return;
         }
+        if stream.finished() {
+            break;
+        }
     }
     if let Err(message) = frames_of(stream, decoder.finish(flush), &mut events, sink) {
         fail(stream, message, sink);
@@ -212,6 +224,6 @@ pub fn run_body<'a>(
 
 /// The single `error` event of a request that failed before its response started.
 pub fn run_failure(stream: &mut dyn ProtocolStream, failure: &RequestFailure, aborted: bool) -> AssistantMessageEvent {
-    let message = if aborted { "Request was aborted.".to_owned() } else { stream.failure_message(failure) };
+    let message = if aborted { stream.abort_message().to_owned() } else { stream.failure_message(failure) };
     error_event(stream, message, aborted)
 }

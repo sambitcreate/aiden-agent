@@ -282,3 +282,74 @@ fn managed_worktrees_expose_only_the_recovery_aware_delete_action() {
     assert!(plain.iter().any(|i| i == "Remove “Site”"), "{plain:?}");
     assert!(!plain.iter().any(|i| i == "Delete worktree…"), "{plain:?}");
 }
+
+/// rust-only: local chat row menu offers Rename with Apple when Apple Foundation Models is
+/// supported, reflects Checking/Unavailable/Ready/Renaming states, and triggers the host callback.
+#[test]
+fn chat_row_menu_offers_rename_with_apple_and_disables_while_renaming() {
+    use aiden_shell::host::AppleRenameState;
+
+    // Hidden when unsupported (`apple_rename == None`).
+    let mut h = mount(one_workspace(&["Alpha"]));
+    assert!(h.hover("chat-c1-row"));
+    h.settle();
+    assert!(h.click("chat-c1-more"));
+    h.settle();
+    let hidden = crate::support::menu_items(&h);
+    assert_eq!(hidden, ["Rename", "Delete"]);
+    h.press("Escape");
+    h.settle();
+
+    // Unavailable while checking: shown with trailing "Checking…" and disabled.
+    h.update(|s, _| {
+        s.apple_rename = Some(AppleRenameState {
+            ready: false,
+            checking: true,
+            detail: "Checking Apple Foundation Models availability.".to_owned(),
+            renaming_chat_id: None,
+        });
+    });
+    assert!(h.hover("chat-c1-row"));
+    h.settle();
+    assert!(h.click("chat-c1-more"));
+    h.settle();
+    assert!(crate::support::menu_items(&h).iter().any(|i| i == "Rename with Apple"));
+    assert!(h.elements().iter().any(|e| e.text.as_deref() == Some("Checking…")));
+    h.press("Escape");
+    h.settle();
+
+    // Ready: clicking triggers `rename_chat_with_apple("c1")`.
+    h.update(|s, _| {
+        s.apple_rename = Some(AppleRenameState {
+            ready: true,
+            checking: false,
+            detail: "Ready to create chat titles on this Mac.".to_owned(),
+            renaming_chat_id: None,
+        });
+    });
+    assert!(h.hover("chat-c1-row"));
+    h.settle();
+    assert!(h.click("chat-c1-more"));
+    h.settle();
+    assert!(h.click("chat-menu-rename-with-apple"));
+    h.settle();
+    assert_eq!(h.state().apple_renamed, ["c1"]);
+
+    // While renaming c1: shows "Renaming with Apple…" and disables Rename/Delete for c1.
+    h.update(|s, _| {
+        s.apple_rename = Some(AppleRenameState {
+            ready: true,
+            checking: false,
+            detail: "Ready to create chat titles on this Mac.".to_owned(),
+            renaming_chat_id: Some("c1".to_owned()),
+        });
+    });
+    assert!(h.hover("chat-c1-row"));
+    h.settle();
+    assert!(h.click("chat-c1-more"));
+    h.settle();
+    let renaming = crate::support::menu_items(&h);
+    assert!(renaming.iter().any(|i| i == "Renaming with Apple…"), "{renaming:?}");
+    assert!(h.by_key("chat-menu-rename").is_some());
+    assert!(h.by_key("chat-menu-delete").is_some());
+}

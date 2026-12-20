@@ -481,7 +481,8 @@ impl ContextLifecycleService {
         })
         .map_err(CompactChatClosed::failed)?
         .with_signal(signal.clone())
-        .with_engine(engine)
+        .with_engine_checked(engine)
+        .map_err(CompactChatClosed::failed)?
         .with_local_compiler(ports.local_compiler());
         if let Some(accounted) = accounted {
             coordinator = coordinator.with_summary_runtime(Arc::new(accounted));

@@ -325,12 +325,15 @@ impl GenerationSink for CoalescingSink {
     }
 }
 
+const CODEX_UNAVAILABLE: &str = "ChatGPT / Codex is unavailable.";
+
 /// The configured providers, shared with the service threads.
 #[derive(Clone, Default)]
 pub struct ProviderBook(
     Arc<Mutex<Vec<Provider>>>,
     Arc<std::sync::OnceLock<Arc<aiden_acp::provider::AcpHarnessProvider>>>,
     Arc<std::sync::OnceLock<aiden_providers::pi_catalog_refresh::PiModelsRegistry>>,
+    Arc<std::sync::OnceLock<Arc<crate::providers::codex::DesktopCodex>>>,
 );
 
 impl ProviderBook {
@@ -344,6 +347,16 @@ impl ProviderBook {
     /// providers whose catalog is only known after a refresh.
     pub fn attach_registry(&self, registry: aiden_providers::pi_catalog_refresh::PiModelsRegistry) {
         drop(self.2.set(registry));
+    }
+
+    /// Registers the ChatGPT / Codex service, which signs each Codex request itself.
+    pub fn attach_codex(&self, codex: Arc<crate::providers::codex::DesktopCodex>) {
+        drop(self.3.set(codex));
+    }
+
+    /// The ChatGPT / Codex service, when attached.
+    pub fn codex(&self) -> Option<Arc<crate::providers::codex::DesktopCodex>> {
+        self.3.get().cloned()
     }
 
     /// `models.getModel(providerId, modelId)`: a built-in's current model record.
@@ -592,7 +605,22 @@ impl PiRuntime {
         let keys = self.keys.clone();
         let redirect = self.redirect.clone();
         let transport = pi_transport_stream(self.client.clone());
-        let codex_models = Arc::new(RuntimeModels::streaming(Arc::clone(&transport)));
+        let codex = self.providers.3.get().cloned();
+        let codex_stream: Arc<StreamSimple> = match &codex {
+            Some(codex) => {
+                let service = codex.service.clone();
+                Arc::new(move |model: &Model, context: &Context, options: &RuntimeStreamOptions| {
+                    let options = aiden_providers::codex_provider::CodexStreamOptions {
+                        request: options.clone(),
+                        ..Default::default()
+                    };
+                    Ok(service.stream_simple(model, context, &options))
+                })
+            }
+            None => Arc::new(|_: &Model, _: &Context, _: &RuntimeStreamOptions| Err(CODEX_UNAVAILABLE.to_owned())),
+        };
+        let codex_models = Arc::new(RuntimeModels::streaming(Arc::clone(&codex_stream)));
+        let codex_redirect = self.redirect.clone();
         let native_providers = self.providers.clone();
         let native_keys = self.keys.clone();
         let native_explicit = explicit_api_key.clone();
@@ -642,8 +670,15 @@ impl PiRuntime {
                 Ok(resolve_provider_runtime_limits(&DevCatalog::default(), &catalog, model_id, None))
             }),
             codex_models,
-            codex_prepare_runtime_model: Box::new(|_, _| Err("ChatGPT / Codex runtime is not signed in.".to_owned())),
-            codex_stream_simple: Arc::clone(&transport),
+            codex_prepare_runtime_model: Box::new(move |model_id, signal| {
+                let codex = codex.as_ref().ok_or_else(|| CODEX_UNAVAILABLE.to_owned())?;
+                let mut model = codex.prepare_runtime_model(model_id, signal.as_ref())?;
+                if let Some(redirect) = &codex_redirect {
+                    model.base_url = redirect.apply(&model.base_url);
+                }
+                Ok(model)
+            }),
+            codex_stream_simple: codex_stream,
             native_models,
             native_get_provider: Box::new(move |provider_id| {
                 native_get_providers
@@ -766,6 +801,41 @@ impl PiRuntime {
     /// Every configured provider (`listConfiguredProviders`), for subagent model discovery.
     pub fn providers(&self) -> Vec<Provider> {
         self.providers.all()
+    }
+
+    /// Applies the loopback origin redirect (when configured in tests) to `url`.
+    pub fn redirect_url(&self, url: &str) -> String {
+        match &self.redirect {
+            Some(redirect) => redirect.apply(url),
+            None => url.to_owned(),
+        }
+    }
+
+    /// Streams a request whose model, API key, headers, and reasoning were already prepared by
+    /// `CodexProviderService::prepare_isolated_stream` (`subagent-inference-process.ts`).
+    pub fn stream_isolated_prepared(
+        &self,
+        model: &Model,
+        context: &Context,
+        api_key: Option<String>,
+        headers: Vec<(String, Option<String>)>,
+        reasoning: Option<String>,
+        on_response: Option<Arc<aiden_providers::codex_provider::CodexResponseHook>>,
+    ) -> Result<(aiden_pi_ai::EventStream, AbortHandle), String> {
+        let abort = AbortHandle::new();
+        let options = aiden_pi_ai::SimpleStreamOptions {
+            api_key,
+            headers,
+            reasoning,
+            ..aiden_pi_ai::SimpleStreamOptions::default()
+        };
+        let mut client = self.client.clone();
+        if let Some(hook) = on_response {
+            let observed_model = model.clone();
+            client = client.with_response_observer(Arc::new(move |status, _headers| hook(status, &observed_model)));
+        }
+        let stream = aiden_pi_ai::transport::stream_simple(&client, model, context, &options, abort.clone())?;
+        Ok((stream, abort))
     }
 
     /// Starts a child subagent model stream with explicit system prompt, messages, and tools.

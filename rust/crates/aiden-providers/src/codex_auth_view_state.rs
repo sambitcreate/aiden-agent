@@ -45,6 +45,8 @@ pub enum CodexAuthNotice {
         user_code: String,
         /// The page.
         verification_uri: String,
+        /// How long the code works, when OpenAI says so.
+        expires_in_seconds: Option<u64>,
     },
     /// Work under way, or something to know (`progress`, `info`).
     Status {

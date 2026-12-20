@@ -252,4 +252,8 @@ pub trait OnboardingHost: AppEnv + AppFeedback + AppOverlays {
     fn set_gemini_usage_scope(&mut self, _scope: &str) -> Result<(), String> {
         Ok(())
     }
+
+    /// Onboarding left or reset its provider chooser route; `clear_method` returns to the top-level
+    /// method picker (`setRoute(null)`).
+    fn provider_route_reset(&mut self, _clear_method: bool) {}
 }

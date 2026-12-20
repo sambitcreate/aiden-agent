@@ -113,6 +113,11 @@ pub enum AppEvent {
     PromptCacheChanged,
     /// A stored chat's title changed (`chats:metadata-updated` reveal trigger).
     ChatTitleChanged { chat_id: String },
+    /// `chats:renameWithFoundationModels`: manual "Rename with Apple" finished on its worker thread.
+    AppleRenameFinished {
+        chat_id: String,
+        result: Result<aiden_chat_orchestration::title::ChatTitleRenameResult, String>,
+    },
     /// Background external editor discovery finished (`workspaces:externalEditors`).
     ExternalEditorsLoaded { editors: Vec<ResolvedExternalEditor> },
     /// NOTE V7-6: a folder could not be opened in an editor (`workspaces:openInEditor` rejected).
@@ -259,6 +264,8 @@ pub struct Background {
     pub remote: Arc<crate::remote_access::DesktopRemoteHost>,
     pub computer_use: Arc<crate::computer_use::DesktopComputerUse>,
     pub antigravity: Arc<aiden_acp::antigravity::AntigravityService>,
+    pub codex: Option<Arc<crate::providers::codex::DesktopCodex>>,
+    pub foundation_models: Arc<crate::foundation_models::DesktopFoundationModels>,
     pub suppress_graceful_shutdown: Arc<std::sync::atomic::AtomicBool>,
     /// `contextLifecycleService`: every `/compact`, from a window or Telegram.
     pub context_lifecycle: Arc<crate::turns::context_lifecycle::DesktopContextLifecycle>,
@@ -273,6 +280,10 @@ pub const SHUTDOWN_GENERATION_GRACE_MS: u64 =
 
 impl Drop for Background {
     fn drop(&mut self) {
+        self.foundation_models.dispose();
+        if let Some(codex) = &self.codex {
+            codex.shutdown();
+        }
         if !self.suppress_graceful_shutdown.load(std::sync::atomic::Ordering::SeqCst) {
             let grace = std::time::Duration::from_millis(SHUTDOWN_GENERATION_GRACE_MS);
             if !self.runtime.block_on(self.service.shutdown(grace)) {
@@ -283,6 +294,7 @@ impl Drop for Background {
         self.service.shut_down_owed_turns();
         self.computer_use.shutdown();
         self.remote.stop_and_settle(&self.runtime);
+        self.foundation_models.settle_stops();
     }
 }
 
@@ -429,6 +441,8 @@ pub struct Services {
     pub background_jobs: Arc<aiden_chat_orchestration::background_jobs::BackgroundJobs>,
     /// Computer Use & Form Fill service (macOS desktop control + form fill artifact store).
     pub computer_use: Arc<crate::computer_use::DesktopComputerUse>,
+    /// Apple Foundation Models: the on-device connection chat titles and Settings share.
+    pub foundation_models: Arc<crate::foundation_models::DesktopFoundationModels>,
     /// NOTE H1-bot-computers: Bot computers host/control/sessions/viewer service (manual-only).
     pub bot_computers: Arc<crate::bot_computers::DesktopBotComputers>,
     /// NOTE H2H-desktop-bots-mount: Full Bots subsystem (runtime, handlers, Telegram, bubbles, remote).
@@ -526,6 +540,7 @@ pub struct App {
     /// The Agent Slider page's one action toast (`id: "agent-slider-action"`).
     pub slider_action_toast: Option<aiden_ui::toast::ToastId>,
     pub providers_ui: ProvidersUi,
+    pub foundation_models_ui: crate::foundation_models::FoundationModelsUi,
     /// The ready-to-show gate passed (`ready-to-show`).
     pub ready: bool,
     /// Writes the app made (debug write guard).
@@ -1262,6 +1277,7 @@ impl Services {
                 )
                 .with_base_env(&env.env_snapshot),
             ),
+            foundation_models: Arc::new(crate::foundation_models::DesktopFoundationModels::for_launch(env)),
             bot_computers,
             bots,
             schedule_store,
@@ -1545,6 +1561,7 @@ impl App {
             slider_settings_ui: aiden_feature_models::slider_settings::SliderSettingsUi::default(),
             slider_action_toast: None,
             providers_ui: ProvidersUi::default(),
+            foundation_models_ui: crate::foundation_models::FoundationModelsUi::default(),
             ready: false,
             writes: Vec::new(),
             expanded_for_draft: None,
@@ -2028,6 +2045,11 @@ impl App {
                 config.get_settings().ok()?.get("showLocalModelReasoning").and_then(aiden_json::Value::as_bool)
             })
         })
+        .with_compaction_preferences({
+            // `llm-client.ts` reads `compactionEngine` / `compactionModelOverrides` at each turn.
+            let stores = Arc::clone(&s.stores);
+            Arc::new(move || crate::turns::context_lifecycle::turn_compaction_preferences(&stores))
+        })
         .with_prompt_cache(s.prompt_caches.clone())
         .with_memory_facts(s.memory_facts.clone())
         .with_effect_store(s.effects.clone())
@@ -2109,10 +2131,13 @@ impl App {
             remote: Arc::clone(&self.services.remote),
             computer_use: Arc::clone(&self.services.computer_use),
             antigravity: Arc::clone(&self.services.provider_services.antigravity),
+            codex: self.services.provider_services.codex.clone(),
+            foundation_models: Arc::clone(&self.services.foundation_models),
             suppress_graceful_shutdown: Arc::clone(&self.suppress_graceful_shutdown),
         });
         // The window's chat service is bound to the replies and hooks that just started.
         self.quick_chat_bridge.attach_runtime(self.quick_chat_runtime());
+        crate::foundation_models::check_status(self);
     }
 
     // ---------------------------------------------------------------------------------------
@@ -2609,6 +2634,7 @@ impl App {
             crate::workspace_folder::refresh_for_open_chat(self);
         }
         crate::tts::sync_transcript(self);
+        crate::providers::codex_sign_in::track_surface(self);
         crate::workspace_folder::refresh_composer_branch(self);
         let image_recovery = crate::turns::recovery::image_recovery_state(self, &chat_id);
         let reconciliation_required = crate::turns::recovery::is_append_reconciliation_required(self, &chat_id);
@@ -3259,6 +3285,10 @@ impl App {
                 self.settings_ui.anchor = location.anchor;
                 self.settings_ui.open_select = None;
             }
+            if self.settings_ui.section == aiden_settings_core::SettingsSection::Providers {
+                crate::foundation_models::check_status(self);
+                aiden_feature_providers::codex::refresh_status(self);
+            }
         }
         if matches!(self.route(), Route::Home) && self.services.chats.get(&self.draft_id).ok().flatten().is_some() {
             self.draft_id = self.env.ids.uuid();
@@ -3572,6 +3602,9 @@ impl App {
                 }
                 AppEvent::ChatTitleChanged { .. } => {
                     self.reload_chats();
+                }
+                AppEvent::AppleRenameFinished { chat_id, result } => {
+                    crate::foundation_models::finish_apple_rename(self, &chat_id, result);
                 }
                 AppEvent::PromptCacheChanged => self.sync(),
                 AppEvent::MentionFilesListed { root, files } => self.mention_files_listed(root, files),
@@ -4329,6 +4362,7 @@ pub fn poll(s: &mut App, _now: f64, tx: &mut rune::Tx) -> bool {
         }
     }
     changed |= crate::quick_view::poll(s, tx);
+    changed |= crate::foundation_models::tick(s, tx);
     // The palette's polite result count settles 500 ms after it last changed.
     changed |= crate::command_palette::tick(s, tx);
     let was_closing = s.terminal.is_closing();

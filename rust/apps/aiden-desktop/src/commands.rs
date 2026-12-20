@@ -142,7 +142,10 @@ pub fn handlers() -> Vec<CommandHandler<App>> {
                 aiden_shell::dialogs::open_delete(s, vec![(id, title)], None, None, tx);
             }
         })
-        .enabled_when(open_chat),
+        .enabled_when(|s| {
+            open_chat(s)
+                && s.open_chat_id().is_none_or(|id| s.foundation_models_ui.renaming_chat_id.as_deref() != Some(id))
+        }),
         CommandHandler::new(CommandId::FocusSidebar, |_s: &mut App, tx| {
             tx.focus(aiden_shell::sidebar::SEARCH_KEY, true);
         }),

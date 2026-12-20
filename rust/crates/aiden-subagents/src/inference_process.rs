@@ -12,7 +12,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use tokio::sync::{Notify, mpsc, oneshot};
-use tokio_util::sync::CancellationToken;
+pub use tokio_util::sync::CancellationToken;
 
 use crate::safe_text::is_safe_subagent_identifier;
 
@@ -1219,20 +1219,39 @@ impl InferenceProcessStreamOwner {
     ) -> InferenceEventStream {
         let (output, stream) = InferenceEventStream::channel();
         let cancellation = CancellationToken::new();
+        let done_notify = Arc::new(Notify::new());
+        let done = Arc::new(AtomicBool::new(false));
         if let Some(parent_sig) = signal {
             let child_cancel = cancellation.clone();
             if parent_sig.is_cancelled() {
                 child_cancel.cancel();
             } else {
+                let done_notify = Arc::clone(&done_notify);
+                let done = Arc::clone(&done);
                 tokio::spawn(async move {
-                    parent_sig.cancelled().await;
-                    child_cancel.cancel();
+                    // Also stop watching when the stream finishes normally: a parent token can
+                    // outlive one stream (and is often never cancelled), so an unguarded
+                    // `parent_sig.cancelled().await` would park this task forever.
+                    let finished = async move {
+                        loop {
+                            if done.load(Ordering::Acquire) {
+                                break;
+                            }
+                            let notified = done_notify.notified();
+                            if done.load(Ordering::Acquire) {
+                                break;
+                            }
+                            notified.await;
+                        }
+                    };
+                    tokio::select! {
+                        () = parent_sig.cancelled() => child_cancel.cancel(),
+                        () = finished => {}
+                    }
                 });
             }
         }
         let id = self.next_id.fetch_add(1, Ordering::Relaxed) as u64;
-        let done_notify = Arc::new(Notify::new());
-        let done = Arc::new(AtomicBool::new(false));
         self.active.lock().unwrap_or_else(PoisonError::into_inner).push((
             id,
             ActiveStreamRun {

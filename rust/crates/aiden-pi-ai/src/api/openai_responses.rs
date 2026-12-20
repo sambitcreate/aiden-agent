@@ -71,7 +71,7 @@ pub fn compat(model: &Model) -> Compat {
     }
 }
 
-fn tool_support(compat: &Compat) -> ToolSupport {
+pub(super) fn tool_support(compat: &Compat) -> ToolSupport {
     if compat.supports_mid_convo_system_messages && compat.supports_additional_tools {
         ToolSupport::Changes
     } else if compat.supports_tool_search {
@@ -87,7 +87,7 @@ fn is_chatgpt_sign_in(model: &Model, api_key: Option<&str>) -> bool {
         && api_key.is_some_and(|k| !k.starts_with("sk-"))
 }
 
-fn obj(pairs: impl IntoIterator<Item = (&'static str, Value)>) -> Value {
+pub(super) fn obj(pairs: impl IntoIterator<Item = (&'static str, Value)>) -> Value {
     Value::Object(pairs.into_iter().collect())
 }
 
@@ -727,7 +727,7 @@ impl Parser {
         Ok(())
     }
 
-    fn event(&mut self, event: &Value, events: &mut Vec<AssistantMessageEvent>) -> Result<(), String> {
+    pub(super) fn event(&mut self, event: &Value, events: &mut Vec<AssistantMessageEvent>) -> Result<(), String> {
         let output_index = event.get("output_index").and_then(Value::as_f64).map_or(-1, |n| n as i64);
         let delta = event.get("delta").and_then(Value::as_str).unwrap_or("").to_owned();
         let kind = event.get("type").and_then(Value::as_str).unwrap_or("");

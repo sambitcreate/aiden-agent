@@ -379,7 +379,8 @@ const NUMBER_FIELDS: [&str; 21] = [
     "uptimeSeconds",
 ];
 
-const BOOLEAN_FIELDS: [&str; 5] = ["isMainFrame", "keptLastGood", "retryable", "snapshotFailed", "truncated"];
+const BOOLEAN_FIELDS: [&str; 6] =
+    ["isMainFrame", "keptLastGood", "retryable", "snapshotFailed", "truncated", "uploadEnabled"];
 
 const EXCLUDED_EXPORT_FIELDS: [&str; 2] = ["legacyScope", "message"];
 
@@ -1486,5 +1487,21 @@ mod tests {
         let hostile = format!("/{}", "a/".repeat(200_000));
         let out = sanitize_diagnostic_text(&hostile, 500);
         assert!(out.is_empty() || out == "[REDACTED PATH]", "{out}");
+    }
+
+    #[test]
+    fn diagnostic_mode_enabled_retains_upload_enabled_false() {
+        let mut input_fields = Object::new();
+        input_fields.insert("uploadEnabled", Value::from(false));
+        let event = create_event(
+            EventInput::new(Level::Warn, Area::Diagnostics, "diagnostic-mode-enabled")
+                .outcome(Outcome::Started)
+                .fields(input_fields),
+            "session-test",
+            1_767_225_600_000,
+        );
+        assert_eq!(event.field("uploadEnabled").and_then(Value::as_bool), Some(false));
+        let projected = exportable_fields(event.fields.as_ref()).unwrap_or_default();
+        assert_eq!(projected.get("uploadEnabled").and_then(Value::as_bool), Some(false));
     }
 }

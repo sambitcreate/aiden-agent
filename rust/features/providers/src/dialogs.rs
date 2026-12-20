@@ -532,6 +532,10 @@ pub fn deliver<H: ProvidersHost>(s: &mut H, id: RequestId, reply: ProvidersReply
     match reply {
         ProvidersReply::HarnessStatus(result) => return harness_done(s, result, tx),
         ProvidersReply::HarnessCancelled => return,
+        ProvidersReply::FoundationModels(result) => return crate::foundation_models::done(s, id, result),
+        reply @ (ProvidersReply::CodexStatus(_) | ProvidersReply::CodexLogout(_)) => {
+            return crate::codex::done(s, id, reply, tx);
+        }
         _ => {}
     }
     let ui = s.providers_ui();
@@ -1890,5 +1894,6 @@ pub fn overlays<H: ProvidersHost + 'static>(host: &H, look: &Look) -> Vec<El> {
     if let Some(r) = &ui.remove {
         out.push(remove_view::<H>(r, viewport, look));
     }
+    out.extend(crate::codex::confirm_view::<H>(ui, viewport, look));
     out
 }

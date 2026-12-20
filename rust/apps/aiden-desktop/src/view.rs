@@ -1194,6 +1194,8 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
                 let now = s.now();
                 s.git_queries.window_activated(now);
                 s.expired_cache_window_focused();
+                crate::foundation_models::check_status(s);
+                crate::providers::codex_sign_in::window_activated(s);
             }
         })
         .child(page);

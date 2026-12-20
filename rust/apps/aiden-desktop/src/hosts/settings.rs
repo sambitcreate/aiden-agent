@@ -284,6 +284,8 @@ impl SettingsHost for App {
                     dropped_writes: status.dropped_writes,
                     // Damaged chat files are set aside, never deleted; tell the person they exist.
                     quarantined_chats: self.services.chats.quarantined_payload_count().unwrap_or(0) as u64,
+                    crash_capture_active: self.ui_diagnostics.crash_capture.status().enabled,
+                    crash_dump_count: status.diagnostic_mode.crash_dump_count,
                 });
                 self.settings_ui.about.diagnostics_load_failed = false;
             }
@@ -312,6 +314,9 @@ impl SettingsHost for App {
         self.refresh_diagnostics();
         Ok(())
     }
+    fn enable_crash_capture(&mut self) -> Result<(), String> {
+        self.start_crash_capture().map_err(|_| "Aiden could not enable local crash capture.".to_owned())
+    }
     fn settings_navigated(&mut self, location: SettingsLocation) {
         if location.section == aiden_settings_core::SettingsSection::About {
             self.refresh_diagnostics();
@@ -319,6 +324,11 @@ impl SettingsHost for App {
         if location.section == aiden_settings_core::SettingsSection::Voice {
             self.voice_ui = super::voice::hydrate_voice_ui(self);
         }
+        if location.section == aiden_settings_core::SettingsSection::Providers {
+            crate::foundation_models::check_status(self);
+            aiden_feature_providers::codex::refresh_status(self);
+        }
+        crate::providers::codex_sign_in::track_surface(self);
         crate::tts::track_settings(self);
     }
     fn settings_viewport_height(&self) -> f32 {
@@ -1666,8 +1676,8 @@ fn sync_chat_split(s: &mut App, key: &str, value: &str) {
 }
 
 impl App {
-    /// `exportDiagnostics(includeCrashDumps)`: the privacy-safe bundle (a dump-carrying export is
-    /// the v0.3 Crash capture action; the button here never includes dumps).
+    /// `exportDiagnostics(includeCrashDumps)`: the privacy-safe bundle (the
+    /// button never includes crash dumps; TS's "Export with dumps…" is not here yet).
     fn export_diagnostics_with(
         &mut self,
         destination: &std::path::Path,

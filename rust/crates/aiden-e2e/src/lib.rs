@@ -491,6 +491,8 @@ impl AppHarness {
             // Never auto-discover the dev CEF bundle: a test that needs the real engine injects
             // one (`SidecarBrowserEngine::with_binary`) and serves loopback pages itself.
             ("AIDEN_BROWSER_ENGINE_DISCOVERY".to_owned(), "off".to_owned()),
+            // Never launch this Mac's real Apple Foundation Models helper.
+            (aiden_desktop::foundation_models::FOUNDATION_MODELS_HELPER_ENV.to_owned(), "off".to_owned()),
         ];
         if !options.chat_titles {
             env_pairs.push((aiden_desktop::turns::titles::DISABLE_CHAT_TITLES_ENV.to_owned(), "1".to_owned()));

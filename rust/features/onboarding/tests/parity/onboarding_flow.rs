@@ -523,3 +523,35 @@ fn the_bot_computers_tile_shows_only_where_a_bot_can_have_its_own_macos_computer
 
     assert!(tiles(host_platform_capabilities("linux", "x64")).contains(&"bots"), "Linux still meets its Bots");
 }
+
+/// rust-only: a healthy ChatGPT sign-in with a visible chat model can be used; one without is never
+/// offered as a connection to finish, because its own card repairs it.
+#[test]
+fn a_chatgpt_sign_in_is_offered_only_while_it_can_chat() {
+    let codex = Provider {
+        id: "openai-codex".to_owned(),
+        label: "ChatGPT / Codex".to_owned(),
+        is_builtin: Some(true),
+        needs_key: true,
+        has_key: true,
+        can_logout: Some(true),
+        models: vec!["gpt-5.6-sol".to_owned()],
+        ..Provider::default()
+    };
+    for can_chat in [true, false] {
+        let mut host = FakeOnboardingHost::new();
+        host.ui.index = 1;
+        host.providers = aiden_feature_onboarding::ProvidersState::Ready(vec![codex.clone()]);
+        if can_chat {
+            host.chat_models.push(("openai-codex".to_owned(), "gpt-5.6-sol".to_owned()));
+        }
+        let mut h = mount(host);
+        assert!(h.by_role("button", "Finish connection: ChatGPT / Codex").is_none());
+        assert_eq!(h.by_role("button", "Use this connection: ChatGPT / Codex").is_some(), can_chat);
+        if can_chat {
+            assert!(h.click("onboarding-use-openai-codex"));
+            h.settle();
+            assert!(texts(&h).iter().any(|line| line == "ChatGPT / Codex is ready for chat"));
+        }
+    }
+}

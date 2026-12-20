@@ -448,11 +448,12 @@ impl App {
         response
     }
 
-    /// Invalidates in-flight document-owned requests (`app_navigation`, `transcript_images`).
+    /// Invalidates in-flight document-owned requests (`app_navigation`, `transcript_images`, Codex auth).
     pub fn invalidate_document_owners(&mut self) {
         self.shell_cores.app_navigation.invalidate(self.shell_cores.document_id_num, &self.shell_cores.document_id);
         self.shell_cores.document_owner.invalidate();
         self.create_images.invalidate_document();
+        crate::providers::codex_sign_in::invalidate_owner(self, None);
     }
 
     /// Handles an `app:window:*` control command via `aiden_shell_core::window_controls`.
@@ -580,6 +581,9 @@ impl App {
         self.ready = self.shell_cores.readiness.is_ready();
         self.invalidate_document_owners();
         self.shell_cores.document_id = self.env.ids.uuid();
+        if let Some(codex) = &self.services.provider_services.codex {
+            codex.set_document_id(&self.shell_cores.document_id);
+        }
         self.shell_cores.document_owner =
             Arc::new(SafeDocumentOwner::new(self.shell_cores.document_id_num, self.shell_cores.document_id.clone()));
         self.transcript_ui.images.clear();

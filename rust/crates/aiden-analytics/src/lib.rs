@@ -15,6 +15,7 @@ pub mod commands;
 pub mod consent;
 pub mod core;
 pub mod crash;
+pub mod crash_capture;
 pub mod diagnostic_contract;
 pub mod diagnostic_health;
 pub mod diagnostic_journal;

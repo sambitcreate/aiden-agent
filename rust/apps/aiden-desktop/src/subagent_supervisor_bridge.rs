@@ -492,6 +492,9 @@ struct DesktopSupervisorHooks {
     /// foreground helper's grant is minted, revalidated and revoked. `None` for background lanes
     /// (their grants come from the background launch) and chats without a workspace folder.
     pub(crate) foreground: Option<Arc<ForegroundSubagentPersistenceV2>>,
+    /// TS `compactionEngine` / `compactionModelOverrides`: the saved preferences when this run
+    /// was launched, which every child it starts compacts with.
+    pub(crate) compaction: aiden_chat_orchestration::turn_compaction::TurnCompactionPreferences,
 }
 
 impl DesktopSupervisorHooks {
@@ -1062,6 +1065,7 @@ impl DesktopSupervisorHooks {
                 write_grants: Arc::clone(&self.write_grants),
                 pinned_response_model_verification: self.pinned_response_model_verification.clone(),
                 foreground: self.foreground.clone(),
+                compaction: self.compaction.clone(),
             }),
         }));
         if let Some(store) = tools.run_store_v2.clone() {
@@ -1634,6 +1638,7 @@ impl SupervisorHooks for DesktopSupervisorHooks {
             let slot_for_create = Arc::clone(&session_slot);
             let steer_slot = input.steer_slot.clone();
             let child_run_id = input.identity.run_id.clone();
+            let compaction = self.compaction.clone();
             let child_generation_id = self.generation_id.clone();
             let harness_clock = Arc::clone(&app_clock);
             let create_child: aiden_subagents::child_runtime::CreateChildSessionFn =
@@ -1676,8 +1681,8 @@ impl SupervisorHooks for DesktopSupervisorHooks {
                                 model_id: model_id.clone(),
                             }),
                             runtime: Arc::new(pi),
-                            compaction_overrides: None,
-                            compaction_engine: aiden_generation_core::compaction::CompactionEngine::Llm,
+                            compaction_overrides: compaction.model_overrides.clone(),
+                            compaction_engine: compaction.engine,
                             summary_accounting,
                             summary_refusal,
                             append_messages: None,
@@ -1961,6 +1966,9 @@ fn new_supervisor(
         write_grants: Arc::default(),
         pinned_response_model_verification: None,
         foreground: generation_foreground_persistence(&runtime, &foreground_scope, Some(Arc::clone(&worktrees))),
+        compaction: crate::turns::context_lifecycle::turn_compaction_preferences(
+            runtime.subagent_tools.config_stores(),
+        ),
     });
     let root = scope.workspace_root.as_ref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
     let has_ws = scope.workspace_root.is_some();

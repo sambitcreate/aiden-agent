@@ -92,7 +92,7 @@ pub use classify::{is_context_overflow, is_retryable_assistant_error, is_usage_l
 pub use coordinator::{
     CheckOptions, CompactionEvent, CompactionListener, CompactionReason, Coordinator, CoordinatorOptions,
     HostFailureConsumer, INSUFFICIENT_RESERVE, MemoryFactsHook, ProjectedPressure, ProviderRetry,
-    SummaryInstructionsHook, feasible_settings,
+    SummaryInstructionsHook, feasible_settings, feasible_settings_for_engine,
 };
 pub use diagnostics::{
     CompactionCause, CompactionSummaryBudgetError, HostFailure, RecoveryStage, budget_diagnostic_fields,

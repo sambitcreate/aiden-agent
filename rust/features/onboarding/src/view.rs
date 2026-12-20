@@ -601,7 +601,8 @@ fn provider_step<H: OnboardingHost + 'static>(host: &H, look: &Look) -> El {
             }
             ProvidersState::Ready(providers) => {
                 let existing = providers.iter().filter(|pr| {
-                    pr.id != "openai-codex"
+                    // Codex is listed only while its sign-in is healthy, and its card repairs it.
+                    (pr.id != "openai-codex" || host.available_chat_model(pr).is_some())
                         && (pr.is_builtin != Some(true) || pr.has_key || pr.can_logout == Some(true))
                 });
                 for provider in existing {

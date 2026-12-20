@@ -39,7 +39,8 @@ use aiden_theme::pill_appearance::PillAppearanceSync;
 use aiden_theme::{AppearanceConfig, SystemAppearance};
 use aiden_voice::budget::VoiceProviderResolution;
 use aiden_voice::cleanup::{
-    DICTATION_CLEANUP_SYSTEM_PROMPT, build_dictation_cleanup_user_prompt, sanitize_dictation_cleanup_output,
+    CleanupProviderInfo, DICTATION_CLEANUP_SYSTEM_PROMPT, build_dictation_cleanup_user_prompt,
+    dictation_cleanup_usage_is_local, sanitize_dictation_cleanup_output,
 };
 use aiden_voice::coordinator::{
     CoordinatorTimerKind, DictationCoordinator, DictationCoordinatorDeps, DictationProgress, DictationStage,
@@ -54,10 +55,7 @@ use aiden_voice::history_store::{
 use aiden_voice::history_store::{DictationHistoryRetryDeps, RetryVoice, retry_dictation_history};
 use aiden_voice::paste::{PasteDeliveryResult, PasteDeps, PasteTransactionError, paste_transcript};
 use aiden_voice::preferences::{DictationActivationMode, resolve_dictation_activation_mode};
-use aiden_voice::transcription::{
-    CloudTranscriptionInput, GEMINI_INTERACTIONS_ENDPOINT, OPENAI_DEFAULT_BASE_URL, transcribe_gemini,
-    transcribe_openai,
-};
+use aiden_voice::transcription::{CloudTranscriptionInput, GEMINI_INTERACTIONS_ENDPOINT, OPENAI_DEFAULT_BASE_URL};
 use aiden_voice::vocabulary::parse_dictation_vocabulary;
 use aiden_voice::voice_check::{PressVoiceCheck, PressVoiceCheckDeps, VoiceResolutionCheck};
 
@@ -65,6 +63,7 @@ use crate::app::App;
 use crate::live::transcription::{
     GeminiLiveTranscriptionManager, LiveTranscriptionFinished, LiveTranscriptionStart, LiveTranscriptionSurface,
 };
+use crate::voice_usage::VoiceUsage;
 
 /// Pill width (`PILL_WIDTH`, `main/windows/pill-window.ts:14`).
 pub const PILL_WIDTH: f32 = aiden_feature_voice::pill::PILL_WIDTH;
@@ -80,6 +79,8 @@ const SAMPLE_RATE: u32 = 16_000;
 const ACTIVE_POLL: Duration = Duration::from_millis(50);
 /// `DICTATION_CLEANUP_TIMEOUT_MS`.
 const CLEANUP_TIMEOUT: Duration = Duration::from_millis(aiden_voice::cleanup::DICTATION_CLEANUP_TIMEOUT_MS);
+/// How long a cleanup request that was ended for its timeout may take to report its usage.
+const CLEANUP_ABORT_GRACE: Duration = Duration::from_millis(200);
 
 /// What a finished capture is for.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1827,11 +1828,18 @@ fn finish_local_dictation_live(
     bytes: &[u8],
     signal: Option<LiveAbortSignal>,
     on_fallback: Option<Arc<dyn Fn() + Send + Sync>>,
+    usage: &VoiceUsage,
 ) -> Result<Transcribed, String> {
     let pcm = aiden_voice::wav_audio::decode_wav_to_pcm16_16k(bytes)?;
+    if pcm.is_empty() {
+        live.stop();
+        return Ok(Transcribed { text: String::new(), cleaned: None });
+    }
     let finish = live.finish_final(pcm, signal, on_fallback);
-    let text = wait_for_local_live(&finish)?;
-    Ok(Transcribed { text, cleaned: None })
+    let result = wait_for_local_live(&finish);
+    // The stream and its batch fallback are one transcription.
+    usage.on_device(live.request.spec.id, &result);
+    result.map(|text| Transcribed { text, cleaned: None })
 }
 
 /// The running transcription of a global dictation. The pill ends it once the coordinator gave up
@@ -2181,9 +2189,69 @@ fn route_for(s: &App, voice: &VoiceProviderResolution) -> Route {
     }
 }
 
-/// The cleanup model (`cleanupDictationTranscript`): the last chat model, unless it is an
-/// agent harness, which cannot serve a one-shot request outside a chat.
-fn cleanup_runtime(s: &App, settings: &Object) -> Option<aiden_chat_orchestration::title::TitleModelRuntime> {
+/// One dictation's cleanup request (`cleanupDictationTranscript`).
+struct DictationCleanup {
+    provider_id: String,
+    model_id: String,
+    /// `dictationCleanupUsageIsLocal`, for a request that never got an answer.
+    local: bool,
+    /// `None` when the model can't be reached; that still counts as a failed request.
+    runtime: Option<aiden_chat_orchestration::title::TitleModelRuntime>,
+}
+
+impl DictationCleanup {
+    /// The cleaned transcript, or `None` to keep the recognizer's words. Counts the request.
+    fn run(&self, original: &str, now_ms: f64, usage: &VoiceUsage) -> Option<String> {
+        self.run_with_timeout(original, now_ms, CLEANUP_TIMEOUT, usage)
+    }
+
+    fn run_with_timeout(&self, original: &str, now_ms: f64, timeout: Duration, usage: &VoiceUsage) -> Option<String> {
+        use aiden_limits::usage_accounting::{
+            AccountingProvider, VOICE_TRANSCRIPTION_SOURCE, assistant_usage_record, unreported_usage_record,
+        };
+        use aiden_limits::usage_store::UsageRequestStatus;
+        use aiden_pi_ai::{Content, StopReason};
+        let answer = self.runtime.as_ref().ok_or(UsageRequestStatus::Failed).and_then(|runtime| {
+            request_cleanup_with_timeout(runtime, original, now_ms, timeout).map(|message| (runtime, message))
+        });
+        let (runtime, message) = match answer {
+            Ok(answer) => answer,
+            Err(status) => {
+                usage.record(&unreported_usage_record(
+                    VOICE_TRANSCRIPTION_SOURCE,
+                    &self.provider_id,
+                    &self.provider_id,
+                    &self.model_id,
+                    None,
+                    self.local,
+                    status,
+                    None,
+                ));
+                return None;
+            }
+        };
+        let provider = AccountingProvider {
+            id: runtime.provider_id.clone(),
+            label: runtime.provider_label.clone(),
+            base_url: String::new(),
+            deployment: Some(if runtime.local { "local" } else { "hosted" }.to_owned()),
+        };
+        usage.record(&assistant_usage_record(&message, &provider, &runtime.model, VOICE_TRANSCRIPTION_SOURCE));
+        if matches!(message.stop_reason, StopReason::Error | StopReason::Aborted) {
+            return None;
+        }
+        let text: Vec<&str> = message
+            .content
+            .iter()
+            .filter_map(|c| if let Content::Text(t) = c { Some(t.text.as_str()) } else { None })
+            .collect();
+        Some(sanitize_dictation_cleanup_output(Some(text.join("\n").trim()), original))
+    }
+}
+
+/// The cleanup model: the last chat model, unless it is an agent harness, which cannot serve a
+/// one-shot request outside a chat.
+fn dictation_cleanup(s: &App, settings: &Object) -> Option<DictationCleanup> {
     if settings.get("dictationCleanup").and_then(Value::as_bool) != Some(true) {
         return None;
     }
@@ -2192,17 +2260,29 @@ fn cleanup_runtime(s: &App, settings: &Object) -> Option<aiden_chat_orchestratio
         return None;
     }
     let model_id = settings.get("lastModel").and_then(Value::as_str).filter(|m| !m.is_empty())?;
-    s.services.pi_runtime.as_ref()?.title_runtime(provider_id, model_id).ok()
+    let stored = s.services.provider_services.providers.get(provider_id).map(|p| CleanupProviderInfo {
+        id: p.id,
+        base_url: Some(p.base_url),
+        deployment: p.deployment,
+    });
+    Some(DictationCleanup {
+        local: dictation_cleanup_usage_is_local(stored.as_ref(), provider_id),
+        runtime: s.services.pi_runtime.as_ref().and_then(|pi| pi.title_runtime(provider_id, model_id).ok()),
+        provider_id: provider_id.to_owned(),
+        model_id: model_id.to_owned(),
+    })
 }
 
-fn run_cleanup(
+/// `requestDictationCleanup`: the model's final message, or how a request without one ended.
+fn request_cleanup_with_timeout(
     runtime: &aiden_chat_orchestration::title::TitleModelRuntime,
     original: &str,
     now_ms: f64,
-) -> Option<String> {
+    timeout: Duration,
+) -> Result<aiden_pi_ai::AssistantMessage, aiden_limits::usage_store::UsageRequestStatus> {
+    use aiden_limits::usage_store::UsageRequestStatus;
     use aiden_pi_ai::{
-        AssistantMessageEvent, CacheRetention, Content, Context, Message, MessageContent, SimpleStreamOptions,
-        StopReason, UserMessage,
+        AssistantMessageEvent, CacheRetention, Context, Message, MessageContent, SimpleStreamOptions, UserMessage,
     };
     let context = Context {
         system_prompt: Some(DICTATION_CLEANUP_SYSTEM_PROMPT.to_owned()),
@@ -2226,32 +2306,32 @@ fn run_cleanup(
         thinking_budgets: None,
         user_agent: None,
     };
-    let mut stream = runtime.streams.stream_simple(&runtime.model, &context, &options).ok()?;
+    let mut stream =
+        runtime.streams.stream_simple(&runtime.model, &context, &options).map_err(|_| UsageRequestStatus::Failed)?;
     let abort = stream.abort_handle();
     // Count the waits down instead of reading a wall clock: each wait spends at most its step.
-    let mut left = CLEANUP_TIMEOUT;
-    let message = loop {
+    let mut left = timeout;
+    let mut unanswered = UsageRequestStatus::Failed;
+    loop {
         if left.is_zero() {
+            if unanswered == UsageRequestStatus::Cancelled {
+                return Err(unanswered);
+            }
+            // The aborted stream may still say what it used.
             abort.abort();
-            return None;
+            unanswered = UsageRequestStatus::Cancelled;
+            left = CLEANUP_ABORT_GRACE;
         }
         let step = left.min(Duration::from_millis(200));
         left = left.saturating_sub(step);
         match stream.next_event_timeout(step) {
-            Ok(Some(AssistantMessageEvent::Done { message, .. })) => break message,
-            Ok(Some(AssistantMessageEvent::Error { .. }) | None) => return None,
+            Ok(Some(
+                AssistantMessageEvent::Done { message, .. } | AssistantMessageEvent::Error { error: message, .. },
+            )) => return Ok(message),
+            Ok(None) => return Err(unanswered),
             Ok(Some(_)) | Err(_) => {}
         }
-    };
-    if matches!(message.stop_reason, StopReason::Error | StopReason::Aborted) {
-        return None;
     }
-    let text: Vec<&str> = message
-        .content
-        .iter()
-        .filter_map(|c| if let Content::Text(t) = c { Some(t.text.as_str()) } else { None })
-        .collect();
-    Some(sanitize_dictation_cleanup_output(Some(text.join("\n").trim()), original))
 }
 
 /// The global `dictation.toggle` shortcut (`toggleDictation`): debounced against key chatter.
@@ -2440,6 +2520,7 @@ pub fn toggle_composer(s: &mut App) {
             warm,
             hold_model: on_device.then(|| Box::new(move || ModelLease::begin(&idle)) as _),
             max_recording_samples: on_device.then_some(crate::tts::voice_recorder::PCM_MAX_RECORDING_SAMPLES),
+            usage: VoiceUsage::for_voice(s, Some(&voice)),
         });
         if let Some(error) = recorder.last_error() {
             s.toast_error_now(&error, None);
@@ -2546,6 +2627,7 @@ fn start_gemini_live(s: &mut App, target: &CaptureTarget, voice: &VoiceProviderR
             surface,
             api_key,
             language: aiden_voice::transcription::cloud_language_hint(language),
+            usage: VoiceUsage::for_voice(s, Some(voice)),
         };
         let now_ms = u64::try_from(s.env.clock.now_ms()).unwrap_or_default();
         s.dictation.gemini_live_transcription.start(start, s.live.owner.as_ref(), now_ms);
@@ -2753,9 +2835,10 @@ fn stop_capture(s: &mut App) {
                         _ => None,
                     };
                     let tx = s.dictation.jobs_tx.clone();
+                    let usage = VoiceUsage::for_voice(s, voice.as_ref());
                     s.dictation.pending_jobs += 1;
                     std::thread::spawn(move || {
-                        let result = finish_local_dictation_live(&mut live, &bytes, None, None);
+                        let result = finish_local_dictation_live(&mut live, &bytes, None, None, &usage);
                         tx.send(JobDone {
                             target,
                             result,
@@ -2913,7 +2996,7 @@ fn spawn_pill_transcription(
         .as_ref()
         .map_or_else(|| Route::Local { host: Arc::clone(&s.dictation.local.host), request: None }, |v| route_for(s, v));
     let cleanup = match target {
-        CaptureTarget::Global { .. } => cleanup_runtime(s, &settings),
+        CaptureTarget::Global { .. } => dictation_cleanup(s, &settings),
         CaptureTarget::Composer { .. } => None,
     };
     let model = settings.get("voiceModel").and_then(Value::as_str).map(str::to_owned);
@@ -2939,6 +3022,7 @@ fn spawn_pill_transcription(
         Route::Gemini { .. } => Some(aiden_voice::transcription::GEMINI_TRANSCRIPTION_MODEL.to_owned()),
         Route::Local { request, .. } => request.as_ref().map(|r| r.spec.id.to_owned()),
     };
+    let usage = VoiceUsage::for_voice(s, voice.as_ref());
     let cancelled: Arc<AtomicBool> = Arc::default();
     let live_abort = LiveAbortController::new();
     let live_signal = live_abort.signal();
@@ -2968,7 +3052,7 @@ fn spawn_pill_transcription(
                         return Ok(String::new());
                     }
                     if let Some(mut live) = live {
-                        return finish_local_dictation_live(&mut live, &bytes, Some(live_signal), None)
+                        return finish_local_dictation_live(&mut live, &bytes, Some(live_signal), None, &usage)
                             .map(|done| done.text);
                     }
                     transcribe_recording_with_core(
@@ -2981,6 +3065,7 @@ fn spawn_pill_transcription(
                             duration_seconds,
                             aborted: Some(cancelled),
                             budget_ms: Some(budget_ms),
+                            usage: usage.clone(),
                         },
                     )
                 },
@@ -2992,7 +3077,7 @@ fn spawn_pill_transcription(
                 let cleaned = cleanup
                     .as_ref()
                     .filter(|_| !text.trim().is_empty())
-                    .and_then(|rt| run_cleanup(rt, text.trim(), now_ms));
+                    .and_then(|cleanup| cleanup.run(text.trim(), now_ms, &usage));
                 Ok(Transcribed { text, cleaned })
             })
             // The pill's and the composer recorder's `voiceErrorMessage`: actionable, safe copy.
@@ -3394,6 +3479,7 @@ struct HistoryRetryDeps {
     model: Option<String>,
     language: Option<String>,
     vocabulary: Vec<String>,
+    usage: VoiceUsage,
     dictionary: Vec<aiden_voice::dictionary::DictationDictionaryEntry>,
     clipboard: Option<String>,
 }
@@ -3426,13 +3512,15 @@ impl DictationHistoryRetryDeps for HistoryRetryDeps {
         Ok(self.voice.clone())
     }
 
-    fn transcribe_local(&mut self, pcm: &[i16], _model_id: &str) -> Result<String, String> {
-        match &self.route {
+    fn transcribe_local(&mut self, pcm: &[i16], model_id: &str) -> Result<String, String> {
+        let result = match &self.route {
             Route::Local { host, request: Some(request) } => {
                 host.transcribe(request, pcm.to_vec()).map(|t| t.text).map_err(|e| e.to_string())
             }
             _ => Err(LOCAL_MODEL_MISSING.to_owned()),
-        }
+        };
+        self.usage.on_device(model_id, &result);
+        result
     }
 
     fn transcribe_cloud(
@@ -3452,8 +3540,8 @@ impl DictationHistoryRetryDeps for HistoryRetryDeps {
             budget_ms: None,
         };
         match &self.route {
-            Route::OpenAi { base_url, key: Some(key) } => transcribe_openai(base_url, key, &input),
-            Route::Gemini { endpoint, key: Some(key) } => transcribe_gemini(endpoint, key, &input),
+            Route::OpenAi { base_url, key: Some(key) } => self.usage.transcribe_openai(base_url, key, &input),
+            Route::Gemini { endpoint, key: Some(key) } => self.usage.transcribe_gemini(endpoint, key, &input),
             Route::OpenAi { key: None, .. } => Err(OPENAI_KEY_MISSING.to_owned()),
             Route::Gemini { key: None, .. } => Err(GEMINI_KEY_MISSING.to_owned()),
             Route::Local { .. } => Err(LOCAL_MODEL_MISSING.to_owned()),
@@ -3507,6 +3595,7 @@ pub fn retry_history_entry(s: &mut App, id: String) {
         model: settings.get("voiceModel").and_then(Value::as_str).map(str::to_owned),
         language: settings.get("voiceLanguage").and_then(Value::as_str).map(str::to_owned),
         vocabulary: parse_dictation_vocabulary(settings.get("dictationVocabulary").unwrap_or(&Value::Null)),
+        usage: VoiceUsage::for_voice(s, Some(&resolution)),
         dictionary: parse_dictation_dictionary(settings.get("dictationDictionary").unwrap_or(&Value::Null)),
         clipboard: None,
     };
@@ -3881,5 +3970,136 @@ mod idle_unload_tests {
         voice.reconfigure_idle();
         assert_eq!(voice.poll_idle_unload(20_000, || None), None, "Never keeps the model loaded");
         assert!(!voice.idle_unload_armed());
+    }
+}
+
+#[cfg(test)]
+mod cleanup_usage_tests {
+    use aiden_chat_orchestration::title::{TitleModelRuntime, TitleStreamFn};
+    use aiden_limits::usage_store::{UsageDatabase, UsagePersistence, UsageStore, UsageStoreOptions};
+    use aiden_pi_ai::{AbortHandle, AssistantMessage, AssistantMessageEvent, EventStream, Model, StopReason, Usage};
+
+    use super::*;
+
+    #[derive(Default)]
+    struct MemoryPersistence(Mutex<Option<UsageDatabase>>);
+
+    impl UsagePersistence for MemoryPersistence {
+        fn load(&self) -> Result<Option<Value>, String> {
+            Ok(None)
+        }
+        fn save(&self, database: &UsageDatabase) -> Result<(), String> {
+            *self.0.lock().unwrap() = Some(database.clone());
+            Ok(())
+        }
+    }
+
+    fn test_usage() -> (Arc<MemoryPersistence>, VoiceUsage) {
+        let persistence = Arc::new(MemoryPersistence::default());
+        let store = Arc::new(UsageStore::new(
+            Arc::clone(&persistence) as Arc<dyn UsagePersistence>,
+            Arc::new(aiden_testkit::FakeClock::new(1_700_000_000_000)),
+            Arc::new(aiden_limits::zone::UTC),
+            UsageStoreOptions { save_delay_ms: 0, ..UsageStoreOptions::default() },
+        ));
+        (persistence, VoiceUsage::new(store, None))
+    }
+
+    fn test_model() -> Model {
+        Model {
+            id: "gpt-4o-mini".to_owned(),
+            name: "GPT-4o mini".to_owned(),
+            provider: "openai".to_owned(),
+            ..Model::default()
+        }
+    }
+
+    #[test]
+    fn cleanup_timeout_without_message_records_unreported_cancelled_usage() {
+        let (persistence, usage) = test_usage();
+        let (_hold_tx, rx) = channel::<AssistantMessageEvent>();
+        let rx = Arc::new(Mutex::new(Some(rx)));
+        let streams = Arc::new(TitleStreamFn(Arc::new(move |_, _, _| {
+            let rx = rx.lock().unwrap().take().expect("one stream");
+            Ok(EventStream::new(rx, AbortHandle::new()))
+        })));
+        let cleanup = DictationCleanup {
+            provider_id: "openai".to_owned(),
+            model_id: "gpt-4o-mini".to_owned(),
+            local: false,
+            runtime: Some(TitleModelRuntime {
+                provider_id: "openai".to_owned(),
+                provider_label: "OpenAI".to_owned(),
+                local: false,
+                model: test_model(),
+                api_key: None,
+                headers: Vec::new(),
+                streams,
+            }),
+        };
+        assert_eq!(cleanup.run_with_timeout("um hello", 1_700_000_000_000.0, Duration::from_millis(20), &usage), None);
+        let db = persistence.0.lock().unwrap().clone().expect("usage saved");
+        assert_eq!(db.buckets.len(), 1);
+        let bucket = &db.buckets[0];
+        assert_eq!(bucket.source, "voice-transcription");
+        assert_eq!(bucket.provider_id, "openai");
+        assert_eq!(bucket.provider_label, "openai");
+        assert_eq!(bucket.model_id, "gpt-4o-mini");
+        assert!(!bucket.local);
+        assert_eq!(bucket.cancelled_requests, 1.0);
+        assert_eq!(bucket.failed_requests, 0.0);
+        assert_eq!(bucket.completed_requests, 0.0);
+        assert_eq!(bucket.unmetered_requests, 1.0);
+        assert_eq!(bucket.unpriced_hosted_requests, 1.0);
+    }
+
+    #[test]
+    fn cleanup_timeout_with_aborted_message_records_reported_cancelled_tokens() {
+        let (persistence, usage) = test_usage();
+        let streams = Arc::new(TitleStreamFn(Arc::new(move |model, _, _| {
+            let (tx, rx) = channel();
+            let abort = AbortHandle::new();
+            let watch = abort.clone();
+            let model = model.clone();
+            std::thread::spawn(move || {
+                let (_hold, tick) = channel::<()>();
+                while !watch.is_aborted() {
+                    tick.recv_timeout(Duration::from_millis(5)).ok();
+                }
+                let mut msg = AssistantMessage::pending(&model, 1_700_000_000_000.0);
+                msg.stop_reason = StopReason::Aborted;
+                msg.usage = Usage { input: 12.0, output: 5.0, total_tokens: 17.0, ..Usage::default() };
+                drop(tx.send(AssistantMessageEvent::Error { reason: StopReason::Aborted, error: msg }));
+            });
+            Ok(EventStream::new(rx, abort))
+        })));
+        let cleanup = DictationCleanup {
+            provider_id: "openai".to_owned(),
+            model_id: "gpt-4o-mini".to_owned(),
+            local: false,
+            runtime: Some(TitleModelRuntime {
+                provider_id: "openai".to_owned(),
+                provider_label: "OpenAI".to_owned(),
+                local: false,
+                model: test_model(),
+                api_key: None,
+                headers: Vec::new(),
+                streams,
+            }),
+        };
+        assert_eq!(cleanup.run_with_timeout("um hello", 1_700_000_000_000.0, Duration::from_millis(20), &usage), None);
+        let db = persistence.0.lock().unwrap().clone().expect("usage saved");
+        assert_eq!(db.buckets.len(), 1);
+        let bucket = &db.buckets[0];
+        assert_eq!(bucket.source, "voice-transcription");
+        assert_eq!(bucket.provider_id, "openai");
+        assert_eq!(bucket.provider_label, "OpenAI");
+        assert_eq!(bucket.model_id, "gpt-4o-mini");
+        assert_eq!(bucket.cancelled_requests, 1.0);
+        assert_eq!(bucket.reported_token_requests, 1.0);
+        assert_eq!(bucket.unmetered_requests, 0.0);
+        assert_eq!(bucket.tokens.input, 12.0);
+        assert_eq!(bucket.tokens.output, 5.0);
+        assert_eq!(bucket.tokens.total, 17.0);
     }
 }

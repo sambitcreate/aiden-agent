@@ -22,7 +22,9 @@ use aiden_voice::wav_audio::decode_wav_to_pcm16_16k;
 use aiden_voice_native::SpeechWorkerCommand;
 use base64::Engine as _;
 
-use crate::voice_dictation::{FocusedField, patch_settings, route_openai_to, transcription_server};
+use crate::voice_dictation::{
+    FocusedField, patch_settings, route_openai_to, seed_failed_dictation, transcription_server, voice_usage,
+};
 
 /// The pill as drawn from the app's dictation state, and the button pressed in it.
 struct Pill {
@@ -441,6 +443,8 @@ fn a_failed_dictation_hands_its_recording_to_history_and_retry_re_transcribes_th
     let heard = worker.heard();
     assert_eq!(heard.len(), 2);
     assert_eq!(heard[0], heard[1], "the held audio is sent again");
+    let counted = format!("local-voice / On-device voice / {BATCH_MODEL} / true: 1, 1, 2, 0");
+    assert_eq!(voice_usage(&app), [counted], "the failed decode and the retry");
     // History keeps no audio for successes by default.
     let done = history_entries(&app);
     assert_eq!(done.len(), 1, "the retry settles the failed entry: {done:?}");
@@ -460,6 +464,32 @@ fn a_failure_the_coordinator_says_is_not_retryable_offers_no_retry() {
     assert!(shows(&view, "No speech detected."));
     assert!(view.by_role("button", "Retry").is_none());
     assert!(!shows(&view, "Saved to History"));
+}
+
+#[test]
+fn history_retry_transcribes_on_device_and_counts_local_voice_usage() {
+    let (mut app, _) = launch(Options::default());
+    let clipboard = rune::clipboard::memory();
+    app.h.rt.use_clipboard(&clipboard);
+    let answers = [Answer::Failure("The decoder stopped."), Answer::Text("retried locally")];
+    let worker = Worker::install(&mut app, BATCH_MODEL, &answers, false);
+    seed_failed_dictation(&app, "local-retry-1");
+
+    app.h.update(|s, _| dictation::retry_history_entry(s, "local-retry-1".to_owned()));
+    app.wait_until("the failed local retry finishes", |a| {
+        !a.state().voice_ui.history.busy_ids.contains("local-retry-1")
+    });
+    let after_fail = format!("local-voice / On-device voice / {BATCH_MODEL} / true: 0, 1, 1, 0");
+    assert_eq!(voice_usage(&app), [after_fail]);
+
+    app.h.update(|s, _| dictation::retry_history_entry(s, "local-retry-1".to_owned()));
+    app.wait_until("the succeeded local retry finishes", |a| {
+        !a.state().voice_ui.history.busy_ids.contains("local-retry-1")
+    });
+    assert_eq!(clipboard.text().as_deref().map(String::as_str), Some("retried locally"));
+    assert_eq!(worker.heard().len(), 2);
+    let after_ok = format!("local-voice / On-device voice / {BATCH_MODEL} / true: 1, 1, 2, 0");
+    assert_eq!(voice_usage(&app), [after_ok]);
 }
 
 /// Live words need a model that runs on Metal (`livePreview`) and streams need transcribe.cpp; the

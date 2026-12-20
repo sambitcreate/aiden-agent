@@ -44,6 +44,49 @@ fn cleanup_usage_local_flag_follows_resolved_provider_then_preset_ids() {
     assert!(!dictation_cleanup_usage_is_local(None, "openai"));
 }
 
+#[test]
+fn cleanup_usage_local_flag_matches_provider_deployment_and_numeric_custom_ids() {
+    // Explicit deployment wins; without one, a remote URL on a local preset is hosted.
+    assert!(!dictation_cleanup_usage_is_local(
+        Some(&CleanupProviderInfo {
+            id: "custom:ollama".into(),
+            base_url: Some("https://ollama.example.com/v1".into()),
+            deployment: None,
+        }),
+        "custom:ollama"
+    ));
+    assert!(dictation_cleanup_usage_is_local(
+        Some(&CleanupProviderInfo {
+            id: "custom:lmstudio".into(),
+            base_url: Some("https://lm.example.com/v1".into()),
+            deployment: Some("local".into()),
+        }),
+        "custom:lmstudio"
+    ));
+    assert!(!dictation_cleanup_usage_is_local(
+        Some(&CleanupProviderInfo {
+            id: "custom:ollama".into(),
+            base_url: Some("http://127.0.0.1:11434/v1".into()),
+            deployment: Some("hosted".into()),
+        }),
+        "custom:ollama"
+    ));
+    assert!(dictation_cleanup_usage_is_local(
+        Some(&CleanupProviderInfo {
+            id: "openai".into(),
+            base_url: Some("http://127.0.0.2:8080/v1".into()),
+            deployment: None,
+        }),
+        "openai"
+    ));
+    // Fallback when provider is missing follows `isLmStudioProviderId` / `isOllamaProviderId`.
+    assert!(dictation_cleanup_usage_is_local(None, "custom:lmstudio-2"));
+    assert!(dictation_cleanup_usage_is_local(None, "custom:ollama-10"));
+    assert!(!dictation_cleanup_usage_is_local(None, "custom:lmstudio-1"));
+    assert!(!dictation_cleanup_usage_is_local(None, "custom:lmstudio-02"));
+    assert!(!dictation_cleanup_usage_is_local(None, "custom:ollama:extra"));
+}
+
 /// ts: the cleanup request is a one-off that writes no prompt cache
 #[test]
 fn cleanup_request_is_one_off_that_writes_no_prompt_cache() {

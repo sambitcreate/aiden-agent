@@ -340,13 +340,37 @@ fn read_answer(
     aiden_json::parse(&text).map_err(|e| e.to_string())
 }
 
-/// `transcribeOpenAI`'s request: `POST {base_url}/audio/transcriptions`. Returns the trimmed
-/// text and the model it used.
+/// A finished cloud transcription: the text, and what usage accounting needs to know about it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CloudTranscription {
+    /// The trimmed transcript.
+    pub text: String,
+    /// The model the request was sent to.
+    pub model: String,
+    /// Token counts as the provider reports them.
+    pub usage: Option<Value>,
+}
+
+/// `transcribeOpenAI`'s request: `POST {base_url}/audio/transcriptions`. Returns the trimmed text.
+///
+/// # Errors
+/// As [`transcribe_openai_with_usage`].
+pub fn transcribe_openai(base_url: &str, api_key: &str, input: &CloudTranscriptionInput<'_>) -> Result<String, String> {
+    transcribe_openai_with_usage(base_url, api_key, input).map(|done| done.text)
+}
+
+/// [`transcribe_openai`], with the usage the answer reported. The request always goes out, so
+/// each result is one provider request, sent with
+/// [`resolve_cloud_voice_model`]`("openai", input.model)`.
 ///
 /// # Errors
 /// The transport error, the TS `Transcription failed: …` message for a non-2xx answer, or an
 /// unreadable body.
-pub fn transcribe_openai(base_url: &str, api_key: &str, input: &CloudTranscriptionInput<'_>) -> Result<String, String> {
+pub fn transcribe_openai_with_usage(
+    base_url: &str,
+    api_key: &str,
+    input: &CloudTranscriptionInput<'_>,
+) -> Result<CloudTranscription, String> {
     let model = resolve_cloud_voice_model("openai", input.model);
     let language = cloud_language_hint(input.language);
     let prompt = crate::vocabulary::dictation_vocabulary_prompt(input.vocabulary);
@@ -361,14 +385,31 @@ pub fn transcribe_openai(base_url: &str, api_key: &str, input: &CloudTranscripti
         .send(&form.bytes[..])
         .map_err(|e| request_failure(&e, &mut deadline))?;
     let decoded = read_answer(response, &mut deadline)?;
-    Ok(decoded.get("text").and_then(Value::as_str).map(str::trim).unwrap_or_default().to_owned())
+    Ok(CloudTranscription {
+        text: decoded.get("text").and_then(Value::as_str).map(str::trim).unwrap_or_default().to_owned(),
+        usage: decoded.get("usage").cloned(),
+        model,
+    })
 }
 
 /// `transcribeGemini`'s request: `POST {endpoint}` with `x-goog-api-key`.
 ///
 /// # Errors
-/// As [`transcribe_openai`].
+/// As [`transcribe_openai_with_usage`].
 pub fn transcribe_gemini(endpoint: &str, api_key: &str, input: &CloudTranscriptionInput<'_>) -> Result<String, String> {
+    transcribe_gemini_with_usage(endpoint, api_key, input).map(|done| done.text)
+}
+
+/// [`transcribe_gemini`], with the usage the answer reported. Each result is one provider request
+/// for [`GEMINI_TRANSCRIPTION_MODEL`].
+///
+/// # Errors
+/// As [`transcribe_openai_with_usage`].
+pub fn transcribe_gemini_with_usage(
+    endpoint: &str,
+    api_key: &str,
+    input: &CloudTranscriptionInput<'_>,
+) -> Result<CloudTranscription, String> {
     let audio = base64::engine::general_purpose::STANDARD.encode(input.bytes);
     let language = cloud_language_hint(input.language);
     let request = build_gemini_transcription_request(
@@ -386,5 +427,6 @@ pub fn transcribe_gemini(endpoint: &str, api_key: &str, input: &CloudTranscripti
         .send(aiden_json::to_string(&request).as_bytes())
         .map_err(|e| request_failure(&e, &mut deadline))?;
     let decoded = read_answer(response, &mut deadline)?;
-    Ok(parse_gemini_transcription(&decoded).text)
+    let GeminiTranscription { text, usage } = parse_gemini_transcription(&decoded);
+    Ok(CloudTranscription { text, model: GEMINI_TRANSCRIPTION_MODEL.to_owned(), usage })
 }

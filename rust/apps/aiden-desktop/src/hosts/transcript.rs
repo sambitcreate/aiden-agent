@@ -761,6 +761,10 @@ impl App {
         );
         let names: std::collections::HashSet<String> = options.tools.iter().map(|tool| tool.name.clone()).collect();
         options.tools.extend(extra.into_iter().filter(|tool| !names.contains(&tool.name)));
+        // `getCompactionSettings()` (context-pressure.ts): read per projection, outside the cached profile.
+        options.compaction_reserve_tokens =
+            crate::turns::context_lifecycle::turn_compaction_preferences(&self.services.stores)
+                .input_reserve_tokens(&model);
         let pressure =
             aiden_chat_orchestration::generation::project_chat_context_pressure(&messages, &options, now_ms as f64);
         let mut reading = to_composer_pressure(pressure);
@@ -848,7 +852,7 @@ mod tests {
     use crate::launch::{bootstrap, launch_env, test_profile};
     use aiden_chats::NewChat;
     use aiden_core::{EnvSnapshot, Platform};
-    use aiden_json::Value;
+    use aiden_json::{Value, json};
     use aiden_shell_core::route::Route;
 
     fn test_app(root: &std::path::Path) -> App {
@@ -935,6 +939,22 @@ mod tests {
         app.composer.edit.text = "A draft message that adds tokens to the next request.".to_owned();
         let with_draft = app.project_composer_context(&chat_id, 1_000).expect("projects draft text");
         assert!(with_draft.message_tokens > empty.message_tokens);
+
+        // A reserve saved for this model moves the meter's budget at the next reading.
+        let before = app.project_composer_context(&chat_id, 1_000).expect("projects the default reserve");
+        let budget = json!({ "reserveTokens": 12_000, "keepRecentTokens": 1_000 });
+        app.services
+            .config
+            .set_settings(&json!({ "compactionModelOverrides": { "lm-studio/test-model": budget } }))
+            .expect("save the model budget");
+        let after = app.project_composer_context(&chat_id, 1_000).expect("projects the saved reserve");
+        assert!(
+            after.reserved_tokens > before.reserved_tokens,
+            "{} -> {}",
+            before.reserved_tokens,
+            after.reserved_tokens
+        );
+        assert!(after.input_budget_tokens < before.input_budget_tokens);
 
         // Turning off Show context usage in Appearance suppresses the projection.
         app.appearance.show_composer_context_usage = false;

@@ -22,7 +22,21 @@ fn chooser(s: &App, look: &aiden_feature_onboarding::Look) -> El {
     let look = aiden_feature_providers::Look { p: look.p, t: look.t, m: look.m };
     // `GuidedProviderChooser` in onboarding keeps `showEndpoints` at its default (true); only
     // Settings → Providers hides them.
-    aiden_feature_providers::connection_chooser(s, true, &look)
+    let chooser = aiden_feature_providers::connection_chooser(s, true, &look);
+    if !codex_route_open(s) {
+        return chooser;
+    }
+    col().gap(12.0).child(chooser).child(aiden_feature_providers::codex::card(s, &look))
+}
+
+/// The ChatGPT / Codex card shows below the chooser (`route.kind === "codex"`) until the person
+/// goes back to the methods or confirms a connection.
+pub(crate) fn codex_route_open(s: &App) -> bool {
+    s.onboarding_ui.open
+        && aiden_feature_onboarding::machine::step(s) == aiden_feature_onboarding::Step::Provider
+        && s.onboarding_ui.connected.is_none()
+        && s.providers_ui.chooser.method.is_some()
+        && s.providers_ui.codex.chosen
 }
 
 const GOOGLE: &str = aiden_shared::google_provider::GOOGLE_PROVIDER_ID;
@@ -366,7 +380,11 @@ impl OnboardingHost for App {
     fn seed_agent_slider_for_model(&mut self, provider_id: &str, model: &str) {
         // A fresh provider read, never the cached list: the connection was made a moment ago.
         let providers = crate::providers::load_providers(&self.services.stores, &|_| true).unwrap_or_default();
-        let provider = providers.iter().find(|p| p.id == provider_id);
+        // `load_providers` omits virtual ChatGPT / Codex, which `reload_providers` merges into `providers.list`.
+        let provider = providers
+            .iter()
+            .find(|p| p.id == provider_id)
+            .or_else(|| self.providers.list.iter().find(|p| p.id == provider_id));
         // `models:info` for this model, read now through the offline reader (no network).
         let reasoning = provider.and_then(|provider| {
             crate::providers::model_info(&self.services.provider_services, std::slice::from_ref(provider))
@@ -450,5 +468,13 @@ impl OnboardingHost for App {
 
     fn open_bot_chat(&mut self, bot_id: &str) {
         self.open_bot_route(bot_id);
+    }
+
+    fn provider_route_reset(&mut self, clear_method: bool) {
+        if clear_method {
+            self.providers_ui.chooser.method = None;
+            self.providers_ui.codex.chosen = false;
+        }
+        crate::providers::codex_sign_in::track_surface(self);
     }
 }

@@ -16,6 +16,7 @@ pub mod catalog_service;
 pub mod codex_auth_failure;
 pub mod codex_auth_session;
 pub mod codex_auth_view_state;
+pub mod codex_oauth;
 pub mod codex_provider;
 pub mod codex_transport;
 pub mod concentrate_provider;

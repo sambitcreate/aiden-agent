@@ -50,4 +50,5 @@ mod local_speech_worker_host;
 mod local_voice_preload;
 mod slow_model_load;
 mod transcription_core;
+mod transcription_usage;
 mod voice_codec;

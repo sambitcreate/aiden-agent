@@ -12,6 +12,7 @@ use aiden_chat_orchestration::context_lifecycle::{
     ContextLifecycleService, ContextLifecycleSource,
 };
 use aiden_chat_orchestration::service::{ServiceDispatcher, pre_compact_instructions};
+use aiden_chat_orchestration::turn_compaction::TurnCompactionPreferences;
 use aiden_chat_orchestration::{ChatTurnAdmission, ChatTurnLease, Deployment, GenerationService, ModelCatalog as _};
 use aiden_chats::ChatStore;
 use aiden_chats::application::persisted_chat_workspace_id;
@@ -20,7 +21,7 @@ use aiden_compaction::vcc::{LocalCompiler, local_compiler};
 use aiden_compaction::{CompactionListener, SummaryAccounting};
 use aiden_config::PortableConfigStores;
 use aiden_core::{Clock, IdSource};
-use aiden_generation_core::compaction::{CompactionEngine, compaction_engine_from};
+use aiden_generation_core::compaction::{CompactionEngine, compaction_engine_from, parse_compaction_model_overrides};
 use aiden_generation_core::contracts::UsageOwner;
 use aiden_hooks::{
     HookDispatcher, HooksToolSurface, WorkspaceChatHookOptions, WorkspaceChatHookTarget, WorkspaceChatHooks,
@@ -59,10 +60,29 @@ struct Ports {
     listeners: Mutex<HashMap<String, CompactionListener>>,
 }
 
+/// The `settings` object of `settings.json`; empty when it is missing or unreadable.
+fn saved_settings(stores: &PortableConfigStores) -> Object {
+    let document = stores.settings.load().ok();
+    let settings = document.as_ref().and_then(|document| document.get("settings"));
+    settings.and_then(Value::as_object).cloned().unwrap_or_default()
+}
+
+/// The saved engine and model budgets every automatic compaction and context reading uses.
+pub(crate) fn turn_compaction_preferences(stores: &PortableConfigStores) -> TurnCompactionPreferences {
+    TurnCompactionPreferences::from_settings(&saved_settings(stores))
+}
+
+/// The preferences manual compaction reads: matches TS `configStore.getSettings()`, where invalid
+/// hand-edited `compactionModelOverrides` are dropped rather than failing the compaction.
+fn lifecycle_compaction_preferences(settings: &Object) -> CompactionPreferences {
+    let model_overrides =
+        settings.get("compactionModelOverrides").filter(|raw| parse_compaction_model_overrides(raw).is_ok()).cloned();
+    CompactionPreferences { engine: compaction_engine_from(settings.get("compactionEngine")), model_overrides }
+}
+
 impl Ports {
     fn settings(&self) -> Object {
-        let settings = self.deps.stores.settings.load().ok();
-        settings.as_ref().and_then(Value::as_object).cloned().unwrap_or_default()
+        saved_settings(&self.deps.stores)
     }
 
     fn model(&self, provider_id: &str, model: &str) -> Result<(Model, Deployment), String> {
@@ -105,11 +125,7 @@ fn requested_thinking_level(
 #[async_trait]
 impl ContextLifecyclePorts for Ports {
     async fn preferences(&self) -> CompactionPreferences {
-        let settings = self.settings();
-        CompactionPreferences {
-            engine: compaction_engine_from(settings.get("compactionEngine")),
-            model_overrides: settings.get("compactionModelOverrides").cloned(),
-        }
+        lifecycle_compaction_preferences(&self.settings())
     }
     async fn skills_enabled(&self) -> bool {
         self.settings().get("skillsEnabled") != Some(&Value::Bool(false))
@@ -258,5 +274,85 @@ impl DesktopContextLifecycle {
     /// Stops `chat_id`'s compaction if `owner_id` started it.
     pub fn cancel(&self, chat_id: &str, owner_id: &str) -> bool {
         self.service.cancel_chat(chat_id, Some(owner_id))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aiden_config::{ConfigRoots, StoreHooks};
+    use aiden_json::json;
+
+    fn test_stores(dir: &std::path::Path) -> (std::path::PathBuf, PortableConfigStores) {
+        let roots =
+            ConfigRoots { portable: dir.join("aiden"), user_data: dir.join("userData"), home: dir.join("home") };
+        for folder in [&roots.portable, &roots.user_data, &roots.home] {
+            std::fs::create_dir_all(folder).expect("create test config root");
+        }
+        let settings_path = roots.user_data.join("settings.json");
+        (settings_path, PortableConfigStores::new(roots, StoreHooks::default()))
+    }
+
+    #[test]
+    fn turn_compaction_preferences_reads_nested_settings_and_ignores_invalid_overrides() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (settings_path, stores) = test_stores(dir.path());
+
+        // Missing file -> default LLM engine and no overrides.
+        let initial = turn_compaction_preferences(&stores);
+        assert_eq!(initial.engine, CompactionEngine::Llm);
+        assert_eq!(initial.model_overrides, None);
+        assert_eq!(lifecycle_compaction_preferences(&saved_settings(&stores)), CompactionPreferences::default());
+
+        // Persisted settings.json nests fields under "settings". Saving through the store (as
+        // `ConfigStore::set_settings` does in production) updates the live cache immediately.
+        let valid = json!({
+            "version": 1,
+            "settings": {
+                "compactionEngine": "vcc",
+                "compactionModelOverrides": {
+                    "openai/gpt-5": { "reserveTokens": 4_000, "keepRecentTokens": 1_000 }
+                }
+            }
+        });
+        stores
+            .settings
+            .update(
+                |doc| {
+                    *doc = valid.clone();
+                    Ok(())
+                },
+                &|| true,
+                None,
+            )
+            .expect("save valid settings");
+        let saved = turn_compaction_preferences(&stores);
+        assert_eq!(saved.engine, CompactionEngine::Vcc);
+        let overrides = saved.model_overrides.expect("valid overrides parsed");
+        assert_eq!(overrides.get("openai/gpt-5").and_then(|b| b.reserve_tokens), Some(4_000.0));
+        assert_eq!(overrides.get("openai/gpt-5").and_then(|b| b.keep_recent_tokens), Some(1_000.0));
+        let manual = lifecycle_compaction_preferences(&saved_settings(&stores));
+        assert_eq!(manual.engine, CompactionEngine::Vcc);
+        assert!(manual.model_overrides.is_some());
+
+        // Hand-edited invalid overrides on disk (reloaded from settings.json) degrade to None
+        // rather than failing a turn or manual compaction.
+        let invalid = json!({
+            "version": 1,
+            "settings": {
+                "compactionEngine": "unknown",
+                "compactionModelOverrides": {
+                    "openai/gpt-5": { "reserveTokens": -1 }
+                }
+            }
+        });
+        std::fs::write(&settings_path, aiden_json::to_string(&invalid)).expect("write invalid settings");
+        stores.settings.reload().expect("reload invalid settings");
+        let broken = turn_compaction_preferences(&stores);
+        assert_eq!(broken.engine, CompactionEngine::Llm);
+        assert_eq!(broken.model_overrides, None);
+        let broken_manual = lifecycle_compaction_preferences(&saved_settings(&stores));
+        assert_eq!(broken_manual.engine, CompactionEngine::Llm);
+        assert_eq!(broken_manual.model_overrides, None);
     }
 }

@@ -10,7 +10,7 @@ pub(crate) mod bots;
 pub(crate) mod composer;
 pub(crate) mod mcp_controls;
 pub(crate) mod models;
-mod onboarding;
+pub(crate) mod onboarding;
 mod providers;
 pub(crate) mod scheduled;
 pub(crate) mod settings;

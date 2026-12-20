@@ -130,6 +130,7 @@ fn steps_replace_one_another() {
     let code = CodexAuthNotice::DeviceCode {
         user_code: "ABCD-EFGH".into(),
         verification_uri: "https://example.com/device".into(),
+        expires_in_seconds: None,
     };
     let state = reduce(state, Action::Event(&event(FLOW_ID, code)));
     assert_eq!(view(&state).prompt, None);

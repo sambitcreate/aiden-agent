@@ -13,6 +13,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use aiden_json::{Value, json};
+use aiden_limits::usage_store::UsageRequestStatus;
 use aiden_live::gemini_live::owned_sdk_connector::{
     OwnedGoogleGenAiConnectorOptions, create_owned_google_genai_connector,
 };
@@ -27,6 +28,8 @@ use aiden_live::gemini_live::transcription_core::{
 };
 use aiden_live::signal::AbortController;
 use aiden_voice::transcription::GEMINI_LIVE_TRANSCRIPTION_MODEL;
+
+use crate::voice_usage::VoiceUsage;
 
 /// 100 ms of 16 kHz PCM16 (`TARGET_CHUNK_SAMPLES`).
 const CHUNK_BYTES: usize = 1_600 * 2;
@@ -54,6 +57,8 @@ pub struct LiveTranscriptionStart {
     pub api_key: String,
     /// `cloudLanguageHint` of the saved voice language.
     pub language: Option<String>,
+    /// Counts the session once it ends.
+    pub usage: VoiceUsage,
 }
 
 /// A session that ended after it was asked to finish.
@@ -97,9 +102,19 @@ struct Record {
     startup_deadline: Option<u64>,
     finalize_deadline: Option<u64>,
     settle_deadline: Option<u64>,
+    /// Taken by the one outcome that is counted: a session is one request.
+    usage: Option<VoiceUsage>,
 }
 
 impl Record {
+    /// `recordTranscription`, at most once per session. A cancelled session is not counted.
+    fn count(&mut self, status: UsageRequestStatus) {
+        if let Some(usage) = self.usage.take() {
+            let reported = (status == UsageRequestStatus::Completed).then(|| self.session.usage().cloned()).flatten();
+            usage.live_ended(status, reported);
+        }
+    }
+
     /// `cleanup`: leaves the owner and closes the socket.
     fn release(&mut self) {
         self.connecting.abort();
@@ -114,7 +129,11 @@ impl Record {
     /// `onFailure`: ends a finishing session; a recording keeps going without its socket.
     fn fail(&mut self, message: &str) {
         self.session.fail(message);
-        self.startup_deadline = None;
+        // A session that never opened has failed for good; one that did is counted when the
+        // dictation finishes.
+        if self.startup_deadline.take().is_some() {
+            self.count(UsageRequestStatus::Failed);
+        }
         self.connecting.abort();
         if let Some(wire) = self.wire.take() {
             wire.close();
@@ -239,7 +258,7 @@ impl GeminiLiveTranscriptionManager {
     /// Opens a session bound to `owner`, replacing the surface's previous one. Audio pushed
     /// before the socket opens waits for it. `false` when `owner` is already gone.
     pub fn start(&self, start: LiveTranscriptionStart, owner: &dyn InvalidatableOwner, now_ms: u64) -> bool {
-        let LiveTranscriptionStart { id, surface, api_key, language } = start;
+        let LiveTranscriptionStart { id, surface, api_key, language, usage } = start;
         let replaced: Vec<String> =
             lock(&self.records).iter().filter(|(_, r)| r.surface == surface).map(|(id, _)| id.clone()).collect();
         for previous in replaced {
@@ -261,6 +280,7 @@ impl GeminiLiveTranscriptionManager {
             startup_deadline: Some(now_ms.saturating_add(GEMINI_LIVE_TRANSCRIPTION_STARTUP_TIMEOUT_MS)),
             finalize_deadline: None,
             settle_deadline: None,
+            usage: Some(usage),
         };
         let records = Arc::clone(&self.records);
         let cancelled = Arc::clone(&self.records);
@@ -325,6 +345,11 @@ impl GeminiLiveTranscriptionManager {
                     out.snapshots.push((id.clone(), record.session.snapshot()));
                 }
                 if let Some(result) = result {
+                    record.count(if result.is_ok() {
+                        UsageRequestStatus::Completed
+                    } else {
+                        UsageRequestStatus::Failed
+                    });
                     let committed = record.session.snapshot().committed;
                     out.finished.push(LiveTranscriptionFinished { id: id.clone(), result, committed });
                 }

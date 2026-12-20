@@ -899,15 +899,26 @@ pub fn open_delete<H: SidebarHost>(s: &mut H, ids: &[String], opener: Option<&st
     crate::dialogs::open_delete(s, chats, return_to, opener, tx);
 }
 
-fn chat_menu_entries(title: &str) -> Vec<MenuEntry> {
+fn chat_menu_entries(chat_id: &str, title: &str, apple: Option<&crate::host::AppleRenameState>) -> Vec<MenuEntry> {
     let _ = title;
     // React's `DropdownMenuItem` / `ContextMenuItem` discard their `icon` prop, so chat-row menu
     // items (`chat-sidebar.tsx`, `inbox-triage-menu.tsx`) draw no leading icon.
-    vec![
-        MenuEntry::Item(MenuItem::new("rename", "Rename")),
-        MenuEntry::Separator,
-        MenuEntry::Item(MenuItem::new("delete", "Delete").tone(MenuTone::Red)),
-    ]
+    let renaming_this = apple.is_some_and(|state| state.renaming_chat_id.as_deref() == Some(chat_id));
+    let mut entries = vec![MenuEntry::Item(MenuItem::new("rename", "Rename").disabled(renaming_this))];
+    if let Some(apple) = apple {
+        let label = if renaming_this { "Renaming with Apple…" } else { "Rename with Apple" };
+        let mut item =
+            MenuItem::new("rename-with-apple", label).disabled(!apple.ready || apple.renaming_chat_id.is_some());
+        if !apple.ready {
+            item = item
+                .detail(if apple.checking { "Checking…" } else { "Unavailable" })
+                .help(format!("Rename with Apple. {}", apple.detail));
+        }
+        entries.push(MenuEntry::Item(item));
+    }
+    entries.push(MenuEntry::Separator);
+    entries.push(MenuEntry::Item(MenuItem::new("delete", "Delete").tone(MenuTone::Red).disabled(renaming_this)));
+    entries
 }
 
 /// The chat menu's actions (TS `CHAT_MENU`).
@@ -2485,7 +2496,8 @@ pub fn sidebar_menu<H: SidebarHost>(h: &H, cx: &Cx<H>, look: &Look) -> Option<El
                         items.extend(inbox_triage_entries(triage));
                         items.push(MenuEntry::Separator);
                     }
-                    items.extend(chat_menu_entries(&c.title));
+                    let apple = h.apple_rename_state();
+                    items.extend(chat_menu_entries(&c.id, &c.title, apple.as_ref()));
                     items
                 }
             };
@@ -2535,6 +2547,9 @@ pub fn sidebar_menu<H: SidebarHost>(h: &H, cx: &Cx<H>, look: &Look) -> Option<El
                     // Escape or an outside press in the submenu closes the whole menu (Radix) and
                     // returns focus to the row menu's trigger, not the vanished Snooze row.
                     s.ui_mut().menu_return = Some(parent_return.clone());
+                }
+                "rename-with-apple" => {
+                    s.rename_chat_with_apple(&id, tx);
                 }
                 _ => match chat_menu_item(item) {
                     Some(ChatMenuItem::Rename) => {

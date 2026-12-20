@@ -103,6 +103,17 @@ fn text(content: &str) -> AssistantMessage {
 /// crosses the trigger. A documented five-minute lifetime, so the child's ledger keeps its
 /// request.
 async fn child_compacting_after_its_reply(bot_helper: bool) -> (OutcomeKind, Vec<RecordedRequest>) {
+    let reply_text = format!("CHILD-FINDINGS {}", "finding ".repeat(3_250));
+    let (outcome, requests, _) = child_compacting_with(bot_helper, CompactionEngine::Llm, Vec::new(), reply_text).await;
+    (outcome, requests)
+}
+
+async fn child_compacting_with(
+    bot_helper: bool,
+    engine: CompactionEngine,
+    initial_messages: Vec<aiden_agent_core::AgentMessage>,
+    reply_text: String,
+) -> (OutcomeKind, Vec<RecordedRequest>, Vec<aiden_agent_runtime::session::SessionEntry>) {
     let model = Model {
         id: "child-prefix".to_owned(),
         provider: "aiden-child-prefix".to_owned(),
@@ -111,7 +122,7 @@ async fn child_compacting_after_its_reply(bot_helper: bool) -> (OutcomeKind, Vec
         prompt_cache: Some(aiden_pi_ai::prompt_cache_lifetimes::PromptCacheConfig { short: Some(300.0), long: None }),
         ..faux_model()
     };
-    let mut responses = VecDeque::from([text(&format!("CHILD-FINDINGS {}", "finding ".repeat(3_250)))]);
+    let mut responses = VecDeque::from([text(&reply_text)]);
     for _ in 0..4 {
         responses.push_back(text("## Goal\nchild checkpoint\n\n## Next Steps\n1. Report the findings."));
     }
@@ -129,13 +140,13 @@ async fn child_compacting_after_its_reply(bot_helper: bool) -> (OutcomeKind, Vec
         thinking_level: "high".to_owned(),
         system_prompt: "Complete one bounded child task.".to_owned(),
         tools: Vec::new(),
-        initial_messages: Vec::new(),
+        initial_messages,
         before_tool_call: None,
         prepare_next_turn: None,
         stream: Arc::new(core.clone()),
         runtime: Arc::new(core.clone()),
         compaction_overrides: Some(overrides),
-        compaction_engine: CompactionEngine::Llm,
+        compaction_engine: engine,
         summary_accounting: None,
         summary_refusal: None,
         append_messages: None,
@@ -149,7 +160,8 @@ async fn child_compacting_after_its_reply(bot_helper: bool) -> (OutcomeKind, Vec
     .expect("child harness");
     let outcome = child.run("Collect the findings.".to_owned()).await.expect("child run");
     let requests = core.requests.lock().unwrap().clone();
-    (outcome.kind, requests)
+    let branch = child.session().branch().await.expect("child session branch");
+    (outcome.kind, requests, branch)
 }
 
 /// ts: a child's compaction after its reply extends the child's last request byte for byte
@@ -181,4 +193,48 @@ async fn a_bot_helper_childs_compaction_keeps_the_isolated_summary_request() {
     let (turn, summary) = (&requests[0], &requests[1]);
     assert_ne!(summary.head, turn.head, "the summary has its own system prompt");
     assert!(summary.head.contains("context summarization assistant"), "{}", summary.head);
+}
+
+/// `engine: spec.compactionEngine` (child-agent-runtime.ts): the same child on VCC crosses the same
+/// trigger and compiles a local VCC checkpoint without asking its model for a summary.
+#[tokio::test]
+async fn a_vcc_childs_compaction_sends_no_summary_request() {
+    // Seed ~8 000 tokens of prior turns with a small final reply so `retained_tail` (~1 000 tokens)
+    // fits inside the 6 144-token budget while total context clearly crosses the threshold.
+    let mut prior = Vec::new();
+    for turn in 0..8 {
+        let at = 1_000.0 + f64::from(turn) * 10.0;
+        let ask = format!(
+            "Prior step {turn}: scan file_{turn}.rs and record every symbol. {}",
+            format!("Entry {turn} covers symbol_{turn} in chunk_{turn}. ").repeat(60)
+        );
+        prior.push(aiden_agent_core::AgentMessage::user_text(ask, at));
+        let mut ans = text(&format!(
+            "Scanned file_{turn}.rs completely. {}",
+            format!("Recorded symbol_{turn} at line_{turn}. ").repeat(60)
+        ));
+        ans.timestamp = at + 1.0;
+        prior.push(aiden_agent_core::AgentMessage::Assistant(ans));
+    }
+    let reply_text = format!("CHILD-FINDINGS summary complete. {}", "detail ".repeat(200));
+    let (outcome, requests, branch) = child_compacting_with(false, CompactionEngine::Vcc, prior, reply_text).await;
+
+    assert_eq!(outcome, OutcomeKind::Completed);
+    assert_eq!(requests.len(), 1, "only the child's own turn reaches the provider: {requests:?}");
+    let checkpoints: Vec<(&str, &str)> = branch
+        .iter()
+        .filter_map(|entry| match &entry.kind {
+            aiden_agent_runtime::session::EntryKind::Compaction { summary, details, .. } => {
+                let engine = details.as_ref()?.get("engine")?.as_str()?;
+                Some((engine, summary.as_str()))
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(!checkpoints.is_empty(), "VCC must write a real compaction checkpoint into the child session");
+    assert!(checkpoints.iter().all(|(engine, _)| *engine == "vcc"), "{checkpoints:?}");
+    assert!(
+        checkpoints.iter().any(|(_, summary)| summary.contains("Use `vcc_recall` to search for prior work")),
+        "{checkpoints:?}"
+    );
 }

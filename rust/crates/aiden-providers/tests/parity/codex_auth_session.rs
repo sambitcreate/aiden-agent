@@ -435,3 +435,43 @@ fn unmount_removes_listeners_when_cancellation_fails() {
     assert_eq!(api.listener_count(), 0);
     assert!(!session.is_active());
 }
+
+#[test]
+fn device_code_event_propagates_expiry_seconds() {
+    use aiden_providers::codex_auth_view_state::CodexAuthNotice;
+    #[derive(Default)]
+    struct Capture(Mutex<Vec<CodexAuthEvent>>);
+    impl CodexAuthSessionHandlers for Capture {
+        fn on_prompt(&self, _: CodexAuthPrompt) {}
+        fn on_event(&self, event: CodexAuthEvent) {
+            self.0.lock().unwrap().push(event);
+        }
+        fn on_done(&self, _: CodexAuthDone) {}
+        fn on_error(&self, _: CodexAuthError) {}
+    }
+    let api = FakeApi::new();
+    let capture = Arc::new(Capture::default());
+    let session = CodexAuthSession::new(api.clone(), capture.clone(), FLOW_ID.to_owned()).unwrap();
+    start(&session).unwrap();
+    api.emit(
+        "providers:auth:event",
+        &json!({
+            "flowId": FLOW_ID,
+            "providerId": "openai-codex",
+            "type": "device_code",
+            "userCode": "ABCD-EFGH",
+            "verificationUri": "https://auth.openai.com/codex/device",
+            "expiresInSeconds": 900,
+        }),
+    );
+    let events = capture.0.lock().unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(
+        events[0].notice,
+        CodexAuthNotice::DeviceCode {
+            user_code: "ABCD-EFGH".to_owned(),
+            verification_uri: "https://auth.openai.com/codex/device".to_owned(),
+            expires_in_seconds: Some(900),
+        }
+    );
+}

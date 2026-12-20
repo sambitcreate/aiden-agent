@@ -3579,10 +3579,22 @@ impl AgentTool for DesktopSubagentTool {
     }
 }
 
+type CodexResponseSlot = Arc<Mutex<Option<Arc<aiden_providers::codex_provider::CodexResponseHook>>>>;
+
+fn assistant_message_wire_value(message: &aiden_pi_ai::types::AssistantMessage) -> Value {
+    let mut value = serde_json::to_value(message).unwrap_or(Value::Null);
+    if let Some(object) = value.as_object_mut() {
+        object.insert("role".to_owned(), Value::from("assistant"));
+        object.insert("timestamp".to_owned(), serde_json::json!(message.timestamp.max(0.0) as u64));
+    }
+    value
+}
+
 fn in_process_provider_for_pi(
     pi_runtime: Arc<Mutex<Option<PiRuntime>>>,
     providers: ProviderBook,
     owner: SpendingOwner,
+    codex_on_response: CodexResponseSlot,
 ) -> aiden_subagents::inference_in_process::InProcessProviderStreamFn {
     Arc::new(move |request: aiden_subagents::inference_in_process::InProcessProviderRequest| {
         let pi = locked(&pi_runtime).clone().ok_or_else(|| "Model runtime is not ready yet.".to_owned())?;
@@ -3591,8 +3603,25 @@ fn in_process_provider_for_pi(
         let context: aiden_pi_ai::types::Context =
             serde_json::from_value(request.context).map_err(|error| error.to_string())?;
         let reasoning = request.options.get("reasoning").and_then(Value::as_str).map(str::to_owned);
-        let (mut stream, abort) = pi
-            .stream_child_with_thinking(
+        let prepared_codex_key = (model.provider == aiden_providers::provider_list::OPENAI_CODEX_PROVIDER_ID)
+            .then(|| request.options.get("apiKey").and_then(Value::as_str).map(str::to_owned))
+            .flatten();
+        let (mut stream, abort) = if let Some(api_key) = prepared_codex_key {
+            let headers = request
+                .options
+                .get("headers")
+                .and_then(Value::as_object)
+                .map(|map| {
+                    map.iter()
+                        .map(|(name, value)| (name.clone(), value.as_str().map(str::to_owned)))
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            let on_response = locked(&codex_on_response).clone();
+            pi.stream_isolated_prepared(&model, &context, Some(api_key), headers, reasoning, on_response)
+                .map_err(|error| error.to_string())?
+        } else {
+            pi.stream_child_with_thinking(
                 &model.provider,
                 &model.id,
                 reasoning.as_deref(),
@@ -3600,7 +3629,8 @@ fn in_process_provider_for_pi(
                 context.messages,
                 context.tools.unwrap_or_default(),
             )
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| error.to_string())?
+        };
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         let cancel = request.cancel.clone();
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
@@ -3609,8 +3639,7 @@ fn in_process_provider_for_pi(
                 abort.abort();
             });
         }
-        let pending =
-            serde_json::to_value(aiden_pi_ai::types::AssistantMessage::pending(&model, 0.0)).unwrap_or(Value::Null);
+        let pending = assistant_message_wire_value(&aiden_pi_ai::types::AssistantMessage::pending(&model, 0.0));
         if tx.send(serde_json::json!({ "type": "start", "partial": pending })).is_err() {
             return Ok(rx);
         }
@@ -3627,7 +3656,7 @@ fn in_process_provider_for_pi(
                         let value = serde_json::json!({
                             "type": "done",
                             "reason": reason.as_str().unwrap_or("stop"),
-                            "message": serde_json::to_value(&message).unwrap_or(Value::Null),
+                            "message": assistant_message_wire_value(&message),
                         });
                         if tx.send(value).is_err() {
                             return;
@@ -3640,7 +3669,7 @@ fn in_process_provider_for_pi(
                         let value = serde_json::json!({
                             "type": "error",
                             "reason": reason.as_str().unwrap_or("error"),
-                            "error": serde_json::to_value(&error).unwrap_or(Value::Null),
+                            "error": assistant_message_wire_value(&error),
                         });
                         if tx.send(value).is_err() {
                             return;
@@ -3702,12 +3731,7 @@ fn subagent_pi_stream(
                                 &model_id,
                                 &message,
                             );
-                            let mut value = serde_json::to_value(&message).unwrap_or(Value::Null);
-                            if let Some(object) = value.as_object_mut()
-                                && let Some(timestamp) = object.get_mut("timestamp")
-                            {
-                                *timestamp = serde_json::json!(message.timestamp.max(0.0) as u64);
-                            }
+                            let value = assistant_message_wire_value(&message);
                             serde_json::from_value(value).unwrap_or_else(|_| {
                                 aiden_subagents::inference_process::InferenceAssistantMessage::error_for_model(
                                     &Value::Null,
@@ -3736,6 +3760,162 @@ fn subagent_pi_stream(
                     "error",
                     &error.to_string(),
                 )
+            })
+        })
+    })
+}
+
+fn codex_prepare_isolated_stream(
+    codex: Arc<crate::providers::codex::DesktopCodex>,
+    pi: PiRuntime,
+    codex_on_response: CodexResponseSlot,
+) -> aiden_bots::subagent_bot_runtime::SubagentPrepareIsolatedStream {
+    use aiden_bots::capability::abort::BotAbortSignal;
+    use aiden_bots::subagent_bot_runtime::{PreparedIsolatedStream, SubagentStreamOptions};
+    use aiden_providers::codex_provider::CodexStreamOptions;
+    use aiden_providers::pi_remote_catalog::CancelToken;
+    use aiden_subagents::inference_process::OnTerminalHook;
+
+    struct AbortTaskOnDrop(Mutex<Option<tokio::task::JoinHandle<()>>>);
+    impl AbortTaskOnDrop {
+        fn new(handle: Option<tokio::task::JoinHandle<()>>) -> Self {
+            Self(Mutex::new(handle))
+        }
+        fn stop(&self) {
+            if let Some(handle) = locked(&self.0).take() {
+                handle.abort();
+            }
+        }
+    }
+    impl Drop for AbortTaskOnDrop {
+        fn drop(&mut self) {
+            self.stop();
+        }
+    }
+
+    Arc::new(move |model, options| {
+        let codex = Arc::clone(&codex);
+        let pi = pi.clone();
+        let codex_on_response = Arc::clone(&codex_on_response);
+        let model = model.clone();
+        let options = options.clone();
+        Box::pin(async move {
+            let cancel = CancelToken::new();
+            if options.signal.as_ref().is_some_and(BotAbortSignal::aborted) {
+                cancel.abort();
+            }
+            let _prep_guard = AbortTaskOnDrop::new(options.signal.clone().map(|caller_signal| {
+                let watch_cancel = cancel.clone();
+                tokio::spawn(async move {
+                    while !watch_cancel.is_aborted() {
+                        if caller_signal.aborted() {
+                            watch_cancel.abort();
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                    }
+                })
+            }));
+            let mut codex_options =
+                CodexStreamOptions { signal: Some(cancel.clone()), ..CodexStreamOptions::default() };
+            codex_options.request.options.api_key = options.api_key.clone();
+            codex_options.request.options.headers =
+                options.headers.iter().map(|(name, value)| (name.clone(), Some(value.clone()))).collect();
+            if !options.env.is_empty() {
+                let mut env = aiden_json::Object::new();
+                for (name, value) in &options.env {
+                    env.insert(name.clone(), aiden_json::Value::from(value.as_str()));
+                }
+                codex_options.request.env = Some(env);
+            }
+            if let Some(transform) = options.transform_headers.clone()
+                && let Ok(handle) = tokio::runtime::Handle::try_current()
+            {
+                codex_options.transform_headers = Some(Arc::new(move |headers| {
+                    let map: BTreeMap<String, String> =
+                        headers.into_iter().filter_map(|(k, v)| v.map(|v| (k, v))).collect();
+                    let next = handle.block_on(transform(map))?;
+                    Ok(next.into_iter().map(|(k, v)| (k, Some(v))).collect())
+                }));
+            }
+            let reasoning = options.reasoning.clone();
+            let model_for_prepare = model.clone();
+            let prepared = tokio::task::spawn_blocking(move || {
+                codex.service.prepare_isolated_stream(&model_for_prepare, &codex_options)
+            })
+            .await
+            .map_err(|error| error.to_string())?;
+            _prep_guard.stop();
+            let mut prepared = prepared?;
+            prepared.model.base_url = pi.redirect_url(&prepared.model.base_url);
+            *locked(&codex_on_response) = prepared.options.on_response.clone();
+
+            let prepared_headers: BTreeMap<String, String> = prepared
+                .options
+                .request
+                .options
+                .headers
+                .iter()
+                .filter_map(|(name, value)| value.as_ref().map(|v| (name.clone(), v.clone())))
+                .collect();
+            let prepared_env: BTreeMap<String, String> = prepared
+                .options
+                .request
+                .env
+                .as_ref()
+                .map(|env| {
+                    env.iter()
+                        .filter_map(|(name, value)| value.as_str().map(|v| (name.clone(), v.to_owned())))
+                        .collect()
+                })
+                .unwrap_or_default();
+
+            let lease_signal = BotAbortSignal::new();
+            let lease_guard = if prepared.signal.is_aborted() {
+                lease_signal.abort("Codex credential changed.");
+                AbortTaskOnDrop::new(None)
+            } else {
+                let lease_watch = lease_signal.clone();
+                let token = prepared.signal.clone();
+                AbortTaskOnDrop::new(Some(tokio::spawn(async move {
+                    while !lease_watch.aborted() {
+                        if token.is_aborted() {
+                            lease_watch.abort("Codex credential changed.");
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                    }
+                })))
+            };
+            let prepared_model = prepared.model.clone();
+            let prepared_api_key = prepared.options.request.options.api_key.clone();
+            let prepared_arc = Arc::new(prepared);
+            let observe_model = prepared_model.clone();
+            let observe_result: OnTerminalHook = Arc::new(move |message, meta| {
+                lease_guard.stop();
+                let mut assistant = aiden_pi_ai::AssistantMessage::pending(&observe_model, message.timestamp as f64);
+                assistant.stop_reason = match message.stop_reason.as_str() {
+                    "stop" => aiden_pi_ai::StopReason::Stop,
+                    "length" => aiden_pi_ai::StopReason::Length,
+                    "toolUse" => aiden_pi_ai::StopReason::ToolUse,
+                    "aborted" => aiden_pi_ai::StopReason::Aborted,
+                    _ => aiden_pi_ai::StopReason::Error,
+                };
+                assistant.error_message = message.error_message.clone();
+                prepared_arc.observe_result(&assistant, meta.authentication_failure);
+            });
+            Ok(PreparedIsolatedStream {
+                model: prepared_model,
+                options: SubagentStreamOptions {
+                    api_key: prepared_api_key,
+                    headers: prepared_headers,
+                    env: prepared_env,
+                    reasoning,
+                    signal: None,
+                    transform_headers: None,
+                },
+                signal: Some(lease_signal),
+                observe_result: Some(observe_result),
             })
         })
     })
@@ -3798,7 +3978,7 @@ async fn execute_subagent_tool(
         get_auth: Some(get_auth),
         stream_simple: Arc::clone(&direct_stream),
     });
-    let source_runtime = aiden_bots::subagent_bot_runtime::ResolvedSubagentRuntime::new(
+    let mut source_runtime = aiden_bots::subagent_bot_runtime::ResolvedSubagentRuntime::new(
         provider_info,
         model,
         models,
@@ -3806,11 +3986,19 @@ async fn execute_subagent_tool(
         None,
         direct_stream,
     );
+    let codex_on_response: CodexResponseSlot = Arc::default();
+    if provider_id == aiden_providers::provider_list::OPENAI_CODEX_PROVIDER_ID
+        && let Some(codex) = ctx.providers.codex()
+    {
+        source_runtime.prepare_isolated_stream =
+            Some(codex_prepare_isolated_stream(codex, pi.clone(), Arc::clone(&codex_on_response)));
+    }
     let isolation = aiden_bots::subagent_bot_runtime::SubagentInferenceIsolation::new(Arc::new(
         aiden_subagents::inference_in_process::in_process_inference_owner(in_process_provider_for_pi(
             Arc::clone(&ctx.pi_runtime),
             ctx.providers.clone(),
             owner.clone(),
+            codex_on_response,
         )),
     ));
     let registry = aiden_subagents::child_runtime::SubagentRuntimeRegistry::new(None);
@@ -5667,5 +5855,292 @@ pub(super) mod tests {
             assert!(!names.iter().any(|name| name == absent), "{absent} is withheld without authority: {names:?}");
         }
         admission.release();
+    }
+
+    #[tokio::test]
+    async fn bot_subagent_helper_dispatches_codex_model_through_prepare_isolated_stream() {
+        use aiden_providers::provider_list::OPENAI_CODEX_PROVIDER_ID;
+        use aiden_testkit::net::{FakeHttp, Response};
+
+        const ACCESS: &str = "h.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoiYWNjdF8xIn19.s";
+
+        crate::providers::services::install_memory_keyring_for_test();
+        let sse = [
+            serde_json::json!({ "type": "response.created", "response": { "id": "resp_helper" } }),
+            serde_json::json!({
+                "type": "response.output_item.added",
+                "output_index": 0,
+                "item": { "type": "message", "id": "msg_1", "role": "assistant", "status": "in_progress", "content": [] }
+            }),
+            serde_json::json!({
+                "type": "response.content_part.added",
+                "output_index": 0,
+                "content_index": 0,
+                "part": { "type": "output_text", "text": "", "annotations": [] }
+            }),
+            serde_json::json!({
+                "type": "response.output_text.delta",
+                "output_index": 0,
+                "content_index": 0,
+                "delta": "Helper summary from Codex."
+            }),
+            serde_json::json!({
+                "type": "response.output_item.done",
+                "output_index": 0,
+                "item": {
+                    "type": "message",
+                    "id": "msg_1",
+                    "role": "assistant",
+                    "status": "completed",
+                    "content": [{ "type": "output_text", "text": "Helper summary from Codex.", "annotations": [] }]
+                }
+            }),
+            serde_json::json!({
+                "type": "response.completed",
+                "response": {
+                    "id": "resp_helper",
+                    "status": "completed",
+                    "end_turn": true,
+                    "usage": { "input_tokens": 10, "output_tokens": 5, "total_tokens": 15 }
+                }
+            }),
+        ]
+        .into_iter()
+        .map(|ev| format!("data: {}\n\n", serde_json::to_string(&ev).unwrap()))
+        .collect::<String>();
+
+        let server = FakeHttp::start(move |_| Response {
+            status: 200,
+            headers: vec![("content-type".into(), "text/event-stream".into())],
+            chunks: vec![sse.clone().into_bytes()],
+        });
+
+        let (_tmp, app, bot) = test_app_with_bot();
+        let runtime = app.services.bots.runtime.clone();
+        let mut ctx = test_tool_context(&app, &runtime);
+        let codex = app.services.provider_services.codex.clone().expect("desktop codex");
+        let expires = (app.env.clock.now_ms() + 3_600_000) as f64;
+        let credential = aiden_json::json!({
+            "type": "oauth",
+            "access": ACCESS,
+            "refresh": "r",
+            "expires": expires,
+            "accountId": "acct_1",
+        });
+        codex.service.commit_credential(&credential).expect("stored credential");
+        ctx.providers = ProviderBook::default();
+        ctx.providers.attach_codex(Arc::clone(&codex));
+
+        let redirect = crate::generation::OriginRedirect {
+            from: "https://chatgpt.com".to_owned(),
+            to: server.url().trim_end_matches('/').to_owned(),
+        };
+        let pi = PiRuntime::new(Arc::clone(&app.env.clock), ctx.providers.clone(), Arc::new(|_| None), Some(redirect));
+        *locked(&ctx.pi_runtime) = Some(pi);
+
+        let chat_id = canonical_chat_id(&runtime.app_service, &bot.id).unwrap();
+        let admitted = runtime.authority.admit(DESKTOP_AUDIENCE_ID, &bot.id, &chat_id).unwrap();
+        let mut authority = admitted.authority.clone();
+        authority.provider.source_provider_id = OPENAI_CODEX_PROVIDER_ID.to_owned();
+        authority.provider.source_model_id = "gpt-5.6-sol".to_owned();
+        admitted.release();
+
+        let params = serde_json::json!({
+            "context": "fresh",
+            "tasks": [{ "role": "scout", "label": "Check Codex", "task": "Say hello." }]
+        });
+        let stop = CancellationToken::new();
+        let owner = SpendingOwner::bot(&bot.id);
+        let raw = execute_subagent_tool(&ctx, &bot.id, &authority, &params, &stop, &owner)
+            .await
+            .expect("Codex helper tool succeeds");
+        let parsed: Value = serde_json::from_str(&raw).expect("valid JSON");
+        let task = &parsed["tasks"][0];
+        assert_eq!(task["status"], "completed", "helper completed via Codex isolated dispatch: {parsed}");
+        assert!(
+            task["summary"].as_str().is_some_and(|s| s.contains("Helper summary from Codex.")),
+            "unexpected summary: {parsed}"
+        );
+        let requests = server.requests();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].path, "/backend-api/codex/responses");
+        assert_eq!(requests[0].header("authorization"), Some(format!("Bearer {ACCESS}").as_str()));
+        assert_eq!(requests[0].header("chatgpt-account-id"), Some("acct_1"));
+        assert_eq!(
+            codex.status(),
+            Ok(aiden_feature_providers::codex::CodexStatus { configured: true, needs_attention: false })
+        );
+
+        // An HTTP 401 from the Codex endpoint (even with an opaque error body) marks the sign-in
+        // as needing attention via the response observer.
+        let rejected_server = FakeHttp::start(|_| Response::text(401, "{\"error\":{\"message\":\"Session invalid\"}}"));
+        let rejected_redirect = crate::generation::OriginRedirect {
+            from: "https://chatgpt.com".to_owned(),
+            to: rejected_server.url().trim_end_matches('/').to_owned(),
+        };
+        let rejected_pi = PiRuntime::new(
+            Arc::clone(&app.env.clock),
+            ctx.providers.clone(),
+            Arc::new(|_| None),
+            Some(rejected_redirect),
+        );
+        *locked(&ctx.pi_runtime) = Some(rejected_pi);
+        let rejected_raw = execute_subagent_tool(&ctx, &bot.id, &authority, &params, &stop, &owner)
+            .await
+            .expect("returns failed task result");
+        let rejected_parsed: Value = serde_json::from_str(&rejected_raw).expect("valid JSON");
+        assert_eq!(rejected_parsed["tasks"][0]["status"], "failed");
+        assert_eq!(
+            codex.status(),
+            Ok(aiden_feature_providers::codex::CodexStatus { configured: true, needs_attention: true }),
+            "HTTP 401 on a Bot Codex helper flags ChatGPT sign-in attention"
+        );
+
+        // Non-401 auth failure (HTTP 403 with "Invalid token") must also propagate
+        // `authenticationFailure: true` across the sanitized in-process worker boundary.
+        let credential_2 = aiden_json::json!({
+            "type": "oauth",
+            "access": ACCESS,
+            "refresh": "r-2",
+            "expires": expires,
+            "accountId": "acct_1",
+        });
+        codex.service.commit_credential(&credential_2).expect("fresh credential");
+        assert_eq!(
+            codex.status(),
+            Ok(aiden_feature_providers::codex::CodexStatus { configured: true, needs_attention: false })
+        );
+        let forbidden_server = FakeHttp::start(|_| Response::text(403, "{\"error\":{\"message\":\"Invalid token\"}}"));
+        let forbidden_redirect = crate::generation::OriginRedirect {
+            from: "https://chatgpt.com".to_owned(),
+            to: forbidden_server.url().trim_end_matches('/').to_owned(),
+        };
+        *locked(&ctx.pi_runtime) = Some(PiRuntime::new(
+            Arc::clone(&app.env.clock),
+            ctx.providers.clone(),
+            Arc::new(|_| None),
+            Some(forbidden_redirect),
+        ));
+        let forbidden_raw = execute_subagent_tool(&ctx, &bot.id, &authority, &params, &stop, &owner)
+            .await
+            .expect("returns failed task result");
+        let forbidden_parsed: Value = serde_json::from_str(&forbidden_raw).expect("valid JSON");
+        assert_eq!(forbidden_parsed["tasks"][0]["status"], "failed");
+        assert_eq!(
+            codex.status(),
+            Ok(aiden_feature_providers::codex::CodexStatus { configured: true, needs_attention: true }),
+            "HTTP 403 'Invalid token' marks needs_attention via authenticationFailure metadata"
+        );
+
+        // HTTP 200 SSE `response.failed` with an auth-failure message: the 200 status observer
+        // first clears attention, and the sanitized SSE error must still flip needs_attention back
+        // to true via `authenticationFailure: true`.
+        let credential_3 = aiden_json::json!({
+            "type": "oauth",
+            "access": ACCESS,
+            "refresh": "r-3",
+            "expires": expires,
+            "accountId": "acct_1",
+        });
+        codex.service.commit_credential(&credential_3).expect("fresh credential");
+        let sse_auth_fail = format!(
+            "data: {}\n\n",
+            serde_json::to_string(&serde_json::json!({
+                "type": "response.failed",
+                "response": { "error": { "message": "Token expired" } }
+            }))
+            .unwrap()
+        );
+        let sse_fail_server = FakeHttp::start(move |_| Response {
+            status: 200,
+            headers: vec![("content-type".into(), "text/event-stream".into())],
+            chunks: vec![sse_auth_fail.clone().into_bytes()],
+        });
+        let sse_fail_redirect = crate::generation::OriginRedirect {
+            from: "https://chatgpt.com".to_owned(),
+            to: sse_fail_server.url().trim_end_matches('/').to_owned(),
+        };
+        *locked(&ctx.pi_runtime) = Some(PiRuntime::new(
+            Arc::clone(&app.env.clock),
+            ctx.providers.clone(),
+            Arc::new(|_| None),
+            Some(sse_fail_redirect),
+        ));
+        let sse_fail_raw = execute_subagent_tool(&ctx, &bot.id, &authority, &params, &stop, &owner)
+            .await
+            .expect("returns failed task result");
+        let sse_fail_parsed: Value = serde_json::from_str(&sse_fail_raw).expect("valid JSON");
+        assert_eq!(sse_fail_parsed["tasks"][0]["status"], "failed");
+        assert_eq!(
+            codex.status(),
+            Ok(aiden_feature_providers::codex::CodexStatus { configured: true, needs_attention: true }),
+            "HTTP 200 SSE auth failure flips needs_attention via authenticationFailure metadata"
+        );
+
+        // Replacing/removing the Codex credential mid-stream aborts the in-flight Bot helper
+        // immediately via the propagated lease signal without waiting for the socket to close.
+        use std::io::{Read as _, Write as _};
+        let credential_4 = aiden_json::json!({
+            "type": "oauth",
+            "access": ACCESS,
+            "refresh": "r-4",
+            "expires": expires,
+            "accountId": "acct_1",
+        });
+        codex.service.commit_credential(&credential_4).expect("fresh credential");
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("loopback listener");
+        let hang_url = format!("http://{}", listener.local_addr().expect("listener addr"));
+        let (in_flight_tx, in_flight_rx) = tokio::sync::oneshot::channel::<()>();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let server_thread = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().expect("accept helper request");
+            let mut buf = [0_u8; 64 * 1024];
+            assert!(socket.read(&mut buf).expect("helper request bytes") > 0);
+            let created = format!(
+                "data: {}\n\n",
+                serde_json::to_string(&serde_json::json!({
+                    "type": "response.created",
+                    "response": { "id": "resp_hang" }
+                }))
+                .unwrap()
+            );
+            write!(socket, "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\r\n{created}").ok();
+            socket.flush().ok();
+            in_flight_tx.send(()).ok();
+            release_rx.recv().ok();
+        });
+        let hang_redirect = crate::generation::OriginRedirect { from: "https://chatgpt.com".to_owned(), to: hang_url };
+        *locked(&ctx.pi_runtime) = Some(PiRuntime::new(
+            Arc::clone(&app.env.clock),
+            ctx.providers.clone(),
+            Arc::new(|_| None),
+            Some(hang_redirect),
+        ));
+        let helper_task = tokio::spawn({
+            let ctx = ctx.clone();
+            let bot_id = bot.id.clone();
+            let authority = authority.clone();
+            let params = params.clone();
+            let stop = stop.clone();
+            let owner = owner.clone();
+            async move { execute_subagent_tool(&ctx, &bot_id, &authority, &params, &stop, &owner).await }
+        });
+        tokio::time::timeout(Duration::from_secs(10), in_flight_rx)
+            .await
+            .expect("helper reached server")
+            .expect("in-flight signal");
+        codex.logout().expect("logout aborts in-flight lease");
+        let aborted_raw = tokio::time::timeout(Duration::from_secs(10), helper_task)
+            .await
+            .expect("in-flight Bot helper aborts promptly on credential removal")
+            .expect("helper task joined")
+            .expect("returns task result");
+        let aborted_parsed: Value = serde_json::from_str(&aborted_raw).expect("valid JSON");
+        assert_ne!(
+            aborted_parsed["tasks"][0]["status"], "completed",
+            "credential removal aborts the in-flight helper: {aborted_parsed}"
+        );
+        release_tx.send(()).ok();
+        server_thread.join().ok();
     }
 }

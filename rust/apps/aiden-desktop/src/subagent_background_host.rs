@@ -346,6 +346,9 @@ impl DesktopBackgroundDriver {
             write_grants: Arc::default(),
             pinned_response_model_verification: launch.execution.response_model_verification.clone(),
             foreground: None,
+            compaction: crate::turns::context_lifecycle::turn_compaction_preferences(
+                runtime.subagent_tools.config_stores(),
+            ),
         };
         // TS `preGrantedRunGrant` / `preGrantedShellRunGrant`: the launch's upfront run grants
         // (first launch: `prepareHybridBackgroundRunGrants`; re-runs: the Full re-run grants).
@@ -2483,6 +2486,9 @@ async fn run_retry_child(
         write_grants: Arc::default(),
         pinned_response_model_verification: input.response_model_verification.clone(),
         foreground: None,
+        compaction: crate::turns::context_lifecycle::turn_compaction_preferences(
+            runtime.subagent_tools.config_stores(),
+        ),
     };
     let signal = input.signal.clone();
     let cancel_signal = signal.clone();

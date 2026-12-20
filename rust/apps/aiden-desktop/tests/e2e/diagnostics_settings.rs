@@ -4,8 +4,9 @@
 //! the same contract on the real app path instead: the UI error reporter
 //! ([`aiden_desktop::App::report_ui_event`], the `diagnostics:renderer-event` handler) admits
 //! categorical reports through the main-owned limiter, and About → Diagnostics shows the damaged
-//! chat notice. The two crash-capture cases are excluded to v0.3 (Crashpad crash reporting,
-//! docs/plans/rust-rune-port/tests.md "Later milestones": "v0.3: ... `crash-reporting`").
+//! chat notice, local-only controls, and explicit session-only crash capture. Crash-capture e2e
+//! tests run in isolated child invocations of this test binary so the process-wide panic hook
+//! never races deliberate panics in sibling e2e tests under plain `cargo test`.
 
 use aiden_analytics::renderer_diagnostics::quarantined_chats_notice;
 use aiden_desktop::diagnostics::{UiErrorContext, UiErrorKind, UiErrorReport};
@@ -183,4 +184,195 @@ fn crash_capture_keeps_its_sensitivity_warning_on_the_row_and_its_retention_in_a
     app.click_button("About crash capture");
     app.wait_until("the crash capture hint", |a| a.has_text_containing("never uploaded automatically"));
     assert!(app.has_text_containing("at most three, for seven days"));
+}
+
+fn open_about(app: &mut AppHarness) {
+    app.click_button("Settings");
+    app.h.settle();
+    if app.button("About").is_some_and(|node| !app.hittable(&node)) {
+        app.h.wheel(aiden_feature_settings::shell::SIDEBAR_SCROLL_KEY, -400.0);
+        app.pump();
+        app.h.settle();
+    }
+    app.click_button("About");
+    app.wait_until("the diagnostics controls", |a| a.has_text_containing("Nothing is uploaded automatically."));
+}
+
+const CRASH_QUESTION: &str = "Enable local crash capture?";
+const CRASH_E2E_CHILD_MARKER: &str = ".aiden-crash-e2e-child";
+
+fn run_isolated_crash_e2e(child_test: &str) {
+    let dir = tempfile::tempdir().expect("marker dir");
+    std::fs::write(dir.path().join(CRASH_E2E_CHILD_MARKER), "").expect("write child marker");
+    let output = std::process::Command::new(std::env::current_exe().expect("current_exe"))
+        .args(["--exact", child_test, "--nocapture"])
+        .current_dir(dir.path())
+        .output()
+        .expect("spawn isolated crash e2e child");
+    let log = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    assert!(output.status.success(), "{child_test} failed:\n{log}");
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("finished")).unwrap_or_default(),
+        "yes",
+        "{child_test} did not complete:\n{log}"
+    );
+}
+
+fn set_dump_age(path: &std::path::Path, age: std::time::Duration) {
+    use aiden_core::Clock as _;
+    let now_ms = aiden_core::SystemClock::new().now_ms();
+    let then = std::time::Duration::from_millis(now_ms as u64).saturating_sub(age);
+    std::fs::File::options()
+        .write(true)
+        .open(path)
+        .expect("open dump for mtime")
+        .set_modified(std::time::UNIX_EPOCH + then)
+        .expect("set dump mtime");
+}
+
+/// Enabling crash capture prunes expired/excess dumps first, lasts for this run only, never
+/// silently includes dumps in UI export, and its dumps outlive the run until deleted. Runs in an
+/// isolated child process so the process-global panic hook never races concurrent e2e tests.
+#[test]
+fn crash_capture_is_on_until_restart_and_its_dumps_stay_until_deleted() {
+    run_isolated_crash_e2e("diagnostics_settings::crash_capture_lifecycle_child");
+}
+
+#[test]
+fn crash_capture_lifecycle_child() {
+    use std::time::Duration;
+
+    use aiden_analytics::crash_capture::{CrashRecord, CrashTarget, write_crash_dump};
+    use aiden_analytics::diagnostic_journal::JournalProfile;
+    use aiden_feature_settings::SettingsHost as _;
+
+    if !std::path::Path::new(CRASH_E2E_CHILD_MARKER).exists() {
+        return;
+    }
+
+    let mut app = AppHarness::launch(Options::default());
+    app.finish_lm_studio_onboarding();
+    open_about(&mut app);
+
+    // Seed an expired dump (>7 days) and four recent dumps AFTER opening About (whose initial
+    // status check already ran) so confirming Enable must prune them itself before starting.
+    let dumps_path = app.paths().user_data.join("Crashpad");
+    std::fs::create_dir_all(&dumps_path).expect("crashpad dir");
+    let expired = dumps_path.join("expired-before-enable.dmp");
+    std::fs::write(&expired, "expired").expect("write expired dump");
+    set_dump_age(&expired, Duration::from_secs(8 * 24 * 60 * 60));
+    let seeded: Vec<std::path::PathBuf> = (0..4)
+        .map(|index| {
+            let path = dumps_path.join(format!("seed-{index}.dmp"));
+            std::fs::write(&path, format!("seed-{index}")).expect("write seeded dump");
+            set_dump_age(&path, Duration::from_secs(40 - (index as u64) * 10));
+            path
+        })
+        .collect();
+
+    app.click_button("Enable…");
+    app.wait_until("the question", |a| a.has_text_containing(CRASH_QUESTION));
+    app.click_button("Enable until restart");
+    app.wait_until("the success toast", |a| a.has_text("Diagnostic mode is active until Aiden restarts."));
+    app.wait_until("the question to close", |a| !a.has_text_containing(CRASH_QUESTION));
+    assert!(!expired.exists(), "confirming Enable must prune expired (>7d) dumps");
+    assert!(!seeded[0].exists(), "confirming Enable must prune excess (>3) dumps");
+    for kept in &seeded[1..] {
+        assert!(kept.exists(), "newest 3 dumps must be retained: {}", kept.display());
+    }
+    assert!(app.has_text_containing("Active until Aiden restarts. 3 local crash dumps retained."));
+    assert!(app.is_disabled("button", "Active until restart"));
+    let active_status = app.state().diagnostics_status().expect("active diagnostics status");
+    assert_eq!((active_status.crash_capture_active, active_status.crash_dump_count), (true, 3));
+    assert!(app.state().flush_diagnostics());
+    let started = records(&app, "diagnostic-mode-enabled");
+    assert_eq!(started.len(), 1);
+    assert_eq!(started[0]["level"].as_str(), Some("warn"));
+    assert_eq!(started[0]["area"].as_str(), Some("diagnostics"));
+    assert_eq!(started[0]["outcome"].as_str(), Some("started"));
+    assert_eq!(started[0]["fields"]["uploadEnabled"].as_bool(), Some(false));
+
+    let mut app = app.relaunch_with(|profile| {
+        let dumps_path = profile.paths.user_data.join("Crashpad");
+        if let Ok(entries) = std::fs::read_dir(&dumps_path) {
+            for entry in entries.flatten() {
+                if entry.file_name().to_string_lossy().ends_with(".dmp") {
+                    drop(std::fs::remove_file(entry.path()));
+                }
+            }
+        }
+        let target =
+            CrashTarget { dumps_path, app_version: "1.2.3".to_owned(), runtime_profile: JournalProfile::Development };
+        write_crash_dump(&target, &CrashRecord { message: "view failed".to_owned(), ..CrashRecord::default() })
+            .unwrap();
+    });
+    open_about(&mut app);
+    assert!(app.has_text_containing("Off by default."));
+    assert!(app.button("Enable…").is_some() && !app.is_disabled("button", "Enable…"));
+    let status = app.state().diagnostics_status().expect("diagnostics status");
+    assert_eq!((status.crash_capture_active, status.crash_dump_count), (false, 1));
+
+    // Normal UI export never silently includes crash dumps, and the journal's
+    // `diagnostic-mode-enabled` record survives export validation.
+    let export_path = app.paths().user_data.join("ui-export.json.gz");
+    app.h.update(|s, _| s.export_diagnostics(&export_path).expect("privacy-safe export"));
+    let exported = aiden_analytics::diagnostic_support::read_diagnostic_export(&export_path).expect("read export");
+    assert!(exported.get("crashDumps").is_none(), "UI export must never silently include crash dumps");
+    let exported_mode_events: Vec<_> = aiden_analytics::diagnostic_support::export_general_records(&exported)
+        .into_iter()
+        .filter(|record| record.get("event").and_then(aiden_json::Value::as_str) == Some("diagnostic-mode-enabled"))
+        .collect();
+    assert_eq!(exported_mode_events.len(), 1);
+    assert_eq!(
+        exported_mode_events[0]
+            .get("fields")
+            .and_then(|fields| fields.get("uploadEnabled"))
+            .and_then(aiden_json::Value::as_bool),
+        Some(false)
+    );
+
+    app.click_button("Delete…");
+    app.wait_until("the delete confirmation", |a| a.button("Delete diagnostic data").is_some());
+    app.click_button("Delete diagnostic data");
+    app.wait_until("the dump to go", |a| a.state().diagnostics_status().is_some_and(|s| s.crash_dump_count == 0));
+    std::fs::write("finished", "yes").expect("write finished marker");
+}
+
+/// Capture that can't write says so, stays off and leaves the question open for another try.
+#[test]
+fn crash_capture_that_cannot_write_keeps_the_question_open() {
+    run_isolated_crash_e2e("diagnostics_settings::crash_capture_unwritable_child");
+}
+
+#[test]
+fn crash_capture_unwritable_child() {
+    if !std::path::Path::new(CRASH_E2E_CHILD_MARKER).exists() {
+        return;
+    }
+
+    let mut app = AppHarness::launch(Options::default());
+    app.finish_lm_studio_onboarding();
+    open_about(&mut app);
+    let dumps = app.paths().user_data.join("Crashpad");
+    drop(std::fs::remove_dir_all(&dumps));
+    std::fs::write(&dumps, "not a directory").unwrap();
+    app.click_button("Enable…");
+    app.wait_until("the question", |a| a.has_text_containing(CRASH_QUESTION));
+    app.click_button("Enable until restart");
+    app.wait_until("the failure toast", |a| {
+        a.state().live_toasts().iter().any(|t| t == "Aiden could not enable local crash capture.")
+    });
+    assert!(app.has_text_containing(CRASH_QUESTION));
+    assert!(app.state().flush_diagnostics());
+    assert!(records(&app, "diagnostic-mode-enabled").is_empty());
+
+    std::fs::remove_file(&dumps).unwrap();
+    app.click_button("Enable until restart");
+    app.wait_until("capture to turn on", |a| a.has_text_containing("Active until Aiden restarts."));
+    assert!(!app.has_text_containing(CRASH_QUESTION));
+    assert!(app.state().flush_diagnostics());
+    let started = records(&app, "diagnostic-mode-enabled");
+    assert_eq!(started.len(), 1);
+    assert_eq!(started[0]["fields"]["uploadEnabled"].as_bool(), Some(false));
+    std::fs::write("finished", "yes").expect("write finished marker");
 }

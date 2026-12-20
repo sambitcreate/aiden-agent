@@ -46,7 +46,14 @@ impl ProvidersHost for App {
     }
     fn request(&mut self, request: ProvidersRequest) -> RequestId {
         let id = self.next_request_id();
+        if crate::providers::codex_sign_in::handle_request(self, &request) {
+            return id;
+        }
         self.providers.requests.insert(id, request.clone());
+        if let ProvidersRequest::FoundationModelsStatus { force } = request {
+            self.services.foundation_models.answer(&self.services.ui, id, force);
+            return id;
+        }
         crate::providers::run_request(
             std::sync::Arc::new(self.services.provider_services.clone()),
             self.services.config.clone(),
@@ -96,6 +103,9 @@ impl ProvidersHost for App {
     fn provider_artwork(&self, artwork: &Value) -> Option<rune::Pixels> {
         crate::providers::artwork::provider_artwork_pixels(artwork)
     }
+    fn apple_foundation_models_supported(&self) -> bool {
+        self.services.foundation_models.supported()
+    }
     fn chat_title_provider_id(&self) -> Option<&str> {
         // NOTE R-github: `settings` is the typed `Option<AppSettings>` (fixes E0599 that blocked every build).
         Some(self.settings.as_ref().and_then(|s| s.chat_title_provider_id.as_deref()).unwrap_or("automatic"))
@@ -108,5 +118,8 @@ impl ProvidersHost for App {
     }
     fn open_external(&mut self, url: &str) -> Result<(), String> {
         crate::links::open_external(self, url)
+    }
+    fn codex_surface_left(&mut self) {
+        crate::providers::codex_sign_in::track_surface(self);
     }
 }

@@ -349,6 +349,11 @@ impl Inner {
             Some("device_code") => CodexAuthNotice::DeviceCode {
                 user_code: text(payload, "userCode").unwrap_or_default(),
                 verification_uri: text(payload, "verificationUri").unwrap_or_default(),
+                expires_in_seconds: payload
+                    .get("expiresInSeconds")
+                    .and_then(Value::as_f64)
+                    .filter(|seconds| seconds.is_finite() && *seconds > 0.0)
+                    .map(|seconds| seconds.round() as u64),
             },
             _ => CodexAuthNotice::Status { message },
         };

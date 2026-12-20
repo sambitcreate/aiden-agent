@@ -11,6 +11,7 @@ pub const API_ANTHROPIC_MESSAGES: &str = "anthropic-messages";
 pub const API_GOOGLE_GENERATIVE_AI: &str = "google-generative-ai";
 pub const API_OPENAI_COMPLETIONS: &str = "openai-completions";
 pub const API_OPENAI_RESPONSES: &str = "openai-responses";
+pub const API_OPENAI_CODEX_RESPONSES: &str = "openai-codex-responses";
 pub const API_FAUX: &str = "faux";
 
 /// `ThinkingLevel` / `ModelThinkingLevel` in pi's order.

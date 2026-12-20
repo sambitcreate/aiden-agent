@@ -790,6 +790,8 @@ pub struct HarnessExtras {
     pub on_journal_error: Option<JournalErrorCallback>,
     /// Context transform (`GenerationContextTransform`) for emergency projection tracking.
     pub context_transform: Option<GenerationContextTransform>,
+    /// Explicit per-model reserve override for context projection (`durability.compactionReserveTokens`).
+    pub compaction_reserve_tokens: Option<f64>,
     /// Context projection options (`contextProjectionOptions`).
     pub context_projection_options: Option<GenerationContextOptions>,
     /// Advisory context projection meter callback (`onContextProjection`).
@@ -1369,6 +1371,9 @@ impl RuntimeHarness {
             }
         });
         if let Some(opts) = initial_projection_opts.as_mut() {
+            if opts.compaction_reserve_tokens.is_none() {
+                opts.compaction_reserve_tokens = extras.compaction_reserve_tokens;
+            }
             if opts.deferred_tools.is_empty() && !frozen_deferred_tools.is_empty() {
                 opts.deferred_tools = frozen_deferred_tools.clone();
             }

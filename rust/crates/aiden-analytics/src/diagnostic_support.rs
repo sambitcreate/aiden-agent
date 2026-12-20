@@ -11,8 +11,7 @@
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 
 use aiden_core::{Clock as _, IdSource, RandomIds};
 use aiden_json::{Object, Value};
@@ -22,6 +21,7 @@ use flate2::Compression;
 use flate2::read::GzDecoder;
 use flate2::write::GzEncoder;
 
+use crate::crash_capture::is_unfinished_dump;
 use crate::diagnostic_contract::{
     self as contract, Area, Level, exportable_fields, is_diagnostic_code, is_diagnostic_event_name, normalize_fields,
 };
@@ -38,6 +38,8 @@ pub const MAX_CRASH_DUMPS: usize = 3;
 pub const MAX_CRASH_DUMP_BYTES: u64 = 16 * 1024 * 1024;
 /// `CRASH_DUMP_MAX_AGE_MS`.
 pub const CRASH_DUMP_MAX_AGE_MS: i64 = 7 * 24 * 60 * 60 * 1_000;
+/// A dump still unfinished after this long belongs to a process that died writing it.
+const UNFINISHED_DUMP_MAX_AGE_MS: i64 = 60 * 1_000;
 
 /// `SAFE_DIAGNOSTIC_NAMES`: what status counts besides the journal candidates.
 const SAFE_NAMES: [&str; 8] = [
@@ -83,7 +85,53 @@ pub struct DiagnosticMode {
     pub crash_dump_count: usize,
 }
 
-static DIAGNOSTIC_MODE: AtomicBool = AtomicBool::new(false);
+/// One app run's diagnostic mode (TS's module-level `diagnosticModeEnabled`): off until enabled,
+/// never saved, and over when the run drops it. It holds what keeps capture running.
+#[derive(Debug)]
+pub struct DiagnosticModeSession<G> {
+    capture: Mutex<Option<G>>,
+}
+
+impl<G> Default for DiagnosticModeSession<G> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<G> DiagnosticModeSession<G> {
+    /// Off.
+    pub const fn new() -> Self {
+        Self { capture: Mutex::new(None) }
+    }
+
+    fn capture(&self) -> MutexGuard<'_, Option<G>> {
+        self.capture.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// `diagnosticModeStatus`.
+    pub fn status(&self) -> DiagnosticMode {
+        DiagnosticMode {
+            enabled: self.capture().is_some(),
+            expires_at: None,
+            disables_on_restart: true,
+            crash_dump_count: 0,
+        }
+    }
+
+    /// `enableLocalCrashCapture(start)`: `start` runs only while the mode is off, and the mode
+    /// turns on only when it succeeds.
+    pub fn enable<E>(&self, start: impl FnOnce() -> Result<G, E>) -> Result<DiagnosticMode, E> {
+        let mut capture = self.capture();
+        if capture.is_none() {
+            *capture = Some(start()?);
+        }
+        drop(capture);
+        Ok(self.status())
+    }
+}
+
+/// The process-wide mode behind the free functions.
+static DIAGNOSTIC_MODE: DiagnosticModeSession<()> = DiagnosticModeSession::new();
 
 /// `DiagnosticSupportStatus` as Settings → About reads it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -201,10 +249,15 @@ fn crash_dump_candidates(dumps_path: &Path, now_ms: i64) -> Result<Vec<CrashDump
     for entry in entries {
         let entry = entry?;
         let name = entry.file_name().to_string_lossy().into_owned();
-        if !name.ends_with(".dmp") {
+        let unfinished = is_unfinished_dump(&name);
+        if !name.ends_with(".dmp") && !unfinished {
             continue;
         }
-        let file_type = entry.file_type()?;
+        let file_type = match entry.file_type() {
+            Ok(file_type) => file_type,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(JournalError::Io(error)),
+        };
         if !file_type.is_file() || file_type.is_symlink() {
             continue;
         }
@@ -218,7 +271,14 @@ fn crash_dump_candidates(dumps_path: &Path, now_ms: i64) -> Result<Vec<CrashDump
             continue;
         }
         let mtime_ms = modified_ms(&metadata);
-        if mtime_ms < now_ms.saturating_sub(CRASH_DUMP_MAX_AGE_MS) || metadata.len() > MAX_CRASH_DUMP_BYTES {
+        // A fresh unfinished dump may still be being written.
+        if unfinished && mtime_ms >= now_ms.saturating_sub(UNFINISHED_DUMP_MAX_AGE_MS) {
+            continue;
+        }
+        if unfinished
+            || mtime_ms < now_ms.saturating_sub(CRASH_DUMP_MAX_AGE_MS)
+            || metadata.len() > MAX_CRASH_DUMP_BYTES
+        {
             match std::fs::remove_file(&path) {
                 Ok(()) => {}
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -229,7 +289,8 @@ fn crash_dump_candidates(dumps_path: &Path, now_ms: i64) -> Result<Vec<CrashDump
         set_private_file_mode(&path);
         candidates.push(CrashDump { path, name, bytes: metadata.len(), mtime_ms });
     }
-    candidates.sort_by_key(|left| std::cmp::Reverse(left.mtime_ms));
+    // Our dump names sort by time, which settles dumps from the same millisecond.
+    candidates.sort_by(|left, right| right.mtime_ms.cmp(&left.mtime_ms).then_with(|| right.name.cmp(&left.name)));
     for stale in candidates.iter().skip(MAX_CRASH_DUMPS) {
         match std::fs::remove_file(&stale.path) {
             Ok(()) => {}
@@ -280,23 +341,20 @@ fn now_ms() -> i64 {
     aiden_core::SystemClock::new().now_ms()
 }
 
-/// `diagnosticModeStatus`.
+/// `diagnosticModeStatus` for the whole process. An app that owns a [`DiagnosticModeSession`]
+/// reads that instead.
 pub fn diagnostic_mode_status() -> DiagnosticMode {
-    DiagnosticMode {
-        enabled: DIAGNOSTIC_MODE.load(Ordering::SeqCst),
-        expires_at: None,
-        disables_on_restart: true,
-        crash_dump_count: 0,
-    }
+    DIAGNOSTIC_MODE.status()
 }
 
 /// `enableLocalCrashCapture(start)`: the first call starts local capture, later calls are
 /// idempotent. Nothing is sent anywhere.
 pub fn enable_local_crash_capture(start: impl FnOnce()) -> DiagnosticMode {
-    if !DIAGNOSTIC_MODE.swap(true, Ordering::SeqCst) {
+    let Ok(mode) = DIAGNOSTIC_MODE.enable(|| {
         start();
-    }
-    diagnostic_mode_status()
+        Ok::<(), std::convert::Infallible>(())
+    });
+    mode
 }
 
 /// `diagnosticSupportStatus`: the bounded local evidence, never a path.
@@ -373,7 +431,7 @@ pub fn diagnostic_support_status_with_subagents(
     })
 }
 
-fn create_private_directory(path: &Path) -> Result<(), JournalError> {
+pub(crate) fn create_private_directory(path: &Path) -> Result<(), JournalError> {
     match std::fs::symlink_metadata(path) {
         Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => {}
         Ok(_) => return Err(JournalError::UnusablePath("Invalid diagnostic directory.".to_owned())),
@@ -880,14 +938,25 @@ pub fn delete_all_diagnostic_data_with_subagents(
 fn delete_crash_dumps_under(directory: &Path) -> Result<(), JournalError> {
     for entry in std::fs::read_dir(directory)? {
         let entry = entry?;
-        let file_type = entry.file_type()?;
+        let file_type = match entry.file_type() {
+            Ok(file_type) => file_type,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(JournalError::Io(error)),
+        };
         if file_type.is_symlink() {
             continue;
         }
         if file_type.is_dir() {
             delete_crash_dumps_under(&entry.path())?;
-        } else if file_type.is_file() && entry.file_name().to_string_lossy().ends_with(".dmp") {
-            std::fs::remove_file(entry.path())?;
+        } else if file_type.is_file() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.ends_with(".dmp") || is_unfinished_dump(&name) {
+                match std::fs::remove_file(entry.path()) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(JournalError::Io(error)),
+                }
+            }
         }
     }
     Ok(())

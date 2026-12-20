@@ -106,6 +106,8 @@ pub struct ProviderServices {
     pub antigravity_auth: Arc<std::sync::Mutex<Option<Arc<AntigravityAuthSession>>>>,
     /// Isolated per-chat scratch directories for folderless ACP turns (`scratch-directory.ts`).
     pub acp_scratch: Arc<aiden_acp::scratch_directory::AcpScratchDirectories>,
+    /// The ChatGPT / Codex sign-in and service. `None` only when Pi has no Codex provider.
+    pub codex: Option<Arc<crate::providers::codex::DesktopCodex>>,
 }
 
 impl std::fmt::Debug for ProviderServices {
@@ -286,6 +288,7 @@ impl ProviderServices {
             Arc::new(move |id: &str| owned.provider_store(id))
         };
         let listener_ui = ui.clone();
+        let codex_ui = ui.clone();
         let harness_ui = ui;
         let pi_models = registry.clone();
         let refresher = PiCatalogRefresher::new(PiCatalogRefresherDeps {
@@ -350,6 +353,32 @@ impl ProviderServices {
         let antigravity_provider = antigravity.create_provider();
         providers.attach_antigravity(Arc::clone(&antigravity_provider));
         providers.attach_registry(pi_models.clone());
+        let mut codex_oauth = aiden_providers::codex_oauth::CodexOAuth::new(&snapshot);
+        if let Some(redirect) = &env.redirect {
+            let endpoints = &mut codex_oauth.endpoints;
+            for url in [&mut endpoints.token, &mut endpoints.device_user_code, &mut endpoints.device_token] {
+                *url = redirect.apply(url);
+            }
+        }
+        let opener = env.opener.clone();
+        let codex = crate::providers::codex::DesktopCodex::new(crate::providers::codex::CodexDependencies {
+            credentials: Arc::new(PiCredentials(pi_credentials.clone())),
+            oauth: codex_oauth,
+            clock: env.clock.clone(),
+            env: snapshot.clone(),
+            open_external: Arc::new(move |url: &str| {
+                use aiden_providers::auth_flow::AuthFailure;
+                let url = crate::links::parse_external(url)
+                    .ok_or_else(|| AuthFailure::new("Aiden only opens web and email links."))?;
+                opener.open(aiden_core::OpenRequest::Url(url)).map_err(AuthFailure::new)
+            }),
+            ui: codex_ui,
+        })
+        .map_err(|error| eprintln!("aiden: ChatGPT / Codex is unavailable: {error}"))
+        .ok();
+        if let Some(codex) = &codex {
+            providers.attach_codex(Arc::clone(codex));
+        }
         // `registerDesktopHarnessProviders`: the harness is a Pi provider like every built-in, so
         // checkAuth, hydration, the post-sign-in refresh and "Update model catalogs" reach it.
         if crate::providers::antigravity_enabled(snapshot.get("AIDEN_DISABLE_ANTIGRAVITY")) {
@@ -406,6 +435,7 @@ impl ProviderServices {
             antigravity_models,
             antigravity_auth,
             acp_scratch,
+            codex,
         }
     }
 

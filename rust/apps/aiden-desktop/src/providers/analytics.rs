@@ -18,6 +18,14 @@ use aiden_core::{Clock, EnvSnapshot};
 use aiden_feature_onboarding::UsageDataView;
 use aiden_json::{Object, Value};
 
+/// `provider_connected` for a built-in provider signed in with an account.
+pub fn report_builtin_signed_in(provider_id: &str) {
+    let mut props = Object::new();
+    props.insert("provider_id", Value::from(provider_id));
+    props.insert("auth", Value::from("oauth"));
+    aiden_analytics::report::report_analytics_event("provider_connected", Some(&props));
+}
+
 /// The `analytics` key at the root of `settings.json`.
 pub const ANALYTICS_KEY: &str = "analytics";
 

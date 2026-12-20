@@ -108,3 +108,81 @@ fn reset_asks_first_and_shows_why_it_failed() {
     assert!(states(&h, &format!("{RESET_DIALOG_KEY}-confirm")).iter().any(|state| state == "disabled"));
     assert!(h.by_role("button", copy::RESETTING).is_some());
 }
+
+/// Settings → About → Crash capture: a failure keeps the question open; success closes it and the
+/// row says capture is on.
+#[test]
+fn crash_capture_turns_on_only_after_the_answer_and_a_failure_keeps_the_question() {
+    use aiden_feature_settings::DiagnosticsStatusView;
+    use aiden_feature_settings::about::{CRASH_DIALOG_KEY, CRASH_ENABLE_KEY, copy};
+    use aiden_feature_settings::fake::FakeToast;
+    let mut host = FakeSettingsHost::new(SettingsSection::About);
+    host.diagnostics = Some(DiagnosticsStatusView {
+        retained_bytes: 0,
+        file_count: 0,
+        oldest_at: None,
+        sink_failed: false,
+        dropped_writes: 0,
+        quarantined_chats: 0,
+        crash_capture_active: false,
+        crash_dump_count: 1,
+    });
+    host.crash_capture_answer = Err("disk full".to_owned());
+    let mut h = crate::mount_shell(host);
+    let open =
+        |h: &aiden_rune_test::Harness<FakeSettingsHost>| h.by_role("alertdialog", copy::CRASH_DIALOG_TITLE).is_some();
+    h.focus(CRASH_ENABLE_KEY);
+    h.press("Enter");
+    h.settle();
+    assert!(open(&h));
+    h.click(&format!("{CRASH_DIALOG_KEY}-cancel"));
+    h.settle();
+    assert!(!open(&h));
+    assert_eq!((h.state().crash_capture_requests, h.focused().as_deref()), (0, Some(CRASH_ENABLE_KEY)));
+
+    h.click(CRASH_ENABLE_KEY);
+    h.settle();
+    h.click(&format!("{CRASH_DIALOG_KEY}-confirm"));
+    h.settle();
+    assert!(open(&h), "the person can try again");
+    assert_eq!(h.state().crash_capture_requests, 1);
+    assert_eq!(h.state().toasts, [FakeToast::Error("Aiden could not enable local crash capture.".to_owned())]);
+    assert_eq!(
+        h.by_key(&format!("{CRASH_DIALOG_KEY}-confirm")).and_then(|n| n.name().map(str::to_owned)).as_deref(),
+        Some(copy::CRASH_DIALOG_CONFIRM)
+    );
+    assert!(!states(&h, &format!("{CRASH_DIALOG_KEY}-confirm")).iter().any(|state| state == "disabled"));
+
+    // Closing after failure returns focus to the still-enabled row button.
+    h.click(&format!("{CRASH_DIALOG_KEY}-cancel"));
+    h.settle();
+    assert!(!open(&h));
+    assert_eq!(h.focused().as_deref(), Some(CRASH_ENABLE_KEY));
+    assert_eq!(h.by_key(CRASH_ENABLE_KEY).and_then(|n| n.name().map(str::to_owned)).as_deref(), Some("Enable…"));
+    assert!(!states(&h, CRASH_ENABLE_KEY).iter().any(|state| state == "disabled"));
+
+    h.update(|s, _| s.crash_capture_answer = Ok(()));
+    h.click(CRASH_ENABLE_KEY);
+    h.settle();
+    assert!(open(&h));
+    h.click(&format!("{CRASH_DIALOG_KEY}-confirm"));
+    h.settle();
+    assert!(!open(&h));
+    assert_eq!(h.state().crash_capture_requests, 2);
+    assert_eq!(
+        h.state().toasts.last(),
+        Some(&FakeToast::Success("Diagnostic mode is active until Aiden restarts.".to_owned()))
+    );
+    let button = h.by_key(CRASH_ENABLE_KEY).expect("the crash capture button");
+    assert_eq!(button.name(), Some("Active until restart"));
+    assert!(states(&h, CRASH_ENABLE_KEY).iter().any(|state| state == "disabled"));
+    assert!(
+        h.elements()
+            .iter()
+            .any(|e| { e.text.as_deref() == Some("Active until Aiden restarts. 1 local crash dump retained.") })
+    );
+
+    // A host without local diagnostics hides the Crash capture controls.
+    let unsupported = crate::mount_shell(FakeSettingsHost::new(SettingsSection::About));
+    assert!(unsupported.by_key(CRASH_ENABLE_KEY).is_none());
+}

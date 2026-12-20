@@ -26,8 +26,8 @@ use aiden_approvals::coordinator::{ApprovalOutcome as GateOutcome, tool_approval
 use aiden_approvals::rules::{RuleMatch, ToolApprovalRuleBook, ToolApprovalRuleTarget};
 use aiden_chats::store::{AppendMeta, ChatStore, ChatStoreError};
 use aiden_compaction::{
-    AccountedSummaryRuntime, CompactionEvent, CompactionListener, Coordinator, CoordinatorOptions,
-    DEFAULT_COMPACTION_SETTINGS, ProviderRetry, SummaryAccounting, SummaryRequestMeta, SummaryRuntimePort,
+    AccountedSummaryRuntime, CompactionEvent, CompactionListener, CompactionSettings, Coordinator, CoordinatorOptions,
+    ProviderRetry, SummaryAccounting, SummaryRequestMeta, SummaryRuntimePort,
 };
 use aiden_core::{Clock, IdSource};
 use aiden_generation_core::contracts::{
@@ -64,6 +64,7 @@ use crate::parse::ThinkingLevel;
 use crate::projection::{
     Accumulated, Deployment, TurnStart, reconcile_terminal_assistant_projection, should_expose_reasoning, utf16_len,
 };
+use crate::turn_compaction::TurnCompactionPreferences;
 use crate::turn_prompt_cache::{
     CacheAccounting, ChatPromptCacheHost, NoPromptCacheHost, TurnPromptCache, TurnPromptCacheInput,
 };
@@ -1093,6 +1094,7 @@ struct PendingApproval {
 
 type ChatDeletingProbe = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 type ReasoningVisibilityProbe = Arc<dyn Fn() -> Option<bool> + Send + Sync>;
+type CompactionPreferencesProbe = Arc<dyn Fn() -> TurnCompactionPreferences + Send + Sync>;
 
 /// Optional turn continuation & context-transform hook (used by subagent `SubagentChatBatch`
 /// so a parent turn steered while foreground helpers work resumes automatically with their report).
@@ -1121,6 +1123,7 @@ struct Inner {
     owed_turns: Mutex<Option<Arc<ChatOwedTurns<OwedTurnContext, GenerationCancellationOrigin>>>>,
     is_chat_deleting: Mutex<Option<ChatDeletingProbe>>,
     show_local_model_reasoning: Mutex<Option<ReasoningVisibilityProbe>>,
+    compaction_preferences: Mutex<Option<CompactionPreferencesProbe>>,
     retry_wait_on_clock: std::sync::atomic::AtomicBool,
     on_person_wrote: Mutex<Option<PersonWroteHook>>,
     turn_registered: Mutex<Option<TurnRegisteredHook>>,
@@ -1192,6 +1195,7 @@ impl GenerationService {
             owed_turns: Mutex::new(None),
             is_chat_deleting: Mutex::new(None),
             show_local_model_reasoning: Mutex::new(None),
+            compaction_preferences: Mutex::new(None),
             retry_wait_on_clock: std::sync::atomic::AtomicBool::new(false),
             on_person_wrote: Mutex::new(None),
             turn_registered: Mutex::new(None),
@@ -1330,6 +1334,13 @@ impl GenerationService {
     /// [`ServiceDeps::show_local_model_reasoning`], as TS reads settings per turn.
     pub fn with_show_local_model_reasoning(self, probe: Arc<dyn Fn() -> Option<bool> + Send + Sync>) -> Self {
         *lock(&self.0.show_local_model_reasoning) = Some(probe);
+        self
+    }
+
+    /// Reads the saved compaction engine and model budgets at each turn's start, as TS reads
+    /// settings per turn. Without it automatic compaction uses the defaults.
+    pub fn with_compaction_preferences(self, probe: Arc<dyn Fn() -> TurnCompactionPreferences + Send + Sync>) -> Self {
+        *lock(&self.0.compaction_preferences) = Some(probe);
         self
     }
 
@@ -1549,17 +1560,23 @@ impl GenerationService {
         // through this slot (`onCompactionEvent` -> `timeline.compactionStarted/Finished`).
         let compaction_projector: Arc<Mutex<Option<Weak<Projector>>>> = Arc::default();
         let usage_recorder = lock(&self.0.usage_recorder).clone();
+        let compaction_probe = lock(&self.0.compaction_preferences).clone();
+        let compaction = compaction_probe.map(|probe| probe()).unwrap_or_default();
+        let harness_provider = aiden_goals::core::is_acp_harness_provider(&params.provider_id);
         let coordinator = Coordinator::new(CoordinatorOptions {
             session: session.clone(),
             runtime: deps.runtime.clone(),
             model: model.clone(),
             thinking_level: Some(thinking_level.clone()),
-            settings: DEFAULT_COMPACTION_SETTINGS,
+            // An agent harness compacts its own session.
+            settings: CompactionSettings { enabled: !harness_provider, ..compaction.settings(&model) },
             provider_retry: deps.provider_retry,
             clock: deps.clock.clone(),
             ids: deps.ids.clone(),
             on_event: Some(self.compaction_listener(&stream_id, &compaction_projector)),
         })
+        .map_err(AgentCommandError::Failed)?
+        .with_engine_checked(compaction.engine)
         .map_err(AgentCommandError::Failed)?
         .with_local_compiler(aiden_compaction::vcc::local_compiler(
             aiden_design_core::credential_redaction::sanitize_credential_text,
@@ -1578,8 +1595,8 @@ impl GenerationService {
         )));
         // btw, the advisor and compaction continue the chat's last request (TS
         // `keepsSideCallPrefix`); agent harnesses and Bot chats keep no such request.
-        let keeps_side_call_prefix = !aiden_goals::core::is_acp_harness_provider(&params.provider_id)
-            && !params.extra.get("botId").and_then(Value::as_str).is_some_and(|id| !id.is_empty());
+        let keeps_side_call_prefix =
+            !harness_provider && !params.extra.get("botId").and_then(Value::as_str).is_some_and(|id| !id.is_empty());
         let approved_chat_memory_facts =
             keeps_side_call_prefix.then(|| deps.prompts.approved_memory_facts(&params.chat_id)).flatten();
         let coordinator = match &approved_chat_memory_facts {
@@ -1787,6 +1804,7 @@ impl GenerationService {
             }
             (!filtered.is_empty()).then_some(filtered)
         });
+        let compaction_input_reserve_tokens = compaction.input_reserve_tokens(&model);
         let mut context_options = GenerationContextOptions {
             context_window: model.context_window,
             system_prompt: system_prompt_text.clone(),
@@ -1796,6 +1814,7 @@ impl GenerationService {
             supports_images: Some(model.accepts_images()),
             retains_system_updates: model_retains_system_updates(&model),
             prompt_sections,
+            compaction_reserve_tokens: compaction_input_reserve_tokens,
             ..GenerationContextOptions::default()
         };
         // `prepareMessages: chatStateRequestMessages(head, current, goalReminder)`: every request of
@@ -1943,6 +1962,7 @@ impl GenerationService {
             before_queued_user,
             input_visible_id: params.visible_message_id.clone(),
             on_journal_error: Some(pi_turn.journal_error_callback()),
+            compaction_reserve_tokens: compaction_input_reserve_tokens,
             runtime_identity: Some(PiRuntimeIdentity {
                 run_id: stream_id.clone(),
                 session_id: params.chat_id.clone(),

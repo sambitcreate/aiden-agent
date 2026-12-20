@@ -3,7 +3,9 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "tests fail loudly on missing elements")]
 
+mod codex_card;
 mod custom_model_options;
+mod foundation_models_card;
 mod gemini_voice_setup;
 mod harness_runtime_section;
 mod provider_actions;

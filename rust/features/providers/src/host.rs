@@ -51,6 +51,13 @@ pub enum ProvidersRequest {
     SetVisibility { provider_id: String, change: crate::model_visibility::VisibilityChange },
     /// Turns a chosen icon file into display artwork (`providers:normalizeArtwork`).
     NormalizeArtwork { name: String, bytes: Vec<u8> },
+    /// `titleProviders:status`, or `titleProviders:refresh` when `force`d: whether this Mac can
+    /// write chat titles. Local only.
+    FoundationModelsStatus { force: bool },
+    /// `providers:auth:status` for ChatGPT / Codex. Reads this device only.
+    CodexStatus,
+    /// `providers:logout` for ChatGPT / Codex.
+    CodexLogout,
 }
 
 /// What the models.dev side of a catalog update did.
@@ -98,6 +105,49 @@ pub enum ProvidersReply {
     Artwork(Result<Value, String>),
     /// Answer to `RespondBuiltinAuth` or `CancelBuiltinAuth`.
     AuthAcknowledged,
+    /// Answer to `FoundationModelsStatus`; `None` where there is no such connection.
+    FoundationModels(Result<Option<FoundationModelsConnectionStatus>, String>),
+    /// Answer to `CodexStatus`.
+    CodexStatus(Result<crate::codex::CodexStatus, String>),
+    /// Answer to `CodexLogout`.
+    CodexLogout(Result<(), String>),
+}
+
+/// `FoundationModelsConnectionState`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FoundationModelsState {
+    Ready,
+    ModelPreparing,
+    AppleIntelligenceDisabled,
+    DeviceNotEligible,
+    UnsupportedOs,
+    HelperUnavailable,
+    Unavailable,
+    Error,
+}
+
+impl FoundationModelsState {
+    /// The state for its wire name; an unknown name is an error.
+    pub fn from_name(name: &str) -> Self {
+        match name {
+            "ready" => Self::Ready,
+            "model_preparing" => Self::ModelPreparing,
+            "apple_intelligence_disabled" => Self::AppleIntelligenceDisabled,
+            "device_not_eligible" => Self::DeviceNotEligible,
+            "unsupported_os" => Self::UnsupportedOs,
+            "helper_unavailable" => Self::HelperUnavailable,
+            "unavailable" => Self::Unavailable,
+            _ => Self::Error,
+        }
+    }
+}
+
+/// `FoundationModelsConnectionStatus`, as the card shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FoundationModelsConnectionStatus {
+    pub state: FoundationModelsState,
+    /// The sentence under the card's title.
+    pub detail: String,
 }
 
 /// Live UI update pushed during an interactive sign-in (`providers:auth:event` / `providers:auth:prompt`).
@@ -292,6 +342,13 @@ pub struct ProvidersUi {
     pub catalog_hint: InfoHintState,
     pub title_hint: InfoHintState,
     pub title_select_open: bool,
+    /// `useFoundationModelsConnection().data`: the last answer, `None` before the first one.
+    pub foundation_models: Option<FoundationModelsConnectionStatus>,
+    /// The refresh the person started (`refreshingFoundationModels`).
+    pub foundation_models_refresh: Option<RequestId>,
+    pub foundation_models_hint: InfoHintState,
+    /// The ChatGPT / Codex card and its sign-in.
+    pub codex: crate::codex::CodexCardUi,
     pub catalog_pending: Option<RequestId>,
     pub catalog_outcome: Option<String>,
     pub key_dialog: Option<KeyDialogUi>,
@@ -379,4 +436,6 @@ pub trait ProvidersHost: AppEnv + AppFeedback {
     fn open_external(&mut self, _url: &str) -> Result<(), String> {
         Ok(())
     }
+    /// The connection chooser left its active provider route (e.g. Back to methods).
+    fn codex_surface_left(&mut self) {}
 }

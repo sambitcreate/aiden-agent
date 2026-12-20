@@ -112,6 +112,7 @@ pub fn loaded<H: OnboardingHost>(host: &mut H, snapshot: Result<OnboardingSnapsh
             ui.snapshot_provider_id = snapshot.state.selected_provider_id;
             ui.state_ready = true;
             ui.load_error = None;
+            host.provider_route_reset(true);
         }
         Err(message) => host.onboarding_ui_mut().load_error = Some(message),
     }
@@ -145,6 +146,7 @@ pub fn answer_usage_notice<H: OnboardingHost>(host: &mut H, choice: &str) {
 
 fn go_to<H: OnboardingHost>(host: &mut H, index: usize, tx: &mut Tx) {
     host.onboarding_ui_mut().index = index;
+    host.provider_route_reset(false);
     tx.scroll_to_instant(SCROLL_KEY, 0.0, 0.0);
     tx.focus(heading_key(STEPS[index.min(STEPS.len() - 1)]), false);
 }
@@ -184,6 +186,7 @@ pub fn use_connection<H: OnboardingHost>(host: &mut H, provider: &Provider) {
             ui.provider_skipped = false;
             ui.provider_error = None;
             ui.connected = Some(Connected { id: provider.id.clone(), label: provider.label.clone(), model });
+            host.provider_route_reset(false);
         }
         None => host.onboarding_ui_mut().provider_error = Some(copy::NO_CHAT_MODEL.to_owned()),
     }
@@ -255,6 +258,7 @@ pub fn save_google_scope<H: OnboardingHost>(host: &mut H) {
 /// Choose another connection.
 pub fn choose_another<H: OnboardingHost>(host: &mut H) {
     host.onboarding_ui_mut().connected = None;
+    host.provider_route_reset(true);
 }
 
 /// The usage-data switch.
