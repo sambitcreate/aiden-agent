@@ -565,6 +565,30 @@ impl StreamingRevealParser {
         }
         blocks
     }
+
+    /// [`streaming_reveal_visible_end`] of [`Self::parse`]`(text, is_complete)` with no `count`
+    /// limit (where the last unit ends), without copying the kept blocks: an append re-parses only
+    /// the text after the last top-level blank line.
+    pub fn visible_end(&mut self, text: &str, is_complete: bool) -> usize {
+        if !text.starts_with(&self.stable_prefix) {
+            self.stable_prefix.clear();
+            self.stable_blocks.clear();
+        }
+        let base = self.stable_prefix.len();
+        let tail = parse_range(&text[base..], is_complete, base);
+        let last_end = |blocks: &[RevealBlock]| blocks.iter().rev().find_map(|b| b.units.last()).map(|u| u.end);
+        let end = last_end(&tail.blocks).or_else(|| last_end(&self.stable_blocks)).unwrap_or(0);
+        if tail.stable_length > 0 {
+            self.stable_prefix.push_str(&text[base..base + tail.stable_length]);
+            self.stable_blocks.extend(tail.blocks.into_iter().take(tail.stable_block_count));
+        }
+        end
+    }
+
+    /// The text kept parsed: the prefix a later call reuses when its text extends it.
+    pub fn stable_prefix(&self) -> &str {
+        &self.stable_prefix
+    }
 }
 
 /// `streamingRevealVisibleEnd`: where the first `count` units end in the response.
@@ -782,4 +806,77 @@ pub fn streaming_reveal_handoff_delay(reduce_motion: bool) -> f64 {
 /// UTF-16 length of a unit's text (for callers that report TS-compatible offsets).
 pub fn unit_utf16_len(unit: &RevealUnit) -> usize {
     len16(&unit.text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Replies mixing every block the reveal parse treats specially: headings, prose, nested
+    /// lists, a GFM table, open and closed fences (backtick and tilde, longer closers, blank lines
+    /// inside), quotes, display math, multi-byte text and CRLF line ends.
+    const REPLIES: [&str; 3] = [
+        "# Plan\n\nFirst paragraph with `code` and **bold**.\n\n- one\n  - nested\n    - deeper\n- two\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n| 3 | 4 |\n\n```rust\nfn main() {\n\n    println!(\"hi\");\n}\n```\n\nAfter the fence.\n\n~~~~\ntilde block\n~~~\nstill inside\n~~~~\n\n> quoted\n> lines\n\n$$\nx^2\n$$\n\nTail words",
+        "Straight into a fence:\n```ts\nconst a = 1;\n```\nRight after, no blank line.\n\n1. first\n2. second\n\nÜnïcödé — ✓ text 漢字 and emoji 🚀.\n\n```\nunclosed until the very end",
+        "CRLF reply.\r\n\r\n- item\r\n- item two\r\n\r\n```\r\ncode\r\n```\r\n\r\nDone.",
+    ];
+
+    fn fresh_end(text: &str, complete: bool) -> usize {
+        streaming_reveal_visible_end(&parse_streaming_reveal(text, complete), usize::MAX)
+    }
+
+    fn char_prefixes(text: &str) -> impl Iterator<Item = &str> {
+        text.char_indices().map(|(i, c)| &text[..i + c.len_utf8()])
+    }
+
+    #[test]
+    fn visible_end_matches_a_fresh_parse_at_every_streamed_prefix() {
+        for reply in REPLIES {
+            for complete in [false, true] {
+                let mut parser = StreamingRevealParser::new();
+                for prefix in char_prefixes(reply) {
+                    assert_eq!(
+                        parser.visible_end(prefix, complete),
+                        fresh_end(prefix, complete),
+                        "complete={complete} prefix={prefix:?}"
+                    );
+                    assert!(prefix.starts_with(parser.stable_prefix()), "kept prefix must be a prefix of the text");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn visible_end_keeps_only_text_before_a_top_level_blank_line() {
+        let mut parser = StreamingRevealParser::new();
+        parser.visible_end("First paragraph.\n\nSecond", false);
+        assert_eq!(parser.stable_prefix(), "First paragraph.\n\n");
+        // A fence holding a blank line is not a top-level boundary.
+        let mut parser = StreamingRevealParser::new();
+        parser.visible_end("```\na\n\nb", false);
+        assert_eq!(parser.stable_prefix(), "", "an open fence keeps nothing stable");
+    }
+
+    #[test]
+    fn visible_end_and_parse_agree_and_share_kept_state() {
+        let reply = REPLIES[0];
+        let mut by_end = StreamingRevealParser::new();
+        let mut by_parse = StreamingRevealParser::new();
+        for prefix in char_prefixes(reply) {
+            let blocks = by_parse.parse(prefix, false);
+            assert_eq!(by_end.visible_end(prefix, false), streaming_reveal_visible_end(&blocks, usize::MAX));
+            assert_eq!(by_end.stable_prefix(), by_parse.stable_prefix(), "prefix {prefix:?}");
+        }
+    }
+
+    #[test]
+    fn visible_end_starts_over_when_the_text_is_not_an_append() {
+        let mut parser = StreamingRevealParser::new();
+        parser.visible_end("First paragraph.\n\nSecond paragraph.\n\nThird", false);
+        for replaced in
+            ["Different start.\n\nThen more.", "First paragraph.", "", "First paragraph.\n\nSecond edited.\n\n"]
+        {
+            assert_eq!(parser.visible_end(replaced, false), fresh_end(replaced, false), "{replaced:?}");
+        }
+    }
 }
