@@ -34,6 +34,7 @@ import {
   type BotAccessChoice,
 } from "../../renderer/shared/bot-access-requests.js";
 import { parseAppControlPanels } from "../../renderer/shared/app-controls.js";
+import { parseAppProposalRefs } from "../../renderer/shared/app-proposals.js";
 import { parseBotPeerId } from "../../renderer/shared/bot-peers.js";
 import {
   parseAidenRemoteApprovalSchedule,
@@ -602,12 +603,20 @@ export const AIDEN_REMOTE_AGENT_WORKFLOW_RESUME_CONTRACT_REVISION = 73 as const;
  */
 export const AIDEN_REMOTE_SEAMLESS_SYNC_CONTRACT_REVISION = 74 as const;
 /**
- * Contract revision 75: mobile push notifications and Live Activity push
+ * Contract revision 75: host-owned 1-click App Proposals on paired mobile clients
+ * (`GET`/`POST /chats/{chatId}/proposals/{proposalId}` and optional `appProposals` refs
+ * on assistant messages). Negotiated via phone-only opt-in `app-proposals:read` so rev 32–74
+ * clients holding `app-controls:read` still receive each proposal's plain-text `fallback`
+ * instead of silently dropping structured proposal cards.
+ */
+export const AIDEN_REMOTE_APP_PROPOSALS_CONTRACT_REVISION = 75 as const;
+/**
+ * Contract revision 76: mobile push notifications and Live Activity push
  * updates (`push:alerts`, phone-only opt-in capability). Adds device push
  * registration (`PUT`/`DELETE /device/push`), test send (`POST /device/push/test`),
  * and Live Activity push token routes (`PUT`/`DELETE /device/push/live-activities/{runId}`).
  */
-export const AIDEN_REMOTE_PUSH_CONTRACT_REVISION = 75 as const;
+export const AIDEN_REMOTE_PUSH_CONTRACT_REVISION = 76 as const;
 /**
  * The current wire contract revision and single source of truth for this
  * build. Per-revision constants are exported only while production code,
@@ -1100,7 +1109,13 @@ export const AIDEN_REMOTE_INBOX_EVENTS_CAPABILITIES = ["inbox:events"] as const;
 export const AIDEN_REMOTE_RUN_PROMPT_SNAPSHOT_CAPABILITIES = ["runs:prompt-snapshot"] as const;
 
 /**
- * Revision 75: phone-only opt-in for encrypted mobile push alerts and iOS Live
+ * Revision 75: phone-only opt-in for host-owned 1-click App Proposals (`app-proposals:read`).
+ * Separate from `app-controls:read` so rev 32–74 clients holding `app-controls:read` continue
+ * receiving plain-text `fallback` lines instead of silently dropping `appProposals`.
+ */
+export const AIDEN_REMOTE_APP_PROPOSALS_CAPABILITIES = ["app-proposals:read"] as const;
+/**
+ * Revision 76: phone-only opt-in for encrypted mobile push alerts and iOS Live
  * Activity push updates (`PUT`/`DELETE /device/push`, `POST /device/push/test`,
  * `PUT`/`DELETE /device/push/live-activities/{runId}`). Never granted to desktops.
  */
@@ -1141,6 +1156,7 @@ export const AIDEN_REMOTE_OPT_IN_CAPABILITIES = [
   ...AIDEN_REMOTE_AGENT_WORKFLOW_RESUME_CAPABILITIES,
   ...AIDEN_REMOTE_INBOX_EVENTS_CAPABILITIES,
   ...AIDEN_REMOTE_RUN_PROMPT_SNAPSHOT_CAPABILITIES,
+  ...AIDEN_REMOTE_APP_PROPOSALS_CAPABILITIES,
   ...AIDEN_REMOTE_PUSH_ALERTS_CAPABILITIES,
 ] as const;
 
@@ -1192,6 +1208,7 @@ export const AIDEN_REMOTE_NEGOTIABLE_CAPABILITIES = [
   ...AIDEN_REMOTE_AGENT_WORKFLOW_RESUME_CAPABILITIES,
   ...AIDEN_REMOTE_INBOX_EVENTS_CAPABILITIES,
   ...AIDEN_REMOTE_RUN_PROMPT_SNAPSHOT_CAPABILITIES,
+  ...AIDEN_REMOTE_APP_PROPOSALS_CAPABILITIES,
   ...AIDEN_REMOTE_PUSH_ALERTS_CAPABILITIES,
 ] as const;
 
@@ -3101,6 +3118,8 @@ export interface AidenRemoteContractFixture {
   agentWorkflowResume?: AidenRemoteAgentWorkflowResumeFixture;
   /** Revision 74 (`inbox:events`, `runs:prompt-snapshot`): phone invalidation hints and direct prompt snapshots. */
   seamlessSync?: AidenRemoteSeamlessSyncFixture;
+  /** Revision 75: host-owned 1-click App Proposal card refs, views, and digest-pinned decisions. */
+  appProposals?: Record<string, unknown>;
   taskProgress: AidenRemoteChatTaskProgress;
   agentRoster: AidenRemoteChatAgentRoster;
   agentInterrupt: AidenRemoteChatAgentInterruptFixture;
@@ -4673,6 +4692,9 @@ export function parseAidenRemoteChatProjection(
           }
         : {}),
       ...(hasOwn(entry, "appPanels") ? { appPanels: parseAppControlPanels(entry.appPanels) } : {}),
+      ...(hasOwn(entry, "appProposals")
+        ? { appProposals: parseAppProposalRefs(entry.appProposals) }
+        : {}),
       ...(hasOwn(entry, "htmlArtifacts")
         ? {
             htmlArtifacts: parseChatHtmlArtifactsProjection(
@@ -10479,6 +10501,16 @@ export function parseAidenRemoteContractFixture(value: unknown): AidenRemoteCont
       );
     }
     seamlessSync = parseAidenRemoteSeamlessSyncFixture(value.seamlessSync);
+  }
+  if (value.appProposals !== undefined) {
+    if (contractRevision < AIDEN_REMOTE_APP_PROPOSALS_CONTRACT_REVISION) {
+      throw new Error(
+        `App proposals fixtures require contract revision ${AIDEN_REMOTE_APP_PROPOSALS_CONTRACT_REVISION}.`,
+      );
+    }
+    if (!isRecord(value.appProposals)) {
+      throw new Error("App proposals fixture must be an object.");
+    }
   }
   let voiceInput: AidenRemoteVoiceInputFixture | undefined;
   if (value.voiceInput !== undefined) {

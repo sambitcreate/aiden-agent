@@ -411,8 +411,8 @@ export async function createCliRemote(
       }),
     getWorkspace: workspaces.configStore.getWorkspace,
     listMcpServers: scheduledMcp.listServers,
-    validateMcpSelection: (configured, selected) => {
-      selectedMcpServers(configured, selected);
+    validateMcpSelection: (configured, selected, workspaceId) => {
+      selectedMcpServers(configured, selected, { workspaceId });
     },
     listScripts: listScheduledScripts,
     nextRuns: nextScheduledRuns,

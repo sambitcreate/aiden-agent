@@ -72,6 +72,8 @@ export interface McpServer {
   exposure?: McpExposure;
   /** Raw remote tool names withheld from every model surface. */
   hiddenTools?: string[];
+  /** When set, restricts this MCP server to only these workspace IDs (never leaked to other workspaces, future worktrees, or Bots). */
+  allowedWorkspaceIds?: string[];
 }
 
 /** An Agent Skill — instructions exposed to the model as a callable tool. */

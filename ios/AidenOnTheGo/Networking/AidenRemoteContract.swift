@@ -739,6 +739,7 @@ struct AidenRemoteCapability: RawRepresentable, Codable, Hashable, Sendable {
         Self(rawValue: "agents:workflows-v1"),
         Self(rawValue: "inbox:events"),
         Self(rawValue: "runs:prompt-snapshot"),
+        Self(rawValue: "app-proposals:read"),
         Self(rawValue: "push:alerts"),
     ] + botUX
 
@@ -786,7 +787,10 @@ struct AidenRemoteCapability: RawRepresentable, Codable, Hashable, Sendable {
     /// Revision 74: direct pending approval/question snapshot (`GET /chats/{chatId}/runs/current/prompt`).
     static let runsPromptSnapshot = Self(rawValue: "runs:prompt-snapshot")
 
-    /// Revision 75: encrypted mobile push alerts and Live Activity push updates.
+    /// Revision 75: host-owned 1-click App Proposals (`GET`/`POST /chats/{chatId}/proposals/{proposalId}`).
+    static let appProposalsRead = Self(rawValue: "app-proposals:read")
+
+    /// Revision 76: encrypted mobile push alerts and Live Activity push updates.
     static let pushAlerts = Self(rawValue: "push:alerts")
 
     /// Revision 27: the device renders `memory_update` and `routine_proposal`

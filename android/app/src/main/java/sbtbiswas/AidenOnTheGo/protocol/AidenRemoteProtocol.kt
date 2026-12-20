@@ -806,8 +806,11 @@ data class AidenRemoteCapability(val rawValue: String) {
          */
         val RUNS_PROMPT_SNAPSHOT = AidenRemoteCapability("runs:prompt-snapshot")
 
+        /** Revision 75: phone-only opt-in for host-owned 1-click App Proposals. */
+        val APP_PROPOSALS_READ = AidenRemoteCapability("app-proposals:read")
+
         /**
-         * Revision 75: phone-only encrypted mobile push alerts (`PUT`/`DELETE /device/push`,
+         * Revision 76: phone-only encrypted mobile push alerts (`PUT`/`DELETE /device/push`,
          * `POST /device/push/test`). Advertised in `serverCapabilities` only for phones while push
          * registration is wired, and negotiable via `POST /device/capabilities`.
          */
@@ -909,7 +912,10 @@ data class AidenRemoteCapability(val rawValue: String) {
         /** Revision 74: phone-only seamless sync opt-ins (`inbox:events`, `runs:prompt-snapshot`). */
         val PHONE_SEAMLESS_SYNC = listOf(INBOX_EVENTS, RUNS_PROMPT_SNAPSHOT)
 
-        /** Revision 75: phone-only encrypted mobile push alerts (`push:alerts`). */
+        /** Revision 75: phone-only opt-in for host-owned 1-click App Proposals (`app-proposals:read`). */
+        val PHONE_APP_PROPOSALS = listOf(APP_PROPOSALS_READ)
+
+        /** Revision 76: phone-only encrypted mobile push alerts (`push:alerts`). */
         val PHONE_PUSH_ALERTS = listOf(PUSH_ALERTS)
 
         /**
@@ -923,7 +929,7 @@ data class AidenRemoteCapability(val rawValue: String) {
             PHONE_STREAM_SNAPSHOT_REASONS + PHONE_BOT_NEEDS_YOU + PHONE_BOT_MESSAGING +
             listOf(BOT_WATCHES, BOT_OPEN_WORK, BOT_ROUTINE_MODELS, BOT_PEERS, BOT_ACCESS_REQUESTS, BOT_PLANS, BOT_ALLOWED) +
             BOT_UX + PHONE_APPROVAL_PLAIN_WORDS + PHONE_REVISION_71 + PHONE_AGENTS_WORKTREES + PHONE_AGENTS_BACKGROUND_V1 + PHONE_AGENTS_CONTROL_V1 + PHONE_AGENTS_QUESTIONS_V1 + PHONE_AGENTS_ACCEPTANCE_V1 + PHONE_AGENTS_CUSTOM_V1 + PHONE_AGENTS_USAGE_V1 + PHONE_AGENTS_WATCHDOG_V1 + PHONE_AGENTS_WORKFLOWS_V1 +
-            PHONE_SEAMLESS_SYNC + PHONE_PUSH_ALERTS + listOf(CHAT_AGENT_SLIDER, LIVE_VOICE)
+            PHONE_SEAMLESS_SYNC + listOf(CHAT_AGENT_SLIDER, LIVE_VOICE) + PHONE_APP_PROPOSALS + PHONE_PUSH_ALERTS
 
         /**
          * Canonical phone capabilities Android deliberately does not request:
@@ -944,7 +950,7 @@ data class AidenRemoteCapability(val rawValue: String) {
             PHONE_ATTACHMENTS_RAW + PHONE_CHAT_NEW_WORKTREE + PHONE_CHAT_CONTINUE_IN_NEW_CHAT +
             PHONE_STREAM_SNAPSHOT_REASONS + PHONE_BOT_NEEDS_YOU + PHONE_BOT_MESSAGING +
             listOf(BOT_WATCHES, BOT_OPEN_WORK, BOT_ROUTINE_MODELS, BOT_PEERS, BOT_ACCESS_REQUESTS, BOT_PLANS, BOT_ALLOWED) +
-            BOT_UX + PHONE_APPROVAL_PLAIN_WORDS + PHONE_REVISION_71 + PHONE_AGENTS_WORKTREES + PHONE_AGENTS_BACKGROUND_V1 + PHONE_AGENTS_CONTROL_V1 + PHONE_AGENTS_QUESTIONS_V1 + PHONE_AGENTS_ACCEPTANCE_V1 + PHONE_AGENTS_CUSTOM_V1 + PHONE_AGENTS_USAGE_V1 + PHONE_AGENTS_WATCHDOG_V1 + PHONE_AGENTS_WORKFLOWS_V1 + PHONE_AGENTS_WORKFLOW_RESUME_V1 + PHONE_SEAMLESS_SYNC + PHONE_PUSH_ALERTS + listOf(CHAT_AGENT_SLIDER, LIVE_VOICE)
+            BOT_UX + PHONE_APPROVAL_PLAIN_WORDS + PHONE_REVISION_71 + PHONE_AGENTS_WORKTREES + PHONE_AGENTS_BACKGROUND_V1 + PHONE_AGENTS_CONTROL_V1 + PHONE_AGENTS_QUESTIONS_V1 + PHONE_AGENTS_ACCEPTANCE_V1 + PHONE_AGENTS_CUSTOM_V1 + PHONE_AGENTS_USAGE_V1 + PHONE_AGENTS_WATCHDOG_V1 + PHONE_AGENTS_WORKFLOWS_V1 + PHONE_AGENTS_WORKFLOW_RESUME_V1 + PHONE_SEAMLESS_SYNC + listOf(CHAT_AGENT_SLIDER, LIVE_VOICE) + PHONE_APP_PROPOSALS + PHONE_PUSH_ALERTS
 
         /**
          * Maximum serialized UTF-8 byte length for a single `POST /device/capabilities`

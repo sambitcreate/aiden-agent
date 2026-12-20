@@ -46,6 +46,7 @@ import { BotConnectorWatchError, connectorFields } from "./bot-routine-events/co
 import type { AidenRemoteBotAllowList } from "./aiden-remote-bot-allowed.js";
 import { PEER_PROJECT_CLONE_FEATURE } from "../../renderer/shared/peer-project-clone.js";
 import type { remoteAppControls } from "./aiden-remote-app-controls.js";
+import type { remoteAppProposals } from "./aiden-remote-app-proposals.js";
 import type { AidenRemoteBotSessionService } from "./aiden-remote-bot-session.js";
 import {
   projectBotDetailForAudience,
@@ -150,6 +151,7 @@ import {
   AIDEN_REMOTE_AGENT_WORKFLOW_RESUME_CAPABILITIES,
   AIDEN_REMOTE_INBOX_EVENTS_CAPABILITIES,
   AIDEN_REMOTE_RUN_PROMPT_SNAPSHOT_CAPABILITIES,
+  AIDEN_REMOTE_APP_PROPOSALS_CAPABILITIES,
   AIDEN_REMOTE_PUSH_ALERTS_CAPABILITIES,
   parseAidenRemotePushRegistration,
   parseAidenRemoteLiveActivityToken,
@@ -667,6 +669,7 @@ export interface AidenRemoteRouterDependencies {
       >
     >;
   appControls?: typeof remoteAppControls;
+  appProposals?: typeof remoteAppProposals;
   providers?: Pick<AidenRemoteProviderService, "create">;
   memorySettings?: Pick<AidenRemoteMemorySettingsService, "get" | "update">;
   /**
@@ -962,6 +965,7 @@ export type AidenRemoteRouteLabel =
   | "workspaceGit"
   | "scheduledTasks"
   | "appControls"
+  | "appProposals"
   | "providers"
   | "memorySettings"
   | "usage"
@@ -1137,6 +1141,7 @@ export const AIDEN_REMOTE_ROUTE_TEMPLATES: Readonly<
     "/scheduled-tasks/:id",
   ],
   appControls: ["/chats/:chatId/controls/:panelId"],
+  appProposals: ["/chats/:chatId/proposals/:proposalId"],
   providers: ["/providers"],
   memorySettings: ["/memory/settings"],
   usage: ["/usage"],
@@ -1808,21 +1813,69 @@ function requireBotChatAccess(
   throw unavailableBotChatResource(resource);
 }
 
+function clampUnicodeScalars(value: string, maxScalars: number): string {
+  if (value.length <= maxScalars) return value;
+  let count = 0;
+  let index = 0;
+  while (index < value.length) {
+    const code = value.codePointAt(index)!;
+    const step = code > 0xffff ? 2 : 1;
+    if (count >= maxScalars) return value.slice(0, index);
+    count += 1;
+    index += step;
+  }
+  return value;
+}
+
 /**
- * Devices that did not negotiate app-controls:read receive each panel's plain
- * text fallback appended to the message text instead of the structured panel.
+ * Devices that did not negotiate `app-controls:read` receive each panel's plain text
+ * fallback; devices that did not negotiate `app-proposals:read` (including rev 32–74
+ * clients holding only `app-controls:read`) receive each proposal's plain text fallback
+ * appended to the message text instead of the structured card reference.
  */
 function withAppPanelFallback<
-  T extends { messages: { text: string; appPanels?: { fallback: string }[] }[] },
+  T extends {
+    messages: {
+      text: string;
+      appPanels?: { fallback: string }[];
+      appProposals?: { fallback: string }[];
+    }[];
+  },
 >(device: AidenRemoteRouterAuthenticatedDevice, value: T): T {
-  if (device.capabilities.has("app-controls:read")) return value;
-  value.messages = value.messages.map(({ appPanels, ...message }) => ({
-    ...message,
-    text: appPanels?.length
-      ? [message.text, ...appPanels.map((panel) => panel.fallback)].filter(Boolean).join("\n\n")
-      : message.text,
-  }));
-  return value;
+  const stripPanels = !device.capabilities.has("app-controls:read");
+  const stripProposals = !device.capabilities.has("app-proposals:read");
+  if (!stripPanels && !stripProposals) return value;
+  if (
+    !value.messages.some(
+      (m) =>
+        (stripPanels && m.appPanels !== undefined) ||
+        (stripProposals && m.appProposals !== undefined),
+    )
+  ) {
+    return value;
+  }
+  const messages = value.messages.map((entry) => {
+    const hasPanels = stripPanels && entry.appPanels !== undefined;
+    const hasProposals = stripProposals && entry.appProposals !== undefined;
+    if (!hasPanels && !hasProposals) return entry;
+    const message = { ...entry };
+    const fallbacks: string[] = [];
+    if (hasPanels) {
+      fallbacks.push(...(entry.appPanels?.map((panel) => panel.fallback) ?? []));
+      delete message.appPanels;
+    }
+    if (hasProposals) {
+      fallbacks.push(...(entry.appProposals?.map((proposal) => proposal.fallback) ?? []));
+      delete message.appProposals;
+    }
+    return {
+      ...message,
+      text: fallbacks.length
+        ? clampUnicodeScalars([message.text, ...fallbacks].filter(Boolean).join("\n\n"), 200_000)
+        : message.text,
+    };
+  });
+  return { ...value, messages };
 }
 
 async function requireChatAccess(
@@ -3715,7 +3768,11 @@ export function advertisedServerCapabilities(
     ...(runPromptSnapshotWired(dependencies) && !isDesktopDevice(device)
       ? AIDEN_REMOTE_RUN_PROMPT_SNAPSHOT_CAPABILITIES
       : []),
-    // Revision 75: offered to phones only while device push registration and relay are wired.
+    // Revision 75: offered to phones while host App Proposals are wired on this computer.
+    ...(dependencies.appProposals !== undefined && !isDesktopDevice(device)
+      ? AIDEN_REMOTE_APP_PROPOSALS_CAPABILITIES
+      : []),
+    // Revision 76: offered to phones only while device push registration and relay are wired.
     ...(pushAlertsWired(dependencies) && isPhoneDevice(device)
       ? AIDEN_REMOTE_PUSH_ALERTS_CAPABILITIES
       : []),
@@ -4699,9 +4756,34 @@ export function createAidenRemoteRequestHandler(
               );
             }
           } else if (
+            (AIDEN_REMOTE_APP_PROPOSALS_CAPABILITIES as readonly string[]).includes(capability)
+          ) {
+            // Revision 75: phones only, requires host proposals wired and paired-device chat controls enabled.
+            if (isDesktopDevice(device)) {
+              throw new AidenRemoteServiceError(
+                "capability_denied",
+                "App proposals are for paired phones.",
+                403,
+              );
+            }
+            if (!dependencies.appProposals) {
+              throw new AidenRemoteServiceError(
+                "not_found",
+                "Chat proposals are unavailable on this Aiden installation.",
+                404,
+              );
+            }
+            if (!(await dependencies.appControls?.enabled())) {
+              throw new AidenRemoteServiceError(
+                "capability_denied",
+                "Allow paired-device chat controls in Aiden Agent on your computer first.",
+                403,
+              );
+            }
+          } else if (
             (AIDEN_REMOTE_PUSH_ALERTS_CAPABILITIES as readonly string[]).includes(capability)
           ) {
-            // Revision 75: phones only, and only while push registration and relay are wired.
+            // Revision 76: phones only, and only while push registration and relay are wired.
             if (!isPhoneDevice(device)) {
               throw new AidenRemoteServiceError(
                 "capability_denied",
@@ -7173,6 +7255,25 @@ export function createAidenRemoteRequestHandler(
         writeJson(response, 200, await dependencies.schedules.settings());
         return;
       }
+      const buildAppControlAuthority = (
+        device: AidenRemoteRouterAuthenticatedDevice,
+        chats: NonNullable<typeof dependencies.chats>,
+        chatId: string,
+      ) => ({
+        deviceId: device.id,
+        capabilities: device.capabilities,
+        current: () => {
+          try {
+            dependencies.devices.acquireDeviceAuthorization(device.id, false)();
+            return true;
+          } catch {
+            return false;
+          }
+        },
+        authorize: async (access: "read" | "write" = "read") => {
+          await requireChatAccess(chats, device, chatId, access);
+        },
+      });
       const appControlMatch =
         /^\/chats\/([A-Za-z0-9._:-]{1,128})\/controls\/([A-Za-z0-9_-]{1,128})$/u.exec(path);
       if (appControlMatch && (request.method === "GET" || request.method === "POST")) {
@@ -7188,22 +7289,7 @@ export function createAidenRemoteRequestHandler(
           throw new AidenRemoteServiceError("not_found", "Chat controls are unavailable.", 404);
         const chatId = appControlMatch[1]!,
           panelId = appControlMatch[2]!;
-        const chats = dependencies.chats;
-        const authority = {
-          deviceId: device.id,
-          capabilities: device.capabilities,
-          current: () => {
-            try {
-              dependencies.devices.acquireDeviceAuthorization(device.id, false)();
-              return true;
-            } catch {
-              return false;
-            }
-          },
-          authorize: async () => {
-            await requireChatAccess(chats, device, chatId, "read");
-          },
-        };
+        const authority = buildAppControlAuthority(device, dependencies.chats, chatId);
         const value =
           request.method === "GET"
             ? await dependencies.appControls.get(authority, chatId, panelId)
@@ -7214,6 +7300,43 @@ export function createAidenRemoteRequestHandler(
                 await readJsonBody(request, 2048),
               );
         writeJson(response, 200, value);
+        return;
+      }
+      const appProposalMatch =
+        /^\/chats\/([A-Za-z0-9._:-]{1,128})\/proposals\/([A-Za-z0-9_-]{1,128})$/u.exec(path);
+      if (appProposalMatch && (request.method === "GET" || request.method === "POST")) {
+        requireNoQuery(query);
+        route = "appProposals";
+        const device = await authenticate(
+          request,
+          dependencies.devices,
+          request.method === "GET" ? "app-proposals:read" : "app-controls:respond",
+        );
+        requireDeviceCapabilities(device, ["chat:read", "app-controls:read", "app-proposals:read"]);
+        if (!dependencies.appProposals || !dependencies.chats)
+          throw new AidenRemoteServiceError("not_found", "Chat proposals are unavailable.", 404);
+        const chatId = appProposalMatch[1]!,
+          proposalId = appProposalMatch[2]!;
+        const authority = buildAppControlAuthority(device, dependencies.chats, chatId);
+        if (request.method === "GET") {
+          writeJson(
+            response,
+            200,
+            await dependencies.appProposals.get(authority, chatId, proposalId),
+          );
+          return;
+        }
+        const body = await readJsonBody(request, 32_768);
+        const release = dependencies.devices.acquireDeviceAuthorization(device.id, true);
+        try {
+          writeJson(
+            response,
+            200,
+            await dependencies.appProposals.respond(authority, chatId, proposalId, body),
+          );
+        } finally {
+          release();
+        }
         return;
       }
       if (path === "/memory/settings" && request.method === "GET") {
@@ -7763,6 +7886,7 @@ export function createAidenRemoteRequestHandler(
           const result = await dependencies.chats.getConditional(chatMatch[1]!, {
             ifNoneMatch: request.headers["if-none-match"],
             appControls: device.capabilities.has("app-controls:read"),
+            appProposals: device.capabilities.has("app-proposals:read"),
           });
           if (result.notModified) {
             writeNotModified(response, result.etag);
@@ -8876,6 +9000,7 @@ export function createAidenRemoteRequestHandler(
             {
               ifNoneMatch: request.headers["if-none-match"],
               appControls: device.capabilities.has("app-controls:read"),
+              appProposals: device.capabilities.has("app-proposals:read"),
             },
           );
           if (result.notModified) {

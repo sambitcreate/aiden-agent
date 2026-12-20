@@ -275,7 +275,7 @@ export function routinesCandidate(
   botId: string,
   dependencies: Omit<
     BotRoutinesToolDependencies,
-    "propose" | "revise" | "ownerStarted" | "readOutside"
+    "propose" | "revise" | "withdraw" | "ownerStarted" | "readOutside"
   > & {
     ownerStarted?(call: Parameters<NonNullable<BotToolCandidate["bind"]>>[0]): Promise<boolean>;
     readOutside?(call: Parameters<NonNullable<BotToolCandidate["bind"]>>[0]): Promise<boolean>;
@@ -292,9 +292,15 @@ export function routinesCandidate(
       append: RoutineCardAppend,
       entries?: RoutineCardEntries,
     ): ReturnType<NonNullable<BotRoutinesToolDependencies["revise"]>>;
+    withdraw?(
+      botId: string,
+      proposalId: string,
+      append: RoutineCardAppend,
+      entries?: RoutineCardEntries,
+    ): ReturnType<NonNullable<BotRoutinesToolDependencies["withdraw"]>>;
   },
 ): BotToolCandidate {
-  const { propose, revise, ownerStarted, readOutside, ...rest } = dependencies;
+  const { propose, revise, withdraw, ownerStarted, readOutside, ...rest } = dependencies;
   const build = (
     append: RoutineCardAppend,
     entries?: RoutineCardEntries,
@@ -313,6 +319,11 @@ export function routinesCandidate(
               proposalId: string,
               input: Parameters<BotRoutinesToolDependencies["propose"]>[1],
             ) => revise(id, proposalId, input, append, entries),
+          }
+        : {}),
+      ...(withdraw
+        ? {
+            withdraw: (id: string, proposalId: string) => withdraw(id, proposalId, append, entries),
           }
         : {}),
     });
