@@ -9,7 +9,8 @@
 
 import * as React from "react";
 import { Button, Input, Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui";
-import { appProposalsApi, mcpApi } from "../lib/ipc-settings";
+import { appProposalsApi } from "../lib/ipc-app-proposals";
+import { mcpApi } from "../lib/ipc-settings";
 import type { AppProposalRef, AppProposalView } from "../shared/app-proposals";
 
 export function AppProposalCard({
