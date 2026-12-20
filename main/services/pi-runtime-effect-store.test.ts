@@ -379,6 +379,66 @@ test("restart recovery installs one durable no-repeat boundary before releasing 
   });
 });
 
+test("turn-scoped acknowledgeChatEffectsDurable(chatId, runId) never pre-acknowledges a later turn's effects", async () => {
+  await withTempDirectory(async (directory) => {
+    const store = makeStore(directory, 1_000);
+    await store.initialize();
+
+    const turnOneOp = {
+      ...operation("operation-turn-1", "chat-scoped"),
+      runId: "stream-turn-1",
+    };
+    await store.startOperation(turnOneOp);
+    const turnOneEffect = effect(turnOneOp, "effect-turn-1", {
+      toolName: "write_file",
+      replay: "never",
+    });
+    await store.prepareEffect(turnOneEffect);
+    await store.markEffectDispatchStarted(effectOwner(turnOneEffect));
+    await store.finishEffect({
+      ...effectOwner(turnOneEffect),
+      state: "completed",
+      terminalDigest: piRuntimeTerminalDigest("turn-1-ok"),
+    });
+    await store.finishOperation(turnOneOp.operationId, "completed");
+
+    const turnTwoOp = {
+      ...operation("operation-turn-2", "chat-scoped"),
+      runId: "stream-turn-2",
+    };
+    await store.startOperation(turnTwoOp);
+    const turnTwoEffect = effect(turnTwoOp, "effect-turn-2", {
+      toolName: "write_file",
+      replay: "never",
+    });
+    await store.prepareEffect(turnTwoEffect);
+    await store.markEffectDispatchStarted(effectOwner(turnTwoEffect));
+    await store.finishEffect({
+      ...effectOwner(turnTwoEffect),
+      state: "completed",
+      terminalDigest: piRuntimeTerminalDigest("turn-2-ok"),
+    });
+    await store.finishOperation(turnTwoOp.operationId, "completed");
+
+    // Acknowledging turn 1 leaves turn 2's uncommitted effect needing recovery.
+    await store.acknowledgeChatEffectsDurable("chat-scoped", "stream-turn-1");
+    assert.deepEqual(
+      (await store.listEffectsNeedingRecoveryByChat("chat-scoped")).map(({ effectId }) => effectId),
+      ["effect-turn-2"],
+    );
+
+    // Invalid runId fails closed.
+    await assert.rejects(
+      () => store.acknowledgeChatEffectsDurable("chat-scoped", ""),
+      /Invalid Pi runtime effect chat acknowledgement/u,
+    );
+
+    // Once turn 2 commits its Pi turn, acknowledging turn 2 clears its effect too.
+    await store.acknowledgeChatEffectsDurable("chat-scoped", "stream-turn-2");
+    assert.deepEqual(await store.listEffectsNeedingRecoveryByChat("chat-scoped"), []);
+  });
+});
+
 test("prepare, dispatch, and terminal writes are durable, minimal, and idempotent", async () => {
   await withTempDirectory(async (directory) => {
     const store = makeStore(directory);
@@ -1778,3 +1838,72 @@ test(
     });
   },
 );
+
+test("markRecoveryRecordedBatch commits multiple effects atomically in one transaction and rolls back on mismatch", async () => {
+  await withTempDirectory(async (directory) => {
+    const readRevision = (): number => {
+      const db = new DatabaseSync(path.join(directory, SQLITE_STORE_NAME), { readOnly: true });
+      try {
+        return Number(
+          (db.prepare("SELECT revision FROM metadata WHERE id = 1").get() as { revision: number })
+            .revision,
+        );
+      } finally {
+        db.close();
+      }
+    };
+    const store = makeStore(directory, 10);
+    await store.initialize();
+    const op = operation();
+    await store.startOperation(op);
+    const first = effect(op, "eff-batch-1", { toolCallId: "tc-1" });
+    const second = effect(op, "eff-batch-2", { toolCallId: "tc-2" });
+    await store.prepareEffect(first);
+    await store.prepareEffect(second);
+    await store.markEffectDispatchStarted(effectOwner(first));
+    await store.markEffectDispatchStarted(effectOwner(second));
+    await store.finishEffect({
+      ...effectOwner(first),
+      state: "completed",
+      terminalDigest: piRuntimeTerminalDigest("batch-1-ok"),
+    });
+    await store.finishEffect({
+      ...effectOwner(second),
+      state: "remote_error",
+      terminalDigest: piRuntimeTerminalDigest("batch-2-err"),
+    });
+
+    assert.deepEqual(await store.markRecoveryRecordedBatch([]), []);
+
+    // A mismatched entry rolls back the whole batch without partially recording the first effect.
+    await assert.rejects(
+      () =>
+        store.markRecoveryRecordedBatch([
+          effectOwner(first),
+          { ...effectOwner(second), runId: "wrong-run" },
+        ]),
+      /ownership mismatch/u,
+    );
+    assert.equal((await store.listEffectsNeedingRecoveryByChat(op.chatId)).length, 2);
+
+    const beforeRevision = readRevision();
+    const recorded = await store.markRecoveryRecordedBatch([
+      effectOwner(first),
+      effectOwner(second),
+    ]);
+    assert.equal(recorded.length, 2);
+    assert.ok(recorded.every((item) => item.recoveryRecordedAt !== undefined));
+    assert.equal(readRevision(), beforeRevision + 1);
+    assert.deepEqual(await store.listEffectsNeedingRecoveryByChat(op.chatId), []);
+
+    // Repeating an already-recorded batch is idempotent and does not bump revision.
+    const repeated = await store.markRecoveryRecordedBatch([
+      effectOwner(first),
+      effectOwner(second),
+    ]);
+    assert.equal(repeated.length, 2);
+    assert.equal(readRevision(), beforeRevision + 1);
+
+    store.close();
+  });
+});

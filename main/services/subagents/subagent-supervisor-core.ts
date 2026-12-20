@@ -1145,12 +1145,25 @@ export class SubagentSupervisor {
    * Wait for pending run snapshots and every helper conversation's final
    * save. `transcriptWaitMs` caps the wait for the conversations only: their
    * saves carry on afterwards, while run snapshots are always awaited.
+   * Pass `skipTranscripts: true` to await only durable run snapshots on the
+   * critical turn-completion path and drain helper transcripts in the background.
    */
-  async flush(options: { transcriptWaitMs?: number } = {}): Promise<void> {
+  async flush(
+    options: { transcriptWaitMs?: number; skipTranscripts?: boolean } = {},
+  ): Promise<void> {
+    if (options.skipTranscripts) {
+      await this.input.projector?.flush();
+      return;
+    }
     await Promise.all([
       this.input.projector?.flush(),
       this.flushTranscripts(options.transcriptWaitMs),
     ]);
+  }
+
+  /** Wait up to `waitMs` for helper conversation final saves without touching run snapshots. */
+  async flushTranscriptsOnly(waitMs?: number): Promise<void> {
+    await this.flushTranscripts(waitMs);
   }
 
   private async flushTranscripts(waitMs: number | undefined): Promise<void> {

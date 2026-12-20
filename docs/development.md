@@ -39,7 +39,7 @@ npm run dev
 
 `npm run dev:sink` opens the development-only component sink, a page of every shared UI primitive in its states with a theme preset and Light/Dark toolbar. See [Component sink](design-guide.md#component-sink).
 
-The development launcher prepares a platform-appropriate **Aiden Agent Dev** runtime that can run beside the installed **Aiden Agent** app. Development uses separate app-data, Chromium session, log, crash, and `~/.aiden-dev` roots; it does not copy production data, register global shortcuts, or check the production update feed by default. Set `AIDEN_DEV_GLOBAL_SHORTCUTS=1` only when a development run intentionally needs the global bindings.
+The development launcher prepares a platform-appropriate **Aiden Agent Dev** runtime that can run beside the installed **Aiden Agent** app. Development uses separate app-data, Chromium session, log, crash, and `~/.aiden-dev` roots; it does not copy production data, register global shortcuts, register the `aiden://` OS URL handler, or check the production update feed by default. Set `AIDEN_DEV_GLOBAL_SHORTCUTS=1` only when a development run intentionally needs the global bindings, and set `AIDEN_DEV_DEEP_LINK_PROTOCOL=1` only when a development or E2E run intentionally needs to register Aiden as the OS handler for `aiden://` (otherwise it would take links from an installed production Aiden Agent). See [Chat links and cross-workspace search](chat-links.md).
 
 Native builds discover the newest compatible full Xcode without changing the machine-wide `xcode-select` setting; `DEVELOPER_DIR` remains available as a per-command override.
 
@@ -73,7 +73,7 @@ Native builds discover the newest compatible full Xcode without changing the mac
 ## Verify changes
 
 ```bash
-npm run verify:static              # runs test:ci-policy, format:check, type-check, type-check:e2e, type-check:cli, check:rust, lint, and check:aiden-rules
+npm run verify:static              # runs test:ci-policy, format:check, type-check, type-check:e2e, type-check:cli, check:rust, lint, check:aiden-rules, and check:frozen-migrations
 npm test                           # full CI suite (includes lanes needing Ruby, Cargo, Playwright Chromium)
 npm run test:ci-policy             # multi-ecosystem CI manifest inventory, routing, and workflow policy checks
 npm run build:native               # macOS + Xcode only (Apple Foundation Models and CUA-S1 Swift helpers)
@@ -89,7 +89,7 @@ npm run lint
 npm run build
 ```
 
-`npm run verify:static` runs every portable CI policy and static gate with bounded parallelism: `npm run test:ci-policy`, `npm run format:check`, `npm run type-check`, `npm run type-check:e2e`, `npm run type-check:cli`, `npm run check:rust`, `npm run lint`, and `npm run check:aiden-rules`. Running `npm install` configures repository-local `core.hooksPath` to `.githooks` (when no effective `core.hooksPath` is already configured), where `.githooks/pre-commit` checks staged index contents (`oxfmt`, `cargo fmt`, `eslint`, `check:aiden-rules`, and `test:ci-policy` when policy surfaces are staged) and `.githooks/pre-push` runs `npm run verify:static` for non-delete pushes with repository-scoped Git variables such as `GIT_DIR` cleared (Git exports `GIT_DIR` to hooks in linked worktrees, and a test's scratch `git init` would otherwise re-initialize the shared repository as bare). Tests that create throwaway repositories should still strip those variables from the environment they pass to `git`.
+`npm run verify:static` runs every portable CI policy and static gate with bounded parallelism: `npm run test:ci-policy`, `npm run format:check`, `npm run type-check`, `npm run type-check:e2e`, `npm run type-check:cli`, `npm run check:rust`, `npm run lint`, `npm run check:aiden-rules`, and `npm run check:frozen-migrations`. Running `npm install` configures repository-local `core.hooksPath` to `.githooks` (when no effective `core.hooksPath` is already configured), where `.githooks/pre-commit` checks staged index contents (`oxfmt`, `cargo fmt`, `eslint`, `check:aiden-rules`, and `test:ci-policy` when policy surfaces are staged) and `.githooks/pre-push` runs `npm run verify:static` for non-delete pushes with repository-scoped Git variables such as `GIT_DIR` cleared (Git exports `GIT_DIR` to hooks in linked worktrees, and a test's scratch `git init` would otherwise re-initialize the shared repository as bare). Tests that create throwaway repositories should still strip those variables from the environment they pass to `git`.
 
 For Android changes, run from `android/`:
 

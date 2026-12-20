@@ -132,6 +132,14 @@ export interface ChatStoreDurability {
   imageSweepDelayMs?: number;
   /** Test seam: how long an unused image file is kept. Defaults to a day. */
   imageSweepGraceMs?: number;
+  /** Maximum total estimated bytes retained in `chatCache`. Defaults to 32 MiB. */
+  chatReadCacheMaxBytes?: number;
+  /**
+   * When set (> 0), rapid `appendMessage` writes coalesce global `index.json`
+   * rewrites over this window while keeping `.chat-transaction.<id>.pending`
+   * markers on disk until the coalesced index write commits.
+   */
+  indexFlushDelayMs?: number;
 }
 
 /** Images read back at once when a chat is returned with its bytes. */
@@ -154,7 +162,68 @@ const STORED_IMAGE_LIST_CACHE = 32;
 const QUARANTINED_PAYLOAD =
   /^\.([A-Za-z0-9._:-]+)\.json\.[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.corrupt$/u;
 const CHAT_READ_CACHE_LIMIT = 32;
+export const CHAT_READ_CACHE_MAX_BYTES = 32 * 1024 * 1024;
+const OVERSIZED_CHAT_CACHE_MULTIPLIER = 4;
+const OVERSIZED_CHAT_CACHE_TTL_MS = 30_000;
 const INDEX_SCAN_CONCURRENCY = 12;
+
+/** Bounded, allocation-free recursive byte estimator for opaque JSON fields (such as `pi`). */
+function estimateUnknownValueBytes(value: unknown, depth = 0, seen?: Set<object>): number {
+  if (value === null || value === undefined) return 0;
+  const kind = typeof value;
+  if (kind === "string") return (value as string).length * 2;
+  if (kind === "number" || kind === "boolean" || kind === "bigint") return 8;
+  if (kind !== "object") return 0;
+  if (depth >= 12) return 256;
+  const obj = value as object;
+  if (ArrayBuffer.isView(obj)) return obj.byteLength;
+  if (obj instanceof ArrayBuffer) return obj.byteLength;
+  const visited = seen ?? new Set<object>();
+  if (visited.has(obj)) return 0;
+  visited.add(obj);
+  if (Array.isArray(obj)) {
+    let bytes = 32;
+    for (let i = 0; i < obj.length; i++) {
+      bytes += estimateUnknownValueBytes(obj[i], depth + 1, visited);
+    }
+    return bytes;
+  }
+  let bytes = 64;
+  for (const [key, entry] of Object.entries(obj as Record<string, unknown>)) {
+    bytes += key.length * 2 + estimateUnknownValueBytes(entry, depth + 1, visited);
+  }
+  return bytes;
+}
+
+/** Fast upper-bound byte estimate for a cached Chat in main-process memory. */
+export function estimateChatBytes(chat: Chat): number {
+  let bytes = 512 + chat.title.length * 2;
+  for (let i = 0; i < chat.messages.length; i++) {
+    const message = chat.messages[i]!;
+    bytes += 256 + message.content.length * 2;
+    if (message.reasoning) bytes += message.reasoning.length * 2;
+    if (message.attachments) {
+      for (let j = 0; j < message.attachments.length; j++) {
+        const attachment = message.attachments[j]!;
+        bytes += 128 + attachment.name.length * 2;
+        if (attachment.text) bytes += attachment.text.length * 2;
+        if (attachment.data) bytes += attachment.data.length * 2;
+      }
+    }
+    if (message.timeline) {
+      bytes += estimateUnknownValueBytes(message.timeline);
+    }
+    if (message.pi !== undefined) {
+      bytes += estimateUnknownValueBytes(message.pi);
+    }
+    if (message.uiVisuals) bytes += estimateUnknownValueBytes(message.uiVisuals);
+    if (message.htmlArtifacts) bytes += estimateUnknownValueBytes(message.htmlArtifacts);
+    if (message.grabbedElements) bytes += estimateUnknownValueBytes(message.grabbedElements);
+    if (message.appPanels) bytes += estimateUnknownValueBytes(message.appPanels);
+    if (message.notice) bytes += estimateUnknownValueBytes(message.notice);
+  }
+  return bytes;
+}
 
 async function mapWithConcurrency<T, R>(
   items: readonly T[],
@@ -246,6 +315,15 @@ export function createChatStore(
   const indexListeners = new Set<() => void>();
   const titleListeners = new Set<(chatId: string) => void>();
   const chatRemovedListeners = new Set<(chatId: string) => void>();
+  /**
+   * Tracks chats whose current title was auto-seeded or auto-generated from
+   * their first user message so taking that prompt back restores title eligibility.
+   */
+  const autoTitledFirstMessages = new Map<
+    string,
+    { messageId: string; title: string; previousTitle: string }
+  >();
+  const manuallyRenamedChats = new Set<string>();
   const syncDirectory = durability.syncDirectory ?? syncPath;
   const syncFile = durability.syncFile ?? syncPath;
   const readFile = durability.readFile ?? ((target: string) => fs.readFile(target, "utf-8"));
@@ -325,9 +403,26 @@ export function createChatStore(
   let memoStamp: string | null = null;
   let summaryMemo: ChatMeta[] | null = null;
   let summaryMemoStamp: string | null = null;
-  const chatCache = new Map<string, { stamp: string; chat: Chat }>();
+  const chatReadCacheMaxBytes = Math.max(
+    0,
+    durability.chatReadCacheMaxBytes ?? CHAT_READ_CACHE_MAX_BYTES,
+  );
+  const chatCache = new Map<
+    string,
+    { stamp: string; chat: Chat; bytes: number; oversized?: boolean }
+  >();
+  let chatCacheBytes = 0;
+  let oversizedCacheTimer: ReturnType<typeof setTimeout> | undefined;
+  let oversizedCacheChatId: string | null = null;
   let quarantinedIds: Set<string> | null = null;
   let knownChatsDirStamp: string | null = null;
+  const indexFlushDelayMs =
+    durability.indexFlushDelayMs !== undefined ? Math.max(0, durability.indexFlushDelayMs) : 0;
+  let indexDirty = false;
+  let indexFlushTimer: ReturnType<typeof setTimeout> | undefined;
+  let inFlightIndexFlush: Promise<void> | null = null;
+  const coalescedTxGen = new Map<string, number>();
+  const inFlightTxClears = new Map<string, Promise<void>>();
 
   function invalidateIndexMemo(): void {
     memo = null;
@@ -355,11 +450,58 @@ export function createChatStore(
     knownChatsDirStamp = await statStamp(directory).catch(() => null);
   }
 
-  function touchChatCache(id: string, stamp: string, chat: Chat): void {
+  function clearOversizedCacheTimer(): void {
+    if (oversizedCacheTimer !== undefined) {
+      clearTimeout(oversizedCacheTimer);
+      oversizedCacheTimer = undefined;
+    }
+    oversizedCacheChatId = null;
+  }
+
+  function scheduleOversizedCacheEviction(id: string): void {
+    clearOversizedCacheTimer();
+    oversizedCacheChatId = id;
+    oversizedCacheTimer = setTimeout(() => {
+      oversizedCacheTimer = undefined;
+      if (oversizedCacheChatId === id) {
+        oversizedCacheChatId = null;
+        deleteChatCache(id);
+      }
+    }, OVERSIZED_CHAT_CACHE_TTL_MS);
+    oversizedCacheTimer.unref?.();
+  }
+
+  function deleteChatCache(id: string): void {
+    const existing = chatCache.get(id);
+    if (!existing) return;
     chatCache.delete(id);
-    chatCache.set(id, { stamp, chat: structuredClone(chat) });
-    while (chatCache.size > CHAT_READ_CACHE_LIMIT) {
-      chatCache.delete(chatCache.keys().next().value!);
+    chatCacheBytes = Math.max(0, chatCacheBytes - existing.bytes);
+    if (oversizedCacheChatId === id) clearOversizedCacheTimer();
+  }
+
+  function touchChatCache(id: string, stamp: string, chat: Chat): void {
+    deleteChatCache(id);
+    if (chatReadCacheMaxBytes <= 0) return;
+    const bytes = estimateChatBytes(chat);
+    const oversizedLimit = chatReadCacheMaxBytes * OVERSIZED_CHAT_CACHE_MULTIPLIER;
+    if (bytes > oversizedLimit) return;
+    if (bytes > chatReadCacheMaxBytes) {
+      // Retain a single hot oversized chat (evicting all other entries) with a
+      // short idle TTL so paging/searching it avoids repeated full-file reads.
+      clearOversizedCacheTimer();
+      chatCache.clear();
+      chatCacheBytes = 0;
+      chatCache.set(id, { stamp, chat: structuredClone(chat), bytes, oversized: true });
+      chatCacheBytes = bytes;
+      scheduleOversizedCacheEviction(id);
+      return;
+    }
+    chatCache.set(id, { stamp, chat: structuredClone(chat), bytes });
+    chatCacheBytes += bytes;
+    while (chatCache.size > CHAT_READ_CACHE_LIMIT || chatCacheBytes > chatReadCacheMaxBytes) {
+      const oldestKey = chatCache.keys().next().value;
+      if (oldestKey === undefined) break;
+      deleteChatCache(oldestKey);
     }
   }
 
@@ -398,6 +540,13 @@ export function createChatStore(
 
   async function runMaintenance(needsIndex: boolean): Promise<void> {
     await drained();
+    if (indexFlushTimer !== undefined) {
+      clearTimeout(indexFlushTimer);
+      indexFlushTimer = undefined;
+    }
+    if (inFlightIndexFlush) {
+      await inFlightIndexFlush.catch(() => undefined);
+    }
     exclusive = true;
     try {
       await retryPendingDirectorySync();
@@ -406,7 +555,9 @@ export function createChatStore(
         // nothing else is writing now, so no live writer's stage is touched.
         await removeCrashLeftStages(await resolveChatsDir());
       }
-      if (!initialized || reconcileNeeded) {
+      if (!initialized || reconcileNeeded || indexDirty || coalescedTxGen.size > 0) {
+        indexDirty = false;
+        coalescedTxGen.clear();
         await reconcileChatTransactions();
       }
       initialized = true;
@@ -447,6 +598,7 @@ export function createChatStore(
         stampChecked = true;
         const stamp = await currentIndexStamp().catch(() => "unreadable");
         if (memo !== null && stamp !== memoStamp) {
+          if (indexDirty || coalescedTxGen.size > 0) reconcileNeeded = true;
           invalidateIndexMemo();
           maintained = false;
         }
@@ -670,6 +822,16 @@ export function createChatStore(
   }
 
   async function beginChatTransaction(id: string): Promise<void> {
+    const pendingClear = inFlightTxClears.get(id);
+    if (pendingClear) await pendingClear.catch(() => undefined);
+    const existingGen = coalescedTxGen.get(id);
+    if (existingGen !== undefined) {
+      // A prior coalesced write in this process already created the durable
+      // transaction marker for this chat; bump its generation so an in-flight
+      // index flush does not clear it prematurely.
+      coalescedTxGen.set(id, existingGen + 1);
+      return;
+    }
     const target = await transactionPath(id);
     const directory = path.dirname(target);
     let handle: fs.FileHandle;
@@ -928,7 +1090,7 @@ export function createChatStore(
   }
 
   async function quarantinePayload(id: string, policy: ReadPolicy): Promise<void> {
-    chatCache.delete(id);
+    deleteChatCache(id);
     const payload = await chatPath(id);
     const directory = path.dirname(payload);
     const quarantine = path.join(directory, `.${path.basename(payload)}.${randomUUID()}.corrupt`);
@@ -1002,7 +1164,7 @@ export function createChatStore(
     try {
       data = await readFile(await chatPath(id));
     } catch (error) {
-      chatCache.delete(id);
+      deleteChatCache(id);
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
       // An unreadable payload means the verified index may be wrong too; the
       // next index read re-verifies against disk and surfaces the failure.
@@ -1017,7 +1179,7 @@ export function createChatStore(
       // Torn or garbled bytes: move them aside intact rather than leaving a
       // file a later same-ID write could replace.
       if (policy !== "pure") await quarantinePayload(id, policy);
-      else chatCache.delete(id);
+      else deleteChatCache(id);
       return null;
     }
     if (
@@ -1093,7 +1255,7 @@ export function createChatStore(
         (message) => message !== null && typeof message === "object" && !Array.isArray(message),
       )
     ) {
-      chatCache.delete(id);
+      deleteChatCache(id);
       return null;
     }
     return parsed as unknown as Chat;
@@ -1103,7 +1265,7 @@ export function createChatStore(
     if (!durability.readFile) {
       const stamp = await statStamp(await chatPath(id));
       if (stamp === null) {
-        chatCache.delete(id);
+        deleteChatCache(id);
         return null;
       }
       const cached = chatCache.get(id);
@@ -1182,19 +1344,24 @@ export function createChatStore(
     return buildChatMeta(chat, preview, lastAssistant, lastAssistantSequence);
   }
 
-  async function readChat(id: string, policy: ReadPolicy): Promise<Chat | null> {
+  async function readChat(
+    id: string,
+    policy: ReadPolicy,
+    options?: { cloneCached?: boolean },
+  ): Promise<Chat | null> {
     let stamp: string | null = null;
     if (!durability.readFile) {
       stamp = await statStamp(await chatPath(id));
       if (stamp === null) {
-        chatCache.delete(id);
+        deleteChatCache(id);
         return null;
       }
       const cached = chatCache.get(id);
       if (cached && cached.stamp === stamp) {
         chatCache.delete(id);
         chatCache.set(id, cached);
-        return structuredClone(cached.chat);
+        if (cached.oversized) scheduleOversizedCacheEviction(id);
+        return options?.cloneCached === false ? cached.chat : structuredClone(cached.chat);
       }
     }
     const chat = await readValidatedRawChat(id, policy);
@@ -1286,7 +1453,7 @@ export function createChatStore(
       // Older indented files still parse.
       await writeExclusiveFileAndSync(staged, JSON.stringify(stored));
       beforeRename();
-      chatCache.delete(chat.id);
+      deleteChatCache(chat.id);
       await fs.rename(staged, target);
       await syncDirectoryDurably(directory);
       chat.messages = stored.messages;
@@ -1638,6 +1805,78 @@ export function createChatStore(
     });
   }
 
+  function scheduleIndexFlush(): void {
+    if (indexFlushTimer !== undefined) return;
+    indexFlushTimer = setTimeout(() => {
+      indexFlushTimer = undefined;
+      void flushCoalescedIndex().catch(() => {
+        // Transaction markers remain on disk and reconcileNeeded is set on failure.
+      });
+    }, indexFlushDelayMs);
+    indexFlushTimer.unref?.();
+  }
+
+  async function clearTrackedTransaction(id: string): Promise<void> {
+    const clearPromise = clearChatTransaction(id).finally(() => {
+      if (inFlightTxClears.get(id) === clearPromise) {
+        inFlightTxClears.delete(id);
+      }
+    });
+    inFlightTxClears.set(id, clearPromise);
+    await clearPromise;
+  }
+
+  async function flushCoalescedIndex(): Promise<void> {
+    if (indexFlushTimer !== undefined) {
+      clearTimeout(indexFlushTimer);
+      indexFlushTimer = undefined;
+    }
+    while (inFlightIndexFlush) {
+      await inFlightIndexFlush.catch(() => undefined);
+    }
+    if (!indexDirty && coalescedTxGen.size === 0) return;
+    const run = withIndexLock(async () => {
+      if (!indexDirty && coalescedTxGen.size === 0) return;
+      const snapshot = [...coalescedTxGen.entries()];
+      const index = await loadIndex();
+      indexDirty = false;
+      try {
+        await writeIndex(index);
+      } catch (error) {
+        indexDirty = true;
+        reconcileNeeded = true;
+        throw error;
+      }
+      for (const [id, gen] of snapshot) {
+        if (coalescedTxGen.get(id) === gen) {
+          coalescedTxGen.delete(id);
+          await clearTrackedTransaction(id);
+        }
+      }
+    }).finally(() => {
+      if (inFlightIndexFlush === run) inFlightIndexFlush = null;
+    });
+    inFlightIndexFlush = run;
+    await run;
+    if (indexDirty) {
+      await flushCoalescedIndex();
+    }
+  }
+
+  /** Patch in-memory index and schedule a coalesced durable write to `index.json`. */
+  async function scheduleMetaUpdate(chat: Chat): Promise<void> {
+    await withIndexLock(async () => {
+      const index = await loadIndex();
+      const idx = index.findIndex((entry) => entry.id === chat.id);
+      if (idx >= 0) index[idx] = metaOf(chat);
+      else index.push(metaOf(chat));
+      memo = index;
+      coalescedTxGen.set(chat.id, (coalescedTxGen.get(chat.id) ?? 0) + 1);
+      indexDirty = true;
+      scheduleIndexFlush();
+    });
+  }
+
   /**
    * The only committed chat payload write path. It rotates `summaryRevision`
    * before serializing so every persisted change to a projected field changes
@@ -1648,15 +1887,22 @@ export function createChatStore(
   async function writeChatAndMeta(
     chat: Chat,
     beforeRename: () => void = () => undefined,
+    options: { coalesceIndex?: boolean } = {},
   ): Promise<void> {
     chat.summaryRevision = newChatSummaryRevision();
     try {
       await beginChatTransaction(chat.id);
       await writeChatPayload(chat, beforeRename);
-      await updateMeta(chat);
-      await clearChatTransaction(chat.id);
+      if (options.coalesceIndex && indexFlushDelayMs > 0) {
+        await scheduleMetaUpdate(chat);
+      } else {
+        await updateMeta(chat);
+        coalescedTxGen.delete(chat.id);
+        await clearTrackedTransaction(chat.id);
+      }
     } catch (error) {
       // A marker may remain; reconcile it before the next operation.
+      coalescedTxGen.delete(chat.id);
       reconcileNeeded = true;
       throw error;
     }
@@ -1817,8 +2063,14 @@ export function createChatStore(
       });
     },
 
+    /** Flush any pending coalesced `index.json` rewrite and clear its transaction markers. */
+    async flushIndex(): Promise<void> {
+      await flushCoalescedIndex();
+    },
+
     /** Transcript-free metadata read for bounded Remote summary pages. */
     async listSummaryMetadata(): Promise<ChatMeta[]> {
+      if (indexDirty) await flushCoalescedIndex();
       // Deliberately skips transaction reconciliation and payload binding.
       await enterShared(false, false);
       try {
@@ -1851,6 +2103,29 @@ export function createChatStore(
      */
     async getWithImageReferences(id: string): Promise<Chat | null> {
       return shared([id], false, () => readChat(id, "owner"));
+    },
+
+    /**
+     * Read-only projection over a chat without cloning cached entries.
+     * `project` MUST NOT mutate the passed `Chat` or its messages.
+     */
+    async readWithImageReferencesReadOnly<T>(
+      id: string,
+      project: (chat: Chat | null) => T,
+    ): Promise<T> {
+      return shared([id], false, async () => {
+        const chat = await readChat(id, "owner", { cloneCached: false });
+        return project(chat);
+      });
+    },
+
+    /** Diagnostic cache stats (entry count and estimated retained bytes). */
+    getCacheStats(): { entries: number; bytes: number; maxBytes: number } {
+      return {
+        entries: chatCache.size,
+        bytes: chatCacheBytes,
+        maxBytes: chatReadCacheMaxBytes,
+      };
     },
 
     /** One chat's index metadata, without reading its transcript. Null when unknown. */
@@ -2003,6 +2278,7 @@ export function createChatStore(
           inputSource: parseChatInputSource(input.message.inputSource),
           createdAt: now,
         };
+        const explicitTitle = input.title?.trim();
         const chat: Chat = {
           id: input.id,
           workspaceId: input.workspaceId,
@@ -2012,13 +2288,25 @@ export function createChatStore(
           ...(input.model && isGenerationThinkingLevel(input.thinkingLevel)
             ? { thinkingLevel: input.thinkingLevel }
             : {}),
-          title: input.title?.trim() || deriveChatTitleSeed(message),
+          title: explicitTitle || deriveChatTitleSeed(message),
           createdAt: now,
           updatedAt: now,
           messages: [message],
           firstMessageCommit: { turnId: input.turnId, fingerprint: input.fingerprint },
         };
-        return installNewChat(chat, input.assertCurrent);
+        const installed = await installNewChat(chat, input.assertCurrent);
+        if (!explicitTitle || isDefaultChatTitle(explicitTitle)) {
+          autoTitledFirstMessages.set(chat.id, {
+            messageId: message.id,
+            title: installed.title,
+            previousTitle: DEFAULT_CHAT_TITLE,
+          });
+          manuallyRenamedChats.delete(chat.id);
+        } else {
+          autoTitledFirstMessages.delete(chat.id);
+          manuallyRenamedChats.add(chat.id);
+        }
+        return installed;
       });
     },
 
@@ -2051,9 +2339,10 @@ export function createChatStore(
           throw new Error("Invalid chat lineage.");
         }
         const now = Date.now();
+        const initialTitle = input.title?.trim() || DEFAULT_CHAT_TITLE;
         const chat: Chat = {
           id,
-          title: input.title?.trim() || DEFAULT_CHAT_TITLE,
+          title: initialTitle,
           workspaceId: input.workspaceId ?? DEFAULT_WORKSPACE_ID,
           ...(input.botId ? { botId: input.botId } : {}),
           ...(owner ? { owner } : {}),
@@ -2065,7 +2354,11 @@ export function createChatStore(
           updatedAt: now,
           messages: [],
         };
-        return installNewChat(chat, input.assertCurrent);
+        const installed = await installNewChat(chat, input.assertCurrent);
+        if (!isDefaultChatTitle(initialTitle)) {
+          manuallyRenamedChats.add(id);
+        }
+        return installed;
       });
     },
 
@@ -2336,12 +2629,17 @@ export function createChatStore(
       title: string,
       assertCurrent: (chat: Chat) => void | Promise<void> = () => undefined,
     ): Promise<Chat> {
-      return withTitleNotice(id, (before) =>
+      const updated = await withTitleNotice(id, (before) =>
         updateStoredChat(id, assertCurrent, (chat) => {
           before.title = chat.title;
           chat.title = title.trim() || chat.title;
         }),
       );
+      if (title.trim()) {
+        autoTitledFirstMessages.delete(id);
+        manuallyRenamedChats.add(id);
+      }
+      return updated;
     },
 
     /**
@@ -2375,7 +2673,12 @@ export function createChatStore(
       expectedTitle: string,
       title: string,
     ): Promise<Chat | null> {
-      return replaceChatTitleIf(id, title, (chat) => chat.title === expectedTitle);
+      const updated = await replaceChatTitleIf(id, title, (chat) => chat.title === expectedTitle);
+      if (updated) {
+        autoTitledFirstMessages.delete(id);
+        manuallyRenamedChats.add(id);
+      }
+      return updated;
     },
 
     /** Move only an untouched new chat so its workspace can be chosen from the composer. */
@@ -2752,7 +3055,7 @@ export function createChatStore(
         try {
           await fs.rm(payload);
           removedPayload = true;
-          chatCache.delete(id);
+          deleteChatCache(id);
         } catch (error) {
           if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
         }
@@ -2762,6 +3065,11 @@ export function createChatStore(
           await refreshKnownChatsDirStamp(directory);
         }
         await removeFromIndexDurably(id);
+        autoTitledFirstMessages.delete(id);
+        manuallyRenamedChats.delete(id);
+        if (coalescedTxGen.delete(id)) {
+          await clearTrackedTransaction(id);
+        }
         notifyChatRemoved(id);
         await afterChatImagesDropped();
       });
@@ -2858,11 +3166,83 @@ export function createChatStore(
             if (meta.thinkingLevel) chat.thinkingLevel = meta.thinkingLevel;
             else delete chat.thinkingLevel;
           }
+          const previousTitle = chat.title;
+          let autoSeededTitle = false;
           if (meta?.autoTitle && isFirstUserMessage && isDefaultChatTitle(chat.title)) {
             chat.title = deriveChatTitleSeed(full);
+            autoSeededTitle = true;
           }
+          await writeChatAndMeta(
+            chat,
+            () => {
+              if (meta?.isCurrent && !meta.isCurrent()) {
+                throw new Error("The renderer document is no longer active.");
+              }
+            },
+            { coalesceIndex: indexFlushDelayMs > 0 },
+          );
+          if (autoSeededTitle) {
+            autoTitledFirstMessages.set(id, {
+              messageId: full.id,
+              title: chat.title,
+              previousTitle,
+            });
+            manuallyRenamedChats.delete(id);
+          }
+          return chat;
+        }),
+      );
+    },
+
+    /**
+     * Pop the trailing user message when it still matches `messageId` (used to
+     * take back an unanswered prompt stopped before any assistant output).
+     * Restores the default title when the popped prompt was the first user
+     * message that auto-titled the chat.
+     */
+    async removeTrailingUserMessage(
+      id: string,
+      messageId: string,
+      options?: {
+        rejectFeatureOwned?: boolean;
+        isCurrent?: () => boolean;
+      },
+    ): Promise<Chat | null> {
+      return withTitleNotice(id, (before) =>
+        shared([id], true, async () => {
+          const chat = await readChat(id, "owner");
+          if (!chat) return null;
+          before.title = chat.title;
+          if (options?.rejectFeatureOwned && chat.owner !== undefined) {
+            throw new Error(
+              "This conversation belongs to another Aiden feature and cannot be written from chat.",
+            );
+          }
+          if (options?.isCurrent && !options.isCurrent()) {
+            throw new Error("The renderer document is no longer active.");
+          }
+          const last = chat.messages[chat.messages.length - 1];
+          if (!last || last.role !== "user" || last.id !== messageId) {
+            return null;
+          }
+          const wasFirstUserMessage = chat.messages
+            .slice(0, -1)
+            .every((entry) => entry.role !== "user");
+          chat.messages.pop();
+          if (wasFirstUserMessage) {
+            const tracked = autoTitledFirstMessages.get(id);
+            const matchesTracked = tracked?.messageId === last.id && tracked.title === chat.title;
+            const matchesSeed =
+              !isDefaultChatTitle(chat.title) &&
+              chat.title.trim() === deriveChatTitleSeed(last).trim();
+            if (matchesTracked || (!manuallyRenamedChats.has(id) && matchesSeed)) {
+              chat.title = tracked?.previousTitle ?? DEFAULT_CHAT_TITLE;
+            }
+            autoTitledFirstMessages.delete(id);
+          }
+          chat.updatedAt = Date.now();
           await writeChatAndMeta(chat, () => {
-            if (meta?.isCurrent && !meta.isCurrent()) {
+            if (options?.isCurrent && !options.isCurrent()) {
               throw new Error("The renderer document is no longer active.");
             }
           });
@@ -2872,10 +3252,35 @@ export function createChatStore(
     },
 
     /** Replace only the untouched first-message seed, preserving any manual rename. */
-    async replaceAutoTitle(id: string, expectedSeed: string, title: string): Promise<Chat | null> {
-      return replaceChatTitleIf(id, title, (chat) =>
-        canReplaceGeneratedChatTitle(chat.title, expectedSeed),
+    async replaceAutoTitle(
+      id: string,
+      expectedSeed: string,
+      title: string,
+      expectedFirstUserMessageId?: string,
+    ): Promise<Chat | null> {
+      const updated = await replaceChatTitleIf(
+        id,
+        title,
+        (chat) =>
+          canReplaceGeneratedChatTitle(chat.title, expectedSeed) &&
+          (expectedFirstUserMessageId === undefined ||
+            chat.messages.some(
+              (entry) => entry.role === "user" && entry.id === expectedFirstUserMessageId,
+            )),
       );
+      if (updated) {
+        const tracked = autoTitledFirstMessages.get(id);
+        const firstUser = updated.messages.find((entry) => entry.role === "user");
+        const messageId = expectedFirstUserMessageId ?? tracked?.messageId ?? firstUser?.id;
+        if (messageId) {
+          autoTitledFirstMessages.set(id, {
+            messageId,
+            title: updated.title,
+            previousTitle: tracked?.previousTitle ?? DEFAULT_CHAT_TITLE,
+          });
+        }
+      }
+      return updated;
     },
   };
 }

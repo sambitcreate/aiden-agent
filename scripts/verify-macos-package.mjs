@@ -97,6 +97,7 @@ const PACKAGED_MODELS_DEV_ENTRY = "resources/model-capabilities.json";
 const PACKAGED_SUBAGENT_INFERENCE_WORKER_ENTRY = "build/main/subagent-inference-worker.js";
 const PACKAGED_SUBAGENT_INFERENCE_RUNTIME_ENTRY = "build/main/subagent-inference-worker-runtime.js";
 const PACKAGED_LOCAL_SPEECH_WORKER_ENTRY = "build/main/local-speech-worker.js";
+export const PACKAGED_SQLITE_PREFLIGHT_WORKER_ENTRY = "build/main/sqlite-preflight-worker.js";
 export const PACKAGED_DESIGN_BOARD_RUNNER_ENTRY = "build/main/design-board-runner.mjs";
 const MAX_DESIGN_BOARD_RUNNER_BYTES = 4 * 1024 * 1024;
 const PACKAGED_DESIGN_MD_PACKAGE = "node_modules/@google/design.md";
@@ -161,6 +162,7 @@ export const PACKAGED_METAL_SPEECH_ENTRIES = Object.freeze([
 ]);
 const MAX_SUBAGENT_INFERENCE_WORKER_BYTES = 16 * 1024 * 1024;
 const MAX_LOCAL_SPEECH_WORKER_BYTES = 4 * 1024 * 1024;
+const MAX_SQLITE_PREFLIGHT_WORKER_BYTES = 4 * 1024 * 1024;
 const REQUIRED_NODE_PTY_HELPER_ENTRIES = Object.freeze([
   "node_modules/node-pty/prebuilds/darwin-arm64/spawn-helper",
   "node_modules/node-pty/prebuilds/darwin-x64/spawn-helper",
@@ -805,6 +807,32 @@ export async function verifyPackagedLocalSpeechWorker(appAsar) {
     throw new Error(
       "Packaged on-device transcription worker must be a bounded packed regular file.",
     );
+  }
+}
+
+export function assertPackagedSqlitePreflightWorkerEntries(entries) {
+  const normalized = new Set(entries.map((entry) => entry.replaceAll("\\", "/")));
+  if (!normalized.has(`/${PACKAGED_SQLITE_PREFLIGHT_WORKER_ENTRY}`)) {
+    throw new Error("Packaged app.asar is missing the Bot SQLite preflight worker.");
+  }
+}
+
+export async function verifyPackagedSqlitePreflightWorker(appAsar) {
+  await assertRegularFile(appAsar);
+  assertPackagedSqlitePreflightWorkerEntries(listPackage(appAsar, { isPack: false }));
+  const entry = statFile(appAsar, PACKAGED_SQLITE_PREFLIGHT_WORKER_ENTRY, false);
+  if (
+    !entry ||
+    entry.unpacked === true ||
+    typeof entry.size !== "number" ||
+    !Number.isSafeInteger(entry.size) ||
+    entry.size <= 0 ||
+    entry.size > MAX_SQLITE_PREFLIGHT_WORKER_BYTES ||
+    typeof entry.offset !== "string" ||
+    "files" in entry ||
+    "link" in entry
+  ) {
+    throw new Error("Packaged Bot SQLite preflight worker must be a bounded packed regular file.");
   }
 }
 
@@ -1892,6 +1920,7 @@ export async function verifyMacPackage(appPath) {
   await verifyPackagedSlimness(appAsar);
   await verifyPackagedSubagentInferenceWorker(appAsar);
   await verifyPackagedLocalSpeechWorker(appAsar);
+  await verifyPackagedSqlitePreflightWorker(appAsar);
   await verifyPackagedMetalSpeechEngine(appAsar);
   await verifyPackagedVccWorker(appAsar);
   await verifyPackagedDesignMdLinter(appAsar);

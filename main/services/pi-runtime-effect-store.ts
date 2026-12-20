@@ -425,6 +425,15 @@ function createStatements(db: DatabaseSync) {
          AND recovery_recorded_at IS NULL
          AND state IN ('completed', 'remote_error', 'unknown', 'interrupted')`,
     ),
+    acknowledgeForegroundRunEffects: db.prepare(
+      `UPDATE effects
+       SET recovery_recorded_at = MAX(updated_at, ?)
+       WHERE chat_id = ?
+         AND run_id = ?
+         AND lane = 'foreground'
+         AND recovery_recorded_at IS NULL
+         AND state IN ('completed', 'remote_error', 'unknown', 'interrupted')`,
+    ),
     deleteEffectsByChat: db.prepare("DELETE FROM effects WHERE chat_id = ?"),
     recoverPreparedEffects: db.prepare(
       `UPDATE effects
@@ -1428,54 +1437,93 @@ export class PiRuntimeEffectStore {
 
   /** Publish only after the Pi recovery boundary and its idempotency marker commit. */
   async markRecoveryRecorded(value: unknown): Promise<DurablePiRuntimeEffect> {
+    const [recovered] = await this.markRecoveryRecordedBatch([value]);
+    return recovered!;
+  }
+
+  /**
+   * Publish a batch of recovery-recorded markers inside a single SQLite WAL
+   * transaction so multi-effect recovery avoids per-effect commits and stays
+   * atomic on ownership or state mismatches.
+   */
+  async markRecoveryRecordedBatch(values: readonly unknown[]): Promise<DurablePiRuntimeEffect[]> {
     this.requireReady();
-    const owner = parseDurablePiRuntimeEffectOwner(value);
-    if (!owner) throw new Error("Invalid Pi runtime effect recovery owner.");
+    if (values.length === 0) return [];
+    const owners: DurablePiRuntimeEffectOwner[] = [];
+    for (const value of values) {
+      const owner = parseDurablePiRuntimeEffectOwner(value);
+      if (!owner) throw new Error("Invalid Pi runtime effect recovery owner.");
+      owners.push(owner);
+    }
     const recordedAt = this.currentTime();
-    const local = this.localUnknown.get(owner.effectId);
-    const recovered = this.transaction((sql) => {
-      const row = sql.getEffectById.get(owner.effectId) as EffectRow | undefined;
-      const durable = row ? rowToEffect(row) : undefined;
-      if (!durable || !ownerMatches(durable, owner) || (local && !ownerMatches(local, owner))) {
-        throw new Error("Pi runtime effect recovery ownership mismatch.");
+    const { recovered, clearedEffectIds } = this.transaction((sql) => {
+      const results: DurablePiRuntimeEffect[] = [];
+      const cleared: string[] = [];
+      let changed = false;
+      for (const owner of owners) {
+        const local = this.localUnknown.get(owner.effectId);
+        const row = sql.getEffectById.get(owner.effectId) as EffectRow | undefined;
+        const durable = row ? rowToEffect(row) : undefined;
+        if (!durable || !ownerMatches(durable, owner) || (local && !ownerMatches(local, owner))) {
+          throw new Error("Pi runtime effect recovery ownership mismatch.");
+        }
+        const effect = local ?? durable;
+        if (effect.recoveryRecordedAt !== undefined) {
+          results.push(structuredClone(effect));
+          cleared.push(owner.effectId);
+          continue;
+        }
+        if (!isPiRuntimeEffectTerminal(effect.state)) {
+          throw new Error("An active Pi runtime effect cannot be recovery-recorded.");
+        }
+        const next: DurablePiRuntimeEffect = {
+          ...effect,
+          recoveryRecordedAt: Math.max(effect.updatedAt, recordedAt),
+        };
+        sql.markEffectRecoveryRecorded.run(
+          next.state,
+          next.updatedAt,
+          next.terminalDigest ?? TERMINAL_WRITE_UNKNOWN,
+          next.recoveryRecordedAt!,
+          owner.effectId,
+        );
+        changed = true;
+        results.push(structuredClone(next));
+        cleared.push(owner.effectId);
       }
-      const effect = local ?? durable;
-      if (effect.recoveryRecordedAt !== undefined) return structuredClone(effect);
-      if (!isPiRuntimeEffectTerminal(effect.state)) {
-        throw new Error("An active Pi runtime effect cannot be recovery-recorded.");
-      }
-      const next: DurablePiRuntimeEffect = {
-        ...effect,
-        recoveryRecordedAt: Math.max(effect.updatedAt, recordedAt),
-      };
-      sql.markEffectRecoveryRecorded.run(
-        next.state,
-        next.updatedAt,
-        next.terminalDigest ?? TERMINAL_WRITE_UNKNOWN,
-        next.recoveryRecordedAt!,
-        owner.effectId,
-      );
-      sql.bumpRevision.run();
-      return structuredClone(next);
+      if (changed) sql.bumpRevision.run();
+      return { recovered: results, clearedEffectIds: cleared };
     });
-    this.localUnknown.delete(owner.effectId);
+    for (const effectId of clearedEffectIds) {
+      this.localUnknown.delete(effectId);
+    }
     return recovered;
   }
 
   /**
    * A foreground visible-turn commit proves only foreground-lane effects have
-   * a durable Pi result. Child sessions are intentionally in-memory, so their
-   * effects remain pending until an explicit no-repeat recovery boundary is
-   * committed to the foreground journal.
+   * a durable Pi result. Passing `runId` scopes acknowledgement strictly to
+   * that turn so a late ack can never pre-acknowledge a subsequent turn's
+   * effects. Child sessions are intentionally in-memory, so their effects
+   * remain pending until an explicit no-repeat recovery boundary is committed
+   * to the foreground journal.
    */
-  async acknowledgeChatEffectsDurable(chatId: string): Promise<void> {
+  async acknowledgeChatEffectsDurable(chatId: string, runId?: string): Promise<void> {
     this.requireReady();
-    if (!isSafePiRuntimeIdentity(chatId)) {
+    if (
+      !isSafePiRuntimeIdentity(chatId) ||
+      (runId !== undefined && !isSafePiRuntimeIdentity(runId))
+    ) {
       throw new Error("Invalid Pi runtime effect chat acknowledgement.");
     }
     const recordedAt = this.currentTime();
     this.transaction((sql) => {
-      const changes = Number(sql.acknowledgeForegroundChatEffects.run(recordedAt, chatId).changes);
+      const changes = Number(
+        (runId !== undefined
+          ? sql.acknowledgeForegroundRunEffects.run(recordedAt, chatId, runId)
+          : sql.acknowledgeForegroundChatEffects.run(recordedAt, chatId)
+        ).changes,
+      );
       if (changes > 0) sql.bumpRevision.run();
     });
   }

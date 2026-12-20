@@ -5,10 +5,12 @@ import { readFileSync } from "node:fs";
 import {
   AIDEN_MCP_CLIENT_METADATA_URL,
   DEFAULT_MCP_OAUTH_CLIENT_NAME,
+  MCP_OAUTH_LOCALHOST_REDIRECT_URI,
   MCP_OAUTH_REDIRECT_URI,
   explainMcpOAuthFailure,
   mcpApiKeyHeaderValue,
   mcpOAuthClientMetadata,
+  mcpOAuthLoopbackRedirectUri,
 } from "./mcp-oauth-client-metadata.js";
 
 test("default MCP OAuth metadata is a native PKCE loopback client named Aiden Agent", () => {
@@ -18,6 +20,9 @@ test("default MCP OAuth metadata is a native PKCE loopback client named Aiden Ag
   assert.equal(metadata.token_endpoint_auth_method, "none");
   assert.deepEqual(metadata.redirect_uris, [MCP_OAUTH_REDIRECT_URI]);
   assert.match(MCP_OAUTH_REDIRECT_URI, /^http:\/\/127\.0\.0\.1:\d+\/callback$/);
+  assert.equal(MCP_OAUTH_LOCALHOST_REDIRECT_URI, "http://localhost:41390/callback");
+  assert.equal(mcpOAuthLoopbackRedirectUri("localhost"), MCP_OAUTH_LOCALHOST_REDIRECT_URI);
+  assert.equal(mcpOAuthLoopbackRedirectUri("127.0.0.1"), MCP_OAUTH_REDIRECT_URI);
   assert.deepEqual(mcpOAuthClientMetadata("  Codex  ").client_name, "Codex");
 });
 
@@ -32,7 +37,6 @@ test("the checked-in client metadata document describes the client Aiden registe
   const registered = mcpOAuthClientMetadata();
   for (const field of [
     "client_name",
-    "redirect_uris",
     "grant_types",
     "response_types",
     "token_endpoint_auth_method",
@@ -40,6 +44,10 @@ test("the checked-in client metadata document describes the client Aiden registe
   ] as const) {
     assert.deepEqual(document[field], registered[field], field);
   }
+  assert.deepEqual(document.redirect_uris, [
+    MCP_OAUTH_REDIRECT_URI,
+    MCP_OAUTH_LOCALHOST_REDIRECT_URI,
+  ]);
   const clientId = new URL(String(document.client_id));
   assert.equal(clientId.protocol, "https:", "a client ID metadata document URL must be HTTPS");
   assert.notEqual(clientId.pathname, "/", "and must have a path");

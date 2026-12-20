@@ -43,6 +43,7 @@ import {
   assertSlimPackagedEntries,
   assertPackagedSubagentInferenceWorkerEntries,
   assertPackagedLocalSpeechWorkerEntries,
+  assertPackagedSqlitePreflightWorkerEntries,
   assertPackagedNodePtyHelperEntries,
   assertNodePtySpawnHelperMode,
   assertSamePackagedArtifactIdentity,
@@ -55,6 +56,7 @@ import {
   verifyPackagedSlimness,
   verifyPackagedSubagentInferenceWorker,
   verifyPackagedLocalSpeechWorker,
+  verifyPackagedSqlitePreflightWorker,
   verifyPackagedMetalSpeechEngine,
   PACKAGED_METAL_SPEECH_ENTRIES,
   verifyPackagedSpeechResources,
@@ -1122,6 +1124,39 @@ test("package verifier requires inherited microphone access on Electron helpers"
       ),
     /pinned inherited set/u,
   );
+});
+
+test("package verifier requires the Bot SQLite preflight worker", async () => {
+  assert.doesNotThrow(() =>
+    assertPackagedSqlitePreflightWorkerEntries(["/build/main/sqlite-preflight-worker.js"]),
+  );
+  assert.throws(
+    () => assertPackagedSqlitePreflightWorkerEntries([]),
+    /missing the Bot SQLite preflight worker/u,
+  );
+  const temporaryRoot = await mkdtemp(
+    path.join(os.tmpdir(), "aiden-sqlite-preflight-worker-asar-"),
+  );
+  const root = await realpath(temporaryRoot);
+  const source = path.join(root, "source");
+  const workerDirectory = path.join(source, "build", "main");
+  try {
+    await mkdir(workerDirectory, { recursive: true });
+    await writeFile(path.join(workerDirectory, "sqlite-preflight-worker.js"), "export {};\n");
+    const packedAsar = path.join(root, "packed.asar");
+    await createPackage(source, packedAsar);
+    await assert.doesNotReject(verifyPackagedSqlitePreflightWorker(packedAsar));
+    const unpackedAsar = path.join(root, "unpacked.asar");
+    await createPackageWithOptions(source, unpackedAsar, {
+      unpack: "**/sqlite-preflight-worker.js",
+    });
+    await assert.rejects(
+      verifyPackagedSqlitePreflightWorker(unpackedAsar),
+      /bounded packed regular file/u,
+    );
+  } finally {
+    await rm(temporaryRoot, { recursive: true, force: true });
+  }
 });
 
 test("package verifier requires the local VCC worker and pinned attribution", async () => {
