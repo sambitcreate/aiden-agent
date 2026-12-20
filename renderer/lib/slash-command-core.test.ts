@@ -144,6 +144,23 @@ test("optimistic skill clearing restores only the rejected send it still owns", 
     replacement,
     "a rejected send cannot overwrite a newer skill choice",
   );
+
+  // Restoring a taken-back prompt's skill populates an empty composer without overwriting a replacement.
+  const emptyState = { selected: undefined, revision: 10 };
+  assert.deepEqual(selectedSkillComposerReducer(emptyState, { type: "restore", selected }), {
+    selected,
+    revision: 11,
+  });
+  assert.deepEqual(
+    selectedSkillComposerReducer(
+      { selected: replacement, revision: 12 },
+      {
+        type: "restore",
+        selected,
+      },
+    ),
+    { selected: replacement, revision: 12 },
+  );
 });
 
 test("rejected send reconciliation retains submitted and newer composer payloads", () => {
