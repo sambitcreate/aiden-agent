@@ -19,8 +19,8 @@ export const scheduledTaskApplicationService = createScheduledTaskApplicationSer
   setSettings: (patch) => configStore.setSettings(patch),
   getWorkspace: (id) => configStore.getWorkspace(id),
   listMcpServers: () => configStore.listMcpServers(),
-  validateMcpSelection: (configured, selected) => {
-    selectedMcpServers(configured, selected);
+  validateMcpSelection: (configured, selected, workspaceId) => {
+    selectedMcpServers(configured, selected, { workspaceId });
   },
   listScripts: listScheduledScripts,
   nextRuns: nextScheduledRuns,

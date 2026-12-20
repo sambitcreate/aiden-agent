@@ -1958,6 +1958,27 @@ final class AidenRemoteClient: @unchecked Sendable {
         return value
     }
 
+    func appProposal(chatId: String, proposalId: String) async throws -> AidenAppProposalView {
+        guard chatId.wholeMatch(of: /^[A-Za-z0-9._:-]{1,128}$/) != nil,
+              proposalId.wholeMatch(of: /^[A-Za-z0-9_-]{1,128}$/) != nil else {
+            throw AidenRemoteClientError.invalidResponse
+        }
+        let value: AidenAppProposalView = try await send(method: "GET", path: ["chats", chatId, "proposals", proposalId])
+        guard value.isWireSafe, value.id == proposalId, value.chatId == chatId else { throw AidenRemoteClientError.invalidResponse }
+        return value
+    }
+
+    func respondAppProposal(chatId: String, proposalId: String, decision: AidenAppProposalDecision) async throws -> AidenAppProposalView {
+        guard chatId.wholeMatch(of: /^[A-Za-z0-9._:-]{1,128}$/) != nil,
+              proposalId.wholeMatch(of: /^[A-Za-z0-9_-]{1,128}$/) != nil,
+              decision.isWireSafe else {
+            throw AidenRemoteClientError.invalidResponse
+        }
+        let value: AidenAppProposalView = try await send(method: "POST", path: ["chats", chatId, "proposals", proposalId], body: decision)
+        guard value.isWireSafe, value.id == proposalId, value.chatId == chatId else { throw AidenRemoteClientError.invalidResponse }
+        return value
+    }
+
     func taskProgress(chatId: String) async throws -> AidenRemoteChatTaskProgress {
         let value: AidenRemoteChatTaskProgress = try await send(
             method: "GET",
@@ -4469,6 +4490,70 @@ final class AidenRemoteClient: @unchecked Sendable {
             throw AidenRemoteClientError.invalidResponse
         }
         return result
+    }
+
+    // MARK: Revision 75 (push:alerts)
+
+    func registerPush(
+        _ registration: AidenRemotePushRegistration,
+        idempotencyKey: UUID = UUID()
+    ) async throws -> AidenRemotePushRegistrationResponse {
+        try await send(
+            method: "PUT",
+            path: ["device", "push"],
+            body: registration,
+            headers: idempotencyHeaders(idempotencyKey)
+        )
+    }
+
+    func unregisterPush(
+        idempotencyKey: UUID = UUID()
+    ) async throws -> AidenRemotePushDisableResponse {
+        try await send(
+            method: "DELETE",
+            path: ["device", "push"],
+            headers: idempotencyHeaders(idempotencyKey)
+        )
+    }
+
+    func sendTestPush(
+        idempotencyKey: UUID = UUID()
+    ) async throws -> AidenRemotePushTestResponse {
+        try await send(
+            method: "POST",
+            path: ["device", "push", "test"],
+            headers: idempotencyHeaders(idempotencyKey),
+            acceptedStatus: [202]
+        )
+    }
+
+    func registerLiveActivityPushToken(
+        runId: String,
+        token: String,
+        idempotencyKey: UUID = UUID()
+    ) async throws {
+        try validateSafeIdentifier(runId, maximumScalars: AidenRemoteProtocol.maxIdentifierLength)
+        let encoded = try JSONEncoder().encode(AidenRemoteLiveActivityTokenRequest(token: token))
+        try await sendWithoutResponse(
+            method: "PUT",
+            path: ["device", "push", "live-activities", runId],
+            body: encoded,
+            headers: idempotencyHeaders(idempotencyKey),
+            acceptedStatus: [204]
+        )
+    }
+
+    func removeLiveActivityPushToken(
+        runId: String,
+        idempotencyKey: UUID = UUID()
+    ) async throws {
+        try validateSafeIdentifier(runId, maximumScalars: AidenRemoteProtocol.maxIdentifierLength)
+        try await sendWithoutResponse(
+            method: "DELETE",
+            path: ["device", "push", "live-activities", runId],
+            headers: idempotencyHeaders(idempotencyKey),
+            acceptedStatus: [204]
+        )
     }
 
     private func eventStream(
