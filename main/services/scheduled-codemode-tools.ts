@@ -96,6 +96,7 @@ export async function assembleScheduledCodemodeTools(
     const servers = selectedMcpServers(
       await dependencies.listMcpServers(),
       toolPolicy.mcpServerIds,
+      { workspaceId },
     );
     if (toolPolicy.mcpServerBindings) {
       assertScheduledMcpServerBindings(servers, toolPolicy.mcpServerBindings);

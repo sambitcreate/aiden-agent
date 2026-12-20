@@ -27,8 +27,8 @@ export const scheduledTaskApplicationService = createScheduledTaskApplicationSer
   },
   listMcpServers: () => configStore.listMcpServers(),
   webSearchAvailability: () => webSearchService.availability(),
-  validateMcpSelection: (configured, selected) => {
-    selectedMcpServers(configured, selected);
+  validateMcpSelection: (configured, selected, workspaceId) => {
+    selectedMcpServers(configured, selected, { workspaceId });
   },
   listScripts: listScheduledScripts,
   nextRuns: nextScheduledRuns,

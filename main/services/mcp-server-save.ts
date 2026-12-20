@@ -41,8 +41,8 @@ export interface SaveConfiguredMcpServerOptions {
   /**
    * The save comes from the Settings editor (including its sign-in and
    * provider-consent steps), where the person sees the address or command, so
-   * kept values may follow an address or command change. Implied by
-   * `approveLaunch`.
+   * kept values may follow an address or command change. Defaults to
+   * `approveLaunch`; pass false to approve a launch without moving values.
    */
   fromEditor?: boolean;
 }
@@ -77,7 +77,7 @@ async function stageForSave(
   // Additive only: nothing the configured record resolves changes until
   // the new record is published.
   const staged = await stageStoredMcpFieldSecrets(serverId, plan, isCurrent, {
-    fromEditor: options.approveLaunch === true || options.fromEditor === true,
+    fromEditor: options.fromEditor ?? options.approveLaunch === true,
     current,
   });
   const baseline = mcpFieldSecretCleanupBaseline(current, plan);

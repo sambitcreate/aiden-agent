@@ -91,7 +91,11 @@ export interface ScheduledTaskApplicationDependencies {
   ): Promise<AppSettings & ScheduledNotificationAppSettings>;
   getWorkspace(id: string): Promise<Workspace | undefined>;
   listMcpServers(): Promise<McpServer[]>;
-  validateMcpSelection(configured: readonly McpServer[], selected: readonly string[]): void;
+  validateMcpSelection(
+    configured: readonly McpServer[],
+    selected: readonly string[],
+    workspaceId?: string,
+  ): void;
   listScripts(input: { workspaceRoot?: string }): Promise<string[]>;
   nextRuns(cron: string, timezone: string, count: number): number[];
   systemTimezone(): string;
@@ -258,9 +262,11 @@ export function createScheduledTaskApplicationService(
     });
     await validateInput(input, scriptName);
     if (effectiveTrigger?.kind === "mcp_event") {
-      dependencies.validateMcpSelection(await dependencies.listMcpServers(), [
-        effectiveTrigger.serverId,
-      ]);
+      dependencies.validateMcpSelection(
+        await dependencies.listMcpServers(),
+        [effectiveTrigger.serverId],
+        input.workspaceId,
+      );
     }
     if (scriptName !== undefined) {
       const selected = input.scriptSelection
