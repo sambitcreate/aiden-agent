@@ -1,19 +1,40 @@
 import "../../main/bots/test-dom";
 import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
 import { afterEach, test } from "node:test";
 import * as React from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { useSearch } from "@tanstack/react-router";
+import { DISABLED_APP_CAPABILITIES, type AppCapabilities } from "../../lib/app-capabilities";
 import {
   availableSettingsPages,
   pageFor,
+  settingsTabFor,
   type SettingsPageEntry,
   type SettingsSection,
 } from "../../lib/settings-section";
+import { settingsDescriptions } from "../../shared/settings-descriptions";
 import { CommandSystemProvider } from "../../lib/command-system";
+import { installBotTestIpc } from "../../main/bots/test-dom";
+import { TooltipProvider } from "../ui";
 import { SplitView, useSplitViewSidebar } from "../ui-split-view";
 import { SettingsSidebar } from "./settings-sidebar";
-import { SettingsPage, SettingsPageTabs } from "./settings-page";
+import { SettingsPage, SettingsPageHeading, SettingsPageTabs } from "./settings-page";
+
+registerHooks({
+  resolve(specifier, context, next) {
+    if (specifier.endsWith(".css"))
+      return { url: "data:text/javascript,export%20default%20%7B%7D", shortCircuit: true };
+    return next(specifier, context);
+  },
+});
+
+const { SettingsView } = await import("../../main/settings-view");
+const { mountWithBotRouter } = await import("../../main/bots/test-providers");
+const { EnvironmentPanelProvider } = await import("../environment-panel");
+const { WorkspaceProvider } = await import("../../lib/workspace-context");
+const { WorkspaceTerminalProvider } = await import("../terminal-drawer");
 
 afterEach(cleanup);
 
@@ -167,7 +188,7 @@ test("settings sidebar uses one roving Tab stop with ArrowUp, ArrowDown, Home, a
 
   const nav = screen.getByRole("navigation", { name: "Settings" });
   const items = Array.from(nav.querySelectorAll<HTMLButtonElement>("[data-roving-item]"));
-  assert.equal(items.length, 11);
+  assert.equal(items.length, 12);
   // Only the active item is in the Tab order.
   const tabbable = items.filter((item) => item.getAttribute("tabindex") !== "-1");
   assert.deepEqual(
@@ -179,10 +200,10 @@ test("settings sidebar uses one roving Tab stop with ArrowUp, ArrowDown, Home, a
   fireEvent.keyDown(items[0]!, { key: "ArrowDown" });
   assert.equal(document.activeElement, items[1]);
   fireEvent.keyDown(items[1]!, { key: "End" });
+  assert.equal(document.activeElement, items[11]);
+  fireEvent.keyDown(items[11]!, { key: "ArrowUp" });
   assert.equal(document.activeElement, items[10]);
-  fireEvent.keyDown(items[10]!, { key: "ArrowUp" });
-  assert.equal(document.activeElement, items[9]);
-  fireEvent.keyDown(items[9]!, { key: "Home" });
+  fireEvent.keyDown(items[10]!, { key: "Home" });
   assert.equal(document.activeElement, items[0]);
 });
 
@@ -219,4 +240,318 @@ test("selecting a sidebar page below 700px collapses the compact overlay and foc
     );
   });
   assert.equal(document.activeElement, screen.getByRole("heading", { level: 1 }));
+});
+
+test("SettingsPageHeading defaults to a block wrapper, h1, and small p with optional descriptionId and headingRef", () => {
+  const headingRef = React.createRef<HTMLHeadingElement>();
+  const { container } = render(
+    <SettingsPageHeading
+      title="Web Search"
+      description="Search current information in attended conversations."
+      descriptionId="web-search-desc"
+      headingId="web-search-heading"
+      headingRef={headingRef}
+    />,
+  );
+  const headingBlock = container.querySelector("div.settings-page-heading");
+  assert.ok(
+    headingBlock,
+    "renders a div.settings-page-heading by default (not a nested header landmark)",
+  );
+  assert.equal(container.querySelector("header"), null);
+
+  const heading = screen.getByRole("heading", { level: 1, name: "Web Search" });
+  assert.equal(heading.id, "web-search-heading");
+  assert.equal(heading.getAttribute("tabindex"), "-1");
+  assert.equal(headingRef.current, heading);
+  headingRef.current?.focus();
+  assert.equal(document.activeElement, heading);
+
+  const description = headingBlock.querySelector("p");
+  assert.ok(description, "renders description as <p> by default");
+  assert.equal(description.id, "web-search-desc");
+  assert.ok(description.classList.contains("text-small"));
+  assert.ok(description.classList.contains("text-secondary"));
+});
+
+const SETTINGS_TEST_CAPABILITIES: AppCapabilities = {
+  ...DISABLED_APP_CAPABILITIES,
+  platform: "darwin",
+  computerUse: true,
+  devices: true,
+  botComputers: true,
+  hooks: true,
+  mcpServer: true,
+  geminiLive: true,
+  bots: true,
+};
+
+const WEB_SEARCH_SNAPSHOT = {
+  settings: {
+    version: 2,
+    enabled: true,
+    selection: { mode: "automatic", route: [], fallbackOn: ["transient", "quota"] },
+    providerConfig: {},
+  },
+  providers: [],
+  selection: { mode: "automatic", route: [], fallbackOn: ["transient", "quota"] },
+  route: [],
+  routeReadiness: [],
+  existingAuth: {
+    options: [],
+    status: { targetProviderId: "openai", state: "not-consented", configured: false },
+  },
+};
+
+function installSettingsIpc(handlers: Record<string, (...args: unknown[]) => unknown> = {}) {
+  const calls = installBotTestIpc({
+    "settings:get": () => ({}),
+    "settings:set": (patch: unknown) => patch,
+    "settings:getAppearanceState": () => ({ appearance: null, pending: false }),
+    "shortcut:get": () => null,
+    "workspaces:list": () => [],
+    "chats:list": () => [],
+    "app:renderer-ready": () => null,
+    "browser:link-preference": () => "ask",
+    "providers:list": () => [],
+    // A failed Codex status read remounts the status panel on every retry.
+    "providers:auth:status": () => ({
+      id: "openai-codex",
+      name: "OpenAI Codex",
+      authName: "OpenAI (ChatGPT Plus/Pro)",
+      configured: false,
+      needsAttention: false,
+      models: [],
+    }),
+    "providers:catalogStatus": () => ({ source: "bundled", fetchedAt: null }),
+    "skills:list": () => [],
+    "skillCatalog:list": () => [],
+    "mcp:list": () => [],
+    "mcp:presets": () => [],
+    "mcp:liveStatus": () => [],
+    "mcp:dependents": () => ({ schedules: [], bots: [] }),
+    "mcp:launchApprovals": () => [],
+    "hooks:list": () => null,
+    "webSearch:get": () => WEB_SEARCH_SNAPSHOT,
+    "localModels:list": () => [],
+    "localVoice:status": () => ({ ready: true, error: null }),
+    "voice:resolveProvider": () => ({ kind: "needs-setup", reason: "no-local-model" }),
+    ...handlers,
+  });
+  const api = window.aidenAPI as unknown as Record<string, unknown>;
+  api.nativeTheme = {
+    getInfo: async () => ({ themeSource: "system", shouldUseDarkColors: false }),
+    onChanged: () => () => undefined,
+    setThemeSource: async () => undefined,
+  };
+  api.systemPreferences = {
+    getMediaAccessStatus: async () => "granted",
+    askForMediaAccess: async () => true,
+  };
+  return calls;
+}
+
+function SettingsRoute() {
+  const search = useSearch({ strict: false }) as { section?: SettingsSection };
+  return <SettingsView initialSection={search.section} />;
+}
+
+async function mountSettings(section: SettingsSection, capabilities = SETTINGS_TEST_CAPABILITIES) {
+  // Earlier sidebar tests leave the compact width in place; mount these at desktop width.
+  Object.defineProperty(window, "innerWidth", { value: 1280, configurable: true });
+  await mountWithBotRouter(
+    <WorkspaceProvider>
+      <WorkspaceTerminalProvider>
+        <EnvironmentPanelProvider>
+          <TooltipProvider>
+            <SettingsRoute />
+          </TooltipProvider>
+        </EnvironmentPanelProvider>
+      </WorkspaceTerminalProvider>
+    </WorkspaceProvider>,
+    {
+      initialPath: `/settings?section=${section}`,
+      capabilities,
+    },
+  );
+}
+
+function settingsPage(): HTMLElement {
+  const page = document.querySelector<HTMLElement>(".settings-page");
+  assert.ok(page, "a settings page is rendered");
+  return page;
+}
+
+function pageHeading() {
+  const page = settingsPage();
+  const headings = within(page).getAllByRole("heading", { level: 1 });
+  const wrapper = page.querySelector<HTMLElement>(".settings-page-heading");
+  assert.ok(wrapper, "the destination heading uses SettingsPageHeading");
+  const description = wrapper.querySelector<HTMLElement>("p");
+  assert.ok(description, "the destination heading renders its description as <p>");
+  return { headings, wrapper, description };
+}
+
+test("SettingsPage renders the shared heading with one h1 and forwards descriptionId", () => {
+  render(
+    <SettingsPage
+      title="Storage"
+      description="See how much disk Aiden uses on this computer."
+      descriptionId="storage-description"
+    >
+      <p>Body</p>
+    </SettingsPage>,
+  );
+  const { headings, description } = pageHeading();
+  assert.deepEqual(
+    headings.map((heading) => heading.textContent),
+    ["Storage"],
+  );
+  assert.equal(description.id, "storage-description");
+  assert.ok(description.classList.contains("text-small"));
+  assert.ok(description.classList.contains("text-secondary"));
+  assert.ok(screen.getByText("Body"));
+});
+
+test("every Settings destination mounts one page heading wired to the shared description catalog", async () => {
+  installSettingsIpc();
+  const descriptions = settingsDescriptions("Mac");
+  const capabilities = {
+    computerUse: true,
+    devices: true,
+    botComputers: true,
+    hooks: true,
+    mcpServer: true,
+    geminiLive: true,
+    bots: true,
+  };
+  const pages = availableSettingsPages(capabilities);
+
+  for (const page of pages) {
+    for (const section of page.tabs) {
+      await mountSettings(section);
+      if (section === "websearch") {
+        await screen.findByRole("heading", { level: 2, name: "Web Search" });
+      }
+      const { headings, description } = pageHeading();
+      assert.deepEqual(
+        headings.map((heading) => heading.textContent),
+        [page.title],
+        `${section} renders one destination h1`,
+      );
+      const owningTab = settingsTabFor(page, section);
+      assert.equal(
+        description.textContent,
+        descriptions[owningTab],
+        `${section} visible description matches the shared catalog`,
+      );
+      assert.ok(
+        description.classList.contains("text-small"),
+        `${section} description is text-small`,
+      );
+      assert.ok(
+        description.classList.contains("text-secondary"),
+        `${section} description is secondary copy`,
+      );
+      cleanup();
+    }
+  }
+});
+
+test("storage and Connections descriptions use the host noun in the rendered heading", async () => {
+  installSettingsIpc();
+  await mountSettings("storage");
+  assert.equal(pageHeading().description.textContent, settingsDescriptions("Mac").storage);
+  assert.match(pageHeading().description.textContent ?? "", /this Mac/u);
+  cleanup();
+
+  await mountSettings("remoteAccess", { ...SETTINGS_TEST_CAPABILITIES, platform: "linux" });
+  assert.equal(
+    pageHeading().description.textContent,
+    settingsDescriptions("computer").remoteAccess,
+  );
+  assert.match(pageHeading().description.textContent ?? "", /this computer/u);
+});
+
+test("searching for Links opens Preferences with Appearance's description, not the anchor copy", async () => {
+  installSettingsIpc();
+  await mountSettings("providers");
+  const search = screen.getByRole("searchbox", { name: "Search settings" });
+  fireEvent.change(search, { target: { value: "links" } });
+  const nav = screen.getByRole("navigation", { name: "Settings" });
+  fireEvent.click(within(nav).getByRole("button", { name: "Preferences" }));
+  await waitFor(() => {
+    const { headings, description } = pageHeading();
+    assert.deepEqual(
+      headings.map((heading) => heading.textContent),
+      ["Preferences"],
+    );
+    assert.equal(description.textContent, settingsDescriptions("Mac").appearance);
+  });
+});
+
+test("sidebar search finds Skills by load and chats and Web Search by reads", async () => {
+  installSettingsIpc();
+  await mountSettings("providers");
+  const search = screen.getByRole("searchbox", { name: "Search settings" });
+  const nav = screen.getByRole("navigation", { name: "Settings" });
+  for (const [term, expectedRow] of [
+    ["load", "Skills & Connectors"],
+    ["chats", "Skills & Connectors"],
+    ["reads", "Web & Media"],
+  ] as const) {
+    fireEvent.change(search, { target: { value: term } });
+    assert.ok(
+      within(nav).getByRole("button", { name: expectedRow }),
+      `searching ${term} keeps ${expectedRow}`,
+    );
+  }
+});
+
+test("migrated pages keep their user-facing copy and Web Search keeps its disclosure width", async () => {
+  installSettingsIpc();
+  for (const [section, copy] of [
+    ["providers", "Choose which AI services Aiden can use for chat."],
+    ["mcp", "Connect apps and tool servers the assistant can use."],
+    [
+      "shortcut",
+      "One command map powers the app, command palette, menus, and these controls. Global shortcuts work while Aiden is in the background.",
+    ],
+  ] as const) {
+    await mountSettings(section);
+    assert.equal(pageHeading().description.textContent, copy, `${section} keeps its copy`);
+    cleanup();
+  }
+
+  await mountSettings("websearch");
+  await screen.findByRole("heading", { level: 2, name: "Web Search" });
+  const description = document.getElementById("web-search-master-description");
+  assert.ok(description, "Web Search keeps its master description id");
+  assert.equal(description.textContent, settingsDescriptions("Mac").websearch);
+  assert.ok(description.classList.contains("max-w-xl"));
+  assert.equal(
+    screen.getByRole("switch", { name: "Allow Web Search" }).getAttribute("aria-describedby"),
+    "web-search-master-description",
+  );
+});
+
+test("the Transcription models subpage stays an h2 so Voice & Speech keeps one page h1", async () => {
+  installSettingsIpc();
+  await mountSettings("voice");
+  const page = settingsPage();
+  assert.deepEqual(
+    within(page)
+      .getAllByRole("heading", { level: 1 })
+      .map((heading) => heading.textContent),
+    ["Voice & Speech"],
+  );
+  fireEvent.click(await screen.findByRole("button", { name: /Manage Models/u }));
+  await screen.findByRole("heading", { level: 2, name: "Transcription models" });
+  assert.deepEqual(
+    within(page)
+      .getAllByRole("heading", { level: 1 })
+      .map((heading) => heading.textContent),
+    ["Voice & Speech"],
+  );
+  assert.equal(screen.queryByRole("heading", { level: 1, name: "Transcription models" }), null);
 });

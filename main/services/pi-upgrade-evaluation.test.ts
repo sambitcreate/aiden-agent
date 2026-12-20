@@ -552,7 +552,7 @@ test("operator advancement command is registered and uses the guarded store", as
   assert.match(llmText, /createInMemoryPiSession/u);
   assert.match(llmText, /piJournalless = true/u);
   assert.match(llmText, /!piJournalless[\s\S]{0,200}markRecoveryRecorded/u);
-  assert.match(llmText, /!piJournalless[\s\S]{0,160}acknowledgeChatEffectsDurable/u);
+  assert.match(llmText, /!piJournalless[\s\S]{0,400}acknowledgeChatEffectsDurable/u);
   const quarantineSites = [
     ...llmText.matchAll(/piCompactionSessionStore\.quarantineChatUntilRecovered/gu),
   ];

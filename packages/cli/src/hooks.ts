@@ -2,9 +2,11 @@
 // The daemon owns one hook service over `<agentDir>/hooks/`, the same module
 // the desktop app runs; `aiden hooks …` talks to it over the daemon socket,
 // or opens the store itself (under the serve lease) when no daemon runs.
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { createHookService, type HookService } from "../../../main/services/hooks/hook-service.js";
+import { HOOK_EVENTS } from "../../../main/services/hooks/hook-types.js";
 import {
   setHookDispatcher,
   type HookListing,
@@ -27,7 +29,7 @@ const DIGEST = /^[0-9a-f]{64}$/u;
 /** At most this much of a test run's output is printed. */
 const TEST_OUTPUT_CHARS = 4_000;
 
-export const cliHooksRoot = (agentDir: string) => join(agentDir, "hooks");
+export const cliHooksRoot = (agentDir: string) => resolve(agentDir, "hooks");
 
 export function createCliHookService(agentDir: string): HookService {
   return createHookService({ root: () => cliHooksRoot(agentDir), homeDir: () => homedir() });
@@ -53,6 +55,49 @@ export async function startCliHooks(agentDir: string): Promise<HookService | und
       `aiden: The hook store could not be read, so tool calls are blocked until it loads: ${error instanceof Error ? error.message : String(error)}\n`,
     );
   }
+  return service;
+}
+
+/**
+ * Hooks for one `aiden run`: the person's hooks and approvals, read from a copy under the run's own
+ * state, so nothing this process records reaches the store a running server owns. The person's store
+ * stays protected from the agent's file tools too.
+ *
+ * Throws when approved hooks can't be used. A server blocks tools until they load again; a run would
+ * skip the prompt's hooks, do nothing, and still look finished.
+ */
+export async function startCliRunHooks(
+  agentDir: string,
+  stateDir: string,
+  workspaceRoot: string,
+): Promise<HookService | undefined> {
+  const source = cliHooksRoot(agentDir);
+  addProtectedAgentConfigRoots([source]);
+  for (const name of ["hooks.json", "hooks-trust.json"]) {
+    let text: string;
+    try {
+      text = await readFile(join(source, name), "utf8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+      throw new Error(`The hook store could not be read: ${(error as Error).message}`, {
+        cause: error,
+      });
+    }
+    await mkdir(cliHooksRoot(stateDir), { recursive: true, mode: 0o700 });
+    await writeFile(join(cliHooksRoot(stateDir), name), text, { mode: 0o600 });
+  }
+  const service = await startCliHooks(stateDir);
+  if (!service) return undefined;
+  const scope: HookScope = { kind: "workspace", workspaceRoot };
+  const { workspaceFiles } = await service.listHooks([scope]);
+  const problems = workspaceFiles.flatMap((file) => file.problems);
+  if (
+    problems.length > 0 &&
+    HOOK_EVENTS.some((event) => service.dispatcher.hasHooks(event, [scope]))
+  )
+    throw new Error(
+      `This folder has approved hooks, but its .aiden/hooks.json can't be used: ${problems.join(" ")}`,
+    );
   return service;
 }
 

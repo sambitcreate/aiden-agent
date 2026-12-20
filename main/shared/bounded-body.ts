@@ -18,13 +18,22 @@ export interface BoundedBodyErrors {
   aborted?(signal: AbortSignal): unknown;
 }
 
+export type ContentLengthMode = "numeric" | "strict-digits";
+
 export interface BoundedBodyOptions {
   readonly maxBytes: number;
   readonly signal?: AbortSignal;
+  readonly contentLengthMode?: ContentLengthMode;
   readonly errors: BoundedBodyErrors;
 }
 
-function cancelQuietly(
+const utf8Decoder = new TextDecoder();
+
+/**
+ * Start cancellation without waiting for the underlying source to acknowledge
+ * it, and swallow cleanup rejections or synchronous throws.
+ */
+export function cancelResponseBody(
   source: { cancel(reason?: unknown): Promise<void> } | null | undefined,
 ): void {
   try {
@@ -32,6 +41,19 @@ function cancelQuietly(
   } catch {
     // Cleanup is best effort, including sources that throw synchronously.
   }
+}
+
+function exceedsDeclaredContentLength(
+  response: Response,
+  maxBytes: number,
+  mode: ContentLengthMode,
+): boolean {
+  const raw = response.headers.get("content-length");
+  if (mode === "strict-digits") {
+    return raw !== null && /^\d+$/u.test(raw) && Number(raw) > maxBytes;
+  }
+  const declared = Number(raw);
+  return Number.isFinite(declared) && declared > maxBytes;
 }
 
 function abortReason(signal: AbortSignal, errors: BoundedBodyErrors): unknown {
@@ -64,11 +86,10 @@ async function readChunk(
 
 export async function readBoundedBody(
   response: Response,
-  { maxBytes, signal, errors }: BoundedBodyOptions,
+  { maxBytes, signal, contentLengthMode = "numeric", errors }: BoundedBodyOptions,
 ): Promise<Uint8Array> {
-  const declared = Number(response.headers.get("content-length"));
-  if (Number.isFinite(declared) && declared > maxBytes) {
-    cancelQuietly(response.body);
+  if (exceedsDeclaredContentLength(response, maxBytes, contentLengthMode)) {
+    cancelResponseBody(response.body);
     throw errors.tooLarge();
   }
   const body = response.body;
@@ -92,7 +113,7 @@ export async function readBoundedBody(
       chunks.push(chunk.value);
     }
   } catch (error) {
-    cancelQuietly(reader);
+    cancelResponseBody(reader);
     throw error;
   } finally {
     reader.releaseLock();
@@ -105,4 +126,12 @@ export async function readBoundedBody(
     offset += chunk.byteLength;
   }
   return bytes;
+}
+
+export async function readBoundedText(
+  response: Response,
+  options: BoundedBodyOptions,
+): Promise<string> {
+  const bytes = await readBoundedBody(response, options);
+  return utf8Decoder.decode(bytes);
 }

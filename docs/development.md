@@ -26,7 +26,7 @@ Core technologies include Electron 43, React 19, TypeScript, Vite, Tailwind CSS,
 - macOS or a glibc 2.34+ x64/arm64 Linux desktop
 - Node.js 22.22 or newer and npm (CI pins `22.23.4`; use the newest release of your Node line)
 - A C17 compiler (`clang`/`gcc` or Xcode Command Line Tools), plus `pkg-config`, `libsecret-1` headers (`libsecret-1-dev`), and `gio-unix-2.0` headers (`libglib2.0-dev`) on Linux (`rpm` and `libselinux1-dev` for Linux packaging checks)
-- Rust and Cargo with the `rustfmt` and `clippy` components (`rustup`, in `~/.cargo/bin` or on `PATH`, or set `CARGO`; `cargo`, `rust`, `rustfmt`, and `clippy` on Fedora) for macOS Computer Use helper tests, packaged macOS builds, and Linux `native/linux-managed-payload` contract tests (`npm run test:linux-contracts`)
+- Rust and Cargo with the `rustfmt` and `clippy` components (`rustup`, in `~/.cargo/bin` or on `PATH`, or set `CARGO`; `cargo`, `rust`, `rustfmt`, and `clippy` on Fedora) for `npm run check:rust` (`npm run verify:static`), macOS Computer Use helper tests, packaged macOS builds, and Linux `native/linux-managed-payload` contract tests (`npm run test:linux-contracts`)
 - A full Xcode installation for macOS native helpers (`npm run build:native` / `npm run package`), with Xcode 26 or newer required for Apple Foundation Models builds
 - An Apple signing identity only for packaged macOS distribution builds
 
@@ -39,7 +39,7 @@ npm run dev
 
 `npm run dev:sink` opens the development-only component sink, a page of every shared UI primitive in its states with a theme preset and Light/Dark toolbar. See [Component sink](design-guide.md#component-sink).
 
-The development launcher prepares a platform-appropriate **Aiden Agent Dev** runtime that can run beside the installed **Aiden Agent** app. Development uses separate app-data, Chromium session, log, crash, and `~/.aiden-dev` roots; it does not copy production data, register global shortcuts, or check the production update feed by default. Set `AIDEN_DEV_GLOBAL_SHORTCUTS=1` only when a development run intentionally needs the global bindings.
+The development launcher prepares a platform-appropriate **Aiden Agent Dev** runtime that can run beside the installed **Aiden Agent** app. Development uses separate app-data, Chromium session, log, crash, and `~/.aiden-dev` roots; it does not copy production data, register global shortcuts, register the `aiden://` OS URL handler, or check the production update feed by default. Set `AIDEN_DEV_GLOBAL_SHORTCUTS=1` only when a development run intentionally needs the global bindings, and set `AIDEN_DEV_DEEP_LINK_PROTOCOL=1` only when a development or E2E run intentionally needs to register Aiden as the OS handler for `aiden://` (otherwise it would take links from an installed production Aiden Agent). See [Chat links and cross-workspace search](chat-links.md).
 
 Native builds discover the newest compatible full Xcode without changing the machine-wide `xcode-select` setting; `DEVELOPER_DIR` remains available as a per-command override.
 
@@ -68,12 +68,12 @@ Native builds discover the newest compatible full Xcode without changing the mac
 
   See [`android/README.md`](../android/README.md).
 
-- **Headless server (`packages/cli/`)** — `aiden serve` is a serve-only daemon for paired phones and Macs with no interactive terminal UI. Build it from a clone, or verify the attested `aiden-server-keyed-linux-x64-<sha>-<run_id>-<run_attempt>` workflow artifact (`server-bundle.yml@refs/heads/main`), following [`packages/cli/README.md`](../packages/cli/README.md).
+- **Headless server (`packages/cli/`)** — `aiden serve` is a daemon for paired phones and Macs, and `aiden run` does one task from standard input and exits. There is no interactive terminal UI. Build it from a clone, or verify the attested `aiden-server-keyed-linux-x64-<sha>-<run_id>-<run_attempt>` workflow artifact (`server-bundle.yml@refs/heads/main`), following [`packages/cli/README.md`](../packages/cli/README.md).
 
 ## Verify changes
 
 ```bash
-npm run verify:static              # runs test:ci-policy, format:check, type-check, type-check:e2e, type-check:cli, check:rust, lint, and check:aiden-rules
+npm run verify:static              # runs test:ci-policy, format:check, type-check, type-check:e2e, type-check:cli, check:rust, lint, check:aiden-rules, and check:frozen-migrations
 npm test                           # full CI suite (includes lanes needing Ruby, Cargo, Playwright Chromium)
 npm run test:ci-policy             # multi-ecosystem CI manifest inventory, routing, and workflow policy checks
 npm run build:native               # macOS + Xcode only (Apple Foundation Models and CUA-S1 Swift helpers)
@@ -89,7 +89,7 @@ npm run lint
 npm run build
 ```
 
-`npm run verify:static` runs every portable CI policy and static gate with bounded parallelism: `npm run test:ci-policy`, `npm run format:check`, `npm run type-check`, `npm run type-check:e2e`, `npm run type-check:cli`, `npm run check:rust`, `npm run lint`, and `npm run check:aiden-rules`. Running `npm install` configures repository-local `core.hooksPath` to `.githooks` (when no effective `core.hooksPath` is already configured), where `.githooks/pre-commit` checks staged index contents (`oxfmt`, `cargo fmt`, `eslint`, `check:aiden-rules`, and `test:ci-policy` when policy surfaces are staged) and `.githooks/pre-push` runs `npm run verify:static` for non-delete pushes with repository-scoped Git variables such as `GIT_DIR` cleared (Git exports `GIT_DIR` to hooks in linked worktrees, and a test's scratch `git init` would otherwise re-initialize the shared repository as bare). Tests that create throwaway repositories should still strip those variables from the environment they pass to `git`.
+`npm run verify:static` runs every portable CI policy and static gate with bounded parallelism: `npm run test:ci-policy`, `npm run format:check`, `npm run type-check`, `npm run type-check:e2e`, `npm run type-check:cli`, `npm run check:rust`, `npm run lint`, `npm run check:aiden-rules`, and `npm run check:frozen-migrations`. Running `npm install` configures repository-local `core.hooksPath` to `.githooks` (when no effective `core.hooksPath` is already configured), where `.githooks/pre-commit` checks staged index contents (`oxfmt`, `cargo fmt`, `eslint`, `check:aiden-rules`, and `test:ci-policy` when policy surfaces are staged) and `.githooks/pre-push` runs `npm run verify:static` for non-delete pushes with repository-scoped Git variables such as `GIT_DIR` cleared (Git exports `GIT_DIR` to hooks in linked worktrees, and a test's scratch `git init` would otherwise re-initialize the shared repository as bare). Tests that create throwaway repositories should still strip those variables from the environment they pass to `git`.
 
 For Android changes, run from `android/`:
 
@@ -101,7 +101,7 @@ Kotlin compiler warnings and deterministic Android Lint warnings fail the build.
 
 Configure `git config blame.ignoreRevsFile .git-blame-ignore-revs` once per clone so local `git blame` ignores bulk formatting commits. When updating an open PR branch across `main`, merge `origin/main` rather than rebasing, then run `npm run format`.
 
-For faster local iteration, run a scoped lane (`npm run test:ci:core-git`, `npm run test:ci:runtime-subagents`, or `npm run test:ci:renderer-other`).
+For faster local iteration, run incremental split typechecks (`npm run type-check:main`, `npm run type-check:renderer`), related tests (`npm run test:changed`, `npm run test:changed -- --base origin/main`, `npm run test:related -- <paths>`), or a scoped lane (`npm run test:ci:core-git`, `npm run test:ci:runtime-subagents`, or `npm run test:ci:renderer-other`).
 
 For Playwright Electron E2E runs:
 

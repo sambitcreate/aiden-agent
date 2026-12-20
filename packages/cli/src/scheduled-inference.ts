@@ -7,6 +7,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import type { AssistantMessage, AssistantMessageEvent } from "@earendil-works/pi-ai";
 import type { ScheduledTask } from "../../../main/services/types.js";
+import { addProtectedAgentConfigRoots } from "../../../main/services/protected-agent-config-paths.js";
 import { assertScheduledMcpServerBindings } from "../../../main/services/schedule-mcp-binding.js";
 import { withoutMessageThreads } from "../../../main/services/pi-message-threads.js";
 import { daemonSettingsManager } from "./daemon-session-settings.ts";
@@ -16,6 +17,7 @@ import {
   createCliScheduledSessionInstructions,
 } from "./cli-agents-instructions.ts";
 import { createPromptCacheBreakpointsInlineExtension } from "./extensions/prompt-cache-breakpoints.ts";
+import { cliHooksRoot } from "./hooks.ts";
 import { createCliModelRuntime } from "./providers.ts";
 import { createCliMcpPool } from "./mcp.ts";
 import { createCliWebSearch } from "./extensions/web-search.ts";
@@ -127,9 +129,15 @@ export async function runScheduledInference(
     if (pinnedWorkspaceRoot) await assertCanonicalDirectoryIdentity(pinnedWorkspaceRoot);
     const servers = await pool.listServers();
     const selected = (task.mcpServerIds ?? []).map((id) => {
-      // A server switched off for the model fails the run instead of running without it.
+      // A server switched off for the model or restricted to another workspace fails closed.
       const server = servers.find(
-        (item) => item.enabled && mcpServerOffersTools(item) && item.id === id,
+        (item) =>
+          item.enabled &&
+          mcpServerOffersTools(item) &&
+          item.id === id &&
+          (!item.allowedWorkspaceIds?.length ||
+            (task.workspaceId !== undefined &&
+              item.allowedWorkspaceIds.includes(task.workspaceId))),
       );
       if (!server) throw new Error("An approved scheduled MCP connection is unavailable.");
       return server;
@@ -149,6 +157,7 @@ export async function runScheduledInference(
     const tools: AgentTool[] = (
       await Promise.all(selected.map((server) => pool.agentTools(server, combined)))
     ).flat();
+    addProtectedAgentConfigRoots([cliHooksRoot(agentDir)]);
     tools.push(...cliWorkspaceCodingTools(cwd, task.permission !== "full"));
     if (task.webSearchEnabled) {
       const tool = await createCliWebSearch(agentDir).toolForGeneration();

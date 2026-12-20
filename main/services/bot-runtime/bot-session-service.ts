@@ -36,7 +36,11 @@ import type {
 /** Resume options: the person's cost acknowledgement, plus an in-process flag for quiet retries. Never parsed from IPC. */
 export type BotResumeOptions = BotResumeAcknowledgement & { automatic?: true };
 import { reportChatMessageSent } from "../analytics/analytics-feature-reports.js";
-import { botMessageTurnOf, isBotMessageRequestId } from "../../../renderer/shared/bot-messages.js";
+import {
+  BOT_CHAT_BRIDGE_REQUEST_PREFIX,
+  botMessageTurnOf,
+  isBotMessageRequestId,
+} from "../../../renderer/shared/bot-messages.js";
 import { BOT_MESSAGE_INPUT_KIND, type BotMessageInputMetadata } from "./bot-input-entry.js";
 // The Bot turn path: every ingress (desktop, Remote, routines)
 // reaches a Bot's one durable conversation through this service.
@@ -102,7 +106,9 @@ import {
   createBotHarnessHost,
   isBotHarnessHostUnavailable,
   type BotHarnessHost,
+  type BotHarnessHostOptions,
 } from "./harness-host.js";
+import type { SqlitePreflightOptions } from "./sqlite-preflight-client.js";
 
 import {
   inspectLinkedBotWork,
@@ -139,7 +145,7 @@ export type BotNotice =
   /** Precedes a routine's input: the turn is labelled with the routine name. */
   | { notice: "routine"; label: string; requestId: string }
   /** The answer to this submission was `[SILENT]`: kept, but no bubble, preview or unread. */
-  | { notice: "silent"; submissionId: string }
+  | { notice: "silent"; submissionId: string; entryId?: string }
   /** Precedes an input the person never typed (the self-intro prompt): the input is not shown. */
   | { notice: "hidden_input"; requestId: string }
   /** Written on unpause: the routines that fired while the Bot was paused, with Run now. */
@@ -347,6 +353,12 @@ export interface BotSessionService {
   /** Keep the submission's answer for audit but hide it from the chat, preview and unread. */
   markSilent(botId: string, submissionId: string): Promise<void>;
   /**
+   * Atomically consume an unconsumed durable `routine_no_update` marker for
+   * `requestId` so a restart fallback is strictly one-shot and cannot silence
+   * a later retry with the same request ID.
+   */
+  consumeRoutineNoUpdate(botId: string, requestId: string): Promise<boolean>;
+  /**
    * Pause the Bot (idempotent: the first pause's time and origin stay). A
    * running turn is closed and left interrupted, so its questions, hand-offs
    * and approvals are withdrawn and asked again after unpause and Resume.
@@ -448,6 +460,8 @@ export interface BotSessionServiceDeps {
   onSessionOpen?(botId: string): void;
   settings?: HarnessSettings;
   idleCloseMs?: number;
+  /** Opt-in idle `session.sqlite` compaction policy forwarded to `BotHarnessHost`. */
+  idleCompaction?: BotHarnessHostOptions["idleCompaction"];
   now?: () => number;
   onStateChange?(botId: string, state: BotSessionState): void;
   /** `resume` restarted an interrupted turn (not called for replays, blocked or no-op resumes). */
@@ -474,6 +488,8 @@ export interface BotSessionServiceDeps {
   suspendTimeoutMs?: number;
   /** Why a new message may not start: the Bot's month is over its spending limit. */
   spendingRefusal?(botId: string): Promise<string | undefined>;
+  /** Off-thread SQLite startup preflight worker configuration. */
+  sqlitePreflight?: SqlitePreflightOptions;
 }
 
 const ctx = BACKGROUND_CONTEXT;
@@ -586,6 +602,8 @@ export async function createBotSessionService(
     },
     ...(deps.settings === undefined ? {} : { settings: deps.settings }),
     ...(deps.idleCloseMs === undefined ? {} : { idleCloseMs: deps.idleCloseMs }),
+    ...(deps.sqlitePreflight === undefined ? {} : { sqlitePreflight: deps.sqlitePreflight }),
+    ...(deps.idleCompaction === undefined ? {} : { idleCompaction: deps.idleCompaction }),
     ...(deps.now === undefined ? {} : { now: deps.now }),
     ...(deps.onReport === undefined ? {} : { onReport: deps.onReport }),
   });
@@ -664,6 +682,7 @@ export async function createBotSessionService(
     return (
       requestId.startsWith("peer:") ||
       isBotMessageRequestId(requestId) ||
+      requestId.startsWith(BOT_CHAT_BRIDGE_REQUEST_PREFIX) ||
       requestId.startsWith("routine:") ||
       requestId.startsWith(BOT_INTRO_REQUEST_PREFIX) ||
       hiddenSubmissions.has(String(record.id))
@@ -1109,10 +1128,16 @@ export async function createBotSessionService(
       }
       const removedOrphans = await host.sweepOrphans(await deps.knownBotIds());
       const interrupted = await host.interruptedBots();
+      const publishedInterrupted: string[] = [];
       for (const { botId } of interrupted) {
-        publish(botId, await currentState(botId));
+        try {
+          publish(botId, await currentState(botId));
+          publishedInterrupted.push(botId);
+        } catch (error) {
+          deps.onReport?.(botId, error);
+        }
       }
-      return { removedOrphans, interrupted: interrupted.map(({ botId }) => botId) };
+      return { removedOrphans, interrupted: publishedInterrupted };
     },
 
     async peerReceipt(botId, requestId, publication) {
@@ -2078,7 +2103,61 @@ export async function createBotSessionService(
     async markSilent(botId, submissionId) {
       // Appended, not submitted: the Bot may have been paused or interrupted
       // since this reply settled, and a write submission would resume it.
-      await service.appendEntry(botId, BOT_NOTICE_ENTRY_KIND, { notice: "silent", submissionId });
+      const id = Number(submissionId) as SubmissionId;
+      let entryId: string | undefined;
+      if (Number.isSafeInteger(id) && id > 0) {
+        try {
+          const opened = await requireHost().open(botId);
+          const status = await (await opened.harness.submission(id, ctx))?.status(ctx);
+          if (status?.entry !== undefined) entryId = String(status.entry);
+        } catch {
+          // Fall back to submissionId only when the submission lookup is unavailable.
+        }
+      }
+      await service.appendEntry(botId, BOT_NOTICE_ENTRY_KIND, {
+        notice: "silent",
+        submissionId,
+        ...(entryId !== undefined ? { entryId } : {}),
+      });
+    },
+
+    async consumeRoutineNoUpdate(botId, requestId) {
+      if (deleted.has(botId) || !requestId) return false;
+      const { conversation } = await openBot(botId);
+      return conversation.commit(async (tx) => {
+        if (deleted.has(botId) || shuttingDown) return false;
+        let unconsumed = false;
+        let cursor: Cursor | undefined;
+        do {
+          const page = await tx.scanEntries(
+            { conversationId: conversation.id, order: "ascending" },
+            500,
+            cursor,
+          );
+          for (const entry of page.items) {
+            if (
+              !entry.data ||
+              typeof entry.data !== "object" ||
+              Array.isArray(entry.data) ||
+              (entry.data as { requestId?: unknown }).requestId !== requestId
+            ) {
+              continue;
+            }
+            if (entry.kind === "aiden.routine-no-update") {
+              unconsumed = true;
+            } else if (entry.kind === "aiden.routine-no-update-consumed") {
+              unconsumed = false;
+            }
+          }
+          cursor = page.next;
+        } while (cursor !== undefined);
+        if (!unconsumed) return false;
+        await tx.appendEntry(conversation.id, {
+          kind: "aiden.routine-no-update-consumed",
+          data: { requestId },
+        });
+        return true;
+      }, ctx);
     },
 
     async appendEntry(botId, kind, data) {

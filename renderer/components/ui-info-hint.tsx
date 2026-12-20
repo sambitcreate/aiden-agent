@@ -84,6 +84,7 @@ export function InfoHint({
     else show(true);
   };
 
+  // check-aiden-rules: allow no-unreasoned-state-sync dismisses Radix Popover and layer-stack registration when covered by a higher overlay
   React.useEffect(() => {
     if (!covered) return;
     setOpen(false);
