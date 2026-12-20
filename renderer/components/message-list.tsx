@@ -11,9 +11,13 @@ import { latestWorkDetailsStart } from "../lib/work-details";
 import type { WorkDetailsMode } from "../shared/appearance";
 import { EventPresence } from "./event-presence";
 import { SafeMessageBubble } from "./message-bubble";
-import { DraftWorktreeSendStatus } from "./draft-worktree-send-view";
 import type { ActiveWorktreeSend } from "../lib/draft-worktree-send";
-import { AgentNoticeCard } from "./agent-notice-card";
+const LazyDraftWorktreeSendStatus = React.lazy(() =>
+  import("./draft-worktree-send-view").then((m) => ({ default: m.DraftWorktreeSendStatus })),
+);
+const LazyAgentNoticeCard = React.lazy(() =>
+  import("./agent-notice-card").then((m) => ({ default: m.AgentNoticeCard })),
+);
 import type { ReadAloudActionProps } from "./read-aloud-button";
 import {
   DelegatedForkContextMenu,
@@ -47,9 +51,7 @@ import { AskUserQuestionRecap } from "./ask-user-question-recap";
 const LazyWebExtractRecap = React.lazy(() =>
   import("./web-extract-recap").then((m) => ({ default: m.WebExtractRecap })),
 );
-const LazyBrowserRecordingCard = React.lazy(() =>
-  import("./browser-recording-card").then((m) => ({ default: m.BrowserRecordingCard })),
-);
+import { BrowserRecordingCard } from "./browser-recording-card";
 import { reasoningActivityLabel } from "../lib/agent-steps";
 import type { Attachment, ChatMessage } from "../lib/types";
 import type { GrabbedElementContextV1 } from "../shared/browser-element-grab";
@@ -831,11 +833,11 @@ function AssistantResponse({
               <LazyWebExtractRecap recap={step.extraction} />
             </React.Suspense>
           )) ?? []),
-          ...(timeline?.steps.filter(isRecordingStep).map((step) => (
-            <React.Suspense key={`recording-${step.id}`} fallback={null}>
-              <LazyBrowserRecordingCard recording={step.recording} />
-            </React.Suspense>
-          )) ?? []),
+          ...(timeline?.steps
+            .filter(isRecordingStep)
+            .map((step) => (
+              <BrowserRecordingCard key={`recording-${step.id}`} recording={step.recording} />
+            )) ?? []),
           ...(timeline?.steps
             .filter(isQuestionnaireStep)
             .map((step) => (
@@ -913,11 +915,7 @@ function AssistantResponse({
           );
         }
         if (row.kind === "recording") {
-          return (
-            <React.Suspense key={row.key} fallback={null}>
-              <LazyBrowserRecordingCard recording={row.step.recording} />
-            </React.Suspense>
-          );
+          return <BrowserRecordingCard key={row.key} recording={row.step.recording} />;
         }
         if (row.kind === "activity") {
           const rowImages = imageSlots.byRowKey.get(row.key);
@@ -1197,11 +1195,13 @@ const SettledMessageRow = React.memo(function SettledMessageRow({
           renderUiVisual={renderSettledUiVisual ? renderUiVisual : undefined}
         />
       ) : message.notice ? (
-        <AgentNoticeCard
-          notice={message.notice}
-          content={message.content}
-          imageScope={imageScope}
-        />
+        <React.Suspense fallback={null}>
+          <LazyAgentNoticeCard
+            notice={message.notice}
+            content={message.content}
+            imageScope={imageScope}
+          />
+        </React.Suspense>
       ) : (
         <>
           <SafeMessageBubble
@@ -2671,10 +2671,12 @@ const LiveTurnSlot = React.memo(function LiveTurnSlot({
   return (
     <>
       {showDraftWorktreeSend && draftWorktreeSend ? (
-        <DraftWorktreeSendStatus
-          view={draftWorktreeSend.view}
-          onDecide={draftWorktreeSend.decide}
-        />
+        <React.Suspense fallback={null}>
+          <LazyDraftWorktreeSendStatus
+            view={draftWorktreeSend.view}
+            onDecide={draftWorktreeSend.decide}
+          />
+        </React.Suspense>
       ) : suppressLiveActivity ? null : (
         <AgentActivityTransition
           activity={agentActivity}
