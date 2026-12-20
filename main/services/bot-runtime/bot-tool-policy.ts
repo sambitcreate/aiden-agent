@@ -4,6 +4,7 @@ import {
 } from "../../../renderer/shared/bot-workspace-chats.js";
 import { calendarWatchCallAllowed } from "../bot-routine-events/connector-calendar-policy.js";
 import {
+  BOT_CHAT_BRIDGE_REQUEST_PREFIX,
   BOT_MESSAGE_TOOL_NAME,
   botMessageChainOf,
   botMessageTurnOf,
@@ -30,6 +31,8 @@ import {
 // so a connection or skill whose fingerprint changed is refused at call time.
 
 import { botExecutionScope } from "./bot-execution.js";
+import { BOT_ROUTINE_NO_UPDATE_TOOL_NAME } from "../bot-routine-no-update.js";
+import { BOT_AWAIT_EVENT_TOOL_NAME } from "../bot-waits/tool.js";
 import { BOT_PEER_TOOL } from "../bot-peers/tool.js";
 import { botPeerIngress } from "../bot-peers/ingress.js";
 import { BOT_OPEN_WORK_TOOL } from "../bot-open-work/tool.js";
@@ -111,6 +114,8 @@ export interface BotToolTurn {
   routine?: boolean;
   /** Host-owned peer request/return provenance, also restrictive in mixed contexts. */
   peer?: boolean;
+  /** Desktop chat-bridged message via `aiden_bots` (`chat-bridge:`): unattended and non-owner. */
+  chatBridge?: boolean;
   /**
    * Deciding what the chat declares, not whether a call runs: the ambient
    * peer run is ignored so a peer turn declares the chat's fixed tool list.
@@ -131,6 +136,7 @@ export function botTurnOf(
     routine: requestId?.startsWith("routine:") ?? false,
     intro: requestId?.startsWith(BOT_INTRO_REQUEST_PREFIX) ?? false,
     peer: botPeerIngress() || (requestId?.startsWith("peer:") ?? false),
+    chatBridge: requestId?.startsWith(BOT_CHAT_BRIDGE_REQUEST_PREFIX) ?? false,
   };
 }
 
@@ -138,7 +144,7 @@ export function botTurnOf(
 export function botRunUnattended(requestIds: readonly (string | undefined)[]): boolean {
   return requestIds.some((id) => {
     const turn = botTurnOf(id);
-    return turn.routine || turn.retiredIngress || turn.botMessage || turn.peer;
+    return turn.routine || turn.retiredIngress || turn.botMessage || turn.peer || turn.chatBridge;
   });
 }
 
@@ -205,7 +211,11 @@ export function botIngressAllowsTool(
     ].includes(name)
   )
     return false;
-  if (name === BOT_PEER_TOOL && requestIds.some(isBotMessageRequestId)) return false;
+  if (
+    name === BOT_PEER_TOOL &&
+    requestIds.some((id) => isBotMessageRequestId(id) || botTurnOf(id).chatBridge)
+  )
+    return false;
   if (name === BOT_PROPOSE_PLAN_TOOL_NAME || name === BOT_PLAN_STEP_TOOL_NAME)
     return (
       requestIds.length > 0 &&
@@ -217,9 +227,9 @@ export function botIngressAllowsTool(
   if (name === BOT_REQUEST_ACCESS_TOOL_NAME)
     return requestIds.length > 0 && requestIds.every((id) => !botTurnOf(id).intro);
   if (name === BOT_MESSAGE_TOOL_NAME) return botMessageChainOf(requestIds).canSend;
-  // A routine's notepad belongs to routine runs alone: a person's turn, or a
-  // run a person's message joined, never sees it.
-  if (name === ROUTINE_NOTES_TOOL) {
+  // A routine's notepad and quiet-turn signal belong to routine runs alone: a person's turn, or a
+  // run a person's message joined, never sees them.
+  if (name === ROUTINE_NOTES_TOOL || name === BOT_ROUTINE_NO_UPDATE_TOOL_NAME) {
     // A turn reporting that started chats ended is no routine's, though it runs like one.
     return (
       requestIds.length > 0 &&
@@ -231,12 +241,34 @@ export function botIngressAllowsTool(
       )
     );
   }
+  if (name === BOT_AWAIT_EVENT_TOOL_NAME) {
+    return (
+      requestIds.length > 0 &&
+      requestIds.every((requestId) => {
+        const turn = botTurnOf(requestId);
+        return (
+          !turn.intro &&
+          !turn.peer &&
+          !turn.botMessage &&
+          !turn.retiredIngress &&
+          !requestId?.startsWith(BOT_CHAT_ENDING_REQUEST_PREFIX)
+        );
+      })
+    );
+  }
   // A wake-up is the Bot's answer to a person: no routine, event, catch-up or
   // wake-up run sets another one, so a Bot cannot keep itself awake.
   if (name === WAKE_UP_TOOL) {
     return requestIds.every((requestId) => {
       const turn = botTurnOf(requestId);
-      return !turn.routine && !turn.retiredIngress && !turn.intro && !turn.peer && !turn.botMessage;
+      return (
+        !turn.routine &&
+        !turn.retiredIngress &&
+        !turn.intro &&
+        !turn.peer &&
+        !turn.botMessage &&
+        !turn.chatBridge
+      );
     });
   }
   return requestIds.every((requestId) => {
@@ -245,11 +277,14 @@ export function botIngressAllowsTool(
     if (turn.peer)
       return (
         name !== "bot_memory" &&
+        name !== "aiden_usage" &&
+        name !== "bot_list_rules" &&
         name !== SUGGEST_CONNECTION_TOOL_NAME &&
         !UNATTENDED_WITHHELD.has(name)
       );
-    if (turn.retiredIngress || turn.routine || turn.botMessage)
-      return !UNATTENDED_WITHHELD.has(name);
+    if (turn.retiredIngress || turn.botMessage || turn.chatBridge)
+      return name !== "aiden_usage" && name !== "bot_list_rules" && !UNATTENDED_WITHHELD.has(name);
+    if (turn.routine) return !UNATTENDED_WITHHELD.has(name);
     return true;
   });
 }
@@ -269,7 +304,8 @@ export function botIngressRefusal(
   const turns = requestIds.map(botTurnOf);
   const unavailable = `${name} is not available on this turn`;
   const unattended = turns.some(
-    (turn) => turn.routine || turn.retiredIngress || turn.botMessage || turn.peer,
+    (turn) =>
+      turn.routine || turn.retiredIngress || turn.botMessage || turn.peer || turn.chatBridge,
   );
   if (turns.some((turn) => turn.intro))
     return `${unavailable}: the self-introduction uses no tools.`;
@@ -284,6 +320,10 @@ export function botIngressRefusal(
   }
   if (name === BOT_PEER_TOOL) return `${unavailable}: a Bot-message turn cannot ask a peer.`;
   if (name === ROUTINE_NOTES_TOOL) return `${unavailable}: only a routine run has a notepad.`;
+  if (name === BOT_ROUTINE_NO_UPDATE_TOOL_NAME)
+    return `${unavailable}: only a routine run can signal a quiet turn.`;
+  if (name === BOT_AWAIT_EVENT_TOOL_NAME)
+    return `${unavailable}: waits are unavailable on intro, peer, or Bot-message turns.`;
   if (name === WAKE_UP_TOOL)
     return `${unavailable}: only a turn that answers the person can set a wake-up.`;
   if (unattended) {
@@ -324,16 +364,24 @@ export async function botToolVerdict(
 ): Promise<BotToolVerdict> {
   const { authority } = facts;
   if (name === BOT_PEER_TOOL)
-    return verdict(!turn.botMessage, "Approved-peer messaging is off for a Bot-message turn."); // The dedicated host service rechecks the exact named pair/source at every call.
+    return verdict(
+      !turn.botMessage && !turn.chatBridge,
+      "Approved-peer messaging is off for a Bot-message or chat-bridged turn.",
+    ); // The dedicated host service rechecks the exact named pair/source at every call.
   // Chats in workspaces (docs/bots-start-chats.md): never for a peer's words, and
-  // another Bot's message (or a started chat's ending) may follow chats but not start them.
+  // another Bot's message (or a chat-bridged message) may follow chats but not start them.
   if (name === BOT_WORKSPACE_CHATS_TOOL_NAME) {
     if (turn.retiredIngress || turn.peer || (!turn.offer && botPeerIngress())) {
       return { allowed: false, reason: "Chats in workspaces are off on peer turns." };
     }
     return verdict(
-      !(turn.botMessage && (args as { action?: unknown } | undefined)?.action === "start"),
-      "A Bot-message turn can't start chats.",
+      !(
+        (turn.botMessage || turn.chatBridge) &&
+        (args as { action?: unknown } | undefined)?.action === "start"
+      ),
+      turn.chatBridge && !turn.botMessage
+        ? "A chat-bridged turn can't start chats."
+        : "A Bot-message turn can't start chats.",
     );
   }
   if (
@@ -346,7 +394,11 @@ export async function botToolVerdict(
         BOT_PLAN_STEP_TOOL_NAME,
         WAKE_UP_TOOL,
         ROUTINE_NOTES_TOOL,
+        BOT_ROUTINE_NO_UPDATE_TOOL_NAME,
+        BOT_AWAIT_EVENT_TOOL_NAME,
         "bot_memory",
+        "aiden_usage",
+        "bot_list_rules",
         SUGGEST_CONNECTION_TOOL_NAME,
       ].includes(name))
   )
@@ -357,7 +409,7 @@ export async function botToolVerdict(
     };
   if (name === BOT_PROPOSE_PLAN_TOOL_NAME || name === BOT_PLAN_STEP_TOOL_NAME)
     return verdict(
-      turn.retiredIngress !== true && turn.routine !== true,
+      turn.retiredIngress !== true && turn.routine !== true && turn.chatBridge !== true,
       "Plans are off for this Bot turn.",
     );
   if (name === BOT_REQUEST_ACCESS_TOOL_NAME) {
@@ -370,11 +422,14 @@ export async function botToolVerdict(
   }
   if (name === BOT_MESSAGE_TOOL_NAME)
     return verdict(
-      !turn.retiredIngress && !turn.routine,
+      !turn.retiredIngress && !turn.routine && !turn.chatBridge,
       "Messaging other Bots is off for this turn.",
     );
-  if (turn.botMessage && (UNATTENDED_WITHHELD.has(name) || name === WAKE_UP_TOOL))
-    return { allowed: false, reason: "This tool is not available on a Bot-message turn." };
+  if (
+    (turn.botMessage || turn.chatBridge) &&
+    (UNATTENDED_WITHHELD.has(name) || name === WAKE_UP_TOOL)
+  )
+    return { allowed: false, reason: "This tool is not available on an unattended bridged turn." };
   if (name === INSPECT_IMAGE_TOOL_NAME) {
     return verdict(
       !facts.supportsImages && authority.visionProvider !== undefined,
@@ -386,6 +441,16 @@ export async function botToolVerdict(
   // Its own name, look, instructions, check-ins, notifications and model only;
   // outside a run the owner started, every change waits on a card (§4.6).
   if (name === UPDATE_BOT_TOOL_NAME) return { allowed: true };
+  if (name === "aiden_usage")
+    return verdict(
+      !turn.botMessage && !turn.retiredIngress && !turn.chatBridge,
+      "Usage readout is unavailable on this Bot turn.",
+    );
+  if (name === "bot_list_rules")
+    return verdict(
+      !turn.botMessage && !turn.retiredIngress && !turn.chatBridge,
+      "Rules readout is unavailable on this Bot turn.",
+    );
   if (name === WEB_SEARCH_TOOL)
     return verdict(hasCapability(facts, "web"), "Web search is off for this Bot.");
   if (isComputerUseCapabilityTool(name)) {
@@ -475,6 +540,18 @@ export async function botToolVerdict(
     );
   // Writes only the routine's own notes; ingress (`botIngressAllowsTool`) keeps it to routine runs.
   if (name === ROUTINE_NOTES_TOOL) return { allowed: true };
+  if (name === BOT_ROUTINE_NO_UPDATE_TOOL_NAME)
+    return verdict(
+      (turn.offer === true || turn.routine === true) &&
+        turn.peer !== true &&
+        turn.retiredIngress !== true,
+      "Quiet routine signals are only for routine runs.",
+    );
+  if (name === BOT_AWAIT_EVENT_TOOL_NAME)
+    return verdict(
+      turn.retiredIngress !== true && turn.peer !== true && turn.botMessage !== true,
+      "Waits are off for this Bot turn.",
+    );
   // The one `skill` tool loads only the granted skills it was built from.
   if (name === SKILL_TOOL_NAME) {
     const granted = await facts.skillToolNames();
@@ -531,7 +608,7 @@ export async function botToolVerdict(
       }
     }
     if (
-      (turn.routine || turn.retiredIngress || turn.peer) &&
+      (turn.routine || turn.retiredIngress || turn.peer || turn.chatBridge) &&
       composioServiceCallRequiresForeground(args) &&
       isComposioServiceToolDescriptor(await facts.mcpToolDescriptor?.(name))
     ) {

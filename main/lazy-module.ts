@@ -4,6 +4,15 @@
  * importing them during quit.
  */
 
+import { isShutdownCommitted } from "./process-quit-fence.js";
+
+export interface LazyModuleOptions {
+  /** Override the process quit-fence predicate (defaults to the process fence). */
+  isShutdownCommitted?: () => boolean;
+  /** Allow a deliberate teardown-time load (for example diagnostics/soak metrics). */
+  allowLoadAfterShutdown?: boolean;
+}
+
 export interface LazyModule<T> {
   /** Memoized dynamic `import()` loader; retries if a prior import rejected. */
   load(): Promise<T>;
@@ -19,15 +28,24 @@ export interface LazyModule<T> {
   peekOrAwaitInFlight(): Promise<T | undefined>;
 }
 
-export function createLazyModule<T>(loader: () => Promise<T>): LazyModule<T> {
+export function createLazyModule<T>(
+  loader: () => Promise<T>,
+  options: LazyModuleOptions = {},
+): LazyModule<T> {
   let resolved: T | undefined;
   let loaded = false;
   let inflight: Promise<T> | null = null;
+  const shutdownCommitted = options.isShutdownCommitted ?? isShutdownCommitted;
 
   return {
     load(): Promise<T> {
       if (loaded) return Promise.resolve(resolved as T);
       if (inflight) return inflight;
+      if (options.allowLoadAfterShutdown !== true && shutdownCommitted()) {
+        return Promise.reject(
+          new Error("Lazy module load refused after application shutdown committed."),
+        );
+      }
       inflight = Promise.resolve()
         .then(loader)
         .then(

@@ -202,6 +202,7 @@ test("a Bot's browser offers its gateway and the browser tools, without page scr
       "browser",
       "browser_status",
       "browser_open",
+      "browser_close",
       "browser_navigate",
       "browser_resize",
       "browser_set_appearance",

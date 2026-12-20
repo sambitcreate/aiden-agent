@@ -12,6 +12,8 @@
     "resolveJsonModule": true,
     "isolatedModules": true,
     "noEmit": true,
+    "incremental": true,
+    "tsBuildInfoFile": "./build/tsbuildinfo/tsconfig.tsbuildinfo",
     "jsx": "react-jsx",
 
     /* Linting */
@@ -26,5 +28,5 @@
       "*": ["./node_modules/@types/*", "./node_modules/*"]
     }
   },
-  "include": ["renderer", "main", "vite.config.ts", "vite.visual-viewer.config.ts"]
+  "include": ["renderer", "main", "services", "vite.config.ts", "vite.visual-viewer.config.ts"]
 }

@@ -324,8 +324,8 @@ test("renderer turn tokens cross append and generation IPC without an admission 
   assert.match(ipc, /"chat:start",\s*streamId,\s*params,\s*messageTurnId/u);
   const turn = pane.indexOf("const messageTurnId = createChatTurnId()");
   const append = pane.indexOf("turnId: messageTurnId", turn);
-  const generation = pane.indexOf("runGeneration(messageTurnId)", append);
-  assert.ok(turn >= 0 && append > turn && generation > append);
+  const generation = pane.slice(append).search(/runGeneration\(\s*messageTurnId(?:\s*,|\s*\))/u);
+  assert.ok(turn >= 0 && append > turn && generation > 0);
 });
 
 test("main announces normalized settlement only after generation ownership exits", async () => {
@@ -402,6 +402,7 @@ test("replacement chat reads mark bounded wait timeouts for retained renderer re
         beginChatWorkspaceChange: () => () => undefined,
         beginChatDeletion: () => () => undefined,
         cancelChat: async () => undefined,
+        drainPostTurnSettlement: async () => undefined,
       },
       displayImageArtifactStore: {
         availability: () => ({ available: true }),
@@ -983,11 +984,11 @@ test("terminal writes pause across workspace mutations and documents lose PTYs o
   const readyToShow = main.indexOf('createdWindow.once("ready-to-show"', renderProcessGone);
   assert.match(
     main.slice(didStartLoading, renderProcessGone),
-    /terminalService\.closeForWebContents\(createdWebContentsId\)/u,
+    /terminalService\.detachForWebContents\(createdWebContentsId\)/u,
   );
   assert.match(
     main.slice(renderProcessGone, readyToShow),
-    /terminalService\.closeForWebContents\(createdWebContentsId\)/u,
+    /terminalService\.detachForWebContents\(createdWebContentsId\)/u,
   );
 });
 

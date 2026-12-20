@@ -7,6 +7,7 @@ import {
   firstMatchingSettingsSection,
   isSettingsAnchor,
   matchesSettingsSearch,
+  matchingSettingsSections,
   pageFor,
   parseSettingsSearch,
   parseSettingsSection,
@@ -225,6 +226,7 @@ test("accepts known settings deep links and rejects arbitrary search values", ()
   assert.equal(parseSettingsSection("assistant"), undefined);
   assert.equal(parseSettingsSection("remoteAccess"), "remoteAccess");
   assert.equal(parseSettingsSection("memory"), "memory");
+  assert.equal(parseSettingsSection("experiments"), "experiments");
   assert.equal(parseSettingsSection("about"), "about");
   assert.equal(parseSettingsSection("unknown"), undefined);
   assert.equal(parseSettingsSection(["agentSlider"]), undefined);
@@ -275,6 +277,8 @@ test("Web Search navigation advertises provider routing and privacy controls", (
     "fixed",
     "privacy",
     "exa",
+    "searches",
+    "reads",
   ]);
 });
 
@@ -302,6 +306,12 @@ function searchIds(search: string, descriptions: Partial<Record<string, string>>
     matchesSettingsSearch(destination, search, descriptions[destination.id]),
   ).map((destination) => destination.id);
 }
+
+test("settings search keeps the load, chats and reads terms from the shared descriptions", () => {
+  assert.ok(searchIds("load").includes("skills"));
+  assert.ok(searchIds("chats").includes("skills"));
+  assert.ok(searchIds("reads").includes("websearch"));
+});
 
 test("settings search matches every term in any order across title and keywords", () => {
   assert.deepEqual(searchIds("phone connect"), searchIds("connect phone"));
@@ -369,15 +379,15 @@ test("every section lives on exactly one page, and every destination has a secti
   }
 });
 
-test("SETTINGS_PAGES consolidates all 31 sections into 11 pages across 4 groups", () => {
+test("SETTINGS_PAGES consolidates all 32 sections into 12 pages across 4 groups", () => {
   assert.deepEqual(SETTINGS_GROUPS, [
     "Models & AI",
     "Tools & Extensions",
     "Automation & Devices",
     "App",
   ]);
-  assert.equal(SETTINGS_PAGES.length, 11);
-  assert.equal(SETTINGS_SECTIONS.length, 31);
+  assert.equal(SETTINGS_PAGES.length, 12);
+  assert.equal(SETTINGS_SECTIONS.length, 32);
   for (const group of SETTINGS_GROUPS) {
     assert.ok(
       SETTINGS_PAGES.some((page) => page.group === group),
@@ -575,10 +585,29 @@ test("Bots lives under Automation & Devices, collapses to Bots on Linux, and hid
   assert.equal(page?.group, "Automation & Devices");
   assert.deepEqual(page?.tabs, ["bots"]);
   assert.deepEqual(page?.anchors, ["botBubbles"]);
-  for (const term of ["bubbles", "chat heads", "float over apps"]) {
+  assert.ok(
+    searchSidebar("bubbles", LINUX).some(
+      (row) => row.page === "devicesBots" && row.target === "botBubbles",
+    ),
+    "bubbles finds Bots",
+  );
+  for (const term of ["chat heads", "float over apps"]) {
     assert.deepEqual(
       searchSidebar(term, LINUX),
       [{ page: "devicesBots", target: "botBubbles" }],
+      term,
+    );
+  }
+  assert.ok(
+    searchSidebar("chat bubbles", LINUX).some(
+      (row) => row.page === "experiments" && row.target === "experiments",
+    ),
+    "chat bubbles finds Experiments",
+  );
+  for (const term of ["experimental", "turn cards"]) {
+    assert.deepEqual(
+      searchSidebar(term, LINUX),
+      [{ page: "experiments", target: "experiments" }],
       term,
     );
   }
@@ -605,4 +634,62 @@ test("Bots lives under Automation & Devices, collapses to Bots on Linux, and hid
     assert.equal(resolveSettingsSection(id, { ...APPLE_SILICON, bots: false }), "computerUse", id);
   }
   assert.equal(assistantSettingsPages(noBots).join().includes("Bot"), false);
+});
+
+test("matchingSettingsSections returns all matching tabs and anchors in priority order", () => {
+  const connections = pageFor("remoteAccess");
+  assert.deepEqual(matchingSettingsSections(connections, "connect"), [
+    "remoteAccess",
+    "otherApps",
+    "peerHosts",
+  ]);
+  assert.deepEqual(matchingSettingsSections(connections, "other devices"), ["peerHosts"]);
+  assert.deepEqual(matchingSettingsSections(connections, ""), ["remoteAccess"]);
+
+  const approvals = pageFor("approvals");
+  assert.deepEqual(matchingSettingsSections(approvals, "controls"), ["appControls"]);
+
+  const models = pageFor("providers");
+  assert.deepEqual(matchingSettingsSections(models, "providers"), [
+    "providers",
+    "agentSlider",
+    "limits",
+  ]);
+
+  const devicesBots = pageFor("bots");
+  assert.deepEqual(matchingSettingsSections(devicesBots, "bot"), [
+    "bots",
+    "botComputers",
+    "botBubbles",
+    "computerUse",
+    "simulator",
+  ]);
+  assert.deepEqual(matchingSettingsSections(devicesBots, "computers"), ["botComputers"]);
+
+  const skillsConnectors = pageFor("mcp");
+  assert.deepEqual(matchingSettingsSections(skillsConnectors, "connect"), [
+    "mcp",
+    "skills",
+    "hooks",
+  ]);
+
+  const preferences = pageFor("appearance");
+  assert.deepEqual(matchingSettingsSections(preferences, "open links"), ["links"]);
+
+  // Hidden capabilities never appear in matchingSettingsSections.
+  const intelDevicesBots = availableSettingsPages(INTEL_MAC).find(
+    (page) => page.id === "devicesBots",
+  )!;
+  assert.deepEqual(matchingSettingsSections(intelDevicesBots, "lume"), []);
+
+  // firstMatchingSettingsSection always agrees with the first element of matchingSettingsSections.
+  for (const query of ["", "bot", "connect", "open links", "chat controls", "voice & speech"]) {
+    for (const page of availableSettingsPages(APPLE_SILICON)) {
+      assert.equal(
+        firstMatchingSettingsSection(page, query),
+        matchingSettingsSections(page, query)[0],
+        `${page.id} (${query})`,
+      );
+    }
+  }
 });

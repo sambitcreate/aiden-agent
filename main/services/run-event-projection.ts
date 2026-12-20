@@ -9,7 +9,12 @@ import {
   type ToolApprovalDetails,
 } from "../../renderer/shared/assistant.js";
 import { isComputerUseAccessApprovalDetails } from "../../renderer/shared/computer-use-access.js";
-import { parseGenerationTimeline } from "../../renderer/shared/generation-timeline.js";
+import {
+  applyGenerationTimelineStep,
+  parseGenerationTimeline,
+  parseGenerationTimelineStep,
+  type GenerationTimeline,
+} from "../../renderer/shared/generation-timeline.js";
 import { isRecord } from "../shared/guards.js";
 import type { AidenRemoteStreamState } from "./aiden-remote-streams.js";
 
@@ -54,6 +59,8 @@ export function mergeDeltaPayload(
 export interface RunProjectionState {
   toolCounter: number;
   activeTools: Map<string, string[]>;
+  /** Latest full timeline projected onto the wire, used to fold desktop-only step deltas. */
+  timeline?: GenerationTimeline;
 }
 
 export function createRunProjectionState(): RunProjectionState {
@@ -293,9 +300,28 @@ export function projectRunContentNotification(
     const status = phase === "result" ? "succeeded" : "failed";
     return event("tool_finished", { toolId, status }, false, "running");
   }
+  if (channel === "chat:command-output") {
+    // Live command output is an ephemeral, subscriber-only side channel and
+    // must never be written to durable run journals or SSE replay logs.
+    return { kind: "ignored" };
+  }
   if (channel === "chat:timeline") {
     const timeline = parseGenerationTimeline(payload.timeline);
-    return timeline ? event("timeline", { timeline }, false, "running") : { kind: "ignored" };
+    if (!timeline) return { kind: "ignored" };
+    state.timeline = timeline;
+    return event("timeline", { timeline }, false, "running");
+  }
+  if (channel === "chat:timeline-step") {
+    // Incremental timeline deltas stay desktop-IPC-only so Remote journals,
+    // OpenAPI, iOS, and Android keep the closed `timeline: ["timeline"]` shape.
+    if (!state.timeline) return { kind: "ignored" };
+    const step = parseGenerationTimelineStep(payload.step);
+    if (!step) return { kind: "ignored" };
+    const patched = applyGenerationTimelineStep(state.timeline, step);
+    const validated = patched ? parseGenerationTimeline(patched) : undefined;
+    if (!validated) return { kind: "ignored" };
+    state.timeline = validated;
+    return event("timeline", { timeline: validated }, false, "running");
   }
   if (channel === "chat:error") {
     return (
@@ -311,10 +337,14 @@ export function projectRunContentNotification(
   if (channel === "chat:done") {
     const cancelled = cancelledProjection(payload, context);
     if (cancelled) return cancelled;
+    const settlement = isRecord(payload.settlement) ? payload.settlement : null;
+    const settledMessage = isRecord(settlement?.message) ? settlement.message : null;
+    const settledMessageId = boundedText(settledMessage?.id, 128);
     const chat = isRecord(payload.chat) ? payload.chat : null;
     const messages = Array.isArray(chat?.messages) ? chat.messages : [];
     const assistant = lastAssistantMessage(messages);
     const messageId =
+      settledMessageId ||
       boundedText(isRecord(assistant) ? assistant.id : undefined, 128) ||
       `assistant_${context.turnId}`;
     return event("done", { messageId }, true, "done");

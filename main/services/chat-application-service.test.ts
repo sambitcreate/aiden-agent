@@ -33,6 +33,8 @@ import { ChatTriageStore } from "./chat-triage.js";
 import { WorkspaceMutationGate } from "./workspace-mutation-gate.js";
 import { WorkspaceOperationRegistry } from "./workspace-operation-registry.js";
 import { PiCacheWarmer, adoptChatCacheWarmer } from "./pi-cache-warming.js";
+import { createLazyLlmLifecycleClient } from "./llm-turn-gates.js";
+import { createPostTurnSettlementQueue } from "./post-turn-settlement-queue.js";
 import { temporaryDirectory } from "../shared/temp-dir-test-support.js";
 
 function chat(id = "chat-1", workspaceId = "workspace-1"): Chat {
@@ -102,6 +104,7 @@ function fixture(overrides: Partial<ChatApplicationDependencies> = {}) {
         finishDeletionCalls += 1;
       },
       cancelChat: async () => undefined,
+      drainPostTurnSettlement: async () => undefined,
     },
     displayImageArtifactStore: {
       availability: () => ({ available: true }),
@@ -242,6 +245,7 @@ test("shared chat reads retain inactive-renderer reconciliation semantics", asyn
       beginChatWorkspaceChange: () => () => undefined,
       beginChatDeletion: () => () => undefined,
       cancelChat: async () => undefined,
+      drainPostTurnSettlement: async () => undefined,
     } as ChatApplicationDependencies["llmClient"],
   });
   assert.deepEqual((await application.service.get("chat-1")).reconciliation, {
@@ -649,6 +653,7 @@ test("chat deletion checks a remote revision before cancellation or private-hist
       cancelChat: async () => {
         effects.push("cancel");
       },
+      drainPostTurnSettlement: async () => undefined,
     } as ChatApplicationDependencies["llmClient"],
     subagentRunStore: {
       deleteChat: async () => {
@@ -757,6 +762,7 @@ test("renderer rename and delete refuse feature-owned chats when asked to", asyn
       cancelChat: async (id: string) => {
         events.push(`cancelled:${id}`);
       },
+      drainPostTurnSettlement: async () => undefined,
     } as unknown as ChatApplicationDependencies["llmClient"],
   });
 
@@ -2188,4 +2194,182 @@ test("deferred invalid save whose sender resets or is destroyed in flight never 
     false,
     "destroyed sender never leaves a stale refusal lock",
   );
+});
+
+test("move and delete drain queued post-turn settlement via lazyLlmLifecycleClient before canvas/store mutations", async () => {
+  const queue = createPostTurnSettlementQueue({ sleep: async () => undefined });
+  const events: string[] = [];
+  const loadedLlm = {
+    isChatBusy: () => false,
+    isChatOwnedByInactiveRenderer: () => false,
+    waitForChatIdle: async () => true,
+    cancelChat: async (id: string) => {
+      events.push(`cancel:${id}`);
+      await queue.drainChat(id);
+    },
+    drainPostTurnSettlement: async (id: string) => {
+      events.push(`drain:start:${id}`);
+      await queue.drainChat(id);
+      events.push(`drain:done:${id}`);
+    },
+    cancelWorkspaceAndSettle: async () => undefined,
+    forgetDeletedChat: async () => undefined,
+    resetChatWorkspaceSession: async () => undefined,
+    beginChatDeletion: () => () => undefined,
+    beginChatWorkspaceChange: () => () => undefined,
+    beginChatCopy: () => () => undefined,
+    beginChatExport: () => () => undefined,
+    beginChatTurn: () => null,
+    abandonChatTurn: () => false,
+  };
+  const lifecycle = createLazyLlmLifecycleClient({
+    peekLlmClient: () => loadedLlm,
+    forgetScratch: async () => undefined,
+  });
+
+  // Move: queued canvas placement must finish before designCanvasCleanup.forgetChat runs.
+  let releaseMoveTask!: () => void;
+  const moveTaskGate = new Promise<void>((resolve) => {
+    releaseMoveTask = resolve;
+  });
+  queue.enqueue("chat-1", "place-canvas-artifacts", async () => {
+    await moveTaskGate;
+    events.push("post-turn:canvas-placed");
+  });
+
+  const sourceWorkspace: Workspace = {
+    id: "workspace-1",
+    name: "Source",
+    folderPath: "/tmp/ws-1",
+    permission: "ask",
+    createdAt: 1,
+    updatedAt: 1,
+  };
+  const targetWorkspace: Workspace = {
+    id: "workspace-2",
+    name: "Target",
+    folderPath: "/tmp/ws-2",
+    permission: "ask",
+    createdAt: 1,
+    updatedAt: 1,
+  };
+  const moveApp = fixture({
+    llmClient: lifecycle,
+    configStore: {
+      getWorkspace: async (id: string) =>
+        id === sourceWorkspace.id
+          ? sourceWorkspace
+          : id === targetWorkspace.id
+            ? targetWorkspace
+            : undefined,
+    },
+    designCanvasCleanup: {
+      forgetChat: async (_id, _wsId, scope) => {
+        events.push(`forget-canvas:${scope}`);
+      },
+    },
+  });
+
+  const movePromise = moveApp.service.moveEmptyToWorkspace("chat-1", "workspace-2");
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.ok(!events.includes("forget-canvas:move"), "move must wait for queued post-turn task");
+  releaseMoveTask();
+  await movePromise;
+
+  assert.ok(
+    events.indexOf("post-turn:canvas-placed") < events.indexOf("forget-canvas:move"),
+    `expected post-turn work before forget-canvas:move, got ${JSON.stringify(events)}`,
+  );
+
+  // Delete: queued post-turn artifact task must drain before store deletions run.
+  events.length = 0;
+  let releaseDeleteTask!: () => void;
+  const deleteTaskGate = new Promise<void>((resolve) => {
+    releaseDeleteTask = resolve;
+  });
+  queue.enqueue("chat-1", "commit-html-artifacts", async () => {
+    await deleteTaskGate;
+    events.push("post-turn:html-committed");
+  });
+
+  const deleteApp = fixture({
+    llmClient: lifecycle,
+    subagentRunStore: {
+      deleteChat: async () => {
+        events.push("delete:subagents");
+      },
+      completeChatDeletion: async () => undefined,
+      pendingChatDeletions: async () => [],
+    },
+  });
+
+  const deletePromise = deleteApp.service.remove("chat-1");
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.ok(!events.includes("delete:subagents"), "delete must wait for queued post-turn task");
+  releaseDeleteTask();
+  await deletePromise;
+
+  assert.ok(
+    events.indexOf("post-turn:html-committed") < events.indexOf("delete:subagents"),
+    `expected post-turn work before delete:subagents, got ${JSON.stringify(events)}`,
+  );
+});
+
+test("chat read drains queued post-turn artifact cleanup before reporting imageArtifactRecoveryPending", async () => {
+  const queue = createPostTurnSettlementQueue({ sleep: async () => undefined });
+  let stagedArtifactPending = true;
+  let releaseCleanup!: () => void;
+  const cleanupGate = new Promise<void>((resolve) => {
+    releaseCleanup = resolve;
+  });
+  queue.enqueue("chat-1", "remove-display-images", async () => {
+    await cleanupGate;
+    stagedArtifactPending = false;
+  });
+
+  const lifecycle = createLazyLlmLifecycleClient({
+    peekLlmClient: () => ({
+      isChatBusy: () => false,
+      isChatOwnedByInactiveRenderer: () => false,
+      waitForChatIdle: async () => true,
+      cancelChat: async () => undefined,
+      drainPostTurnSettlement: async (id) => {
+        await queue.drainChat(id);
+      },
+      cancelWorkspaceAndSettle: async () => undefined,
+      forgetDeletedChat: async () => undefined,
+      resetChatWorkspaceSession: async () => undefined,
+      beginChatDeletion: () => () => undefined,
+      beginChatWorkspaceChange: () => () => undefined,
+      beginChatCopy: () => () => undefined,
+      beginChatExport: () => () => undefined,
+      beginChatTurn: () => null,
+      abandonChatTurn: () => false,
+    }),
+    forgetScratch: async () => undefined,
+  });
+
+  const app = fixture({
+    llmClient: lifecycle,
+    displayImageArtifactStore: {
+      availability: () => ({ available: true }),
+      hasPending: async () => stagedArtifactPending,
+      deleteChat: async () => undefined,
+    },
+  });
+
+  const readPromise = app.service.get("chat-1");
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  releaseCleanup();
+  const readResult = await readPromise;
+  assert.equal(
+    readResult.imageArtifactRecoveryPending,
+    false,
+    "completed turn with queued post-turn cleanup must not surface spurious recovery banner",
+  );
+
+  // Genuine crash-left artifact with no queued cleanup still reports recovery pending.
+  stagedArtifactPending = true;
+  const orphanRead = await app.service.get("chat-1");
+  assert.equal(orphanRead.imageArtifactRecoveryPending, true);
 });

@@ -9,12 +9,14 @@ import { Progress } from "../ui-primitives";
 import { ListSearchField } from "../list-search-field";
 import { cn } from "../../lib/ui-utils";
 import { Check, ChevronLeft, Download, Globe, Loader2, Trash2 } from "lucide-react";
-import { localVoiceApi, settingsApi } from "../../lib/ipc";
+import { localVoiceApi } from "../../lib/ipc";
 import type { ModelDownloadProgress } from "../../lib/ipc";
 import { onNotification } from "../../lib/ipc";
 import { queryKeys, useSettings } from "../../lib/queries";
 import { useLocalModels } from "../../lib/queries-settings";
+import { useSettingsSave } from "../../lib/use-settings-save";
 import type { LocalVoiceModel } from "../../lib/types";
+import { SettingsSaveBanner } from "./settings-save-banner";
 
 function Meter({ label, value }: { label: string; value: number }) {
   return (
@@ -187,6 +189,7 @@ export function ModelManagerView({ onBack }: { onBack: () => void }) {
   const qc = useQueryClient();
   const models = useLocalModels();
   const settings = useSettings();
+  const settingsSave = useSettingsSave();
   const activeModel = settings.data?.localVoiceModel ?? "";
   const [query, setQuery] = React.useState("");
   const [progress, setProgress] = React.useState<Record<string, ModelDownloadProgress>>({});
@@ -206,14 +209,15 @@ export function ModelManagerView({ onBack }: { onBack: () => void }) {
       return next;
     });
 
-  const activate = async (id: string) => {
+  const activate = (id: string) =>
     // Choosing a model never changes the provider choice (Automatic stays Automatic).
-    await settingsApi.set({ localVoiceModel: id });
-    await qc.invalidateQueries({ queryKey: queryKeys.settings });
-    await qc.invalidateQueries({ queryKey: queryKeys.voiceResolution });
-    // GGUF models (transcribe.cpp) and sherpa-onnx models run on different engines.
-    await qc.invalidateQueries({ queryKey: queryKeys.engineStatus });
-  };
+    settingsSave.save({ localVoiceModel: id }, "Couldn’t switch the on-device speech model.", {
+      afterSave: async () => {
+        await qc.invalidateQueries({ queryKey: queryKeys.voiceResolution });
+        // GGUF models (transcribe.cpp) and sherpa-onnx models run on different engines.
+        await qc.invalidateQueries({ queryKey: queryKeys.engineStatus });
+      },
+    });
 
   const download = async (id: string) => {
     setBusy((b) => ({ ...b, [id]: "download" }));
@@ -289,7 +293,7 @@ export function ModelManagerView({ onBack }: { onBack: () => void }) {
       </div>
 
       <div className="flex flex-col gap-1">
-        <Text as="h1" variant="heading1">
+        <Text as="h2" variant="heading2">
           Transcription models
         </Text>
         <Text variant="small" color="tertiary">
@@ -297,6 +301,14 @@ export function ModelManagerView({ onBack }: { onBack: () => void }) {
           device.
         </Text>
       </div>
+
+      <SettingsSaveBanner
+        error={settingsSave.error}
+        onRetry={settingsSave.canRetry ? settingsSave.retry : undefined}
+        onDismiss={settingsSave.dismiss}
+        retrying={settingsSave.saving}
+        className="mb-0"
+      />
 
       <ListSearchField
         noun="models"
