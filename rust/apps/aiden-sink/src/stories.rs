@@ -8,7 +8,7 @@ use aiden_icons::lucide;
 use aiden_theme::generated::RADII;
 use aiden_ui::activity_mark::{self, ActivityMark, MarkProps};
 use aiden_ui::components::DISABLED_OPACITY;
-use aiden_ui::components::button::{Button, Size, Variant as ButtonVariant};
+use aiden_ui::components::button::{BUTTON_CORNER, Button, Size, Variant as ButtonVariant, control_shadows};
 use aiden_ui::components::command::{self, CommandHandlers, CommandItem, CommandState};
 use aiden_ui::components::controls::{self, Choice, ChoiceCard};
 use aiden_ui::components::data::{self, Column};
@@ -23,6 +23,7 @@ use aiden_ui::components::shell::{self, SidebarLimits, SplitView};
 use aiden_ui::components::text::{self, BadgeColor, Ink, Step};
 use aiden_ui::components::toast_view;
 use aiden_ui::pal::Tone;
+use aiden_ui::shape::ShapeExt;
 use aiden_ui::toast::{ToastAction, ToastKind, ToastSpec, ToastStack};
 use aiden_ui::{Motion, Pal, Type};
 use rune::{Cx, El, TextEdit, Tx, col, el, row};
@@ -94,7 +95,7 @@ pub static STORIES: &[Story] = &[
     case("empty-state-stat", "EmptyState, Stat", 300.0, empty_state_stat),
     case("marks", "AidenActivityMark, ProviderIcon, MemoryCardIcon & broken-image fallback", 180.0, marks_case),
     case("error-view", "ErrorBoundaryView (full-window crash screen, clipped)", 320.0, error_view),
-    case("text", "Text ladder, colors, metadata, keys, separator, icon", 420.0, text_ladder),
+    case("text", "Text ladder, colors, metadata, keys, separator, icon", 480.0, text_ladder),
     case("popover-anchor", "Popover at an anchor", 120.0, popover_anchor),
     case("tooltip-hint-hovercard", "Tooltip, InfoHint, HoverCard", 120.0, tooltip_hint_hovercard),
     case("popover", "Popover", 120.0, popover_case),
@@ -105,7 +106,7 @@ pub static STORIES: &[Story] = &[
     case("sidebar-rows", "Sidebar rows: rest, selected, trailing", 260.0, sidebar_rows),
     case("datatable-disclosure", "DataTable, Disclosure", 260.0, datatable_disclosure),
     case("command-list", "Command list in a popover, as the pickers use it", 120.0, command_case),
-    case("settings-page", "Settings page", 1100.0, settings_page),
+    case("settings-page", "Settings page", 1420.0, settings_page),
     open("dialog-open", "Dialog: plain, busy, confirm off; destructive alert", 600.0, dialog_case, dialog_overlay),
     open("alert-open", "Dialog: plain, busy, confirm off; destructive alert", 600.0, dialog_case, alert_overlay),
     open(
@@ -116,7 +117,7 @@ pub static STORIES: &[Story] = &[
         menu_overlay,
     ),
     open("popover-open", "Popover", 320.0, popover_case, popover_overlay),
-    open("command-open", "Command list in a popover, as the pickers use it", 420.0, command_case, command_overlay),
+    open("command-open", "Command list in a popover, as the pickers use it", 460.0, command_case, command_overlay),
     open("tooltip-open", "Tooltip, InfoHint, HoverCard", 240.0, tooltip_hint_hovercard, tooltip_overlay),
     open("info-hint-open", "Tooltip, InfoHint, HoverCard", 240.0, tooltip_hint_hovercard, info_hint_overlay),
     open("hover-card-open", "Tooltip, InfoHint, HoverCard", 280.0, tooltip_hint_hovercard, hover_card_overlay),
@@ -250,7 +251,7 @@ pub fn view(s: &SinkState, _cx: &mut Cx<SinkState>) -> El {
         .padding(16.0)
         .radius(RADII.card)
         .fill(p.well)
-        .child(text::styled(story.title, Step::SmallStrong, Ink::Secondary, p, t).key("case-title"))
+        .child(text::styled(story.title, Step::SmallStrong, Ink::Secondary, p, t).key("case-title").wrap())
         .child((story.build)(s, p, t).key("case-body"));
     let mut page = col()
         .key("sink")
@@ -353,15 +354,24 @@ fn button_sizes(_: &SinkState, p: &Pal, t: &Type) -> El {
             .build(p, t),
         btn("press-feedback", "Press feedback").variant(ButtonVariant::Accent).press_feedback(true).build(p, t),
         btn("button-link", "Button link").variant(ButtonVariant::Transparent).as_link().build(p, t),
-        row().key("action-group").children([
-            btn("allow-once", "Allow once").variant(ButtonVariant::Accent).size(Size::Small).build(p, t),
-            btn("allow-more", "More allow scopes")
-                .variant(ButtonVariant::Accent)
-                .size(Size::Small)
-                .icon(&lucide::CHEVRON_DOWN)
-                .icon_only()
-                .build(p, t),
-        ]),
+        {
+            let divider = p.fill_accent.foreground;
+            let mut group = row().key("action-group").squircle(RADII.button).clip_rounded(BUTTON_CORNER).children([
+                btn("allow-once", "Allow once").variant(ButtonVariant::Accent).size(Size::Small).build(p, t).flush(),
+                btn("allow-more", "More allow scopes")
+                    .variant(ButtonVariant::Accent)
+                    .size(Size::Small)
+                    .icon(&lucide::CHEVRON_DOWN)
+                    .icon_only()
+                    .build(p, t)
+                    .flush()
+                    .border_sides([0.0, 0.0, 0.0, 1.0], divider.alpha(divider.a * 0.25)),
+            ]);
+            for sh in control_shadows(p) {
+                group = group.box_shadow(sh);
+            }
+            group
+        },
     ])
 }
 
@@ -595,11 +605,12 @@ fn radio_choice_cards(s: &SinkState, p: &Pal, t: &Type) -> El {
             badge: None,
         },
     ];
-    controls::radio_cards(
+    controls::radio_cards_with_disabled(
         "approval",
         "Approval policy",
         &cards,
         &s.choice_card,
+        &["locked"],
         |s: &mut SinkState, v: &str| s.choice_card = v.to_owned(),
         p,
         t,
@@ -683,13 +694,7 @@ const BADGE_COLORS: [(&str, BadgeColor); 5] = [
 
 fn badges(_: &SinkState, p: &Pal, t: &Type) -> El {
     let plain = BADGE_COLORS.iter().map(|(name, c)| text::badge(*name, *c, false, p, t));
-    let with_icon = BADGE_COLORS.iter().map(|(name, c)| {
-        row()
-            .items_center()
-            .gap(4.0)
-            .child(text::glyph(&lucide::BELL, 12.0, p.text2).a11y_hidden())
-            .child(text::badge(*name, *c, false, p, t))
-    });
+    let with_icon = BADGE_COLORS.iter().map(|(name, c)| text::badge_icon(*name, Some(&lucide::BELL), *c, false, p, t));
     wrap(plain.chain(with_icon).collect())
 }
 
@@ -705,7 +710,14 @@ fn badges_compact(s: &SinkState, p: &Pal, t: &Type) -> El {
             text::badge(label, *c, true, p, t)
         })
         .collect();
-    items.push(text::badge(s.page.pick("12", WORST.huge_count), BadgeColor::Blue, true, p, t));
+    items.push(text::badge_icon(
+        s.page.pick("12", WORST.huge_count),
+        Some(&lucide::BELL),
+        BadgeColor::Blue,
+        true,
+        p,
+        t,
+    ));
     wrap(items)
 }
 
@@ -1072,7 +1084,7 @@ fn settings_page(s: &SinkState, p: &Pal, t: &Type) -> El {
                     "Vertical row",
                     &s.settings_notes,
                     |s: &mut SinkState| &mut s.settings_notes,
-                    "",
+                    "Notes",
                     (false, false),
                     Density::Default,
                     no_focus(),
@@ -1167,7 +1179,7 @@ fn settings_page(s: &SinkState, p: &Pal, t: &Type) -> El {
                 p,
                 t,
             ),
-            col().role("tabpanel").label("Models & Scope").child(inline_metadata("Panel for models", p, t)),
+            col().role("tabpanel").label("Models & Scope").child(inline_metadata("Panel for subagentModels", p, t)),
             group,
             row_buttons,
             fold(
@@ -1423,7 +1435,7 @@ fn info_hint_overlay(s: &SinkState, p: &Pal, t: &Type, _: (f32, f32)) -> El {
 fn hover_card_overlay(s: &SinkState, p: &Pal, t: &Type, _: (f32, f32)) -> El {
     let body = col().gap(4.0).children([
         text::styled("Claude", Step::Strong, Ink::Primary, p, t),
-        text::styled("A hover card with a short summary.", Step::Small, Ink::Secondary, p, t),
+        text::styled("A hover card with a short summary.", Step::Small, Ink::Secondary, p, t).wrap(),
     ]);
     overlay::hover_card("details-card", "hover-details", body, &sink_motion(s), p)
 }

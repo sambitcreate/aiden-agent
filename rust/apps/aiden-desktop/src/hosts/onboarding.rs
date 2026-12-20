@@ -266,6 +266,9 @@ impl OnboardingHost for App {
     fn onboarding_look(&self) -> aiden_feature_onboarding::Look {
         aiden_feature_onboarding::Look::applied(&self.applied, self.applied.reduce_motion)
     }
+    fn app_icon(&self) -> Option<rune::Pixels> {
+        crate::hosts::shell::app_icon_pixels()
+    }
     fn feature_capabilities(&self) -> Option<aiden_feature_onboarding::provider::FeatureCapabilities> {
         let platform = match self.env.platform {
             aiden_core::Platform::MacOs => "darwin",

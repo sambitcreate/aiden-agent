@@ -196,6 +196,16 @@ pub fn usage_data_notice<H: OnboardingHost + 'static>(host: &H, look: &Look) -> 
                             .font(t.small)
                             .color(p.text2)
                             .wrap(),
+                        )
+                        .child(
+                            el().key(USAGE_SHEET_LINK_KEY)
+                                .role("button")
+                                .label("What’s sent")
+                                .focusable(true)
+                                .focus_default(p)
+                                .mt(4.0)
+                                .on_press(|s: &mut H| s.onboarding_ui_mut().usage_sheet_open = true)
+                                .child(text("What’s sent").font(t.small_strong).color(p.accent_text)),
                         ),
                 )
                 .child(
@@ -243,7 +253,13 @@ fn overlay_with_window_controls<H: OnboardingHost + 'static>(host: &H, look: &Lo
     let ui = host.onboarding_ui();
     if !ui.open && ui.state_ready {
         return match usage_data_notice(host, look) {
-            Some(notice) => col().w_full().h_full().items_end().justify_end().padding(16.0).child(notice),
+            Some(notice) => {
+                let mut root = col().w_full().h_full().items_end().justify_end().padding(16.0).child(notice);
+                if ui.usage_sheet_open {
+                    root = root.child(usage_sheet(host, look, window_controls));
+                }
+                root
+            }
             None => el().key("onboarding-idle"),
         };
     }
@@ -276,7 +292,7 @@ fn overlay_with_window_controls<H: OnboardingHost + 'static>(host: &H, look: &Lo
         .modal_trap()
         .w_full()
         .h_full()
-        .fill(p.background)
+        .fill(p.window_base)
         .items_center()
         .justify_center()
         .pt(44.0)

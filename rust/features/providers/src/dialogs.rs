@@ -249,6 +249,7 @@ pub fn open_editor<H: ProvidersHost>(s: &mut H, provider: Provider, opener: Opti
     };
     s.providers_ui_mut().editor = Some(ui);
     tx.focus(EDITOR_NAME, true);
+    tx.select_all_text(EDITOR_NAME);
 }
 
 /// The remove confirmation for a custom provider.
@@ -1576,7 +1577,6 @@ fn editor_view<H: ProvidersHost + 'static>(host: &H, e: &EditorUi, viewport: (f3
     let mut discover_col = col().w_full().gap(8.0).items_start().child(
         Button::new("provider-editor-discover", if discovering { "Discovering…" } else { "Discover models" })
             .size(Size::Small)
-            .icon(&aiden_icons::lucide::REFRESH_CW)
             .disabled(discovering || e.save.is_some())
             .on_press(|s: &mut H, _| discover_models(s))
             .build(p, t),

@@ -437,40 +437,49 @@ fn plan_review<H: PlanCardHost + 'static>(h: &H, active: bool, p: &Pal, t: &Type
     if !active {
         review = review.fill(p.well).radius(RADII.control).px(16.0).py(12.0);
     }
-    review = review.child(text(plan.why.clone()).font(t.small).color(p.text).wrap());
+    review =
+        review.w_full().min_w(0.0).child(text(plan.why.clone()).font(t.small).color(p.text).w_full().min_w(0.0).wrap());
     if active {
-        let mut steps = col().key("plan-steps").role("list").label("Plan steps").mt(8.0).gap(4.0);
+        let mut steps = col().key("plan-steps").role("list").label("Plan steps").w_full().min_w(0.0).mt(8.0).gap(4.0);
         for (index, step) in plan.steps.iter().enumerate() {
             steps = steps.child(
                 row()
                     .key(format!("plan-step-{index}"))
                     .role("listitem")
+                    .w_full()
+                    .min_w(0.0)
                     .items_start()
                     .gap(8.0)
                     .child(step_marker(index, step.status, p))
-                    .child(text(step.text.clone()).font(t.small).color(p.text).wrap()),
+                    .child(text(step.text.clone()).font(t.small).color(p.text).min_w(0.0).grow(1.0).wrap()),
             );
         }
         review = review.child(steps);
     } else {
-        let mut steps = col().key("plan-steps").role("list").label("Plan steps").list_start(1).mt(8.0).gap(4.0);
+        let mut steps =
+            col().key("plan-steps").role("list").label("Plan steps").list_start(1).w_full().min_w(0.0).mt(8.0).gap(4.0);
         for (index, step) in plan.steps.iter().enumerate() {
             steps = steps.child(
                 row()
                     .key(format!("plan-step-{index}"))
                     .role("listitem")
-                    .child(text(step.text.clone()).font(t.small).color(p.text)),
+                    .w_full()
+                    .min_w(0.0)
+                    .child(text(step.text.clone()).font(t.small).color(p.text).min_w(0.0).grow(1.0).wrap()),
             );
         }
         review = review.child(steps);
     }
-    let mut coverage = col().key("plan-coverage").role("list").label("Plan coverage").mt(8.0).gap(4.0);
+    let mut coverage =
+        col().key("plan-coverage").role("list").label("Plan coverage").w_full().min_w(0.0).mt(8.0).gap(4.0);
     for (index, item) in plan.items.iter().enumerate() {
         let mut line = row()
             .key(format!("plan-item-{index}"))
             .role("listitem")
+            .w_full()
+            .min_w(0.0)
             .gap(4.0)
-            .child(text(item.line.clone()).font(t.small).color(p.text).wrap());
+            .child(text(item.line.clone()).font(t.small).color(p.text).min_w(0.0).grow(1.0).wrap());
         if active && let (Some(used), Some(max)) = (item.used, item.max) {
             line = line.child(text(format!("{used} of {max} used")).font(t.small).color(p.text3).nowrap());
         }
@@ -479,20 +488,22 @@ fn plan_review<H: PlanCardHost + 'static>(h: &H, active: bool, p: &Pal, t: &Type
     review = review.child(coverage);
     // The disclosure region is always mounted so the toggle's `aria-controls` names a real element;
     // its contents appear only while expanded.
-    let mut details = col().key(PLAN_DETAILS_KEY).role("region").label("Plan details").gap(2.0);
+    let mut details = col().key(PLAN_DETAILS_KEY).role("region").label("Plan details").w_full().min_w(0.0).gap(2.0);
     if card.expanded {
         details = details.mt(8.0);
         if active {
             details = details.radius(RADII.card).fill(p.well).padding(8.0);
         }
-        let mut details_list = col().key("plan-details-list").role("list").gap(2.0);
+        let mut details_list = col().key("plan-details-list").role("list").w_full().min_w(0.0).gap(2.0);
         for item in &plan.items {
             for (detail_index, detail) in item.details.iter().enumerate() {
                 details_list = details_list.child(
                     row()
                         .key(format!("plan-detail-{}-{detail_index}", item.id))
                         .role("listitem")
-                        .child(text(detail.clone()).font(t.small).color(p.text2).wrap()),
+                        .w_full()
+                        .min_w(0.0)
+                        .child(text(detail.clone()).font(t.small).color(p.text2).min_w(0.0).grow(1.0).wrap()),
                 );
             }
         }
@@ -549,10 +560,12 @@ pub fn plan_card_with<H: PlanCardHost + 'static>(h: &H, p: &Pal, t: &Type) -> El
         );
         let title_el = text("Approve this plan?").font(t.strong).color(p.text).align(Align::Center).wrap();
         let body = col()
+            .w_full()
+            .min_w(0.0)
             .gap(4.0)
             .child(text(plan.title.clone()).font(t.small_strong).color(p.text).align(Align::Center).wrap().mt(4.0))
             .child(review)
-            .child(row().justify_center().mt(4.0).child(toggle));
+            .child(row().w_full().justify_center().items_center().mt(4.0).child(toggle));
         let actions = plan_actions::<H>(card.busy, p, t);
         return crate::shared_cards::ask_card(
             "plan-card",

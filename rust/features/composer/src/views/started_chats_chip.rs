@@ -205,7 +205,7 @@ fn popover<H: StartedChatsChipHost + 'static>(host: &H, p: &Pal, t: &Type) -> El
         .w(352.0)
         .radius(RADII.popover)
         .fill(p.popover)
-        .anchored(STARTED_CHATS_CHIP_KEY, Side::Top, Align::Start, 6.0)
+        .anchored(STARTED_CHATS_CHIP_KEY, Side::Top, Align::Start, 8.0)
         .raise()
         .on_key(|s: &mut H, ev, _| {
             if ev.key == Key::Escape {

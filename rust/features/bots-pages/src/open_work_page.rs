@@ -444,6 +444,13 @@ fn bot_open_work_content_impl<S: 'static>(
                     .label("Work title")
                     .placeholder("Work title".to_owned(), p.text2)
                     .color(p.text)
+                    .w_full()
+                    .min_w(0.0)
+                    .px(10.0)
+                    .py(6.0)
+                    .radius(aiden_theme::generated::RADII.control)
+                    .fill(p.input)
+                    .border(1.0, p.border_field)
                     .disabled(frozen)
                     .on_edit(move |s: &mut S| &mut access(s).title)
                     .on_input_change(move |s: &mut S, _tx| {
@@ -457,6 +464,13 @@ fn bot_open_work_content_impl<S: 'static>(
                     .label("Work notes")
                     .placeholder("Work notes".to_owned(), p.text2)
                     .color(p.text)
+                    .w_full()
+                    .min_w(0.0)
+                    .px(10.0)
+                    .py(6.0)
+                    .radius(aiden_theme::generated::RADII.control)
+                    .fill(p.input)
+                    .border(1.0, p.border_field)
                     .disabled(frozen)
                     .on_edit(move |s: &mut S| &mut access(s).note)
                     .on_input_change(move |s: &mut S, _tx| {
@@ -540,7 +554,7 @@ fn bot_open_work_content_impl<S: 'static>(
         if item.state == "done" && item.completion.as_ref().is_some_and(|c| c.by == "person") {
             row_el = row_el.child(text("Marked done by you").font(t.small).color(p.text2));
         }
-        let mut btns = row().gap(6.0);
+        let mut btns = row().w_full().flex_wrap().gap(6.0);
         if item.state == "open" || item.state == "waiting" {
             let id1 = item.id.clone();
             let cb1 = on_action.clone();

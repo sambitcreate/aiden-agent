@@ -137,7 +137,7 @@ pub(crate) fn scheduled_view_look(app: &App, p: aiden_ui::Pal, t: aiden_ui::Type
 
 /// Settings → Storage page view registered in `hosts/settings.rs`.
 pub(crate) fn storage_settings_page(app: &App, _section: SettingsSection, look: &aiden_feature_settings::Look) -> El {
-    aiden_feature_scheduled::storage_page::page(app, &to_scheduled_look(look))
+    aiden_feature_scheduled::storage_page::page_without_overlays(app, &to_scheduled_look(look))
 }
 
 /// Settings → Scheduled tasks page view registered in `hosts/settings.rs`.

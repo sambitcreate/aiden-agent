@@ -368,14 +368,21 @@ fn code_line<H: McpAppsPageHost>(
     row()
         .key(key.to_owned())
         .w_full()
-        .items_start()
-        .gap(8.0)
+        .items_center()
+        .gap(10.0)
         .radius(RADII.control)
         .fill(p.well)
         .py(8.0)
         .pl(12.0)
         .pr(6.0)
-        .child(text(line.to_owned()).font(t.small.family(t.code.family)).color(p.text).wrap().grow(1.0).min_w(0.0))
+        .child(
+            row()
+                .grow(1.0)
+                .min_w(0.0)
+                .scroll_x()
+                .pr(4.0)
+                .child(text(line.to_owned()).font(t.small.family(t.code.family)).color(p.text).nowrap()),
+        )
         .child(copy_button::<H>(page, now_ms, &format!("{key}-copy"), line, copy_label, p))
 }
 

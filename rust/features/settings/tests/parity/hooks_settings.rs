@@ -91,7 +91,12 @@ fn overview(hooks: Vec<HookListing>) -> HooksOverview {
 
 fn render_hooks(host: &FakeSettingsHost, _cx: &mut Cx<FakeSettingsHost>) -> El {
     let look = host.settings_look();
-    col().w_full().fill(look.p.window_base).padding(24.0).child(hooks::page(host, &look))
+    col()
+        .w_full()
+        .fill(look.p.window_base)
+        .padding(24.0)
+        .child(hooks::page(host, &look))
+        .children(hooks::overlays(host, &look))
 }
 
 fn mount(ov: Option<HooksOverview>) -> Harness<FakeSettingsHost> {

@@ -1,16 +1,26 @@
 //! `stickyHeaderIsStuck` and `useStickySectionCollapse` (`renderer/lib/sticky-section.ts`).
 
-/// Composites a translucent layer over an opaque surface (`linear-gradient(top, top), base`) so
-/// a stuck header stays opaque on its surface and on hover/focus and scrolled text never bleeds
-/// through.
+/// Composites a translucent layer over an opaque surface (`linear-gradient(top, top), base`) in
+/// sRGB (matching CSS/browser compositing) so a stuck header stays opaque on its surface and on
+/// hover/focus and scrolled text never bleeds through.
 pub(crate) fn opaque_over(top: rune::Color, base: rune::Color) -> rune::Color {
     let a = top.a.clamp(0.0, 1.0);
-    rune::Color {
-        r: top.r * a + base.r * (1.0 - a),
-        g: top.g * a + base.g * (1.0 - a),
-        b: top.b * a + base.b * (1.0 - a),
-        a: 1.0,
-    }
+    let mix = |fg: f32, dst: f32| -> f32 {
+        let fg_s = lin_to_srgb(fg);
+        let dst_s = lin_to_srgb(dst);
+        srgb_to_lin(fg_s * a + dst_s * (1.0 - a))
+    };
+    rune::Color { r: mix(top.r, base.r), g: mix(top.g, base.g), b: mix(top.b, base.b), a: 1.0 }
+}
+
+fn lin_to_srgb(v: f32) -> f32 {
+    let v = v.clamp(0.0, 1.0);
+    if v <= 0.003_130_8 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 }
+}
+
+fn srgb_to_lin(v: f32) -> f32 {
+    let v = v.clamp(0.0, 1.0);
+    if v <= 0.040_45 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
 }
 
 /// A sticky header counts as stuck only once its section has scrolled above it; sub-point

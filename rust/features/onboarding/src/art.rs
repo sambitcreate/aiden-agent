@@ -190,7 +190,15 @@ pub fn bots_art(look: &Look) -> El {
         .child(bar(0.82, look))
         .child(replies);
     let answer = group("bots-answer", "Your answer").child(bubble([0.9, 0.62], look));
-    let receipt = group("bots-set-up", "Chief set itself up").child(chip(None, "Instructions updated · Undo", look));
+    let receipt = group("bots-set-up", "Chief set itself up").child(
+        row()
+            .h(15.0)
+            .px(4.0)
+            .items_center()
+            .radius(RADII.pill)
+            .fill(look.p.control)
+            .child(words("Instructions updated · Undo", look).truncate()),
+    );
     let chat = group("bots-chat", "Chief's first chat").gap(5.0).child(ask).child(answer).child(receipt);
     let floating = row()
         .key("onboarding-art-bots-bubble")

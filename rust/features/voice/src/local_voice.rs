@@ -566,7 +566,7 @@ fn model_manager_view<S: 'static>(
                 delete.build(p, t).busy(true).child(
                     icon(&lucide::LOADER_CIRCLE, 16.0)
                         .key(format!("model-delete-{}-spinner", model.id))
-                        .color(p.text2)
+                        .color(p.text)
                         .sequence(rune::Sequence::new(SPIN).repeating()),
                 )
             } else {

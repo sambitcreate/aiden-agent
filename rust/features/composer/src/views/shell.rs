@@ -1579,12 +1579,12 @@ fn skill_option_key(skill: &SkillCatalogEntry) -> String {
 
 /// Renders the composer slash palette overlay element tree for the current draft session.
 pub fn slash_palette_view<H: ComposerHost + 'static>(host: &H, p: &Pal, t: &Type) -> El {
-    slash_palette(host, p, t)
+    slash_palette(host, false, p, t)
 }
 
 /// The slash palette: an out-of-flow overlay over the shell's top edge (`absolute inset-x-3
 /// bottom-full mb-2 rounded-dialog bg-popover/98 shadow-popover`), so it never resizes the dock.
-fn slash_palette<H: ComposerHost + 'static>(host: &H, p: &Pal, t: &Type) -> El {
+fn slash_palette<H: ComposerHost + 'static>(host: &H, has_context_bar: bool, p: &Pal, t: &Type) -> El {
     let Some(session) = slash_session(host) else { return el() };
     let width = (host.composer().shell_width - 24.0).max(0.0);
     // `max-w-[58%]` of the row's content box: the palette less the list's padding (8 each side),
@@ -1847,9 +1847,10 @@ fn slash_palette<H: ComposerHost + 'static>(host: &H, p: &Pal, t: &Type) -> El {
         .radius(aiden_theme::generated::RADII.dialog)
         .fill(p.popover.alpha(p.popover.a * 0.98))
         .backdrop_blur(24.0)
-        // `bottom-full mb-2` against the composer root, which the shell's `-mt-1` overlap lifts
-        // 4 pt above the shell's top edge.
-        .anchored_fit(COMPOSER_KEY.to_owned(), Side::Top, Align::Center, 4.0)
+        // `bottom-full mb-2` against the composer root; raise above the composer card and clear
+        // the context bar when one sits above `COMPOSER_KEY`.
+        .anchored_fit(COMPOSER_KEY.to_owned(), Side::Top, Align::Center, if has_context_bar { 36.0 } else { 4.0 })
+        .raise()
         .child(list);
     if width > 0.0 {
         palette = palette.w(width);
@@ -1937,6 +1938,7 @@ fn queued_row<H: ComposerHost + 'static>(host: &H, p: &Pal, t: &Type) -> El {
             Button::<H>::new("queued-toggle-pause", if paused { "Resume queue" } else { "Pause queue" })
                 .variant(Variant::Transparent)
                 .size(Size::Small)
+                .padding(4.0)
                 .on_press(move |h: &mut H, _| h.set_queue_paused(!paused))
                 .build(p, t),
         );
@@ -2395,13 +2397,14 @@ fn busy_can_submit<H: ComposerHost>(h: &H) -> bool {
     has_draft && !snap.stopping && !state.sending && !comment_send_pending_for_open_chat(h)
 }
 
-/// Opens the mode menu with the first enabled mode highlighted (Radix's keyboard open).
+/// Opens the mode menu; highlights the first enabled mode only on keyboard open (matching Radix).
 fn open_busy_menu<H: ComposerHost>(h: &mut H, tx: &mut Tx) {
     let first = BUSY_SEND_MODES.iter().position(|(mode, ..)| *mode != BusySendMode::Steer || steer_eligible(h));
+    let by_keys = tx.by_keys();
     let state = h.composer_mut();
     state.busy_menu_open = true;
-    state.busy_menu_highlight = first;
-    if let Some((mode, ..)) = first.and_then(|i| BUSY_SEND_MODES.get(i)) {
+    state.busy_menu_highlight = if by_keys { first } else { None };
+    if by_keys && let Some((mode, ..)) = first.and_then(|i| BUSY_SEND_MODES.get(i)) {
         tx.focus(busy_menu_row_key(*mode), true);
     }
 }
@@ -2656,15 +2659,18 @@ fn busy_send_button<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t:
 /// input"}`): transparent, destructive while recording, a spinner while transcribing.
 fn voice_button<H: ComposerHost + 'static>(voice: crate::ComposerVoiceInput, sending: bool, p: &Pal, t: &Type) -> El {
     let label = if voice.recording { "Stop recording" } else { "Start voice input" };
-    let mut button = Button::<H>::new("composer-voice", label)
+    let mut builder = Button::<H>::new("composer-voice", label)
         .variant(if voice.recording { Variant::Destructive } else { Variant::Transparent })
         .size(Size::Small)
         .icon(if voice.transcribing { &lucide::LOADER_CIRCLE } else { &lucide::MIC })
         .icon_only()
         // The desktop queues follow-ups (`onQueue`), so a running reply does not disable the mic.
         .disabled(voice.transcribing || sending || (voice.mic_busy && !voice.recording))
-        .on_press(|h: &mut H, tx| h.toggle_voice_input(tx))
-        .build(p, t);
+        .on_press(|h: &mut H, tx| h.toggle_voice_input(tx));
+    if voice.transcribing {
+        builder = builder.tint(p.text);
+    }
+    let mut button = builder.build(p, t);
     if voice.mic_busy && !voice.recording {
         button = button.help("Aiden Live is using the microphone");
     }
@@ -2982,7 +2988,8 @@ pub fn composer<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &Ty
         leading = leading.child(approvals_chip(host, m, p, t));
     }
     let meter_compact = state.shell_width > 0.0 && state.shell_width <= 460.0;
-    let footer_wrap = state.shell_width > 0.0 && state.shell_width <= 420.0;
+    let footer_wrap =
+        state.shell_width > 0.0 && (state.shell_width <= 420.0 || (snap.is_generating && state.shell_width <= 560.0));
     let mut trailing = row().items_center().gap(6.0);
     if host.voice_input().is_some_and(|voice| voice.transcribing && voice.loading_model) {
         trailing = trailing.child(
@@ -3018,8 +3025,15 @@ pub fn composer<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &Ty
         trailing = trailing.child(voice_button::<H>(voice, state.sending, p, t));
     }
     trailing = trailing.child(send_controls(host, m, p, t));
-    let mut footer =
-        row().key("composer-footer").items_center().justify_between().gap(6.0).mt(6.0).child(leading).child(trailing);
+    let mut footer = row()
+        .key("composer-footer")
+        .min_w(0.0)
+        .items_center()
+        .justify_between()
+        .gap(6.0)
+        .mt(6.0)
+        .child(leading)
+        .child(trailing);
     if footer_wrap {
         footer = footer.flex_wrap();
     }
@@ -3027,6 +3041,7 @@ pub fn composer<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &Ty
     let mut shell = col()
         .key(COMPOSER_KEY)
         .w_full()
+        .min_w(0.0)
         .padding(10.0)
         .squircle(aiden_theme::generated::RADII.composer)
         // `.composer-shell:focus-within`: the surface takes 2% of the primary text colour.
@@ -3060,10 +3075,12 @@ pub fn composer<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &Ty
     if !crate::grab::visible_attachment_indices(state).is_empty() {
         shell = shell.child(attachment_chips(host, p, t));
     }
+    let bar = context_bar(host, m, p, t);
+    let has_context_bar = bar.is_some();
     // The out-of-flow overlays come before the editor in DOM order (React renders the palette,
     // mention picker and history popover at the top of the composer root).
     shell = shell
-        .child(slash_palette(host, p, t))
+        .child(slash_palette(host, has_context_bar, p, t))
         .child(mention_picker(host, m, p, t))
         .child(history_popover(host, m, p, t))
         .child(editor)
@@ -3101,7 +3118,7 @@ pub fn composer<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &Ty
     let card = shadows(shell, p.elevation.composer);
     // The shell's `-mt-1` pulls it 4 pt into the composer's `pt-3` when nothing sits above it.
     let lead = if snap.queued.is_empty() { 8.0 } else { 12.0 };
-    let (out, lead) = match context_bar(host, m, p, t) {
+    let (out, lead) = match bar {
         Some(bar) => (out.child(col().key("composer-stack").w_full().child(bar).child(card.mt(-4.0))), 12.0),
         None => (out.child(card), lead),
     };

@@ -1343,17 +1343,13 @@ pub fn subagent_helper_chat<H: SubagentHelperChatHost>(
     }
 
     // ── Footer ──
-    let mut footer = row()
-        .key(format!("subagent-helper-bar-{}", surface.slug()))
-        .w_full()
-        .min_w(0.0)
-        .items_center()
-        .flex_wrap()
-        .gap(8.0)
-        .px(column_px)
-        .py(8.0)
-        .border_sides([1.0, 0.0, 0.0, 0.0], p.separator)
-        .child(text(&model_line).grow(1.0).min_w(0.0).font(t.small).color(p.text2).truncate().help(model_line.clone()));
+    let mut actions_row = row().w_full().min_w(0.0).items_center().flex_wrap().gap(8.0);
+    if surface == HelperSurface::Expanded {
+        actions_row = actions_row.child(
+            text(&model_line).grow(1.0).min_w(0.0).font(t.small).color(p.text2).truncate().help(model_line.clone()),
+        );
+    }
+    let mut footer = actions_row;
     if can_detach {
         let target = run.clone();
         let busy = local.action_busy == Some(HelperAction::Detach);
@@ -1469,7 +1465,27 @@ pub fn subagent_helper_chat<H: SubagentHelperChatHost>(
                 .build(p, t),
         );
     }
-    article = article.child(footer);
+    let footer_bar = if surface == HelperSurface::Expanded {
+        footer
+            .key(format!("subagent-helper-bar-{}", surface.slug()))
+            .px(column_px)
+            .py(8.0)
+            .border_sides([1.0, 0.0, 0.0, 0.0], p.separator)
+    } else {
+        col()
+            .key(format!("subagent-helper-bar-{}", surface.slug()))
+            .w_full()
+            .min_w(0.0)
+            .gap(4.0)
+            .px(column_px)
+            .py(8.0)
+            .border_sides([1.0, 0.0, 0.0, 0.0], p.separator)
+            .child(
+                text(&model_line).w_full().min_w(0.0).font(t.small).color(p.text2).truncate().help(model_line.clone()),
+            )
+            .child(footer)
+    };
+    article = article.child(footer_bar);
 
     if expanded && h.back {
         article = article.on_key(|h: &mut H, ev: &rune::KeyEvent, tx: &mut Tx| {

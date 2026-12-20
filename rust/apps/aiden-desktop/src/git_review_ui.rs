@@ -899,6 +899,7 @@ pub fn review_body(s: &App) -> El {
                         .font(t.small)
                         .color(p.text2)
                         .max_w(384.0)
+                        .align(rune::Align::Center)
                         .wrap(),
                 ),
         );
@@ -1390,7 +1391,7 @@ pub fn push_dialog(s: &App) -> El {
             .radius(RADII.control)
             .border(1.0, p.border_field)
             .hover_border(hover_border(&p))
-            .fill(if s.git.push_destination_focused { p.control } else { p.input })
+            .fill(p.input)
             .focus_within_flat()
             .child(destination_field);
         if busy {

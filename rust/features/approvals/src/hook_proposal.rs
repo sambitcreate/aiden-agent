@@ -275,7 +275,7 @@ fn fact_row(key: &str, label: &str, value: &str, previous: Option<&str>, mono: b
         .key(key)
         .gap(12.0)
         .w_full()
-        .child(text(label).font(t.small).color(p.text3).nowrap())
+        .child(text(label).font(t.small).color(p.text3).w(96.0).nowrap())
         .child(text(display).font(val_font).color(p.text).wrap().grow(1.0).min_w(0.0))
 }
 

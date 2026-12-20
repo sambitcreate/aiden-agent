@@ -92,7 +92,10 @@ pub fn goal_bar_el<H: 'static>(
                 .min_w(0.0)
                 .live_region(LiveRegion::Polite)
                 .child(text(view.title).font(t.small_strong).color(p.text).truncate())
-                .child(text(view.detail.clone()).font(t.small).color(p.text2).truncate().help(view.detail)),
+                .child({
+                    let detail = text(view.detail.clone()).font(t.small).color(p.text2).truncate();
+                    if view.detail.len() > 60 { detail.help(view.detail) } else { detail }
+                }),
         )
         .child(actions_row)
 }

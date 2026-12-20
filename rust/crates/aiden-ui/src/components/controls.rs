@@ -312,12 +312,30 @@ pub fn radio_cards<S: 'static>(
     p: &Pal,
     t: &Type,
 ) -> El {
+    radio_cards_with_disabled(key, label, cards, value, &[], select, p, t)
+}
+
+/// [`radio_cards`] with a set of disabled card values (`disabled: &[&str]`).
+#[allow(clippy::too_many_arguments, reason = "additive companion to radio_cards")]
+pub fn radio_cards_with_disabled<S: 'static>(
+    key: &str,
+    label: &str,
+    cards: &[ChoiceCard],
+    value: &str,
+    disabled_values: &[&str],
+    select: impl Fn(&mut S, &str) + 'static,
+    p: &Pal,
+    t: &Type,
+) -> El {
     let select: Select<S> = Rc::new(select);
     let group: Rc<str> = key.into();
-    let values: Rc<[String]> = cards.iter().map(|c| c.value.clone()).collect();
-    let mut g = col().key(key.to_owned()).role("radiogroup").label(label.to_owned()).gap(4.0).focus_group();
-    for (i, c) in cards.iter().enumerate() {
+    let enabled_values: Rc<[String]> =
+        cards.iter().filter(|c| !disabled_values.contains(&c.value.as_str())).map(|c| c.value.clone()).collect();
+    let mut g = col().key(key.to_owned()).role("radiogroup").label(label.to_owned()).w_full().gap(4.0).focus_group();
+    let mut enabled_idx = 0usize;
+    for c in cards {
         let checked = c.value == value;
+        let disabled = disabled_values.contains(&c.value.as_str());
         let sel = select.clone();
         let v = c.value.clone();
         // The accessible name reads the whole card, as the React label does: title, badge, description.
@@ -329,25 +347,40 @@ pub fn radio_cards<S: 'static>(
         if let Some((b, color)) = &c.badge {
             title = title.child(crate::components::text::badge(b.clone(), *color, true, p, t));
         }
-        g = g.child(
-            row()
-                .key(option_key(key, &c.value))
-                .role("radio")
-                .label(name)
-                .checked(checked)
-                .focus_selected(checked)
+        let mut card = row()
+            .key(option_key(key, &c.value))
+            .role("radio")
+            .label(name)
+            .checked(checked)
+            .focus_selected(checked && !disabled)
+            .w_full()
+            .gap(12.0)
+            .px(14.0)
+            .py(12.0)
+            .radius(RADII.card)
+            .fill(if checked { p.list_selection } else { p.well })
+            .child(radio_dot(checked, p).mt(2.0))
+            .child(
+                col()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .gap(2.0)
+                    .child(title)
+                    .child(text(c.description.clone()).font(t.small).color(p.text2).wrap()),
+            );
+        if disabled {
+            card = card.disabled(true).opacity(crate::components::DISABLED_OPACITY);
+        } else {
+            let idx = enabled_idx;
+            enabled_idx += 1;
+            card = card
                 .focusable(true)
-                .gap(12.0)
-                .padding(12.0)
-                .radius(RADII.card)
-                .fill(if checked { p.list_selection } else { crate::pal::CLEAR })
                 .hover_fill(if checked { p.list_selection } else { p.list_hover })
                 .focus_default(p)
-                .child(radio_dot(checked, p))
-                .child(col().gap(2.0).child(title).child(text(c.description.clone()).font(t.small).color(p.text2)))
                 .on_press(move |s: &mut S| sel(s, &v))
-                .on_key(roving(group.clone(), values.clone(), i, false, select.clone())),
-        );
+                .on_key(roving(group.clone(), enabled_values.clone(), idx, false, select.clone()));
+        }
+        g = g.child(card);
     }
     g
 }

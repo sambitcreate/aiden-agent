@@ -59,15 +59,15 @@ pub(crate) fn context_meter_with_compact<H: ComposerHost + 'static>(
     );
     // Ten pips, one per tenth of usable input.
     let lit = ((percent / 10.0).ceil() as usize).min(10);
-    let mut pips = row().gap(1.5).items_center();
+    let mut pips = row().gap(2.0).items_center();
     for i in 0..10 {
         let on = i < lit && pressure.context_tokens > 0.0;
         let fill = match (on, warning) {
             (true, true) => p.support[2].fill,
-            (true, false) => p.text2,
-            (false, _) => p.control,
+            (true, false) => p.fill_accent.rest,
+            (false, _) => p.control_active,
         };
-        pips = pips.child(el().w(2.0).h(10.0).circle().fill(fill));
+        pips = pips.child(el().w(3.0).h(10.0).circle().fill(fill));
     }
     let mut inner = row().items_center().gap(4.0).child(pips);
     if !compact {

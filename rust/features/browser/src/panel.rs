@@ -112,7 +112,9 @@ pub fn browser_panel_content<H: BrowserHost>(host: &H) -> El {
             .items_center()
             .gap(4.0)
             .grow(1.0)
-            .min_w(0.0);
+            .shrink()
+            .min_w(0.0)
+            .clip_rounded(0.0);
         if let Some(st) = state {
             for item in &st.tabs {
                 let selected = tab.is_some_and(|tb| tb.id == item.id);
@@ -125,6 +127,8 @@ pub fn browser_panel_content<H: BrowserHost>(host: &H) -> El {
                     .key(format!("browser-tab-{}", item.id))
                     .items_center()
                     .gap(2.0)
+                    .min_w(0.0)
+                    .shrink()
                     .radius(RADII.control)
                     .fill(if selected { p.list_hover } else { rune::Color::TRANSPARENT })
                     .px(6.0)
@@ -145,6 +149,7 @@ pub fn browser_panel_content<H: BrowserHost>(host: &H) -> El {
                             .items_center()
                             .gap(7.0)
                             .min_w(0.0)
+                            .shrink()
                             .child(match item.favicon.as_deref().and_then(|url| host.browser_favicon(url)) {
                                 Some(image) => el()
                                     .key(format!("browser-tab-favicon-{}", item.id))
@@ -154,7 +159,7 @@ pub fn browser_panel_content<H: BrowserHost>(host: &H) -> El {
                                     .size(15.0, 15.0),
                                 None => icon(&lucide::GLOBE, 15.0).color(p.text2),
                             })
-                            .child(text(title.to_owned()).font(t.small).color(p.text).truncate()),
+                            .child(text(title.to_owned()).font(t.small).color(p.text).min_w(0.0).truncate()),
                     );
                 if item.audible || item.muted {
                     tab_wrap = tab_wrap.child(

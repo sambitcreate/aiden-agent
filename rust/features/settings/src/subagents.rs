@@ -29,7 +29,7 @@ use rune::{El, TextEdit, Tx, col, row, text, text_input};
 
 use crate::Look;
 use crate::host::SettingsHost;
-use crate::widgets::{field, settings_group};
+use crate::widgets::{field, settings_group, settings_group_described};
 
 // ── Shared data models (mirroring renderer/shared/subagent-agents.ts & subagent-watchdog.ts) ──
 
@@ -853,11 +853,6 @@ fn format_locale_date_time(ms: i64) -> String {
         _ => (hour - 12, "PM"),
     };
     format!("{month}/{day}/{year}, {h12}:{minute:02}:{second:02} {meridiem}")
-}
-
-/// A `FieldSet` `hint` given as plain text: it sits beside the title in the header row.
-fn group_hint(hint: &str, look: &Look) -> El {
-    text(hint).font(look.t.small).color(look.p.text2).wrap().min_w(0.0).grow(1.0)
 }
 
 fn code_well(label: &str, body: &str, look: &Look) -> El {
@@ -2258,13 +2253,10 @@ fn agent_detail_sheet<H: SettingsHost + 'static>(host: &H, agent: &SubagentAgent
             }
         }
     }
-    let memory_group = settings_group(
+    let memory_group = settings_group_described(
         "agent-detail-memory",
         "Agent memory",
-        Some(group_hint(
-            "Bounded per-agent MEMORY.md (max 16 KiB, 200 lines, 80 entries). Scanned for secrets and prompt injection on every read and write.",
-            look,
-        )),
+        "Bounded per-agent MEMORY.md (max 16 KiB, 200 lines, 80 entries). Scanned for secrets and prompt injection on every read and write.",
         mem_rows,
         look,
     );
@@ -2524,13 +2516,10 @@ fn agent_detail_sheet<H: SettingsHost + 'static>(host: &H, agent: &SubagentAgent
         ref_rows.push(snaps);
     }
 
-    let refinement_group = settings_group(
+    let refinement_group = settings_group_described(
         "agent-detail-refinement",
         "Refinement overlay",
-        Some(group_hint(
-            "Optional prompt habits stored in your Aiden profile. Never modifies the base agent Markdown file and never widens capabilities.",
-            look,
-        )),
+        "Optional prompt habits stored in your Aiden profile. Never modifies the base agent Markdown file and never widens capabilities.",
         ref_rows,
         look,
     );
@@ -2687,10 +2676,10 @@ pub fn watchdog_page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     }
 
     // 1. Deterministic verification
-    page = page.child(settings_group(
+    page = page.child(settings_group_described(
         "watchdog-deterministic",
         "Deterministic verification",
-        Some(group_hint("Runs locally with zero model calls before subagent acceptance.", look)),
+        "Runs locally with zero model calls before subagent acceptance.",
         vec![field(
             "watchdog-lsp-prepass",
             "Workspace LSP pre-pass",
@@ -2960,10 +2949,10 @@ pub fn watchdog_page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         look,
     ));
 
-    page = page.child(settings_group(
+    page = page.child(settings_group_described(
         "watchdog-second-model",
         "Second-model subagent watchdog",
-        Some(group_hint("Optional, tool-free review of subagent edits against their task. Runs for workspace subagents only (never Bots or nested depth-2 children) and never approves or bypasses human tool approvals.", look)),
+        "Optional, tool-free review of subagent edits against their task. Runs for workspace subagents only (never Bots or nested depth-2 children) and never approves or bypasses human tool approvals.",
         wd_rows,
         look,
     ));
@@ -3042,10 +3031,10 @@ pub fn watchdog_page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
             .collect()
     };
 
-    page = page.child(settings_group(
+    page = page.child(settings_group_described(
         "watchdog-guidance",
         "Trusted workspace WATCHDOG.md guidance",
-        Some(group_hint("Optional repository checklist (.aiden/WATCHDOG.md or WATCHDOG.md, up to 16 KiB). Ignored until you inspect and approve its exact SHA-256 digest.", look)),
+        "Optional repository checklist (.aiden/WATCHDOG.md or WATCHDOG.md, up to 16 KiB). Ignored until you inspect and approve its exact SHA-256 digest.",
         guidance_rows,
         look,
     ));

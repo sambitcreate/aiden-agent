@@ -9,6 +9,7 @@ use aiden_theme::generated::RADII;
 use aiden_ui::ShapeExt;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::controls;
+use aiden_ui::components::text::{BadgeColor, badge};
 use aiden_ui::pal::Tone;
 use rune::{El, col, row, text};
 
@@ -113,6 +114,15 @@ fn status_label(status: HookStatus) -> &'static str {
         HookStatus::DisabledAfterFailures => "Disabled after failures",
         HookStatus::Unsupported => "Not supported in Aiden",
         HookStatus::Missing => "Missing",
+    }
+}
+
+fn status_badge_color(status: HookStatus) -> BadgeColor {
+    match status {
+        HookStatus::Active => BadgeColor::Green,
+        HookStatus::WaitingForApproval | HookStatus::Changed => BadgeColor::Warning,
+        HookStatus::DisabledAfterFailures | HookStatus::Missing => BadgeColor::Red,
+        HookStatus::Disabled | HookStatus::Unsupported => BadgeColor::Gray,
     }
 }
 
@@ -293,40 +303,41 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         }
     }
 
-    // Add hook dialog
-    if ui.add_form.open {
-        root = root.child(add_hook_dialog::<H>(host, &ov, look));
-    }
+    root
+}
 
-    // Approve repo hook alertdialog
+/// Modal dialogs opened by the Hooks settings page, mounted at the Settings shell root so
+/// `alert_dialog` / `dialog` center against the full viewport rather than the scrolled content column.
+pub fn overlays<H: SettingsHost + 'static>(host: &H, look: &Look) -> Vec<El> {
+    let ui = &host.settings_ui().hooks;
+    let Some(ov) = host.hooks_overview() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    if ui.add_form.open {
+        out.push(add_hook_dialog::<H>(host, &ov, look));
+    }
     if let Some(id) = &ui.approve_confirm_id
         && let Some(hook) = ov.hooks.iter().find(|h| &h.id == id)
     {
-        root = root.child(approve_confirm_dialog::<H>(hook, look));
+        out.push(approve_confirm_dialog::<H>(hook, look));
     }
-
-    // Detail dialog
     if let Some(id) = &ui.detail_hook_id
         && let Some(hook) = ov.hooks.iter().find(|h| &h.id == id)
     {
-        root = root.child(detail_dialog::<H>(host, hook, look));
+        out.push(detail_dialog::<H>(host, hook, look));
     }
-
-    // Test confirm alertdialog
     if let Some(id) = &ui.test_confirm_id
         && let Some(hook) = ov.hooks.iter().find(|h| &h.id == id)
     {
-        root = root.child(test_confirm_dialog::<H>(hook, look));
+        out.push(test_confirm_dialog::<H>(hook, look));
     }
-
-    // Delete confirm alertdialog
     if let Some(id) = &ui.delete_confirm_id
         && let Some(hook) = ov.hooks.iter().find(|h| &h.id == id)
     {
-        root = root.child(delete_confirm_dialog::<H>(hook, look));
+        out.push(delete_confirm_dialog::<H>(hook, look));
     }
-
-    root
+    out
 }
 
 fn proposal_card<H: SettingsHost + 'static>(prop: &HookProposal, existing: &[HookListing], look: &Look) -> El {
@@ -435,6 +446,7 @@ fn hook_row<H: SettingsHost + 'static>(hook: &HookListing, look: &Look) -> El {
                 Button::<H>::new(format!("hook-open-{}", hook.id), &hook.name)
                     .variant(Variant::Transparent)
                     .size(Size::Small)
+                    .padding(0.0)
                     .on_press(move |h: &mut H, _| {
                         let ui = &mut h.settings_ui_mut().hooks;
                         ui.detail_hook_id = Some(id_detail.clone());
@@ -444,13 +456,14 @@ fn hook_row<H: SettingsHost + 'static>(hook: &HookListing, look: &Look) -> El {
                     .label(&hook.name),
             ),
         )
-        // `HookRow`'s description: the event and matcher with the status, then the command.
-        .child(
-            row()
-                .gap(8.0)
-                .child(text(event_line(hook)).font(t.small).color(p.text3))
-                .child(text(status_label(hook.status)).font(t.small).color(p.text2)),
-        );
+        // `HookRow`'s description: the event and matcher with the status badge, then the command.
+        .child(row().items_center().gap(8.0).child(text(event_line(hook)).font(t.small).color(p.text3)).child(badge(
+            status_label(hook.status),
+            status_badge_color(hook.status),
+            true,
+            p,
+            t,
+        )));
     if hook.status != HookStatus::Missing {
         info = info.child(text(escape_untrusted_command(&hook.handler.command)).font(mono).color(p.text2).wrap());
     }

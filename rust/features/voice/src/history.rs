@@ -353,6 +353,7 @@ pub fn dictation_history_controls<S: 'static>(
         let open_btn = Button::new("history-open", "Open")
             .variant(Variant::Filled)
             .size(Size::Small)
+            .disabled(state.history_open)
             .on_press(move |s: &mut S, _tx| {
                 access(s).history_open = true;
                 on_open(s);
@@ -571,7 +572,7 @@ pub fn dictation_history_sheet<S: 'static>(
                 .items_center()
                 .justify_between()
                 .gap(12.0)
-                .pl(16.0 + 12.0)
+                .pl(16.0)
                 .pr(16.0)
                 .pt(8.0)
                 .child(text(dictation_history_summary(items)).key("history-summary").font(t.small).color(p.text2))

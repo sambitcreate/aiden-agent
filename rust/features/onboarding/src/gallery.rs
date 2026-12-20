@@ -329,7 +329,7 @@ pub fn onboarding_features() -> Vec<GalleryFeature> {
             group: FeatureGroupId::Control,
             title: "Bot computers",
             description: t(
-                "Give a Bot its own macOS virtual machine, apart from your Mac. Watch it work in the Bot's Computer view and take over anytime. Set it up in Settings → Computers & VMs → Bot computers; nothing downloads until you choose Set up.",
+                "Give a Bot its own Linux virtual machine, apart from your Mac. Watch it work in the Bot's Computer view and take over anytime. Set it up in Settings → Computers & VMs → Bot computers; nothing downloads until you choose Set up.",
             ),
             size: FeatureArtSize::Standard,
             tint: "aqua",

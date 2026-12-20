@@ -129,7 +129,7 @@ pub fn remote_folder_list<S: 'static>(
     }
 
     if let Some(current) = place {
-        let mut crumbs = row().items_center().flex_wrap().gap(4.0);
+        let mut crumbs = row().items_center().flex_wrap().gap(2.0);
         let on_top = on_open.clone();
         crumbs = crumbs.child(
             Button::<S>::new("remote-folder-roots", host_label.to_owned())
@@ -137,21 +137,24 @@ pub fn remote_folder_list<S: 'static>(
                 .size(Size::Small)
                 .disabled(busy)
                 .on_press(move |s: &mut S, tx: &mut Tx| on_top(s, None, tx))
-                .build(p, t),
+                .build(p, t)
+                .px(6.0),
         );
         if let Some(first_page) = pages.first() {
             let last_crumb = first_page.breadcrumbs.len().saturating_sub(1);
             for (idx, crumb) in first_page.breadcrumbs.iter().enumerate() {
                 let next_place = host_folder_place_ancestor(current, crumb, idx);
                 let cb = on_open.clone();
-                crumbs = crumbs.child(
-                    Button::<S>::new(format!("remote-crumb-{idx}"), crumb.label.clone())
-                        .variant(Variant::Transparent)
-                        .size(Size::Small)
-                        .disabled(busy || idx == last_crumb)
-                        .on_press(move |s: &mut S, tx: &mut Tx| cb(s, Some(next_place.clone()), tx))
-                        .build(p, t),
-                );
+                crumbs =
+                    crumbs.child(icon(&aiden_icons::lucide::CHEVRON_RIGHT, 12.0).color(p.text3).a11y_hidden()).child(
+                        Button::<S>::new(format!("remote-crumb-{idx}"), crumb.label.clone())
+                            .variant(Variant::Transparent)
+                            .size(Size::Small)
+                            .disabled(busy || idx == last_crumb)
+                            .on_press(move |s: &mut S, tx: &mut Tx| cb(s, Some(next_place.clone()), tx))
+                            .build(p, t)
+                            .px(6.0),
+                    );
             }
         }
         box_el = box_el.child(crumbs);
@@ -161,7 +164,7 @@ pub fn remote_folder_list<S: 'static>(
         } else {
             let entries: Vec<_> = pages.iter().flat_map(|pg| pg.entries.iter()).collect();
             if entries.is_empty() && !loading {
-                box_el = box_el.child(text("No subfolders here.").font(t.small).color(p.text2));
+                box_el = box_el.child(text("No subfolders here.").font(t.small).color(p.text2).px(6.0));
             } else {
                 for entry in entries {
                     let next_place = host_folder_place_entry(current, entry);
@@ -173,7 +176,9 @@ pub fn remote_folder_list<S: 'static>(
                             .icon(&aiden_icons::lucide::FOLDER)
                             .disabled(busy)
                             .on_press(move |s: &mut S, tx: &mut Tx| cb(s, Some(next_place.clone()), tx))
-                            .build(p, t),
+                            .build(p, t)
+                            .w_full()
+                            .justify_start(),
                     );
                 }
             }
@@ -206,7 +211,9 @@ pub fn remote_folder_list<S: 'static>(
                     .icon(&aiden_icons::lucide::FOLDER)
                     .disabled(busy)
                     .on_press(move |s: &mut S, tx: &mut Tx| cb(s, Some(next_place.clone()), tx))
-                    .build(p, t),
+                    .build(p, t)
+                    .w_full()
+                    .justify_start(),
             );
         }
     }
@@ -349,14 +356,15 @@ pub fn peer_project_clone_dialog<S: 'static>(
             let selected = active_host.is_some_and(|h| h.id == row_host.id);
             let id = row_host.id.clone();
             let cb = std::rc::Rc::clone(&on_select_host);
-            group = group.child(
-                Button::<S>::new(format!("peer-clone-dest-{id}"), row_host.name.clone())
-                    .variant(if selected { Variant::Filled } else { Variant::Transparent })
-                    .size(Size::Small)
-                    .disabled(state.busy)
-                    .on_press(move |s: &mut S, tx: &mut Tx| cb(s, &id, tx))
-                    .build(p, t),
-            );
+            let mut btn = Button::<S>::new(format!("peer-clone-dest-{id}"), row_host.name.clone())
+                .variant(if selected { Variant::Filled } else { Variant::Transparent })
+                .size(Size::Small)
+                .disabled(state.busy)
+                .on_press(move |s: &mut S, tx: &mut Tx| cb(s, &id, tx));
+            if selected {
+                btn = btn.icon(&aiden_icons::lucide::CHECK);
+            }
+            group = group.child(btn.build(p, t));
         }
         body = body.child(group);
     } else {

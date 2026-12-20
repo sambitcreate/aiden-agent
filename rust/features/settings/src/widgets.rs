@@ -181,10 +181,24 @@ pub fn field_with_hint(
 /// aiden-ui `field_set_with` adds a 1 pt separator row between fields, which pushes every later
 /// row down (REQUEST GS-shell); the pages here assemble their groups instead.
 pub fn settings_group(key: &str, title: &str, hint: Option<El>, rows: Vec<El>, look: &Look) -> El {
-    group_with(key, title, hint, rows, look, false)
+    group_with(key, title, hint, None, rows, look, false)
 }
 
-fn group_with(key: &str, title: &str, hint: Option<El>, rows: Vec<El>, look: &Look, flow_separators: bool) -> El {
+/// [`settings_group`] with a stacked secondary description below the title heading (for
+/// multi-sentence section guidance rather than compact inline badges).
+pub fn settings_group_described(key: &str, title: &str, description: &str, rows: Vec<El>, look: &Look) -> El {
+    group_with(key, title, None, Some(description), rows, look, false)
+}
+
+fn group_with(
+    key: &str,
+    title: &str,
+    hint: Option<El>,
+    description: Option<&str>,
+    rows: Vec<El>,
+    look: &Look,
+    flow_separators: bool,
+) -> El {
     use aiden_theme::generated::SETTINGS;
     use aiden_ui::components::settings::settings_card_fill;
     let (p, t) = (&look.p, &look.t);
@@ -211,17 +225,21 @@ fn group_with(key: &str, title: &str, hint: Option<El>, rows: Vec<El>, look: &Lo
         }
     }
     // `FieldSet` without a title draws no header (and no empty heading).
-    if title.is_empty() && !has_hint {
+    if title.is_empty() && !has_hint && description.is_none() {
         return col().key(key.to_owned()).mb(28.0).child(card);
     }
-    col().key(key.to_owned()).mb(28.0).child(rune::col().mx(4.0).mb(12.0).child(title_row)).child(card)
+    let mut header = rune::col().mx(4.0).mb(12.0).gap(4.0).child(title_row);
+    if let Some(desc) = description {
+        header = header.child(text(desc.to_owned()).font(t.small).color(p.text2).wrap());
+    }
+    col().key(key.to_owned()).mb(28.0).child(header).child(card)
 }
 
 /// [`settings_group`] for rows that draw their own in-flow separator (`after:mt-3.5 after:block
 /// after:h-px after:bg-separator last:after:hidden`, as `ShortcutRow` and `BuiltInKeyRow` do):
 /// the card adds none.
 pub fn settings_group_flow(key: &str, title: &str, rows: Vec<El>, look: &Look) -> El {
-    group_with(key, title, None, rows, look, true)
+    group_with(key, title, None, None, rows, look, true)
 }
 
 /// The in-flow row separator: `after:mt-3.5 after:block after:h-px after:bg-separator`.

@@ -778,7 +778,13 @@ fn callout_with_action<H: ScheduledViewHost>(
     c
 }
 
-fn task_row<H: ScheduledViewHost>(host: &H, task: &ScheduledTask, index: usize, look: &ScheduledLook) -> El {
+fn task_row<H: ScheduledViewHost>(
+    host: &H,
+    task: &ScheduledTask,
+    index: usize,
+    count: usize,
+    look: &ScheduledLook,
+) -> El {
     let (p, t) = (&look.p, &look.t);
     let st = host.scheduled_view_state();
     let now = host.scheduled_now_ms();
@@ -895,6 +901,8 @@ fn task_row<H: ScheduledViewHost>(host: &H, task: &ScheduledTask, index: usize, 
             .anchored(menu_key.clone(), rune::Side::Bottom, rune::Align::End, 6.0),
         );
     }
+    let top_r = if index == 0 { RADII.card } else { 0.0 };
+    let bot_r = if index + 1 == count { RADII.card } else { 0.0 };
     let mut r = row()
         .key(format!("sched-row-{}", task.id))
         .w_full()
@@ -903,6 +911,7 @@ fn task_row<H: ScheduledViewHost>(host: &H, task: &ScheduledTask, index: usize, 
         .gap(12.0)
         .px(16.0)
         .py(12.0)
+        .corners([top_r, top_r, bot_r, bot_r])
         .child(el().size(8.0, 8.0).circle().fill(status_dot(task, p)).a11y_hidden())
         .child(open)
         .child(toggle)
@@ -1563,8 +1572,9 @@ pub fn render_scheduled_tasks_view<H: ScheduledViewHost>(host: &H, look: &Schedu
         );
     } else {
         let mut list = col().key("scheduled-task-list").radius(RADII.card).fill(p.well);
+        let count = visible.len();
         for (index, task) in visible.iter().enumerate() {
-            list = list.child(task_row(host, task, index, look));
+            list = list.child(task_row(host, task, index, count, look));
         }
         list_col = list_col.child(list);
     }

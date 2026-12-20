@@ -73,7 +73,6 @@ fn tree_goldens() {
 /// yet match the React reference, with the reason. Strict, like the rect and pixel lists: a
 /// burn-down, not an allowlist.
 const TREE_DIVERGENCES: &[(&str, &str)] = &[
-    ("radio-choice-card", "a disabled RadioChoiceCard is not reported disabled (no `disabled` prop yet)"),
     ("segmented-tabs", "a disabled Segmented reports the group disabled; Radix disables the items"),
     ("slider-progress", "a disabled Slider reports disabled; Radix's slider root does not"),
 ];

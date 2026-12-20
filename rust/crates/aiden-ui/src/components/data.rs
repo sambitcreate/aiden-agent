@@ -1,11 +1,12 @@
 //! `Stat`, `DataTable` and `Disclosure` (`ui-primitives.tsx`).
 
+use aiden_icons::lucide;
 use aiden_theme::generated::RADII;
-use rune::{El, col, el, row, text};
+use rune::{El, col, el, icon, row, text};
 
 use crate::components::text::{Ink, Step, styled};
 use crate::focus::FocusExt;
-use crate::pal::Pal;
+use crate::pal::{Pal, Tone};
 use crate::typo::{TABULAR, Type};
 
 /// `Stat`: label, value, optional trend (`+12%`) and caption.
@@ -13,13 +14,27 @@ pub fn stat(label: &str, value: &str, trend: Option<f64>, caption: Option<&str>,
     let mut c = col()
         .gap(2.0)
         .child(styled(label, Step::Small, Ink::Secondary, p, t))
-        .child(text(value).font(t.heading2.features(TABULAR)).color(p.text));
-    if let Some(trend) = trend {
-        let pct = (trend * 100.0).round();
-        let (sign, ink) = if trend >= 0.0 { ("+", Ink::Green) } else { ("", Ink::Red) };
-        let mut r = row().gap(6.0).child(styled(format!("{sign}{pct}%"), Step::SmallStrong, ink, p, t));
+        .child(text(value).font(t.heading1.features(TABULAR)).color(p.text));
+    if trend.is_some() || caption.is_some() {
+        let mut r = row().items_center().gap(4.0);
+        if let Some(trend) = trend {
+            let up = trend >= 0.0;
+            let pct = (trend * 100.0).round();
+            let (sign, ink, glyph, color) = if up {
+                ("+", Ink::Green, &lucide::TRENDING_UP, p.status(Tone::Green).ink)
+            } else {
+                ("", Ink::Red, &lucide::TRENDING_DOWN, p.status(Tone::Red).ink)
+            };
+            let trend_el = row().items_center().gap(2.0).child(icon(glyph, 14.0).color(color)).child(
+                text(format!("{sign}{pct}%")).font(t.small.features(TABULAR)).color(match ink {
+                    Ink::Green => p.status(Tone::Green).ink,
+                    _ => p.status(Tone::Red).ink,
+                }),
+            );
+            r = r.child(trend_el);
+        }
         if let Some(cap) = caption {
-            r = r.child(styled(cap, Step::Small, Ink::Tertiary, p, t));
+            r = r.child(styled(cap, Step::Small, Ink::Secondary, p, t));
         }
         c = c.child(r);
     }
@@ -42,19 +57,29 @@ pub fn data_table(caption: &str, columns: &[Column], rows: &[Vec<String>], p: &P
         if end {
             c = c.justify_end();
         }
-        c.child(styled(
-            s,
-            if header { Step::SmallStrong } else { Step::Regular },
-            if header { Ink::Tertiary } else { Ink::Primary },
-            p,
-            t,
-        ))
+        let body = if header {
+            styled(s, Step::SmallStrong, Ink::Secondary, p, t)
+        } else if end {
+            text(s.to_owned()).font(t.small.features(TABULAR)).color(p.text)
+        } else {
+            styled(s, Step::Small, Ink::Primary, p, t)
+        };
+        c.child(body)
     };
-    let mut table = col().role("table").label(caption.to_owned()).radius(RADII.card).fill(p.well);
-    table = table.child(row().role("row").children(columns.iter().map(|c| cell(&c.label, c.align_end, true))));
-    for r in rows {
-        table =
-            table.child(row().role("row").children(columns.iter().zip(r).map(|(c, v)| cell(v, c.align_end, false))));
+    let mut table = col().role("table").label(caption.to_owned()).w_full();
+    table = table.child(
+        row()
+            .role("row")
+            .border_sides([0.0, 0.0, 1.0, 0.0], p.separator)
+            .children(columns.iter().map(|c| cell(&c.label, c.align_end, true))),
+    );
+    let last = rows.len().saturating_sub(1);
+    for (i, r) in rows.iter().enumerate() {
+        let mut row_el = row().role("row").children(columns.iter().zip(r).map(|(c, v)| cell(v, c.align_end, false)));
+        if i < last {
+            row_el = row_el.border_sides([0.0, 0.0, 1.0, 0.0], p.separator);
+        }
+        table = table.child(row_el);
     }
     table
 }
@@ -69,20 +94,24 @@ pub fn disclosure<S: 'static>(
     p: &Pal,
     t: &Type,
 ) -> El {
-    let trigger = el()
+    let chevron = if open { &lucide::CHEVRON_DOWN } else { &lucide::CHEVRON_RIGHT };
+    let trigger = row()
         .key(key.to_owned())
         .role("button")
         .label(title.to_owned())
         .focusable(true)
         .expanded(open)
+        .items_center()
+        .gap(6.0)
         .radius(RADII.menu)
         .px(8.0)
         .py(4.0)
         .hover_fill(p.list_hover)
         .focus_default(p)
+        .child(icon(chevron, 14.0).color(p.text))
         .child(styled(title, Step::Strong, Ink::Primary, p, t))
         .on_press(toggle);
-    let mut c = col().child(trigger);
+    let mut c = col().items_start().gap(4.0).child(trigger);
     if open {
         c = c.child(body);
     }

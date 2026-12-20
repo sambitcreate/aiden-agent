@@ -12,6 +12,7 @@ use aiden_theme::generated::RADII;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::overlay::{MenuEntry, MenuHandlers, MenuItem, menu};
 use aiden_ui::components::{DISABLED_OPACITY, SelectHandler};
+use aiden_ui::focus::FocusExt;
 use aiden_ui::{Motion, Pal, Type};
 use rune::{El, HasPopup, Key, Tx, col, el, icon, row, text};
 
@@ -256,7 +257,8 @@ pub fn workbench_tab_strip<S: 'static>(strip: WorkbenchStrip<S>, look: &Workbenc
             .gap(6.0)
             .h(28.0)
             .px(8.0)
-            .radius(RADII.control);
+            .radius(RADII.control)
+            .focus_inset(p);
         if let Some(glyph) = tab.icon {
             button = button.child(icon(glyph, 16.0).color(p.text2).a11y_hidden());
         }
@@ -320,6 +322,7 @@ pub fn workbench_tab_strip<S: 'static>(strip: WorkbenchStrip<S>, look: &Workbenc
         }
         list = list.child(wrapper);
     }
+    list = list.child(el().grow(1.0).min_w(0.0).a11y_hidden());
 
     let bar = |key: &str, label: &str, glyph| {
         Button::<S>::new(key.to_owned(), label.to_owned())

@@ -1239,10 +1239,16 @@ pub fn artifacts_panel_view<H: ArtifactsPanelHost + 'static>(host: &H, theme: &M
             .role("dialog")
             .label(format!("Import \u{201c}{}\u{201d}?", dialog.title))
             .w_full()
+            .mt(S2)
             .gap(S2)
             .padding(S3)
             .radius(RADII.card)
-            .fill(p.popover)
+            .border(1.0, p.separator)
+            .fill(p.popover);
+        for sh in p.elevation.dialog {
+            body = body.box_shadow(aiden_ui::pal::to_shadow(sh));
+        }
+        body = body
             .child(text(format!("Import \u{201c}{}\u{201d}?", dialog.title)).font(t.strong).color(p.text))
             .child(text(format!("Adds this page to {}.", ws.name)).font(t.small).color(p.text2));
 
@@ -1316,16 +1322,22 @@ pub fn artifacts_panel_view<H: ArtifactsPanelHost + 'static>(host: &H, theme: &M
         let ws_n = ws_id.clone();
         let art_n = dialog.artifact_id.clone();
         let next_title = dialog.value.text.clone();
+        let mut rename_card = col()
+            .key("artifacts-rename-dialog")
+            .role("dialog")
+            .label("Rename page")
+            .w_full()
+            .mt(S2)
+            .gap(S2)
+            .padding(S3)
+            .radius(RADII.card)
+            .border(1.0, p.separator)
+            .fill(p.popover);
+        for sh in p.elevation.dialog {
+            rename_card = rename_card.box_shadow(aiden_ui::pal::to_shadow(sh));
+        }
         root = root.child(
-            col()
-                .key("artifacts-rename-dialog")
-                .role("dialog")
-                .label("Rename page")
-                .w_full()
-                .gap(S2)
-                .padding(S3)
-                .radius(RADII.card)
-                .fill(p.popover)
+            rename_card
                 .child(
                     text_input(&dialog.value, t.regular)
                         .key("artifacts-rename-input")

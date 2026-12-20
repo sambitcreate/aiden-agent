@@ -339,26 +339,13 @@ impl<S: 'static> Button<S> {
             for s in control_shadows(p) {
                 b = b.box_shadow(s);
             }
-            // `hover:shadow-control-hover`: a layer carrying the hover elevation that only the
-            // pointer's hover shows (Rune has no hover shadow of its own).
-            let mut lift = el()
-                .absolute(0.0, 0.0)
-                .w_full()
-                .h_full()
-                .button_shape()
-                .group_opacity(0.0, 1.0)
-                .group_motion(motion_anim(self.reduced), motion_anim(self.reduced));
-            for s in p.elevation.control_hover {
-                lift = lift.box_shadow(to_shadow(s));
-            }
-            b = b.hover_group_pointer().child(lift);
         }
         if matches!(self.variant, Variant::Glass | Variant::Toolbar) {
             // `.glass-surface`: `backdrop-filter: blur(12px) saturate(1.2)`.
             b = b.backdrop_blur(GLASS_BLUR);
         }
         let hover_ink = self.hover_tint.or((self.variant == Variant::Bar).then_some(p.text));
-        if hover_ink.is_some() && !look.elevated {
+        if hover_ink.is_some() {
             b = b.hover_group_pointer();
         }
         if !self.reduced {
@@ -410,11 +397,6 @@ impl<S: 'static> Button<S> {
 
 /// `.glass-surface`'s backdrop blur radius.
 pub const GLASS_BLUR: f32 = 12.0;
-
-/// `duration-(--motion-duration) ease-standard`, instant under Reduce Motion.
-fn motion_anim(reduced: bool) -> rune::Anim {
-    crate::motion::Motion::new(reduced).small()
-}
 
 /// The squircle radius every button uses, icon-only or labelled (`--radius-button`).
 pub const BUTTON_RADIUS: f32 = RADII.button;

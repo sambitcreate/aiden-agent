@@ -411,6 +411,7 @@ fn shortcut_row<H: SettingsHost + 'static>(host: &H, command: &CommandDefinition
         .focusable(true)
         .focus_default(p)
         .items_center()
+        .justify_center()
         .gap(8.0)
         .min_w(112.0)
         .h(28.0)

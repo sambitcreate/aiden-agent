@@ -578,10 +578,10 @@ fn card<H: ApprovalsHost + 'static>(host: &H, pending: &PendingApproval, p: &Pal
         .focusable(true)
         .focus_default(p)
         .w_full()
-        // The chat's footer gives the card only the room the composer leaves.
+        // The chat's footer gives the card only the room the composer leaves; keep header and
+        // actions pinned inside the card padding and scroll only the review body when tall.
         .shrink()
         .min_h(0.0)
-        .scroll(rune::ScrollSpec::default())
         .padding(16.0)
         // `overflow-y-auto` under the stylesheet's `scrollbar-gutter: stable` keeps the classic
         // scrollbar's width free at the end.
@@ -604,7 +604,7 @@ fn card<H: ApprovalsHost + 'static>(host: &H, pending: &PendingApproval, p: &Pal
             .key("approval-live-status"),
         )
         .child(head)
-        .child(body)
+        .child(col().w_full().min_h(0.0).shrink().scroll(rune::ScrollSpec::default()).child(body))
         .child(
             text(if malformed_privileged {
                 MALFORMED_PRIVILEGED.to_owned()

@@ -2487,10 +2487,13 @@ pub fn new_chat_menu_overlay(app: &App) -> Option<El> {
     }
     let (which, state) = app.peers.new_chat_menu.as_ref()?;
     let which = *which;
-    let (anchor, label, width) = match which {
-        NewChatMenu::Machine => (NEW_CHAT_MACHINE_TRIGGER_KEY, "Run this chat on", 320.0_f32),
-        // `w-[min(18rem,…)]`, `side="top" align="end"`.
-        NewChatMenu::Model => (NEW_CHAT_MODEL_TRIGGER_KEY, "Model", 288.0_f32),
+    let (focus_anchor, position_anchor, label, width) = match which {
+        NewChatMenu::Machine => {
+            (NEW_CHAT_MACHINE_TRIGGER_KEY, NEW_CHAT_MACHINE_TRIGGER_KEY, "Run this chat on", 320.0_f32)
+        }
+        // `w-[min(18rem,…)]`, `side="top" align="end"`. Anchor to the composer box top edge so the
+        // menu clears the composer textarea instead of covering typed draft text.
+        NewChatMenu::Model => (NEW_CHAT_MODEL_TRIGGER_KEY, aiden_feature_composer::COMPOSER_KEY, "Model", 288.0_f32),
     };
     let align = if which == NewChatMenu::Model { rune::Align::End } else { rune::Align::Start };
     let entries = new_chat_menu_entries(app, which);
@@ -2506,10 +2509,10 @@ pub fn new_chat_menu_overlay(app: &App) -> Option<El> {
     };
     let width = width.min((app.viewport().0 - 32.0).max(192.0));
     Some(
-        menu("new-chat-menu", anchor, &entries, state.highlighted, handlers, &m, &p, &t)
+        menu("new-chat-menu", focus_anchor, &entries, state.highlighted, handlers, &m, &p, &t)
             .label(label)
             .w(width)
-            .anchored(anchor, rune::Side::Top, align, 6.0)
+            .anchored(position_anchor, rune::Side::Top, align, 6.0)
             .raise(),
     )
 }

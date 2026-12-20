@@ -129,22 +129,24 @@ impl SplitView {
         let rendered = if st.collapsed { 0.0 } else { st.rendered_width() };
         // `duration-300 ease-emphasized`, `motion-reduce:transition-none`.
         let ease = motion.sidebar();
+        let compact_overlay = compact && !st.collapsed;
+        let inner =
+            col().w_full().h_full().clip_rounded(0.0).child(col().w(st.rendered_width()).h_full().child(sidebar));
+        let inner = if compact_overlay { inner.fill(p.sidebar) } else { inner };
         let mut aside = col()
             .key(format!("{key}-sidebar"))
             .absolute(0.0, 0.0)
             .w(rendered)
             .h_full()
-            .fill(p.sidebar)
+            .fill(if compact_overlay { p.window_base } else { p.sidebar })
             .opacity(if st.collapsed { 0.0 } else { 1.0 })
             .frame_motion(ease)
             .opacity_motion(ease)
-            .paint_order(if compact && !st.collapsed { 30 } else { 10 })
+            .paint_order(if compact_overlay { 30 } else { 10 })
             // `overflow-hidden` clips the content only: a Rune clip on the aside itself would
             // also clip the compact sheet's `shadow-dialog`, which CSS paints outside the box.
-            .child(
-                col().w_full().h_full().clip_rounded(0.0).child(col().w(st.rendered_width()).h_full().child(sidebar)),
-            );
-        if compact && !st.collapsed {
+            .child(inner);
+        if compact_overlay {
             for sh in p.elevation.dialog {
                 aside = aside.box_shadow(crate::pal::to_shadow(sh));
             }

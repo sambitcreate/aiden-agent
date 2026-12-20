@@ -2208,23 +2208,34 @@ fn launcher_view(s: &App, p: &Pal, t: &Type, reduced: bool) -> El {
             text(err.clone()).key("environment-launcher-alert").role("alert").font(t.small).color(p.status[1].ink),
         );
     }
-    let mut tool_row = row()
-        .w_full()
-        .flex_wrap()
-        .gap(8.0)
-        .child(tool_btn("env-launch-files", "Files", &lucide::FOLDER, EnvironmentTab::Files))
-        .child(tool_btn("env-launch-browser", "Browser", &lucide::GLOBE, EnvironmentTab::Browser))
-        .child(tool_btn("env-launch-context", "Context", &lucide::APP_WINDOW, EnvironmentTab::Context))
-        .child(tool_btn("env-launch-terminal", "Terminal", &lucide::TERMINAL, EnvironmentTab::Terminal));
+    let mut tools = vec![
+        tool_btn("env-launch-files", "Files", &lucide::FOLDER, EnvironmentTab::Files),
+        tool_btn("env-launch-browser", "Browser", &lucide::GLOBE, EnvironmentTab::Browser),
+        tool_btn("env-launch-context", "Context", &lucide::APP_WINDOW, EnvironmentTab::Context),
+        tool_btn("env-launch-terminal", "Terminal", &lucide::TERMINAL, EnvironmentTab::Terminal),
+    ];
     if s.artifacts_tab.launcher_offers_artifacts() {
-        tool_row =
-            tool_row.child(tool_btn("env-launch-artifacts", "Artifacts", &lucide::LAYERS, EnvironmentTab::Artifacts));
+        tools.push(tool_btn("env-launch-artifacts", "Artifacts", &lucide::LAYERS, EnvironmentTab::Artifacts));
     }
     if s.devices.devices_enabled() {
-        tool_row =
-            tool_row.child(tool_btn("env-launch-devices", "Device", &lucide::SMARTPHONE, EnvironmentTab::Devices));
+        tools.push(tool_btn("env-launch-devices", "Device", &lucide::SMARTPHONE, EnvironmentTab::Devices));
     }
-    panel.child(text("Open a tool").font(t.small_strong).color(p.text2)).child(tool_row)
+    // Lay out tools in balanced rows of up to 3 so 6 tools form a 3×2 grid instead of 5 + 1 orphan.
+    let mut tool_grid = col().w_full().gap(8.0);
+    let mut iter = tools.into_iter();
+    loop {
+        let mut r = row().w_full().gap(8.0);
+        let mut count = 0;
+        for btn in iter.by_ref().take(3) {
+            r = r.child(btn);
+            count += 1;
+        }
+        if count == 0 {
+            break;
+        }
+        tool_grid = tool_grid.child(r);
+    }
+    panel.child(text("Open a tool").font(t.small_strong).color(p.text2)).child(tool_grid)
 }
 
 /// The tab the panel shows: a stored one whose capability is off gives way to the last tab that is
@@ -2593,14 +2604,14 @@ fn review_tab_body(s: &App) -> El {
     let (p, t, _) = kit(s);
     let sub = s.environment_ui.review_subtab;
     let changes = Button::<App>::new("review-subtab-changes", "Changes")
-        .variant(Variant::Bar)
+        .variant(if sub == ReviewSubtab::Changes { Variant::Filled } else { Variant::Bar })
         .size(Size::Small)
         .on_press(|s: &mut App, _| s.set_review_mode(ReviewSubtab::Changes))
         .build(&p, &t)
         .role("tab")
         .focus_selected(sub == ReviewSubtab::Changes);
     let compare = Button::<App>::new("review-subtab-compare", "Compare")
-        .variant(Variant::Bar)
+        .variant(if sub == ReviewSubtab::Compare { Variant::Filled } else { Variant::Bar })
         .size(Size::Small)
         .on_press(|s: &mut App, _| s.set_review_mode(ReviewSubtab::Compare))
         .build(&p, &t)
@@ -2835,6 +2846,7 @@ fn branch_picker_popover(s: &App) -> El {
         let search_query = query.clone();
         let search = text_input(&s.environment_ui.branch_search, t.regular)
             .key(BRANCH_SEARCH_KEY)
+            .label("Search branches")
             .placeholder("Search branches", p.text3)
             .single_line()
             .color(p.text)

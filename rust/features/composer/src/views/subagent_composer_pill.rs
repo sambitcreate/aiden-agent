@@ -139,7 +139,13 @@ fn subagent_status_label(state: SubagentViewState, activity: Option<&str>) -> St
             && q != "Needs attention."
             && q != "Needs attention"
         {
-            return format!("Waiting on you: {q}");
+            let clean = q
+                .strip_prefix("Waiting for answer:")
+                .or_else(|| q.strip_prefix("Waiting on you:"))
+                .map_or(q, str::trim);
+            if !clean.is_empty() {
+                return format!("Waiting on you: {clean}");
+            }
         }
         return "Waiting on you".to_owned();
     }

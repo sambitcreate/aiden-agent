@@ -211,6 +211,7 @@ pub fn shell<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     root = root.children(crate::approval_rules::overlays(host, look, viewport));
     root = root.children(crate::app_controls::overlays(host, look));
     root = root.children(crate::computer_use::overlays(host, look, viewport));
+    root = root.children(crate::hooks::overlays(host, look));
     root = root.children(crate::telegram::overlays(host, look, viewport));
     root = root.children(crate::image_generation::overlays(host, look, viewport));
     if let Some(sheet) = crate::about::usage_sheet_overlay(host, look, viewport) {

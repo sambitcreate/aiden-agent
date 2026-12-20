@@ -20,7 +20,7 @@ thread_local! {
     static APP_ICON: std::cell::OnceCell<Option<rune::Pixels>> = const { std::cell::OnceCell::new() };
 }
 
-fn app_icon_pixels() -> Option<rune::Pixels> {
+pub(crate) fn app_icon_pixels() -> Option<rune::Pixels> {
     APP_ICON.with(|cell| {
         cell.get_or_init(|| {
             const BYTES: &[u8] = include_bytes!("../../../../../resources/app-icon.png");

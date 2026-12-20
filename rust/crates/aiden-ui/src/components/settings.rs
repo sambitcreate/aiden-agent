@@ -82,7 +82,7 @@ pub fn field_set_with(
         // layout, so the fields after the first keep their exact height.
         let r = if i + 1 < n {
             r.child(
-                el().pin(None, Some(SETTINGS.row_inset), Some(0.0), Some(SETTINGS.row_inset)).h(1.0).fill(p.separator),
+                el().pin(Some(SETTINGS.row_inset), None, Some(SETTINGS.row_inset), Some(0.0)).h(1.0).fill(p.separator),
             )
         } else {
             r
@@ -154,12 +154,12 @@ pub fn field_with(
             .items_center()
             .child(copy.grow(0.8).w(0.0).min_w(120.0))
             .child(row().grow(1.2).w(0.0).min_w(160.0).justify_end().child(control.w_full())),
-        // `.settings-page .settings-field-horizontal`: `minmax(0,1fr) minmax(0,1fr)`; the control
-        // column is a flex end, so a button keeps its intrinsic width.
+        // `.settings-page .settings-field-horizontal`: `minmax(0,1fr) minmax(0,1fr)`; a split
+        // control (text field or select) fills its half-width column.
         (Chrome::Settings, FieldLayout::Split) => row()
             .items_center()
             .child(copy.grow(1.0).w(0.0))
-            .child(row().grow(1.0).w(0.0).min_w(0.0).justify_end().child(control)),
+            .child(row().grow(1.0).w(0.0).min_w(0.0).justify_end().child(control.w_full())),
         (_, FieldLayout::Vertical) => col().child(copy).child(control.w_full()),
     };
     let base = base.key(key.to_owned()).role("group").label(label.to_owned()).w_full();

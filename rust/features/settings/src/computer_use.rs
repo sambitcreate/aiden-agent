@@ -459,7 +459,6 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
                 .color(p.text2)
                 .max_w(736.0)
                 .wrap()
-                .grow(1.0)
                 .min_w(0.0),
         )
         .child(hint_trigger);

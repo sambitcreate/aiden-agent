@@ -212,6 +212,8 @@ pub fn page<H: ScheduledSettingsHost>(host: &H, look: &ScheduledLook) -> El {
         p,
         t,
     )
+    .min_w(180.0)
+    .w_full()
     .on_key(|h: &mut H, key: &rune::KeyEvent, _tx: &mut Tx| {
         if key.key == rune::Key::Enter {
             commit_timezone(h);

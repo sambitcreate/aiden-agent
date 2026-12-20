@@ -125,10 +125,11 @@ impl Pal {
             foreground: k(&format!("--support-{tone}-foreground")),
         };
         let scheme = c.scheme();
-        let base = match scheme {
+        let base_hex = match scheme {
             Scheme::Light => aiden_theme::generated::WINDOW_BASE_LIGHT,
             Scheme::Dark => aiden_theme::generated::WINDOW_BASE_DARK,
         };
+        let window_base = resolve_window_base(base_hex, c.color("--surface-background"));
         Self {
             dark: scheme == Scheme::Dark,
             text: k("--text-primary"),
@@ -160,7 +161,7 @@ impl Pal {
             support: [support("red"), support("green"), support("warning")],
             focus_ring: k("--focus-ring"),
             glass: k("--glass-fill"),
-            window_base: rune_core::color::hex(base).unwrap_or(CLEAR),
+            window_base,
             elevation: elevations(scheme),
         }
     }
@@ -174,4 +175,30 @@ impl Pal {
     pub fn shadows(layers: &[ShadowSpec]) -> Vec<Shadow> {
         layers.iter().map(to_shadow).collect()
     }
+}
+
+fn parse_hex_rgb(hex: &str) -> Option<(u8, u8, u8)> {
+    let s = hex.strip_prefix('#').unwrap_or(hex);
+    if s.len() != 6 {
+        return None;
+    }
+    let r = u8::from_str_radix(&s[0..2], 16).ok()?;
+    let g = u8::from_str_radix(&s[2..4], 16).ok()?;
+    let b = u8::from_str_radix(&s[4..6], 16).ok()?;
+    Some((r, g, b))
+}
+
+/// Composites the preset's `--surface-background` over the scheme's opaque window base in sRGB,
+/// matching Electron's `backgroundColor` + `body { background: var(--surface-background) }`.
+/// Aiden Light/Dark keep `#f6f7f9`/`#181b21` verbatim; Monochrome Dark resolves to neutral `#0b0b0b`.
+fn resolve_window_base(base_hex: &str, surface_bg: Option<Rgba>) -> Color {
+    let fallback = rune_core::color::hex(base_hex).unwrap_or(CLEAR);
+    let (Some(bg), Some((br, bg_c, bb))) = (surface_bg, parse_hex_rgb(base_hex)) else {
+        return fallback;
+    };
+    let a = bg.a.clamp(0.0, 1.0);
+    let blend = |fg: u8, dst: u8| -> u8 {
+        ((f32::from(fg) * a) + (f32::from(dst) * (1.0 - a))).round().clamp(0.0, 255.0) as u8
+    };
+    to_color(Rgba::new(blend(bg.r, br), blend(bg.g, bg_c), blend(bg.b, bb), 1.0))
 }

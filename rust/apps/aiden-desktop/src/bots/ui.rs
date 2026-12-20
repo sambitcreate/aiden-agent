@@ -1017,7 +1017,7 @@ fn bot_chat_pane_route_view(s: &App) -> El {
         &t,
     );
 
-    let mut main_col = col().key("bot-chat-main-col").grow(1.0).min_w(0.0).min_h(0.0);
+    let mut main_col = col().key("bot-chat-main-col").grow(1.0).min_w(0.0).min_h(0.0).fill(p.window_base);
     if s.bots_ui.chat_pane.bot_found && !s.bots_ui.chat_pane.bot_name.is_empty() {
         let header_state = &s.bots_ui.chat_header;
         let name_pill = bot_chat_name_pill(

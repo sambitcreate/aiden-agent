@@ -111,8 +111,17 @@ fn status_text(key: &str, message: &str, p: &Pal, t: &Type) -> El {
 
 fn card_group(key: impl Into<String>, label: impl Into<String>, children: Vec<El>, p: &Pal, _t: &Type) -> El {
     let label: String = label.into();
-    let mut card =
-        col().key(key.into()).role("group").label(label.clone()).gap(6.0).padding(12.0).radius(12.0).fill(p.popover);
+    let mut card = col()
+        .key(key.into())
+        .role("group")
+        .label(label.clone())
+        .w_full()
+        .min_w(0.0)
+        .gap(6.0)
+        .padding(12.0)
+        .radius(12.0)
+        .fill(p.popover)
+        .clip_rounded(12.0);
     for child in children {
         card = card.child(child);
     }
@@ -700,19 +709,28 @@ fn plan_card<S: 'static>(
         if !expanded {
             return None;
         }
-        let mut detail_list = col().key("bcp-plan-details-list").role("list").gap(2.0);
+        let mut detail_list = col().key("bcp-plan-details-list").role("list").w_full().min_w(0.0).gap(2.0);
         for (item_id, item) in &plan.items {
             for (idx, detail) in item.details.iter().enumerate() {
                 detail_list = detail_list.child(
-                    el().key(format!("bcp-plan-detail-{item_id}-{idx}")).role("listitem").child(text(
-                        detail.clone(),
-                        t.small,
-                        p.text3,
-                    )),
+                    el().key(format!("bcp-plan-detail-{item_id}-{idx}"))
+                        .role("listitem")
+                        .w_full()
+                        .min_w(0.0)
+                        .child(text(detail.clone(), t.small, p.text3).w_full().min_w(0.0).wrap()),
                 );
             }
         }
-        Some(col().key("bcp-plan-details").role("region").label("Plan details").gap(4.0).child(detail_list))
+        Some(
+            col()
+                .key("bcp-plan-details")
+                .role("region")
+                .label("Plan details")
+                .w_full()
+                .min_w(0.0)
+                .gap(4.0)
+                .child(detail_list),
+        )
     };
     let details_toggle = |cb: &Cb<S>, p: &Pal, t: &Type| -> El {
         let cb_toggle = cb.clone();
@@ -734,25 +752,35 @@ fn plan_card<S: 'static>(
         let busy = state.plan_busy.as_deref() == Some(plan.plan_id.as_str());
         let error = state.plan_errors.get(&plan.plan_id).cloned();
         let mut children: Vec<El> = vec![
-            text(eyebrow.clone(), t.small, p.text3),
-            text("Approve this plan?".to_owned(), t.strong, p.text),
-            text(plan.title.clone(), t.small, p.text),
-            text(plan.why.clone(), t.small, p.text2),
+            text(eyebrow.clone(), t.small, p.text3).w_full().min_w(0.0).wrap(),
+            text("Approve this plan?".to_owned(), t.strong, p.text).w_full().min_w(0.0).wrap(),
+            text(plan.title.clone(), t.small, p.text).w_full().min_w(0.0).wrap(),
+            text(plan.why.clone(), t.small, p.text2).w_full().min_w(0.0).wrap(),
         ];
-        let mut list = col().key("bcp-plan-steps").role("list").label("Plan steps").gap(2.0);
+        let mut list = col().key("bcp-plan-steps").role("list").label("Plan steps").w_full().min_w(0.0).gap(2.0);
         for step in &plan.steps {
-            list = list.child(el().role("listitem").child(text(step.text.clone(), t.small, p.text)));
+            list = list.child(
+                el().role("listitem")
+                    .w_full()
+                    .min_w(0.0)
+                    .child(text(step.text.clone(), t.small, p.text).w_full().min_w(0.0).wrap()),
+            );
         }
         children.push(list);
-        let mut items = col().key("bcp-plan-items").role("list").label("Plan coverage").gap(2.0);
+        let mut items = col().key("bcp-plan-items").role("list").label("Plan coverage").w_full().min_w(0.0).gap(2.0);
         for (_, item) in &plan.items {
-            items = items.child(el().role("listitem").child(text(item.line.clone(), t.small, p.text)));
+            items = items.child(
+                el().role("listitem")
+                    .w_full()
+                    .min_w(0.0)
+                    .child(text(item.line.clone(), t.small, p.text).w_full().min_w(0.0).wrap()),
+            );
         }
         children.push(items);
         if let Some(details) = plan_details_region(p, t) {
             children.push(details);
         }
-        children.push(details_toggle(cb, p, t));
+        children.push(row().w_full().items_center().child(details_toggle(cb, p, t)));
         if let Some(err) = &error {
             children.push(el().key("bcp-plan-error").role("alert").child(text(
                 err.clone(),
@@ -795,32 +823,38 @@ fn plan_card<S: 'static>(
     let error = state.plan_errors.get(&plan.plan_id).cloned();
     let busy = state.plan_busy.as_deref() == Some(plan.plan_id.as_str());
     let mut children: Vec<El> = vec![
-        text(eyebrow, t.small, p.text3),
-        text(plan.title.clone(), t.strong, p.text),
-        text(plan.why.clone(), t.small, p.text2),
+        text(eyebrow, t.small, p.text3).w_full().min_w(0.0).wrap(),
+        text(plan.title.clone(), t.strong, p.text).w_full().min_w(0.0).wrap(),
+        text(plan.why.clone(), t.small, p.text2).w_full().min_w(0.0).wrap(),
     ];
-    let mut steps = col().key("bcp-plan-steps").role("list").label("Plan steps").gap(2.0);
+    let mut steps = col().key("bcp-plan-steps").role("list").label("Plan steps").w_full().min_w(0.0).gap(2.0);
     for step in &plan.steps {
         let label = match step.status.as_str() {
             "done" => "Done",
             "skipped" => "Skipped",
             _ => "Pending",
         };
-        steps =
-            steps.child(row().role("listitem").gap(6.0).child(text(label.to_owned(), t.small, p.text3)).child(text(
-                step.text.clone(),
-                t.small,
-                p.text,
-            )));
+        steps = steps.child(
+            row()
+                .role("listitem")
+                .w_full()
+                .min_w(0.0)
+                .items_start()
+                .gap(6.0)
+                .child(text(label.to_owned(), t.small, p.text3))
+                .child(text(step.text.clone(), t.small, p.text).min_w(0.0).grow(1.0).wrap()),
+        );
     }
     children.push(steps);
-    let mut items = col().key("bcp-plan-items").role("list").label("Plan coverage").gap(2.0);
+    let mut items = col().key("bcp-plan-items").role("list").label("Plan coverage").w_full().min_w(0.0).gap(2.0);
     for (_, item) in &plan.items {
         let line = match (item.used, item.max) {
             (Some(used), Some(max)) => format!("{} · {used} of {max} used", item.line),
             _ => item.line.clone(),
         };
-        items = items.child(el().role("listitem").child(text(line, t.small, p.text)));
+        items = items.child(
+            el().role("listitem").w_full().min_w(0.0).child(text(line, t.small, p.text).w_full().min_w(0.0).wrap()),
+        );
     }
     children.push(items);
     if let Some(details) = plan_details_region(p, t) {
@@ -1173,34 +1207,36 @@ pub fn bot_chat_pane_view_with_hooks_and_composer<S: 'static>(
     p: &Pal,
     t: &Type,
 ) -> El {
+    let host_provides_header = composer.is_some();
     let composer_palette = composer.as_ref().and_then(|c| c.palette.clone());
     let composer_key = composer.and_then(|c| c.on_key_preview);
     let _cb = on_action.clone();
-    let mut root = col().key("bot-chat-pane").gap(8.0).padding(12.0);
+    let mut root =
+        col().key("bot-chat-pane").w_full().grow(1.0).min_w(0.0).min_h(0.0).fill(p.background).gap(8.0).padding(12.0);
     if state.bot_found {
         let cb_panel = on_action.clone();
         let panel_label = if state.panel_open { "Hide panel" } else { "Show panel" };
-        root = root.child(
-            row()
-                .key("bcp-header")
-                .gap(8.0)
-                .items_center()
-                .child(text(state.bot_name.clone(), t.strong, p.text))
-                .child(
-                    button(
-                        "bcp-panel-toggle",
-                        panel_label,
-                        Variant::Bar,
-                        Size::Small,
-                        false,
-                        cb_panel,
-                        BotChatPaneAction::TogglePanel,
-                        p,
-                        t,
-                    )
-                    .label(panel_label),
-                ),
+        let mut header = row().key("bcp-header").w_full().gap(8.0).items_center();
+        if !host_provides_header {
+            header = header.child(text(state.bot_name.clone(), t.strong, p.text));
+        } else {
+            header = header.justify_end();
+        }
+        header = header.child(
+            button(
+                "bcp-panel-toggle",
+                panel_label,
+                Variant::Bar,
+                Size::Small,
+                false,
+                cb_panel,
+                BotChatPaneAction::TogglePanel,
+                p,
+                t,
+            )
+            .label(panel_label),
         );
+        root = root.child(header);
     }
 
     if !state.bot_found {
@@ -2222,7 +2258,17 @@ pub fn bot_chat_pane_view_with_hooks_and_composer<S: 'static>(
         if let Some(palette) = composer_palette {
             footer = footer.child(palette);
         }
-        footer = footer.child(input);
+        let mut composer_card = col()
+            .key("bcp-composer-card")
+            .w_full()
+            .min_w(0.0)
+            .radius(aiden_theme::generated::RADII.card)
+            .fill(p.input)
+            .border(1.0, p.border_field)
+            .px(12.0)
+            .py(10.0)
+            .gap(8.0)
+            .child(input.w_full().min_w(0.0));
         if state.attached_photos > 0 || !state.attachments.is_empty() {
             let count = state.attached_photos.max(state.attachments.len());
             let label = if count == 1 {
@@ -2259,7 +2305,7 @@ pub fn bot_chat_pane_view_with_hooks_and_composer<S: 'static>(
                 }
                 strip = strip.child(chips);
             }
-            footer = footer.child(strip);
+            composer_card = composer_card.child(strip);
         }
         let mut actions = row().key("bcp-composer-actions").gap(6.0).items_center();
         if running && !has_handoff {
@@ -2385,7 +2431,8 @@ pub fn bot_chat_pane_view_with_hooks_and_composer<S: 'static>(
                 t,
             ));
         }
-        footer = footer.child(actions);
+        composer_card = composer_card.child(actions);
+        footer = footer.child(composer_card);
     }
 
     if state.handoff().is_some() && !question_on_show && state.is_running() {

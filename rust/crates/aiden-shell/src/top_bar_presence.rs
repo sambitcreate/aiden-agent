@@ -244,12 +244,13 @@ pub fn title_reveal_text(reveal: &TitleReveal, font: TextStyle, ink: Color, redu
         return row()
             .key(TITLE_REVEAL_KEY)
             .a11y_hidden()
+            .grow(1.0)
             .min_w(0.0)
-            .nowrap()
-            .child(text(reveal.title.clone()).font(font).color(ink).nowrap());
+            .clip_rounded(0.0)
+            .child(text(reveal.title.clone()).font(font).color(ink).truncate());
     }
     let characters = create_chat_title_reveal(&reveal.title);
-    let mut line = row().min_w(0.0).nowrap();
+    let mut line = row().min_w(0.0).nowrap().clip_rounded(0.0);
     for (index, character) in characters.iter().enumerate() {
         // A space renders as `\u{a0}`, as `GeneratedTitleReveal` does.
         let value = if character.value == " " { "\u{a0}".to_owned() } else { character.value.clone() };
@@ -262,15 +263,16 @@ pub fn title_reveal_text(reveal: &TitleReveal, font: TextStyle, ink: Color, redu
         .key(TITLE_REVEAL_KEY)
         .a11y_hidden()
         .equal_columns(1)
+        .grow(1.0)
         .min_w(0.0)
-        .nowrap()
+        .clip_rounded(0.0)
         .child(
             text(reveal.previous_title.clone())
                 .key(format!("{TITLE_REVEAL_KEY}-previous"))
                 .grid_cell(0)
                 .font(font)
                 .color(ink)
-                .nowrap()
+                .truncate()
                 .sequence(Sequence::new(PREVIOUS_OUT)),
         )
         .child(line.grid_cell(0))

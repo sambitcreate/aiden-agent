@@ -739,6 +739,16 @@ fn category_action<H: StoragePageHost>(
 
 /// The page.
 pub fn page<H: StoragePageHost>(host: &H, look: &ScheduledLook) -> El {
+    page_inner(host, look, true)
+}
+
+/// The Storage page body without its modal confirmation overlay, for hosts that mount
+/// [`overlays`] at the window/Settings-shell root so dialogs center on the full viewport.
+pub fn page_without_overlays<H: StoragePageHost>(host: &H, look: &ScheduledLook) -> El {
+    page_inner(host, look, false)
+}
+
+fn page_inner<H: StoragePageHost>(host: &H, look: &ScheduledLook, include_overlays: bool) -> El {
     let (p, t) = (&look.p, &look.t);
     let m = Motion::new(host.storage_reduced_motion());
     let st = host.storage_settings();
@@ -946,10 +956,22 @@ pub fn page<H: StoragePageHost>(host: &H, look: &ScheduledLook) -> El {
         root = root.child(info_hint_content(&format!("{}-content", hint_key(topic)), &hint_key(topic), body, &m, p, t));
     }
 
-    if let Some(preview) = &st.preview {
+    if include_overlays && let Some(preview) = &st.preview {
         root = root.child(review_dialog(host, preview, &m, p, t));
     }
     root
+}
+
+/// Modal confirmation overlays for the Storage settings page (`Remove unused worktrees?`, etc.),
+/// intended to be mounted at the window or Settings-shell root.
+pub fn overlays<H: StoragePageHost>(host: &H, look: &ScheduledLook) -> Vec<El> {
+    let (p, t) = (&look.p, &look.t);
+    let m = Motion::new(host.storage_reduced_motion());
+    let st = host.storage_settings();
+    match &st.preview {
+        Some(preview) => vec![review_dialog(host, preview, &m, p, t)],
+        None => Vec::new(),
+    }
 }
 
 fn review_dialog<H: StoragePageHost>(host: &H, preview: &OpenPreview, m: &Motion, p: &Pal, t: &Type) -> El {

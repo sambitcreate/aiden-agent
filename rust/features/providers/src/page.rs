@@ -856,7 +856,7 @@ pub fn connection_chooser<H: ProvidersHost + 'static>(host: &H, show_endpoints: 
                 let c = &mut s.providers_ui_mut().chooser;
                 c.advanced_open = !c.advanced_open;
             },
-            Chrome::Settings,
+            Chrome::Default,
             p,
             t,
         );

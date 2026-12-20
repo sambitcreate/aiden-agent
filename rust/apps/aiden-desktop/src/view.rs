@@ -260,6 +260,7 @@ fn composer_dock(s: &App, cx: &Cx<App>) -> El {
 /// scroll body centres the empty state (`flex min-h-full items-center justify-center`), then
 /// the composer dock on the chat column.
 fn draft_page(s: &App, cx: &Cx<App>) -> El {
+    let qv_inset = quick_view_chat_inset(s, cx);
     let conv = col()
         .key("conversation")
         .role("region")
@@ -272,9 +273,20 @@ fn draft_page(s: &App, cx: &Cx<App>) -> El {
         .items_center()
         .justify_center()
         .child(draft_empty_state(s));
+    let conv_slot = if qv_inset > 0.0 {
+        row()
+            .key("conversation-qv-row")
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .child(conv.min_w(0.0))
+            .child(el().key("qv-conv-spacer").w(qv_inset).min_w(qv_inset).max_w(qv_inset))
+    } else {
+        conv
+    };
     // NOTE O-peers4: the machine picker lives in the composer's workspace bar (chat-pane
     // `machinePicker`), drawn by `ComposerHost::context_bar_extra`.
-    col().key("chat-body").role("main").w_full().h_full().min_h(0.0).child(conv).child(composer_dock(s, cx))
+    col().key("chat-body").role("main").w_full().h_full().min_h(0.0).child(conv_slot).child(composer_dock(s, cx))
 }
 
 /// `chat.isError` with no messages (chat-pane.tsx): "This chat couldn’t be loaded", whose
@@ -432,7 +444,7 @@ fn chat_page_with_top_bar(s: &App, cx: &Cx<App>, top_bar: El) -> El {
     col().key("chat-body").role("main").w_full().h_full().min_h(0.0).child(conversation)
 }
 
-fn toasts(s: &App) -> Option<El> {
+fn toasts(s: &App, cx: &Cx<App>) -> Option<El> {
     if s.toasts.ids().is_empty() {
         return None;
     }
@@ -452,11 +464,17 @@ fn toasts(s: &App) -> Option<El> {
             let now = s.now() as f64;
             s.toasts.dismiss(id, now);
         });
+    let viewport = cx.layout_size("app").map_or_else(|| s.viewport(), |[w, h]| (w, h));
+    let placement = aiden_ui::components::toast_view::ToasterPlacement {
+        bottom: false,
+        offset: aiden_theme::generated::SONNER.offset,
+        mobile_offset: Some((aiden_theme::generated::SONNER.offset, 16.0, 16.0)),
+    };
     Some(
         el().key(TOASTS_KEY)
             .pin(Some(0.0), Some(0.0), Some(0.0), None)
             .paint_order(PORTAL_PAINT_ORDER)
-            .child(aiden_ui::components::toast_view::toaster(&s.toasts, s.viewport().0, on_action, &m, &p, &t)),
+            .child(aiden_ui::components::toast_view::toaster_at(&s.toasts, viewport, placement, on_action, &m, &p, &t)),
     )
 }
 
@@ -1238,12 +1256,14 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     } else {
         None
     };
+    let (p, t, m) = kit(s);
     if s.onboarding_ui.open {
         // The window controls mount inside setup's topmost modal so they keep working over it.
+        // Paint an opaque window-base backing behind onboarding's 94%-opaque `p.background` so
+        // the live app shell never bleeds through.
         let ob = aiden_feature_onboarding::view::view_with_window_controls(s, cx, win_controls.take());
-        root = root.child(layer(ob));
+        root = root.child(layer(ob).fill(p.window_base));
     }
-    let (p, t, m) = kit(s);
     let look = aiden_feature_providers::Look { p, t, m };
     for overlay in providers_overlays(s, &look) {
         root = root.child(layer(overlay));
@@ -1317,6 +1337,10 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         for d in aiden_feature_scheduled::mcp_apps_page::overlays(s, &sched_look) {
             root = root.child(layer(d));
         }
+        // NOTE UI-02-02: Settings → Storage's review confirmation dialog centered at window root.
+        for d in aiden_feature_scheduled::storage_page::overlays(s, &sched_look) {
+            root = root.child(layer(d));
+        }
     }
     // NOTE R-browser: `BrowserSettings` (Radix portals it to `<body>`) while the Browser tool is up.
     if let Some(d) = crate::browser::browser_settings_overlay(s) {
@@ -1357,7 +1381,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     for overlay in crate::live::overlays(s, composer, &p, &t) {
         root = root.child(layer(overlay));
     }
-    if let Some(t) = toasts(s) {
+    if let Some(t) = toasts(s, cx) {
         root = root.child(t);
     }
     if let Some(req) = &s.popup_menu {

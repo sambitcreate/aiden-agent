@@ -76,12 +76,17 @@ pub fn toaster_at<S: 'static>(
 ) -> El {
     let (viewport_w, viewport_h) = viewport;
     // `@media (max-width: 600px)`: the toaster starts at the left mobile offset, and each toast
-    // spans the window less both side offsets.
+    // spans the window less both side offsets. When no explicit `mobile_offset` is provided,
+    // still clamp the width and horizontal offset inside narrow viewports (16 pt side margin) so
+    // toasts never clip off 600 px / 390 px windows.
     let (x, width, edge) = match placement.mobile_offset {
         Some((edge, left, right)) if viewport_w <= SONNER_MOBILE_BREAKPOINT => {
             (left, (viewport_w - left - right).max(0.0), edge)
         }
-        _ => ((viewport_w - SONNER.width) / 2.0, SONNER.width, placement.offset),
+        _ => {
+            let w = SONNER.width.min((viewport_w - 32.0).max(0.0));
+            (((viewport_w - w) / 2.0).max(0.0), w, placement.offset)
+        }
     };
     let root_y = if placement.bottom { viewport_h - edge } else { edge };
     let sized = |mut style: rune::TextStyle, lh: f32| {
