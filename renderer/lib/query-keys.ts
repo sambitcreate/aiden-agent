@@ -70,21 +70,6 @@ export const queryKeys = {
     ["git-comparison", workspaceId ?? "none"] as const,
   gitComparison: (workspaceId: string | undefined, targetRef: string | undefined) =>
     ["git-comparison", workspaceId ?? "none", targetRef ?? "none"] as const,
-  gitTurnCheckpoints: (workspaceId: string | undefined, chatId: string | undefined) =>
-    ["git-turn-checkpoints", workspaceId ?? "none", chatId ?? "none"] as const,
-  gitTurnDiff: (
-    workspaceId: string | undefined,
-    chatId: string | undefined,
-    turnId: string | undefined,
-    path?: string | null,
-  ) =>
-    [
-      "git-turn-diff",
-      workspaceId ?? "none",
-      chatId ?? "none",
-      turnId ?? "none",
-      path ?? "all",
-    ] as const,
   gitBranches: (workspaceId: string | undefined) => ["gitBranches", workspaceId ?? "none"] as const,
   workspaceRepositoryIdentity: (workspaceId: string | undefined) =>
     ["workspace-repository-identity", workspaceId ?? "none"] as const,

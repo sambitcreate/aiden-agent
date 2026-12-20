@@ -13,6 +13,8 @@ const LazyTurnFooterCheckpointActions = React.lazy(
 export interface TurnFooterProps {
   items: readonly TurnFooterItem[];
   checkpoint?: TurnCheckpointSummaryV1;
+  workspaceId?: string;
+  chatId?: string;
   onOpenTurnDiff?: (turnId: string) => void;
   onRollbackTurn?: (turnId: string) => Promise<GitTurnRollbackResult | void>;
   onCopyReversePatch?: (turnId: string) => Promise<boolean>;
@@ -21,6 +23,8 @@ export interface TurnFooterProps {
 export function TurnFooter({
   items,
   checkpoint,
+  workspaceId,
+  chatId,
   onOpenTurnDiff,
   onRollbackTurn,
   onCopyReversePatch,
@@ -64,6 +68,8 @@ export function TurnFooter({
           hasItems={items.length > 0}
           itemsNode={itemsNode}
           checkpoint={checkpoint}
+          workspaceId={workspaceId}
+          chatId={chatId}
           onOpenTurnDiff={onOpenTurnDiff}
           onRollbackTurn={onRollbackTurn}
           onCopyReversePatch={onCopyReversePatch}

@@ -154,6 +154,7 @@ const RENDERER_SPLIT_IPC_PATHS = [
   "ipc-settings.ts",
   "ipc-subagents.ts",
   "ipc-tts.ts",
+  "ipc-turn-checkpoints.ts",
 ].map((name) => path.join(RENDERER_ROOT, "lib", name));
 const RENDERER_BOT_PEERS_API_PATH = path.join(RENDERER_ROOT, "lib", "bot-peers-api.ts");
 const ATTACHMENT_HANDLER_PATH = path.join(MAIN_ROOT, "handlers", "attachments.ts");

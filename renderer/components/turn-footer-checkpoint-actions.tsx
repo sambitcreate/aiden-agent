@@ -1,7 +1,10 @@
 // Lazy-loaded per-turn Git checkpoint diff and rollback controls rendered inside TurnFooter.
 
 import * as React from "react";
+import { QueryClientContext } from "@tanstack/react-query";
 import { Check, Copy, GitCompareArrows, RotateCcw } from "lucide-react";
+import { turnCheckpointQueryKeys, turnCheckpointsApi } from "../lib/ipc-turn-checkpoints";
+import { queryKeys } from "../lib/query-keys";
 import type {
   CheckpointRestoreSafetyResult,
   GitTurnRollbackResult,
@@ -12,6 +15,8 @@ export interface TurnFooterCheckpointActionsProps {
   hasItems: boolean;
   itemsNode: React.ReactNode;
   checkpoint: TurnCheckpointSummaryV1;
+  workspaceId?: string;
+  chatId?: string;
   onOpenTurnDiff: (turnId: string) => void;
   onRollbackTurn?: (turnId: string) => Promise<GitTurnRollbackResult | void>;
   onCopyReversePatch?: (turnId: string) => Promise<boolean>;
@@ -21,10 +26,13 @@ export default function TurnFooterCheckpointActions({
   hasItems,
   itemsNode,
   checkpoint,
+  workspaceId,
+  chatId,
   onOpenTurnDiff,
   onRollbackTurn,
   onCopyReversePatch,
 }: TurnFooterCheckpointActionsProps) {
+  const queryClient = React.useContext(QueryClientContext);
   const [confirmingRollback, setConfirmingRollback] = React.useState(false);
   const [rollingBack, setRollingBack] = React.useState(false);
   const [rolledBackLocally, setRolledBackLocally] = React.useState(false);
@@ -33,14 +41,33 @@ export default function TurnFooterCheckpointActions({
   const [copiedPatch, setCopiedPatch] = React.useState(false);
 
   const isRolledBack = Boolean(checkpoint.rolledBackAt) || rolledBackLocally;
+  const canRollback = Boolean(onRollbackTurn || (workspaceId && chatId));
+  const canCopyReversePatch = Boolean(onCopyReversePatch || (workspaceId && chatId));
 
   const handleConfirmRollback = async () => {
-    if (!onRollbackTurn || rollingBack) return;
+    if (!canRollback || rollingBack) return;
     setRollingBack(true);
     setBlocked(null);
     setRollbackError(null);
     try {
-      const result = await onRollbackTurn(checkpoint.turnId);
+      let result: GitTurnRollbackResult | void = undefined;
+      if (onRollbackTurn) {
+        result = await onRollbackTurn(checkpoint.turnId);
+      } else if (workspaceId && chatId) {
+        result = await turnCheckpointsApi.rollbackTurn(workspaceId, {
+          chatId,
+          turnId: checkpoint.turnId,
+        });
+        if (result.ok && queryClient) {
+          await Promise.all([
+            queryClient.invalidateQueries({ queryKey: queryKeys.gitReview(workspaceId) }),
+            queryClient.invalidateQueries({
+              queryKey: turnCheckpointQueryKeys.turnCheckpoints(workspaceId, chatId),
+            }),
+            queryClient.invalidateQueries({ queryKey: queryKeys.chat(chatId) }),
+          ]);
+        }
+      }
       if (!result || result.ok) {
         setRolledBackLocally(true);
         setConfirmingRollback(false);
@@ -62,8 +89,23 @@ export default function TurnFooterCheckpointActions({
   };
 
   const handleCopyReversePatch = async () => {
-    if (!onCopyReversePatch) return;
-    const ok = await onCopyReversePatch(checkpoint.turnId);
+    if (!canCopyReversePatch) return;
+    let ok = false;
+    if (onCopyReversePatch) {
+      ok = await onCopyReversePatch(checkpoint.turnId);
+    } else if (workspaceId && chatId) {
+      try {
+        const reverse = await turnCheckpointsApi.turnDiff(workspaceId, {
+          chatId,
+          turnId: checkpoint.turnId,
+          reverse: true,
+        });
+        await navigator.clipboard.writeText(reverse.patch);
+        ok = true;
+      } catch {
+        ok = false;
+      }
+    }
     if (ok) {
       setCopiedPatch(true);
       setTimeout(() => setCopiedPatch(false), 2_000);
@@ -106,7 +148,7 @@ export default function TurnFooterCheckpointActions({
               <Check className="size-3" aria-hidden="true" />
               Rolled back
             </span>
-          ) : onRollbackTurn ? (
+          ) : canRollback ? (
             confirmingRollback ? (
               <span
                 className="inline-flex items-center gap-1 rounded-menu bg-well px-1.5 py-0.5"
@@ -169,7 +211,7 @@ export default function TurnFooterCheckpointActions({
               <GitCompareArrows className="size-3" aria-hidden="true" />
               View turn diff
             </button>
-            {onCopyReversePatch ? (
+            {canCopyReversePatch ? (
               <button
                 type="button"
                 data-turn-footer-action="copy-reverse-patch"

@@ -23,6 +23,7 @@ import {
 } from "./ui";
 import { gitApi } from "../lib/ipc";
 import { errorMessage } from "../lib/ipc-error";
+import { turnCheckpointQueryKeys, turnCheckpointsApi } from "../lib/ipc-turn-checkpoints";
 import { useGitBranches, useGitComparison, useGitReview } from "../lib/queries";
 import { queryKeys } from "../lib/query-keys";
 import { cn } from "../lib/ui-utils";
@@ -48,8 +49,8 @@ function useGitTurnCheckpoints(
   enabled = true,
 ) {
   return useQuery({
-    queryKey: queryKeys.gitTurnCheckpoints(workspaceId, chatId),
-    queryFn: () => gitApi.turnCheckpoints(workspaceId as string, chatId as string),
+    queryKey: turnCheckpointQueryKeys.turnCheckpoints(workspaceId, chatId),
+    queryFn: () => turnCheckpointsApi.turnCheckpoints(workspaceId as string, chatId as string),
     enabled: Boolean(workspaceId) && Boolean(chatId) && enabled,
     staleTime: TURN_CHECKPOINT_STALE_MS,
   });
@@ -63,9 +64,9 @@ function useGitTurnDiff(
   enabled = true,
 ) {
   return useQuery({
-    queryKey: queryKeys.gitTurnDiff(workspaceId, chatId, turnId, path ?? null),
+    queryKey: turnCheckpointQueryKeys.turnDiff(workspaceId, chatId, turnId, path ?? null),
     queryFn: () =>
-      gitApi.turnDiff(workspaceId as string, {
+      turnCheckpointsApi.turnDiff(workspaceId as string, {
         chatId: chatId as string,
         turnId: turnId as string,
         ...(path ? { path } : {}),
@@ -1049,7 +1050,7 @@ function TurnDiffPanel({
   const handleCopyReversePatch = async () => {
     if (!workspace?.id || !chatId || !effectiveTurnId) return;
     try {
-      const reverse = await gitApi.turnDiff(workspace.id, {
+      const reverse = await turnCheckpointsApi.turnDiff(workspace.id, {
         chatId,
         turnId: effectiveTurnId,
         reverse: true,
@@ -1068,7 +1069,7 @@ function TurnDiffPanel({
     setBlocked(null);
     setRollbackError(null);
     try {
-      const result = await gitApi.rollbackTurn(workspace.id, {
+      const result = await turnCheckpointsApi.rollbackTurn(workspace.id, {
         chatId,
         turnId: effectiveTurnId,
       });
@@ -1077,7 +1078,7 @@ function TurnDiffPanel({
         await Promise.all([
           queryClient.invalidateQueries({ queryKey: queryKeys.gitReview(workspace.id) }),
           queryClient.invalidateQueries({
-            queryKey: queryKeys.gitTurnCheckpoints(workspace.id, chatId),
+            queryKey: turnCheckpointQueryKeys.turnCheckpoints(workspace.id, chatId),
           }),
           queryClient.invalidateQueries({ queryKey: queryKeys.chat(chatId) }),
         ]);

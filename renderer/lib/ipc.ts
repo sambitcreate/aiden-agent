@@ -557,12 +557,6 @@ export const gitApi = {
     invoke<GitComparison>("git:compare", workspaceId, targetRef),
   comparisonDiff: (workspaceId: string, input: GitComparisonDiffInput) =>
     invoke<GitFileDiff>("git:comparisonDiff", workspaceId, input),
-  turnCheckpoints: (workspaceId: string, chatId: string) =>
-    invoke<import("./types").GitTurnCheckpointsResult>("git:turnCheckpoints", workspaceId, chatId),
-  turnDiff: (workspaceId: string, input: import("./types").GitTurnDiffInput) =>
-    invoke<import("./types").GitTurnDiffResult>("git:turnDiff", workspaceId, input),
-  rollbackTurn: (workspaceId: string, input: import("./types").GitTurnRollbackInput) =>
-    invoke<import("./types").GitTurnRollbackResult>("git:rollbackTurn", workspaceId, input),
   branches: (workspaceId: string) => invoke<GitBranches>("git:branches", workspaceId),
   checkout: (workspaceId: string, name: string) => invoke<void>("git:checkout", workspaceId, name),
   createBranch: (workspaceId: string, name: string) =>
