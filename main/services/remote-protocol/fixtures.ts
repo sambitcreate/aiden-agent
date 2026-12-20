@@ -54,6 +54,7 @@ import {
   AIDEN_REMOTE_AGENT_WORKFLOWS_CONTRACT_REVISION,
   AIDEN_REMOTE_AGENT_WORKFLOW_RESUME_CONTRACT_REVISION,
   AIDEN_REMOTE_SEAMLESS_SYNC_CONTRACT_REVISION,
+  AIDEN_REMOTE_APP_PROPOSALS_CONTRACT_REVISION,
   AIDEN_REMOTE_VOICE_INPUT_CONTRACT_REVISION,
   AIDEN_REMOTE_STOPPED_BY_USER_CONTRACT_REVISION,
   AIDEN_REMOTE_BACKGROUND_JOBS_CHAT_SETTLED_CONTRACT_REVISION,
@@ -2150,6 +2151,16 @@ export function parseAidenRemoteContractFixture(value: unknown): AidenRemoteCont
       );
     }
     seamlessSync = parseAidenRemoteSeamlessSyncFixture(value.seamlessSync);
+  }
+  if (value.appProposals !== undefined) {
+    if (contractRevision < AIDEN_REMOTE_APP_PROPOSALS_CONTRACT_REVISION) {
+      throw new Error(
+        `App proposals fixtures require contract revision ${AIDEN_REMOTE_APP_PROPOSALS_CONTRACT_REVISION}.`,
+      );
+    }
+    if (!isRecord(value.appProposals)) {
+      throw new Error("App proposals fixture must be an object.");
+    }
   }
   let voiceInput: AidenRemoteVoiceInputFixture | undefined;
   if (value.voiceInput !== undefined) {

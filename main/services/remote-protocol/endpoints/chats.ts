@@ -2013,6 +2013,7 @@ export const ChatsPaths: Record<string, Record<string, unknown>> = {
           },
         },
         default: {
+          description: "Error response",
           $ref: "#/components/responses/Error",
         },
       },
@@ -2045,6 +2046,86 @@ export const ChatsPaths: Record<string, Record<string, unknown>> = {
           "application/json": {
             schema: {
               $ref: "#/components/schemas/AppControlOperation",
+            },
+          },
+        },
+      },
+    },
+  },
+  "/chats/{chatId}/proposals/{proposalId}": {
+    parameters: [
+      {
+        $ref: "#/components/parameters/ProtocolVersion",
+      },
+      {
+        $ref: "#/components/parameters/ChatId",
+      },
+      {
+        name: "proposalId",
+        in: "path",
+        required: true,
+        schema: {
+          type: "string",
+          pattern: "^[A-Za-z0-9_-]{1,128}$",
+        },
+      },
+    ],
+    get: {
+      operationId: "getAppProposal",
+      description:
+        "Contract revision 75: read a sanitized host-owned 1-click App Proposal card bound to this chat and workspace. Requires desktop paired-device chat controls enabled, appControlPolicy !== disabled, app-controls:read, app-proposals:read, and canonical chat access. Raw host paths, commands, file contents, and secret fields on host-only cards are redacted.",
+      "x-aiden-capability": "app-proposals:read",
+      "x-aiden-capabilities": ["chat:read", "app-controls:read", "app-proposals:read"],
+      "x-aiden-archived-access": "readable",
+      responses: {
+        "200": {
+          description: "Current sanitized host proposal view",
+          content: {
+            "application/json": {
+              schema: {
+                $ref: "#/components/schemas/AppProposalView",
+              },
+            },
+          },
+        },
+        default: {
+          $ref: "#/components/responses/Error",
+        },
+      },
+    },
+    post: {
+      operationId: "respondAppProposal",
+      description:
+        "Contract revision 75: approve or decline a host-owned 1-click App Proposal pinned by SHA-256 digest. Approving is restricted server-side to low-risk allowlisted remote proposal kinds (provider.settings, system.spending, system.web_search without custom endpoint) and additionally requires chat:write and workspace:manage; high-privilege/local proposals (workspaces, MCPs, custom providers, hooks, skills, custom agents, bots, shortcuts, updates) can only be approved on the desktop computer.",
+      "x-aiden-capability": "app-controls:respond",
+      "x-aiden-capabilities": [
+        "chat:read",
+        "app-controls:read",
+        "app-proposals:read",
+        "app-controls:respond",
+      ],
+      "x-aiden-archived-access": "denied",
+      responses: {
+        "200": {
+          description: "Updated proposal view after settlement",
+          content: {
+            "application/json": {
+              schema: {
+                $ref: "#/components/schemas/AppProposalView",
+              },
+            },
+          },
+        },
+        default: {
+          $ref: "#/components/responses/Error",
+        },
+      },
+      requestBody: {
+        required: true,
+        content: {
+          "application/json": {
+            schema: {
+              $ref: "#/components/schemas/AppProposalDecision",
             },
           },
         },

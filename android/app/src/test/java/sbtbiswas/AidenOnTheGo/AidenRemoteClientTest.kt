@@ -1761,7 +1761,7 @@ class AidenRemoteClientTest {
     @Test
     fun streamSnapshotReasonsDecodeSharedFixtureRejectInvalidReasonsAndNegotiateSolo() = runBlocking {
         val fixture = contractFixture()
-        assertEquals(74, fixture.getValue("contractRevision").jsonPrimitive.int)
+        assertEquals(75, fixture.getValue("contractRevision").jsonPrimitive.int)
         val section = fixture.getValue("streamRecovery").jsonObject
         assertEquals("stream:snapshot-reasons", section.getValue("capability").jsonPrimitive.content)
 
@@ -2042,7 +2042,7 @@ class AidenRemoteClientTest {
     @Test
     fun seamlessSyncSharedFixtureDecodesAndEnforcesStrictContract() = runBlocking {
         val fixture = contractFixture()
-        assertEquals(74, fixture.getValue("contractRevision").jsonPrimitive.int)
+        assertEquals(75, fixture.getValue("contractRevision").jsonPrimitive.int)
         val section = fixture.getValue("seamlessSync").jsonObject
 
         val capabilities = section.getValue("capabilities").jsonArray.map {

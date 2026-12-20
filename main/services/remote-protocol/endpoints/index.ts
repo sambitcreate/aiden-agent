@@ -157,6 +157,7 @@ export const AIDEN_REMOTE_OPENAPI_PATH_ORDER = [
   "/pairing/requests/{requestId}/reveal",
   "/pairing/requests/{requestId}",
   "/chats/{chatId}/controls/{panelId}",
+  "/chats/{chatId}/proposals/{proposalId}",
   "/bots/{botId}/session/images/{entryId}",
   "/chats/{chatId}/recordings/{recordingId}",
   "/bots/{botId}/open-work",

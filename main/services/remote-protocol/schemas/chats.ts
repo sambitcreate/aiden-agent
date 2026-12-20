@@ -634,6 +634,11 @@ export const MessageSchema = ExactObject({
       maxItems: 4,
     }),
   ),
+  appProposals: Type.Optional(
+    Type.Array(SchemaRef("AppProposalRef"), {
+      maxItems: 8,
+    }),
+  ),
   outcome: Type.Optional(SchemaRef("MessageOutcome")),
   timeline: Type.Optional(SchemaRef("GenerationTimeline")),
   htmlArtifacts: Type.Optional(
@@ -1684,6 +1689,210 @@ export const InboxHintEventSchema = RawSchema({
   ],
 });
 
+export const AppProposalRefSchema = ExactObject({
+  version: RawSchema({
+    const: 1,
+  }),
+  id: Type.String({
+    pattern: "^[A-Za-z0-9_-]{1,128}$",
+  }),
+  kind: RawSchema({
+    enum: [
+      "mcp.save",
+      "mcp.remove",
+      "mcp.enable",
+      "provider.save",
+      "provider.remove",
+      "provider.settings",
+      "workspace.add",
+      "workspace.remove",
+      "workspace.worktree_create",
+      "workspace.worktree_remove",
+      "workspace.toggle_mcp",
+      "bot.create",
+      "bot.mcp_grant",
+      "skill.propose",
+      "agent.propose",
+      "hook.propose",
+      "system.spending",
+      "system.shortcut",
+      "system.web_search",
+      "system.update_restart",
+    ],
+  }),
+  title: Type.String({
+    minLength: 1,
+    maxLength: 200,
+  }),
+  summary: Type.String({
+    maxLength: 600,
+  }),
+  fallback: Type.String({
+    maxLength: 600,
+  }),
+});
+
+export const AppProposalDetailRowSchema = ExactObject({
+  label: Type.String({
+    minLength: 1,
+    maxLength: 120,
+  }),
+  value: Type.String({
+    maxLength: 36000,
+  }),
+  monospace: Type.Optional(Type.Boolean()),
+  multiline: Type.Optional(Type.Boolean()),
+});
+
+export const AppProposalScopeOptionSchema = ExactObject({
+  id: Type.String({
+    pattern: "^[A-Za-z0-9_-]{1,64}$",
+  }),
+  label: Type.String({
+    minLength: 1,
+    maxLength: 160,
+  }),
+  description: Type.Optional(
+    Type.String({
+      maxLength: 500,
+    }),
+  ),
+  digest: Type.String({
+    pattern: "^[a-f0-9]{64}$",
+  }),
+});
+
+export const AppProposalSecretFieldSchema = ExactObject({
+  key: Type.String({
+    pattern: "^[A-Za-z0-9._:-]{1,64}$",
+  }),
+  label: Type.String({
+    minLength: 1,
+    maxLength: 160,
+  }),
+  description: Type.Optional(
+    Type.String({
+      maxLength: 500,
+    }),
+  ),
+  required: Type.Optional(Type.Boolean()),
+  placeholder: Type.Optional(
+    Type.String({
+      maxLength: 160,
+    }),
+  ),
+});
+
+export const AppProposalViewSchema = ExactObject({
+  version: RawSchema({
+    const: 1,
+  }),
+  id: Type.String({
+    pattern: "^[A-Za-z0-9_-]{1,128}$",
+  }),
+  chatId: Type.String({
+    minLength: 1,
+    maxLength: 128,
+  }),
+  workspaceId: Type.Optional(
+    Type.String({
+      maxLength: 128,
+    }),
+  ),
+  kind: RawSchema({
+    $ref: "#/components/schemas/AppProposalRef/properties/kind",
+  }),
+  status: RawSchema({
+    enum: ["pending", "approved", "declined", "cancelled", "failed"],
+  }),
+  title: Type.String({
+    minLength: 1,
+    maxLength: 200,
+  }),
+  summary: Type.String({
+    maxLength: 600,
+  }),
+  details: Type.Array(SchemaRef("AppProposalDetailRow"), {
+    maxItems: 32,
+  }),
+  warnings: Type.Optional(
+    Type.Array(
+      Type.String({
+        maxLength: 500,
+      }),
+      {
+        maxItems: 16,
+      },
+    ),
+  ),
+  digest: Type.String({
+    pattern: "^[a-f0-9]{64}$",
+  }),
+  scopeOptions: Type.Optional(
+    Type.Array(SchemaRef("AppProposalScopeOption"), {
+      maxItems: 8,
+    }),
+  ),
+  defaultScopeId: Type.Optional(
+    Type.String({
+      pattern: "^[A-Za-z0-9_-]{1,64}$",
+    }),
+  ),
+  secretFields: Type.Optional(
+    Type.Array(SchemaRef("AppProposalSecretField"), {
+      maxItems: 8,
+    }),
+  ),
+  oauthServerId: Type.Optional(
+    Type.String({
+      maxLength: 128,
+    }),
+  ),
+  approveLabel: Type.Optional(
+    Type.String({
+      maxLength: 80,
+    }),
+  ),
+  createdAt: Type.Integer({
+    minimum: 0,
+  }),
+  settledAt: Type.Optional(
+    Type.Integer({
+      minimum: 0,
+    }),
+  ),
+  outcomeMessage: Type.Optional(
+    Type.String({
+      maxLength: 1000,
+    }),
+  ),
+  remoteSupported: Type.Optional(Type.Boolean()),
+});
+
+export const AppProposalDecisionSchema = ExactObject({
+  decision: RawSchema({
+    enum: ["approve", "decline"],
+  }),
+  digest: Type.String({
+    pattern: "^[a-f0-9]{64}$",
+  }),
+  scopeId: Type.Optional(
+    Type.String({
+      pattern: "^[A-Za-z0-9_-]{1,64}$",
+    }),
+  ),
+  secrets: Type.Optional(
+    RawSchema({
+      type: "object",
+      maxProperties: 8,
+      additionalProperties: {
+        type: "string",
+        maxLength: 16384,
+      },
+    }),
+  ),
+});
+
 export const ChatsSchemas: Record<string, TSchema> = {
   MessageAttachment: MessageAttachmentSchema,
   AttachmentReference: AttachmentReferenceSchema,
@@ -1723,6 +1932,12 @@ export const ChatsSchemas: Record<string, TSchema> = {
   AppControlSnapshot: AppControlSnapshotSchema,
   AppControlOperation: AppControlOperationSchema,
   AppControlReceipt: AppControlReceiptSchema,
+  AppProposalRef: AppProposalRefSchema,
+  AppProposalDetailRow: AppProposalDetailRowSchema,
+  AppProposalScopeOption: AppProposalScopeOptionSchema,
+  AppProposalSecretField: AppProposalSecretFieldSchema,
+  AppProposalView: AppProposalViewSchema,
+  AppProposalDecision: AppProposalDecisionSchema,
   BrowserRecordingRecap: BrowserRecordingRecapSchema,
   InboxHintDomain: InboxHintDomainSchema,
   InboxHintEvent: InboxHintEventSchema,

@@ -447,6 +447,7 @@ export const ServerSchema = ExactObject(
           "agents:workflow-resume-v1",
           "inbox:events",
           "runs:prompt-snapshot",
+          "app-proposals:read",
         ],
       }),
       {
@@ -528,6 +529,7 @@ export const ServerSchema = ExactObject(
             "agents:workflow-resume-v1",
             "inbox:events",
             "runs:prompt-snapshot",
+            "app-proposals:read",
           ],
         }),
         {
@@ -692,6 +694,7 @@ export const DeviceCapabilitiesUpdateRequestSchema = ExactObject({
         "agents:workflow-resume-v1",
         "inbox:events",
         "runs:prompt-snapshot",
+        "app-proposals:read",
       ],
     }),
     {
@@ -778,6 +781,7 @@ export const DeviceCapabilitiesUpdateResponseSchema = ExactObject({
         "agents:workflow-resume-v1",
         "inbox:events",
         "runs:prompt-snapshot",
+        "app-proposals:read",
       ],
     }),
     {

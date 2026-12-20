@@ -7607,6 +7607,7 @@
             }
           },
           "default": {
+            "description": "Error response",
             "$ref": "#/components/responses/Error"
           }
         }
@@ -7642,6 +7643,88 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/AppControlOperation"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/chats/{chatId}/proposals/{proposalId}": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ProtocolVersion"
+        },
+        {
+          "$ref": "#/components/parameters/ChatId"
+        },
+        {
+          "name": "proposalId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,128}$"
+          }
+        }
+      ],
+      "get": {
+        "operationId": "getAppProposal",
+        "description": "Contract revision 75: read a sanitized host-owned 1-click App Proposal card bound to this chat and workspace. Requires desktop paired-device chat controls enabled, appControlPolicy !== disabled, app-controls:read, app-proposals:read, and canonical chat access. Raw host paths, commands, file contents, and secret fields on host-only cards are redacted.",
+        "x-aiden-capability": "app-proposals:read",
+        "x-aiden-capabilities": [
+          "chat:read",
+          "app-controls:read",
+          "app-proposals:read"
+        ],
+        "x-aiden-archived-access": "readable",
+        "responses": {
+          "200": {
+            "description": "Current sanitized host proposal view",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppProposalView"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "post": {
+        "operationId": "respondAppProposal",
+        "description": "Contract revision 75: approve or decline a host-owned 1-click App Proposal pinned by SHA-256 digest. Approving is restricted server-side to low-risk allowlisted remote proposal kinds (provider.settings, system.spending, system.web_search without custom endpoint) and additionally requires chat:write and workspace:manage; high-privilege/local proposals (workspaces, MCPs, custom providers, hooks, skills, custom agents, bots, shortcuts, updates) can only be approved on the desktop computer.",
+        "x-aiden-capability": "app-controls:respond",
+        "x-aiden-capabilities": [
+          "chat:read",
+          "app-controls:read",
+          "app-proposals:read",
+          "app-controls:respond"
+        ],
+        "x-aiden-archived-access": "denied",
+        "responses": {
+          "200": {
+            "description": "Updated proposal view after settlement",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppProposalView"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AppProposalDecision"
               }
             }
           }
@@ -11121,7 +11204,8 @@
                 "agents:workflows-v1",
                 "agents:workflow-resume-v1",
                 "inbox:events",
-                "runs:prompt-snapshot"
+                "runs:prompt-snapshot",
+                "app-proposals:read"
               ]
             },
             "description": "Exact capabilities granted to the authenticated device.",
@@ -11200,7 +11284,8 @@
                 "agents:workflows-v1",
                 "agents:workflow-resume-v1",
                 "inbox:events",
-                "runs:prompt-snapshot"
+                "runs:prompt-snapshot",
+                "app-proposals:read"
               ]
             },
             "description": "Server-supported inventory. Present only for devices that explicitly negotiated the Bot or progress capability vocabulary; it never grants authority.",
@@ -11383,7 +11468,8 @@
                 "agents:workflows-v1",
                 "agents:workflow-resume-v1",
                 "inbox:events",
-                "runs:prompt-snapshot"
+                "runs:prompt-snapshot",
+                "app-proposals:read"
               ]
             },
             "description": "Negotiable capability vocabulary the device accepts: the progress grants tasks:read and agents:read, and the desktop-only simulators:control. Only additive grants are negotiable after pairing; legacy and Bot grants are never modified by this route. simulators:control is refused with capability_denied unless the paired device type is mac or linux, and with not_found when the serving Mac has no simulator feature. Contract revision 19 adds the desktop-only host:events, runs:observe and runs:control grants under the same mac-or-linux rule; a host without the host feed or run registry answers not_found. Contract revision 24 lets iphone and ipad devices negotiate the phone-scoped runs:observe and runs:control subset while the server advertises phone-run-control-v1 (android devices since contract revision 31); host:events stays desktop-only. Contract revision 26 lets iphone and ipad devices negotiate simulators:mobile, the phone simulator viewer grant, while the server advertises mobile-simulators-v1; mac and linux devices are refused it with capability_denied, and a Mac without the simulator feature answers not_found. Contract revision 27 adds bot:cards, which any device type may negotiate while the server advertises bot-durable-session-v1: it grants no authority and only opts the device into the memory_update and routine_proposal Bot session entries. Contract revision 30 adds bot:activity, which any device type may negotiate while the server advertises bot-activity-v1: it grants no authority and only opts the device into the activity and queued Bot session frames and Bot detail chatActivity. Contract revision 37 adds bot:handoffs, which any device type may negotiate while the server lists it in serverCapabilities (a host without the hand-off routes answers not_found): it opts the device into the Bot session handoff field and frame, the paused session state, Bot paused flags and the bot_paused error code, and lets it call the hand-off answer, open-on-mac and pause routes, which still need bot:read and bot:write. Phones include it in their batched POST /device/capabilities, falling back to the hand-off group alone if a host refuses the batch. Contract revision 39 adds schedule:cards, which any device type may negotiate while the server lists it in serverCapabilities (a host without streams or the run registry answers not_found): it grants no authority and, together with schedule:read, opts the device into the schedule field on scheduled-task approvals. Phones include it in their batched POST /device/capabilities, falling back per-group if a host refuses the batch so an older host that rejects the name leaves every other grant in place. Contract revision 42 adds bot:issues, which any device type may negotiate while the server lists it in serverCapabilities (a host without the issue act route answers not_found): it grants no authority and opts the device into the Bot session issues list and frame, the summary issueCount, issue items in the routine notification feed, and the issue act route, which still needs bot:read and bot:write. Phones include it in their batched POST /device/capabilities, falling back per-group on refusal. Contract revision 43 adds bot:handoff-on-mac, negotiated like bot:handoff-notes beside bot:handoffs: it grants no authority and opts the device into onMac on hand-off cards whose step is on the Bot's own screen.",
@@ -11473,7 +11559,8 @@
                 "agents:workflows-v1",
                 "agents:workflow-resume-v1",
                 "inbox:events",
-                "runs:prompt-snapshot"
+                "runs:prompt-snapshot",
+                "app-proposals:read"
               ]
             },
             "description": "Complete updated capability grants for the authenticated device.",
@@ -13531,6 +13618,13 @@
               "$ref": "#/components/schemas/AppControlPanel"
             },
             "maxItems": 4
+          },
+          "appProposals": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AppProposalRef"
+            },
+            "maxItems": 8
           },
           "outcome": {
             "$ref": "#/components/schemas/MessageOutcome"
@@ -22802,6 +22896,294 @@
           "warning": {
             "type": "string",
             "maxLength": 500
+          }
+        },
+        "additionalProperties": false
+      },
+      "AppProposalRef": {
+        "type": "object",
+        "required": [
+          "version",
+          "id",
+          "kind",
+          "title",
+          "summary",
+          "fallback"
+        ],
+        "properties": {
+          "version": {
+            "const": 1
+          },
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,128}$"
+          },
+          "kind": {
+            "enum": [
+              "mcp.save",
+              "mcp.remove",
+              "mcp.enable",
+              "provider.save",
+              "provider.remove",
+              "provider.settings",
+              "workspace.add",
+              "workspace.remove",
+              "workspace.worktree_create",
+              "workspace.worktree_remove",
+              "workspace.toggle_mcp",
+              "bot.create",
+              "bot.mcp_grant",
+              "skill.propose",
+              "agent.propose",
+              "hook.propose",
+              "system.spending",
+              "system.shortcut",
+              "system.web_search",
+              "system.update_restart"
+            ]
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "summary": {
+            "type": "string",
+            "maxLength": 600
+          },
+          "fallback": {
+            "type": "string",
+            "maxLength": 600
+          }
+        },
+        "additionalProperties": false
+      },
+      "AppProposalDetailRow": {
+        "type": "object",
+        "required": [
+          "label",
+          "value"
+        ],
+        "properties": {
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          },
+          "value": {
+            "type": "string",
+            "maxLength": 36000
+          },
+          "monospace": {
+            "type": "boolean"
+          },
+          "multiline": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "AppProposalScopeOption": {
+        "type": "object",
+        "required": [
+          "id",
+          "label",
+          "digest"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$"
+          },
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 160
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 500
+          },
+          "digest": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          }
+        },
+        "additionalProperties": false
+      },
+      "AppProposalSecretField": {
+        "type": "object",
+        "required": [
+          "key",
+          "label"
+        ],
+        "properties": {
+          "key": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9._:-]{1,64}$"
+          },
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 160
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 500
+          },
+          "required": {
+            "type": "boolean"
+          },
+          "placeholder": {
+            "type": "string",
+            "maxLength": 160
+          }
+        },
+        "additionalProperties": false
+      },
+      "AppProposalView": {
+        "type": "object",
+        "required": [
+          "version",
+          "id",
+          "chatId",
+          "kind",
+          "status",
+          "title",
+          "summary",
+          "details",
+          "digest",
+          "createdAt"
+        ],
+        "properties": {
+          "version": {
+            "const": 1
+          },
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,128}$"
+          },
+          "chatId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "workspaceId": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "kind": {
+            "$ref": "#/components/schemas/AppProposalRef/properties/kind"
+          },
+          "status": {
+            "enum": [
+              "pending",
+              "approved",
+              "declined",
+              "cancelled",
+              "failed"
+            ]
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "summary": {
+            "type": "string",
+            "maxLength": 600
+          },
+          "details": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AppProposalDetailRow"
+            },
+            "maxItems": 32
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 500
+            },
+            "maxItems": 16
+          },
+          "digest": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "scopeOptions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AppProposalScopeOption"
+            },
+            "maxItems": 8
+          },
+          "defaultScopeId": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$"
+          },
+          "secretFields": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AppProposalSecretField"
+            },
+            "maxItems": 8
+          },
+          "oauthServerId": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "approveLabel": {
+            "type": "string",
+            "maxLength": 80
+          },
+          "createdAt": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "settledAt": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "outcomeMessage": {
+            "type": "string",
+            "maxLength": 1000
+          },
+          "remoteSupported": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "AppProposalDecision": {
+        "type": "object",
+        "required": [
+          "decision",
+          "digest"
+        ],
+        "properties": {
+          "decision": {
+            "enum": [
+              "approve",
+              "decline"
+            ]
+          },
+          "digest": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "scopeId": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$"
+          },
+          "secrets": {
+            "type": "object",
+            "maxProperties": 8,
+            "additionalProperties": {
+              "type": "string",
+              "maxLength": 16384
+            }
           }
         },
         "additionalProperties": false
