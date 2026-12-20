@@ -14,6 +14,7 @@ import { normalizeAppearanceConfig } from "../../renderer/shared/appearance.js";
 import { assertWebSearchRolloutMutationAllowed, webSearchRollout } from "./web-search-rollout.js";
 import { parseAppControlOperation } from "../../renderer/shared/app-controls.js";
 import { settingsPathLabel } from "../../renderer/shared/settings-section.js";
+import { hostPlatformCapabilities } from "./host-platform-capabilities.js";
 
 function validLedger(value: unknown): value is StoredAppOperation[] {
   if (!Array.isArray(value) || value.length > 500) return false;
@@ -56,12 +57,16 @@ const operations = new DataStore<StoredAppOperation[]>(
   },
 );
 export const appControlsService = new AppControlsService({
-  read: async (workspaceId) => {
+  read: async (workspaceId, hint) => {
     const settings = await configStore.getSettings();
+    const needsModels = !hint || hint.topic === "models" || hint.control === "models.newChat";
     return {
       settings,
+      dockIconSupported: hostPlatformCapabilities().dockIcon,
       workspace: workspaceId ? await configStore.getWorkspace(workspaceId) : undefined,
-      newChatModels: newChatModelChoices(await listConfiguredProviders(), settings),
+      ...(needsModels
+        ? { newChatModels: newChatModelChoices(await listConfiguredProviders(), settings) }
+        : {}),
     };
   },
   loadOperations: () => operations.load(),

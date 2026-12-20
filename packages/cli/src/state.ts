@@ -1,19 +1,20 @@
 import {
+  closeSync,
+  constants as fsConstants,
+  copyFileSync,
+  existsSync,
+  fchmodSync,
+  fstatSync,
+  fsyncSync,
+  linkSync,
+  lstatSync,
   mkdirSync,
+  openSync,
   readFileSync,
-  writeFileSync,
+  readSync,
   renameSync,
   rmSync,
-  openSync,
-  closeSync,
-  fsyncSync,
-  existsSync,
-  fstatSync,
-  lstatSync,
-  linkSync,
-  copyFileSync,
-  constants as fsConstants,
-  readSync,
+  writeFileSync,
 } from "node:fs";
 import { access, mkdir, readFile, rm } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
@@ -69,23 +70,31 @@ export function requireJsonFile<T>(file: string | undefined, usage: string): T {
   }
 }
 
-export function atomicJson(file: string, value: unknown): void {
+function atomicJsonSerialized(
+  file: string,
+  serialized: string,
+  options?: { fsync?: boolean },
+): void {
+  const fsync = options?.fsync ?? true;
   mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
   const temporary = `${file}.${randomUUID()}.tmp`;
   try {
     const fd = openSync(temporary, "wx", 0o600);
     try {
-      writeFileSync(fd, `${JSON.stringify(value, null, 2)}\n`);
-      fsyncSync(fd);
+      writeFileSync(fd, serialized);
+      if (process.platform !== "win32") fchmodSync(fd, 0o600);
+      if (fsync) fsyncSync(fd);
     } finally {
       closeSync(fd);
     }
     renameSync(temporary, file);
-    const parent = openSync(dirname(file), "r");
-    try {
-      fsyncSync(parent);
-    } finally {
-      closeSync(parent);
+    if (fsync) {
+      const parent = openSync(dirname(file), "r");
+      try {
+        fsyncSync(parent);
+      } finally {
+        closeSync(parent);
+      }
     }
   } finally {
     rmSync(temporary, { force: true });
@@ -95,6 +104,16 @@ export function atomicJson(file: string, value: unknown): void {
 export interface AtomicJsonOptions {
   /** Omit indentation and trailing newline for machine-managed ledgers. */
   compact?: boolean;
+  /** Flush the staged file and parent directory (default true). */
+  fsync?: boolean;
+}
+
+export function atomicJson(
+  file: string,
+  value: unknown,
+  options?: Pick<AtomicJsonOptions, "fsync">,
+): void {
+  atomicJsonSerialized(file, `${JSON.stringify(value, null, 2)}\n`, options);
 }
 
 export async function atomicJsonAsync(
@@ -105,6 +124,7 @@ export async function atomicJsonAsync(
   await writeJsonAtomic(file, value, {
     mkdirMode: 0o700,
     mode: 0o600,
+    ...(options.fsync !== undefined ? { fsync: options.fsync } : {}),
     ...(options.compact ? {} : { space: 2, trailingNewline: true }),
   });
 }
@@ -174,7 +194,12 @@ export function acquireLease(file: string, details?: Record<string, unknown>): (
     }
     mkdirSync(lock, { mode: 0o700 });
     mayHavePublished = true;
-    atomicJson(`${lock}/owner.json`, leaseOwnerMetadata(details));
+    atomicJson(
+      `${lock}/owner.json`,
+      leaseOwnerMetadata(details),
+      // Ephemeral lock metadata deleted on release; mutual exclusion comes from the OS flock guard.
+      { fsync: false },
+    );
   } catch (error) {
     try {
       if (mayHavePublished) rmSync(lock, { recursive: true, force: true });
@@ -266,6 +291,44 @@ function cliLeaseHelperCandidates(): string[] {
 export function cliLeaseHelperPath(): string {
   const candidates = cliLeaseHelperCandidates();
   return candidates.find((candidate) => existsSync(candidate)) ?? candidates[0]!;
+}
+
+function fileMatchesForElision(file: string, expectedBytes: Buffer): boolean {
+  let fd: number | undefined;
+  try {
+    const pre = lstatSync(file);
+    if (pre.isSymbolicLink() || !pre.isFile()) return false;
+    fd = openSync(
+      file,
+      fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0),
+    );
+    const stat = fstatSync(fd);
+    if (!stat.isFile()) return false;
+    if (process.platform !== "win32") {
+      if (stat.nlink !== 1) return false;
+      if ((stat.mode & 0o7777) !== 0o600) return false;
+      if (typeof process.getuid === "function" && stat.uid !== process.getuid()) return false;
+    }
+    if (stat.size !== expectedBytes.length) return false;
+    const actual = Buffer.allocUnsafe(expectedBytes.length);
+    let offset = 0;
+    while (offset < expectedBytes.length) {
+      const read = readSync(fd, actual, offset, expectedBytes.length - offset, offset);
+      if (read <= 0) return false;
+      offset += read;
+    }
+    const extra = Buffer.allocUnsafe(1);
+    if (readSync(fd, extra, 0, 1, offset) > 0) return false;
+    if (!actual.equals(expectedBytes)) return false;
+    const post = lstatSync(file);
+    if (post.isSymbolicLink() || !post.isFile()) return false;
+    if (post.dev !== stat.dev || post.ino !== stat.ino) return false;
+    return true;
+  } catch {
+    return false;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
 }
 
 export async function cliLeaseHelperPathAsync(): Promise<string> {
@@ -417,6 +480,7 @@ export class JsonStore<T> {
   readonly options: JsonStoreOptions<T>;
   private readonly compact: boolean;
   private tail: Promise<unknown> = Promise.resolve();
+  private pendingDirectorySync = false;
   private lastCorrupt = false;
   private lastUnsafe = false;
   private lastFallbackIsolated = false;
@@ -610,36 +674,57 @@ export class JsonStore<T> {
           const result = await mutation(draft);
           if (isCurrent && !isCurrent()) throw new Error("The operation was cancelled.");
           const nextValue = (replace ? result : draft) as T;
-          if (!this.hasHardening()) {
-            await atomicJsonAsync(this.file, nextValue, { compact: this.compact });
-          } else {
-            if (this.options.isSafe && !this.options.isSafe(nextValue)) {
-              throw new JsonStoreUnsafeWriteError();
-            }
-            const serialized = this.compact
-              ? JSON.stringify(nextValue)
-              : `${JSON.stringify(nextValue, null, 2)}\n`;
-            if (serialized === undefined) {
-              throw new TypeError("Value is not JSON-serializable.");
-            }
-            if (
-              this.options.maxBytes !== undefined &&
-              Buffer.byteLength(serialized, "utf8") > this.options.maxBytes
-            ) {
-              throw new JsonStoreUnsafeWriteError();
-            }
-            if (wasCorrupt && this.options.preserveCorruptFile !== false) {
-              preserveCorruptFileSync(targetFile);
-            }
-            await writeFileAtomic(targetFile, serialized, { mkdirMode: 0o700, mode: 0o600 });
+          if (this.hasHardening() && this.options.isSafe && !this.options.isSafe(nextValue)) {
+            throw new JsonStoreUnsafeWriteError();
+          }
+          const rawSerialized = this.compact
+            ? JSON.stringify(nextValue)
+            : JSON.stringify(nextValue, null, 2);
+          if (rawSerialized === undefined) {
+            throw new TypeError("Value is not JSON-serializable.");
+          }
+          const serialized = this.compact ? rawSerialized : `${rawSerialized}\n`;
+          const serializedBytes = Buffer.from(serialized, "utf8");
+          if (
+            this.hasHardening() &&
+            this.options.maxBytes !== undefined &&
+            serializedBytes.length > this.options.maxBytes
+          ) {
+            throw new JsonStoreUnsafeWriteError();
+          }
+          const writeTarget = this.hasHardening() ? targetFile : this.file;
+          if (
+            !wasCorrupt &&
+            !wasUnsafe &&
+            !this.pendingDirectorySync &&
+            fileMatchesForElision(writeTarget, serializedBytes) &&
+            (!this.options.lastGoodBackup ||
+              fileMatchesForElision(`${writeTarget}.last-good`, serializedBytes))
+          ) {
+            return result;
+          }
+          if (this.hasHardening() && wasCorrupt && this.options.preserveCorruptFile !== false) {
+            preserveCorruptFileSync(writeTarget);
+          }
+          this.pendingDirectorySync = true;
+          await writeFileAtomic(writeTarget, serializedBytes, { mkdirMode: 0o700, mode: 0o600 });
+          this.pendingDirectorySync = false;
+          if (this.hasHardening()) {
             if (this.options.lastGoodBackup) {
+              const backupPath = `${writeTarget}.last-good`;
               try {
-                await writeFileAtomic(`${targetFile}.last-good`, serialized, {
+                await writeFileAtomic(backupPath, serializedBytes, {
                   mkdirMode: 0o700,
                   mode: 0o600,
                 });
-              } catch {
-                // Backup failure does not undo a committed primary write.
+              } catch (backupError) {
+                // Never leave a stale `.last-good` snapshot behind after
+                // publishing a newer primary; remove it or surface the error.
+                try {
+                  await rm(backupPath, { force: true });
+                } catch {
+                  throw backupError;
+                }
               }
             }
             this.lastCorrupt = false;

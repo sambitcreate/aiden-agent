@@ -204,8 +204,10 @@ export interface HookService {
   listProposals(): HookProposal[];
   approveProposal(proposalId: string): Promise<HookResult<HookListing | undefined>>;
   rejectProposal(proposalId: string): boolean;
-  /** Owner shortcut for Settings: propose as the owner and approve at once. */
-  saveHook(input: Omit<HookProposalInput, "origin">): Promise<HookResult<HookListing | undefined>>;
+  /** Owner shortcut for Settings (defaults to `origin: "owner"`). Passing `origin: "agent"` enforces agent caps; `expectedDigest` rejects script drift since proposal time. */
+  saveHook(
+    input: HookProposalInput & { expectedDigest?: string },
+  ): Promise<HookResult<HookListing | undefined>>;
   /** Approve the hook's current digest, only when it is still the digest the owner was shown. */
   approveDigest(hookId: string, expectedDigest: string): Promise<HookResult<HookListing>>;
   /** Turn a hook off or back on. Returns false when there is no such hook. */
@@ -1140,10 +1142,22 @@ export function createHookService(deps: HookServiceDeps): HookService {
     saveHook(input) {
       return serialized(async () => {
         await ensureLoaded();
-        const built = buildProposal({ ...input, origin: "owner" });
+        const { expectedDigest, ...proposalInput } = input;
+        const built = buildProposal({
+          ...proposalInput,
+          origin: proposalInput.origin ?? "owner",
+        });
         if (!built.ok) return built;
         const scripted = await withProposalScripts(built.value);
-        return scripted.ok ? applyProposal(scripted.value) : scripted;
+        if (!scripted.ok) return scripted;
+        if (expectedDigest !== undefined && scripted.value.digest !== expectedDigest) {
+          return {
+            ok: false,
+            reason:
+              "A script this hook runs changed after it was proposed; propose it again so the owner sees the current version.",
+          };
+        }
+        return applyProposal(scripted.value);
       });
     },
 

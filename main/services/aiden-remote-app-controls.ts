@@ -4,6 +4,7 @@ import { appControlsService } from "./app-controls-main.js";
 import {
   parseAppControlPanels,
   parseAppControlOperation,
+  resolveAppControlPolicy,
   type AppControlId,
 } from "../../renderer/shared/app-controls.js";
 import { AidenRemoteServiceError } from "./aiden-remote-errors.js";
@@ -58,7 +59,10 @@ async function target(authority: RemoteAppControlAuthority, chatId: string, pane
 }
 export const remoteAppControls = {
   async enabled() {
-    return (await configStore.getSettings()).remoteAppControlsEnabled === true;
+    const settings = await configStore.getSettings();
+    return (
+      settings.remoteAppControlsEnabled === true && resolveAppControlPolicy(settings) !== "disabled"
+    );
   },
   async get(authority: RemoteAppControlAuthority, chatId: string, panelId: string) {
     const { panel, context } = await target(authority, chatId, panelId);

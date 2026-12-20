@@ -56,9 +56,10 @@ function safeIdentity(value: string, limit: number): string | undefined {
 export function assistantMcpServerInventory(
   configured: readonly McpServer[],
 ): AssistantMcpServerInventory {
-  // Servers switched off for the model are not offered to automations either.
+  // Servers switched off for the model or restricted to a specific workspace are not offered to global automations.
   const enabledServers = configured.filter(
-    (server) => server.enabled && mcpServerOffersTools(server),
+    (server) =>
+      server.enabled && mcpServerOffersTools(server) && !server.allowedWorkspaceIds?.length,
   );
   const safeEnabledServers = enabledServers.flatMap((server) => {
     const id = safeIdentity(server.id, ASSISTANT_AUTOMATION_MCP_SERVER_ID_LIMIT);
@@ -79,6 +80,7 @@ export function createAssistantMcpServerTool(
     (await import("../config-store.js")).configStore.listMcpServers(),
   /** Connectors the chat's workspace switched off; never listed there. */
   disabledMcpServerIds?: readonly string[],
+  workspaceId?: string,
 ): AgentTool {
   return {
     name: ASSISTANT_MCP_SERVERS_TOOL_NAME,
@@ -88,7 +90,7 @@ export function createAssistantMcpServerTool(
     parameters: Type.Object({}),
     execute: async (): Promise<AgentToolResult<null>> => {
       const inventory = assistantMcpServerInventory(
-        withoutWorkspaceDisabledMcpServers(await list(), disabledMcpServerIds),
+        withoutWorkspaceDisabledMcpServers(await list(), disabledMcpServerIds, workspaceId),
       );
       return {
         content: [
