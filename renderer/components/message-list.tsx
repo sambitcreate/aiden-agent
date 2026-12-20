@@ -68,7 +68,7 @@ import type {
 import { isChatHtmlArtifact, isChatImageArtifact } from "../shared/chat-artifacts";
 import { attachmentsShownWithVisuals } from "../shared/visual-snapshots";
 import type { GuestPromptHandler } from "../lib/html-artifact-preview-cache";
-import { McpAppSlot, McpAppsTranscriptProvider } from "./mcp-app-frame";
+import { McpAppSlot, McpAppsTranscriptProvider } from "./mcp-app-slot";
 import type { HtmlArtifactFrame } from "./html-artifact-frame";
 import type { AidenUiBlock } from "./aiden-ui/aiden-ui-block";
 import { useKeepVisualActions, useSendToCanvasActions } from "../lib/visual-menu-actions";

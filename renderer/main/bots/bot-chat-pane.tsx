@@ -106,7 +106,7 @@ import {
   useBotApprovals,
 } from "./bot-approvals";
 import { BOT_INTERRUPTED_TEXT, BotQueuedBubble, TranscriptEntries } from "./bot-transcript-entries";
-import { McpAppsTranscriptProvider } from "../../components/mcp-app-frame";
+import { McpAppsTranscriptProvider } from "../../components/mcp-app-slot";
 import { mcpAppBotChatId } from "../../shared/mcp-apps";
 import { BotBubbleCard, useBotChatHome } from "./bot-bubble-card";
 import { useBotMenuActions } from "./bot-menu";

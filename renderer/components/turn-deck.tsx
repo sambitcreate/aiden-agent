@@ -19,7 +19,7 @@ import {
   type MessageForkAction,
 } from "./fork-message-button";
 import { openContextMenuFromKeyboard } from "../lib/keyboard-context-menu";
-import { McpAppSlot, McpAppsTranscriptProvider } from "./mcp-app-frame";
+import { McpAppSlot, McpAppsTranscriptProvider } from "./mcp-app-slot";
 import { TurnFooter } from "./turn-footer";
 import {
   FollowUpAwareAidenUiBlock,
