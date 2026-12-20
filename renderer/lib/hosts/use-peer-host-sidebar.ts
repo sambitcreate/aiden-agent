@@ -3,7 +3,6 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "../../components/ui-toast";
 import { peerHostsApi } from "../ipc-remote";
 import { workspacesApi } from "../ipc";
-import { collectPeerHostFreezeNotices } from "../peer-connections";
 import { sidebarHosts, type SidebarHost } from "../sidebar-remote-groups";
 import type {
   PeerHostFeedMessage,
@@ -173,9 +172,23 @@ export function usePeerHostSidebar(): PeerHostSidebarData {
 
   useEffect(() => {
     if (!supervised || !list.data?.length || !statuses.data?.length) return;
-    for (const notice of collectPeerHostFreezeNotices(list.data, statuses.data)) {
-      toast.warning(notice.title, { description: notice.description });
+    if (
+      !statuses.data.some((entry) => entry.state.kind === "connected" && entry.lastEventLoopStall)
+    ) {
+      return;
     }
+    let cancelled = false;
+    const hosts = list.data;
+    const currentStatuses = statuses.data;
+    void import("../peer-connections").then(({ collectPeerHostFreezeNotices }) => {
+      if (cancelled) return;
+      for (const notice of collectPeerHostFreezeNotices(hosts, currentStatuses)) {
+        toast.warning(notice.title, { description: notice.description });
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [list.data, statuses.data, supervised]);
 
   const feeds = useQueries({
