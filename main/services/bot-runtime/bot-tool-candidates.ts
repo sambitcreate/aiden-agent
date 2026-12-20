@@ -12,7 +12,7 @@ import {
 } from "../bot-runtime-tools/suggest-connection.js";
 import { createRoutineNotesTool, type BotRoutineNotesStore } from "../bot-routine-notes.js";
 import type { BotRuntimeEffectiveAuthority } from "../bot-runtime-authority.js";
-import { createBotRoutinesTool, type BotRoutinesToolDependencies } from "../schedule-tool.js";
+import { createBotRoutinesTool, type BotRoutinesToolDependencies } from "../bot-routines-tool.js";
 import { formatBotRoutineTriggerLabel } from "../../../renderer/shared/bot-routine-trigger.js";
 import type { BotEventRoutine, BotEventRoutineStore } from "../bot-routine-events/store.js";
 import { botRoutineTaskIdOf } from "../scheduled-bot-routines.js";
@@ -273,7 +273,12 @@ export function eventRoutinesToolSource(
 
 export function routinesCandidate(
   botId: string,
-  dependencies: Omit<BotRoutinesToolDependencies, "propose" | "revise"> & {
+  dependencies: Omit<
+    BotRoutinesToolDependencies,
+    "propose" | "revise" | "withdraw" | "ownerStarted" | "readOutside"
+  > & {
+    ownerStarted?(call: Parameters<NonNullable<BotToolCandidate["bind"]>>[0]): Promise<boolean>;
+    readOutside?(call: Parameters<NonNullable<BotToolCandidate["bind"]>>[0]): Promise<boolean>;
     propose(
       botId: string,
       input: Parameters<BotRoutinesToolDependencies["propose"]>[1],
@@ -287,12 +292,25 @@ export function routinesCandidate(
       append: RoutineCardAppend,
       entries?: RoutineCardEntries,
     ): ReturnType<NonNullable<BotRoutinesToolDependencies["revise"]>>;
+    withdraw?(
+      botId: string,
+      proposalId: string,
+      append: RoutineCardAppend,
+      entries?: RoutineCardEntries,
+    ): ReturnType<NonNullable<BotRoutinesToolDependencies["withdraw"]>>;
   },
 ): BotToolCandidate {
-  const { propose, revise, ...rest } = dependencies;
-  const build = (append: RoutineCardAppend, entries?: RoutineCardEntries) =>
+  const { propose, revise, withdraw, ownerStarted, readOutside, ...rest } = dependencies;
+  const build = (
+    append: RoutineCardAppend,
+    entries?: RoutineCardEntries,
+    boundOwnerStarted?: () => Promise<boolean>,
+    boundReadOutside?: () => Promise<boolean>,
+  ) =>
     createBotRoutinesTool(botId, {
       ...rest,
+      ...(boundOwnerStarted ? { ownerStarted: boundOwnerStarted } : {}),
+      ...(boundReadOutside ? { readOutside: boundReadOutside } : {}),
       propose: (id, input) => propose(id, input, append, entries),
       ...(revise
         ? {
@@ -303,11 +321,22 @@ export function routinesCandidate(
             ) => revise(id, proposalId, input, append, entries),
           }
         : {}),
+      ...(withdraw
+        ? {
+            withdraw: (id: string, proposalId: string) => withdraw(id, proposalId, append, entries),
+          }
+        : {}),
     });
   return {
-    tool: build(async () => {
-      throw new Error("Suggesting a routine needs a Bot conversation.");
-    }),
+    // Unbound tool fails closed on direct mutations; only bound calls carry turn provenance.
+    tool: build(
+      async () => {
+        throw new Error("Suggesting a routine needs a Bot conversation.");
+      },
+      undefined,
+      async () => false,
+      async () => true,
+    ),
     replay: "unsafe",
     // Cards are written and read through the call, never by reopening the
     // Bot's session, which a pause closes while it waits for this call.
@@ -315,6 +344,8 @@ export function routinesCandidate(
       build(
         (kind, data) => call.appendEntry(kind, data as JsonValue),
         () => call.entries(),
+        ownerStarted ? () => ownerStarted(call) : async () => false,
+        readOutside ? () => readOutside(call) : async () => true,
       ),
   };
 }

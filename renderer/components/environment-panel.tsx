@@ -7,6 +7,7 @@ import {
   type WorkspaceArtifactsState,
 } from "../lib/use-workspace-artifacts";
 import { useContainerWidth } from "../lib/use-container-width";
+import { normalizeWorkspaceRelativePath } from "../lib/workspace-relative-path";
 import { revealsWorkspaceArtifact } from "../lib/workspace-artifacts-view";
 import type { WorkspaceArtifactsChangedEvent } from "../shared/workspace-artifacts";
 import { useWorkspaceTerminal, TERMINAL_PANEL_EVENT } from "./workspace-terminal-provider";
@@ -151,6 +152,19 @@ interface EnvironmentFileRequest {
   workspaceId: string;
 }
 
+export interface OpenReviewOptions {
+  focusPath?: string;
+  highlightPaths?: readonly string[];
+}
+
+export interface EnvironmentReviewRequest {
+  id: number;
+  mode: EnvironmentReviewMode;
+  focusPath?: string;
+  highlightPaths?: readonly string[];
+  workspaceId: string;
+}
+
 interface EnvironmentActiveChat {
   chatId: string | null;
   workspaceId: string | null;
@@ -185,6 +199,7 @@ export interface EnvironmentPanelContextValue {
   selectedArtifactId: string | null;
   selectArtifact: (artifactId: string | null) => void;
   reviewMode: EnvironmentReviewMode;
+  reviewRequest: EnvironmentReviewRequest | null;
   fileRequest: EnvironmentFileRequest | null;
   closeAll: () => void;
   openTools: () => void;
@@ -209,7 +224,7 @@ export interface EnvironmentPanelContextValue {
   toggleTools: () => void;
   toggleQuickView: () => void;
   openFile: (path: string) => void;
-  openReview: (mode: EnvironmentReviewMode) => void;
+  openReview: (mode: EnvironmentReviewMode, options?: OpenReviewOptions) => void;
   subagents: EnvironmentSubagentContext;
   subagentViews: SubagentRunView[];
   selectedSubagentRunId: string | null;
@@ -351,6 +366,7 @@ export type EnvironmentSurfaceContextValue = Pick<
   | "subagentsEnabled"
   | "devicesEnabled"
   | "reviewMode"
+  | "reviewRequest"
   | "fileRequest"
 >;
 
@@ -654,6 +670,7 @@ export function EnvironmentPanelProvider({ children }: React.PropsWithChildren) 
     fallbackToolsTab,
   );
   const [reviewMode, setReviewMode] = React.useState<EnvironmentReviewMode>("changes");
+  const [reviewRequest, setReviewRequest] = React.useState<EnvironmentReviewRequest | null>(null);
   const [fileRequest, setFileRequest] = React.useState<EnvironmentFileRequest | null>(null);
   const [editorState, setEditorState] = React.useState<FilesEditorState>(EMPTY_EDITOR_STATE);
   const [agentBusy, setAgentBusy] = React.useState(false);
@@ -676,6 +693,7 @@ export function EnvironmentPanelProvider({ children }: React.PropsWithChildren) 
       terminalSideOpen: terminal.placement === "side" && terminal.requestedOpen,
     });
     setReviewMode(restored.reviewMode);
+    setReviewRequest(null);
     dispatchSurface({
       type: "restore-navigation",
       owner: navigationOwner,
@@ -740,6 +758,7 @@ export function EnvironmentPanelProvider({ children }: React.PropsWithChildren) 
   >();
   const [cancelAgent, setCancelAgent] = React.useState<(() => void) | undefined>();
   const fileRequestIdRef = React.useRef(0);
+  const reviewRequestIdRef = React.useRef(0);
   const gitBusyCountRef = React.useRef(0);
   const toolsReturnFocusRef = React.useRef<HTMLElement | null>(null);
   const quickViewReturnFocusRef = React.useRef<HTMLElement | null>(null);
@@ -944,6 +963,7 @@ export function EnvironmentPanelProvider({ children }: React.PropsWithChildren) 
     if (gitBusyCountRef.current > 0) return;
     // Closing this navigation tab hides the editor; its mounted owner retains unsaved edits.
     if (closing === "terminal") terminalHideRef.current();
+    if (closing === "review") setReviewRequest(null);
     dispatchSurface({ type: "close-tab", tab: closing });
   }, []);
 
@@ -1039,8 +1059,27 @@ export function EnvironmentPanelProvider({ children }: React.PropsWithChildren) 
   }, []);
 
   const openReview = React.useCallback(
-    (mode: EnvironmentReviewMode) => {
+    (mode: EnvironmentReviewMode, options?: OpenReviewOptions) => {
       setReviewMode(mode);
+      const ownerId = activeIdRef.current;
+      const focusPath = normalizeWorkspaceRelativePath(options?.focusPath);
+      const normalizedHighlights = (options?.highlightPaths ?? [])
+        .map((path) => normalizeWorkspaceRelativePath(path))
+        .filter((path): path is string => Boolean(path));
+      const highlightPaths = normalizedHighlights.length
+        ? [...new Set(normalizedHighlights)]
+        : undefined;
+      if (ownerId && (focusPath || highlightPaths)) {
+        setReviewRequest({
+          id: ++reviewRequestIdRef.current,
+          mode,
+          focusPath,
+          highlightPaths,
+          workspaceId: ownerId,
+        });
+      } else {
+        setReviewRequest(null);
+      }
       const owner = navigationOwnerRef.current;
       if (owner) localStorage.setItem(`${REVIEW_MODE_STORAGE_KEY}.${owner}`, mode);
       showTools("review");
@@ -2169,6 +2208,7 @@ export function EnvironmentPanelProvider({ children }: React.PropsWithChildren) 
       subagentsEnabled,
       devicesEnabled,
       reviewMode,
+      reviewRequest,
       fileRequest,
     }),
     [
@@ -2177,6 +2217,7 @@ export function EnvironmentPanelProvider({ children }: React.PropsWithChildren) 
       fileRequest,
       openTabs,
       reviewMode,
+      reviewRequest,
       subagentsEnabled,
       surfaceMode,
       surfaceState.frontSurface,

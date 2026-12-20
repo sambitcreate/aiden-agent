@@ -112,7 +112,8 @@ export class DesignCanvasViews {
     this.readText = options.readFile ?? ((file) => readFile(file, "utf8"));
     this.writeJson =
       options.writeJson ??
-      ((file, value) => writeJsonAtomic(file, value, { mode: 0o600, mkdirMode: 0o700 }));
+      ((file, value) =>
+        writeJsonAtomic(file, value, { mode: 0o600, mkdirMode: 0o700, fsync: false }));
     this.writeDelayMs = options.writeDelayMs ?? WRITE_DELAY_MS;
     this.onError = options.onError ?? (() => undefined);
   }
@@ -153,6 +154,21 @@ export class DesignCanvasViews {
       this.announce(workspaceId);
       return;
     }
+    const previousViewport = entry?.viewports.get(view.pageId);
+    let lastViewportKey: string | undefined;
+    if (entry) {
+      for (const key of entry.viewports.keys()) lastViewportKey = key;
+    }
+    const nextFocusId = Math.max(entry?.focusId ?? 0, focusId);
+    const persistedChanged =
+      !entry ||
+      entry.pageId !== view.pageId ||
+      entry.focusId !== nextFocusId ||
+      !previousViewport ||
+      previousViewport.x !== view.viewport.x ||
+      previousViewport.y !== view.viewport.y ||
+      previousViewport.zoom !== view.viewport.zoom ||
+      lastViewportKey !== view.pageId;
     const next: Entry = entry ?? {
       pageId: view.pageId,
       viewports: new Map(),
@@ -161,15 +177,15 @@ export class DesignCanvasViews {
       visible,
     };
     next.pageId = view.pageId;
-    remember(next, view.pageId, view.viewport);
-    next.focusId = Math.max(next.focusId, focusId);
+    if (persistedChanged) remember(next, view.pageId, view.viewport);
+    next.focusId = nextFocusId;
     next.mounted = true;
     next.visible = visible;
     if (windowShown) next.windowShown = windowShown;
     if (view.size) next.size = { ...view.size };
     else delete next.size;
     workspace.entries.set(chatId, next);
-    this.changed(workspaceId, workspace);
+    if (persistedChanged) this.changed(workspaceId, workspace);
     this.announce(workspaceId);
   }
 

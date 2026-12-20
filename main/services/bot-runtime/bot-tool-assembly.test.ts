@@ -1687,7 +1687,7 @@ test("a Bot declares a rarely used tool only after loading it, and keeps it decl
   const fauxModels = createFauxModels([
     (context) => {
       declared.push(getCurrentTools(context.messages).map((tool) => tool.name));
-      return fauxAssistantMessage([fauxToolCall(LOAD_TOOLS_TOOL_NAME, { names: ["routines"] })], {
+      return fauxAssistantMessage([fauxToolCall(LOAD_TOOLS_TOOL_NAME, { names: ["subagent"] })], {
         stopReason: "toolUse",
       });
     },
@@ -1699,11 +1699,12 @@ test("a Bot declares a rarely used tool only after loading it, and keeps it decl
   const deps = assemblyDeps(state, { candidates: (current) => allCandidates(current, state) });
   const { harness, root } = await memoryHarness(deps, fauxModels);
   try {
-    await (await root.submit({ type: "input", content: "plan a routine" }, ctx)).wait(ctx);
+    await (await root.submit({ type: "input", content: "use a helper" }, ctx)).wait(ctx);
     assert.ok(declared[0]!.includes(LOAD_TOOLS_TOOL_NAME));
-    assert.ok(!declared[0]!.includes("routines"), "held back at first");
+    assert.ok(!declared[0]!.includes("subagent"), "held back at first");
+    assert.ok(declared[0]!.includes("routines"), "routines stays declared upfront");
     assert.ok(declared[0]!.includes("web_search"), "everyday tools stay declared");
-    assert.ok(declared[1]!.includes("routines"), "declared once loaded");
+    assert.ok(declared[1]!.includes("subagent"), "declared once loaded");
     const [result] = await toolResults(root);
     assert.equal(result!.isError, false);
   } finally {
