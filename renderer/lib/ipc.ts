@@ -94,6 +94,7 @@ import {
   type AskUserQuestionResponseV1,
 } from "../shared/ask-user-question";
 import type { GenerationTimeline } from "../shared/generation-timeline";
+import type { CommandOutputSnapshot } from "../shared/command-output";
 import type { ChatRunInputAdmissionResult, ChatRunInputMode } from "../shared/chat-run-input";
 import type { ToolApprovalDetails } from "../shared/assistant";
 import type { ToolApprovalScope } from "../shared/tool-approval-scope";
@@ -110,6 +111,7 @@ import {
 import {
   fallbackDetachedLifecycleStream,
   parseChatReadResponse,
+  parseChatWindowReadResponse,
   rememberChatReadReconciliation,
   rememberDetachedLifecycleStream,
   rememberOwnGenerationStream,
@@ -708,6 +710,27 @@ async function invokeChatMutation<T>(channel: string, ...args: unknown[]): Promi
   }
 }
 
+export function unwrapChatWindowReadResponse(raw: unknown, id: string): Chat | null {
+  const response = parseChatWindowReadResponse(raw, id);
+  if (!response) throw new Error("The chat window response was invalid.");
+  if (response.reconciliation) {
+    rememberChatReadReconciliation(response.reconciliation, id);
+  }
+  return response.chat
+    ? {
+        ...response.chat,
+        imageArtifactRecoveryPending: response.imageArtifactRecoveryPending,
+        imageArtifactRecoveryUnavailable: response.imageArtifactRecoveryUnavailable,
+        windowHasOlder: response.hasOlder,
+        windowHasNewer: response.hasNewer,
+        totalMessageCount: response.totalMessageCount,
+        windowStartIndex: response.windowStartIndex,
+        windowRevision: response.revision,
+        windowCursorFound: response.cursorFound ?? true,
+      }
+    : null;
+}
+
 export function unwrapChatReadResponse(raw: unknown, id: string) {
   const response = parseChatReadResponse(raw as ChatReadResponse, id);
   if (!response) throw new Error("The chat read response was invalid.");
@@ -734,6 +757,13 @@ export const chatsApi = {
   list: (workspaceId?: string) => invoke<ChatMeta[]>("chats:list", workspaceId),
   get: async (id: string) =>
     unwrapChatReadResponse(await invoke<ChatReadResponse>("chats:get", id), id),
+  getWindow: async (id: string, request?: import("./types").ChatWindowRequest) =>
+    unwrapChatWindowReadResponse(
+      await invoke<import("./types").ChatWindowReadResponse>("chats:getWindow", id, request),
+      id,
+    ),
+  search: (id: string, query: string, options?: { limit?: number }) =>
+    invoke<import("./types").ChatSearchResponse>("chats:search", id, query, options),
   waitUntilIdle: (id: string) => invoke<boolean>("chats:waitUntilIdle", id),
   compact: (id: string, engine?: CompactionEngine) =>
     invoke<
@@ -1155,6 +1185,8 @@ export const chatsApi = {
       inputSource?: ChatInputSourceV1;
     },
   ) => invokeChatMutation<Chat>("chats:appendMessage", id, message, meta),
+  takeBackUserMessage: (id: string, messageId: string) =>
+    invokeChatMutation<Chat | null>("chats:takeBackUserMessage", id, messageId),
   approve: (
     approvalId: string,
     decision: ApprovalDecision,
@@ -1206,10 +1238,14 @@ export interface RemoteApprovalPrompt {
   reading?: CommandReading;
 }
 
+export interface GenerationCancelOptions {
+  takeBackOnEmpty?: boolean;
+}
+
 export interface GenerationHandle {
   streamId: string;
   started: Promise<GenerationStartResult>;
-  cancel: (origin: "lifecycle" | "user_stop") => void;
+  cancel: (origin: "lifecycle" | "user_stop", options?: GenerationCancelOptions) => void;
 }
 
 /** Stop a same-document generation after its visible pane has released ownership. */
@@ -1236,6 +1272,12 @@ export function admitChatRunInput(
 
 export type GenerationStartResult = { ok: true } | { ok: false; error: Error };
 
+export interface StreamDoneMeta {
+  cancelled?: boolean;
+  cancellationOrigin?: import("../shared/generation-timeline").GenerationCancellationOrigin;
+  emptyOutput?: boolean;
+}
+
 export interface StreamCallbacks {
   onDelta: (delta: string) => void;
   onReset?: () => void;
@@ -1246,6 +1288,7 @@ export interface StreamCallbacks {
     chat?: Chat,
     reasoning?: string,
     settlement?: ChatTurnSettlement,
+    meta?: StreamDoneMeta,
   ) => void | Promise<void>;
   onError: (
     message: string,
@@ -1358,7 +1401,7 @@ export function startGeneration(
   return {
     streamId,
     started,
-    cancel: (origin) => {
+    cancel: (origin, options) => {
       if (origin === "lifecycle") {
         if (lifecycleDetached) return;
         lifecycleDetached = true;
@@ -1379,7 +1422,11 @@ export function startGeneration(
         if (userStopRequested) return;
         userStopRequested = true;
       }
-      void invoke("chat:cancel", streamId, origin).catch((error: unknown) => {
+      const cancelPromise =
+        origin === "user_stop" && options?.takeBackOnEmpty === true
+          ? invoke("chat:cancel", streamId, origin, { takeBackOnEmpty: true })
+          : invoke("chat:cancel", streamId, origin);
+      void cancelPromise.catch((error: unknown) => {
         if (origin === "user_stop") {
           callbacks.onError(error instanceof Error ? error.message : String(error));
           dispose();
@@ -1400,6 +1447,29 @@ export function claimChatHandoff(
   input: ClaimHandoffRequest,
 ): Promise<ClaimedDesktopHandoff | null> {
   return invoke<ClaimedDesktopHandoff | null>("chat:claimHandoff", input);
+}
+
+/** Subscribe one renderer panel to live command output for one `run_command` step. */
+export function subscribeCommandOutput(
+  streamId: string,
+  toolCallId: string,
+  subscriptionId: string,
+): Promise<CommandOutputSnapshot> {
+  return invoke<CommandOutputSnapshot>(
+    "chat:command-output:subscribe",
+    streamId,
+    toolCallId,
+    subscriptionId,
+  );
+}
+
+/** Unsubscribe one renderer panel from live command output for one `run_command` step. */
+export function unsubscribeCommandOutput(
+  streamId: string,
+  toolCallId: string,
+  subscriptionId: string,
+): Promise<boolean> {
+  return invoke<boolean>("chat:command-output:unsubscribe", streamId, toolCallId, subscriptionId);
 }
 
 export const quickChatApi = {
@@ -1436,7 +1506,7 @@ export function attachGenerationStream(
   const handle: GenerationHandle = {
     streamId,
     started: Promise.resolve({ ok: true as const }),
-    cancel: (origin) => {
+    cancel: (origin, options) => {
       if (origin === "lifecycle") {
         if (lifecycleDetached || stream.settled()) return;
         lifecycleDetached = true;
@@ -1453,7 +1523,11 @@ export function attachGenerationStream(
         if (userStopRequested) return;
         userStopRequested = true;
       }
-      void invoke("chat:cancel", streamId, origin).catch((error: unknown) => {
+      const cancelPromise =
+        origin === "user_stop" && options?.takeBackOnEmpty === true
+          ? invoke("chat:cancel", streamId, origin, { takeBackOnEmpty: true })
+          : invoke("chat:cancel", streamId, origin);
+      void cancelPromise.catch((error: unknown) => {
         if (origin === "user_stop") {
           callbacks.onError(error instanceof Error ? error.message : String(error));
           dispose();

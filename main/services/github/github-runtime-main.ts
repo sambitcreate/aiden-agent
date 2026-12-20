@@ -15,13 +15,13 @@ export const githubGate = new GitHubRateLimitGate({ log: (line) => logger.info("
 
 export const githubApi = new GitHubApi({ credentials, gate: githubGate });
 
-const repositories = new LocalRepositoryResolver({
+export const githubRepositories = new LocalRepositoryResolver({
   isGitHubHost: (host) => credentials.authorizesHost(host),
 });
 
 export const githubPullRequests = new GitHubPullRequestService({
   reader: new BatchedPullRequestReader({ api: githubApi }),
-  repositories,
+  repositories: githubRepositories,
 });
 
 export const githubCurrentPullRequest = (

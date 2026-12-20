@@ -412,6 +412,10 @@ const NO_BOT_STORE = {
 /**
  * A Bot's live conversation. Every caller for the same Bot shares one
  * subscription; see `BotLiveStore`.
+ *
+ * @deprecated Prefer `useBotLiveCommitted` for container/status reads and
+ * `useBotLivePartial` inside leaf streaming rows so partial token deltas do not
+ * re-render containers.
  */
 export function useBotLive(botId: string | undefined): BotLiveView {
   const store = botId ? storeFor(botId) : NO_BOT_STORE;

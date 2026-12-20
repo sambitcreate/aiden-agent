@@ -7,6 +7,7 @@
 export const INVOKE_PREFIXES = [
   "analytics:",
   "app:",
+  "appProposals:",
   "assistant-live:",
   "attachments:",
   "bots:",
@@ -66,8 +67,11 @@ export const NATIVE_INVOKE_CHANNELS = {
 
 export const NOTIFICATION_CHANNEL_VALUES = [
   "settings:controls-changed",
+  "app:proposals:changed",
   "chat:approvalRules:changed",
   "app:config-externally-changed",
+  "memory:changed",
+  "skills:changed",
   "app:command",
   "app:navigate",
   "app:update-state",
@@ -93,6 +97,8 @@ export const NOTIFICATION_CHANNEL_VALUES = [
   "chat:subagent-escalations",
   "chat:subagents",
   "chat:timeline",
+  "chat:timeline-step",
+  "chat:command-output",
   "chat:todo",
   "chat:tool",
   /** Crash reporting started or stopped: `{sending}`. Raw error fields go to main only while it is on. */
