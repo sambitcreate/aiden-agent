@@ -3,6 +3,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use aiden_core::{EnvSnapshot, Platform, RandomIds, SystemClock};
 pub use aiden_profile::ProfileLease;
@@ -38,6 +39,10 @@ pub const ENV_NAMES: [&str; 16] = [
 pub struct DesktopArgs {
     /// `--version`.
     pub version: bool,
+    /// `--list-scenes`: print registered `--scene` names (one per line) and exit.
+    pub list_scenes: bool,
+    /// `--unwind-check`: verify deep stack unwinding and destructor execution, then exit.
+    pub unwind_check: bool,
     /// `--profile-dir <dir>`: a whole profile (userData and `.aiden`) under `dir`; tests and
     /// offscreen renders only.
     pub profile_dir: Option<PathBuf>,
@@ -51,13 +56,98 @@ pub fn parse_args(argv: &[String]) -> DesktopArgs {
     };
     let mut it = argv.iter().skip(1);
     while let Some(arg) = it.next() {
-        if arg == "--profile-dir" {
+        if arg == "--list-scenes" {
+            out.list_scenes = true;
+        } else if arg == "--unwind-check" {
+            out.unwind_check = true;
+        } else if arg == "--profile-dir" {
             out.profile_dir = it.next().map(PathBuf::from);
         } else if let Some(dir) = arg.strip_prefix("--profile-dir=") {
             out.profile_dir = Some(PathBuf::from(dir));
         }
     }
     out
+}
+
+/// Names of every registered `--scene`, in registration order (`scenes::SCENES`).
+pub fn scene_names() -> impl Iterator<Item = &'static str> {
+    crate::scenes::SCENES.iter().map(|(name, _)| *name)
+}
+
+/// Stack depth of the `--unwind-check` self-test (frames pushed before unwinding).
+pub const UNWIND_CHECK_FRAMES: usize = 17;
+/// RAII drop guards held per frame during `--unwind-check`.
+const UNWIND_GUARDS_PER_FRAME: usize = 2;
+/// Expected total destructor runs across all [`UNWIND_CHECK_FRAMES`] frames.
+pub const UNWIND_CHECK_EXPECTED_DROPS: usize = UNWIND_CHECK_FRAMES * UNWIND_GUARDS_PER_FRAME;
+const UNWIND_CHECK_MARKER: &str = "aiden-unwind-check";
+
+/// Outcome of [`run_unwind_check`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnwindCheckReport {
+    /// Non-inlined stack frames unwound.
+    pub frames: usize,
+    /// RAII destructors executed during the unwind.
+    pub dropped: usize,
+}
+
+struct UnwindDropCounter<'a> {
+    drops: &'a AtomicUsize,
+}
+
+impl Drop for UnwindDropCounter<'_> {
+    fn drop(&mut self) {
+        self.drops.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+struct UnwindArcGuard<'a> {
+    drops: &'a AtomicUsize,
+    _anchor: Arc<()>,
+}
+
+impl Drop for UnwindArcGuard<'_> {
+    fn drop(&mut self) {
+        self.drops.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+#[inline(never)]
+fn unwind_check_frame(remaining: usize, drops: &AtomicUsize, anchor: &Arc<()>) -> usize {
+    let remaining = std::hint::black_box(remaining);
+    let counter = UnwindDropCounter { drops };
+    let arc_guard = UnwindArcGuard { drops, _anchor: Arc::clone(anchor) };
+    std::hint::black_box((&counter, &arc_guard));
+    if remaining <= 1 {
+        // Enter the unwinder directly so every frame's landing pads and destructors run without
+        // mutating or printing through the global panic hook.
+        std::panic::resume_unwind(Box::new(UNWIND_CHECK_MARKER));
+    }
+    std::hint::black_box(unwind_check_frame(remaining - 1, drops, anchor).wrapping_add(1))
+}
+
+/// Self-check verifying that panic unwinding walks [`UNWIND_CHECK_FRAMES`] non-inlined stack
+/// frames, preserves the unwind payload, and runs every frame's `Drop` handlers cleanly.
+pub fn run_unwind_check() -> Result<UnwindCheckReport, String> {
+    let drops = AtomicUsize::new(0);
+    let anchor = Arc::new(());
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        std::hint::black_box(unwind_check_frame(UNWIND_CHECK_FRAMES, &drops, &anchor));
+    }));
+    let payload_ok = match outcome {
+        Ok(()) => false,
+        Err(payload) => payload.downcast_ref::<&'static str>().copied() == Some(UNWIND_CHECK_MARKER),
+    };
+    let dropped = drops.load(Ordering::SeqCst);
+    let alone = Arc::strong_count(&anchor) == 1;
+    if payload_ok && alone && dropped == UNWIND_CHECK_EXPECTED_DROPS {
+        Ok(UnwindCheckReport { frames: UNWIND_CHECK_FRAMES, dropped })
+    } else {
+        Err(format!(
+            "payload_ok={payload_ok}, dropped={dropped}/{UNWIND_CHECK_EXPECTED_DROPS}, anchor_refs={}",
+            Arc::strong_count(&anchor)
+        ))
+    }
 }
 
 /// The paths of a test profile rooted at `dir`.
@@ -120,4 +210,69 @@ pub fn launch_env(env: &EnvSnapshot, platform: Platform, viewport: (f32, f32)) -
 /// Takes the profile lease; another Aiden (Electron or Rust) holding it refuses the launch.
 pub fn take_lease(paths: &AppPaths) -> Result<ProfileLease, String> {
     ProfileLease::acquire(&paths.user_data).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+    use std::path::PathBuf;
+
+    use super::{
+        DesktopArgs, UNWIND_CHECK_EXPECTED_DROPS, UNWIND_CHECK_FRAMES, UnwindCheckReport, parse_args, run_unwind_check,
+        scene_names,
+    };
+
+    fn argv(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn parse_args_handles_self_check_flags_and_preserves_rune_tooling_flags() {
+        assert_eq!(
+            parse_args(&argv(&["aiden-desktop", "--list-scenes"])),
+            DesktopArgs { list_scenes: true, ..DesktopArgs::default() }
+        );
+        assert_eq!(
+            parse_args(&argv(&["aiden-desktop", "--unwind-check"])),
+            DesktopArgs { unwind_check: true, ..DesktopArgs::default() }
+        );
+        assert_eq!(
+            parse_args(&argv(&[
+                "aiden-desktop",
+                "--profile-dir",
+                "/tmp/p1",
+                "--scene",
+                "inline-visuals",
+                "--snap",
+                "/tmp/out.png",
+                "--settle",
+            ])),
+            DesktopArgs { profile_dir: Some(PathBuf::from("/tmp/p1")), ..DesktopArgs::default() }
+        );
+        assert_eq!(
+            parse_args(&argv(&["aiden-desktop", "--profile-dir=/tmp/p2", "--version", "--list-scenes"])),
+            DesktopArgs {
+                version: true,
+                list_scenes: true,
+                unwind_check: false,
+                profile_dir: Some(PathBuf::from("/tmp/p2")),
+            }
+        );
+    }
+
+    #[test]
+    fn scene_names_matches_registered_scenes_without_duplicates() {
+        let names: Vec<&str> = scene_names().collect();
+        let expected: Vec<&str> = crate::scenes::SCENES.iter().map(|(name, _)| *name).collect();
+        assert_eq!(names, expected);
+        assert!(names.contains(&"inline-visuals"));
+        let unique: HashSet<&str> = names.iter().copied().collect();
+        assert_eq!(unique.len(), names.len());
+    }
+
+    #[test]
+    fn unwind_check_unwinds_all_frames_and_drops_every_guard() {
+        let report = run_unwind_check();
+        assert_eq!(report, Ok(UnwindCheckReport { frames: UNWIND_CHECK_FRAMES, dropped: UNWIND_CHECK_EXPECTED_DROPS }));
+    }
 }

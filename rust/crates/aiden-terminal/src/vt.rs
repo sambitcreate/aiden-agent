@@ -226,6 +226,15 @@ pub struct Cell {
     pub style: CellStyle,
 }
 
+// Compile-time 64-bit size ceilings for hot terminal grid types (baseline before Wave 4 packing).
+#[cfg(target_pointer_width = "64")]
+const _: () = {
+    assert!(std::mem::size_of::<Cell>() <= 20);
+    assert!(std::mem::size_of::<CellStyle>() <= 14);
+    assert!(std::mem::size_of::<CellColor>() <= 4);
+    assert!(std::mem::size_of::<ScreenLine>() <= 80);
+};
+
 impl Default for Cell {
     fn default() -> Self {
         Self { ch: ' ', style: CellStyle::default() }

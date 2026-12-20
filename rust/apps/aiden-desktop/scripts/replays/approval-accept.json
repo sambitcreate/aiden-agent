@@ -1,0 +1,4 @@
+[
+  { "t": 0.05, "type": "tap", "key": "approval-allow", "wait_s": 2.0 },
+  { "t": 0.25, "type": "mark", "name": "end" }
+]

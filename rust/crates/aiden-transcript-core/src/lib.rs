@@ -39,3 +39,17 @@ pub mod subagent_view_state;
 pub mod timeline;
 pub mod ui_visual_transcript;
 pub mod work_details;
+
+// Compile-time 64-bit size ceilings for hot transcript row, reveal, and stream types so silent
+// growth fails the build. Tighten downward when packing; never bump without a size budget check.
+#[cfg(target_pointer_width = "64")]
+const _: () = {
+    assert!(std::mem::size_of::<presentation::PresentationRow>() <= 384);
+    assert!(std::mem::size_of::<presentation::RowKind>() <= 1);
+    assert!(std::mem::size_of::<reveal::RevealUnit>() <= 152);
+    assert!(std::mem::size_of::<reveal::RevealBlock>() <= 56);
+    assert!(std::mem::size_of::<reveal::RevealFence>() <= 48);
+    assert!(std::mem::size_of::<steps::ActivityLine>() <= 56);
+    assert!(std::mem::size_of::<follow::FollowState>() <= 48);
+    assert!(std::mem::size_of::<live_reply::LiveReplyStream>() <= 464);
+};

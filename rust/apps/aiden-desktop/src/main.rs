@@ -1,5 +1,5 @@
-//! The `aiden-desktop` binary: `--version`, then the profile (or `--profile-dir` for tests and
-//! offscreen renders), the lease, and the Rune app.
+//! The `aiden-desktop` binary: `--version`, `--list-scenes`, `--unwind-check`, then the profile
+//! (or `--profile-dir` for tests and offscreen renders), the lease, and the Rune app.
 
 fn main() {
     let argv: Vec<String> = std::env::args().collect();
@@ -18,6 +18,24 @@ fn main() {
     if args.version {
         println!("{}", env!("CARGO_PKG_VERSION"));
         return;
+    }
+    if args.list_scenes {
+        for name in aiden_desktop::launch::scene_names() {
+            println!("{name}");
+        }
+        return;
+    }
+    if args.unwind_check {
+        match aiden_desktop::launch::run_unwind_check() {
+            Ok(report) => {
+                println!("unwind-check ok: {} frames, {} drops", report.frames, report.dropped);
+                return;
+            }
+            Err(message) => {
+                eprintln!("aiden: unwind-check failed: {message}");
+                std::process::exit(1);
+            }
+        }
     }
     let env = aiden_core::EnvSnapshot::capture(aiden_desktop::launch::ENV_NAMES);
     let platform = aiden_core::Platform::current();
