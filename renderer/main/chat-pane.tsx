@@ -286,7 +286,11 @@ import {
 import { liveChatReachable, stopForLive, useLiveChatController } from "./live-chat-controller";
 import { useReportGoalView } from "../lib/use-report-goal-view";
 import type { ChatInputSourceV1 } from "../shared/chat-input-source";
-import { ComputerUseContinueCallout } from "../components/computer-use-access-approval";
+const LazyComputerUseContinueCallout = React.lazy(() =>
+  import("../components/computer-use-access-approval").then((module) => ({
+    default: module.ComputerUseContinueCallout,
+  })),
+);
 import {
   OnboardingGetStartedStrip,
   useGetStartedDismissed,
@@ -5882,13 +5886,17 @@ export function ChatPane({ chatId }: { chatId: string }) {
               <ComposerBannerSlot key="computer-use-continue" group="attention">
                 <EventPresence present={showComputerUseContinue}>
                   {showComputerUseContinue ? (
-                    <ComputerUseContinueCallout
-                      onContinue={continueComputerUse}
-                      onDismiss={dismissComputerUseContinue}
-                      continueDisabledReason={
-                        ready ? undefined : (readinessMessage ?? "This chat can’t send right now.")
-                      }
-                    />
+                    <React.Suspense fallback={null}>
+                      <LazyComputerUseContinueCallout
+                        onContinue={continueComputerUse}
+                        onDismiss={dismissComputerUseContinue}
+                        continueDisabledReason={
+                          ready
+                            ? undefined
+                            : (readinessMessage ?? "This chat can’t send right now.")
+                        }
+                      />
+                    </React.Suspense>
                   ) : null}
                 </EventPresence>
               </ComposerBannerSlot>
