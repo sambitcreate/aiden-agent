@@ -604,3 +604,24 @@ test("imageInputAssets answers from what the store wrote, without re-reading eve
   await writeFile(documentFile(created.id), "{ damaged");
   assert.deepEqual(await store.imageInputAssets(), { [created.id]: [asset.assetId] });
 });
+
+test("index.json writes skip fsync while workflow documents remain fsynced", async (t) => {
+  const { assets, root } = await fixture(t);
+  const recorded: Array<{ file: string; fsync: boolean | undefined }> = [];
+  const store = new ImageWorkflowStore({
+    root: () => path.join(root, "create-images-fsync"),
+    assets,
+    writeJson: async (target, value, options) => {
+      recorded.push({ file: path.basename(target), fsync: options?.fsync });
+      await writeJsonAtomic(target, value, options);
+    },
+  });
+  await store.initialize();
+  const created = await store.create("blank");
+  const docWrite = recorded.find((entry) => entry.file === `${created.id}.json`);
+  const indexWrite = recorded.find((entry) => entry.file === "index.json");
+  assert.ok(docWrite, "workflow document was written");
+  assert.notEqual(docWrite.fsync, false, "workflow document keeps fsync enabled");
+  assert.ok(indexWrite, "index cache was written");
+  assert.equal(indexWrite.fsync, false, "rebuildable index cache skips fsync");
+});

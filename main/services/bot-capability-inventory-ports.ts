@@ -4,7 +4,10 @@ import {
   type BotNoticeStatus,
 } from "../../renderer/shared/bot-capabilities.js";
 import { isNonChatModel } from "../../renderer/shared/model-eligibility.js";
-import { BOT_WEB_SEARCH_CAPABILITY_LABEL } from "../../renderer/shared/bot-capabilities.js";
+import {
+  BOT_SCHEDULES_CAPABILITY_LABEL,
+  BOT_WEB_SEARCH_CAPABILITY_LABEL,
+} from "../../renderer/shared/bot-capabilities.js";
 import { isModelHidden } from "../../renderer/shared/model-visibility.js";
 import type { AppSettings, McpServer, Provider } from "./types.js";
 import { mcpServerOffersTools } from "../../renderer/shared/mcp-exposure.js";
@@ -313,7 +316,7 @@ function ordinaryInventory(input: {
     },
     {
       kind: "schedules",
-      label: "Schedules",
+      label: BOT_SCHEDULES_CAPABILITY_LABEL,
       description: "Suggest Bot routines that post into this chat after you approve them.",
       // Bot routines use the Bot's own durable session. Each scheduled turn
       // re-admits its current Bot/chat authority before inference and each
