@@ -716,6 +716,7 @@ function normalizeSettingsShape(value: unknown): SettingsShape {
     "scheduledDefaultNotify",
     "chatCheckBacks",
     "keepAwakeWhileWorking",
+    "keepAwakeForBotRoutines",
   ] as const) {
     keepBoolean(key);
   }
